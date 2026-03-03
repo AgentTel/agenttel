@@ -1,0 +1,268 @@
+"""Auth-specific storage for users and API keys.
+
+Uses its own tables (users, api_keys) on the shared aiosqlite connection
+managed by the main Storage class.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+
+import aiosqlite
+from ulid import ULID
+
+from app.auth.jwt import JWTManager
+from app.auth.models import APIKeyCreate, APIKeyResponse, Role, UserCreate, UserResponse
+
+logger = logging.getLogger(__name__)
+
+_AUTH_SCHEMA = """
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    username TEXT UNIQUE NOT NULL,
+    email TEXT UNIQUE NOT NULL,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'viewer',
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS api_keys (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    key_hash TEXT UNIQUE NOT NULL,
+    key_prefix TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'viewer',
+    created_at TEXT NOT NULL,
+    last_used TEXT,
+    FOREIGN KEY (user_id) REFERENCES users(id)
+);
+"""
+
+
+class AuthStorage:
+    """Auth-specific storage for users and API keys."""
+
+    def __init__(self) -> None:
+        self._db: aiosqlite.Connection | None = None
+
+    @property
+    def db(self) -> aiosqlite.Connection:
+        assert self._db is not None, "AuthStorage not initialized — call initialize() first"
+        return self._db
+
+    async def initialize(self, db_connection: aiosqlite.Connection) -> None:
+        """Initialize using the existing aiosqlite connection from main storage."""
+        self._db = db_connection
+        await self._db.executescript(_AUTH_SCHEMA)
+        await self._db.commit()
+        await self._ensure_default_admin()
+        logger.info("AuthStorage initialized")
+
+    async def _ensure_default_admin(self) -> None:
+        """Create default admin user on first run if no users exist."""
+        from app.config import settings
+
+        async with self.db.execute("SELECT COUNT(*) FROM users") as cur:
+            row = await cur.fetchone()
+            if row and row[0] > 0:
+                return
+
+        password_hash = JWTManager.hash_password(settings.default_admin_password)
+        now = datetime.now(timezone.utc).isoformat()
+        user_id = str(ULID())
+
+        await self.db.execute(
+            "INSERT INTO users (id, username, email, password_hash, role, is_active, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (user_id, "admin", "admin@localhost", password_hash, Role.ADMIN.value, 1, now),
+        )
+        await self.db.commit()
+        logger.info("Default admin user created (id=%s)", user_id)
+
+    # ------------------------------------------------------------------
+    # Users
+    # ------------------------------------------------------------------
+
+    async def create_user(self, user: UserCreate) -> UserResponse:
+        """Create a new user. Raises ValueError on duplicate username/email."""
+        password_hash = JWTManager.hash_password(user.password)
+        now = datetime.now(timezone.utc).isoformat()
+        user_id = str(ULID())
+
+        try:
+            await self.db.execute(
+                "INSERT INTO users (id, username, email, password_hash, role, is_active, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (user_id, user.username, user.email, password_hash, user.role.value, 1, now),
+            )
+            await self.db.commit()
+        except aiosqlite.IntegrityError as exc:
+            raise ValueError(f"User already exists: {exc}") from exc
+
+        return UserResponse(
+            id=user_id,
+            username=user.username,
+            email=user.email,
+            role=user.role,
+            created_at=now,
+            is_active=True,
+        )
+
+    async def get_user_by_id(self, user_id: str) -> UserResponse | None:
+        """Look up a user by their ID."""
+        async with self.db.execute("SELECT * FROM users WHERE id = ?", (user_id,)) as cur:
+            row = await cur.fetchone()
+            if row is None:
+                return None
+            return UserResponse(
+                id=row["id"],
+                username=row["username"],
+                email=row["email"],
+                role=Role(row["role"]),
+                created_at=row["created_at"],
+                is_active=bool(row["is_active"]),
+            )
+
+    async def get_user_by_username(self, username: str) -> tuple[UserResponse, str] | None:
+        """Returns (user, password_hash) tuple, or None."""
+        async with self.db.execute(
+            "SELECT * FROM users WHERE username = ?", (username,)
+        ) as cur:
+            row = await cur.fetchone()
+            if row is None:
+                return None
+            user = UserResponse(
+                id=row["id"],
+                username=row["username"],
+                email=row["email"],
+                role=Role(row["role"]),
+                created_at=row["created_at"],
+                is_active=bool(row["is_active"]),
+            )
+            return user, row["password_hash"]
+
+    async def list_users(self) -> list[UserResponse]:
+        """List all users."""
+        async with self.db.execute("SELECT * FROM users ORDER BY created_at") as cur:
+            rows = await cur.fetchall()
+            return [
+                UserResponse(
+                    id=row["id"],
+                    username=row["username"],
+                    email=row["email"],
+                    role=Role(row["role"]),
+                    created_at=row["created_at"],
+                    is_active=bool(row["is_active"]),
+                )
+                for row in rows
+            ]
+
+    async def update_user_role(self, user_id: str, role: Role) -> bool:
+        """Update a user's role. Returns True if the user was found and updated."""
+        cursor = await self.db.execute(
+            "UPDATE users SET role = ? WHERE id = ?", (role.value, user_id)
+        )
+        await self.db.commit()
+        return cursor.rowcount > 0
+
+    async def deactivate_user(self, user_id: str) -> bool:
+        """Deactivate a user. Returns True if the user was found and deactivated."""
+        cursor = await self.db.execute(
+            "UPDATE users SET is_active = 0 WHERE id = ?", (user_id,)
+        )
+        await self.db.commit()
+        return cursor.rowcount > 0
+
+    # ------------------------------------------------------------------
+    # API Keys
+    # ------------------------------------------------------------------
+
+    async def create_api_key(
+        self, user_id: str, key: APIKeyCreate
+    ) -> tuple[APIKeyResponse, str]:
+        """Create an API key. Returns (key_response, raw_key).
+
+        The raw key is only returned once at creation time.
+        """
+        raw_key = JWTManager.generate_api_key()
+        key_hash = JWTManager.hash_api_key(raw_key)
+        key_prefix = raw_key[:8]
+        now = datetime.now(timezone.utc).isoformat()
+        key_id = str(ULID())
+
+        await self.db.execute(
+            "INSERT INTO api_keys (id, name, key_hash, key_prefix, user_id, role, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?)",
+            (key_id, key.name, key_hash, key_prefix, user_id, key.role.value, now),
+        )
+        await self.db.commit()
+
+        response = APIKeyResponse(
+            id=key_id,
+            name=key.name,
+            key_prefix=key_prefix,
+            role=key.role,
+            created_at=now,
+        )
+        return response, raw_key
+
+    async def get_user_by_api_key_hash(self, key_hash: str) -> UserResponse | None:
+        """Look up a user by API key hash. Also updates last_used timestamp."""
+        async with self.db.execute(
+            "SELECT ak.user_id, ak.role as key_role, u.* FROM api_keys ak "
+            "JOIN users u ON ak.user_id = u.id "
+            "WHERE ak.key_hash = ?",
+            (key_hash,),
+        ) as cur:
+            row = await cur.fetchone()
+            if row is None:
+                return None
+
+            # Update last_used timestamp
+            now = datetime.now(timezone.utc).isoformat()
+            await self.db.execute(
+                "UPDATE api_keys SET last_used = ? WHERE key_hash = ?",
+                (now, key_hash),
+            )
+            await self.db.commit()
+
+            # Return user with the API key's role (not the user's role)
+            return UserResponse(
+                id=row["id"],
+                username=row["username"],
+                email=row["email"],
+                role=Role(row["key_role"]),
+                created_at=row["created_at"],
+                is_active=bool(row["is_active"]),
+            )
+
+    async def list_api_keys(self, user_id: str) -> list[APIKeyResponse]:
+        """List all API keys for a user."""
+        async with self.db.execute(
+            "SELECT * FROM api_keys WHERE user_id = ? ORDER BY created_at", (user_id,)
+        ) as cur:
+            rows = await cur.fetchall()
+            return [
+                APIKeyResponse(
+                    id=row["id"],
+                    name=row["name"],
+                    key_prefix=row["key_prefix"],
+                    role=Role(row["role"]),
+                    created_at=row["created_at"],
+                    last_used=row["last_used"],
+                )
+                for row in rows
+            ]
+
+    async def delete_api_key(self, key_id: str) -> bool:
+        """Delete an API key. Returns True if the key was found and deleted."""
+        cursor = await self.db.execute("DELETE FROM api_keys WHERE id = ?", (key_id,))
+        await self.db.commit()
+        return cursor.rowcount > 0
+
+
+# Module-level singleton
+auth_storage = AuthStorage()

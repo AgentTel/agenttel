@@ -15,6 +15,7 @@ class LLMResponse:
     content: str
     model: str
     usage: dict[str, int]  # {"input_tokens": ..., "output_tokens": ...}
+    latency_ms: float = 0.0  # time taken for this call
 
 
 class LLMProvider(ABC):
@@ -41,13 +42,40 @@ class LLMProvider(ABC):
         """Analyze structured data with a question."""
 
 
-def get_provider() -> LLMProvider:
-    """Factory: returns the configured LLM provider."""
-    if settings.llm_provider == "openai":
+def _create_provider(name: str) -> LLMProvider | None:
+    """Create a raw LLM provider by name."""
+    if name == "openai":
         from app.llm.openai import OpenAIProvider
 
         return OpenAIProvider()
-    else:
+    elif name == "anthropic":
         from app.llm.anthropic import AnthropicProvider
 
         return AnthropicProvider()
+    return None
+
+
+def get_provider() -> LLMProvider:
+    """Factory: returns a resilient LLM provider wrapping the configured backend."""
+    from app.llm.resilience import ResilientLLMProvider, ResilienceConfig
+
+    primary = _create_provider(settings.llm_provider)
+    if primary is None:
+        raise ValueError(f"Unknown LLM provider: {settings.llm_provider}")
+
+    fallback = (
+        _create_provider(settings.llm_fallback_provider)
+        if settings.llm_fallback_provider
+        else None
+    )
+
+    config = ResilienceConfig(
+        max_retries=settings.llm_retry_max_attempts,
+        base_delay=settings.llm_retry_base_delay,
+        max_delay=settings.llm_retry_max_delay,
+        timeout_seconds=settings.llm_timeout_seconds,
+        circuit_breaker_threshold=settings.llm_circuit_breaker_threshold,
+        circuit_breaker_reset_seconds=settings.llm_circuit_breaker_reset_seconds,
+    )
+
+    return ResilientLLMProvider(primary, fallback, config)
