@@ -11,7 +11,6 @@ from starlette.testclient import TestClient
 from app.main import app
 from app.ws.events import EventBus, event_bus
 
-
 # ---------------------------------------------------------------------------
 # 1. EventBus publish/subscribe (unit test — no WebSocket transport needed)
 # ---------------------------------------------------------------------------

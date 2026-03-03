@@ -12,11 +12,13 @@ Provides a general-purpose background task execution system with:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import logging
+from collections.abc import Callable, Coroutine
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Callable, Coroutine
+from typing import Any
 
 import aiosqlite
 from pydantic import BaseModel
@@ -236,7 +238,7 @@ class TaskQueue:
         self._running = False
 
         # Cancel all active task executions
-        for task_id, t in list(self._active_tasks.items()):
+        for _task_id, t in list(self._active_tasks.items()):
             t.cancel()
 
         # Wait briefly for active tasks to wrap up
@@ -245,10 +247,8 @@ class TaskQueue:
 
         if self._worker_task is not None:
             self._worker_task.cancel()
-            try:
+            with contextlib.suppress(asyncio.CancelledError):
                 await self._worker_task
-            except asyncio.CancelledError:
-                pass
             self._worker_task = None
 
         logger.info("TaskQueue worker stopped")

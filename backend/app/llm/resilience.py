@@ -11,7 +11,7 @@ import enum
 import logging
 import random
 import time
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 
 from app.llm.base import LLMProvider, LLMResponse
 
@@ -223,13 +223,10 @@ class ResilientLLMProvider(LLMProvider):
 
         # Try the primary provider with retries
         last_exception: Exception | None = None
-        primary_circuit_open = False
-
         for attempt in range(1, self._config.max_retries + 1):
             try:
                 self._circuit_breaker.before_call()
             except CircuitBreakerOpenError:
-                primary_circuit_open = True
                 last_exception = CircuitBreakerOpenError("Circuit breaker is OPEN")
                 break
 
@@ -255,7 +252,6 @@ class ResilientLLMProvider(LLMProvider):
 
                 if self._circuit_breaker.state is CircuitState.OPEN:
                     self._metrics.circuit_breaker_trips += 1
-                    primary_circuit_open = True
                     break
 
                 # Retry with exponential backoff + jitter (skip sleep on last attempt)

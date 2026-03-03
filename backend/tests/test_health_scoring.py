@@ -2,25 +2,20 @@
 
 from __future__ import annotations
 
-import json
 from datetime import datetime, timedelta
 
 import pytest
 
 from app.core.health import (
+    WEIGHTS,
     ComponentScore,
     HealthScore,
-    ServiceHealthScorer,
     _status_from_score,
     health_scorer,
-    WEIGHTS,
-    LATENCY_THRESHOLDS,
-    MAX_DEPENDENCY_DEPTH,
 )
 from app.data.storage import storage
 from app.models.service import Dependency, Operation, Service
 from app.models.slo import SloBudget, SloDefinition, SloType
-
 
 # ---------------------------------------------------------------------------
 # Helpers

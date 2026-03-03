@@ -13,8 +13,7 @@ from app.data.storage import storage
 from app.llm.base import LLMResponse
 from app.models.agent import AgentStatus
 from app.models.service import Operation, Service
-from app.models.slo import SloBudget, SloDefinition, SloType
-
+from app.models.slo import SloDefinition, SloType
 
 # ---------------------------------------------------------------------------
 # Helpers

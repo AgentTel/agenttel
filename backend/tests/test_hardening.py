@@ -3,13 +3,11 @@
 from __future__ import annotations
 
 import json
-import time
 
 import pytest
 from httpx import AsyncClient
 
 from app.middleware.correlation import get_request_id
-
 
 # ------------------------------------------------------------------
 # Correlation ID middleware

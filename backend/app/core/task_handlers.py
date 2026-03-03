@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Callable, Coroutine
 from datetime import datetime, timezone
-from typing import Callable, Coroutine, Any
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
