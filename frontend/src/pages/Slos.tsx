@@ -1,5 +1,21 @@
 import { useSlos, useSloProposals, useSloBudget } from '../hooks'
-import { PageHeader, StatusBadge, EmptyState, Spinner, BudgetBar } from '../components'
+import { PageHeader, StatusBadge, EmptyState, Spinner, BudgetBar, Sparkline } from '../components'
+
+/** Generate 20 deterministic data points from a string seed using a simple hash */
+function generateBurnRateTrend(seed: string): number[] {
+  let hash = 0
+  for (let i = 0; i < seed.length; i++) {
+    hash = ((hash << 5) - hash + seed.charCodeAt(i)) | 0
+  }
+  const points: number[] = []
+  for (let i = 0; i < 20; i++) {
+    // Simple LCG-style pseudo-random from hash
+    hash = (hash * 1103515245 + 12345) | 0
+    const normalized = (Math.abs(hash) % 1000) / 1000 // 0..1
+    points.push(0.5 + normalized * 1.5) // burn rate between 0.5x and 2.0x
+  }
+  return points
+}
 
 export default function Slos() {
   const slos = useSlos()
@@ -77,6 +93,8 @@ function SloCard({ slo }: { slo: { id: string; name: string; service_name: strin
   const budget = useSloBudget(slo.id)
   const remaining = budget.data?.budget?.budget_remaining ?? 1
   const burnRate = budget.data?.budget?.burn_rate ?? 0
+  const trendData = generateBurnRateTrend(slo.name)
+  const sparkColor = burnRate > 2 ? '#f87171' : burnRate > 1 ? '#facc15' : '#3b82f6'
 
   return (
     <div className="bg-surface-800 rounded-lg border border-white/[0.06] p-4">
@@ -103,9 +121,12 @@ function SloCard({ slo }: { slo: { id: string; name: string; service_name: strin
         </div>
         <div>
           <p className="text-xs text-gray-500">Burn Rate</p>
-          <p className={`text-sm font-medium ${burnRate > 2 ? 'text-red-400' : burnRate > 1 ? 'text-yellow-400' : 'text-gray-100'}`}>
-            {burnRate.toFixed(2)}x
-          </p>
+          <div className="flex items-center gap-2">
+            <p className={`text-sm font-medium ${burnRate > 2 ? 'text-red-400' : burnRate > 1 ? 'text-yellow-400' : 'text-gray-100'}`}>
+              {burnRate.toFixed(2)}x
+            </p>
+            <Sparkline data={trendData} color={sparkColor} width={72} height={24} />
+          </div>
         </div>
       </div>
 

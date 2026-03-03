@@ -7,6 +7,7 @@ from datetime import datetime
 
 from ulid import ULID
 
+from app.core.notifications import notification_service
 from app.data.storage import storage
 from app.models.approval import ApprovalDecision, ApprovalRequest, ApprovalStatus
 from app.ws.events import event_bus
@@ -47,6 +48,18 @@ class ApprovalWorkflow:
             },
             agent_id=agent_id,
         )
+
+        # Notify about the new approval request
+        await notification_service.send(
+            channel_type="in_app",
+            recipient="approvers",
+            subject=f"Approval needed: {action_type} [{risk_level}]",
+            body=(
+                f"Agent {agent_id} requests approval for '{action_type}': "
+                f"{description}. Risk level: {risk_level}."
+            ),
+        )
+
         return request
 
     async def resolve(
