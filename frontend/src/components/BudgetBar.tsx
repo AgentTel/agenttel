@@ -1,0 +1,29 @@
+interface Props {
+  remaining: number // 0.0 to 1.0
+  burnRate: number
+  showLabel?: boolean
+}
+
+export default function BudgetBar({ remaining, burnRate, showLabel = true }: Props) {
+  const pct = Math.max(0, Math.min(100, remaining * 100))
+  const color = pct > 50 ? 'bg-green-500' : pct > 20 ? 'bg-yellow-500' : 'bg-red-500'
+  const bgColor = pct > 50 ? 'bg-green-500/10' : pct > 20 ? 'bg-yellow-500/10' : 'bg-red-500/10'
+  const textColor = pct > 50 ? 'text-green-400' : pct > 20 ? 'text-yellow-400' : 'text-red-400'
+
+  return (
+    <div>
+      {showLabel && (
+        <div className="flex justify-between text-xs mb-1">
+          <span className={textColor}>{pct.toFixed(1)}% remaining</span>
+          <span className="text-gray-500">{burnRate.toFixed(2)}x burn rate</span>
+        </div>
+      )}
+      <div className={`h-2 rounded-full ${bgColor}`}>
+        <div
+          className={`h-2 rounded-full transition-all duration-500 ${color}`}
+          style={{ width: `${pct}%` }}
+        />
+      </div>
+    </div>
+  )
+}
