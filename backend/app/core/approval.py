@@ -9,6 +9,7 @@ from ulid import ULID
 
 from app.data.storage import storage
 from app.models.approval import ApprovalDecision, ApprovalRequest, ApprovalStatus
+from app.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +37,16 @@ class ApprovalWorkflow:
         )
         await storage.save_approval(request)
         logger.info("Approval request %s created for %s", request.id, action_type)
+        await event_bus.publish(
+            "approval_created",
+            {
+                "approval_id": request.id,
+                "action_type": action_type,
+                "description": description,
+                "risk_level": risk_level,
+            },
+            agent_id=agent_id,
+        )
         return request
 
     async def resolve(
@@ -57,6 +68,16 @@ class ApprovalWorkflow:
             request_id,
             request.status.value,
             decision.decided_by,
+        )
+        await event_bus.publish(
+            "approval_resolved",
+            {
+                "approval_id": request_id,
+                "status": request.status.value,
+                "decided_by": decision.decided_by,
+                "action_type": request.action_type,
+            },
+            agent_id=request.agent_id,
         )
         return request
 
