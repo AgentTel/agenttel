@@ -66,11 +66,10 @@ class ServiceDiscovery:
 
         # Update service dependencies
         svc = await storage.get_service(source)
-        if svc:
-            if not any(d.target == target for d in svc.dependencies):
-                svc.dependencies.append(dep)
-                await storage.save_service(svc)
-                logger.info("Discovered dependency: %s → %s", source, target)
+        if svc and not any(d.target == target for d in svc.dependencies):
+            svc.dependencies.append(dep)
+            await storage.save_service(svc)
+            logger.info("Discovered dependency: %s → %s", source, target)
 
         return dep
 

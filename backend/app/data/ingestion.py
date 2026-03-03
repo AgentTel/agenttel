@@ -3,11 +3,9 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
 
 from app.data.discovery import service_discovery
 from app.data.storage import storage
-from app.models.service import Operation
 
 logger = logging.getLogger(__name__)
 
