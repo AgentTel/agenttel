@@ -6,6 +6,9 @@ import logging
 
 from ulid import ULID
 
+from app.core.dispatchers.email import EmailDispatcher
+from app.core.dispatchers.slack import SlackDispatcher
+from app.core.dispatchers.webhook import WebhookDispatcher
 from app.data.storage import storage
 from app.models.notification import NotificationChannel, NotificationRecord
 
@@ -15,10 +18,19 @@ logger = logging.getLogger(__name__)
 class NotificationService:
     """Dispatches notifications through enabled channels and persists delivery records.
 
-    MVP channel support:
+    Supported channel types:
       - in_app: stored in notification_history (always available)
-      - slack, email, webhook: logged for future integration
+      - slack: Slack incoming webhook
+      - email: SMTP email
+      - webhook: generic HTTP POST webhook
     """
+
+    def __init__(self) -> None:
+        self._dispatchers = {
+            "slack": SlackDispatcher(),
+            "email": EmailDispatcher(),
+            "webhook": WebhookDispatcher(),
+        }
 
     async def send(
         self,
@@ -39,14 +51,19 @@ class NotificationService:
         ]
 
         status = "sent"
-        dispatched_type = channel_type
 
         if matched:
+            # Dispatch through every matching enabled channel.
+            # If *any* channel dispatch fails, mark the overall record as failed.
+            all_ok = True
             for ch in matched:
-                await self._dispatch(ch, recipient, subject, body)
+                ok = await self._dispatch(ch, recipient, subject, body)
+                if not ok:
+                    all_ok = False
+            if not all_ok:
+                status = "failed"
         else:
-            # No matching enabled channel — store as in_app
-            dispatched_type = channel_type
+            # No matching enabled channel — store as notification record
             logger.info(
                 "No enabled '%s' channel configured; storing as notification record",
                 channel_type,
@@ -54,7 +71,7 @@ class NotificationService:
 
         record = NotificationRecord(
             id=str(ULID()),
-            channel_type=dispatched_type,
+            channel_type=channel_type,
             recipient=recipient,
             subject=subject,
             body=body,
@@ -63,11 +80,12 @@ class NotificationService:
         await storage.save_notification(record)
 
         logger.info(
-            "Notification [%s] to %s: %s (id=%s)",
+            "Notification [%s] to %s: %s (id=%s, status=%s)",
             record.channel_type,
             record.recipient,
             record.subject,
             record.id,
+            record.status,
         )
         return record
 
@@ -77,24 +95,21 @@ class NotificationService:
         recipient: str,
         subject: str,
         body: str,
-    ) -> None:
+    ) -> bool:
         """Dispatch a notification through a specific channel.
 
-        MVP: all external channels just log.  Production would call
-        Slack API, SMTP, webhook URL, etc.
+        Returns True on success, False on failure.
         """
         if channel.channel_type == "in_app":
             # in_app is handled by persisting the record — nothing extra needed
-            return
+            return True
 
-        # slack, email, webhook — log for now
-        logger.info(
-            "Dispatching via %s channel '%s' to %s: %s",
-            channel.channel_type,
-            channel.id,
-            recipient,
-            subject,
-        )
+        dispatcher = self._dispatchers.get(channel.channel_type)
+        if not dispatcher:
+            logger.warning("Unknown channel type: %s", channel.channel_type)
+            return False
+
+        return await dispatcher.dispatch_with_retry(channel, recipient, subject, body)
 
 
 # Singleton

@@ -2,21 +2,55 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
+from app.api.schemas import ServiceDetailEnvelope, ServiceListResponse
 from app.data.query import query_engine
 from app.data.storage import storage
+from app.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
 
 router = APIRouter()
 
 
-@router.get("", response_model=dict)
-async def list_services() -> dict:
-    services = await storage.list_services()
-    return {"data": [s.model_dump() for s in services], "error": None}
+@router.get(
+    "",
+    response_model=ServiceListResponse,
+    summary="List discovered services",
+    description="Return a paginated list of services discovered from telemetry. "
+    "Supports filtering by tier and free-text search.",
+)
+async def list_services(
+    tier: str | None = None,
+    search: str | None = None,
+    pagination: PaginationParams = Depends(),
+) -> dict:
+    total = await storage.count_services(tier=tier, search=search)
+    services = await storage.list_services(
+        tier=tier,
+        search=search,
+        limit=pagination.limit,
+        offset=pagination.offset,
+        sort_by=pagination.sort_by,
+        sort_order=pagination.sort_order,
+    )
+    return PaginatedResponse(
+        data=[s.model_dump() for s in services],
+        meta=PaginationMeta(
+            total=total,
+            limit=pagination.limit,
+            offset=pagination.offset,
+            has_more=(pagination.offset + pagination.limit) < total,
+        ),
+    ).model_dump()
 
 
-@router.get("/{service_name}", response_model=dict)
+@router.get(
+    "/{service_name}",
+    response_model=ServiceDetailEnvelope,
+    summary="Get service details",
+    description="Return detailed information for a single service including "
+    "computed health metrics and all discovered operations.",
+)
 async def get_service(service_name: str) -> dict:
     service = await storage.get_service(service_name)
     if service is None:

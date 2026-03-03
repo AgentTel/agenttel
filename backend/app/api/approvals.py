@@ -2,25 +2,65 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
-from app.core.approval import approval_workflow
+from app.api.schemas import ApprovalDetailEnvelope, ApprovalListResponse
+from app.data.storage import storage
 from app.models.approval import ApprovalDecision
+from app.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
 
 router = APIRouter()
 
 
-@router.get("", response_model=dict)
-async def list_approvals(pending_only: bool = True) -> dict:
-    if pending_only:
-        approvals = await approval_workflow.list_pending()
-    else:
-        approvals = await approval_workflow.list_all()
-    return {"data": [a.model_dump() for a in approvals], "error": None}
+@router.get(
+    "",
+    response_model=ApprovalListResponse,
+    summary="List approval requests",
+    description="Return a paginated list of approval requests. By default only "
+    "pending approvals are shown. Supports filtering by status and risk level.",
+)
+async def list_approvals(
+    status: str | None = None,
+    risk_level: str | None = None,
+    pending_only: bool = True,
+    pagination: PaginationParams = Depends(),
+) -> dict:
+    # Backward compat: if no explicit status filter and pending_only is True,
+    # default to showing only pending approvals.
+    effective_status = status
+    if effective_status is None and pending_only:
+        effective_status = "pending"
+
+    total = await storage.count_approvals(status=effective_status, risk_level=risk_level)
+    approvals = await storage.list_approvals(
+        effective_status,
+        risk_level=risk_level,
+        limit=pagination.limit,
+        offset=pagination.offset,
+        sort_by=pagination.sort_by,
+        sort_order=pagination.sort_order,
+    )
+    return PaginatedResponse(
+        data=[a.model_dump() for a in approvals],
+        meta=PaginationMeta(
+            total=total,
+            limit=pagination.limit,
+            offset=pagination.offset,
+            has_more=(pagination.offset + pagination.limit) < total,
+        ),
+    ).model_dump()
 
 
-@router.post("/{request_id}", response_model=dict)
+@router.post(
+    "/{request_id}",
+    response_model=ApprovalDetailEnvelope,
+    summary="Resolve an approval request",
+    description="Approve or reject a pending approval request. The decision "
+    "triggers the associated agent action or cancels it.",
+)
 async def resolve_approval(request_id: str, decision: ApprovalDecision) -> dict:
+    from app.core.approval import approval_workflow
+
     result = await approval_workflow.resolve(request_id, decision)
     if result is None:
         raise HTTPException(status_code=404, detail=f"Approval {request_id} not found")

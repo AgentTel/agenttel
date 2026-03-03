@@ -19,6 +19,8 @@ export function useWebSocket() {
   const [lastEvent, setLastEvent] = useState<WsEvent | null>(null)
   const [events, setEvents] = useState<WsEvent[]>([])
   const reconnectTimer = useRef<ReturnType<typeof setTimeout>>()
+  const reconnectAttempt = useRef(0)
+  const maxReconnectDelay = 30000 // 30s max
 
   const connect = useCallback(() => {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
@@ -30,6 +32,7 @@ export function useWebSocket() {
 
       ws.onopen = () => {
         setConnected(true)
+        reconnectAttempt.current = 0
         console.log('[ws] connected')
       }
 
@@ -67,8 +70,10 @@ export function useWebSocket() {
 
       ws.onclose = () => {
         setConnected(false)
-        console.log('[ws] disconnected, reconnecting in 3s...')
-        reconnectTimer.current = setTimeout(connect, 3000)
+        const delay = Math.min(1000 * Math.pow(2, reconnectAttempt.current), maxReconnectDelay)
+        reconnectAttempt.current += 1
+        console.log(`[ws] disconnected, reconnecting in ${delay}ms...`)
+        reconnectTimer.current = setTimeout(connect, delay)
       }
 
       ws.onerror = () => {
@@ -76,7 +81,9 @@ export function useWebSocket() {
       }
     } catch {
       // WebSocket not available (e.g. during tests or backend not running)
-      reconnectTimer.current = setTimeout(connect, 5000)
+      const delay = Math.min(1000 * Math.pow(2, reconnectAttempt.current), maxReconnectDelay)
+      reconnectAttempt.current += 1
+      reconnectTimer.current = setTimeout(connect, delay)
     }
   }, [qc])
 
