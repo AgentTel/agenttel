@@ -23,7 +23,6 @@ from app.core.audit import audit_logger
 from app.core.notifications import notification_service
 from app.core.policy import PolicyDecision, policy_engine
 from app.data.query import query_engine
-from app.data.storage import storage
 from app.llm.base import get_provider
 from app.models.agent import AgentAction
 from app.ws.events import event_bus
@@ -133,10 +132,7 @@ def _parse_rule(raw: dict[str, object]) -> dict[str, object] | None:
 
 def _matches_pattern(service_name: str, patterns: list[str]) -> bool:
     """Return True if *service_name* matches any of the glob patterns."""
-    for pat in patterns:
-        if fnmatch.fnmatch(service_name, pat):
-            return True
-    return False
+    return any(fnmatch.fnmatch(service_name, pat) for pat in patterns)
 
 
 # ---------------------------------------------------------------------------

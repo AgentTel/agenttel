@@ -57,7 +57,7 @@ def _create_provider(name: str) -> LLMProvider | None:
 
 def get_provider() -> LLMProvider:
     """Factory: returns a resilient LLM provider wrapping the configured backend."""
-    from app.llm.resilience import ResilientLLMProvider, ResilienceConfig
+    from app.llm.resilience import ResilienceConfig, ResilientLLMProvider
 
     primary = _create_provider(settings.llm_provider)
     if primary is None:

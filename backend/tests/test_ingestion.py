@@ -7,7 +7,6 @@ from httpx import AsyncClient
 
 from app.data.storage import storage
 
-
 # ---------------------------------------------------------------------------
 # POST /api/ingest/spans — simple span ingestion
 # ---------------------------------------------------------------------------

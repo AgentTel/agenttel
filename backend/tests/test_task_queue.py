@@ -7,9 +7,8 @@ import json
 
 import pytest
 
-from app.core.task_queue import TaskQueue, TaskRecord, TaskStatus, task_queue
+from app.core.task_queue import TaskQueue, TaskRecord, TaskStatus
 from app.data.storage import storage
-
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -599,8 +598,8 @@ async def test_api_list_tasks(client):
     tq = await _make_queue()
     tq.register_handler("test", _simple_handler)
 
-    import app.core.task_queue as tq_module
     import app.api.tasks as api_module
+    import app.core.task_queue as tq_module
     original = tq_module.task_queue
     tq_module.task_queue = tq
     api_module.task_queue = tq
@@ -623,8 +622,8 @@ async def test_api_get_task(client):
     tq = await _make_queue()
     tq.register_handler("test", _simple_handler)
 
-    import app.core.task_queue as tq_module
     import app.api.tasks as api_module
+    import app.core.task_queue as tq_module
     original = tq_module.task_queue
     tq_module.task_queue = tq
     api_module.task_queue = tq
@@ -644,8 +643,8 @@ async def test_api_get_task(client):
 async def test_api_get_task_not_found(client):
     tq = await _make_queue()
 
-    import app.core.task_queue as tq_module
     import app.api.tasks as api_module
+    import app.core.task_queue as tq_module
     original = tq_module.task_queue
     tq_module.task_queue = tq
     api_module.task_queue = tq
@@ -663,8 +662,8 @@ async def test_api_cancel_task(client):
     tq = await _make_queue()
     tq.register_handler("test", _simple_handler)
 
-    import app.core.task_queue as tq_module
     import app.api.tasks as api_module
+    import app.core.task_queue as tq_module
     original = tq_module.task_queue
     tq_module.task_queue = tq
     api_module.task_queue = tq
@@ -688,8 +687,8 @@ async def test_api_cancel_task(client):
 async def test_api_cancel_nonexistent_task(client):
     tq = await _make_queue()
 
-    import app.core.task_queue as tq_module
     import app.api.tasks as api_module
+    import app.core.task_queue as tq_module
     original = tq_module.task_queue
     tq_module.task_queue = tq
     api_module.task_queue = tq
@@ -708,8 +707,8 @@ async def test_api_list_tasks_with_filters(client):
     tq.register_handler("alpha", _simple_handler)
     tq.register_handler("beta", _simple_handler)
 
-    import app.core.task_queue as tq_module
     import app.api.tasks as api_module
+    import app.core.task_queue as tq_module
     original = tq_module.task_queue
     tq_module.task_queue = tq
     api_module.task_queue = tq

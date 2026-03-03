@@ -19,7 +19,6 @@ from app.core.notifications import NotificationService
 from app.data.storage import storage
 from app.models.notification import NotificationChannel
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------

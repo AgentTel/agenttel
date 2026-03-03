@@ -20,7 +20,6 @@ from httpx import ASGITransport, AsyncClient
 
 from app.api.auth import router as auth_router
 from app.auth.jwt import JWTManager
-from app.auth.models import APIKeyCreate, Role, UserCreate
 from app.auth.storage import auth_storage
 from app.data.storage import storage
 from app.main import app

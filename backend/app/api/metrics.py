@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime
-from typing import Optional
 
 from fastapi import APIRouter, HTTPException, Query
 
@@ -68,7 +67,7 @@ async def get_timeseries(
     metric: str = Query(..., description="Metric name, e.g. error_rate"),
     start: str = Query(..., description="ISO-8601 start timestamp"),
     end: str = Query(..., description="ISO-8601 end timestamp"),
-    resolution: Optional[str] = Query(
+    resolution: str | None = Query(
         None, description="Rollup resolution: 1m, 5m, 1h, 1d"
     ),
 ) -> dict:

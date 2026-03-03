@@ -7,10 +7,9 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from app.core.metrics import MetricsAggregator, metrics_aggregator
+from app.core.metrics import metrics_aggregator
 from app.data.storage import storage
 from app.main import app
-
 
 # ---------------------------------------------------------------------------
 # Helpers

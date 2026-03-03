@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -14,11 +14,9 @@ from app.llm.resilience import (
     CircuitBreakerOpenError,
     CircuitState,
     ResilienceConfig,
-    ResilienceMetrics,
     ResilientLLMProvider,
 )
 from app.llm.validation import LLMResponseValidator
-
 
 # ---------------------------------------------------------------------------
 # Helpers

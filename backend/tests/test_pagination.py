@@ -5,17 +5,15 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 from ulid import ULID
 
 from app.data.storage import storage
-from app.main import app
 from app.models.approval import ApprovalRequest, ApprovalStatus
 from app.models.incident import Incident, Severity
 from app.models.notification import NotificationChannel, NotificationRecord
 from app.models.service import Service
 from app.models.slo import SloDefinition, SloProposal, SloType
-
 
 # ---------------------------------------------------------------------------
 # Helpers
