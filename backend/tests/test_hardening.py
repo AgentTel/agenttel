@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from unittest.mock import patch
 
 import pytest
 from httpx import AsyncClient
@@ -69,9 +70,12 @@ async def test_requests_under_limit_pass(client: AsyncClient):
 @pytest.mark.asyncio
 async def test_rate_limit_returns_429(client: AsyncClient):
     """Exceeding the per-IP bucket should return 429."""
-    # The default bucket is 120 tokens.  Drain it, then the next should fail.
-    for _ in range(121):
-        response = await client.get("/health")
+    # Freeze time so token-bucket doesn't refill between requests.
+    frozen_time = 1000.0
+    with patch("app.middleware.rate_limit.time") as mock_time:
+        mock_time.monotonic.return_value = frozen_time
+        for _ in range(121):
+            response = await client.get("/health")
 
     # At least the last request should be 429
     assert response.status_code == 429
@@ -82,8 +86,11 @@ async def test_rate_limit_returns_429(client: AsyncClient):
 @pytest.mark.asyncio
 async def test_rate_limit_429_has_json_content_type(client: AsyncClient):
     """The 429 response must be valid JSON with correct content-type."""
-    for _ in range(121):
-        resp = await client.get("/health")
+    frozen_time = 2000.0
+    with patch("app.middleware.rate_limit.time") as mock_time:
+        mock_time.monotonic.return_value = frozen_time
+        for _ in range(121):
+            resp = await client.get("/health")
     assert resp.status_code == 429
     assert "application/json" in resp.headers.get("content-type", "")
 
