@@ -1,5 +1,3 @@
-from app.core.dispatchers.email import EmailDispatcher
-from app.core.dispatchers.slack import SlackDispatcher
-from app.core.dispatchers.webhook import WebhookDispatcher
+"""Backward-compatible shim — use app.platform.dispatchers instead."""
 
-__all__ = ["SlackDispatcher", "EmailDispatcher", "WebhookDispatcher"]
+from app.platform.dispatchers import *  # noqa: F401,F403

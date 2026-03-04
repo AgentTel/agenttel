@@ -1,0 +1,48 @@
+"""SLO Agent incident-budget correlation — extracted from SloAgent."""
+
+from __future__ import annotations
+
+
+def correlate_incidents_with_budgets(
+    incidents: list[dict], budgets: list[dict]
+) -> list[dict]:
+    """Match active incidents to SLO budgets by service where burn_rate > 1.0."""
+    correlations: list[dict] = []
+
+    # Build a lookup of budgets by service_name
+    budgets_by_service: dict[str, list[dict]] = {}
+    for b in budgets:
+        svc = str(b.get("service", ""))
+        if svc:
+            budgets_by_service.setdefault(svc, []).append(b)
+
+    for inc in incidents:
+        svc = str(inc.get("service_name", ""))
+        matching_budgets = budgets_by_service.get(svc, [])
+
+        for b in matching_budgets:
+            burn_rate = float(b.get("burn_rate", 0))
+            if burn_rate <= 1.0:
+                continue
+
+            budget_remaining = float(b.get("budget_remaining", 1.0))
+            # Estimate budget consumed during incident as proportional to
+            # how much burn_rate exceeds 1.0
+            estimated_consumed = round(
+                min((burn_rate - 1.0) / max(burn_rate, 0.01) * 100, 100.0), 1
+            )
+
+            correlations.append({
+                "incident_id": inc.get("id", ""),
+                "incident_title": inc.get("title", ""),
+                "incident_severity": inc.get("severity", ""),
+                "slo_id": str(b.get("slo_id", "")),
+                "slo_name": b.get("slo_name", ""),
+                "service": svc,
+                "operation": b.get("operation", ""),
+                "burn_rate_during_incident": burn_rate,
+                "budget_remaining": budget_remaining,
+                "estimated_budget_consumed_pct": estimated_consumed,
+            })
+
+    return correlations

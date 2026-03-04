@@ -1,0 +1,345 @@
+"""SLO, SLO Budget, and SLO Proposal CRUD repository."""
+
+from __future__ import annotations
+
+from datetime import datetime
+
+import aiosqlite
+
+from app.models.slo import SloBudget, SloDefinition, SloProposal, SloType
+
+# Allowed sort columns -- used to prevent SQL injection
+_SLO_SORT_COLUMNS = {"id", "name", "service_name", "slo_type", "target", "created_at"}
+_PROPOSAL_SORT_COLUMNS = {
+    "id", "service_name", "slo_type", "proposed_target", "created_at", "status",
+}
+
+
+def _order_clause(
+    allowed: set[str],
+    sort_by: str | None,
+    sort_order: str,
+    default_sort: str,
+) -> str:
+    if sort_by and sort_by in allowed:
+        direction = "ASC" if sort_order.lower() == "asc" else "DESC"
+        return f"ORDER BY {sort_by} {direction}"
+    return f"ORDER BY {default_sort}"
+
+
+class SloRepository:
+    """SLO, Budget, Proposal and Coverage CRUD operations."""
+
+    # ------------------------------------------------------------------
+    # SLOs
+    # ------------------------------------------------------------------
+
+    async def save_slo(self, db: aiosqlite.Connection, slo: SloDefinition) -> None:
+        await db.execute(
+            """INSERT INTO slos
+                 (id, name, service_name, operation_name, slo_type, target,
+                  window_days, created_at, created_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET
+                 name=excluded.name, target=excluded.target,
+                 window_days=excluded.window_days""",
+            (
+                slo.id,
+                slo.name,
+                slo.service_name,
+                slo.operation_name,
+                slo.slo_type.value,
+                slo.target,
+                slo.window_days,
+                slo.created_at.isoformat(),
+                slo.created_by,
+            ),
+        )
+        await db.commit()
+
+    async def get_slo(
+        self, db: aiosqlite.Connection, slo_id: str
+    ) -> SloDefinition | None:
+        async with db.execute("SELECT * FROM slos WHERE id = ?", (slo_id,)) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        return self._row_to_slo(row)
+
+    async def list_slos(
+        self,
+        db: aiosqlite.Connection,
+        service_name: str | None = None,
+        *,
+        slo_type: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        sort_by: str | None = None,
+        sort_order: str = "desc",
+    ) -> list[SloDefinition]:
+        where_parts: list[str] = []
+        params: list[object] = []
+        if service_name:
+            where_parts.append("service_name = ?")
+            params.append(service_name)
+        if slo_type:
+            where_parts.append("slo_type = ?")
+            params.append(slo_type)
+        where_clause = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        order = _order_clause(_SLO_SORT_COLUMNS, sort_by, sort_order, "created_at ASC")
+        sql = f"SELECT * FROM slos {where_clause} {order}"
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
+        async with db.execute(sql, params) as cur:
+            rows = await cur.fetchall()
+        return [self._row_to_slo(r) for r in rows]
+
+    async def count_slos(
+        self,
+        db: aiosqlite.Connection,
+        *,
+        service_name: str | None = None,
+        slo_type: str | None = None,
+    ) -> int:
+        where_parts: list[str] = []
+        params: list[object] = []
+        if service_name:
+            where_parts.append("service_name = ?")
+            params.append(service_name)
+        if slo_type:
+            where_parts.append("slo_type = ?")
+            params.append(slo_type)
+        where_clause = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        sql = f"SELECT COUNT(*) FROM slos {where_clause}"
+        async with db.execute(sql, params) as cur:
+            row = await cur.fetchone()
+        return row[0] if row else 0
+
+    def _row_to_slo(self, r: aiosqlite.Row) -> SloDefinition:
+        return SloDefinition(
+            id=r["id"],
+            name=r["name"],
+            service_name=r["service_name"],
+            operation_name=r["operation_name"],
+            slo_type=SloType(r["slo_type"]),
+            target=r["target"],
+            window_days=r["window_days"],
+            created_at=datetime.fromisoformat(r["created_at"]),
+            created_by=r["created_by"],
+        )
+
+    # ------------------------------------------------------------------
+    # SLO Budgets
+    # ------------------------------------------------------------------
+
+    async def save_slo_budget(
+        self, db: aiosqlite.Connection, budget: SloBudget
+    ) -> None:
+        await db.execute(
+            """INSERT INTO slo_budgets
+                 (slo_id, budget_remaining, burn_rate, budget_minutes_remaining, computed_at)
+               VALUES (?, ?, ?, ?, ?)
+               ON CONFLICT(slo_id) DO UPDATE SET
+                 budget_remaining=excluded.budget_remaining,
+                 burn_rate=excluded.burn_rate,
+                 budget_minutes_remaining=excluded.budget_minutes_remaining,
+                 computed_at=excluded.computed_at""",
+            (
+                budget.slo_id,
+                budget.budget_remaining,
+                budget.burn_rate,
+                budget.budget_minutes_remaining,
+                budget.computed_at.isoformat(),
+            ),
+        )
+        await db.commit()
+
+    async def get_slo_budget(
+        self, db: aiosqlite.Connection, slo_id: str
+    ) -> SloBudget | None:
+        async with db.execute(
+            "SELECT * FROM slo_budgets WHERE slo_id = ?", (slo_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        return SloBudget(
+            slo_id=row["slo_id"],
+            budget_remaining=row["budget_remaining"],
+            burn_rate=row["burn_rate"],
+            budget_minutes_remaining=row["budget_minutes_remaining"],
+            computed_at=datetime.fromisoformat(row["computed_at"]),
+        )
+
+    async def get_all_slo_budgets(
+        self, db: aiosqlite.Connection
+    ) -> dict[str, SloBudget]:
+        """Fetch ALL SLO budgets in a single query.
+
+        Returns a dict keyed by slo_id for O(1) lookups.
+        """
+        async with db.execute("SELECT * FROM slo_budgets") as cur:
+            rows = await cur.fetchall()
+        return {
+            row["slo_id"]: SloBudget(
+                slo_id=row["slo_id"],
+                budget_remaining=row["budget_remaining"],
+                burn_rate=row["burn_rate"],
+                budget_minutes_remaining=row["budget_minutes_remaining"],
+                computed_at=datetime.fromisoformat(row["computed_at"]),
+            )
+            for row in rows
+        }
+
+    # ------------------------------------------------------------------
+    # SLO Proposals
+    # ------------------------------------------------------------------
+
+    async def save_slo_proposal(
+        self, db: aiosqlite.Connection, proposal: SloProposal
+    ) -> None:
+        await db.execute(
+            """INSERT INTO slo_proposals
+                 (id, agent_id, service_name, operation_name, slo_type,
+                  proposed_target, reasoning, observed_baseline, headroom_pct,
+                  created_at, status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET
+                 status=excluded.status, reasoning=excluded.reasoning""",
+            (
+                proposal.id,
+                proposal.agent_id,
+                proposal.service_name,
+                proposal.operation_name,
+                proposal.slo_type.value,
+                proposal.proposed_target,
+                proposal.reasoning,
+                proposal.observed_baseline,
+                proposal.headroom_pct,
+                proposal.created_at.isoformat(),
+                proposal.status,
+            ),
+        )
+        await db.commit()
+
+    async def list_slo_proposals(
+        self,
+        db: aiosqlite.Connection,
+        status: str | None = None,
+        *,
+        limit: int | None = None,
+        offset: int = 0,
+        sort_by: str | None = None,
+        sort_order: str = "desc",
+    ) -> list[SloProposal]:
+        where_parts: list[str] = []
+        params: list[object] = []
+        if status:
+            where_parts.append("status = ?")
+            params.append(status)
+        where_clause = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        order = _order_clause(
+            _PROPOSAL_SORT_COLUMNS, sort_by, sort_order, "created_at DESC"
+        )
+        sql = f"SELECT * FROM slo_proposals {where_clause} {order}"
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
+        async with db.execute(sql, params) as cur:
+            rows = await cur.fetchall()
+        return [self._row_to_proposal(r) for r in rows]
+
+    async def count_slo_proposals(
+        self, db: aiosqlite.Connection, *, status: str | None = None
+    ) -> int:
+        where_parts: list[str] = []
+        params: list[object] = []
+        if status:
+            where_parts.append("status = ?")
+            params.append(status)
+        where_clause = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        sql = f"SELECT COUNT(*) FROM slo_proposals {where_clause}"
+        async with db.execute(sql, params) as cur:
+            row = await cur.fetchone()
+        return row[0] if row else 0
+
+    async def get_slo_proposal(
+        self, db: aiosqlite.Connection, proposal_id: str
+    ) -> SloProposal | None:
+        async with db.execute(
+            "SELECT * FROM slo_proposals WHERE id = ?", (proposal_id,)
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        return self._row_to_proposal(row)
+
+    def _row_to_proposal(self, r: aiosqlite.Row) -> SloProposal:
+        return SloProposal(
+            id=r["id"],
+            agent_id=r["agent_id"],
+            service_name=r["service_name"],
+            operation_name=r["operation_name"],
+            slo_type=SloType(r["slo_type"]),
+            proposed_target=r["proposed_target"],
+            reasoning=r["reasoning"],
+            observed_baseline=r["observed_baseline"],
+            headroom_pct=r["headroom_pct"],
+            created_at=datetime.fromisoformat(r["created_at"]),
+            status=r["status"],
+        )
+
+    # ------------------------------------------------------------------
+    # SLO Coverage Map (for agent insights)
+    # ------------------------------------------------------------------
+
+    async def get_slo_coverage_map(self, db: aiosqlite.Connection) -> list[dict]:
+        """Return per-operation SLO coverage with metrics.
+
+        LEFT JOINs operations -> services -> slos to show which operations
+        have availability and/or latency SLOs.
+        """
+        sql = """
+            SELECT
+                o.service_name,
+                s.tier,
+                o.name AS operation_name,
+                o.latency_p50_ms,
+                o.latency_p99_ms,
+                o.error_rate,
+                o.throughput_rpm,
+                MAX(CASE WHEN sl.slo_type = 'availability' THEN sl.id END) AS avail_slo_id,
+                MAX(CASE WHEN sl.slo_type = 'availability' THEN sl.target END) AS avail_target,
+                MAX(CASE WHEN sl.slo_type = 'latency' THEN sl.id END) AS lat_slo_id,
+                MAX(CASE WHEN sl.slo_type = 'latency' THEN sl.target END) AS lat_target
+            FROM operations o
+            JOIN services s ON o.service_name = s.name
+            LEFT JOIN slos sl
+                ON sl.service_name = o.service_name
+                AND sl.operation_name = o.name
+            GROUP BY o.service_name, o.name
+            ORDER BY
+                CASE s.tier WHEN 'critical' THEN 1
+                            WHEN 'standard' THEN 2
+                            ELSE 3 END,
+                o.service_name, o.name
+        """
+        async with db.execute(sql) as cur:
+            rows = await cur.fetchall()
+        return [
+            {
+                "service_name": r["service_name"],
+                "tier": r["tier"],
+                "operation_name": r["operation_name"],
+                "latency_p50_ms": r["latency_p50_ms"],
+                "latency_p99_ms": r["latency_p99_ms"],
+                "error_rate": r["error_rate"],
+                "throughput_rpm": r["throughput_rpm"],
+                "avail_slo_id": r["avail_slo_id"],
+                "avail_target": r["avail_target"],
+                "lat_slo_id": r["lat_slo_id"],
+                "lat_target": r["lat_target"],
+            }
+            for r in rows
+        ]

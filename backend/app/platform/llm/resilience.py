@@ -1,0 +1,308 @@
+"""Production-grade resilience layer for LLM providers.
+
+Implements retry with exponential backoff, circuit breaker, timeout,
+fallback, cost tracking, and observability metrics.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import enum
+import logging
+import random
+import time
+from dataclasses import dataclass
+
+from app.platform.llm.base import LLMProvider, LLMResponse
+
+logger = logging.getLogger(__name__)
+
+
+# ---------------------------------------------------------------------------
+# Configuration
+# ---------------------------------------------------------------------------
+
+@dataclass(frozen=True)
+class ResilienceConfig:
+    """Tunable knobs for the resilience wrapper."""
+
+    max_retries: int = 3
+    base_delay: float = 1.0  # seconds
+    max_delay: float = 10.0  # seconds
+    timeout_seconds: float = 30.0
+    circuit_breaker_threshold: int = 5  # consecutive failures before OPEN
+    circuit_breaker_reset_seconds: float = 60.0  # time in OPEN before HALF_OPEN
+
+
+# ---------------------------------------------------------------------------
+# Circuit Breaker
+# ---------------------------------------------------------------------------
+
+class CircuitState(enum.Enum):
+    CLOSED = "closed"
+    OPEN = "open"
+    HALF_OPEN = "half_open"
+
+
+class CircuitBreakerOpenError(Exception):
+    """Raised when the circuit breaker is open and rejects a call."""
+
+
+class CircuitBreaker:
+    """Circuit breaker pattern for LLM calls.
+
+    State machine:
+        CLOSED  --[failure_threshold reached]--> OPEN
+        OPEN    --[reset_timeout elapsed]------> HALF_OPEN
+        HALF_OPEN --[success]-------------------> CLOSED
+        HALF_OPEN --[failure]-------------------> OPEN
+    """
+
+    def __init__(
+        self,
+        failure_threshold: int = 5,
+        reset_timeout_seconds: float = 60.0,
+    ) -> None:
+        self._failure_threshold = failure_threshold
+        self._reset_timeout = reset_timeout_seconds
+
+        self._state = CircuitState.CLOSED
+        self._consecutive_failures: int = 0
+        self._last_failure_time: float = 0.0
+
+    # -- Public properties ---------------------------------------------------
+
+    @property
+    def state(self) -> CircuitState:
+        """Return the *effective* state, transitioning OPEN -> HALF_OPEN if
+        the reset timeout has elapsed."""
+        if self._state is CircuitState.OPEN:
+            elapsed = time.monotonic() - self._last_failure_time
+            if elapsed >= self._reset_timeout:
+                self._state = CircuitState.HALF_OPEN
+        return self._state
+
+    @property
+    def consecutive_failures(self) -> int:
+        return self._consecutive_failures
+
+    # -- State transitions ---------------------------------------------------
+
+    def before_call(self) -> None:
+        """Check whether a call is allowed.  Raises if the circuit is OPEN."""
+        current = self.state  # may transition OPEN -> HALF_OPEN
+        if current is CircuitState.OPEN:
+            raise CircuitBreakerOpenError(
+                f"Circuit breaker is OPEN after {self._consecutive_failures} "
+                f"consecutive failures"
+            )
+        # CLOSED and HALF_OPEN both allow the call through.
+
+    def on_success(self) -> None:
+        """Record a successful call."""
+        if self._state is CircuitState.HALF_OPEN:
+            logger.info("Circuit breaker: HALF_OPEN -> CLOSED (success)")
+        self._consecutive_failures = 0
+        self._state = CircuitState.CLOSED
+
+    def on_failure(self) -> None:
+        """Record a failed call."""
+        self._consecutive_failures += 1
+        self._last_failure_time = time.monotonic()
+
+        if self._state is CircuitState.HALF_OPEN:
+            logger.warning("Circuit breaker: HALF_OPEN -> OPEN (failure during probe)")
+            self._state = CircuitState.OPEN
+        elif self._consecutive_failures >= self._failure_threshold:
+            logger.warning(
+                "Circuit breaker: CLOSED -> OPEN after %d consecutive failures",
+                self._consecutive_failures,
+            )
+            self._state = CircuitState.OPEN
+
+    def reset(self) -> None:
+        """Hard-reset (mainly for tests)."""
+        self._state = CircuitState.CLOSED
+        self._consecutive_failures = 0
+        self._last_failure_time = 0.0
+
+
+# ---------------------------------------------------------------------------
+# Metrics
+# ---------------------------------------------------------------------------
+
+@dataclass
+class ResilienceMetrics:
+    """Observable counters for the resilient provider."""
+
+    total_calls: int = 0
+    successful_calls: int = 0
+    failed_calls: int = 0
+    total_latency_ms: float = 0.0
+    circuit_breaker_trips: int = 0
+    fallback_calls: int = 0
+    total_retries: int = 0
+    total_input_tokens: int = 0
+    total_output_tokens: int = 0
+
+
+# ---------------------------------------------------------------------------
+# Resilient Provider
+# ---------------------------------------------------------------------------
+
+class ResilientLLMProvider(LLMProvider):
+    """Production-grade LLM provider with retry, timeout, circuit breaker,
+    fallback, cost tracking, and observability metrics.
+
+    Wraps any concrete ``LLMProvider`` and exposes the same interface.
+    """
+
+    def __init__(
+        self,
+        primary: LLMProvider,
+        fallback: LLMProvider | None = None,
+        config: ResilienceConfig | None = None,
+    ) -> None:
+        self._primary = primary
+        self._fallback = fallback
+        self._config = config or ResilienceConfig()
+
+        self._circuit_breaker = CircuitBreaker(
+            failure_threshold=self._config.circuit_breaker_threshold,
+            reset_timeout_seconds=self._config.circuit_breaker_reset_seconds,
+        )
+        self._metrics = ResilienceMetrics()
+
+    # -- Public accessors ----------------------------------------------------
+
+    @property
+    def circuit_breaker(self) -> CircuitBreaker:
+        return self._circuit_breaker
+
+    @property
+    def metrics(self) -> ResilienceMetrics:
+        return self._metrics
+
+    # -- LLMProvider interface -----------------------------------------------
+
+    async def complete(
+        self,
+        system_prompt: str,
+        user_message: str,
+        max_tokens: int = 2048,
+        temperature: float = 0.3,
+    ) -> LLMResponse:
+        async def _call(provider: LLMProvider) -> LLMResponse:
+            return await provider.complete(
+                system_prompt, user_message, max_tokens, temperature
+            )
+
+        return await self._execute_with_resilience(_call)
+
+    async def analyze(
+        self,
+        system_prompt: str,
+        data: dict[str, object],
+        question: str,
+        max_tokens: int = 2048,
+    ) -> LLMResponse:
+        async def _call(provider: LLMProvider) -> LLMResponse:
+            return await provider.analyze(system_prompt, data, question, max_tokens)
+
+        return await self._execute_with_resilience(_call)
+
+    # -- Internal resilience logic ------------------------------------------
+
+    async def _execute_with_resilience(
+        self,
+        call_fn,  # async callable: (LLMProvider) -> LLMResponse
+    ) -> LLMResponse:
+        """Orchestrates retry, timeout, circuit breaker, fallback, and metrics."""
+        self._metrics.total_calls += 1
+        start = time.monotonic()
+
+        # Try the primary provider with retries
+        last_exception: Exception | None = None
+        for attempt in range(1, self._config.max_retries + 1):
+            try:
+                self._circuit_breaker.before_call()
+            except CircuitBreakerOpenError:
+                last_exception = CircuitBreakerOpenError("Circuit breaker is OPEN")
+                break
+
+            try:
+                response = await asyncio.wait_for(
+                    call_fn(self._primary),
+                    timeout=self._config.timeout_seconds,
+                )
+                # Success
+                self._circuit_breaker.on_success()
+                elapsed_ms = (time.monotonic() - start) * 1000
+                response.latency_ms = elapsed_ms
+
+                self._metrics.successful_calls += 1
+                self._metrics.total_latency_ms += elapsed_ms
+                self._metrics.total_input_tokens += response.usage.get("input_tokens", 0)
+                self._metrics.total_output_tokens += response.usage.get("output_tokens", 0)
+                return response
+
+            except Exception as exc:
+                self._circuit_breaker.on_failure()
+                last_exception = exc
+
+                if self._circuit_breaker.state is CircuitState.OPEN:
+                    self._metrics.circuit_breaker_trips += 1
+                    break
+
+                # Retry with exponential backoff + jitter (skip sleep on last attempt)
+                if attempt < self._config.max_retries:
+                    self._metrics.total_retries += 1
+                    delay = min(
+                        self._config.base_delay * (2 ** (attempt - 1)),
+                        self._config.max_delay,
+                    )
+                    jitter = random.uniform(0, delay * 0.5)
+                    logger.warning(
+                        "LLM call attempt %d/%d failed (%s), retrying in %.2fs",
+                        attempt,
+                        self._config.max_retries,
+                        type(exc).__name__,
+                        delay + jitter,
+                    )
+                    await asyncio.sleep(delay + jitter)
+                else:
+                    # Last attempt exhausted
+                    logger.error(
+                        "LLM call failed after %d attempts: %s",
+                        self._config.max_retries,
+                        exc,
+                    )
+
+        # Primary exhausted — try fallback if available
+        if self._fallback is not None:
+            self._metrics.fallback_calls += 1
+            logger.info("Attempting fallback LLM provider")
+            try:
+                response = await asyncio.wait_for(
+                    call_fn(self._fallback),
+                    timeout=self._config.timeout_seconds,
+                )
+                elapsed_ms = (time.monotonic() - start) * 1000
+                response.latency_ms = elapsed_ms
+
+                self._metrics.successful_calls += 1
+                self._metrics.total_latency_ms += elapsed_ms
+                self._metrics.total_input_tokens += response.usage.get("input_tokens", 0)
+                self._metrics.total_output_tokens += response.usage.get("output_tokens", 0)
+                return response
+            except Exception as fallback_exc:
+                logger.error("Fallback LLM provider also failed: %s", fallback_exc)
+                last_exception = fallback_exc
+
+        # Everything failed
+        elapsed_ms = (time.monotonic() - start) * 1000
+        self._metrics.failed_calls += 1
+        self._metrics.total_latency_ms += elapsed_ms
+        raise RuntimeError(
+            f"All LLM providers exhausted after retries and fallback: {last_exception}"
+        ) from last_exception
