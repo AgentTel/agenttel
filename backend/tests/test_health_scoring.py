@@ -559,7 +559,7 @@ class TestHealthAPI:
         resp = await client.get("/api/health/services")
         assert resp.status_code == 200
         data = resp.json()
-        assert data["data"] == {}
+        assert data["data"] == []
 
     @pytest.mark.asyncio
     async def test_get_all_services(self, client):
@@ -567,9 +567,10 @@ class TestHealthAPI:
         await _create_operation("svc-a", "op1")
         resp = await client.get("/api/health/services")
         assert resp.status_code == 200
-        data = resp.json()
-        assert "svc-a" in data["data"]
-        assert "overall_score" in data["data"]["svc-a"]
+        items = resp.json()["data"]
+        assert isinstance(items, list)
+        assert any(hs["service_name"] == "svc-a" for hs in items)
+        assert "overall_score" in items[0]
 
     @pytest.mark.asyncio
     async def test_get_single_service(self, client):

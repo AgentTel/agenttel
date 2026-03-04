@@ -55,8 +55,20 @@ def _create_provider(name: str) -> LLMProvider | None:
     return None
 
 
+_provider: LLMProvider | None = None
+
+
 def get_provider() -> LLMProvider:
-    """Factory: returns a resilient LLM provider wrapping the configured backend."""
+    """Returns a shared resilient LLM provider (singleton).
+
+    All agents share one provider instance so they reuse the same HTTP client,
+    circuit breaker state, and retry logic.  Configured via LLM_API_KEY,
+    LLM_PROVIDER, and LLM_FALLBACK_PROVIDER env vars / settings.
+    """
+    global _provider
+    if _provider is not None:
+        return _provider
+
     from app.llm.resilience import ResilienceConfig, ResilientLLMProvider
 
     primary = _create_provider(settings.llm_provider)
@@ -78,4 +90,11 @@ def get_provider() -> LLMProvider:
         circuit_breaker_reset_seconds=settings.llm_circuit_breaker_reset_seconds,
     )
 
-    return ResilientLLMProvider(primary, fallback, config)
+    _provider = ResilientLLMProvider(primary, fallback, config)
+    return _provider
+
+
+def reset_provider() -> None:
+    """Clear the cached provider so the next get_provider() picks up new settings."""
+    global _provider
+    _provider = None

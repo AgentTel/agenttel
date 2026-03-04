@@ -23,13 +23,13 @@ export default function Card({
 }: Props) {
   const border = borderColor
     ? `border-${borderColor}`
-    : 'border-white/[0.06]'
+    : 'border-surface-200'
 
   return (
     <div
       className={`
-        bg-surface-800 rounded-lg border ${border} ${paddings[padding]}
-        ${hover ? 'hover:border-white/[0.12] transition-colors cursor-pointer' : ''}
+        bg-white rounded-lg border ${border} shadow-card ${paddings[padding]}
+        ${hover ? 'hover:border-surface-200 transition-colors cursor-pointer' : ''}
         ${className}
       `}
     >
@@ -47,5 +47,5 @@ export function CardHeader({ children, className = '' }: { children: ReactNode; 
 }
 
 export function CardTitle({ children }: { children: ReactNode }) {
-  return <h3 className="font-medium text-gray-100">{children}</h3>
+  return <h3 className="font-medium text-surface-800">{children}</h3>
 }

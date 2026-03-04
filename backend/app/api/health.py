@@ -19,7 +19,7 @@ router = APIRouter()
 async def all_service_health() -> dict:
     """Return health scores for all registered services."""
     scores = await health_scorer.compute_all_scores()
-    data = {name: hs.model_dump() for name, hs in scores.items()}
+    data = [hs.model_dump() for hs in scores.values()]
     return {"data": data, "error": None}
 
 

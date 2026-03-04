@@ -26,7 +26,7 @@ export default function AuditLog() {
         title="Audit Log"
         subtitle={`${entries.length} total actions recorded`}
         actions={
-          <div className="flex items-center gap-2 text-xs text-gray-500">
+          <div className="flex items-center gap-2 text-xs text-surface-500">
             <span className="w-2 h-2 rounded-full bg-green-400" />
             Live
           </div>
@@ -36,11 +36,11 @@ export default function AuditLog() {
       {/* Filters */}
       <div className="flex items-center gap-4">
         <div className="flex items-center gap-2">
-          <label className="text-xs text-gray-500">Agent:</label>
+          <label className="text-xs text-surface-500">Agent:</label>
           <select
             value={agentFilter}
             onChange={e => setAgentFilter(e.target.value)}
-            className="bg-surface-800 border border-white/[0.1] rounded-md px-3 py-1.5 text-sm text-gray-300 focus:outline-none focus:border-primary-500"
+            className="bg-white border border-surface-200 rounded-md px-3 py-1.5 text-sm text-surface-700 focus:outline-none focus:border-primary-600"
           >
             <option value="all">All agents</option>
             {agents.data?.map(a => (
@@ -49,11 +49,11 @@ export default function AuditLog() {
           </select>
         </div>
         <div className="flex items-center gap-2">
-          <label className="text-xs text-gray-500">Status:</label>
+          <label className="text-xs text-surface-500">Status:</label>
           <select
             value={statusFilter}
             onChange={e => setStatusFilter(e.target.value)}
-            className="bg-surface-800 border border-white/[0.1] rounded-md px-3 py-1.5 text-sm text-gray-300 focus:outline-none focus:border-primary-500"
+            className="bg-white border border-surface-200 rounded-md px-3 py-1.5 text-sm text-surface-700 focus:outline-none focus:border-primary-600"
           >
             <option value="all">All statuses</option>
             {uniqueStatuses.map(s => (
@@ -61,7 +61,7 @@ export default function AuditLog() {
             ))}
           </select>
         </div>
-        <span className="text-xs text-gray-600">
+        <span className="text-xs text-surface-400">
           Showing {filtered.length} of {entries.length}
         </span>
       </div>
@@ -73,12 +73,12 @@ export default function AuditLog() {
           <StatCard
             label="Executed"
             value={entries.filter(e => e.status === 'executed').length}
-            color="text-green-400"
+            color="text-green-700"
           />
           <StatCard
             label="Failed"
             value={entries.filter(e => e.status === 'failed').length}
-            color="text-red-400"
+            color="text-red-700"
           />
           <StatCard
             label="Agents Active"
@@ -96,7 +96,7 @@ export default function AuditLog() {
           description={entries.length > 0 ? 'No entries match the current filters.' : 'Start an agent to begin recording actions.'}
         />
       ) : (
-        <div className="bg-surface-800 rounded-lg border border-white/[0.06] p-6">
+        <div className="bg-white rounded-lg border border-surface-200 shadow-card p-6">
           <Timeline
             items={filtered.map(entry => ({
               id: entry.id,
@@ -118,9 +118,9 @@ export default function AuditLog() {
 
 function StatCard({ label, value, color }: { label: string; value: number; color?: string }) {
   return (
-    <div className="bg-surface-800 rounded-lg border border-white/[0.06] p-4">
-      <p className="text-xs text-gray-500 uppercase">{label}</p>
-      <p className={`text-2xl font-bold mt-1 ${color ?? 'text-gray-200'}`}>{value}</p>
+    <div className="bg-white rounded-lg border border-surface-200 shadow-card p-4">
+      <p className="text-xs text-surface-500 uppercase">{label}</p>
+      <p className={`text-2xl font-bold mt-1 ${color ?? 'text-surface-800'}`}>{value}</p>
     </div>
   )
 }
