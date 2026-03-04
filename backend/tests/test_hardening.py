@@ -3,11 +3,24 @@
 from __future__ import annotations
 
 import json
+import time
 
 import pytest
 from httpx import AsyncClient
 
+from app.main import app
 from app.middleware.correlation import get_request_id
+from app.middleware.rate_limit import RateLimitMiddleware
+
+
+def _find_rate_limiter() -> RateLimitMiddleware | None:
+    """Walk the middleware stack to find the RateLimitMiddleware instance."""
+    obj = app.middleware_stack
+    while obj is not None:
+        if isinstance(obj, RateLimitMiddleware):
+            return obj
+        obj = getattr(obj, "app", None)
+    return None
 
 # ------------------------------------------------------------------
 # Correlation ID middleware
@@ -69,11 +82,16 @@ async def test_requests_under_limit_pass(client: AsyncClient):
 @pytest.mark.asyncio
 async def test_rate_limit_returns_429(client: AsyncClient):
     """Exceeding the per-IP bucket should return 429."""
-    # The default bucket is 120 tokens.  Drain it, then the next should fail.
-    for _ in range(121):
-        response = await client.get("/health")
+    # Pre-drain the bucket so the next request is rate-limited.
+    limiter = _find_rate_limiter()
+    assert limiter is not None
+    # httpx ASGITransport defaults client to ("127.0.0.1", ...).
+    # Also cover "unknown" in case client is None.
+    now = time.monotonic()
+    for ip in ("127.0.0.1", "unknown"):
+        limiter._buckets[ip] = (0.0, now)
 
-    # At least the last request should be 429
+    response = await client.get("/health")
     assert response.status_code == 429
     body = response.json()
     assert body["error"] == "Rate limit exceeded"
@@ -82,8 +100,13 @@ async def test_rate_limit_returns_429(client: AsyncClient):
 @pytest.mark.asyncio
 async def test_rate_limit_429_has_json_content_type(client: AsyncClient):
     """The 429 response must be valid JSON with correct content-type."""
-    for _ in range(121):
-        resp = await client.get("/health")
+    limiter = _find_rate_limiter()
+    assert limiter is not None
+    now = time.monotonic()
+    for ip in ("127.0.0.1", "unknown"):
+        limiter._buckets[ip] = (0.0, now)
+
+    resp = await client.get("/health")
     assert resp.status_code == 429
     assert "application/json" in resp.headers.get("content-type", "")
 

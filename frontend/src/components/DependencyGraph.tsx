@@ -57,8 +57,8 @@ export default function DependencyGraph({ services }: Props) {
   })
 
   return (
-    <div className="bg-surface-800 rounded-lg border border-white/[0.06] p-4 overflow-x-auto">
-      <p className="text-xs text-gray-500 mb-3 uppercase tracking-wider font-medium">Service Dependency Map</p>
+    <div className="bg-white rounded-lg border border-surface-200 shadow-card p-4 overflow-x-auto">
+      <p className="text-xs text-surface-500 mb-3 uppercase tracking-wider font-medium">Service Dependency Map</p>
       <svg
         width={totalW}
         height={svgH}
@@ -118,13 +118,13 @@ export default function DependencyGraph({ services }: Props) {
                 width={boxW}
                 height={boxH}
                 rx={8}
-                fill="#1e293b"
-                stroke="#334155"
+                fill="#ffffff"
+                stroke="#e2e8f0"
                 strokeWidth={1}
               />
               <foreignObject x={x} y={y} width={boxW} height={boxH}>
                 <div className="flex flex-col items-center justify-center h-full px-2">
-                  <span className="text-sm font-medium text-gray-100 truncate max-w-full">
+                  <span className="text-sm font-medium text-surface-800 truncate max-w-full">
                     {svc.name}
                   </span>
                   <div className="mt-1">

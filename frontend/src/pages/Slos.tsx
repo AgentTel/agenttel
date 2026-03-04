@@ -35,7 +35,7 @@ export default function Slos() {
         <section>
           <div className="flex items-center gap-2 mb-3">
             <h2 className="text-lg font-medium">Agent Proposals</h2>
-            <span className="text-xs bg-yellow-500/15 text-yellow-400 px-2 py-0.5 rounded-full">
+            <span className="text-xs bg-amber-50 text-amber-700 px-2 py-0.5 rounded-full">
               {proposals.data.filter(p => p.status === 'pending').length} pending
             </span>
           </div>
@@ -43,19 +43,19 @@ export default function Slos() {
             {proposals.data.map(p => (
               <div
                 key={p.id}
-                className="bg-surface-800 rounded-lg border border-yellow-500/20 p-4"
+                className="bg-white rounded-lg border border-amber-200 shadow-card p-4"
               >
                 <div className="flex items-center justify-between mb-2">
                   <div className="flex items-center gap-2">
                     <StatusBadge variant="info" label={p.slo_type} />
-                    <span className="text-sm text-gray-200">
+                    <span className="text-sm text-surface-800">
                       {p.service_name} / {p.operation_name}
                     </span>
                   </div>
                   <StatusBadge variant={p.status as 'pending' | 'approved' | 'rejected'} />
                 </div>
-                <p className="text-sm text-gray-400">{p.reasoning}</p>
-                <div className="flex gap-4 mt-2 text-xs text-gray-500">
+                <p className="text-sm text-surface-600">{p.reasoning}</p>
+                <div className="flex gap-4 mt-2 text-xs text-surface-500">
                   <span>
                     Target: {p.slo_type === 'availability'
                       ? `${(p.proposed_target * 100).toFixed(2)}%`
@@ -97,32 +97,32 @@ function SloCard({ slo }: { slo: { id: string; name: string; service_name: strin
   const sparkColor = burnRate > 2 ? '#f87171' : burnRate > 1 ? '#facc15' : '#3b82f6'
 
   return (
-    <div className="bg-surface-800 rounded-lg border border-white/[0.06] p-4">
+    <div className="bg-white rounded-lg border border-surface-200 shadow-card p-4">
       <div className="flex justify-between items-start mb-3">
         <div>
-          <h3 className="font-medium text-gray-100">{slo.name}</h3>
-          <p className="text-xs text-gray-500 mt-0.5">{slo.service_name}</p>
+          <h3 className="font-medium text-surface-800">{slo.name}</h3>
+          <p className="text-xs text-surface-500 mt-0.5">{slo.service_name}</p>
         </div>
         <StatusBadge variant="info" label={slo.slo_type} />
       </div>
 
       <div className="grid grid-cols-3 gap-3 mb-3">
         <div>
-          <p className="text-xs text-gray-500">Target</p>
-          <p className="text-sm font-medium text-gray-100">
+          <p className="text-xs text-surface-500">Target</p>
+          <p className="text-sm font-medium text-surface-800">
             {slo.slo_type === 'availability'
               ? `${(slo.target * 100).toFixed(2)}%`
               : `${slo.target}ms`}
           </p>
         </div>
         <div>
-          <p className="text-xs text-gray-500">Window</p>
-          <p className="text-sm font-medium text-gray-100">{slo.window_days}d</p>
+          <p className="text-xs text-surface-500">Window</p>
+          <p className="text-sm font-medium text-surface-800">{slo.window_days}d</p>
         </div>
         <div>
-          <p className="text-xs text-gray-500">Burn Rate</p>
+          <p className="text-xs text-surface-500">Burn Rate</p>
           <div className="flex items-center gap-2">
-            <p className={`text-sm font-medium ${burnRate > 2 ? 'text-red-400' : burnRate > 1 ? 'text-yellow-400' : 'text-gray-100'}`}>
+            <p className={`text-sm font-medium ${burnRate > 2 ? 'text-red-700' : burnRate > 1 ? 'text-amber-700' : 'text-surface-800'}`}>
               {burnRate.toFixed(2)}x
             </p>
             <Sparkline data={trendData} color={sparkColor} width={72} height={24} />

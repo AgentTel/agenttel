@@ -13,7 +13,10 @@ export function useStartAgent() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (id: string) => api.startAgent(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['agents'] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['agents'] })
+      qc.invalidateQueries({ queryKey: ['agent-insights'] })
+    },
   })
 }
 
@@ -21,6 +24,9 @@ export function useStopAgent() {
   const qc = useQueryClient()
   return useMutation({
     mutationFn: (id: string) => api.stopAgent(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['agents'] }),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['agents'] })
+      qc.invalidateQueries({ queryKey: ['agent-insights'] })
+    },
   })
 }

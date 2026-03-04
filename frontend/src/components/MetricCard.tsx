@@ -5,6 +5,7 @@ interface Props {
   color?: string
   trend?: 'up' | 'down' | 'flat'
   trendLabel?: string
+  accent?: 'blue' | 'green' | 'red' | 'amber' | 'purple'
 }
 
 const trendIcons = {
@@ -14,24 +15,32 @@ const trendIcons = {
 }
 
 const trendColors = {
-  up: 'text-red-400',
-  down: 'text-green-400',
-  flat: 'text-gray-500',
+  up: 'text-red-700',
+  down: 'text-green-700',
+  flat: 'text-surface-500',
 }
 
-export default function MetricCard({ label, value, subtitle, color, trend, trendLabel }: Props) {
+const accentStyles = {
+  blue: 'border-l-primary-500 bg-primary-50/40',
+  green: 'border-l-green-500 bg-green-50/40',
+  red: 'border-l-red-500 bg-red-50/40',
+  amber: 'border-l-amber-500 bg-amber-50/40',
+  purple: 'border-l-purple-500 bg-purple-50/40',
+}
+
+export default function MetricCard({ label, value, subtitle, color, trend, trendLabel, accent }: Props) {
   return (
-    <div className="bg-surface-800 rounded-lg border border-white/[0.06] p-4">
-      <p className="text-sm text-gray-400">{label}</p>
-      <div className="flex items-baseline gap-2 mt-1">
-        <p className={`text-2xl font-semibold ${color ?? 'text-white'}`}>{value}</p>
+    <div className={`rounded-lg border shadow-card p-4 border-l-4 ${accent ? accentStyles[accent] : 'bg-white border-surface-200 border-l-surface-200'}`}>
+      <p className="text-xs font-medium text-surface-500 uppercase tracking-wide">{label}</p>
+      <div className="flex items-baseline gap-2 mt-1.5">
+        <p className={`text-2xl font-bold ${color ?? 'text-surface-900'}`}>{value}</p>
         {trend && (
           <span className={`text-sm ${trendColors[trend]}`}>
             {trendIcons[trend]} {trendLabel}
           </span>
         )}
       </div>
-      {subtitle && <p className="text-xs text-gray-500 mt-1">{subtitle}</p>}
+      {subtitle && <p className="text-xs text-surface-500 mt-1">{subtitle}</p>}
     </div>
   )
 }

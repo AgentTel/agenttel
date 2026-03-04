@@ -1,35 +1,43 @@
 const variants = {
   // Agent status
-  running: 'bg-green-500/15 text-green-400 border-green-500/20',
-  idle: 'bg-yellow-500/15 text-yellow-400 border-yellow-500/20',
-  stopped: 'bg-gray-500/15 text-gray-400 border-gray-500/20',
-  error: 'bg-red-500/15 text-red-400 border-red-500/20',
+  running: 'bg-green-50 text-green-700 border-green-200',
+  idle: 'bg-amber-50 text-amber-700 border-amber-200',
+  stopped: 'bg-gray-100 text-gray-600 border-gray-200',
+  error: 'bg-red-50 text-red-700 border-red-200',
 
   // Severity
-  critical: 'bg-red-500/15 text-red-400 border-red-500/20',
-  high: 'bg-orange-500/15 text-orange-400 border-orange-500/20',
-  medium: 'bg-yellow-500/15 text-yellow-400 border-yellow-500/20',
-  low: 'bg-blue-500/15 text-blue-400 border-blue-500/20',
+  critical: 'bg-red-50 text-red-700 border-red-200',
+  high: 'bg-orange-50 text-orange-700 border-orange-200',
+  medium: 'bg-amber-50 text-amber-700 border-amber-200',
+  low: 'bg-blue-50 text-blue-700 border-blue-200',
 
   // Approval / SLO
-  pending: 'bg-yellow-500/15 text-yellow-400 border-yellow-500/20',
-  approved: 'bg-green-500/15 text-green-400 border-green-500/20',
-  rejected: 'bg-red-500/15 text-red-400 border-red-500/20',
+  pending: 'bg-amber-50 text-amber-700 border-amber-200',
+  approved: 'bg-green-50 text-green-700 border-green-200',
+  rejected: 'bg-red-50 text-red-700 border-red-200',
 
   // Incident status
-  active: 'bg-red-500/15 text-red-400 border-red-500/20',
-  mitigated: 'bg-yellow-500/15 text-yellow-400 border-yellow-500/20',
-  resolved: 'bg-green-500/15 text-green-400 border-green-500/20',
+  active: 'bg-red-50 text-red-700 border-red-200',
+  mitigated: 'bg-amber-50 text-amber-700 border-amber-200',
+  resolved: 'bg-green-50 text-green-700 border-green-200',
 
   // Health
-  healthy: 'bg-green-500/15 text-green-400 border-green-500/20',
-  warning: 'bg-yellow-500/15 text-yellow-400 border-yellow-500/20',
-  degraded: 'bg-red-500/15 text-red-400 border-red-500/20',
-  unknown: 'bg-gray-500/15 text-gray-400 border-gray-500/20',
+  healthy: 'bg-green-50 text-green-700 border-green-200',
+  warning: 'bg-amber-50 text-amber-700 border-amber-200',
+  degraded: 'bg-red-50 text-red-700 border-red-200',
+  unknown: 'bg-gray-100 text-gray-600 border-gray-200',
 
   // Generic
-  info: 'bg-blue-500/15 text-blue-400 border-blue-500/20',
-  success: 'bg-green-500/15 text-green-400 border-green-500/20',
+  info: 'bg-blue-50 text-blue-700 border-blue-200',
+  success: 'bg-green-50 text-green-700 border-green-200',
+
+  // Service tiers
+  background: 'bg-gray-100 text-gray-600 border-gray-200',
+  standard: 'bg-blue-50 text-blue-700 border-blue-200',
+
+  // SLO types
+  availability: 'bg-emerald-50 text-emerald-700 border-emerald-200',
+  latency: 'bg-violet-50 text-violet-700 border-violet-200',
 } as const
 
 type Variant = keyof typeof variants
@@ -50,7 +58,7 @@ export default function StatusBadge({ variant, label, dot = false, size = 'sm' }
     return (
       <span className="inline-flex items-center gap-1.5">
         <span className={`w-2 h-2 rounded-full ${dotColor}`} />
-        <span className={`text-${size === 'sm' ? 'xs' : 'sm'} text-gray-300`}>{text}</span>
+        <span className={`text-${size === 'sm' ? 'xs' : 'sm'} text-surface-700`}>{text}</span>
       </span>
     )
   }

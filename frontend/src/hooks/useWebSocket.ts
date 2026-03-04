@@ -54,6 +54,9 @@ export function useWebSocket() {
             qc.invalidateQueries({ queryKey: ['slos'] })
             qc.invalidateQueries({ queryKey: ['proposals'] })
           }
+          if (eventType === 'budget_impact_detected' || eventType === 'target_recommendation' || eventType === 'slo_risk_warning' || eventType === 'slo_report_generated') {
+            qc.invalidateQueries({ queryKey: ['agent-insights'] })
+          }
           if (eventType.startsWith('service') || eventType === 'operation_discovered') {
             qc.invalidateQueries({ queryKey: ['services'] })
           }
