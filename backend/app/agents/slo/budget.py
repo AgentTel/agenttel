@@ -30,8 +30,11 @@ def compute_budget(
         p99 = metrics.get("latency_p99_ms", 0.0)
         burn_rate = p99 / slo.target if slo.target > 0 else 0.0
 
-    budget_consumed = burn_rate * elapsed_fraction
-    budget_remaining = max(0.0, min(1.0, 1.0 - budget_consumed))
+    if slo.slo_type == SloType.AVAILABILITY:
+        budget_consumed = burn_rate * elapsed_fraction
+        budget_remaining = max(0.0, min(1.0, 1.0 - budget_consumed))
+    else:
+        budget_remaining = 1.0 if burn_rate <= 1.0 else max(0.0, 1.0 - (burn_rate - 1.0))
 
     # Minutes remaining only meaningful for availability SLOs
     if slo.slo_type == SloType.AVAILABILITY:
