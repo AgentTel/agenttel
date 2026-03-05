@@ -8,7 +8,8 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from app.agents.slo_agent import SloAgent
+from app.agents.slo import SloAgent
+from app.agents.slo.budget import compute_budget
 from app.data.storage import storage
 from app.llm.base import LLMResponse
 from app.models.agent import AgentStatus
@@ -144,7 +145,7 @@ async def test_reason_proposes_slos_via_llm():
     mock_llm = AsyncMock()
     mock_llm.analyze = AsyncMock(return_value=_make_llm_response(llm_proposals))
 
-    with patch("app.agents.slo_agent.get_provider", return_value=mock_llm):
+    with patch("app.agents.slo.agent.get_provider", return_value=mock_llm):
         analysis = await agent.reason(obs)
 
     assert "proposals" in analysis
@@ -162,7 +163,7 @@ async def test_reason_falls_back_to_heuristics_when_llm_fails():
     mock_llm = AsyncMock()
     mock_llm.analyze = AsyncMock(side_effect=Exception("LLM unavailable"))
 
-    with patch("app.agents.slo_agent.get_provider", return_value=mock_llm):
+    with patch("app.agents.slo.agent.get_provider", return_value=mock_llm):
         analysis = await agent.reason(obs)
 
     assert "proposals" in analysis
@@ -193,7 +194,7 @@ async def test_reason_skips_covered_operations():
     mock_llm = AsyncMock()
     mock_llm.analyze = AsyncMock(return_value=_make_llm_response([]))
 
-    with patch("app.agents.slo_agent.get_provider", return_value=mock_llm):
+    with patch("app.agents.slo.agent.get_provider", return_value=mock_llm):
         analysis = await agent.reason(obs)
 
     assert analysis["proposals"] == []
@@ -231,7 +232,7 @@ async def test_decide_produces_proposal_actions():
     mock_llm = AsyncMock()
     mock_llm.analyze = AsyncMock(return_value=_make_llm_response(llm_decision))
 
-    with patch("app.agents.slo_agent.get_provider", return_value=mock_llm):
+    with patch("app.agents.slo.agent.get_provider", return_value=mock_llm):
         actions = await agent.decide(analysis)
 
     assert len(actions) == 1
@@ -284,7 +285,7 @@ async def test_full_run_cycle():
         ]
     )
 
-    with patch("app.agents.slo_agent.get_provider", return_value=mock_llm):
+    with patch("app.agents.slo.agent.get_provider", return_value=mock_llm):
         actions = await agent.run_cycle()
 
     assert len(actions) >= 1
@@ -317,8 +318,7 @@ async def test_budget_computation_availability():
     )
     await storage.save_slo(slo)
 
-    agent = SloAgent()
-    budget = agent._compute_budget(
+    budget = compute_budget(
         slo,
         {"error_rate": 0.002, "latency_p99_ms": 180.0},
     )
@@ -345,8 +345,7 @@ async def test_budget_computation_latency():
     )
     await storage.save_slo(slo)
 
-    agent = SloAgent()
-    budget = agent._compute_budget(
+    budget = compute_budget(
         slo,
         {"latency_p99_ms": 180.0},
     )

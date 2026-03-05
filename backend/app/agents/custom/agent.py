@@ -171,7 +171,9 @@ class CustomAgent(BaseAgent):
         name = str(config.get("name", agent_id))
         description = str(config.get("description", f"Custom agent: {name}"))
 
-        super().__init__(agent_id=agent_id, name=name, description=description)
+        super().__init__(
+            agent_id=agent_id, name=name, description=description,
+        )
 
         # Parsed configuration
         self._raw_config = config
