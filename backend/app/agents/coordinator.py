@@ -1,13 +1,19 @@
-"""Inter-agent communication — message bus for agent-to-agent queries."""
+"""Inter-agent communication — message bus for agent-to-agent queries and pub/sub events."""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+from collections import defaultdict
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 
+from app.models.events import AgentEvent, EventType
+
 logger = logging.getLogger(__name__)
+
+_EVENT_LOG_MAX = 100
 
 
 @dataclass
@@ -33,12 +39,20 @@ class AgentResponse:
 class AgentCoordinator:
     """In-process message bus for agent-to-agent communication.
 
+    Supports two communication patterns:
+    - Point-to-point: agent A sends a message to agent B and awaits a response.
+    - Pub/sub: agents subscribe to event types and receive published events.
+
     MVP: Simple async queues.  Production: Redis Streams.
     """
 
     def __init__(self) -> None:
         self._handlers: dict[str, object] = {}  # agent_id -> handler callable
         self._message_log: list[AgentMessage] = []
+        self._subscribers: dict[EventType, dict[str, Callable]] = defaultdict(dict)
+        self._event_log: list[AgentEvent] = []
+
+    # ---- Point-to-point messaging (existing) ----
 
     def register_handler(
         self,
@@ -70,7 +84,87 @@ class AgentCoordinator:
 
     @property
     def recent_messages(self) -> list[AgentMessage]:
+        """Return last 50 point-to-point messages for debugging."""
         return self._message_log[-50:]
+
+    # ---- Pub/sub event bus (new) ----
+
+    def subscribe(self, agent_id: str, event_type: EventType, handler: Callable) -> None:
+        """Subscribe an agent to a specific event type.
+
+        If the agent already has a subscription for this event type, the handler
+        is silently replaced (idempotent).
+        """
+        self._subscribers[event_type][agent_id] = handler
+        logger.info(
+            "Agent %s subscribed to %s (%d total subscribers)",
+            agent_id,
+            event_type.value,
+            len(self._subscribers[event_type]),
+        )
+
+    def unsubscribe(self, agent_id: str, event_type: EventType) -> None:
+        """Remove a subscription.
+
+        No-op if the agent was not subscribed.
+        """
+        removed = self._subscribers[event_type].pop(agent_id, None)
+        if removed is not None:
+            logger.info(
+                "Agent %s unsubscribed from %s (%d remaining)",
+                agent_id,
+                event_type.value,
+                len(self._subscribers[event_type]),
+            )
+
+    async def publish_event(self, event: AgentEvent) -> int:
+        """Publish an event to all subscribers. Returns number of handlers notified.
+
+        Each subscriber handler is called asynchronously. If a handler raises an
+        exception it is logged but does not prevent other handlers from running.
+        """
+        # Append to event log, trimming to max size
+        self._event_log.append(event)
+        if len(self._event_log) > _EVENT_LOG_MAX:
+            self._event_log = self._event_log[-_EVENT_LOG_MAX:]
+
+        subscribers = self._subscribers.get(event.event_type, {})
+        if not subscribers:
+            logger.debug(
+                "Event %s from %s published with no subscribers",
+                event.event_type.value,
+                event.source_agent,
+            )
+            return 0
+
+        logger.info(
+            "Publishing %s from %s to %d subscriber(s)",
+            event.event_type.value,
+            event.source_agent,
+            len(subscribers),
+        )
+
+        notified = 0
+        for agent_id, handler in subscribers.items():
+            try:
+                if asyncio.iscoroutinefunction(handler):
+                    await handler(event)
+                else:
+                    handler(event)  # type: ignore[operator]
+                notified += 1
+            except Exception:
+                logger.exception(
+                    "Error in event handler for agent %s on %s",
+                    agent_id,
+                    event.event_type.value,
+                )
+
+        return notified
+
+    @property
+    def recent_events(self) -> list[AgentEvent]:
+        """Return last 100 events for debugging/UI."""
+        return list(self._event_log)
 
 
 # Singleton
