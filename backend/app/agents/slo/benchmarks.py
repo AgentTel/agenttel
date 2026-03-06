@@ -1,0 +1,268 @@
+"""SLO Agent benchmarks — industry SLA comparison and dynamic headroom."""
+
+from __future__ import annotations
+
+from app.platform.benchmarks import (
+    AVAILABILITY_BENCHMARKS,
+    LATENCY_BENCHMARKS,
+    NINES_TABLE,
+    SERVICE_TIER_DEFAULTS,
+)
+
+
+def get_benchmark_for_tier(tier: str) -> dict:
+    """Get recommended SLO targets and industry references for a service tier.
+
+    Returns a dict with availability_target, latency_p99_ms, references,
+    nines_label, and downtime_month for the given tier.
+    """
+    tier_key = tier.lower() if tier else "standard"
+    if tier_key not in SERVICE_TIER_DEFAULTS:
+        tier_key = "standard"
+
+    tier_defaults = SERVICE_TIER_DEFAULTS[tier_key]
+    avail_benchmarks = AVAILABILITY_BENCHMARKS.get(tier_key, {})
+    target = tier_defaults["availability_target"]
+
+    # Find nines label for this target
+    label = nines_label(target)
+
+    # Collect references from availability benchmarks
+    references: list[str] = list(avail_benchmarks.get("references", []))
+
+    return {
+        "availability_target": target,
+        "latency_p99_ms": tier_defaults["latency_p99_ms"],
+        "references": references,
+        "nines_label": label,
+        "downtime_month": _downtime_for_target(target),
+        "window_days": tier_defaults["window_days"],
+        "recommended_framework": tier_defaults.get("recommended_framework", "golden_signals"),
+    }
+
+
+def compare_target_to_industry(
+    target: float,
+    slo_type: str,
+    tier: str,
+) -> dict:
+    """Compare a proposed SLO target against industry benchmarks.
+
+    Args:
+        target: The proposed target value (e.g. 0.999 for availability,
+                or 250.0 for latency in ms).
+        slo_type: Either "availability" or "latency".
+        tier: Service tier ("critical", "standard", "background").
+
+    Returns a dict with vs_industry, industry_typical, industry_range,
+    references, and recommendation.
+    """
+    tier_key = tier.lower() if tier else "standard"
+    if tier_key not in SERVICE_TIER_DEFAULTS:
+        tier_key = "standard"
+
+    if slo_type == "availability":
+        return _compare_availability(target, tier_key)
+    else:
+        return _compare_latency(target, tier_key)
+
+
+def compute_dynamic_headroom(
+    baseline: float,
+    variance: float,
+    tier: str,
+) -> float:
+    """Compute dynamic headroom based on variance instead of fixed 3x.
+
+    Headroom scales with variance:
+    - Low variance (CV < 0.1)  -> 10% headroom
+    - Medium variance (CV 0.1-0.3) -> 20-30% headroom
+    - High variance (CV > 0.3) -> 40-50% headroom
+
+    Critical tier gets tighter headroom (less slack) because critical
+    services need targets closer to their baselines to catch regressions
+    faster. Background tier gets looser headroom.
+
+    Args:
+        baseline: The observed baseline value (e.g. error_rate or latency).
+        variance: The standard deviation or coefficient of variation of the
+                  baseline metric. If 0, defaults to low-variance headroom.
+        tier: Service tier ("critical", "standard", "background").
+
+    Returns:
+        Headroom as a fraction (e.g. 0.15 for 15% headroom).
+    """
+    if baseline <= 0:
+        return 0.20  # Default 20% for zero baselines
+
+    # Coefficient of variation (normalized variance)
+    cv = variance / baseline if baseline > 0 else 0.0
+
+    # Base headroom from variance
+    if cv < 0.1:
+        base_headroom = 0.10
+    elif cv < 0.2:
+        base_headroom = 0.15 + (cv - 0.1) * 1.0  # 15% to 25%
+    elif cv < 0.3:
+        base_headroom = 0.25 + (cv - 0.2) * 1.5  # 25% to 40%
+    else:
+        base_headroom = min(0.50, 0.40 + (cv - 0.3) * 0.5)  # 40% to 50% max
+
+    # Tier adjustment: critical = tighter, background = looser
+    tier_key = tier.lower() if tier else "standard"
+    tier_multiplier = {
+        "critical": 0.75,   # 25% tighter
+        "standard": 1.0,    # No adjustment
+        "background": 1.25, # 25% looser
+    }.get(tier_key, 1.0)
+
+    headroom = base_headroom * tier_multiplier
+
+    # Clamp to reasonable bounds
+    return round(max(0.05, min(0.50, headroom)), 4)
+
+
+def nines_label(target: float) -> str:
+    """Return human-readable nines label for an availability target.
+
+    Example: 0.999 -> '3 nines (43m 50s downtime/month)'
+    """
+    if target <= 0 or target >= 1.0:
+        return ""
+
+    # Find exact match first
+    for entry in NINES_TABLE:
+        if abs(entry["target"] - target) < 1e-7:
+            return f"{entry['label']} ({entry['downtime_month']} downtime/month)"
+
+    # Find closest match
+    closest: dict | None = None
+    closest_dist = float("inf")
+    for entry in NINES_TABLE:
+        dist = abs(entry["target"] - target)
+        if dist < closest_dist:
+            closest_dist = dist
+            closest = entry
+
+    if closest is not None:
+        pct = target * 100
+        downtime = _downtime_for_target(target)
+        return f"~{pct:.3g}% ({downtime} downtime/month)"
+
+    return f"{target * 100:.3g}%"
+
+
+# ---------------------------------------------------------------------------
+# Internal helpers
+# ---------------------------------------------------------------------------
+
+
+def _downtime_for_target(target: float) -> str:
+    """Compute monthly downtime string for an availability target."""
+    if target <= 0 or target >= 1.0:
+        return "0s"
+
+    # Total seconds in 30 days
+    month_seconds = 30 * 24 * 3600
+    downtime_seconds = (1.0 - target) * month_seconds
+
+    if downtime_seconds >= 3600:
+        hours = int(downtime_seconds // 3600)
+        minutes = int((downtime_seconds % 3600) // 60)
+        return f"{hours}h {minutes}m"
+    elif downtime_seconds >= 60:
+        minutes = int(downtime_seconds // 60)
+        seconds = int(downtime_seconds % 60)
+        return f"{minutes}m {seconds}s"
+    else:
+        return f"{int(downtime_seconds)}s"
+
+
+def _compare_availability(target: float, tier: str) -> dict:
+    """Compare an availability target against industry benchmarks."""
+    benchmarks = AVAILABILITY_BENCHMARKS.get(tier, AVAILABILITY_BENCHMARKS["standard"])
+    typical = benchmarks["range"]["typical"]
+    range_min = benchmarks["range"]["min"]
+    range_max = benchmarks["range"]["aspirational"]
+    references = list(benchmarks.get("references", []))
+
+    if target > typical + (range_max - typical) * 0.5:
+        vs = "above"
+        recommendation = (
+            f"Target {target * 100:.3g}% is above industry typical "
+            f"({typical * 100:.3g}%) for {tier} tier. This is aspirational "
+            f"and may be hard to sustain. Ensure your error budget process "
+            f"accounts for the reduced margin."
+        )
+    elif target >= typical - (typical - range_min) * 0.3:
+        vs = "at"
+        recommendation = (
+            f"Target {target * 100:.3g}% is in line with industry typical "
+            f"({typical * 100:.3g}%) for {tier} tier. This is a well-calibrated target."
+        )
+    else:
+        vs = "below"
+        recommendation = (
+            f"Target {target * 100:.3g}% is below industry typical "
+            f"({typical * 100:.3g}%) for {tier} tier. Consider whether this "
+            f"is appropriate for the service's user impact."
+        )
+
+    return {
+        "vs_industry": vs,
+        "industry_typical": typical,
+        "industry_range": {"min": range_min, "max": range_max},
+        "references": references,
+        "recommendation": recommendation,
+    }
+
+
+def _compare_latency(target: float, tier: str) -> dict:
+    """Compare a latency target against industry benchmarks.
+
+    Uses the api_rest category as default since most SLO latency targets
+    apply to API endpoints.
+    """
+    latency_cat = LATENCY_BENCHMARKS.get("api_rest", {})
+    p99_levels = latency_cat.get("p99_ms", {})
+    references = list(latency_cat.get("references", []))
+
+    # Adjust thresholds by tier
+    tier_multiplier = {
+        "critical": 0.5,    # Critical should be faster
+        "standard": 1.0,
+        "background": 5.0,  # Background can be slower
+    }.get(tier, 1.0)
+
+    good_threshold = p99_levels.get("good", 250) * tier_multiplier
+    acceptable_threshold = p99_levels.get("acceptable", 500) * tier_multiplier
+    degraded_threshold = p99_levels.get("degraded", 1000) * tier_multiplier
+
+    if target <= good_threshold:
+        vs = "above"
+        recommendation = (
+            f"Latency target {target:.0f}ms is better than industry 'good' "
+            f"({good_threshold:.0f}ms) for {tier} tier. This is tight but achievable "
+            f"if current baselines support it."
+        )
+    elif target <= acceptable_threshold:
+        vs = "at"
+        recommendation = (
+            f"Latency target {target:.0f}ms is within the 'acceptable' range "
+            f"for {tier} tier. This is a balanced target."
+        )
+    else:
+        vs = "below"
+        recommendation = (
+            f"Latency target {target:.0f}ms exceeds the 'acceptable' threshold "
+            f"({acceptable_threshold:.0f}ms) for {tier} tier. Consider whether "
+            f"users will tolerate this latency."
+        )
+
+    return {
+        "vs_industry": vs,
+        "industry_typical": acceptable_threshold,
+        "industry_range": {"min": good_threshold, "max": degraded_threshold},
+        "references": references,
+        "recommendation": recommendation,
+    }

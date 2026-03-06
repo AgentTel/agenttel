@@ -1,0 +1,245 @@
+"""SLO Agent outcome learning — tracks proposal outcomes and breach patterns."""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+
+from app.agents.memory import AgentMemory
+
+# ---------------------------------------------------------------------------
+# Proposal outcome tracking
+# ---------------------------------------------------------------------------
+
+
+def track_proposal_outcome(
+    memory: AgentMemory,
+    proposal: dict,
+    outcome: str,
+) -> None:
+    """Record SLO proposal outcome for learning.
+
+    Tracks acceptance rate per SLO type and service tier so the agent
+    can adjust future proposal parameters.
+
+    Args:
+        memory: The agent's persistent memory.
+        proposal: Dict with at least 'type' (slo_type) and 'tier' fields.
+        outcome: One of "approved", "rejected", "modified".
+    """
+    outcomes_store = memory.get("proposal_outcomes", [])
+    if not isinstance(outcomes_store, list):
+        outcomes_store = []
+
+    entry = {
+        "slo_type": proposal.get("type", proposal.get("slo_type", "unknown")),
+        "tier": proposal.get("tier", "standard"),
+        "service": proposal.get("service", ""),
+        "operation": proposal.get("operation", ""),
+        "target": proposal.get("target", 0),
+        "headroom_pct": proposal.get("headroom_pct", 0),
+        "outcome": outcome,
+        "timestamp": datetime.utcnow().isoformat(),
+    }
+
+    outcomes_store.append(entry)
+    # Keep last 500 outcomes
+    if len(outcomes_store) > 500:
+        outcomes_store = outcomes_store[-500:]
+
+    # Use sync set to avoid await in non-async context; caller should
+    # persist memory if needed. AgentMemory._store is directly accessible.
+    memory._store["proposal_outcomes"] = outcomes_store
+
+
+def get_proposal_stats(memory: AgentMemory) -> dict:
+    """Get proposal acceptance statistics from memory.
+
+    Returns a summary of proposal outcomes broken down by SLO type and
+    service tier, plus recommendations for headroom adjustments.
+    """
+    outcomes = memory.get("proposal_outcomes", [])
+    if not isinstance(outcomes, list) or not outcomes:
+        return {
+            "total_proposals": 0,
+            "acceptance_rate": 0.0,
+            "by_type": {},
+            "by_tier": {},
+            "should_adjust_headroom": False,
+            "recommended_headroom_adjustment": 0.0,
+        }
+
+    total = len(outcomes)
+    accepted = sum(1 for o in outcomes if o.get("outcome") == "approved")
+    acceptance_rate = round(accepted / total, 4) if total > 0 else 0.0
+
+    # Break down by SLO type
+    by_type: dict[str, dict[str, int]] = {}
+    for o in outcomes:
+        slo_type = o.get("slo_type", "unknown")
+        if slo_type not in by_type:
+            by_type[slo_type] = {"total": 0, "accepted": 0}
+        by_type[slo_type]["total"] += 1
+        if o.get("outcome") == "approved":
+            by_type[slo_type]["accepted"] += 1
+
+    # Break down by tier
+    by_tier: dict[str, dict[str, int]] = {}
+    for o in outcomes:
+        tier = o.get("tier", "standard")
+        if tier not in by_tier:
+            by_tier[tier] = {"total": 0, "accepted": 0}
+        by_tier[tier]["total"] += 1
+        if o.get("outcome") == "approved":
+            by_tier[tier]["accepted"] += 1
+
+    # Headroom adjustment recommendation
+    # If acceptance rate is low, targets may be too tight (increase headroom)
+    # If acceptance rate is high and many are modified, headroom may be too loose
+    should_adjust = False
+    adjustment = 0.0
+
+    if total >= 5:  # Need enough data to make a recommendation
+        rejected = sum(1 for o in outcomes if o.get("outcome") == "rejected")
+        modified = sum(1 for o in outcomes if o.get("outcome") == "modified")
+        rejection_rate = rejected / total
+
+        if rejection_rate > 0.4:
+            # Many rejections: targets too tight or too loose
+            should_adjust = True
+            adjustment = 0.10  # Suggest 10% more headroom
+        elif rejection_rate < 0.1 and modified / total > 0.3:
+            # Few rejections but many modifications: headroom slightly off
+            should_adjust = True
+            adjustment = -0.05  # Suggest 5% less headroom (tighter)
+        elif acceptance_rate > 0.9 and total >= 10:
+            # Very high acceptance: could potentially tighten
+            should_adjust = True
+            adjustment = -0.03  # Suggest 3% tighter
+
+    return {
+        "total_proposals": total,
+        "acceptance_rate": acceptance_rate,
+        "by_type": by_type,
+        "by_tier": by_tier,
+        "should_adjust_headroom": should_adjust,
+        "recommended_headroom_adjustment": round(adjustment, 4),
+    }
+
+
+# ---------------------------------------------------------------------------
+# SLO breach tracking
+# ---------------------------------------------------------------------------
+
+
+def track_slo_breach(
+    memory: AgentMemory,
+    slo_id: str,
+    breach_details: dict,
+) -> None:
+    """Record an SLO breach event.
+
+    If breaches occur within 7 days of SLO creation, the target was likely
+    set too tight. This data feeds back into future proposal calibration.
+
+    Args:
+        memory: The agent's persistent memory.
+        slo_id: The ID of the breached SLO.
+        breach_details: Dict with breach metadata (burn_rate, budget_remaining,
+                        slo_created_at, service, operation, etc).
+    """
+    breaches_store = memory.get("slo_breaches", [])
+    if not isinstance(breaches_store, list):
+        breaches_store = []
+
+    now = datetime.utcnow()
+
+    # Determine if this is an "early" breach (within 7 days of creation)
+    is_early = False
+    created_at_str = breach_details.get("slo_created_at", "")
+    if created_at_str:
+        try:
+            created_at = datetime.fromisoformat(str(created_at_str))
+            if (now - created_at) < timedelta(days=7):
+                is_early = True
+        except (ValueError, TypeError):
+            pass
+
+    entry = {
+        "slo_id": slo_id,
+        "service": breach_details.get("service", ""),
+        "operation": breach_details.get("operation", ""),
+        "burn_rate": breach_details.get("burn_rate", 0),
+        "budget_remaining": breach_details.get("budget_remaining", 0),
+        "is_early_breach": is_early,
+        "timestamp": now.isoformat(),
+    }
+
+    breaches_store.append(entry)
+    # Keep last 500 breaches
+    if len(breaches_store) > 500:
+        breaches_store = breaches_store[-500:]
+
+    memory._store["slo_breaches"] = breaches_store
+
+
+def get_breach_insights(memory: AgentMemory) -> dict:
+    """Get breach pattern insights from memory.
+
+    Analyzes breach history to identify services with too-tight SLOs
+    and provides recommendations for target adjustments.
+    """
+    breaches = memory.get("slo_breaches", [])
+    if not isinstance(breaches, list) or not breaches:
+        return {
+            "total_breaches": 0,
+            "early_breaches": 0,
+            "services_with_tight_slos": [],
+            "recommendation": "No breach data available yet.",
+        }
+
+    total = len(breaches)
+    early = sum(1 for b in breaches if b.get("is_early_breach", False))
+
+    # Find services with multiple early breaches (tight SLOs)
+    early_breach_services: dict[str, int] = {}
+    for b in breaches:
+        if b.get("is_early_breach", False):
+            svc = b.get("service", "unknown")
+            early_breach_services[svc] = early_breach_services.get(svc, 0) + 1
+
+    # Services with 2+ early breaches are likely too tight
+    tight_services = sorted(
+        [svc for svc, count in early_breach_services.items() if count >= 2]
+    )
+
+    # Build recommendation
+    if early == 0:
+        recommendation = (
+            f"No early breaches detected across {total} total breaches. "
+            f"SLO targets appear well-calibrated."
+        )
+    elif early / total > 0.3:
+        recommendation = (
+            f"{early} of {total} breaches occurred within 7 days of SLO "
+            f"creation ({early / total * 100:.0f}%). This strongly suggests "
+            f"SLO targets are being set too tight. Consider increasing headroom "
+            f"by 10-20% for new proposals."
+        )
+    elif tight_services:
+        recommendation = (
+            f"{early} early breaches detected. Services with recurring tight "
+            f"SLOs: {', '.join(tight_services)}. Consider service-specific "
+            f"headroom adjustments for these services."
+        )
+    else:
+        recommendation = (
+            f"{early} early breaches detected out of {total} total. "
+            f"Monitor for patterns but no immediate adjustment needed."
+        )
+
+    return {
+        "total_breaches": total,
+        "early_breaches": early,
+        "services_with_tight_slos": tight_services,
+        "recommendation": recommendation,
+    }
