@@ -20,6 +20,20 @@ from alembic import context
 # ---- Alembic Config object -------------------------------------------
 config = context.config
 
+import os
+
+# Allow overriding the database URL via environment variable.
+# For PostgreSQL migrations, use:
+#   DATABASE_URL=postgresql://user:pass@host:5432/agenttel alembic upgrade head
+_db_url_override = os.environ.get("DATABASE_URL", "")
+if _db_url_override:
+    # Alembic runs synchronously — strip async drivers if present
+    _db_url_override = _db_url_override.replace("+aiosqlite", "").replace("+asyncpg", "")
+    # Ensure postgresql:// scheme (psycopg2 is the sync default)
+    if _db_url_override.startswith("postgresql://"):
+        _db_url_override = _db_url_override  # psycopg2 handles this natively
+    config.set_main_option("sqlalchemy.url", _db_url_override)
+
 # Interpret the config file for Python logging if present.
 if config.config_file_name is not None:
     fileConfig(config.config_file_name)
