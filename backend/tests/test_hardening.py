@@ -129,7 +129,7 @@ async def test_health_database_field(client: AsyncClient):
     """Health response should report database connectivity."""
     response = await client.get("/health")
     data = response.json()
-    assert data["database"] in ("connected", "unavailable")
+    assert data["database"]["status"] in ("connected", "unavailable")
 
 
 @pytest.mark.asyncio
@@ -160,7 +160,7 @@ async def test_health_database_connected(client: AsyncClient):
     response = await client.get("/health")
     data = response.json()
     assert data["status"] == "ok"
-    assert data["database"] == "connected"
+    assert data["database"]["status"] == "connected"
 
 
 # ------------------------------------------------------------------

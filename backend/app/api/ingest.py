@@ -19,6 +19,7 @@ from pydantic import BaseModel, Field
 
 from app.data.ingestion import telemetry_ingestion
 from app.models.otlp import ExportTraceServiceRequest, OtlpKeyValue
+from app.platform.ingest_stats import ingest_stats
 
 logger = logging.getLogger(__name__)
 
@@ -92,6 +93,7 @@ async def ingest_spans(request: IngestSpansRequest) -> dict:
     """Simple span ingestion for testing -- accepts a flat list of spans."""
     span_dicts = [s.model_dump() for s in request.spans]
     processed = await telemetry_ingestion.ingest_spans(span_dicts)
+    await ingest_stats.record_spans(count=processed)
     return {
         "data": {"processed": processed, "total": len(request.spans)},
         "error": None,
@@ -138,6 +140,7 @@ async def otlp_traces(request: ExportTraceServiceRequest) -> dict:
                 flat_spans.append(flat)
 
     processed = await telemetry_ingestion.ingest_spans(flat_spans)
+    await ingest_stats.record_spans(count=processed)
     logger.info(
         "OTLP /v1/traces: received %d resource_spans, %d spans, processed %d",
         len(request.resource_spans),

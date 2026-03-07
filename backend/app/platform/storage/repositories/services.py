@@ -42,16 +42,20 @@ class ServiceRepository:
 
     async def save_service(self, db: aiosqlite.Connection, service: Service) -> None:
         await db.execute(
-            """INSERT INTO services (name, tier, first_seen, last_seen, metadata)
-               VALUES (?, ?, ?, ?, ?)
+            """INSERT INTO services (name, tier, first_seen, last_seen, metadata, team, domain)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(name) DO UPDATE SET
-                 tier=excluded.tier, last_seen=excluded.last_seen, metadata=excluded.metadata""",
+                 tier=excluded.tier, last_seen=excluded.last_seen, metadata=excluded.metadata,
+                 team=COALESCE(excluded.team, services.team),
+                 domain=COALESCE(excluded.domain, services.domain)""",
             (
                 service.name,
                 service.tier,
                 _dt_str(service.first_seen),
                 _dt_str(service.last_seen),
                 json.dumps(service.metadata),
+                service.team,
+                service.domain,
             ),
         )
         # Upsert dependencies
@@ -75,6 +79,7 @@ class ServiceRepository:
         if row is None:
             return None
         deps = await self._get_dependencies(db, name)
+        row_dict = dict(row)
         return Service(
             name=row["name"],
             tier=row["tier"],
@@ -82,6 +87,8 @@ class ServiceRepository:
             last_seen=_dt(row["last_seen"]),
             metadata=json.loads(row["metadata"]),
             dependencies=deps,
+            team=row_dict.get("team"),
+            domain=row_dict.get("domain"),
         )
 
     async def list_services(
@@ -114,6 +121,7 @@ class ServiceRepository:
         services = []
         for row in rows:
             deps = await self._get_dependencies(db, row["name"])
+            row_dict = dict(row)
             services.append(
                 Service(
                     name=row["name"],
@@ -122,6 +130,8 @@ class ServiceRepository:
                     last_seen=_dt(row["last_seen"]),
                     metadata=json.loads(row["metadata"]),
                     dependencies=deps,
+                    team=row_dict.get("team"),
+                    domain=row_dict.get("domain"),
                 )
             )
         return services
@@ -175,14 +185,21 @@ class ServiceRepository:
         await db.execute(
             """INSERT INTO operations
                  (service_name, name, latency_p50_ms, latency_p99_ms,
-                  error_rate, throughput_rpm, last_seen)
-               VALUES (?, ?, ?, ?, ?, ?, ?)
+                  error_rate, throughput_rpm, last_seen,
+                  retryable, idempotent, fallback_available,
+                  escalation_level, runbook_url)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(service_name, name) DO UPDATE SET
                  latency_p50_ms=excluded.latency_p50_ms,
                  latency_p99_ms=excluded.latency_p99_ms,
                  error_rate=excluded.error_rate,
                  throughput_rpm=excluded.throughput_rpm,
-                 last_seen=excluded.last_seen""",
+                 last_seen=excluded.last_seen,
+                 retryable=excluded.retryable,
+                 idempotent=excluded.idempotent,
+                 fallback_available=excluded.fallback_available,
+                 escalation_level=excluded.escalation_level,
+                 runbook_url=excluded.runbook_url""",
             (
                 operation.service_name,
                 operation.name,
@@ -191,6 +208,11 @@ class ServiceRepository:
                 operation.error_rate,
                 operation.throughput_rpm,
                 _dt_str(operation.last_seen),
+                int(operation.retryable),
+                int(operation.idempotent),
+                int(operation.fallback_available),
+                operation.escalation_level,
+                operation.runbook_url,
             ),
         )
         await db.commit()
@@ -202,15 +224,23 @@ class ServiceRepository:
             "SELECT * FROM operations WHERE service_name = ?", (service_name,)
         ) as cur:
             rows = await cur.fetchall()
-        return [
-            Operation(
-                name=r["name"],
-                service_name=r["service_name"],
-                latency_p50_ms=r["latency_p50_ms"],
-                latency_p99_ms=r["latency_p99_ms"],
-                error_rate=r["error_rate"],
-                throughput_rpm=r["throughput_rpm"],
-                last_seen=_dt(r["last_seen"]),
+        result = []
+        for r in rows:
+            rd = dict(r)
+            result.append(
+                Operation(
+                    name=r["name"],
+                    service_name=r["service_name"],
+                    latency_p50_ms=r["latency_p50_ms"],
+                    latency_p99_ms=r["latency_p99_ms"],
+                    error_rate=r["error_rate"],
+                    throughput_rpm=r["throughput_rpm"],
+                    last_seen=_dt(r["last_seen"]),
+                    retryable=bool(rd.get("retryable", 0)),
+                    idempotent=bool(rd.get("idempotent", 0)),
+                    fallback_available=bool(rd.get("fallback_available", 0)),
+                    escalation_level=rd.get("escalation_level", "standard"),
+                    runbook_url=rd.get("runbook_url"),
+                )
             )
-            for r in rows
-        ]
+        return result

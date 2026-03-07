@@ -16,25 +16,40 @@ class ServiceDiscovery:
 
     async def discover_service(self, service_name: str, span: dict[str, object]) -> Service:
         """Create or update a service from span data."""
-        existing = await storage.get_service(service_name)
-        if existing:
-            existing.last_seen = datetime.now(timezone.utc)
-            await storage.save_service(existing)
-            return existing
-
         attrs = span.get("attributes", {})
+        team = None
+        domain = None
         tier = "standard"
         if isinstance(attrs, dict):
             tier = str(attrs.get("agenttel.topology.tier", "standard"))
+            team_val = attrs.get("agenttel.topology.team")
+            domain_val = attrs.get("agenttel.topology.domain")
+            if team_val is not None:
+                team = str(team_val)
+            if domain_val is not None:
+                domain = str(domain_val)
+
+        existing = await storage.get_service(service_name)
+        if existing:
+            existing.last_seen = datetime.now(timezone.utc)
+            # Update team/domain if newly provided
+            if team and not existing.team:
+                existing.team = team
+            if domain and not existing.domain:
+                existing.domain = domain
+            await storage.save_service(existing)
+            return existing
 
         service = Service(
             name=service_name,
             tier=tier,
+            team=team,
+            domain=domain,
             first_seen=datetime.now(timezone.utc),
             last_seen=datetime.now(timezone.utc),
         )
         await storage.save_service(service)
-        logger.info("Discovered new service: %s (tier: %s)", service_name, tier)
+        logger.info("Discovered new service: %s (tier: %s, team: %s)", service_name, tier, team)
         return service
 
     async def discover_operation(
@@ -49,10 +64,34 @@ class ServiceDiscovery:
             await storage.save_operation(existing)
             return existing
 
+        # Extract decision attributes from span
+        attrs = span.get("attributes", {})
+        retryable = False
+        idempotent = False
+        fallback_available = False
+        escalation_level = "standard"
+        runbook_url = None
+        if isinstance(attrs, dict):
+            if attrs.get("agenttel.decision.retryable"):
+                retryable = bool(attrs["agenttel.decision.retryable"])
+            if attrs.get("agenttel.decision.idempotent"):
+                idempotent = bool(attrs["agenttel.decision.idempotent"])
+            if attrs.get("agenttel.decision.fallback"):
+                fallback_available = True
+            if attrs.get("agenttel.decision.escalation_level"):
+                escalation_level = str(attrs["agenttel.decision.escalation_level"])
+            if attrs.get("agenttel.decision.runbook_url"):
+                runbook_url = str(attrs["agenttel.decision.runbook_url"])
+
         operation = Operation(
             name=operation_name,
             service_name=service_name,
             last_seen=datetime.now(timezone.utc),
+            retryable=retryable,
+            idempotent=idempotent,
+            fallback_available=fallback_available,
+            escalation_level=escalation_level,
+            runbook_url=runbook_url,
         )
         await storage.save_operation(operation)
         logger.info("Discovered operation: %s/%s", service_name, operation_name)
@@ -69,7 +108,7 @@ class ServiceDiscovery:
         if svc and not any(d.target == target for d in svc.dependencies):
             svc.dependencies.append(dep)
             await storage.save_service(svc)
-            logger.info("Discovered dependency: %s → %s", source, target)
+            logger.info("Discovered dependency: %s -> %s", source, target)
 
         return dep
 

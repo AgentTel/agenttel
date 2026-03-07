@@ -18,6 +18,13 @@ class Operation(BaseModel):
     throughput_rpm: float = 0.0
     last_seen: datetime | None = None
 
+    # Decision attributes (from agenttel.decision.*)
+    retryable: bool = False
+    idempotent: bool = False
+    fallback_available: bool = False
+    escalation_level: str = "standard"
+    runbook_url: str | None = None
+
 
 class Dependency(BaseModel):
     """A dependency relationship between services."""
@@ -39,3 +46,7 @@ class Service(BaseModel):
     first_seen: datetime | None = None
     last_seen: datetime | None = None
     metadata: dict[str, str] = Field(default_factory=dict)
+
+    # Organization attributes (from agenttel.topology.*)
+    team: str | None = None
+    domain: str | None = None

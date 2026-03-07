@@ -121,6 +121,19 @@ class TelemetryIngestion:
                         service_name, operation_name, metric_name, value, recorded_at,
                     )
 
+            # Publish anomaly events if detected
+            if tel.anomaly_detected:
+                try:
+                    from app.agents.coordinator import coordinator
+                    await coordinator.publish_event("anomaly_detected", {
+                        "service": service_name,
+                        "operation": operation_name,
+                        "pattern": tel.anomaly_pattern,
+                        "score": tel.anomaly_score,
+                    })
+                except Exception:
+                    pass
+
             # Auto-discover dependencies from AgentTel enrichment
             for target in tel.dependency_targets:
                 await service_discovery.discover_dependency(

@@ -163,7 +163,9 @@ async def test_otlp_traces_basic(client: AsyncClient):
             "resource_spans": [
                 {
                     "resource": {
-                        "attributes": {"service.name": "payment-service"},
+                        "attributes": [
+                            {"key": "service.name", "value": {"stringValue": "payment-service"}},
+                        ],
                     },
                     "scope_spans": [
                         {
@@ -175,9 +177,9 @@ async def test_otlp_traces_basic(client: AsyncClient):
                                     "startTimeUnixNano": 1000000000000,
                                     "endTimeUnixNano": 1000150000000,
                                     "status": {"code": 200},
-                                    "attributes": {
-                                        "agenttel.baseline.error_rate": 0.01,
-                                    },
+                                    "attributes": [
+                                        {"key": "agenttel.baseline.error_rate", "value": {"doubleValue": 0.01}},
+                                    ],
                                 },
                             ],
                         },
@@ -263,7 +265,9 @@ async def test_otlp_traces_duration_calculation(client: AsyncClient):
             "resource_spans": [
                 {
                     "resource": {
-                        "attributes": {"service.name": "latency-test-svc"},
+                        "attributes": [
+                            {"key": "service.name", "value": {"stringValue": "latency-test-svc"}},
+                        ],
                     },
                     "scope_spans": [
                         {
@@ -274,7 +278,7 @@ async def test_otlp_traces_duration_calculation(client: AsyncClient):
                                     "spanId": "s1",
                                     "startTimeUnixNano": start_ns,
                                     "endTimeUnixNano": end_ns,
-                                    "attributes": {},
+                                    "attributes": [],
                                 },
                             ],
                         },
@@ -298,24 +302,28 @@ async def test_otlp_traces_multiple_resource_spans(client: AsyncClient):
             "resource_spans": [
                 {
                     "resource": {
-                        "attributes": {"service.name": "svc-alpha"},
+                        "attributes": [
+                            {"key": "service.name", "value": {"stringValue": "svc-alpha"}},
+                        ],
                     },
                     "scope_spans": [
                         {
                             "spans": [
-                                {"name": "op-a", "traceId": "t1", "spanId": "s1", "attributes": {}},
+                                {"name": "op-a", "traceId": "t1", "spanId": "s1", "attributes": []},
                             ],
                         },
                     ],
                 },
                 {
                     "resource": {
-                        "attributes": {"service.name": "svc-beta"},
+                        "attributes": [
+                            {"key": "service.name", "value": {"stringValue": "svc-beta"}},
+                        ],
                     },
                     "scope_spans": [
                         {
                             "spans": [
-                                {"name": "op-b", "traceId": "t2", "spanId": "s2", "attributes": {}},
+                                {"name": "op-b", "traceId": "t2", "spanId": "s2", "attributes": []},
                             ],
                         },
                     ],
