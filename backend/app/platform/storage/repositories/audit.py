@@ -14,15 +14,16 @@ class AuditRepository:
     """Audit entry CRUD operations."""
 
     async def save_audit_entry(
-        self, db: aiosqlite.Connection, entry: AuditEntry
+        self, db: aiosqlite.Connection, tenant_id: str, entry: AuditEntry
     ) -> None:
         await db.execute(
             """INSERT INTO audit_entries
-                 (id, agent_id, action_type, description, input_data,
+                 (id, tenant_id, agent_id, action_type, description, input_data,
                   output_data, status, duration_ms, timestamp)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 entry.id,
+                tenant_id,
                 entry.agent_id,
                 entry.action_type,
                 entry.description,
@@ -38,33 +39,35 @@ class AuditRepository:
     async def list_audit_entries(
         self,
         db: aiosqlite.Connection,
+        tenant_id: str,
         agent_id: str | None = None,
         limit: int = 50,
         offset: int = 0,
     ) -> list[AuditEntry]:
+        where_parts: list[str] = ["tenant_id = ?"]
+        params: list[object] = [tenant_id]
         if agent_id:
-            sql = (
-                "SELECT * FROM audit_entries WHERE agent_id = ? "
-                "ORDER BY timestamp DESC LIMIT ? OFFSET ?"
-            )
-            async with db.execute(sql, (agent_id, limit, offset)) as cur:
-                rows = await cur.fetchall()
-        else:
-            sql = "SELECT * FROM audit_entries ORDER BY timestamp DESC LIMIT ? OFFSET ?"
-            async with db.execute(sql, (limit, offset)) as cur:
-                rows = await cur.fetchall()
+            where_parts.append("agent_id = ?")
+            params.append(agent_id)
+        where_clause = "WHERE " + " AND ".join(where_parts)
+        sql = f"SELECT * FROM audit_entries {where_clause} ORDER BY timestamp DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+        async with db.execute(sql, params) as cur:
+            rows = await cur.fetchall()
         return [self._row_to_audit(r) for r in rows]
 
     async def count_audit_entries(
-        self, db: aiosqlite.Connection, agent_id: str | None = None
+        self, db: aiosqlite.Connection, tenant_id: str, agent_id: str | None = None
     ) -> int:
+        where_parts: list[str] = ["tenant_id = ?"]
+        params: list[object] = [tenant_id]
         if agent_id:
-            sql = "SELECT COUNT(*) FROM audit_entries WHERE agent_id = ?"
-            async with db.execute(sql, (agent_id,)) as cur:
-                row = await cur.fetchone()
-        else:
-            async with db.execute("SELECT COUNT(*) FROM audit_entries") as cur:
-                row = await cur.fetchone()
+            where_parts.append("agent_id = ?")
+            params.append(agent_id)
+        where_clause = "WHERE " + " AND ".join(where_parts)
+        sql = f"SELECT COUNT(*) FROM audit_entries {where_clause}"
+        async with db.execute(sql, params) as cur:
+            row = await cur.fetchone()
         return row[0] if row else 0
 
     def _row_to_audit(self, r: aiosqlite.Row) -> AuditEntry:

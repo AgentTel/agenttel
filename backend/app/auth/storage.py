@@ -24,6 +24,7 @@ CREATE TABLE IF NOT EXISTS users (
     email TEXT UNIQUE NOT NULL,
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'viewer',
+    tenant_id TEXT NOT NULL DEFAULT 'default',
     is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
 );
@@ -40,6 +41,18 @@ CREATE TABLE IF NOT EXISTS api_keys (
     FOREIGN KEY (user_id) REFERENCES users(id)
 );
 """
+
+
+def _get_tenant_id(row: object) -> str:
+    """Safely extract tenant_id from a database row, falling back to 'default'.
+
+    Works with both sqlite3.Row (no .get()) and dict-like objects.
+    """
+    try:
+        val = row["tenant_id"]  # type: ignore[index]
+        return val if val is not None else "default"
+    except (KeyError, IndexError):
+        return "default"
 
 
 class AuthStorage:
@@ -76,9 +89,9 @@ class AuthStorage:
         user_id = str(ULID())
 
         await self.db.execute(
-            "INSERT INTO users (id, username, email, password_hash, role, is_active, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?)",
-            (user_id, "admin", "admin@localhost", password_hash, Role.ADMIN.value, 1, now),
+            "INSERT INTO users (id, username, email, password_hash, role, tenant_id, is_active, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+            (user_id, "admin", "admin@localhost", password_hash, Role.ADMIN.value, "default", 1, now),
         )
         await self.db.commit()
         logger.info("Default admin user created (id=%s)", user_id)
@@ -95,9 +108,9 @@ class AuthStorage:
 
         try:
             await self.db.execute(
-                "INSERT INTO users (id, username, email, password_hash, role, is_active, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (user_id, user.username, user.email, password_hash, user.role.value, 1, now),
+                "INSERT INTO users (id, username, email, password_hash, role, tenant_id, is_active, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (user_id, user.username, user.email, password_hash, user.role.value, user.tenant_id, 1, now),
             )
             await self.db.commit()
         except aiosqlite.IntegrityError as exc:
@@ -108,6 +121,7 @@ class AuthStorage:
             username=user.username,
             email=user.email,
             role=user.role,
+            tenant_id=user.tenant_id,
             created_at=now,
             is_active=True,
         )
@@ -123,6 +137,7 @@ class AuthStorage:
                 username=row["username"],
                 email=row["email"],
                 role=Role(row["role"]),
+                tenant_id=_get_tenant_id(row),
                 created_at=row["created_at"],
                 is_active=bool(row["is_active"]),
             )
@@ -140,6 +155,7 @@ class AuthStorage:
                 username=row["username"],
                 email=row["email"],
                 role=Role(row["role"]),
+                tenant_id=_get_tenant_id(row),
                 created_at=row["created_at"],
                 is_active=bool(row["is_active"]),
             )
@@ -155,6 +171,7 @@ class AuthStorage:
                     username=row["username"],
                     email=row["email"],
                     role=Role(row["role"]),
+                    tenant_id=_get_tenant_id(row),
                     created_at=row["created_at"],
                     is_active=bool(row["is_active"]),
                 )
@@ -236,6 +253,7 @@ class AuthStorage:
                 username=row["username"],
                 email=row["email"],
                 role=Role(row["key_role"]),
+                tenant_id=_get_tenant_id(row),
                 created_at=row["created_at"],
                 is_active=bool(row["is_active"]),
             )

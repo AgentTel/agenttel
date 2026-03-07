@@ -17,6 +17,7 @@ class MetricsRepository:
     async def record_metrics(
         self,
         db: aiosqlite.Connection,
+        tenant_id: str,
         service_name: str,
         operation_name: str,
         metrics: dict[str, float],
@@ -24,23 +25,24 @@ class MetricsRepository:
         now = datetime.now(timezone.utc).isoformat()
         for name, value in metrics.items():
             await db.execute(
-                """INSERT INTO metrics (service_name, operation_name, metric_name, value, updated_at)
-                   VALUES (?, ?, ?, ?, ?)
+                """INSERT INTO metrics (service_name, tenant_id, operation_name, metric_name, value, updated_at)
+                   VALUES (?, ?, ?, ?, ?, ?)
                    ON CONFLICT(service_name, operation_name, metric_name) DO UPDATE SET
                      value=excluded.value, updated_at=excluded.updated_at""",
-                (service_name, operation_name, name, value, now),
+                (service_name, tenant_id, operation_name, name, value, now),
             )
         await db.commit()
 
     async def get_metrics(
         self,
         db: aiosqlite.Connection,
+        tenant_id: str,
         service_name: str,
         operation_name: str,
     ) -> dict[str, float] | None:
         async with db.execute(
-            "SELECT metric_name, value FROM metrics WHERE service_name = ? AND operation_name = ?",
-            (service_name, operation_name),
+            "SELECT metric_name, value FROM metrics WHERE tenant_id = ? AND service_name = ? AND operation_name = ?",
+            (tenant_id, service_name, operation_name),
         ) as cur:
             rows = await cur.fetchall()
         if not rows:
@@ -48,7 +50,7 @@ class MetricsRepository:
         return {r["metric_name"]: r["value"] for r in rows}
 
     async def record_metrics_batch(
-        self, db: aiosqlite.Connection, rows: list[tuple[str, str, str, float, str]]
+        self, db: aiosqlite.Connection, tenant_id: str, rows: list[tuple[str, str, str, float, str]]
     ) -> int:
         """Bulk-upsert metric snapshots.
 
@@ -57,12 +59,14 @@ class MetricsRepository:
         """
         if not rows:
             return 0
+        # Inject tenant_id into each row
+        tenant_rows = [(r[0], tenant_id, r[1], r[2], r[3], r[4]) for r in rows]
         await db.executemany(
-            """INSERT INTO metrics (service_name, operation_name, metric_name, value, updated_at)
-               VALUES (?, ?, ?, ?, ?)
+            """INSERT INTO metrics (service_name, tenant_id, operation_name, metric_name, value, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT(service_name, operation_name, metric_name) DO UPDATE SET
                  value=excluded.value, updated_at=excluded.updated_at""",
-            rows,
+            tenant_rows,
         )
         await db.commit()
         return len(rows)
@@ -74,6 +78,7 @@ class MetricsRepository:
     async def record_timeseries(
         self,
         db: aiosqlite.Connection,
+        tenant_id: str,
         service_name: str,
         operation_name: str,
         metric_name: str,
@@ -83,14 +88,14 @@ class MetricsRepository:
         """Insert a single raw data point into metrics_timeseries."""
         await db.execute(
             """INSERT INTO metrics_timeseries
-                 (service_name, operation_name, metric_name, value, recorded_at)
-               VALUES (?, ?, ?, ?, ?)""",
-            (service_name, operation_name, metric_name, value, recorded_at),
+                 (service_name, tenant_id, operation_name, metric_name, value, recorded_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (service_name, tenant_id, operation_name, metric_name, value, recorded_at),
         )
         await db.commit()
 
     async def record_timeseries_batch(
-        self, db: aiosqlite.Connection, rows: list[tuple[str, str, str, float, str]]
+        self, db: aiosqlite.Connection, tenant_id: str, rows: list[tuple[str, str, str, float, str]]
     ) -> int:
         """Bulk-insert raw data points into metrics_timeseries.
 
@@ -99,11 +104,13 @@ class MetricsRepository:
         """
         if not rows:
             return 0
+        # Inject tenant_id into each row
+        tenant_rows = [(r[0], tenant_id, r[1], r[2], r[3], r[4]) for r in rows]
         await db.executemany(
             """INSERT INTO metrics_timeseries
-                 (service_name, operation_name, metric_name, value, recorded_at)
-               VALUES (?, ?, ?, ?, ?)""",
-            rows,
+                 (service_name, tenant_id, operation_name, metric_name, value, recorded_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            tenant_rows,
         )
         await db.commit()
         return len(rows)
@@ -111,6 +118,7 @@ class MetricsRepository:
     async def query_timeseries_raw(
         self,
         db: aiosqlite.Connection,
+        tenant_id: str,
         service_name: str,
         operation_name: str,
         metric_name: str,
@@ -120,10 +128,10 @@ class MetricsRepository:
         """Query raw timeseries data points within a time range."""
         async with db.execute(
             """SELECT value, recorded_at FROM metrics_timeseries
-               WHERE service_name = ? AND operation_name = ? AND metric_name = ?
+               WHERE tenant_id = ? AND service_name = ? AND operation_name = ? AND metric_name = ?
                  AND recorded_at >= ? AND recorded_at <= ?
                ORDER BY recorded_at""",
-            (service_name, operation_name, metric_name, start, end),
+            (tenant_id, service_name, operation_name, metric_name, start, end),
         ) as cur:
             rows = await cur.fetchall()
         return [{"timestamp": r["recorded_at"], "value": r["value"]} for r in rows]
@@ -131,6 +139,7 @@ class MetricsRepository:
     async def query_timeseries_rollup(
         self,
         db: aiosqlite.Connection,
+        tenant_id: str,
         service_name: str,
         operation_name: str,
         metric_name: str,
@@ -142,10 +151,10 @@ class MetricsRepository:
         async with db.execute(
             """SELECT bucket_start, min_value, max_value, avg_value, sum_value, count
                FROM metrics_rollups
-               WHERE service_name = ? AND operation_name = ? AND metric_name = ?
+               WHERE tenant_id = ? AND service_name = ? AND operation_name = ? AND metric_name = ?
                  AND resolution = ? AND bucket_start >= ? AND bucket_start <= ?
                ORDER BY bucket_start""",
-            (service_name, operation_name, metric_name, resolution, start, end),
+            (tenant_id, service_name, operation_name, metric_name, resolution, start, end),
         ) as cur:
             rows = await cur.fetchall()
         return [
@@ -172,6 +181,8 @@ class MetricsRepository:
         If *before* is given, only include data points with recorded_at < before.
         Returns one dict per (service, operation, metric, bucket) with
         min/max/avg/sum/count.
+
+        Note: This is a global operation used for rollup computation, no tenant filter.
         """
         where_clause = ""
         if before:
@@ -223,6 +234,7 @@ class MetricsRepository:
     async def upsert_rollup(
         self,
         db: aiosqlite.Connection,
+        tenant_id: str,
         service_name: str,
         operation_name: str,
         metric_name: str,
@@ -237,16 +249,16 @@ class MetricsRepository:
         """Insert or replace a rollup bucket."""
         await db.execute(
             """INSERT INTO metrics_rollups
-                 (service_name, operation_name, metric_name, resolution,
+                 (service_name, tenant_id, operation_name, metric_name, resolution,
                   bucket_start, min_value, max_value, avg_value, sum_value, count)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(service_name, operation_name, metric_name, resolution, bucket_start)
                DO UPDATE SET
                  min_value=excluded.min_value, max_value=excluded.max_value,
                  avg_value=excluded.avg_value, sum_value=excluded.sum_value,
                  count=excluded.count""",
             (
-                service_name, operation_name, metric_name, resolution,
+                service_name, tenant_id, operation_name, metric_name, resolution,
                 bucket_start, min_value, max_value, avg_value, sum_value, count,
             ),
         )
@@ -255,7 +267,8 @@ class MetricsRepository:
         self, db: aiosqlite.Connection, before: str
     ) -> int:
         """Delete raw timeseries data points older than *before*.
-        Returns the number of rows deleted."""
+        Returns the number of rows deleted.
+        Note: Global cleanup — no tenant filter needed."""
         async with db.execute(
             "DELETE FROM metrics_timeseries WHERE recorded_at < ?", (before,)
         ) as cur:
@@ -267,7 +280,8 @@ class MetricsRepository:
         self, db: aiosqlite.Connection, before: str
     ) -> int:
         """Delete rollup data older than *before*.
-        Returns the number of rows deleted."""
+        Returns the number of rows deleted.
+        Note: Global cleanup — no tenant filter needed."""
         async with db.execute(
             "DELETE FROM metrics_rollups WHERE bucket_start < ?", (before,)
         ) as cur:
@@ -276,7 +290,7 @@ class MetricsRepository:
         return count
 
     async def get_dashboard_summary(
-        self, db: aiosqlite.Connection, service_name: str, since: str
+        self, db: aiosqlite.Connection, tenant_id: str, service_name: str, since: str
     ) -> list[dict]:
         """Get aggregated metrics for all operations in a service since a timestamp."""
         async with db.execute(
@@ -287,10 +301,10 @@ class MetricsRepository:
                       SUM(value) AS sum_value,
                       COUNT(*) AS count
                FROM metrics_timeseries
-               WHERE service_name = ? AND recorded_at >= ?
+               WHERE tenant_id = ? AND service_name = ? AND recorded_at >= ?
                GROUP BY operation_name, metric_name
                ORDER BY operation_name, metric_name""",
-            (service_name, since),
+            (tenant_id, service_name, since),
         ) as cur:
             rows = await cur.fetchall()
         return [

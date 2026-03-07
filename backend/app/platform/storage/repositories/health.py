@@ -11,6 +11,7 @@ class HealthRepository:
     async def save_health_score(
         self,
         db: aiosqlite.Connection,
+        tenant_id: str,
         service_name: str,
         overall_score: float,
         status: str,
@@ -20,22 +21,22 @@ class HealthRepository:
         """Insert a health score snapshot."""
         await db.execute(
             """INSERT INTO health_scores
-                 (service_name, overall_score, status, components, computed_at)
-               VALUES (?, ?, ?, ?, ?)""",
-            (service_name, overall_score, status, components, computed_at),
+                 (service_name, tenant_id, overall_score, status, components, computed_at)
+               VALUES (?, ?, ?, ?, ?, ?)""",
+            (service_name, tenant_id, overall_score, status, components, computed_at),
         )
         await db.commit()
 
     async def get_health_trend(
-        self, db: aiosqlite.Connection, service_name: str, since: str
+        self, db: aiosqlite.Connection, tenant_id: str, service_name: str, since: str
     ) -> list[dict]:
         """Return health score snapshots for *service_name* since *since*."""
         async with db.execute(
             """SELECT overall_score, status, components, computed_at
                FROM health_scores
-               WHERE service_name = ? AND computed_at >= ?
+               WHERE tenant_id = ? AND service_name = ? AND computed_at >= ?
                ORDER BY computed_at ASC""",
-            (service_name, since),
+            (tenant_id, service_name, since),
         ) as cur:
             rows = await cur.fetchall()
         return [

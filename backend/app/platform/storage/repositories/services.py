@@ -40,16 +40,17 @@ def _order_clause(
 class ServiceRepository:
     """Service, Operation and Dependency CRUD operations."""
 
-    async def save_service(self, db: aiosqlite.Connection, service: Service) -> None:
+    async def save_service(self, db: aiosqlite.Connection, tenant_id: str, service: Service) -> None:
         await db.execute(
-            """INSERT INTO services (name, tier, first_seen, last_seen, metadata, team, domain)
-               VALUES (?, ?, ?, ?, ?, ?, ?)
+            """INSERT INTO services (name, tenant_id, tier, first_seen, last_seen, metadata, team, domain)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(name) DO UPDATE SET
                  tier=excluded.tier, last_seen=excluded.last_seen, metadata=excluded.metadata,
                  team=COALESCE(excluded.team, services.team),
                  domain=COALESCE(excluded.domain, services.domain)""",
             (
                 service.name,
+                tenant_id,
                 service.tier,
                 _dt_str(service.first_seen),
                 _dt_str(service.last_seen),
@@ -61,24 +62,24 @@ class ServiceRepository:
         # Upsert dependencies
         for dep in service.dependencies:
             await db.execute(
-                """INSERT INTO dependencies (source, target, operation, avg_latency_ms, error_rate)
-                   VALUES (?, ?, ?, ?, ?)
+                """INSERT INTO dependencies (source, tenant_id, target, operation, avg_latency_ms, error_rate)
+                   VALUES (?, ?, ?, ?, ?, ?)
                    ON CONFLICT(source, target) DO UPDATE SET
                      operation=excluded.operation,
                      avg_latency_ms=excluded.avg_latency_ms,
                      error_rate=excluded.error_rate""",
-                (dep.source, dep.target, dep.operation, dep.avg_latency_ms, dep.error_rate),
+                (dep.source, tenant_id, dep.target, dep.operation, dep.avg_latency_ms, dep.error_rate),
             )
         await db.commit()
 
-    async def get_service(self, db: aiosqlite.Connection, name: str) -> Service | None:
+    async def get_service(self, db: aiosqlite.Connection, tenant_id: str, name: str) -> Service | None:
         async with db.execute(
-            "SELECT * FROM services WHERE name = ?", (name,)
+            "SELECT * FROM services WHERE tenant_id = ? AND name = ?", (tenant_id, name)
         ) as cur:
             row = await cur.fetchone()
         if row is None:
             return None
-        deps = await self._get_dependencies(db, name)
+        deps = await self._get_dependencies(db, tenant_id, name)
         row_dict = dict(row)
         return Service(
             name=row["name"],
@@ -94,6 +95,7 @@ class ServiceRepository:
     async def list_services(
         self,
         db: aiosqlite.Connection,
+        tenant_id: str,
         *,
         tier: str | None = None,
         search: str | None = None,
@@ -102,15 +104,15 @@ class ServiceRepository:
         sort_by: str | None = None,
         sort_order: str = "desc",
     ) -> list[Service]:
-        where_parts: list[str] = []
-        params: list[object] = []
+        where_parts: list[str] = ["tenant_id = ?"]
+        params: list[object] = [tenant_id]
         if tier:
             where_parts.append("tier = ?")
             params.append(tier)
         if search:
             where_parts.append("name LIKE ?")
             params.append(f"%{search}%")
-        where_clause = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        where_clause = "WHERE " + " AND ".join(where_parts)
         order = _order_clause(sort_by, sort_order, "name ASC")
         sql = f"SELECT * FROM services {where_clause} {order}"
         if limit is not None:
@@ -120,7 +122,7 @@ class ServiceRepository:
             rows = await cur.fetchall()
         services = []
         for row in rows:
-            deps = await self._get_dependencies(db, row["name"])
+            deps = await self._get_dependencies(db, tenant_id, row["name"])
             row_dict = dict(row)
             services.append(
                 Service(
@@ -139,29 +141,30 @@ class ServiceRepository:
     async def count_services(
         self,
         db: aiosqlite.Connection,
+        tenant_id: str,
         *,
         tier: str | None = None,
         search: str | None = None,
     ) -> int:
-        where_parts: list[str] = []
-        params: list[object] = []
+        where_parts: list[str] = ["tenant_id = ?"]
+        params: list[object] = [tenant_id]
         if tier:
             where_parts.append("tier = ?")
             params.append(tier)
         if search:
             where_parts.append("name LIKE ?")
             params.append(f"%{search}%")
-        where_clause = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        where_clause = "WHERE " + " AND ".join(where_parts)
         sql = f"SELECT COUNT(*) FROM services {where_clause}"
         async with db.execute(sql, params) as cur:
             row = await cur.fetchone()
         return row[0] if row else 0
 
     async def _get_dependencies(
-        self, db: aiosqlite.Connection, service_name: str
+        self, db: aiosqlite.Connection, tenant_id: str, service_name: str
     ) -> list[Dependency]:
         async with db.execute(
-            "SELECT * FROM dependencies WHERE source = ?", (service_name,)
+            "SELECT * FROM dependencies WHERE tenant_id = ? AND source = ?", (tenant_id, service_name)
         ) as cur:
             rows = await cur.fetchall()
         return [
@@ -180,15 +183,15 @@ class ServiceRepository:
     # ------------------------------------------------------------------
 
     async def save_operation(
-        self, db: aiosqlite.Connection, operation: Operation
+        self, db: aiosqlite.Connection, tenant_id: str, operation: Operation
     ) -> None:
         await db.execute(
             """INSERT INTO operations
-                 (service_name, name, latency_p50_ms, latency_p99_ms,
+                 (service_name, tenant_id, name, latency_p50_ms, latency_p99_ms,
                   error_rate, throughput_rpm, last_seen,
                   retryable, idempotent, fallback_available,
                   escalation_level, runbook_url)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(service_name, name) DO UPDATE SET
                  latency_p50_ms=excluded.latency_p50_ms,
                  latency_p99_ms=excluded.latency_p99_ms,
@@ -202,6 +205,7 @@ class ServiceRepository:
                  runbook_url=excluded.runbook_url""",
             (
                 operation.service_name,
+                tenant_id,
                 operation.name,
                 operation.latency_p50_ms,
                 operation.latency_p99_ms,
@@ -218,10 +222,10 @@ class ServiceRepository:
         await db.commit()
 
     async def get_operations(
-        self, db: aiosqlite.Connection, service_name: str
+        self, db: aiosqlite.Connection, tenant_id: str, service_name: str
     ) -> list[Operation]:
         async with db.execute(
-            "SELECT * FROM operations WHERE service_name = ?", (service_name,)
+            "SELECT * FROM operations WHERE tenant_id = ? AND service_name = ?", (tenant_id, service_name)
         ) as cur:
             rows = await cur.fetchall()
         result = []

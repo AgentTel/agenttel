@@ -40,19 +40,20 @@ class ApprovalRepository:
     """Approval CRUD operations."""
 
     async def save_approval(
-        self, db: aiosqlite.Connection, approval: ApprovalRequest
+        self, db: aiosqlite.Connection, tenant_id: str, approval: ApprovalRequest
     ) -> None:
         await db.execute(
             """INSERT INTO approvals
-                 (id, agent_id, action_id, action_type, description, reasoning,
+                 (id, tenant_id, agent_id, action_id, action_type, description, reasoning,
                   risk_level, status, created_at, resolved_at, resolved_by)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  status=excluded.status,
                  resolved_at=excluded.resolved_at,
                  resolved_by=excluded.resolved_by""",
             (
                 approval.id,
+                tenant_id,
                 approval.agent_id,
                 approval.action_id,
                 approval.action_type,
@@ -68,10 +69,10 @@ class ApprovalRepository:
         await db.commit()
 
     async def get_approval(
-        self, db: aiosqlite.Connection, approval_id: str
+        self, db: aiosqlite.Connection, tenant_id: str, approval_id: str
     ) -> ApprovalRequest | None:
         async with db.execute(
-            "SELECT * FROM approvals WHERE id = ?", (approval_id,)
+            "SELECT * FROM approvals WHERE tenant_id = ? AND id = ?", (tenant_id, approval_id)
         ) as cur:
             row = await cur.fetchone()
         if row is None:
@@ -81,6 +82,7 @@ class ApprovalRepository:
     async def list_approvals(
         self,
         db: aiosqlite.Connection,
+        tenant_id: str,
         status: str | None = None,
         *,
         risk_level: str | None = None,
@@ -89,15 +91,15 @@ class ApprovalRepository:
         sort_by: str | None = None,
         sort_order: str = "desc",
     ) -> list[ApprovalRequest]:
-        where_parts: list[str] = []
-        params: list[object] = []
+        where_parts: list[str] = ["tenant_id = ?"]
+        params: list[object] = [tenant_id]
         if status:
             where_parts.append("status = ?")
             params.append(status)
         if risk_level:
             where_parts.append("risk_level = ?")
             params.append(risk_level)
-        where_clause = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        where_clause = "WHERE " + " AND ".join(where_parts)
         order = _order_clause(sort_by, sort_order, "created_at DESC")
         sql = f"SELECT * FROM approvals {where_clause} {order}"
         if limit is not None:
@@ -110,19 +112,20 @@ class ApprovalRepository:
     async def count_approvals(
         self,
         db: aiosqlite.Connection,
+        tenant_id: str,
         *,
         status: str | None = None,
         risk_level: str | None = None,
     ) -> int:
-        where_parts: list[str] = []
-        params: list[object] = []
+        where_parts: list[str] = ["tenant_id = ?"]
+        params: list[object] = [tenant_id]
         if status:
             where_parts.append("status = ?")
             params.append(status)
         if risk_level:
             where_parts.append("risk_level = ?")
             params.append(risk_level)
-        where_clause = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        where_clause = "WHERE " + " AND ".join(where_parts)
         sql = f"SELECT COUNT(*) FROM approvals {where_clause}"
         async with db.execute(sql, params) as cur:
             row = await cur.fetchone()

@@ -34,17 +34,18 @@ class SloRepository:
     # SLOs
     # ------------------------------------------------------------------
 
-    async def save_slo(self, db: aiosqlite.Connection, slo: SloDefinition) -> None:
+    async def save_slo(self, db: aiosqlite.Connection, tenant_id: str, slo: SloDefinition) -> None:
         await db.execute(
             """INSERT INTO slos
-                 (id, name, service_name, operation_name, slo_type, target,
+                 (id, tenant_id, name, service_name, operation_name, slo_type, target,
                   window_days, created_at, created_by)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  name=excluded.name, target=excluded.target,
                  window_days=excluded.window_days""",
             (
                 slo.id,
+                tenant_id,
                 slo.name,
                 slo.service_name,
                 slo.operation_name,
@@ -58,9 +59,9 @@ class SloRepository:
         await db.commit()
 
     async def get_slo(
-        self, db: aiosqlite.Connection, slo_id: str
+        self, db: aiosqlite.Connection, tenant_id: str, slo_id: str
     ) -> SloDefinition | None:
-        async with db.execute("SELECT * FROM slos WHERE id = ?", (slo_id,)) as cur:
+        async with db.execute("SELECT * FROM slos WHERE tenant_id = ? AND id = ?", (tenant_id, slo_id)) as cur:
             row = await cur.fetchone()
         if row is None:
             return None
@@ -69,6 +70,7 @@ class SloRepository:
     async def list_slos(
         self,
         db: aiosqlite.Connection,
+        tenant_id: str,
         service_name: str | None = None,
         *,
         slo_type: str | None = None,
@@ -77,15 +79,15 @@ class SloRepository:
         sort_by: str | None = None,
         sort_order: str = "desc",
     ) -> list[SloDefinition]:
-        where_parts: list[str] = []
-        params: list[object] = []
+        where_parts: list[str] = ["tenant_id = ?"]
+        params: list[object] = [tenant_id]
         if service_name:
             where_parts.append("service_name = ?")
             params.append(service_name)
         if slo_type:
             where_parts.append("slo_type = ?")
             params.append(slo_type)
-        where_clause = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        where_clause = "WHERE " + " AND ".join(where_parts)
         order = _order_clause(_SLO_SORT_COLUMNS, sort_by, sort_order, "created_at ASC")
         sql = f"SELECT * FROM slos {where_clause} {order}"
         if limit is not None:
@@ -98,19 +100,20 @@ class SloRepository:
     async def count_slos(
         self,
         db: aiosqlite.Connection,
+        tenant_id: str,
         *,
         service_name: str | None = None,
         slo_type: str | None = None,
     ) -> int:
-        where_parts: list[str] = []
-        params: list[object] = []
+        where_parts: list[str] = ["tenant_id = ?"]
+        params: list[object] = [tenant_id]
         if service_name:
             where_parts.append("service_name = ?")
             params.append(service_name)
         if slo_type:
             where_parts.append("slo_type = ?")
             params.append(slo_type)
-        where_clause = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        where_clause = "WHERE " + " AND ".join(where_parts)
         sql = f"SELECT COUNT(*) FROM slos {where_clause}"
         async with db.execute(sql, params) as cur:
             row = await cur.fetchone()
@@ -130,11 +133,11 @@ class SloRepository:
         )
 
     # ------------------------------------------------------------------
-    # SLO Budgets
+    # SLO Budgets (no tenant_id — references slos table)
     # ------------------------------------------------------------------
 
     async def save_slo_budget(
-        self, db: aiosqlite.Connection, budget: SloBudget
+        self, db: aiosqlite.Connection, tenant_id: str, budget: SloBudget
     ) -> None:
         await db.execute(
             """INSERT INTO slo_budgets
@@ -156,10 +159,13 @@ class SloRepository:
         await db.commit()
 
     async def get_slo_budget(
-        self, db: aiosqlite.Connection, slo_id: str
+        self, db: aiosqlite.Connection, tenant_id: str, slo_id: str
     ) -> SloBudget | None:
         async with db.execute(
-            "SELECT * FROM slo_budgets WHERE slo_id = ?", (slo_id,)
+            """SELECT b.* FROM slo_budgets b
+               JOIN slos s ON b.slo_id = s.id
+               WHERE s.tenant_id = ? AND b.slo_id = ?""",
+            (tenant_id, slo_id),
         ) as cur:
             row = await cur.fetchone()
         if row is None:
@@ -173,13 +179,18 @@ class SloRepository:
         )
 
     async def get_all_slo_budgets(
-        self, db: aiosqlite.Connection
+        self, db: aiosqlite.Connection, tenant_id: str
     ) -> dict[str, SloBudget]:
-        """Fetch ALL SLO budgets in a single query.
+        """Fetch ALL SLO budgets for a tenant in a single query.
 
         Returns a dict keyed by slo_id for O(1) lookups.
         """
-        async with db.execute("SELECT * FROM slo_budgets") as cur:
+        async with db.execute(
+            """SELECT b.* FROM slo_budgets b
+               JOIN slos s ON b.slo_id = s.id
+               WHERE s.tenant_id = ?""",
+            (tenant_id,),
+        ) as cur:
             rows = await cur.fetchall()
         return {
             row["slo_id"]: SloBudget(
@@ -197,18 +208,19 @@ class SloRepository:
     # ------------------------------------------------------------------
 
     async def save_slo_proposal(
-        self, db: aiosqlite.Connection, proposal: SloProposal
+        self, db: aiosqlite.Connection, tenant_id: str, proposal: SloProposal
     ) -> None:
         await db.execute(
             """INSERT INTO slo_proposals
-                 (id, agent_id, service_name, operation_name, slo_type,
+                 (id, tenant_id, agent_id, service_name, operation_name, slo_type,
                   proposed_target, reasoning, observed_baseline, headroom_pct,
                   created_at, status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  status=excluded.status, reasoning=excluded.reasoning""",
             (
                 proposal.id,
+                tenant_id,
                 proposal.agent_id,
                 proposal.service_name,
                 proposal.operation_name,
@@ -226,6 +238,7 @@ class SloRepository:
     async def list_slo_proposals(
         self,
         db: aiosqlite.Connection,
+        tenant_id: str,
         status: str | None = None,
         *,
         limit: int | None = None,
@@ -233,12 +246,12 @@ class SloRepository:
         sort_by: str | None = None,
         sort_order: str = "desc",
     ) -> list[SloProposal]:
-        where_parts: list[str] = []
-        params: list[object] = []
+        where_parts: list[str] = ["tenant_id = ?"]
+        params: list[object] = [tenant_id]
         if status:
             where_parts.append("status = ?")
             params.append(status)
-        where_clause = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        where_clause = "WHERE " + " AND ".join(where_parts)
         order = _order_clause(
             _PROPOSAL_SORT_COLUMNS, sort_by, sort_order, "created_at DESC"
         )
@@ -251,24 +264,24 @@ class SloRepository:
         return [self._row_to_proposal(r) for r in rows]
 
     async def count_slo_proposals(
-        self, db: aiosqlite.Connection, *, status: str | None = None
+        self, db: aiosqlite.Connection, tenant_id: str, *, status: str | None = None
     ) -> int:
-        where_parts: list[str] = []
-        params: list[object] = []
+        where_parts: list[str] = ["tenant_id = ?"]
+        params: list[object] = [tenant_id]
         if status:
             where_parts.append("status = ?")
             params.append(status)
-        where_clause = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        where_clause = "WHERE " + " AND ".join(where_parts)
         sql = f"SELECT COUNT(*) FROM slo_proposals {where_clause}"
         async with db.execute(sql, params) as cur:
             row = await cur.fetchone()
         return row[0] if row else 0
 
     async def get_slo_proposal(
-        self, db: aiosqlite.Connection, proposal_id: str
+        self, db: aiosqlite.Connection, tenant_id: str, proposal_id: str
     ) -> SloProposal | None:
         async with db.execute(
-            "SELECT * FROM slo_proposals WHERE id = ?", (proposal_id,)
+            "SELECT * FROM slo_proposals WHERE tenant_id = ? AND id = ?", (tenant_id, proposal_id)
         ) as cur:
             row = await cur.fetchone()
         if row is None:
@@ -294,7 +307,7 @@ class SloRepository:
     # SLO Coverage Map (for agent insights)
     # ------------------------------------------------------------------
 
-    async def get_slo_coverage_map(self, db: aiosqlite.Connection) -> list[dict]:
+    async def get_slo_coverage_map(self, db: aiosqlite.Connection, tenant_id: str) -> list[dict]:
         """Return per-operation SLO coverage with metrics.
 
         LEFT JOINs operations -> services -> slos to show which operations
@@ -314,10 +327,12 @@ class SloRepository:
                 MAX(CASE WHEN sl.slo_type = 'latency' THEN sl.id END) AS lat_slo_id,
                 MAX(CASE WHEN sl.slo_type = 'latency' THEN sl.target END) AS lat_target
             FROM operations o
-            JOIN services s ON o.service_name = s.name
+            JOIN services s ON o.service_name = s.name AND s.tenant_id = ?
             LEFT JOIN slos sl
                 ON sl.service_name = o.service_name
                 AND sl.operation_name = o.name
+                AND sl.tenant_id = ?
+            WHERE o.tenant_id = ?
             GROUP BY o.service_name, o.name
             ORDER BY
                 CASE s.tier WHEN 'critical' THEN 1
@@ -325,7 +340,7 @@ class SloRepository:
                             ELSE 3 END,
                 o.service_name, o.name
         """
-        async with db.execute(sql) as cur:
+        async with db.execute(sql, (tenant_id, tenant_id, tenant_id)) as cur:
             rows = await cur.fetchall()
         return [
             {

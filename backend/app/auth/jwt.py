@@ -22,7 +22,9 @@ class JWTManager:
         self._algorithm = algorithm
         self._expire_minutes = access_token_expire_minutes
 
-    def create_access_token(self, user_id: str, username: str, role: str) -> str:
+    def create_access_token(
+        self, user_id: str, username: str, role: str, tenant_id: str = "default",
+    ) -> str:
         """Create a JWT access token."""
         now = datetime.now(timezone.utc)
         expire = now + timedelta(minutes=self._expire_minutes)
@@ -30,12 +32,15 @@ class JWTManager:
             "sub": user_id,
             "username": username,
             "role": role,
+            "tid": tenant_id,
             "exp": expire,
             "iat": now,
         }
         return jwt.encode(payload, self._secret, algorithm=self._algorithm)
 
-    def create_expired_token(self, user_id: str, username: str, role: str) -> str:
+    def create_expired_token(
+        self, user_id: str, username: str, role: str, tenant_id: str = "default",
+    ) -> str:
         """Create a JWT token that is already expired. For testing only."""
         now = datetime.now(timezone.utc)
         expire = now - timedelta(minutes=5)
@@ -43,6 +48,7 @@ class JWTManager:
             "sub": user_id,
             "username": username,
             "role": role,
+            "tid": tenant_id,
             "exp": expire,
             "iat": now - timedelta(minutes=10),
         }

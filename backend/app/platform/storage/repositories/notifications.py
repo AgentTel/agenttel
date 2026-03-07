@@ -33,18 +33,19 @@ class NotificationRepository:
     # ------------------------------------------------------------------
 
     async def save_channel(
-        self, db: aiosqlite.Connection, channel: NotificationChannel
+        self, db: aiosqlite.Connection, tenant_id: str, channel: NotificationChannel
     ) -> None:
         await db.execute(
             """INSERT INTO notification_channels
-                 (id, channel_type, enabled, config, created_at)
-               VALUES (?, ?, ?, ?, ?)
+                 (id, tenant_id, channel_type, enabled, config, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  channel_type=excluded.channel_type,
                  enabled=excluded.enabled,
                  config=excluded.config""",
             (
                 channel.id,
+                tenant_id,
                 channel.channel_type,
                 1 if channel.enabled else 0,
                 json.dumps(channel.config),
@@ -56,6 +57,7 @@ class NotificationRepository:
     async def list_channels(
         self,
         db: aiosqlite.Connection,
+        tenant_id: str,
         *,
         channel_type: str | None = None,
         enabled: bool | None = None,
@@ -64,15 +66,15 @@ class NotificationRepository:
         sort_by: str | None = None,
         sort_order: str = "desc",
     ) -> list[NotificationChannel]:
-        where_parts: list[str] = []
-        params: list[object] = []
+        where_parts: list[str] = ["tenant_id = ?"]
+        params: list[object] = [tenant_id]
         if channel_type:
             where_parts.append("channel_type = ?")
             params.append(channel_type)
         if enabled is not None:
             where_parts.append("enabled = ?")
             params.append(1 if enabled else 0)
-        where_clause = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        where_clause = "WHERE " + " AND ".join(where_parts)
         order = _order_clause(
             _CHANNEL_SORT_COLUMNS, sort_by, sort_order, "created_at ASC"
         )
@@ -87,29 +89,30 @@ class NotificationRepository:
     async def count_channels(
         self,
         db: aiosqlite.Connection,
+        tenant_id: str,
         *,
         channel_type: str | None = None,
         enabled: bool | None = None,
     ) -> int:
-        where_parts: list[str] = []
-        params: list[object] = []
+        where_parts: list[str] = ["tenant_id = ?"]
+        params: list[object] = [tenant_id]
         if channel_type:
             where_parts.append("channel_type = ?")
             params.append(channel_type)
         if enabled is not None:
             where_parts.append("enabled = ?")
             params.append(1 if enabled else 0)
-        where_clause = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        where_clause = "WHERE " + " AND ".join(where_parts)
         sql = f"SELECT COUNT(*) FROM notification_channels {where_clause}"
         async with db.execute(sql, params) as cur:
             row = await cur.fetchone()
         return row[0] if row else 0
 
     async def get_channel(
-        self, db: aiosqlite.Connection, channel_id: str
+        self, db: aiosqlite.Connection, tenant_id: str, channel_id: str
     ) -> NotificationChannel | None:
         async with db.execute(
-            "SELECT * FROM notification_channels WHERE id = ?", (channel_id,)
+            "SELECT * FROM notification_channels WHERE tenant_id = ? AND id = ?", (tenant_id, channel_id)
         ) as cur:
             row = await cur.fetchone()
         if row is None:
@@ -117,10 +120,10 @@ class NotificationRepository:
         return self._row_to_channel(row)
 
     async def delete_channel(
-        self, db: aiosqlite.Connection, channel_id: str
+        self, db: aiosqlite.Connection, tenant_id: str, channel_id: str
     ) -> bool:
         async with db.execute(
-            "DELETE FROM notification_channels WHERE id = ?", (channel_id,)
+            "DELETE FROM notification_channels WHERE tenant_id = ? AND id = ?", (tenant_id, channel_id)
         ) as cur:
             deleted = cur.rowcount > 0
         await db.commit()
@@ -140,14 +143,15 @@ class NotificationRepository:
     # ------------------------------------------------------------------
 
     async def save_notification(
-        self, db: aiosqlite.Connection, record: NotificationRecord
+        self, db: aiosqlite.Connection, tenant_id: str, record: NotificationRecord
     ) -> None:
         await db.execute(
             """INSERT INTO notification_history
-                 (id, channel_type, recipient, subject, body, status, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                 (id, tenant_id, channel_type, recipient, subject, body, status, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 record.id,
+                tenant_id,
                 record.channel_type,
                 record.recipient,
                 record.subject,
@@ -161,6 +165,7 @@ class NotificationRepository:
     async def list_notifications(
         self,
         db: aiosqlite.Connection,
+        tenant_id: str,
         *,
         limit: int | None = 50,
         offset: int = 0,
@@ -169,15 +174,15 @@ class NotificationRepository:
         sort_by: str | None = None,
         sort_order: str = "desc",
     ) -> list[NotificationRecord]:
-        where_parts: list[str] = []
-        params: list[object] = []
+        where_parts: list[str] = ["tenant_id = ?"]
+        params: list[object] = [tenant_id]
         if channel_type:
             where_parts.append("channel_type = ?")
             params.append(channel_type)
         if status:
             where_parts.append("status = ?")
             params.append(status)
-        where_clause = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        where_clause = "WHERE " + " AND ".join(where_parts)
         order = _order_clause(
             _HISTORY_SORT_COLUMNS, sort_by, sort_order, "created_at DESC"
         )
@@ -192,19 +197,20 @@ class NotificationRepository:
     async def count_notifications(
         self,
         db: aiosqlite.Connection,
+        tenant_id: str,
         *,
         channel_type: str | None = None,
         status: str | None = None,
     ) -> int:
-        where_parts: list[str] = []
-        params: list[object] = []
+        where_parts: list[str] = ["tenant_id = ?"]
+        params: list[object] = [tenant_id]
         if channel_type:
             where_parts.append("channel_type = ?")
             params.append(channel_type)
         if status:
             where_parts.append("status = ?")
             params.append(status)
-        where_clause = ("WHERE " + " AND ".join(where_parts)) if where_parts else ""
+        where_clause = "WHERE " + " AND ".join(where_parts)
         sql = f"SELECT COUNT(*) FROM notification_history {where_clause}"
         async with db.execute(sql, params) as cur:
             row = await cur.fetchone()

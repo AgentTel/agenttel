@@ -18,6 +18,7 @@ class UserCreate(BaseModel):
     password: str = Field(min_length=8)
     email: str
     role: Role = Role.VIEWER
+    tenant_id: str = "default"
 
 
 class UserResponse(BaseModel):
@@ -25,6 +26,7 @@ class UserResponse(BaseModel):
     username: str
     email: str
     role: Role
+    tenant_id: str = "default"
     created_at: str
     is_active: bool = True
 

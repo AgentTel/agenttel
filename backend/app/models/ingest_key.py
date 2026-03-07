@@ -10,6 +10,7 @@ class IngestKey(BaseModel):
 
     id: str
     name: str
+    tenant_id: str = "default"
     key_hash: str
     key_prefix: str
     client_name: str = ""
@@ -33,6 +34,7 @@ class IngestKeyResponse(BaseModel):
 
     id: str
     name: str
+    tenant_id: str = "default"
     key_prefix: str
     client_name: str
     environment: str
