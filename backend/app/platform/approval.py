@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 from ulid import ULID
 
@@ -72,7 +72,7 @@ class ApprovalWorkflow:
         request.status = (
             ApprovalStatus.APPROVED if decision.approved else ApprovalStatus.REJECTED
         )
-        request.resolved_at = datetime.utcnow()
+        request.resolved_at = datetime.now(timezone.utc)
         request.resolved_by = decision.decided_by
         await storage.save_approval(request)
 

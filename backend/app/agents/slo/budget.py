@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from app.agents.memory import AgentMemory
 from app.core.benchmarks import BURN_RATE_ALERT_WINDOWS
@@ -13,7 +13,7 @@ def compute_budget(
     slo: SloDefinition, metrics: dict[str, float]
 ) -> SloBudget:
     """Compute budget_remaining and burn_rate for an SLO."""
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     window_minutes = slo.window_days * 24 * 60
     elapsed_minutes = (now - slo.created_at).total_seconds() / 60
     elapsed_fraction = (
@@ -64,7 +64,7 @@ def evaluate_multi_window_alerts(
     if not isinstance(history, list) or not history:
         return []
 
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     triggered: list[dict] = []
 
     for window in BURN_RATE_ALERT_WINDOWS:
@@ -151,7 +151,7 @@ def forecast_budget_exhaustion(
     if not burn_rate_history or current_budget_remaining <= 0:
         return {
             "days_until_exhaustion": 0.0,
-            "exhaustion_date": datetime.utcnow().isoformat(),
+            "exhaustion_date": datetime.now(timezone.utc).isoformat(),
             "trend": "stable",
             "confidence": 0.0,
             "at_current_rate": 0.0,
@@ -163,7 +163,7 @@ def forecast_budget_exhaustion(
         return {
             "days_until_exhaustion": float(window_days),
             "exhaustion_date": (
-                datetime.utcnow() + timedelta(days=window_days)
+                datetime.now(timezone.utc) + timedelta(days=window_days)
             ).isoformat(),
             "trend": "stable",
             "confidence": 0.3,
@@ -252,7 +252,7 @@ def forecast_budget_exhaustion(
     at_trend_rate_days = max(0.0, min(float(window_days * 2), at_trend_rate_days))
 
     exhaustion_date = (
-        datetime.utcnow() + timedelta(days=days_until)
+        datetime.now(timezone.utc) + timedelta(days=days_until)
     ).isoformat()
 
     return {

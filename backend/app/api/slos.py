@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -121,7 +121,7 @@ async def accept_proposal(proposal_id: str) -> dict:
         slo_type=SloType(proposal.slo_type),
         target=proposal.proposed_target,
         window_days=30,
-        created_at=datetime.utcnow(),
+        created_at=datetime.now(timezone.utc),
         created_by=proposal.agent_id,
     )
     await storage.save_slo(slo)
@@ -226,7 +226,7 @@ async def accept_all_proposals() -> dict:
             slo_type=SloType(proposal.slo_type),
             target=proposal.proposed_target,
             window_days=30,
-            created_at=datetime.utcnow(),
+            created_at=datetime.now(timezone.utc),
             created_by=proposal.agent_id,
         )
         await storage.save_slo(slo)

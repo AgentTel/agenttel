@@ -105,7 +105,8 @@ class TaskQueue:
 
     async def _recover_dead_tasks(self) -> None:
         """Reset tasks stuck in RUNNING status back to PENDING."""
-        assert self._db is not None
+        if self._db is None:
+            raise RuntimeError("Storage not initialized -- call initialize() first")
         async with self._db.execute(
             "SELECT id FROM tasks WHERE status = ?", (TaskStatus.RUNNING.value,)
         ) as cur:
@@ -126,7 +127,8 @@ class TaskQueue:
 
     async def submit(self, task_type: str, params: dict | None = None) -> TaskRecord:
         """Submit a new task. Returns immediately with a TaskRecord."""
-        assert self._db is not None
+        if self._db is None:
+            raise RuntimeError("Storage not initialized -- call initialize() first")
         if params is None:
             params = {}
 
@@ -159,7 +161,8 @@ class TaskQueue:
 
     async def get_task(self, task_id: str) -> TaskRecord | None:
         """Fetch a single task by ID."""
-        assert self._db is not None
+        if self._db is None:
+            raise RuntimeError("Storage not initialized -- call initialize() first")
         async with self._db.execute(
             "SELECT * FROM tasks WHERE id = ?", (task_id,)
         ) as cur:
@@ -175,7 +178,8 @@ class TaskQueue:
         limit: int = 50,
     ) -> list[TaskRecord]:
         """List tasks with optional filters."""
-        assert self._db is not None
+        if self._db is None:
+            raise RuntimeError("Storage not initialized -- call initialize() first")
         conditions: list[str] = []
         params: list[Any] = []
 
@@ -199,7 +203,8 @@ class TaskQueue:
 
     async def cancel_task(self, task_id: str) -> bool:
         """Cancel a pending or running task. Returns True if cancelled."""
-        assert self._db is not None
+        if self._db is None:
+            raise RuntimeError("Storage not initialized -- call initialize() first")
         task = await self.get_task(task_id)
         if task is None:
             return False
@@ -260,13 +265,14 @@ class TaskQueue:
                 await self._process_pending()
             except asyncio.CancelledError:
                 break
-            except Exception:
-                logger.exception("TaskQueue worker error")
+            except Exception as e:
+                logger.exception("TaskQueue worker error: %s", e)
             await asyncio.sleep(0.1)
 
     async def _process_pending(self) -> None:
         """Pick up pending tasks and execute them with concurrency control."""
-        assert self._db is not None
+        if self._db is None:
+            raise RuntimeError("Storage not initialized -- call initialize() first")
         async with self._db.execute(
             "SELECT * FROM tasks WHERE status = ? ORDER BY created_at ASC",
             (TaskStatus.PENDING.value,),
@@ -297,7 +303,8 @@ class TaskQueue:
 
     async def _execute_task(self, record: TaskRecord, handler: TaskHandler) -> None:
         """Execute a single task with timeout, progress tracking, and error handling."""
-        assert self._db is not None
+        if self._db is None:
+            raise RuntimeError("Storage not initialized -- call initialize() first")
         task_id = record.id
 
         async with self._semaphore:  # type: ignore[union-attr]
@@ -322,7 +329,8 @@ class TaskQueue:
             async def update_progress(progress: float) -> None:
                 """Callback for handlers to report progress."""
                 clamped = max(0.0, min(1.0, progress))
-                assert self._db is not None
+                if self._db is None:
+                    raise RuntimeError("Storage not initialized -- call initialize() first")
                 await self._db.execute(
                     "UPDATE tasks SET progress = ? WHERE id = ?",
                     (clamped, task_id),

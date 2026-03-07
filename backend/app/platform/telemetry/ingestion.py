@@ -3,23 +3,33 @@
 AgentTel spans carry enriched attributes beyond standard OTLP:
   - agenttel.baseline.*          Pre-computed metric baselines
   - agenttel.topology.tier       Service criticality tier
+  - agenttel.topology.team       Owning team
+  - agenttel.topology.domain     Business domain
   - agenttel.dependency.targets  Downstream dependency list
   - agenttel.dependency.{target}.latency_ms / error_rate
+  - agenttel.slo.*               SLO hints (availability target, latency target)
+  - agenttel.deploy.*            Deployment context (version, env, region, canary)
+  - agenttel.feature.flags       Active feature flags
+  - agenttel.user.*              User context (segment, tenant)
+  - agenttel.error.*             Error context (category, is_retryable)
+  - agenttel.capacity.*          Capacity signals (utilization, queue depth, connections)
 
 Every ingested span produces:
-  1. Service + operation auto-discovery
+  1. Service + operation auto-discovery (with topology tier)
   2. Dependency auto-discovery (from agenttel.dependency.targets)
-  3. Current metric snapshot (metrics table)
+  3. Current metric snapshot (metrics table) — baselines + current + capacity
   4. Historical data point (metrics_timeseries table)
+  5. Deployment info recorded for deploy correlation
 """
 
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.data.discovery import service_discovery
 from app.data.storage import storage
+from app.models.telemetry import AgentTelAttributes
 
 logger = logging.getLogger(__name__)
 
@@ -36,6 +46,9 @@ class TelemetryIngestion:
 
         Each span may include an optional ``recorded_at`` ISO timestamp for
         historical backfill.  If absent, the current UTC time is used.
+
+        Uses ``AgentTelAttributes.from_span_attributes()`` to extract all
+        30+ agenttel.* attributes from span data.
         """
         processed = 0
 
@@ -45,68 +58,82 @@ class TelemetryIngestion:
             if not service_name or not operation_name:
                 continue
 
-            # Auto-discover service and operation
+            # Extract all AgentTel enriched attributes
+            raw_attrs = span.get("attributes", {})
+            tel = AgentTelAttributes.from_span_attributes(raw_attrs)
+
+            # Auto-discover service (pass topology tier from enriched attrs)
+            if tel.topology_tier:
+                # Inject tier so discover_service picks it up
+                if isinstance(raw_attrs, dict):
+                    raw_attrs["agenttel.topology.tier"] = tel.topology_tier
             await service_discovery.discover_service(service_name, span)
             await service_discovery.discover_operation(service_name, operation_name, span)
 
-            # Extract AgentTel attributes and update metrics
-            attrs = span.get("attributes", {})
-            if isinstance(attrs, dict):
-                metrics: dict[str, float] = {}
+            # Build metrics dict from enriched attributes
+            metrics: dict[str, float] = {}
 
-                # Baselines from AgentTel SDK
-                for key in [
-                    "latency_p50_ms", "latency_p99_ms", "error_rate",
-                    "throughput_rpm",
-                ]:
-                    agenttel_key = f"agenttel.baseline.{key}"
-                    if agenttel_key in attrs:
-                        metrics[key] = float(attrs[agenttel_key])
+            # Baselines from AgentTel SDK
+            if tel.baseline_latency_p50_ms is not None:
+                metrics["latency_p50_ms"] = tel.baseline_latency_p50_ms
+            if tel.baseline_latency_p99_ms is not None:
+                metrics["latency_p99_ms"] = tel.baseline_latency_p99_ms
+                metrics["baseline_latency_p99_ms"] = tel.baseline_latency_p99_ms
+            if tel.baseline_error_rate is not None:
+                metrics["error_rate"] = tel.baseline_error_rate
+                metrics["baseline_error_rate"] = tel.baseline_error_rate
+            if tel.baseline_throughput_rpm is not None:
+                metrics["throughput_rpm"] = tel.baseline_throughput_rpm
 
-                # Current values from span
-                if "duration_ms" in span:
-                    metrics["current_latency_ms"] = float(span["duration_ms"])
-                if "status_code" in span:
-                    metrics["is_error"] = 1.0 if int(span["status_code"]) >= 400 else 0.0
+            # Current values from span
+            if "duration_ms" in span:
+                metrics["current_latency_ms"] = float(span["duration_ms"])
+            if "status_code" in span:
+                metrics["is_error"] = 1.0 if int(span["status_code"]) >= 400 else 0.0
 
-                # Baseline values for agent anomaly detection
-                for key in ["baseline_error_rate", "baseline_latency_p99_ms"]:
-                    agenttel_key = f"agenttel.baseline.{key.replace('baseline_', '')}"
-                    if agenttel_key in attrs:
-                        metrics[key] = float(attrs[agenttel_key])
+            # Capacity signals
+            if tel.capacity_utilization is not None:
+                metrics["capacity_utilization"] = tel.capacity_utilization
+            if tel.capacity_queue_depth is not None:
+                metrics["capacity_queue_depth"] = float(tel.capacity_queue_depth)
+            if tel.capacity_connections_active is not None:
+                metrics["capacity_connections_active"] = float(tel.capacity_connections_active)
 
-                if metrics:
-                    await storage.record_metrics(service_name, operation_name, metrics)
+            # SLO hints (store as metrics for agent consumption)
+            if tel.slo_availability_target is not None:
+                metrics["slo_availability_target"] = tel.slo_availability_target
+            if tel.slo_latency_target_ms is not None:
+                metrics["slo_latency_target_ms"] = tel.slo_latency_target_ms
 
-                    # Record to timeseries for historical trend analysis
-                    recorded_at = str(
-                        span.get("recorded_at", datetime.utcnow().isoformat())
+            # Deployment info (store version as metric for deploy correlation)
+            if tel.deploy_version is not None:
+                metrics["deploy_version_hash"] = float(hash(tel.deploy_version) % 2**31)
+
+            if metrics:
+                await storage.record_metrics(service_name, operation_name, metrics)
+
+                # Record to timeseries for historical trend analysis
+                recorded_at = str(
+                    span.get("recorded_at", datetime.now(timezone.utc).isoformat())
+                )
+                for metric_name, value in metrics.items():
+                    await storage.record_timeseries(
+                        service_name, operation_name, metric_name, value, recorded_at,
                     )
-                    for metric_name, value in metrics.items():
-                        await storage.record_timeseries(
-                            service_name, operation_name, metric_name, value, recorded_at,
-                        )
 
-                # Auto-discover dependencies from AgentTel enrichment
-                dep_targets = attrs.get("agenttel.dependency.targets")
-                if isinstance(dep_targets, list):
-                    for target in dep_targets:
-                        target = str(target)
-                        await service_discovery.discover_dependency(
-                            service_name, target, span,
-                        )
-                        # Record dependency metrics if present
-                        dep_lat_key = f"agenttel.dependency.{target}.latency_ms"
-                        dep_err_key = f"agenttel.dependency.{target}.error_rate"
-                        dep_lat = attrs.get(dep_lat_key)
-                        dep_err = attrs.get(dep_err_key)
-                        if dep_lat is not None or dep_err is not None:
-                            await self._update_dependency_metrics(
-                                service_name,
-                                target,
-                                float(dep_lat) if dep_lat is not None else None,
-                                float(dep_err) if dep_err is not None else None,
-                            )
+            # Auto-discover dependencies from AgentTel enrichment
+            for target in tel.dependency_targets:
+                await service_discovery.discover_dependency(
+                    service_name, target, span,
+                )
+                # Record dependency metrics if present
+                dep_m = tel.dependency_metrics.get(target, {})
+                dep_lat = dep_m.get("latency_ms")
+                dep_err = dep_m.get("error_rate")
+                if dep_lat is not None or dep_err is not None:
+                    await self._update_dependency_metrics(
+                        service_name, target, dep_lat, dep_err,
+                    )
 
             processed += 1
 
@@ -136,56 +163,68 @@ class TelemetryIngestion:
             await service_discovery.discover_service(service_name, span)
             await service_discovery.discover_operation(service_name, operation_name, span)
 
-            attrs = span.get("attributes", {})
-            if isinstance(attrs, dict):
-                metrics: dict[str, float] = {}
+            # Extract all AgentTel enriched attributes
+            raw_attrs = span.get("attributes", {})
+            tel = AgentTelAttributes.from_span_attributes(raw_attrs)
 
-                for key in [
-                    "latency_p50_ms", "latency_p99_ms", "error_rate",
-                    "throughput_rpm",
-                ]:
-                    agenttel_key = f"agenttel.baseline.{key}"
-                    if agenttel_key in attrs:
-                        metrics[key] = float(attrs[agenttel_key])
+            # Build metrics dict from enriched attributes
+            metrics: dict[str, float] = {}
 
-                if "duration_ms" in span:
-                    metrics["current_latency_ms"] = float(span["duration_ms"])
-                if "status_code" in span:
-                    metrics["is_error"] = 1.0 if int(span["status_code"]) >= 400 else 0.0
+            if tel.baseline_latency_p50_ms is not None:
+                metrics["latency_p50_ms"] = tel.baseline_latency_p50_ms
+            if tel.baseline_latency_p99_ms is not None:
+                metrics["latency_p99_ms"] = tel.baseline_latency_p99_ms
+                metrics["baseline_latency_p99_ms"] = tel.baseline_latency_p99_ms
+            if tel.baseline_error_rate is not None:
+                metrics["error_rate"] = tel.baseline_error_rate
+                metrics["baseline_error_rate"] = tel.baseline_error_rate
+            if tel.baseline_throughput_rpm is not None:
+                metrics["throughput_rpm"] = tel.baseline_throughput_rpm
 
-                for key in ["baseline_error_rate", "baseline_latency_p99_ms"]:
-                    agenttel_key = f"agenttel.baseline.{key.replace('baseline_', '')}"
-                    if agenttel_key in attrs:
-                        metrics[key] = float(attrs[agenttel_key])
+            if "duration_ms" in span:
+                metrics["current_latency_ms"] = float(span["duration_ms"])
+            if "status_code" in span:
+                metrics["is_error"] = 1.0 if int(span["status_code"]) >= 400 else 0.0
 
-                recorded_at = str(
-                    span.get("recorded_at", datetime.utcnow().isoformat())
+            # Capacity signals
+            if tel.capacity_utilization is not None:
+                metrics["capacity_utilization"] = tel.capacity_utilization
+            if tel.capacity_queue_depth is not None:
+                metrics["capacity_queue_depth"] = float(tel.capacity_queue_depth)
+            if tel.capacity_connections_active is not None:
+                metrics["capacity_connections_active"] = float(tel.capacity_connections_active)
+
+            # SLO hints
+            if tel.slo_availability_target is not None:
+                metrics["slo_availability_target"] = tel.slo_availability_target
+            if tel.slo_latency_target_ms is not None:
+                metrics["slo_latency_target_ms"] = tel.slo_latency_target_ms
+
+            # Deployment info
+            if tel.deploy_version is not None:
+                metrics["deploy_version_hash"] = float(hash(tel.deploy_version) % 2**31)
+
+            recorded_at = str(
+                span.get("recorded_at", datetime.now(timezone.utc).isoformat())
+            )
+
+            for metric_name, value in metrics.items():
+                row = (service_name, operation_name, metric_name, value, recorded_at)
+                metric_rows.append(row)
+                ts_rows.append(row)
+
+            # Dependency discovery (still per-span for correctness)
+            for target in tel.dependency_targets:
+                await service_discovery.discover_dependency(
+                    service_name, target, span,
                 )
-
-                for metric_name, value in metrics.items():
-                    row = (service_name, operation_name, metric_name, value, recorded_at)
-                    metric_rows.append(row)
-                    ts_rows.append(row)
-
-                # Dependency discovery (still per-span for correctness)
-                dep_targets = attrs.get("agenttel.dependency.targets")
-                if isinstance(dep_targets, list):
-                    for target in dep_targets:
-                        target = str(target)
-                        await service_discovery.discover_dependency(
-                            service_name, target, span,
-                        )
-                        dep_lat_key = f"agenttel.dependency.{target}.latency_ms"
-                        dep_err_key = f"agenttel.dependency.{target}.error_rate"
-                        dep_lat = attrs.get(dep_lat_key)
-                        dep_err = attrs.get(dep_err_key)
-                        if dep_lat is not None or dep_err is not None:
-                            await self._update_dependency_metrics(
-                                service_name,
-                                target,
-                                float(dep_lat) if dep_lat is not None else None,
-                                float(dep_err) if dep_err is not None else None,
-                            )
+                dep_m = tel.dependency_metrics.get(target, {})
+                dep_lat = dep_m.get("latency_ms")
+                dep_err = dep_m.get("error_rate")
+                if dep_lat is not None or dep_err is not None:
+                    await self._update_dependency_metrics(
+                        service_name, target, dep_lat, dep_err,
+                    )
 
             processed += 1
 

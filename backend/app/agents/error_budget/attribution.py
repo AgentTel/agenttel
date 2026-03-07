@@ -3,7 +3,7 @@ consumption to specific operations, deployments, and incidents."""
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 # ---------------------------------------------------------------------------
 # Operation-level attribution
@@ -234,7 +234,7 @@ def correlate_burn_with_incidents(
     if not burn_rate_history or not incidents:
         return []
 
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
 
     def _parse_ts(val: object) -> datetime:
         if isinstance(val, datetime):

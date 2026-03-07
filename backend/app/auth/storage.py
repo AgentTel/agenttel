@@ -50,7 +50,8 @@ class AuthStorage:
 
     @property
     def db(self) -> aiosqlite.Connection:
-        assert self._db is not None, "AuthStorage not initialized — call initialize() first"
+        if self._db is None:
+            raise RuntimeError("Storage not initialized -- call initialize() first")
         return self._db
 
     async def initialize(self, db_connection: aiosqlite.Connection) -> None:

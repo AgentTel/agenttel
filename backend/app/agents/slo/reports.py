@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.agents.memory import AgentMemory
 from app.data.storage import storage
@@ -105,8 +105,8 @@ async def generate_compliance_report(
                     "tier": entry.get("tier", ""),
                     "throughput_rpm": entry.get("throughput_rpm", 0),
                 })
-    except Exception:
-        logger.warning("Failed to compute coverage gaps", exc_info=True)
+    except Exception as e:
+        logger.warning("Failed to compute coverage gaps: %s", e, exc_info=True)
 
     return {
         "total_slos": total_slos,
@@ -115,5 +115,5 @@ async def generate_compliance_report(
         "service_breakdown": service_breakdown,
         "top_risks": top_risks_out,
         "coverage_gaps": coverage_gaps,
-        "generated_at": datetime.utcnow().isoformat(),
+        "generated_at": datetime.now(timezone.utc).isoformat(),
     }

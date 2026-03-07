@@ -1,8 +1,13 @@
 """Telemetry ingestion endpoints.
 
-Two endpoints:
-  POST /v1/traces  — OTLP-style HTTP receiver (simplified span JSON)
-  POST /api/ingest/spans — convenience endpoint for easy testing
+Three trace endpoints:
+  POST /v1/traces            — Typed OTLP HTTP receiver (full Pydantic models)
+  POST /api/ingest/spans     — Convenience endpoint for easy testing (flat spans)
+  POST /api/ingest/spans/raw — Legacy simplified OTLP (backward compat)
+
+The /v1/traces and /api/ingest/spans endpoints do **not** require ingest-key
+authentication for backward compatibility.  New endpoints (/v1/metrics,
+/v1/logs) require the ``X-AgentTel-API-Key`` header.
 """
 
 from __future__ import annotations
@@ -13,13 +18,14 @@ from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from app.data.ingestion import telemetry_ingestion
+from app.models.otlp import ExportTraceServiceRequest, OtlpKeyValue
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
 
-# --- Request models ---
+# --- Request models (simplified / legacy) ---
 
 
 class Span(BaseModel):
@@ -43,17 +49,39 @@ class IngestSpansRequest(BaseModel):
     spans: list[Span]
 
 
-class OtlpResourceSpans(BaseModel):
-    """Simplified OTLP-style resource span wrapper."""
-
-    resource: dict[str, object] = Field(default_factory=dict)
-    scope_spans: list[dict[str, object]] = Field(default_factory=list)
+# --- Helper ---
 
 
-class OtlpTracesRequest(BaseModel):
-    """Simplified OTLP ExportTraceServiceRequest."""
+def _service_name_from_kv(attributes: list[OtlpKeyValue]) -> str:
+    """Extract ``service.name`` from a typed OTLP key-value attribute list."""
+    for kv in attributes:
+        if kv.key == "service.name":
+            v = kv.value
+            return v.string_value or str(v.int_value or "")
+    return ""
 
-    resource_spans: list[OtlpResourceSpans] = Field(default_factory=list)
+
+def _attrs_to_flat(attributes: list[OtlpKeyValue]) -> dict[str, object]:
+    """Convert typed OTLP key-value list to a flat dict for TelemetryIngestion."""
+    flat: dict[str, object] = {}
+    for kv in attributes:
+        v = kv.value
+        if v.string_value is not None:
+            flat[kv.key] = v.string_value
+        elif v.int_value is not None:
+            flat[kv.key] = v.int_value
+        elif v.double_value is not None:
+            flat[kv.key] = v.double_value
+        elif v.bool_value is not None:
+            flat[kv.key] = v.bool_value
+        elif v.array_value is not None:
+            flat[kv.key] = [
+                av.string_value or av.int_value or av.double_value or av.bool_value
+                for av in v.array_value.values
+            ]
+        else:
+            flat[kv.key] = None
+    return flat
 
 
 # --- Endpoints ---
@@ -61,7 +89,7 @@ class OtlpTracesRequest(BaseModel):
 
 @router.post("/api/ingest/spans", tags=["ingest"])
 async def ingest_spans(request: IngestSpansRequest) -> dict:
-    """Simple span ingestion for testing — accepts a flat list of spans."""
+    """Simple span ingestion for testing -- accepts a flat list of spans."""
     span_dicts = [s.model_dump() for s in request.spans]
     processed = await telemetry_ingestion.ingest_spans(span_dicts)
     return {
@@ -71,75 +99,42 @@ async def ingest_spans(request: IngestSpansRequest) -> dict:
 
 
 @router.post("/v1/traces", tags=["otlp"])
-async def otlp_traces(request: OtlpTracesRequest) -> dict:
-    """OTLP HTTP receiver — accepts simplified ExportTraceServiceRequest JSON.
+async def otlp_traces(request: ExportTraceServiceRequest) -> dict:
+    """OTLP HTTP receiver -- accepts typed ``ExportTraceServiceRequest`` JSON.
 
-    Extracts service_name from resource attributes, then flattens
-    scope_spans into the format TelemetryIngestion expects.
+    Extracts ``service.name`` from resource attributes, flattens typed
+    ``OtlpSpan`` objects into the dict format ``TelemetryIngestion`` expects,
+    and delegates to the ingestion pipeline.
+
+    No authentication is required for backward compatibility with existing
+    OTLP exporters.
     """
     flat_spans: list[dict[str, object]] = []
 
     for rs in request.resource_spans:
-        # Extract service name from resource attributes
-        res_attrs = rs.resource.get("attributes", {})
-        service_name = ""
-        if isinstance(res_attrs, dict):
-            service_name = str(res_attrs.get("service.name", ""))
-        elif isinstance(res_attrs, list):
-            # OTLP key-value list format
-            for kv in res_attrs:
-                if isinstance(kv, dict) and kv.get("key") == "service.name":
-                    val = kv.get("value", {})
-                    service_name = str(
-                        val.get("stringValue", val) if isinstance(val, dict) else val
-                    )
-                    break
+        service_name = _service_name_from_kv(rs.resource.attributes)
 
         for scope_span in rs.scope_spans:
-            raw_spans = scope_span.get("spans", [])
-            if not isinstance(raw_spans, list):
-                continue
-            for span in raw_spans:
-                if not isinstance(span, dict):
-                    continue
-
-                # Build flat span dict for TelemetryIngestion
+            for span in scope_span.spans:
                 flat: dict[str, object] = {
                     "service_name": service_name,
-                    "operation_name": str(span.get("name", "")),
-                    "trace_id": str(span.get("traceId", span.get("trace_id", ""))),
-                    "span_id": str(span.get("spanId", span.get("span_id", ""))),
+                    "operation_name": span.name,
+                    "trace_id": span.trace_id,
+                    "span_id": span.span_id,
                 }
 
                 # Duration
-                start = span.get("startTimeUnixNano", span.get("start_time_unix_nano"))
-                end = span.get("endTimeUnixNano", span.get("end_time_unix_nano"))
-                if start is not None and end is not None:
-                    flat["duration_ms"] = (int(end) - int(start)) / 1_000_000
+                if span.start_time_unix_nano and span.end_time_unix_nano:
+                    flat["duration_ms"] = (
+                        (span.end_time_unix_nano - span.start_time_unix_nano) / 1_000_000
+                    )
 
                 # Status code
-                status = span.get("status", {})
-                if isinstance(status, dict):
-                    code = status.get("code", status.get("statusCode"))
-                    if code is not None:
-                        flat["status_code"] = int(code)
+                if span.status.code:
+                    flat["status_code"] = span.status.code
 
-                # Merge span attributes
-                span_attrs = span.get("attributes", {})
-                merged_attrs: dict[str, object] = {}
-                if isinstance(span_attrs, dict):
-                    merged_attrs = dict(span_attrs)
-                elif isinstance(span_attrs, list):
-                    for kv in span_attrs:
-                        if isinstance(kv, dict) and "key" in kv:
-                            val = kv.get("value", {})
-                            merged_attrs[kv["key"]] = (
-                                val.get("stringValue", val.get("intValue", val.get("doubleValue", val)))
-                                if isinstance(val, dict)
-                                else val
-                            )
-
-                flat["attributes"] = merged_attrs
+                # Flatten span attributes to dict
+                flat["attributes"] = _attrs_to_flat(span.attributes)
                 flat_spans.append(flat)
 
     processed = await telemetry_ingestion.ingest_spans(flat_spans)

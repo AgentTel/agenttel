@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 from httpx import AsyncClient
@@ -26,8 +26,8 @@ async def _seed_services(count: int, tier: str = "standard") -> list[Service]:
         svc = Service(
             name=f"svc-{tier}-{i:03d}",
             tier=tier,
-            first_seen=datetime.utcnow(),
-            last_seen=datetime.utcnow(),
+            first_seen=datetime.now(timezone.utc),
+            last_seen=datetime.now(timezone.utc),
         )
         await storage.save_service(svc)
         services.append(svc)

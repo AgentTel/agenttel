@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.data.storage import storage
 from app.models.service import Dependency, Operation, Service
@@ -18,7 +18,7 @@ class ServiceDiscovery:
         """Create or update a service from span data."""
         existing = await storage.get_service(service_name)
         if existing:
-            existing.last_seen = datetime.utcnow()
+            existing.last_seen = datetime.now(timezone.utc)
             await storage.save_service(existing)
             return existing
 
@@ -30,8 +30,8 @@ class ServiceDiscovery:
         service = Service(
             name=service_name,
             tier=tier,
-            first_seen=datetime.utcnow(),
-            last_seen=datetime.utcnow(),
+            first_seen=datetime.now(timezone.utc),
+            last_seen=datetime.now(timezone.utc),
         )
         await storage.save_service(service)
         logger.info("Discovered new service: %s (tier: %s)", service_name, tier)
@@ -45,14 +45,14 @@ class ServiceDiscovery:
         existing = next((o for o in ops if o.name == operation_name), None)
 
         if existing:
-            existing.last_seen = datetime.utcnow()
+            existing.last_seen = datetime.now(timezone.utc)
             await storage.save_operation(existing)
             return existing
 
         operation = Operation(
             name=operation_name,
             service_name=service_name,
-            last_seen=datetime.utcnow(),
+            last_seen=datetime.now(timezone.utc),
         )
         await storage.save_operation(operation)
         logger.info("Discovered operation: %s/%s", service_name, operation_name)

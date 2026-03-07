@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from pydantic import BaseModel, Field
 
@@ -14,7 +14,7 @@ class NotificationChannel(BaseModel):
     channel_type: str  # "slack", "email", "webhook", "in_app"
     enabled: bool = True
     config: dict = Field(default_factory=dict)
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
 class NotificationRecord(BaseModel):
@@ -26,4 +26,4 @@ class NotificationRecord(BaseModel):
     subject: str
     body: str
     status: str = "sent"  # "sent", "failed", "pending"
-    created_at: str = Field(default_factory=lambda: datetime.utcnow().isoformat())
+    created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())

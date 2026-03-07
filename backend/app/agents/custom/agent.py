@@ -10,7 +10,7 @@ from __future__ import annotations
 import fnmatch
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import Enum
 
 from ulid import ULID
@@ -327,7 +327,7 @@ class CustomAgent(BaseAgent):
             if isinstance(parsed, dict):
                 return parsed
             return {"raw": response.content}
-        except Exception:
+        except Exception as e:
             logger.warning(
                 "Agent %s: LLM analysis failed, continuing without", self.id,
                 exc_info=True,
@@ -345,7 +345,7 @@ class CustomAgent(BaseAgent):
             return []
 
         llm_analysis = analysis.get("llm_analysis")
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         actions: list[AgentAction] = []
 
         for v in violations:
@@ -445,7 +445,7 @@ class CustomAgent(BaseAgent):
 
         # AUTO_APPROVE — execute and notify
         action.status = "executed"
-        action.executed_at = datetime.utcnow()
+        action.executed_at = datetime.now(timezone.utc)
         action.result = (
             f"Rule '{action.params.get('rule_name', 'unknown')}' alert fired for "
             f"{action.params.get('service', '?')}/{action.params.get('operation', '?')}"
@@ -498,7 +498,7 @@ class CustomAgent(BaseAgent):
                     subject=subject,
                     body=body,
                 )
-            except Exception:
+            except Exception as e:
                 logger.warning(
                     "Agent %s: failed to send notification via %s",
                     self.id, channel,
@@ -525,7 +525,7 @@ class CustomAgent(BaseAgent):
                 "operation": action.params.get("operation", ""),
                 "severity": action.params.get("severity", "medium"),
                 "status": action.status,
-                "timestamp": datetime.utcnow().isoformat(),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
             })
 
             # Persist cumulative statistics
@@ -546,7 +546,7 @@ class CustomAgent(BaseAgent):
             "total_rule_fires": total_fires,
             "total_false_positives": total_fps,
             "false_positive_rate": round(fp_rate, 4),
-            "last_updated": datetime.utcnow().isoformat(),
+            "last_updated": datetime.now(timezone.utc).isoformat(),
         })
 
     def mark_false_positive(self, rule_name: str, service: str, operation: str) -> None:

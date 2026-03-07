@@ -71,6 +71,6 @@ class WebhookDispatcher(BaseDispatcher):
         except httpx.TimeoutException:
             logger.error("Webhook dispatch timed out for channel %s", channel.id)
             return False
-        except Exception:
-            logger.exception("Webhook dispatch failed for channel %s", channel.id)
+        except Exception as e:
+            logger.exception("Webhook dispatch failed for channel %s: %s", channel.id, e)
             return False

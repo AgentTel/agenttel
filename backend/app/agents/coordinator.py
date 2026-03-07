@@ -7,7 +7,7 @@ import logging
 from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.models.events import AgentEvent, EventType
 
@@ -24,7 +24,7 @@ class AgentMessage:
     to_agent: str
     query: str
     params: dict[str, object] = field(default_factory=dict)
-    timestamp: datetime = field(default_factory=datetime.utcnow)
+    timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 @dataclass
@@ -65,6 +65,8 @@ class AgentCoordinator:
     async def send(self, message: AgentMessage) -> AgentResponse:
         """Send a message to another agent and await response."""
         self._message_log.append(message)
+        if len(self._message_log) > 200:
+            self._message_log = self._message_log[-200:]
         handler = self._handlers.get(message.to_agent)
         if handler is None:
             return AgentResponse(
@@ -152,7 +154,7 @@ class AgentCoordinator:
                 else:
                     handler(event)  # type: ignore[operator]
                 notified += 1
-            except Exception:
+            except Exception as e:
                 logger.exception(
                     "Error in event handler for agent %s on %s",
                     agent_id,
@@ -165,6 +167,14 @@ class AgentCoordinator:
     def recent_events(self) -> list[AgentEvent]:
         """Return last 100 events for debugging/UI."""
         return list(self._event_log)
+
+    @property
+    def subscriptions(self) -> dict[str, list[str]]:
+        """Return a snapshot of current subscriptions: {event_type: [agent_ids]}."""
+        return {
+            event_type.value: list(agents.keys())
+            for event_type, agents in self._subscribers.items()
+        }
 
 
 # Singleton

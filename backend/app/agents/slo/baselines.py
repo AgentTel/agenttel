@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import math
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from app.agents.memory import AgentMemory
 
@@ -323,7 +323,7 @@ def analyze_baseline_shifts(memory: AgentMemory) -> list[dict]:
     to detect improvements (tighten) or degradations (loosen).
     """
     shifts: list[dict] = []
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     current_start = now - timedelta(days=7)
     previous_start = now - timedelta(days=14)
 

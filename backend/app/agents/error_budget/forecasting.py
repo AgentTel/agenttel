@@ -4,7 +4,7 @@ for error budget exhaustion, burn rate trends, and recovery scenarios."""
 from __future__ import annotations
 
 import math
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 
 def forecast_exhaustion(
@@ -39,7 +39,7 @@ def forecast_exhaustion(
         }
 
     if budget_remaining <= 0:
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         return {
             "days_until_exhaustion": 0.0,
             "hours_until_exhaustion": 0.0,
@@ -55,7 +55,7 @@ def forecast_exhaustion(
     days_left = budget_remaining / consumed_per_day if consumed_per_day > 0 else float("inf")
     hours_left = days_left * 24.0
 
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
     if math.isinf(days_left):
         exhaustion_date = None
         is_critical = False
@@ -110,7 +110,7 @@ def detect_burn_trend(
             "change_pct_6h": 0.0,
         }
 
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
 
     def _parse_ts(entry: dict[str, object]) -> datetime:
         ts_raw = entry.get("timestamp", "")

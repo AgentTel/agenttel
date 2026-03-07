@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 from ulid import ULID
 
@@ -38,7 +38,7 @@ class AuditLogger:
             output_data=output_data or {},
             status=status,
             duration_ms=duration_ms,
-            timestamp=datetime.utcnow(),
+            timestamp=datetime.now(timezone.utc),
         )
         await storage.save_audit_entry(entry)
         logger.debug("Audit: [%s] %s — %s", agent_id, action_type, description)

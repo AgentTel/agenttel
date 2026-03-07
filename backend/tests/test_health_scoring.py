@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -29,8 +29,8 @@ async def _create_service(
     svc = Service(
         name=name,
         tier=tier,
-        first_seen=datetime.utcnow(),
-        last_seen=datetime.utcnow(),
+        first_seen=datetime.now(timezone.utc),
+        last_seen=datetime.now(timezone.utc),
         dependencies=dependencies or [],
     )
     await storage.save_service(svc)
@@ -51,7 +51,7 @@ async def _create_operation(
         latency_p50_ms=latency_p50_ms,
         latency_p99_ms=latency_p99_ms,
         throughput_rpm=throughput_rpm,
-        last_seen=datetime.utcnow(),
+        last_seen=datetime.now(timezone.utc),
     )
     await storage.save_operation(op)
 
@@ -70,14 +70,14 @@ async def _create_slo_with_budget(
         slo_type=SloType.AVAILABILITY,
         target=0.999,
         window_days=30,
-        created_at=datetime.utcnow(),
+        created_at=datetime.now(timezone.utc),
     )
     await storage.save_slo(slo)
     budget = SloBudget(
         slo_id=slo_id,
         budget_remaining=budget_remaining,
         burn_rate=burn_rate,
-        computed_at=datetime.utcnow(),
+        computed_at=datetime.now(timezone.utc),
     )
     await storage.save_slo_budget(budget)
 
@@ -533,7 +533,7 @@ class TestHealthTrend:
         await _create_service("svc-a")
         await _create_operation("svc-a", "op1")
         # Save an old snapshot manually
-        old_time = (datetime.utcnow() - timedelta(hours=48)).isoformat()
+        old_time = (datetime.now(timezone.utc) - timedelta(hours=48)).isoformat()
         await storage.save_health_score(
             service_name="svc-a",
             overall_score=50.0,
@@ -650,7 +650,7 @@ class TestModels:
             overall_score=92.0,
             status="healthy",
             components={},
-            computed_at=datetime.utcnow().isoformat(),
+            computed_at=datetime.now(timezone.utc).isoformat(),
         )
         assert hs.service_name == "svc-a"
         d = hs.model_dump()

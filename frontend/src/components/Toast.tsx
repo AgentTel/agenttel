@@ -40,6 +40,8 @@ export function ToastProvider({ children }: { children: ReactNode }) {
         {toasts.map(toast => (
           <div
             key={toast.id}
+            role="alert"
+            aria-label="Dismiss notification"
             onClick={() => dismiss(toast.id)}
             className={`pointer-events-auto animate-slide-in-right flex items-center gap-3 px-4 py-3 bg-white rounded-lg shadow-elevated border-l-4 cursor-pointer min-w-[280px] max-w-sm ${
               toast.type === 'success' ? 'border-l-green-600' :

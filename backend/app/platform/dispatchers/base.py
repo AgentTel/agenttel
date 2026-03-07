@@ -48,12 +48,13 @@ class BaseDispatcher(ABC):
                     max_retries,
                     channel.id,
                 )
-            except Exception:
+            except Exception as e:
                 logger.exception(
-                    "Dispatch attempt %d/%d raised for channel %s",
+                    "Dispatch attempt %d/%d raised for channel %s: %s",
                     attempt,
                     max_retries,
                     channel.id,
+                    e,
                 )
 
             if attempt < max_retries:

@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from pydantic import BaseModel, Field
 
@@ -328,7 +328,7 @@ class ServiceHealthScorer:
         """Internal recursive computation (used by dependency traversal)."""
         svc = await storage.get_service(service_name)
         if svc is None:
-            now = datetime.utcnow().isoformat()
+            now = datetime.now(timezone.utc).isoformat()
             return HealthScore(
                 service_name=service_name,
                 overall_score=0.0,
@@ -354,7 +354,7 @@ class ServiceHealthScorer:
         overall = sum(c.score * c.weight for c in components.values())
         overall = round(max(0.0, min(100.0, overall)), 2)
         status = _status_from_score(overall)
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
 
         return HealthScore(
             service_name=service_name,
@@ -380,7 +380,7 @@ class ServiceHealthScorer:
         self, service_name: str, hours: int = 24
     ) -> list[dict]:
         """Retrieve health score snapshots over the given time window."""
-        since = (datetime.utcnow() - timedelta(hours=hours)).isoformat()
+        since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
         return await storage.get_health_trend(service_name, since)
 
     async def save_snapshot(self, health: HealthScore) -> None:

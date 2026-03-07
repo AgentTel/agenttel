@@ -18,7 +18,7 @@ class JSONFormatter(logging.Formatter):
             from app.middleware.correlation import get_request_id
 
             request_id = get_request_id()
-        except Exception:
+        except Exception as e:  # noqa: F841
             pass
 
         log_entry: dict[str, object] = {

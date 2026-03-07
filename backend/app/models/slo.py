@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum
 
 from pydantic import BaseModel, Field
@@ -23,7 +23,7 @@ class SloDefinition(BaseModel):
     slo_type: SloType
     target: float  # e.g. 0.999 for 99.9%
     window_days: int = 30
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     created_by: str = "manual"  # "manual" or agent id
 
 
@@ -34,7 +34,7 @@ class SloBudget(BaseModel):
     budget_remaining: float  # 0.0 to 1.0
     burn_rate: float  # 1.0 = nominal, >1 = burning fast
     budget_minutes_remaining: float = 0.0
-    computed_at: datetime = Field(default_factory=datetime.utcnow)
+    computed_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
 class SloProposal(BaseModel):
@@ -49,5 +49,5 @@ class SloProposal(BaseModel):
     reasoning: str  # agent's explanation
     observed_baseline: float  # what the agent measured
     headroom_pct: float  # buffer between baseline and target
-    created_at: datetime = Field(default_factory=datetime.utcnow)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     status: str = "pending"  # "pending", "approved", "rejected"

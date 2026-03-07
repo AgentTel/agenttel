@@ -34,6 +34,8 @@ class InMemoryBus(MessageBus):
     async def send(self, message: BusMessage) -> BusResponse:
         """Send a point-to-point message and await response."""
         self._message_log.append(message)
+        if len(self._message_log) > 200:
+            self._message_log = self._message_log[-200:]
         handler = self._handlers.get(message.to_agent)
         if handler is None:
             return BusResponse(
@@ -55,6 +57,8 @@ class InMemoryBus(MessageBus):
         """Publish an event to all subscribers of a topic."""
         msg = BusMessage(from_agent=sender, to_agent="*", topic=topic, payload=payload)
         self._message_log.append(msg)
+        if len(self._message_log) > 200:
+            self._message_log = self._message_log[-200:]
 
         for handler in self._subscribers.get(topic, []):
             try:
@@ -62,8 +66,8 @@ class InMemoryBus(MessageBus):
                     await handler(msg)
                 else:
                     handler(msg)  # type: ignore[misc]
-            except Exception:
-                logger.exception("Error in subscriber for topic %s", topic)
+            except Exception as e:
+                logger.exception("Error in subscriber for topic %s: %s", topic, e)
 
     def subscribe(self, topic: str, handler: HandlerFn) -> None:
         """Subscribe to events on a topic."""

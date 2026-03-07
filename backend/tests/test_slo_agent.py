@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -29,8 +29,8 @@ async def _seed_service(
     svc = Service(
         name=name,
         tier=tier,
-        first_seen=datetime.utcnow(),
-        last_seen=datetime.utcnow(),
+        first_seen=datetime.now(timezone.utc),
+        last_seen=datetime.now(timezone.utc),
     )
     await storage.save_service(svc)
 
@@ -53,7 +53,7 @@ async def _seed_service(
         op = Operation(
             name=op_name,
             service_name=name,
-            last_seen=datetime.utcnow(),
+            last_seen=datetime.now(timezone.utc),
         )
         await storage.save_operation(op)
         await storage.record_metrics(name, op_name, metrics)
@@ -104,7 +104,7 @@ async def test_observe_includes_budget_for_existing_slo():
         operation_name="POST /api/payments",
         slo_type=SloType.AVAILABILITY,
         target=0.999,
-        created_at=datetime.utcnow() - timedelta(days=1),
+        created_at=datetime.now(timezone.utc) - timedelta(days=1),
     )
     await storage.save_slo(slo)
 
@@ -314,7 +314,7 @@ async def test_budget_computation_availability():
         slo_type=SloType.AVAILABILITY,
         target=0.999,
         window_days=30,
-        created_at=datetime.utcnow() - timedelta(days=1),
+        created_at=datetime.now(timezone.utc) - timedelta(days=1),
     )
     await storage.save_slo(slo)
 
@@ -341,7 +341,7 @@ async def test_budget_computation_latency():
         slo_type=SloType.LATENCY,
         target=250.0,
         window_days=30,
-        created_at=datetime.utcnow() - timedelta(hours=1),
+        created_at=datetime.now(timezone.utc) - timedelta(hours=1),
     )
     await storage.save_slo(slo)
 
@@ -366,7 +366,7 @@ async def test_observe_saves_budget_to_storage():
         operation_name="POST /api/payments",
         slo_type=SloType.AVAILABILITY,
         target=0.999,
-        created_at=datetime.utcnow() - timedelta(days=1),
+        created_at=datetime.now(timezone.utc) - timedelta(days=1),
     )
     await storage.save_slo(slo)
 

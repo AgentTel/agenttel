@@ -1,0 +1,63 @@
+# Development services: PostgreSQL + TimescaleDB + Redis
+# Usage: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
+version: "3.8"
+
+services:
+  postgres:
+    image: timescale/timescaledb:latest-pg16
+    ports:
+      - "5432:5432"
+    environment:
+      POSTGRES_USER: agenttel
+      POSTGRES_PASSWORD: agenttel_dev
+      POSTGRES_DB: agenttel
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agenttel"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"
+    command: redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru
+    volumes:
+      - redisdata:/data
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    restart: unless-stopped
+
+  backend:
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+    environment:
+      - DATABASE_URL=postgresql://agenttel:agenttel_dev@postgres:5432/agenttel
+      - REDIS_URL=redis://redis:6379/0
+      - STORAGE_BACKEND=postgres
+
+volumes:
+  pgdata:
+    driver: local
+  redisdata:
+    driver: local

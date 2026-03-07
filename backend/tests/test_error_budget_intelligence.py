@@ -7,7 +7,7 @@ functions themselves).
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -82,7 +82,7 @@ class TestForecastExhaustion:
         result = forecast_exhaustion(0.5, 1.0, 30)
         if result["exhaustion_date"]:
             exhaust_dt = datetime.fromisoformat(result["exhaustion_date"])
-            assert exhaust_dt > datetime.utcnow()
+            assert exhaust_dt > datetime.now(timezone.utc)
 
     def test_summary_hours_for_less_than_one_day(self):
         result = forecast_exhaustion(0.01, 5.0, 30)
@@ -101,7 +101,7 @@ class TestDetectBurnTrend:
         assert result["current_rate"] == 0.0
 
     def test_single_entry(self):
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         result = detect_burn_trend([
             {"burn_rate": 2.5, "timestamp": now.isoformat()},
         ])
@@ -109,7 +109,7 @@ class TestDetectBurnTrend:
         assert result["trend"] in ("stable", "accelerating", "decelerating")
 
     def test_accelerating_trend(self):
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         history = [
             {"burn_rate": 1.0, "timestamp": (now - timedelta(hours=6)).isoformat()},
             {"burn_rate": 1.0, "timestamp": (now - timedelta(hours=3)).isoformat()},
@@ -122,7 +122,7 @@ class TestDetectBurnTrend:
         assert result["change_pct_1h"] > 0
 
     def test_decelerating_trend(self):
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         history = [
             {"burn_rate": 5.0, "timestamp": (now - timedelta(hours=6)).isoformat()},
             {"burn_rate": 4.0, "timestamp": (now - timedelta(hours=3)).isoformat()},
@@ -134,7 +134,7 @@ class TestDetectBurnTrend:
         assert result["change_pct_1h"] < 0
 
     def test_stable_trend(self):
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         history = [
             {"burn_rate": 1.0, "timestamp": (now - timedelta(hours=6)).isoformat()},
             {"burn_rate": 1.0, "timestamp": (now - timedelta(hours=3)).isoformat()},
@@ -145,7 +145,7 @@ class TestDetectBurnTrend:
         assert result["trend"] == "stable"
 
     def test_rate_at_various_offsets(self):
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         history = [
             {"burn_rate": 0.5, "timestamp": (now - timedelta(hours=24)).isoformat()},
             {"burn_rate": 1.0, "timestamp": (now - timedelta(hours=6)).isoformat()},

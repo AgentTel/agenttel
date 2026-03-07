@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 from ulid import ULID
 
@@ -37,7 +37,7 @@ async def execute_slo_proposal(
     )
     await storage.save_slo_proposal(proposal)
     action.status = "executed"
-    action.executed_at = datetime.utcnow()
+    action.executed_at = datetime.now(timezone.utc)
     action.result = f"SLO proposal {proposal.id} created"
     await audit_logger.log_action(
         agent_id=agent_id,
@@ -69,7 +69,7 @@ async def execute_burn_rate_alert(
     """Record a burn rate alert with severity-based notification channels."""
     severity = str(action.params.get("severity", "medium"))
     action.status = "executed"
-    action.executed_at = datetime.utcnow()
+    action.executed_at = datetime.now(timezone.utc)
     action.result = (
         f"Burn rate alert [{severity.upper()}] fired for SLO "
         f"{action.params.get('slo_name', 'unknown')}: "
@@ -131,7 +131,7 @@ async def execute_burn_rate_alert(
             "projected_exhaustion_hours": action.params.get(
                 "projected_exhaustion_hours", 0
             ),
-            "fired_at": datetime.utcnow().isoformat(),
+            "fired_at": datetime.now(timezone.utc).isoformat(),
         },
         max_items=50,
     )
@@ -146,7 +146,7 @@ async def execute_target_recommendation(
 ) -> AgentAction:
     """Record and notify about an adaptive target recommendation."""
     action.status = "executed"
-    action.executed_at = datetime.utcnow()
+    action.executed_at = datetime.now(timezone.utc)
     action.result = (
         f"Target adjustment recommendation for SLO {action.params.get('slo_id', '')}: "
         f"{action.params.get('old_target')} -> {action.params.get('new_target')}"
@@ -192,7 +192,7 @@ async def execute_target_recommendation(
             "new_target": action.params.get("new_target"),
             "direction": action.params.get("direction", ""),
             "change_pct": action.params.get("change_pct", 0),
-            "created_at": datetime.utcnow().isoformat(),
+            "created_at": datetime.now(timezone.utc).isoformat(),
         },
         max_items=50,
     )
@@ -206,7 +206,7 @@ async def execute_risk_warning(
 ) -> AgentAction:
     """Record and notify about an SLO risk warning (baseline degradation)."""
     action.status = "executed"
-    action.executed_at = datetime.utcnow()
+    action.executed_at = datetime.now(timezone.utc)
     action.result = (
         f"SLO risk warning for {action.params.get('operation', '')} "
         f"on {action.params.get('service', '')}: "
@@ -250,7 +250,7 @@ async def execute_risk_warning(
             "current_target": action.params.get("current_target"),
             "direction": "loosen",
             "change_pct": action.params.get("change_pct", 0),
-            "created_at": datetime.utcnow().isoformat(),
+            "created_at": datetime.now(timezone.utc).isoformat(),
         },
         max_items=50,
     )
@@ -264,7 +264,7 @@ async def execute_incident_budget_impact(
 ) -> AgentAction:
     """Record incident-budget correlation."""
     action.status = "executed"
-    action.executed_at = datetime.utcnow()
+    action.executed_at = datetime.now(timezone.utc)
     action.result = (
         f"Incident-budget impact detected: incident "
         f"'{action.params.get('incident_title', '')}' impacting SLO "
@@ -313,7 +313,7 @@ async def execute_incident_budget_impact(
             "estimated_budget_consumed_pct": action.params.get(
                 "estimated_budget_consumed_pct", 0
             ),
-            "detected_at": datetime.utcnow().isoformat(),
+            "detected_at": datetime.now(timezone.utc).isoformat(),
         },
         max_items=100,
     )
@@ -328,7 +328,7 @@ async def execute_slo_report(
     """Store and publish an SLO compliance report."""
     report = action.params.get("report", {})
     action.status = "executed"
-    action.executed_at = datetime.utcnow()
+    action.executed_at = datetime.now(timezone.utc)
     action.result = (
         f"SLO compliance report generated: "
         f"{report.get('slos_meeting_target', 0)}/{report.get('total_slos', 0)} "

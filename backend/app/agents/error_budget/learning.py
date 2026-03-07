@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 from app.agents.memory import AgentMemory
 
@@ -38,7 +38,7 @@ def track_budget_event(
         "burn_rate": details.get("burn_rate"),
         "from_zone": details.get("from_zone", ""),
         "to_zone": details.get("to_zone", ""),
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
     events_store.append(entry)
@@ -174,7 +174,7 @@ def track_forecast_accuracy(
         "actual_days": actual_days,
         "error": round(error, 2),
         "abs_error": round(abs(error), 2),
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
     forecasts_store.append(entry)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import logging
-from datetime import datetime
+from datetime import datetime, timezone
 
 from fastapi import WebSocket
 
@@ -42,7 +42,7 @@ class EventBus:
         message: dict[str, object] = {
             "type": event_type,
             "data": data,
-            "timestamp": datetime.utcnow().isoformat(),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
         }
         if agent_id is not None:
             message["agent_id"] = agent_id
@@ -53,7 +53,7 @@ class EventBus:
         for ws in self._clients:
             try:
                 await ws.send_text(payload)
-            except Exception:
+            except Exception as e:
                 stale.append(ws)
 
         for ws in stale:

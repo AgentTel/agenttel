@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from app.agents.memory import AgentMemory
 
@@ -38,7 +38,7 @@ def track_proposal_outcome(
         "target": proposal.get("target", 0),
         "headroom_pct": proposal.get("headroom_pct", 0),
         "outcome": outcome,
-        "timestamp": datetime.utcnow().isoformat(),
+        "timestamp": datetime.now(timezone.utc).isoformat(),
     }
 
     outcomes_store.append(entry)
@@ -151,7 +151,7 @@ def track_slo_breach(
     if not isinstance(breaches_store, list):
         breaches_store = []
 
-    now = datetime.utcnow()
+    now = datetime.now(timezone.utc)
 
     # Determine if this is an "early" breach (within 7 days of creation)
     is_early = False

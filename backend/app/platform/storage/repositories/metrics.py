@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timezone
 
 import aiosqlite
 
@@ -21,7 +21,7 @@ class MetricsRepository:
         operation_name: str,
         metrics: dict[str, float],
     ) -> None:
-        now = datetime.utcnow().isoformat()
+        now = datetime.now(timezone.utc).isoformat()
         for name, value in metrics.items():
             await db.execute(
                 """INSERT INTO metrics (service_name, operation_name, metric_name, value, updated_at)
