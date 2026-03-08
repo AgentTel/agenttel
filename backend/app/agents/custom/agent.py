@@ -327,7 +327,7 @@ class CustomAgent(BaseAgent):
             if isinstance(parsed, dict):
                 return parsed
             return {"raw": response.content}
-        except Exception as e:
+        except Exception:
             logger.warning(
                 "Agent %s: LLM analysis failed, continuing without", self.id,
                 exc_info=True,
@@ -498,7 +498,7 @@ class CustomAgent(BaseAgent):
                     subject=subject,
                     body=body,
                 )
-            except Exception as e:
+            except Exception:
                 logger.warning(
                     "Agent %s: failed to send notification via %s",
                     self.id, channel,

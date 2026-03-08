@@ -10,7 +10,7 @@ SQLite to PostgreSQL at startup.
 
 from __future__ import annotations
 
-from typing import Any, Union
+from typing import Any
 
 from app.platform.storage.base import StorageBackend
 from app.platform.storage.sqlite import Storage
@@ -51,7 +51,7 @@ storage: Any = StorageProxy(_sqlite_storage)
 __all__ = ["Storage", "StorageBackend", "StorageProxy", "create_storage", "storage"]
 
 
-def create_storage() -> Union[Storage, StorageBackend]:
+def create_storage() -> Storage | StorageBackend:
     """Create a storage backend based on configuration.
 
     Returns PostgresStorage when STORAGE_BACKEND=postgres,

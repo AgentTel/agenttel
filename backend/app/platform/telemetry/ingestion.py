@@ -63,10 +63,8 @@ class TelemetryIngestion:
             tel = AgentTelAttributes.from_span_attributes(raw_attrs)
 
             # Auto-discover service (pass topology tier from enriched attrs)
-            if tel.topology_tier:
-                # Inject tier so discover_service picks it up
-                if isinstance(raw_attrs, dict):
-                    raw_attrs["agenttel.topology.tier"] = tel.topology_tier
+            if tel.topology_tier and isinstance(raw_attrs, dict):
+                raw_attrs["agenttel.topology.tier"] = tel.topology_tier
             await service_discovery.discover_service(service_name, span)
             await service_discovery.discover_operation(service_name, operation_name, span)
 

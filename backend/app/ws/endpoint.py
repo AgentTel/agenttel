@@ -35,7 +35,7 @@ async def ws_events(ws: WebSocket) -> None:
                 await ws.send_json({"type": "ping"})
     except WebSocketDisconnect:
         pass
-    except Exception as e:
+    except Exception:
         logger.debug("WebSocket error", exc_info=True)
     finally:
         event_bus.disconnect(ws)

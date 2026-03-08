@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.platform.storage.connection import _sqlite_to_pg, SqliteConnectionWrapper
+from app.platform.storage.connection import SqliteConnectionWrapper, _sqlite_to_pg
 
 
 class TestPlaceholderConversion:
@@ -63,8 +63,8 @@ class TestRetentionPolicy:
 
     @pytest.mark.asyncio
     async def test_get_table_sizes(self, setup_storage):
-        from app.platform.retention import retention_policy
         from app.data.storage import storage
+        from app.platform.retention import retention_policy
         sizes = await retention_policy.get_table_sizes(storage.db)
         assert "metrics_timeseries" in sizes
         assert "services" in sizes
@@ -72,8 +72,8 @@ class TestRetentionPolicy:
 
     @pytest.mark.asyncio
     async def test_cleanup_sqlite_empty(self, setup_storage):
-        from app.platform.retention import retention_policy
         from app.data.storage import storage
+        from app.platform.retention import retention_policy
         results = await retention_policy.cleanup_sqlite(storage.db)
         assert isinstance(results, dict)
         # All counts should be 0 on empty DB

@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import pytest
 from httpx import AsyncClient
 
-from app.data.storage import storage
 from app.platform.ingest_stats import ingest_stats
 
 

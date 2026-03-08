@@ -53,7 +53,7 @@ class EventBus:
         for ws in self._clients:
             try:
                 await ws.send_text(payload)
-            except Exception as e:
+            except Exception:
                 stale.append(ws)
 
         for ws in stale:

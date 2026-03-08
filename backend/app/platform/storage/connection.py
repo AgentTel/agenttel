@@ -232,9 +232,8 @@ class AsyncpgPoolWrapper:
     @contextlib.asynccontextmanager
     async def transaction(self):
         """Execute multiple statements in a single ACID transaction."""
-        async with self._pool.acquire() as conn:
-            async with conn.transaction():
-                yield _TransactionWrapper(conn)
+        async with self._pool.acquire() as conn, conn.transaction():
+            yield _TransactionWrapper(conn)
 
     @property
     def pool(self) -> Any:

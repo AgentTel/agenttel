@@ -154,7 +154,7 @@ class AgentCoordinator:
                 else:
                     handler(event)  # type: ignore[operator]
                 notified += 1
-            except Exception as e:
+            except Exception:
                 logger.exception(
                     "Error in event handler for agent %s on %s",
                     agent_id,

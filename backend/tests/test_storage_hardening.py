@@ -13,22 +13,19 @@ Covers:
 
 from __future__ import annotations
 
-import asyncio
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import MagicMock
 
 import pytest
 
+from app.platform.storage import StorageProxy
 from app.platform.storage.connection import (
     AsyncpgPoolWrapper,
     SqliteConnectionWrapper,
     _CursorResult,
     _DualResult,
     _sqlite_to_pg,
-    _TransactionWrapper,
 )
-from app.platform.storage import StorageProxy
 from app.platform.storage.repositories.services import ServiceRepository, _escape_like
-
 
 # ---------------------------------------------------------------------------
 # _sqlite_to_pg — placeholder conversion
