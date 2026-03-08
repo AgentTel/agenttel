@@ -7,26 +7,42 @@ asyncpg, so all 8 repository files work unchanged with either backend.
 
 from __future__ import annotations
 
+import contextlib
 import logging
-import re
 from typing import Any, Protocol, runtime_checkable
 
 logger = logging.getLogger(__name__)
 
-# Regex to find `?` placeholders NOT inside single-quoted strings.
-_PLACEHOLDER_RE = re.compile(r"\?")
-
 
 def _sqlite_to_pg(sql: str) -> str:
-    """Convert ``?`` placeholders to ``$1, $2, …`` for asyncpg."""
+    """Convert ``?`` placeholders to ``$1, $2, …`` for asyncpg.
+
+    Skips ``?`` inside single-quoted string literals so that
+    LIKE patterns and embedded text are preserved.
+    """
+    result: list[str] = []
     counter = 0
-
-    def _replace(match: re.Match) -> str:  # noqa: ARG001
-        nonlocal counter
-        counter += 1
-        return f"${counter}"
-
-    return _PLACEHOLDER_RE.sub(_replace, sql)
+    in_string = False
+    i = 0
+    while i < len(sql):
+        ch = sql[i]
+        if ch == "'" and not in_string:
+            in_string = True
+            result.append(ch)
+        elif ch == "'" and in_string:
+            if i + 1 < len(sql) and sql[i + 1] == "'":
+                result.append("''")
+                i += 2
+                continue
+            in_string = False
+            result.append(ch)
+        elif ch == "?" and not in_string:
+            counter += 1
+            result.append(f"${counter}")
+        else:
+            result.append(ch)
+        i += 1
+    return "".join(result)
 
 
 class _CursorResult:
@@ -53,6 +69,30 @@ class _CursorResult:
         pass
 
 
+class _DualResult:
+    """Wraps a coroutine to support both ``await expr`` and ``async with expr``.
+
+    aiosqlite's ``Connection.execute()`` returns an object that works with
+    both ``cursor = await conn.execute(sql)`` and
+    ``async with conn.execute(sql) as cursor:``.  This class provides the
+    same dual interface for the asyncpg pool wrapper so all existing
+    repository code works unchanged.
+    """
+
+    def __init__(self, coro: Any) -> None:
+        self._coro = coro
+
+    def __await__(self) -> Any:
+        return self._coro.__await__()
+
+    async def __aenter__(self) -> _CursorResult:
+        self._result = await self._coro
+        return self._result
+
+    async def __aexit__(self, *exc: Any) -> None:
+        pass
+
+
 @runtime_checkable
 class DBConnection(Protocol):
     """Protocol for database connections used by repositories."""
@@ -61,6 +101,45 @@ class DBConnection(Protocol):
     async def executemany(self, sql: str, params_seq: Any) -> None: ...
     async def executescript(self, sql: str) -> None: ...
     async def commit(self) -> None: ...
+
+
+class _TransactionWrapper:
+    """Wraps a single asyncpg connection inside a transaction."""
+
+    def __init__(self, conn: Any) -> None:
+        self._conn = conn
+
+    def execute(self, sql: str, params: Any = None) -> _DualResult:
+        return _DualResult(self._do_execute(sql, params))
+
+    async def _do_execute(self, sql: str, params: Any = None) -> _CursorResult:
+        pg_sql = _sqlite_to_pg(sql)
+        args = tuple(params) if params else ()
+        upper = pg_sql.strip().upper()
+        if upper.startswith(("SELECT", "WITH")) or "RETURNING" in upper:
+            rows = await self._conn.fetch(pg_sql, *args)
+            return _CursorResult(rows, len(rows))
+        else:
+            result = await self._conn.execute(pg_sql, *args)
+            rowcount = 0
+            if result:
+                try:
+                    parts = result.split()
+                    if parts[-1].isdigit():
+                        rowcount = int(parts[-1])
+                except (IndexError, ValueError):
+                    pass
+            return _CursorResult([], rowcount)
+
+    async def executemany(self, sql: str, params_seq: Any) -> None:
+        pg_sql = _sqlite_to_pg(sql)
+        await self._conn.executemany(pg_sql, [tuple(p) for p in params_seq])
+
+    async def executescript(self, sql: str) -> None:
+        await self._conn.execute(sql)
+
+    async def commit(self) -> None:
+        pass  # Transaction handles commit/rollback
 
 
 class SqliteConnectionWrapper:
@@ -83,6 +162,11 @@ class SqliteConnectionWrapper:
     async def commit(self) -> None:
         await self._conn.commit()
 
+    @contextlib.asynccontextmanager
+    async def transaction(self):
+        """SQLite implicit transaction -- yields self."""
+        yield self
+
     @property
     def wrapped(self) -> Any:
         """Access the underlying aiosqlite.Connection."""
@@ -100,14 +184,22 @@ class AsyncpgPoolWrapper:
     def __init__(self, pool: Any) -> None:
         self._pool = pool
 
-    async def execute(self, sql: str, params: Any = None) -> _CursorResult:
+    def execute(self, sql: str, params: Any = None) -> _DualResult:
+        """Execute a query and return a dual-purpose result.
+
+        Supports both ``cursor = await db.execute(sql)`` and
+        ``async with db.execute(sql) as cursor:`` patterns.
+        """
+        return _DualResult(self._do_execute(sql, params))
+
+    async def _do_execute(self, sql: str, params: Any = None) -> _CursorResult:
         pg_sql = _sqlite_to_pg(sql)
         args = tuple(params) if params else ()
 
         async with self._pool.acquire() as conn:
-            # Use fetch for SELECT, execute for INSERT/UPDATE/DELETE
+            # Use fetch for SELECT/WITH (CTEs), execute for INSERT/UPDATE/DELETE
             upper = pg_sql.strip().upper()
-            if upper.startswith("SELECT") or "RETURNING" in upper:
+            if upper.startswith(("SELECT", "WITH")) or "RETURNING" in upper:
                 rows = await conn.fetch(pg_sql, *args)
                 return _CursorResult(rows, len(rows))
             else:
@@ -115,11 +207,12 @@ class AsyncpgPoolWrapper:
                 # asyncpg returns e.g. "INSERT 0 1" — extract rowcount
                 rowcount = 0
                 if result:
-                    parts = result.split()
-                    if len(parts) >= 3 and parts[-1].isdigit():
-                        rowcount = int(parts[-1])
-                    elif len(parts) >= 2 and parts[-1].isdigit():
-                        rowcount = int(parts[-1])
+                    try:
+                        parts = result.split()
+                        if parts[-1].isdigit():
+                            rowcount = int(parts[-1])
+                    except (IndexError, ValueError):
+                        logger.debug("Could not parse rowcount from: %s", result)
                 return _CursorResult([], rowcount)
 
     async def executemany(self, sql: str, params_seq: Any) -> None:
@@ -135,6 +228,13 @@ class AsyncpgPoolWrapper:
     async def commit(self) -> None:
         """No-op — asyncpg auto-commits each statement."""
         pass
+
+    @contextlib.asynccontextmanager
+    async def transaction(self):
+        """Execute multiple statements in a single ACID transaction."""
+        async with self._pool.acquire() as conn:
+            async with conn.transaction():
+                yield _TransactionWrapper(conn)
 
     @property
     def pool(self) -> Any:

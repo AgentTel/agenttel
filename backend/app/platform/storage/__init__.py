@@ -2,16 +2,53 @@
 
 Re-exports the Storage class and singleton for backward compatibility.
 Provides a factory for creating the appropriate backend.
+
+Uses a StorageProxy so that ``from app.data.storage import storage``
+always delegates to the *current* backend — even after swapping from
+SQLite to PostgreSQL at startup.
 """
 
 from __future__ import annotations
 
-from typing import Union
+from typing import Any, Union
 
 from app.platform.storage.base import StorageBackend
-from app.platform.storage.sqlite import Storage, storage
+from app.platform.storage.sqlite import Storage
+from app.platform.storage.sqlite import storage as _sqlite_storage
 
-__all__ = ["Storage", "StorageBackend", "create_storage", "storage"]
+
+class StorageProxy:
+    """Transparent proxy that delegates to the active storage backend.
+
+    When code does ``from app.data.storage import storage``, it gets
+    this proxy.  The lifespan can later call ``storage.set_backend(pg)``
+    and all existing references automatically use the new backend.
+    """
+
+    def __init__(self, backend: Any) -> None:
+        object.__setattr__(self, "_backend", backend)
+
+    def set_backend(self, backend: Any) -> None:
+        object.__setattr__(self, "_backend", backend)
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(object.__getattribute__(self, "_backend"), name)
+
+    def __setattr__(self, name: str, value: Any) -> None:
+        if name == "_backend":
+            object.__setattr__(self, name, value)
+        else:
+            setattr(object.__getattribute__(self, "_backend"), name, value)
+
+    def __repr__(self) -> str:
+        backend = object.__getattribute__(self, "_backend")
+        return f"StorageProxy(backend={type(backend).__name__})"
+
+
+# Module-level proxy — all imports get this single instance
+storage: Any = StorageProxy(_sqlite_storage)
+
+__all__ = ["Storage", "StorageBackend", "StorageProxy", "create_storage", "storage"]
 
 
 def create_storage() -> Union[Storage, StorageBackend]:
@@ -39,4 +76,4 @@ def create_storage() -> Union[Storage, StorageBackend]:
             max_size=settings.db_pool_max_size,
         )
 
-    return storage
+    return _sqlite_storage

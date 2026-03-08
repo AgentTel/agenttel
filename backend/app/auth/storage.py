@@ -1,15 +1,16 @@
 """Auth-specific storage for users and API keys.
 
-Uses its own tables (users, api_keys) on the shared aiosqlite connection
-managed by the main Storage class.
+Uses its own tables (users, api_keys) on the shared database connection
+managed by the main Storage class.  Works with both aiosqlite (SQLite)
+and AsyncpgPoolWrapper (PostgreSQL).
 """
 
 from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
+from typing import Any
 
-import aiosqlite
 from ulid import ULID
 
 from app.auth.jwt import JWTManager
@@ -59,16 +60,19 @@ class AuthStorage:
     """Auth-specific storage for users and API keys."""
 
     def __init__(self) -> None:
-        self._db: aiosqlite.Connection | None = None
+        self._db: Any = None
 
     @property
-    def db(self) -> aiosqlite.Connection:
+    def db(self) -> Any:
         if self._db is None:
             raise RuntimeError("Storage not initialized -- call initialize() first")
         return self._db
 
-    async def initialize(self, db_connection: aiosqlite.Connection) -> None:
-        """Initialize using the existing aiosqlite connection from main storage."""
+    async def initialize(self, db_connection: Any) -> None:
+        """Initialize using the database connection from main storage.
+
+        Works with both aiosqlite.Connection and AsyncpgPoolWrapper.
+        """
         self._db = db_connection
         await self._db.executescript(_AUTH_SCHEMA)
         await self._db.commit()
@@ -88,13 +92,21 @@ class AuthStorage:
         now = datetime.now(timezone.utc).isoformat()
         user_id = str(ULID())
 
-        await self.db.execute(
-            "INSERT INTO users (id, username, email, password_hash, role, tenant_id, is_active, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-            (user_id, "admin", "admin@localhost", password_hash, Role.ADMIN.value, "default", 1, now),
-        )
-        await self.db.commit()
-        logger.info("Default admin user created (id=%s)", user_id)
+        try:
+            await self.db.execute(
+                "INSERT INTO users (id, username, email, password_hash, role, tenant_id, is_active, created_at) "
+                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                (user_id, "admin", "admin@localhost", password_hash, Role.ADMIN.value, "default", 1, now),
+            )
+            await self.db.commit()
+            logger.info("Default admin user created (id=%s)", user_id)
+        except Exception as exc:
+            # Handle race condition: another worker may have created the admin concurrently
+            exc_name = type(exc).__name__
+            if "Integrity" in exc_name or "Unique" in exc_name or "Violation" in exc_name:
+                logger.info("Default admin user already exists (concurrent creation)")
+            else:
+                raise
 
     # ------------------------------------------------------------------
     # Users
@@ -113,8 +125,12 @@ class AuthStorage:
                 (user_id, user.username, user.email, password_hash, user.role.value, user.tenant_id, 1, now),
             )
             await self.db.commit()
-        except aiosqlite.IntegrityError as exc:
-            raise ValueError(f"User already exists: {exc}") from exc
+        except Exception as exc:
+            # Catch IntegrityError from both aiosqlite and asyncpg
+            exc_name = type(exc).__name__
+            if "Integrity" in exc_name or "Unique" in exc_name or "Violation" in exc_name:
+                raise ValueError(f"User already exists: {exc}") from exc
+            raise
 
         return UserResponse(
             id=user_id,

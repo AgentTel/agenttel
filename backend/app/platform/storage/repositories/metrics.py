@@ -27,7 +27,7 @@ class MetricsRepository:
             await db.execute(
                 """INSERT INTO metrics (service_name, tenant_id, operation_name, metric_name, value, updated_at)
                    VALUES (?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(service_name, operation_name, metric_name) DO UPDATE SET
+                   ON CONFLICT(tenant_id, service_name, operation_name, metric_name) DO UPDATE SET
                      value=excluded.value, updated_at=excluded.updated_at""",
                 (service_name, tenant_id, operation_name, name, value, now),
             )
@@ -64,7 +64,7 @@ class MetricsRepository:
         await db.executemany(
             """INSERT INTO metrics (service_name, tenant_id, operation_name, metric_name, value, updated_at)
                VALUES (?, ?, ?, ?, ?, ?)
-               ON CONFLICT(service_name, operation_name, metric_name) DO UPDATE SET
+               ON CONFLICT(tenant_id, service_name, operation_name, metric_name) DO UPDATE SET
                  value=excluded.value, updated_at=excluded.updated_at""",
             tenant_rows,
         )
@@ -252,7 +252,7 @@ class MetricsRepository:
                  (service_name, tenant_id, operation_name, metric_name, resolution,
                   bucket_start, min_value, max_value, avg_value, sum_value, count)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(service_name, operation_name, metric_name, resolution, bucket_start)
+               ON CONFLICT(tenant_id, service_name, operation_name, metric_name, resolution, bucket_start)
                DO UPDATE SET
                  min_value=excluded.min_value, max_value=excluded.max_value,
                  avg_value=excluded.avg_value, sum_value=excluded.sum_value,

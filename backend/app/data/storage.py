@@ -1,8 +1,8 @@
 """Backward-compatible shim.
 
 All storage implementation now lives in ``app.platform.storage``.
-This module re-exports everything so that existing imports like
-``from app.data.storage import storage`` continue to work.
+This module re-exports the StorageProxy singleton so that existing imports like
+``from app.data.storage import storage`` always use the current backend.
 """
 
 from app.platform.storage import Storage, StorageBackend, storage

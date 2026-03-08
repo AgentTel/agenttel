@@ -22,6 +22,11 @@ def _dt_str(val: datetime | None) -> str | None:
     return val.isoformat()
 
 
+def _escape_like(value: str) -> str:
+    """Escape LIKE wildcards so user input is treated literally."""
+    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+
+
 # Allowed sort columns -- used to prevent SQL injection
 _SORT_COLUMNS = {"name", "tier", "first_seen", "last_seen"}
 
@@ -41,10 +46,19 @@ class ServiceRepository:
     """Service, Operation and Dependency CRUD operations."""
 
     async def save_service(self, db: aiosqlite.Connection, tenant_id: str, service: Service) -> None:
+        if hasattr(db, 'transaction'):
+            async with db.transaction():
+                await self._do_save_service(db, tenant_id, service)
+        else:
+            await self._do_save_service(db, tenant_id, service)
+            await db.commit()
+
+    async def _do_save_service(self, db: aiosqlite.Connection, tenant_id: str, service: Service) -> None:
+        """Insert/update service and its dependencies (called within a transaction)."""
         await db.execute(
             """INSERT INTO services (name, tenant_id, tier, first_seen, last_seen, metadata, team, domain)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(name) DO UPDATE SET
+               ON CONFLICT(tenant_id, name) DO UPDATE SET
                  tier=excluded.tier, last_seen=excluded.last_seen, metadata=excluded.metadata,
                  team=COALESCE(excluded.team, services.team),
                  domain=COALESCE(excluded.domain, services.domain)""",
@@ -64,13 +78,12 @@ class ServiceRepository:
             await db.execute(
                 """INSERT INTO dependencies (source, tenant_id, target, operation, avg_latency_ms, error_rate)
                    VALUES (?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(source, target) DO UPDATE SET
+                   ON CONFLICT(tenant_id, source, target) DO UPDATE SET
                      operation=excluded.operation,
                      avg_latency_ms=excluded.avg_latency_ms,
                      error_rate=excluded.error_rate""",
                 (dep.source, tenant_id, dep.target, dep.operation, dep.avg_latency_ms, dep.error_rate),
             )
-        await db.commit()
 
     async def get_service(self, db: aiosqlite.Connection, tenant_id: str, name: str) -> Service | None:
         async with db.execute(
@@ -110,8 +123,8 @@ class ServiceRepository:
             where_parts.append("tier = ?")
             params.append(tier)
         if search:
-            where_parts.append("name LIKE ?")
-            params.append(f"%{search}%")
+            where_parts.append("name LIKE ? ESCAPE '\\'")
+            params.append(f"%{_escape_like(search)}%")
         where_clause = "WHERE " + " AND ".join(where_parts)
         order = _order_clause(sort_by, sort_order, "name ASC")
         sql = f"SELECT * FROM services {where_clause} {order}"
@@ -120,9 +133,10 @@ class ServiceRepository:
             params.extend([limit, offset])
         async with db.execute(sql, params) as cur:
             rows = await cur.fetchall()
+        service_names = [row["name"] for row in rows]
+        all_deps = await self._get_all_dependencies(db, tenant_id, service_names)
         services = []
         for row in rows:
-            deps = await self._get_dependencies(db, tenant_id, row["name"])
             row_dict = dict(row)
             services.append(
                 Service(
@@ -131,7 +145,7 @@ class ServiceRepository:
                     first_seen=_dt(row["first_seen"]),
                     last_seen=_dt(row["last_seen"]),
                     metadata=json.loads(row["metadata"]),
-                    dependencies=deps,
+                    dependencies=all_deps.get(row["name"], []),
                     team=row_dict.get("team"),
                     domain=row_dict.get("domain"),
                 )
@@ -152,8 +166,8 @@ class ServiceRepository:
             where_parts.append("tier = ?")
             params.append(tier)
         if search:
-            where_parts.append("name LIKE ?")
-            params.append(f"%{search}%")
+            where_parts.append("name LIKE ? ESCAPE '\\'")
+            params.append(f"%{_escape_like(search)}%")
         where_clause = "WHERE " + " AND ".join(where_parts)
         sql = f"SELECT COUNT(*) FROM services {where_clause}"
         async with db.execute(sql, params) as cur:
@@ -178,6 +192,30 @@ class ServiceRepository:
             for r in rows
         ]
 
+    async def _get_all_dependencies(
+        self, db: aiosqlite.Connection, tenant_id: str, service_names: list[str]
+    ) -> dict[str, list[Dependency]]:
+        """Batch-fetch dependencies for multiple services in one query."""
+        if not service_names:
+            return {}
+        placeholders = ",".join("?" for _ in service_names)
+        async with db.execute(
+            f"SELECT * FROM dependencies WHERE tenant_id = ? AND source IN ({placeholders})",
+            [tenant_id, *service_names],
+        ) as cur:
+            rows = await cur.fetchall()
+        result: dict[str, list[Dependency]] = {}
+        for r in rows:
+            dep = Dependency(
+                source=r["source"],
+                target=r["target"],
+                operation=r["operation"],
+                avg_latency_ms=r["avg_latency_ms"],
+                error_rate=r["error_rate"],
+            )
+            result.setdefault(r["source"], []).append(dep)
+        return result
+
     # ------------------------------------------------------------------
     # Operations
     # ------------------------------------------------------------------
@@ -192,7 +230,7 @@ class ServiceRepository:
                   retryable, idempotent, fallback_available,
                   escalation_level, runbook_url)
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-               ON CONFLICT(service_name, name) DO UPDATE SET
+               ON CONFLICT(tenant_id, service_name, name) DO UPDATE SET
                  latency_p50_ms=excluded.latency_p50_ms,
                  latency_p99_ms=excluded.latency_p99_ms,
                  error_rate=excluded.error_rate,

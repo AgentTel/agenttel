@@ -42,6 +42,14 @@ class LoginRequest(BaseModel):
     password: str
 
 
+class SignupRequest(BaseModel):
+    name: str = Field(min_length=2, max_length=100)
+    email: str
+    password: str = Field(min_length=8)
+    company_name: str = Field(min_length=2, max_length=100)
+    org_slug: str | None = None
+
+
 class APIKeyCreate(BaseModel):
     name: str
     role: Role = Role.VIEWER
