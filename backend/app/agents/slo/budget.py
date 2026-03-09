@@ -10,7 +10,8 @@ from app.models.slo import SloBudget, SloDefinition, SloType
 
 
 def compute_budget(
-    slo: SloDefinition, metrics: dict[str, float]
+    slo: SloDefinition, metrics: dict[str, float],
+    burn_history: list[dict] | None = None,
 ) -> SloBudget:
     """Compute budget_remaining and burn_rate for an SLO."""
     now = datetime.now(timezone.utc)
@@ -30,8 +31,24 @@ def compute_budget(
         p99 = metrics.get("latency_p99_ms", 0.0)
         burn_rate = p99 / slo.target if slo.target > 0 else 0.0
 
+    # Use average burn rate over window if history available
+    avg_burn_rate = burn_rate  # default to current
+    if burn_history:
+        now = datetime.now(timezone.utc)
+        window_cutoff = now - timedelta(days=slo.window_days)
+        window_rates = []
+        for r in burn_history:
+            try:
+                ts = datetime.fromisoformat(str(r.get("timestamp", "")))
+                if ts >= window_cutoff:
+                    window_rates.append(float(r.get("burn_rate", 0)))
+            except (ValueError, TypeError):
+                continue
+        if window_rates:
+            avg_burn_rate = sum(window_rates) / len(window_rates)
+
     if slo.slo_type == SloType.AVAILABILITY:
-        budget_consumed = burn_rate * elapsed_fraction
+        budget_consumed = avg_burn_rate * elapsed_fraction
         budget_remaining = max(0.0, min(1.0, 1.0 - budget_consumed))
     else:
         budget_remaining = 1.0 if burn_rate <= 1.0 else max(0.0, 1.0 - (burn_rate - 1.0))
@@ -61,8 +78,15 @@ def evaluate_multi_window_alerts(
     Returns a list of triggered alerts ordered by severity (critical first).
     """
     history = memory.get(f"burn_history_{slo_id}", [])
-    if not isinstance(history, list) or not history:
-        return []
+    if not isinstance(history, list):
+        history = []
+
+    # Seed with current data point if history is empty
+    if not history:
+        history = [{
+            "burn_rate": current_burn_rate,
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        }]
 
     now = datetime.now(timezone.utc)
     triggered: list[dict] = []

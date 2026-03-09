@@ -104,17 +104,20 @@ async def execute_burn_rate_alert(
     slo_name = action.params.get("slo_name", "unknown")
     burn_rate = action.params.get("burn_rate", 0)
     budget_remaining = float(action.params.get("budget_remaining", 0)) * 100
-    await notification_service.send(
-        channel_type=channel,
-        recipient="ops-team",
-        subject=f"SLO Budget Alert [{severity.upper()}]: {slo_name}",
-        body=(
-            f"SLO '{slo_name}' burn rate is {burn_rate}x. "
-            f"Budget remaining: {budget_remaining:.1f}%. "
-            f"Service: {action.params.get('service', '')}, "
-            f"operation: {action.params.get('operation', '')}."
-        ),
-    )
+    try:
+        await notification_service.send(
+            channel_type=channel,
+            recipient="ops-team",
+            subject=f"SLO Budget Alert [{severity.upper()}]: {slo_name}",
+            body=(
+                f"SLO '{slo_name}' burn rate is {burn_rate}x. "
+                f"Budget remaining: {budget_remaining:.1f}%. "
+                f"Service: {action.params.get('service', '')}, "
+                f"operation: {action.params.get('operation', '')}."
+            ),
+        )
+    except Exception:
+        logger.warning("Failed to send burn rate alert notification for %s", slo_name)
 
     # Store in active_alerts memory
     await memory.append_to_list(
@@ -172,15 +175,22 @@ async def execute_target_recommendation(
         },
         agent_id=agent_id,
     )
-    await notification_service.send(
-        channel_type="in_app",
-        recipient="ops-team",
-        subject=(
-            f"SLO Target Recommendation: {action.params.get('operation', '')} "
-            f"on {action.params.get('service', '')}"
-        ),
-        body=str(action.params.get("reasoning", action.description)),
-    )
+    try:
+        await notification_service.send(
+            channel_type="in_app",
+            recipient="ops-team",
+            subject=(
+                f"SLO Target Recommendation: {action.params.get('operation', '')} "
+                f"on {action.params.get('service', '')}"
+            ),
+            body=str(action.params.get("reasoning", action.description)),
+        )
+    except Exception:
+        logger.warning(
+            "Failed to send target recommendation notification for %s on %s",
+            action.params.get("operation", ""),
+            action.params.get("service", ""),
+        )
     await memory.append_to_list(
         "recommendations",
         {
@@ -231,15 +241,22 @@ async def execute_risk_warning(
         },
         agent_id=agent_id,
     )
-    await notification_service.send(
-        channel_type="in_app",
-        recipient="ops-team",
-        subject=(
-            f"SLO Risk Warning: {action.params.get('operation', '')} "
-            f"on {action.params.get('service', '')}"
-        ),
-        body=str(action.params.get("reasoning", action.description)),
-    )
+    try:
+        await notification_service.send(
+            channel_type="in_app",
+            recipient="ops-team",
+            subject=(
+                f"SLO Risk Warning: {action.params.get('operation', '')} "
+                f"on {action.params.get('service', '')}"
+            ),
+            body=str(action.params.get("reasoning", action.description)),
+        )
+    except Exception:
+        logger.warning(
+            "Failed to send risk warning notification for %s on %s",
+            action.params.get("operation", ""),
+            action.params.get("service", ""),
+        )
     await memory.append_to_list(
         "recommendations",
         {

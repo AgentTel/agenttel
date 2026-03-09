@@ -1,32 +1,31 @@
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useSlos, useSloProposals, useSloBudget, useServices } from '../hooks'
-import { PageHeader, StatusBadge, EmptyState, Spinner, BudgetBar, Sparkline, SmallSpinner } from '../components'
+import { PageHeader, StatusBadge, EmptyState, Spinner, BudgetBar, Sparkline, SmallSpinner, burnRateColor } from '../components'
 import { useToast } from '../components/Toast'
 import { api } from '../api/client'
 
-/** Generate 20 deterministic data points from a string seed using a simple hash */
-function generateBurnRateTrend(seed: string): number[] {
-  let hash = 0
-  for (let i = 0; i < seed.length; i++) {
-    hash = ((hash << 5) - hash + seed.charCodeAt(i)) | 0
-  }
-  const points: number[] = []
-  for (let i = 0; i < 20; i++) {
-    // Simple LCG-style pseudo-random from hash
-    hash = (hash * 1103515245 + 12345) | 0
-    const normalized = (Math.abs(hash) % 1000) / 1000 // 0..1
-    points.push(0.5 + normalized * 1.5) // burn rate between 0.5x and 2.0x
-  }
-  return points
-}
-
 export default function Slos() {
-  const slos = useSlos()
-  const proposals = useSloProposals()
+  const slos = useSlos({ refetchInterval: 30000 })
+  const proposals = useSloProposals({ refetchInterval: 30000 })
   const [showCreateForm, setShowCreateForm] = useState(false)
 
   if (slos.isLoading) return <Spinner label="Loading SLOs..." />
+
+  if (slos.isError) return (
+    <div className="p-8 text-center">
+      <p className="text-red-600 font-medium">Failed to load SLOs</p>
+      <p className="text-sm text-surface-500 mt-1">
+        {slos.error instanceof Error ? slos.error.message : 'Unknown error'}
+      </p>
+      <button
+        onClick={() => slos.refetch()}
+        className="mt-3 px-4 py-2 text-sm rounded-md bg-primary-600 text-white hover:bg-primary-500"
+      >
+        Retry
+      </button>
+    </div>
+  )
 
   return (
     <div className="space-y-6">
@@ -297,10 +296,16 @@ function CreateSloForm({ onClose }: { onClose: () => void }) {
 
 function SloCard({ slo }: { slo: { id: string; name: string; service_name: string; slo_type: string; target: number; window_days: number } }) {
   const budget = useSloBudget(slo.id)
-  const remaining = budget.data?.budget?.budget_remaining ?? 1
-  const burnRate = budget.data?.budget?.burn_rate ?? 0
-  const trendData = generateBurnRateTrend(slo.name)
-  const sparkColor = burnRate > 2 ? '#f87171' : burnRate > 1 ? '#facc15' : '#3b82f6'
+  const remaining = budget.data?.budget?.budget_remaining
+  const burnRate = budget.data?.budget?.burn_rate
+  const isLoading = budget.isLoading
+  const hasError = budget.isError
+  const displayBurnRate = burnRate ?? 0
+  const displayRemaining = remaining ?? 1
+  const trendData = budget.data?.budget?.burn_rate != null
+    ? Array(20).fill(budget.data.budget.burn_rate) as number[]
+    : []
+  const sparkColor = burnRateColor(displayBurnRate)
 
   return (
     <div className="bg-white rounded-lg border border-surface-200 shadow-card p-4">
@@ -327,16 +332,32 @@ function SloCard({ slo }: { slo: { id: string; name: string; service_name: strin
         </div>
         <div>
           <p className="text-xs text-surface-500">Burn Rate</p>
-          <div className="flex items-center gap-2">
-            <p className={`text-sm font-medium ${burnRate > 2 ? 'text-red-700' : burnRate > 1 ? 'text-amber-700' : 'text-surface-800'}`}>
-              {burnRate.toFixed(2)}x
-            </p>
-            <Sparkline data={trendData} color={sparkColor} width={72} height={24} />
-          </div>
+          {isLoading ? (
+            <p className="text-sm text-surface-400">Loading...</p>
+          ) : hasError ? (
+            <p className="text-sm text-red-500">Error</p>
+          ) : (
+            <div className="flex items-center gap-2">
+              <p className={`text-sm font-medium ${displayBurnRate >= 5 ? 'text-red-700' : displayBurnRate >= 2 ? 'text-orange-700' : displayBurnRate >= 1 ? 'text-amber-700' : 'text-surface-800'}`}>
+                {displayBurnRate.toFixed(2)}x
+              </p>
+              {trendData.length > 0 && (
+                <Sparkline data={trendData} color={sparkColor} width={72} height={24} />
+              )}
+            </div>
+          )}
         </div>
       </div>
 
-      <BudgetBar remaining={remaining} burnRate={burnRate} />
+      {!isLoading && !hasError && (
+        <BudgetBar remaining={displayRemaining} burnRate={displayBurnRate} />
+      )}
+      {isLoading && (
+        <div className="h-2 bg-surface-100 rounded-full animate-pulse" />
+      )}
+      {hasError && (
+        <p className="text-xs text-red-500">Budget data unavailable</p>
+      )}
     </div>
   )
 }
