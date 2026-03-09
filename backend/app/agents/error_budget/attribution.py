@@ -155,7 +155,7 @@ def correlate_burn_with_deploys(
     results: list[dict[str, object]] = []
 
     for deploy in deploy_events:
-        deploy_ts = _parse_ts(deploy.get("deployed_at", ""))
+        deploy_ts = _parse_ts(deploy.get("timestamp", deploy.get("deployed_at", "")))
         window = timedelta(minutes=window_minutes)
 
         # Burns before the deploy
@@ -214,6 +214,7 @@ def correlate_burn_with_deploys(
 def correlate_burn_with_incidents(
     burn_rate_history: list[dict[str, object]],
     incidents: list[dict[str, object]],
+    window_days: int = 30,
 ) -> list[dict[str, object]]:
     """Correlate budget burn with active or recent incidents.
 
@@ -257,7 +258,12 @@ def correlate_burn_with_incidents(
     results: list[dict[str, object]] = []
 
     for incident in incidents:
-        inc_start = _parse_ts(incident.get("detected_at", ""))
+        inc_start = _parse_ts(
+            incident.get("detected_at")
+            or incident.get("timestamp")
+            or incident.get("created_at")
+            or ""
+        )
         inc_end = _parse_ts(incident.get("resolved_at", None))
         if inc_end <= inc_start:
             inc_end = now
@@ -286,9 +292,8 @@ def correlate_burn_with_incidents(
 
         # Estimate budget consumed during the incident.
         # Duration in days * (burn_rate / window_days) approximates fraction consumed.
-        # We use a simplified 30-day window for estimation.
         duration_days = (inc_end - inc_start).total_seconds() / 86400.0
-        budget_consumed_pct = round(rate_during * duration_days / 30.0 * 100.0, 4)
+        budget_consumed_pct = round(rate_during * duration_days / max(window_days, 1) * 100.0, 4)
 
         # Primary cause: burn rate during incident is > 2x the pre-incident rate
         is_primary = (
