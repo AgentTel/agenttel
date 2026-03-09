@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 
 def correlate_incidents_with_budgets(
     incidents: list[dict], budgets: list[dict]
@@ -26,11 +28,30 @@ def correlate_incidents_with_budgets(
                 continue
 
             budget_remaining = float(b.get("budget_remaining", 1.0))
-            # Estimate budget consumed during incident as proportional to
-            # how much burn_rate exceeds 1.0
-            estimated_consumed = round(
-                min((burn_rate - 1.0) / max(burn_rate, 0.01) * 100, 100.0), 1
-            )
+
+            # Compute incident duration in hours
+            duration_hours = 0.0
+            detected_at_str = inc.get("detected_at", "")
+            if detected_at_str:
+                try:
+                    detected_at = datetime.fromisoformat(str(detected_at_str))
+                    duration_hours = max(
+                        0.0,
+                        (datetime.now(timezone.utc) - detected_at).total_seconds() / 3600,
+                    )
+                except (ValueError, TypeError):
+                    pass
+
+            # Budget consumed = excess burn rate * duration as fraction of 30-day window
+            window_hours = 30 * 24  # 30-day window
+            if duration_hours > 0 and burn_rate > 1.0:
+                estimated_consumed = round(
+                    min((burn_rate - 1.0) * (duration_hours / window_hours) * 100, 100.0), 1
+                )
+            else:
+                estimated_consumed = round(
+                    min((burn_rate - 1.0) / max(burn_rate, 0.01) * 100, 100.0), 1
+                )
 
             correlations.append({
                 "incident_id": inc.get("id", ""),

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 import logging
 from pathlib import Path
@@ -36,7 +37,11 @@ class AgentMemory:
         await asyncio.to_thread(self._path.write_text, content)
 
     def get(self, key: str, default: object = None) -> object:
-        return self._store.get(key, default)
+        val = self._store.get(key, default)
+        # Return copies of mutable types to prevent concurrent modification
+        if isinstance(val, (list, dict)):
+            return copy.copy(val)  # shallow copy is sufficient
+        return val
 
     async def set(self, key: str, value: object) -> None:
         async with self._lock:

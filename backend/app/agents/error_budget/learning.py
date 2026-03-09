@@ -46,7 +46,7 @@ def track_budget_event(
     if len(events_store) > 300:
         events_store = events_store[-300:]
 
-    memory._store["budget_events"] = events_store
+    memory.set_sync("budget_events", events_store)
 
 
 def get_breach_patterns(memory: AgentMemory) -> dict:
@@ -182,7 +182,7 @@ def track_forecast_accuracy(
     if len(forecasts_store) > 300:
         forecasts_store = forecasts_store[-300:]
 
-    memory._store["forecast_accuracy"] = forecasts_store
+    memory.set_sync("forecast_accuracy", forecasts_store)
 
 
 def get_forecast_accuracy_stats(memory: AgentMemory) -> dict:

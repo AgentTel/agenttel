@@ -46,9 +46,8 @@ def track_proposal_outcome(
     if len(outcomes_store) > 500:
         outcomes_store = outcomes_store[-500:]
 
-    # Use sync set to avoid await in non-async context; caller should
-    # persist memory if needed. AgentMemory._store is directly accessible.
-    memory._store["proposal_outcomes"] = outcomes_store
+    # Use set_sync for in-memory write; caller should persist via save().
+    memory.set_sync("proposal_outcomes", outcomes_store)
 
 
 def get_proposal_stats(memory: AgentMemory) -> dict:
@@ -179,7 +178,8 @@ def track_slo_breach(
     if len(breaches_store) > 500:
         breaches_store = breaches_store[-500:]
 
-    memory._store["slo_breaches"] = breaches_store
+    # Use set_sync for in-memory write; caller should persist via save().
+    memory.set_sync("slo_breaches", breaches_store)
 
 
 def get_breach_insights(memory: AgentMemory) -> dict:

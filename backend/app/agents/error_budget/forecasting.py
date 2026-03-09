@@ -116,7 +116,10 @@ def detect_burn_trend(
         ts_raw = entry.get("timestamp", "")
         if isinstance(ts_raw, datetime):
             return ts_raw
-        return datetime.fromisoformat(str(ts_raw))
+        try:
+            return datetime.fromisoformat(str(ts_raw))
+        except (ValueError, TypeError):
+            return datetime.min.replace(tzinfo=timezone.utc)
 
     # Sort ascending by timestamp (defensive — caller should already sort)
     sorted_history = sorted(burn_rate_history, key=_parse_ts)

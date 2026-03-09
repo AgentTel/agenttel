@@ -141,7 +141,10 @@ def correlate_burn_with_deploys(
     def _parse_ts(val: object) -> datetime:
         if isinstance(val, datetime):
             return val
-        return datetime.fromisoformat(str(val))
+        try:
+            return datetime.fromisoformat(str(val))
+        except (ValueError, TypeError):
+            return datetime.min.replace(tzinfo=timezone.utc)
 
     # Pre-sort burn history by time
     sorted_burns = sorted(
@@ -241,7 +244,10 @@ def correlate_burn_with_incidents(
             return val
         if val is None:
             return now
-        return datetime.fromisoformat(str(val))
+        try:
+            return datetime.fromisoformat(str(val))
+        except (ValueError, TypeError):
+            return datetime.min.replace(tzinfo=timezone.utc)
 
     sorted_burns = sorted(
         burn_rate_history,
