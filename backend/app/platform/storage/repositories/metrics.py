@@ -49,6 +49,44 @@ class MetricsRepository:
             return None
         return {r["metric_name"]: r["value"] for r in rows}
 
+    async def get_metrics_batch(
+        self,
+        db: aiosqlite.Connection,
+        tenant_id: str,
+        pairs: list[tuple[str, str]],
+    ) -> dict[tuple[str, str], dict[str, float]]:
+        """Fetch metrics for multiple (service_name, operation_name) pairs in one query.
+
+        Returns a dict keyed by (service_name, operation_name) with metric dicts as values.
+        Pairs with no metrics are omitted from the result.
+        """
+        if not pairs:
+            return {}
+
+        # Build a single query with OR conditions to avoid N+1
+        conditions = []
+        params: list[object] = [tenant_id]
+        for svc, op in pairs:
+            conditions.append("(service_name = ? AND operation_name = ?)")
+            params.extend([svc, op])
+
+        where_clause = " OR ".join(conditions)
+        sql = (
+            f"SELECT service_name, operation_name, metric_name, value "
+            f"FROM metrics WHERE tenant_id = ? AND ({where_clause})"
+        )
+
+        async with db.execute(sql, params) as cur:
+            rows = await cur.fetchall()
+
+        result: dict[tuple[str, str], dict[str, float]] = {}
+        for r in rows:
+            key = (r["service_name"], r["operation_name"])
+            if key not in result:
+                result[key] = {}
+            result[key][r["metric_name"]] = r["value"]
+        return result
+
     async def record_metrics_batch(
         self, db: aiosqlite.Connection, tenant_id: str, rows: list[tuple[str, str, str, float, str]]
     ) -> int:

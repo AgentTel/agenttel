@@ -11,7 +11,7 @@ from app.agents.memory import AgentMemory
 # ---------------------------------------------------------------------------
 
 
-def track_budget_event(
+async def track_budget_event(
     memory: AgentMemory,
     service: str,
     event_type: str,
@@ -46,7 +46,7 @@ def track_budget_event(
     if len(events_store) > 300:
         events_store = events_store[-300:]
 
-    memory.set_sync("budget_events", events_store)
+    await memory.set("budget_events", events_store)
 
 
 def get_breach_patterns(memory: AgentMemory) -> dict:
@@ -148,7 +148,7 @@ def get_breach_patterns(memory: AgentMemory) -> dict:
 # ---------------------------------------------------------------------------
 
 
-def track_forecast_accuracy(
+async def track_forecast_accuracy(
     memory: AgentMemory,
     service: str,
     predicted_days: float,
@@ -182,7 +182,7 @@ def track_forecast_accuracy(
     if len(forecasts_store) > 300:
         forecasts_store = forecasts_store[-300:]
 
-    memory.set_sync("forecast_accuracy", forecasts_store)
+    await memory.set("forecast_accuracy", forecasts_store)
 
 
 def get_forecast_accuracy_stats(memory: AgentMemory) -> dict:
