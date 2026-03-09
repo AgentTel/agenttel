@@ -62,6 +62,10 @@ class AgentCoordinator:
         """Register a message handler for an agent."""
         self._handlers[agent_id] = handler
 
+    def unregister_handler(self, agent_id: str) -> None:
+        """Remove a registered message handler."""
+        self._handlers.pop(agent_id, None)
+
     async def send(self, message: AgentMessage) -> AgentResponse:
         """Send a message to another agent and await response."""
         self._message_log.append(message)
