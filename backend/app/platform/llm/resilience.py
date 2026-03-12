@@ -183,6 +183,16 @@ class ResilientLLMProvider(LLMProvider):
     def metrics(self) -> ResilienceMetrics:
         return self._metrics
 
+    @staticmethod
+    def _provider_name(provider: LLMProvider) -> str:
+        """Extract a short provider name from the class name."""
+        name = type(provider).__name__.lower()
+        if "anthropic" in name:
+            return "anthropic"
+        if "openai" in name:
+            return "openai"
+        return name
+
     # -- LLMProvider interface -----------------------------------------------
 
     async def complete(
@@ -244,6 +254,21 @@ class ResilientLLMProvider(LLMProvider):
                 self._metrics.total_latency_ms += elapsed_ms
                 self._metrics.total_input_tokens += response.usage.get("input_tokens", 0)
                 self._metrics.total_output_tokens += response.usage.get("output_tokens", 0)
+
+                # Record usage to DB (fire-and-forget)
+                try:
+                    from app.platform.llm.usage_tracker import record_llm_usage
+                    asyncio.get_event_loop().create_task(record_llm_usage(
+                        model=response.model or "",
+                        provider=self._provider_name(self._primary),
+                        input_tokens=response.usage.get("input_tokens", 0),
+                        output_tokens=response.usage.get("output_tokens", 0),
+                        latency_ms=elapsed_ms,
+                        success=True,
+                    ))
+                except Exception:
+                    pass  # non-critical
+
                 return response
 
             except Exception as exc:

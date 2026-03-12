@@ -17,9 +17,26 @@ logger = logging.getLogger(__name__)
 def _sqlite_to_pg(sql: str) -> str:
     """Convert ``?`` placeholders to ``$1, $2, …`` for asyncpg.
 
+    Also rewrites SQLite-specific functions to PostgreSQL equivalents:
+      - GROUP_CONCAT(DISTINCT x) → string_agg(DISTINCT x, ',')
+      - GROUP_CONCAT(x)          → string_agg(x, ',')
+
     Skips ``?`` inside single-quoted string literals so that
     LIKE patterns and embedded text are preserved.
     """
+    import re
+    sql = re.sub(
+        r"GROUP_CONCAT\(DISTINCT\s+(\w+)\)",
+        r"string_agg(DISTINCT \1::text, ',')",
+        sql,
+        flags=re.IGNORECASE,
+    )
+    sql = re.sub(
+        r"GROUP_CONCAT\((\w+)\)",
+        r"string_agg(\1::text, ',')",
+        sql,
+        flags=re.IGNORECASE,
+    )
     result: list[str] = []
     counter = 0
     in_string = False

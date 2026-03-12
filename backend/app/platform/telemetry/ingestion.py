@@ -24,8 +24,11 @@ Every ingested span produces:
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, timezone
+
+from ulid import ULID
 
 from app.data.discovery import service_discovery
 from app.data.storage import storage
@@ -107,17 +110,40 @@ class TelemetryIngestion:
             if tel.deploy_version is not None:
                 metrics["deploy_version_hash"] = float(hash(tel.deploy_version) % 2**31)
 
+            recorded_at = str(
+                span.get("recorded_at", datetime.now(timezone.utc).isoformat())
+            )
+
             if metrics:
                 await storage.record_metrics(service_name, operation_name, metrics)
 
                 # Record to timeseries for historical trend analysis
-                recorded_at = str(
-                    span.get("recorded_at", datetime.now(timezone.utc).isoformat())
-                )
                 for metric_name, value in metrics.items():
                     await storage.record_timeseries(
                         service_name, operation_name, metric_name, value, recorded_at,
                     )
+
+            # Persist span record for trace storage
+            try:
+                span_id = str(span.get("span_id", str(ULID())))
+                trace_id = str(span.get("trace_id", span_id))
+                await storage.save_span({
+                    "id": span_id,
+                    "trace_id": trace_id,
+                    "parent_span_id": span.get("parent_span_id"),
+                    "service_name": service_name,
+                    "operation_name": operation_name,
+                    "span_kind": str(span.get("span_kind", "INTERNAL")),
+                    "status_code": str(span.get("status_code", "OK")),
+                    "start_time": str(span.get("start_time", recorded_at)),
+                    "end_time": str(span.get("end_time", recorded_at)),
+                    "duration_ms": float(span.get("duration_ms", 0)),
+                    "attributes": json.dumps(raw_attrs if isinstance(raw_attrs, dict) else {}),
+                    "events": json.dumps(span.get("events", [])),
+                    "recorded_at": recorded_at,
+                })
+            except Exception:
+                logger.debug("Failed to persist span for %s/%s", service_name, operation_name, exc_info=True)
 
             # Publish anomaly events if detected
             if tel.anomaly_detected:
@@ -162,6 +188,7 @@ class TelemetryIngestion:
 
         metric_rows: list[tuple[str, str, str, float, str]] = []
         ts_rows: list[tuple[str, str, str, float, str]] = []
+        span_records: list[dict] = []
         processed = 0
 
         for span in spans:
@@ -224,6 +251,25 @@ class TelemetryIngestion:
                 metric_rows.append(row)
                 ts_rows.append(row)
 
+            # Collect span record for batch persistence
+            span_id = str(span.get("span_id", str(ULID())))
+            trace_id = str(span.get("trace_id", span_id))
+            span_records.append({
+                "id": span_id,
+                "trace_id": trace_id,
+                "parent_span_id": span.get("parent_span_id"),
+                "service_name": service_name,
+                "operation_name": operation_name,
+                "span_kind": str(span.get("span_kind", "INTERNAL")),
+                "status_code": str(span.get("status_code", "OK")),
+                "start_time": str(span.get("start_time", recorded_at)),
+                "end_time": str(span.get("end_time", recorded_at)),
+                "duration_ms": float(span.get("duration_ms", 0)),
+                "attributes": json.dumps(raw_attrs if isinstance(raw_attrs, dict) else {}),
+                "events": json.dumps(span.get("events", [])),
+                "recorded_at": recorded_at,
+            })
+
             # Dependency discovery (still per-span for correctness)
             for target in tel.dependency_targets:
                 await service_discovery.discover_dependency(
@@ -244,6 +290,13 @@ class TelemetryIngestion:
             await storage.record_metrics_batch(metric_rows)
         if ts_rows:
             await storage.record_timeseries_batch(ts_rows)
+
+        # Bulk write span records
+        if span_records:
+            try:
+                await storage.save_spans_batch(span_records)
+            except Exception:
+                logger.debug("Failed to batch-persist %d spans", len(span_records), exc_info=True)
 
         logger.debug("Batch-ingested %d spans (%d metric rows)", processed, len(ts_rows))
         return processed
