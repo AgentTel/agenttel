@@ -11,6 +11,9 @@ export interface WsEvent {
 /**
  * Connects to /ws/events and invalidates relevant TanStack Query caches
  * when real-time events arrive.
+ *
+ * Appends JWT token as query parameter when available for tenant-scoped
+ * WebSocket connections.
  */
 export function useWebSocket() {
   const qc = useQueryClient()
@@ -24,7 +27,13 @@ export function useWebSocket() {
 
   const connect = useCallback(() => {
     const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:'
-    const wsUrl = `${protocol}//${window.location.host}/ws/events`
+    let wsUrl = `${protocol}//${window.location.host}/ws/events`
+
+    // Append JWT token for authenticated WebSocket connections
+    const token = localStorage.getItem('agenttel_token')
+    if (token) {
+      wsUrl += `?token=${encodeURIComponent(token)}`
+    }
 
     try {
       const ws = new WebSocket(wsUrl)
@@ -71,8 +80,13 @@ export function useWebSocket() {
         }
       }
 
-      ws.onclose = () => {
+      ws.onclose = (event) => {
         setConnected(false)
+        // Don't auto-reconnect on auth failure (code 4001)
+        if (event.code === 4001) {
+          console.warn('[ws] authentication failed, not reconnecting')
+          return
+        }
         const delay = Math.min(1000 * Math.pow(2, reconnectAttempt.current), maxReconnectDelay)
         reconnectAttempt.current += 1
         console.log(`[ws] disconnected, reconnecting in ${delay}ms...`)
