@@ -8,21 +8,31 @@ from datetime import datetime, timezone
 
 from fastapi import WebSocket
 
+from app.platform.context import get_tenant_id
+
 logger = logging.getLogger(__name__)
 
 
 class EventBus:
-    """Manages WebSocket client connections and broadcasts events."""
+    """Manages WebSocket client connections and broadcasts events.
+
+    Each connected WebSocket is associated with a tenant_id so that events
+    can be selectively broadcast only to clients belonging to the same tenant.
+    """
 
     def __init__(self) -> None:
-        self._clients: set[WebSocket] = set()
+        self._clients: dict[WebSocket, str] = {}  # ws -> tenant_id
 
-    def connect(self, ws: WebSocket) -> None:
-        self._clients.add(ws)
-        logger.info("WebSocket client connected (%d total)", len(self._clients))
+    def connect(self, ws: WebSocket, tenant_id: str = "default") -> None:
+        self._clients[ws] = tenant_id
+        logger.info(
+            "WebSocket client connected (tenant=%s, %d total)",
+            tenant_id,
+            len(self._clients),
+        )
 
     def disconnect(self, ws: WebSocket) -> None:
-        self._clients.discard(ws)
+        self._clients.pop(ws, None)
         logger.info("WebSocket client disconnected (%d total)", len(self._clients))
 
     @property
@@ -34,10 +44,21 @@ class EventBus:
         event_type: str,
         data: dict[str, object],
         agent_id: str | None = None,
+        tenant_id: str | None = None,
     ) -> None:
-        """Broadcast an event to all connected WebSocket clients."""
+        """Broadcast an event to connected WebSocket clients.
+
+        When *tenant_id* is provided, only clients belonging to that tenant
+        receive the message.  When *tenant_id* is ``None``, auto-reads from
+        the tenant ContextVar — ensuring all callers get tenant filtering
+        without explicit changes.
+        """
         if not self._clients:
             return
+
+        # Auto-fill tenant_id from ContextVar if not explicitly passed
+        if tenant_id is None:
+            tenant_id = get_tenant_id()
 
         message: dict[str, object] = {
             "type": event_type,
@@ -50,14 +71,17 @@ class EventBus:
         payload = json.dumps(message, default=str)
         stale: list[WebSocket] = []
 
-        for ws in self._clients:
+        for ws, ws_tenant in self._clients.items():
+            # If tenant_id filtering is active, only send to matching clients
+            if tenant_id is not None and ws_tenant != tenant_id:
+                continue
             try:
                 await ws.send_text(payload)
             except Exception:
                 stale.append(ws)
 
         for ws in stale:
-            self._clients.discard(ws)
+            self._clients.pop(ws, None)
 
 
 # Singleton

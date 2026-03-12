@@ -10,6 +10,7 @@ from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
 from app.models.events import AgentEvent, EventType
+from app.platform.context import get_tenant_id
 
 logger = logging.getLogger(__name__)
 
@@ -128,7 +129,13 @@ class AgentCoordinator:
 
         Each subscriber handler is called asynchronously. If a handler raises an
         exception it is logged but does not prevent other handlers from running.
+
+        Auto-fills ``event.tenant_id`` from the current context if not already set.
         """
+        # Auto-fill tenant_id from ContextVar if empty
+        if not event.tenant_id:
+            event.tenant_id = get_tenant_id()
+
         # Append to event log, trimming to max size
         self._event_log.append(event)
         if len(self._event_log) > _EVENT_LOG_MAX:

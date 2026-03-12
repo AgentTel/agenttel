@@ -5,19 +5,20 @@ Three trace endpoints:
   POST /api/ingest/spans     — Convenience endpoint for easy testing (flat spans)
   POST /api/ingest/spans/raw — Legacy simplified OTLP (backward compat)
 
-The /v1/traces and /api/ingest/spans endpoints do **not** require ingest-key
-authentication for backward compatibility.  New endpoints (/v1/metrics,
-/v1/logs) require the ``X-AgentTel-API-Key`` header.
+All trace endpoints require ``X-AgentTel-API-Key`` authentication when
+``auth_enabled=True``.  When auth is disabled (default for development),
+requests are accepted without a key and scoped to the ``"default"`` tenant.
 """
 
 from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from app.data.ingestion import telemetry_ingestion
+from app.middleware.ingest_auth import IngestionContext, verify_ingest_api_key
 from app.models.otlp import ExportTraceServiceRequest, OtlpKeyValue
 from app.platform.ingest_stats import ingest_stats
 
@@ -89,7 +90,10 @@ def _attrs_to_flat(attributes: list[OtlpKeyValue]) -> dict[str, object]:
 
 
 @router.post("/api/ingest/spans", tags=["ingest"])
-async def ingest_spans(request: IngestSpansRequest) -> dict:
+async def ingest_spans(
+    request: IngestSpansRequest,
+    _ctx: IngestionContext = Depends(verify_ingest_api_key),
+) -> dict:
     """Simple span ingestion for testing -- accepts a flat list of spans."""
     span_dicts = [s.model_dump() for s in request.spans]
     processed = await telemetry_ingestion.ingest_spans(span_dicts)
@@ -101,15 +105,15 @@ async def ingest_spans(request: IngestSpansRequest) -> dict:
 
 
 @router.post("/v1/traces", tags=["otlp"])
-async def otlp_traces(request: ExportTraceServiceRequest) -> dict:
+async def otlp_traces(
+    request: ExportTraceServiceRequest,
+    _ctx: IngestionContext = Depends(verify_ingest_api_key),
+) -> dict:
     """OTLP HTTP receiver -- accepts typed ``ExportTraceServiceRequest`` JSON.
 
     Extracts ``service.name`` from resource attributes, flattens typed
     ``OtlpSpan`` objects into the dict format ``TelemetryIngestion`` expects,
     and delegates to the ingestion pipeline.
-
-    No authentication is required for backward compatibility with existing
-    OTLP exporters.
     """
     flat_spans: list[dict[str, object]] = []
 
