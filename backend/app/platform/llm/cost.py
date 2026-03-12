@@ -1,0 +1,32 @@
+"""LLM cost calculation based on per-model pricing."""
+
+from __future__ import annotations
+
+# Pricing per 1M tokens (USD) — updated March 2026
+PRICING: dict[str, dict[str, float]] = {
+    # Anthropic
+    "claude-sonnet-4-5-20250929": {"input": 3.00, "output": 15.00},
+    "claude-3-5-sonnet": {"input": 3.00, "output": 15.00},
+    "claude-3-5-sonnet-20241022": {"input": 3.00, "output": 15.00},
+    "claude-3-opus": {"input": 15.00, "output": 75.00},
+    "claude-3-haiku": {"input": 0.25, "output": 1.25},
+    # OpenAI
+    "gpt-4o": {"input": 2.50, "output": 10.00},
+    "gpt-4-turbo": {"input": 10.00, "output": 30.00},
+    "gpt-4": {"input": 30.00, "output": 60.00},
+    "gpt-3.5-turbo": {"input": 0.50, "output": 1.50},
+    # Default fallback
+    "default": {"input": 3.00, "output": 15.00},
+}
+
+
+def compute_cost(model: str, input_tokens: int, output_tokens: int) -> float:
+    """Compute cost in USD for a single LLM call.
+
+    Uses per-model pricing table. Falls back to default pricing for
+    unknown models.
+    """
+    prices = PRICING.get(model, PRICING["default"])
+    input_cost = (input_tokens / 1_000_000) * prices["input"]
+    output_cost = (output_tokens / 1_000_000) * prices["output"]
+    return round(input_cost + output_cost, 6)
