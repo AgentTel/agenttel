@@ -80,9 +80,9 @@ run_checks() {
   HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$API_URL/api/services" 2>/dev/null || echo "000")
   check "GET /api/services responds" "$([ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "401" ]; echo $?)"
 
-  # 5. Ingestion endpoint responds (should be 401 with auth, 422 without body)
+  # 5. Ingestion endpoint responds (200 when auth disabled, 401 when auth enabled, 422 on bad body)
   HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$API_URL/v1/traces" -H "Content-Type: application/json" -d '{}' 2>/dev/null || echo "000")
-  check "POST /v1/traces responds (401 or 422)" "$([ "$HTTP_CODE" = "401" ] || [ "$HTTP_CODE" = "422" ]; echo $?)"
+  check "POST /v1/traces responds (200, 401, or 422)" "$([ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "401" ] || [ "$HTTP_CODE" = "422" ]; echo $?)"
 
   # 6. Frontend reachable
   HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$FRONTEND_URL" 2>/dev/null || echo "000")
