@@ -61,6 +61,18 @@ class ServiceDiscovery:
 
         if existing:
             existing.last_seen = datetime.now(timezone.utc)
+            # Sync latest metrics from the metrics table into operation columns
+            # so that queries against the operations table reflect real values.
+            metrics = await storage.get_metrics(service_name, operation_name)
+            if metrics:
+                if "throughput_rpm" in metrics:
+                    existing.throughput_rpm = float(metrics["throughput_rpm"])
+                if "latency_p99_ms" in metrics:
+                    existing.latency_p99_ms = float(metrics["latency_p99_ms"])
+                if "latency_p50_ms" in metrics:
+                    existing.latency_p50_ms = float(metrics["latency_p50_ms"])
+                if "error_rate" in metrics:
+                    existing.error_rate = float(metrics["error_rate"])
             await storage.save_operation(existing)
             return existing
 

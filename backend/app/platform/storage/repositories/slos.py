@@ -333,7 +333,9 @@ class SloRepository:
                 AND sl.operation_name = o.name
                 AND sl.tenant_id = ?
             WHERE o.tenant_id = ?
-            GROUP BY o.service_name, o.name
+            GROUP BY o.service_name, s.tier, o.name,
+                     o.latency_p50_ms, o.latency_p99_ms,
+                     o.error_rate, o.throughput_rpm
             ORDER BY
                 CASE s.tier WHEN 'critical' THEN 1
                             WHEN 'standard' THEN 2

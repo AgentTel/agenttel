@@ -26,6 +26,8 @@ from __future__ import annotations
 
 import json
 import logging
+import time
+from collections import defaultdict
 from datetime import datetime, timezone
 
 from ulid import ULID
@@ -36,6 +38,9 @@ from app.models.telemetry import AgentTelAttributes
 
 logger = logging.getLogger(__name__)
 
+# Sliding window (seconds) for throughput calculation
+_THROUGHPUT_WINDOW = 300  # 5 minutes
+
 
 class TelemetryIngestion:
     """Receives and processes OTLP telemetry data.
@@ -43,6 +48,34 @@ class TelemetryIngestion:
     MVP: HTTP endpoint accepting simplified span JSON.
     Production: Full OTLP gRPC/HTTP protocol.
     """
+
+    def __init__(self) -> None:
+        # Sliding-window span timestamps for throughput_rpm estimation.
+        # Key: (service_name, operation_name), Value: list of arrival epochs.
+        self._span_timestamps: dict[tuple[str, str], list[float]] = defaultdict(list)
+
+    def _compute_throughput_rpm(self, service_name: str, operation_name: str) -> float:
+        """Compute requests-per-minute from recent span arrival timestamps."""
+        key = (service_name, operation_name)
+        now = time.monotonic()
+        cutoff = now - _THROUGHPUT_WINDOW
+
+        # Record current span
+        self._span_timestamps[key].append(now)
+
+        # Prune old entries
+        timestamps = self._span_timestamps[key]
+        self._span_timestamps[key] = [t for t in timestamps if t > cutoff]
+
+        count = len(self._span_timestamps[key])
+        if count < 2:
+            # With only 1 sample, assume at least 1 rpm if we have a span
+            return max(1.0, float(count))
+
+        # Window = time since earliest retained timestamp
+        window_seconds = now - self._span_timestamps[key][0]
+        window_minutes = window_seconds / 60.0
+        return count / max(window_minutes, 1 / 60)  # avoid division by near-zero
 
     async def ingest_spans(self, spans: list[dict[str, object]]) -> int:
         """Process a batch of spans, extract metrics, update storage.
@@ -85,6 +118,11 @@ class TelemetryIngestion:
                 metrics["baseline_error_rate"] = tel.baseline_error_rate
             if tel.baseline_throughput_rpm is not None:
                 metrics["throughput_rpm"] = tel.baseline_throughput_rpm
+            else:
+                # No SDK baseline — compute from span arrival rate
+                metrics["throughput_rpm"] = self._compute_throughput_rpm(
+                    service_name, operation_name,
+                )
 
             # Current values from span
             if "duration_ms" in span:
