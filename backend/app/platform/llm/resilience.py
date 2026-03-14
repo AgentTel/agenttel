@@ -265,6 +265,8 @@ class ResilientLLMProvider(LLMProvider):
                         output_tokens=response.usage.get("output_tokens", 0),
                         latency_ms=elapsed_ms,
                         success=True,
+                        cache_creation_input_tokens=response.usage.get("cache_creation_input_tokens", 0),
+                        cache_read_input_tokens=response.usage.get("cache_read_input_tokens", 0),
                     ))
                 except Exception:
                     pass  # non-critical

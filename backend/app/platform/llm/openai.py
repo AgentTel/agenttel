@@ -55,5 +55,5 @@ class OpenAIProvider(LLMProvider):
         question: str,
         max_tokens: int = 2048,
     ) -> LLMResponse:
-        user_message = f"Data:\n```json\n{json.dumps(data, default=str, indent=2)}\n```\n\nQuestion: {question}"
+        user_message = f"Data:\n```json\n{json.dumps(data, default=str)}\n```\n\nQuestion: {question}"
         return await self.complete(system_prompt, user_message, max_tokens)
