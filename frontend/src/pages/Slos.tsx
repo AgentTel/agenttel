@@ -9,6 +9,8 @@ export default function Slos() {
   const slos = useSlos({ refetchInterval: 30000 })
   const proposals = useSloProposals({ refetchInterval: 30000 })
   const [showCreateForm, setShowCreateForm] = useState(false)
+  const [sloPage, setSloPage] = useState(0)
+  const SLOS_PER_PAGE = 12
 
   if (slos.isLoading) return <Spinner label="Loading SLOs..." />
 
@@ -53,7 +55,7 @@ export default function Slos() {
       {proposals.data && proposals.data.length > 0 && (
         <section>
           <div className="flex items-center gap-2 mb-3">
-            <h2 className="text-lg font-medium">Agent Proposals</h2>
+            <h2 className="text-lg font-medium text-surface-800">Agent Proposals</h2>
             <span className="text-xs bg-amber-50 text-amber-700 px-2 py-0.5 rounded-full">
               {proposals.data.filter(p => p.status === 'pending').length} pending
             </span>
@@ -90,7 +92,7 @@ export default function Slos() {
 
       {/* Active SLOs */}
       <section>
-        <h2 className="text-lg font-medium mb-3">Active SLOs</h2>
+        <h2 className="text-lg font-medium text-surface-800 mb-3">Active SLOs</h2>
         {slos.data?.length === 0 && !showCreateForm && (
           <EmptyState
             icon="slos"
@@ -98,11 +100,44 @@ export default function Slos() {
             description="Start the SLO Agent to automatically discover and propose SLOs, or create one manually."
           />
         )}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-          {slos.data?.map(slo => (
-            <SloCard key={slo.id} slo={slo} />
-          ))}
-        </div>
+        {(() => {
+          const allSlos = slos.data ?? []
+          const totalPages = Math.ceil(allSlos.length / SLOS_PER_PAGE)
+          const paginated = allSlos.slice(sloPage * SLOS_PER_PAGE, (sloPage + 1) * SLOS_PER_PAGE)
+          return (
+            <>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {paginated.map(slo => (
+                  <SloCard key={slo.id} slo={slo} />
+                ))}
+              </div>
+              {totalPages > 1 && (
+                <div className="flex items-center justify-between mt-4">
+                  <p className="text-sm text-surface-500">
+                    Showing {sloPage * SLOS_PER_PAGE + 1}–{Math.min((sloPage + 1) * SLOS_PER_PAGE, allSlos.length)} of {allSlos.length} SLOs
+                  </p>
+                  <div className="flex items-center gap-2">
+                    <button
+                      onClick={() => setSloPage(p => Math.max(0, p - 1))}
+                      disabled={sloPage === 0}
+                      className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-white hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all duration-200"
+                    >
+                      Previous
+                    </button>
+                    <span className="text-sm text-surface-500">Page {sloPage + 1} of {totalPages}</span>
+                    <button
+                      onClick={() => setSloPage(p => Math.min(totalPages - 1, p + 1))}
+                      disabled={sloPage >= totalPages - 1}
+                      className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-white hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all duration-200"
+                    >
+                      Next
+                    </button>
+                  </div>
+                </div>
+              )}
+            </>
+          )
+        })()}
       </section>
     </div>
   )

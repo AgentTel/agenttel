@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 
 export function useAgents() {
-  return useQuery({ queryKey: ['agents'], queryFn: api.listAgents, refetchInterval: 5000 })
+  return useQuery({ queryKey: ['agents'], queryFn: api.listAgents, refetchInterval: 15000 })
 }
 
 export function useAgent(id: string) {

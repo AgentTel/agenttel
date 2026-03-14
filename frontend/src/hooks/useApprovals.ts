@@ -2,7 +2,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 
 export function useApprovals() {
-  return useQuery({ queryKey: ['approvals'], queryFn: api.listApprovals })
+  return useQuery({ queryKey: ['approvals'], queryFn: api.listApprovals, refetchInterval: 30000 })
 }
 
 export function useResolveApproval() {
