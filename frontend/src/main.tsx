@@ -8,8 +8,8 @@ import './styles/index.css'
 const queryClient = new QueryClient({
   defaultOptions: {
     queries: {
-      refetchInterval: 5000,
-      staleTime: 2000,
+      refetchInterval: 30000,
+      staleTime: 10000,
     },
   },
 })
