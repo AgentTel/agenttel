@@ -1,7 +1,7 @@
 """Metrics aggregation pipeline with time-series rollups.
 
 Provides recording, rollup, querying, and cleanup for time-series metrics
-stored in SQLite via the shared Storage layer.
+stored via the shared Storage layer.
 """
 
 from __future__ import annotations

@@ -1,11 +1,10 @@
 """Platform storage package.
 
-Re-exports the Storage class and singleton for backward compatibility.
-Provides a factory for creating the appropriate backend.
+Re-exports the StorageProxy singleton for backward compatibility.
+Provides a factory for creating the PostgreSQL backend.
 
 Uses a StorageProxy so that ``from app.data.storage import storage``
-always delegates to the *current* backend — even after swapping from
-SQLite to PostgreSQL at startup.
+always delegates to the *current* backend after ``set_backend()`` is called.
 """
 
 from __future__ import annotations
@@ -13,15 +12,27 @@ from __future__ import annotations
 from typing import Any
 
 from app.platform.storage.base import StorageBackend
-from app.platform.storage.sqlite import Storage
-from app.platform.storage.sqlite import storage as _sqlite_storage
+
+
+class _UninitializedBackend:
+    """Placeholder backend that raises on any attribute access.
+
+    Ensures clear error messages if code tries to use storage before
+    ``set_backend()`` is called during startup.
+    """
+
+    def __getattr__(self, name: str) -> Any:
+        raise RuntimeError(
+            "Storage not initialized — call create_storage() and set_backend() first. "
+            "Set STORAGE_BACKEND=postgres and DATABASE_URL=postgresql://..."
+        )
 
 
 class StorageProxy:
     """Transparent proxy that delegates to the active storage backend.
 
     When code does ``from app.data.storage import storage``, it gets
-    this proxy.  The lifespan can later call ``storage.set_backend(pg)``
+    this proxy.  The lifespan calls ``storage.set_backend(pg)``
     and all existing references automatically use the new backend.
     """
 
@@ -45,35 +56,25 @@ class StorageProxy:
         return f"StorageProxy(backend={type(backend).__name__})"
 
 
-# Module-level proxy — all imports get this single instance
-storage: Any = StorageProxy(_sqlite_storage)
+# Module-level proxy — starts with an uninitialized stub
+storage: Any = StorageProxy(_UninitializedBackend())
 
-__all__ = ["Storage", "StorageBackend", "StorageProxy", "create_storage", "storage"]
+__all__ = ["StorageBackend", "StorageProxy", "create_storage", "storage"]
 
 
-def create_storage() -> Storage | StorageBackend:
-    """Create a storage backend based on configuration.
-
-    Returns PostgresStorage when STORAGE_BACKEND=postgres,
-    otherwise falls back to SQLite.
-    """
+def create_storage() -> StorageBackend:
+    """Create a PostgreSQL storage backend based on configuration."""
     from app.config import settings
+    from app.platform.storage.postgres import PostgresStorage
 
-    if settings.storage_backend == "postgres":
-        from app.platform.storage.postgres import PostgresStorage
-
-        # Strip SQLAlchemy-style prefix if present
-        db_url = settings.database_url
-        if db_url.startswith("sqlite"):
-            # Misconfigured — using postgres backend but sqlite URL
-            raise RuntimeError(
-                "STORAGE_BACKEND=postgres but DATABASE_URL is SQLite. "
-                "Set DATABASE_URL=postgresql://user:pass@host:5432/dbname"
-            )
-        return PostgresStorage(
-            db_url,
-            min_size=settings.db_pool_min_size,
-            max_size=settings.db_pool_max_size,
+    db_url = settings.database_url
+    if db_url.startswith("sqlite"):
+        raise RuntimeError(
+            "DATABASE_URL is SQLite but only PostgreSQL is supported. "
+            "Set DATABASE_URL=postgresql://user:pass@host:5432/dbname"
         )
-
-    return _sqlite_storage
+    return PostgresStorage(
+        db_url,
+        min_size=settings.db_pool_min_size,
+        max_size=settings.db_pool_max_size,
+    )

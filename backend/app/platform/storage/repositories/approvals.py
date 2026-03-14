@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-
-import aiosqlite
+from typing import Any
 
 from app.models.approval import ApprovalRequest, ApprovalStatus
 
@@ -40,7 +39,7 @@ class ApprovalRepository:
     """Approval CRUD operations."""
 
     async def save_approval(
-        self, db: aiosqlite.Connection, tenant_id: str, approval: ApprovalRequest
+        self, db: Any, tenant_id: str, approval: ApprovalRequest
     ) -> None:
         await db.execute(
             """INSERT INTO approvals
@@ -69,7 +68,7 @@ class ApprovalRepository:
         await db.commit()
 
     async def get_approval(
-        self, db: aiosqlite.Connection, tenant_id: str, approval_id: str
+        self, db: Any, tenant_id: str, approval_id: str
     ) -> ApprovalRequest | None:
         async with db.execute(
             "SELECT * FROM approvals WHERE tenant_id = ? AND id = ?", (tenant_id, approval_id)
@@ -81,7 +80,7 @@ class ApprovalRepository:
 
     async def list_approvals(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         status: str | None = None,
         *,
@@ -111,7 +110,7 @@ class ApprovalRepository:
 
     async def count_approvals(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         *,
         status: str | None = None,
@@ -131,7 +130,7 @@ class ApprovalRepository:
             row = await cur.fetchone()
         return row[0] if row else 0
 
-    def _row_to_approval(self, r: aiosqlite.Row) -> ApprovalRequest:
+    def _row_to_approval(self, r: Any) -> ApprovalRequest:
         return ApprovalRequest(
             id=r["id"],
             agent_id=r["agent_id"],

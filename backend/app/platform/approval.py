@@ -1,4 +1,4 @@
-"""Approval workflow — queues and resolves human approvals (SQLite-backed)."""
+"""Approval workflow — queues and resolves human approvals."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ logger = logging.getLogger(__name__)
 
 
 class ApprovalWorkflow:
-    """Routes actions requiring approval to humans.  Backed by SQLite."""
+    """Routes actions requiring approval to humans."""
 
     async def create_request(
         self,

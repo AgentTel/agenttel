@@ -1,8 +1,8 @@
-"""Database connection abstraction — unified interface for SQLite and PostgreSQL.
+"""Database connection abstraction for PostgreSQL.
 
-The DBConnection protocol provides a common interface that both backends
-implement.  The wrappers auto-convert ``?`` placeholders to ``$N`` for
-asyncpg, so all 8 repository files work unchanged with either backend.
+The DBConnection protocol provides a common interface for repository code.
+The AsyncpgPoolWrapper auto-converts ``?`` placeholders to ``$N`` for
+asyncpg, so all repository files use standard ``?`` placeholders.
 """
 
 from __future__ import annotations
@@ -14,10 +14,11 @@ from typing import Any, Protocol, runtime_checkable
 logger = logging.getLogger(__name__)
 
 
-def _sqlite_to_pg(sql: str) -> str:
-    """Convert ``?`` placeholders to ``$1, $2, …`` for asyncpg.
+def _normalize_sql(sql: str) -> str:
+    """Normalize SQL for PostgreSQL via asyncpg.
 
-    Also rewrites SQLite-specific functions to PostgreSQL equivalents:
+    Converts ``?`` placeholders to ``$1, $2, …`` and rewrites
+    Compatibility functions to PostgreSQL equivalents:
       - GROUP_CONCAT(DISTINCT x) → string_agg(DISTINCT x, ',')
       - GROUP_CONCAT(x)          → string_agg(x, ',')
 
@@ -89,11 +90,9 @@ class _CursorResult:
 class _DualResult:
     """Wraps a coroutine to support both ``await expr`` and ``async with expr``.
 
-    aiosqlite's ``Connection.execute()`` returns an object that works with
-    both ``cursor = await conn.execute(sql)`` and
-    ``async with conn.execute(sql) as cursor:``.  This class provides the
-    same dual interface for the asyncpg pool wrapper so all existing
-    repository code works unchanged.
+    Supports both ``cursor = await db.execute(sql)`` and
+    ``async with db.execute(sql) as cursor:`` patterns so all
+    repository code works with either style.
     """
 
     def __init__(self, coro: Any) -> None:
@@ -130,7 +129,7 @@ class _TransactionWrapper:
         return _DualResult(self._do_execute(sql, params))
 
     async def _do_execute(self, sql: str, params: Any = None) -> _CursorResult:
-        pg_sql = _sqlite_to_pg(sql)
+        pg_sql = _normalize_sql(sql)
         args = tuple(params) if params else ()
         upper = pg_sql.strip().upper()
         if upper.startswith(("SELECT", "WITH")) or "RETURNING" in upper:
@@ -149,7 +148,7 @@ class _TransactionWrapper:
             return _CursorResult([], rowcount)
 
     async def executemany(self, sql: str, params_seq: Any) -> None:
-        pg_sql = _sqlite_to_pg(sql)
+        pg_sql = _normalize_sql(sql)
         await self._conn.executemany(pg_sql, [tuple(p) for p in params_seq])
 
     async def executescript(self, sql: str) -> None:
@@ -157,37 +156,6 @@ class _TransactionWrapper:
 
     async def commit(self) -> None:
         pass  # Transaction handles commit/rollback
-
-
-class SqliteConnectionWrapper:
-    """Wraps an aiosqlite.Connection to conform to DBConnection."""
-
-    def __init__(self, conn: Any) -> None:
-        self._conn = conn
-
-    async def execute(self, sql: str, params: Any = None) -> Any:
-        if params is not None:
-            return await self._conn.execute(sql, params)
-        return await self._conn.execute(sql)
-
-    async def executemany(self, sql: str, params_seq: Any) -> None:
-        await self._conn.executemany(sql, params_seq)
-
-    async def executescript(self, sql: str) -> None:
-        await self._conn.executescript(sql)
-
-    async def commit(self) -> None:
-        await self._conn.commit()
-
-    @contextlib.asynccontextmanager
-    async def transaction(self):
-        """SQLite implicit transaction -- yields self."""
-        yield self
-
-    @property
-    def wrapped(self) -> Any:
-        """Access the underlying aiosqlite.Connection."""
-        return self._conn
 
 
 class AsyncpgPoolWrapper:
@@ -210,7 +178,7 @@ class AsyncpgPoolWrapper:
         return _DualResult(self._do_execute(sql, params))
 
     async def _do_execute(self, sql: str, params: Any = None) -> _CursorResult:
-        pg_sql = _sqlite_to_pg(sql)
+        pg_sql = _normalize_sql(sql)
         args = tuple(params) if params else ()
 
         async with self._pool.acquire() as conn:
@@ -233,7 +201,7 @@ class AsyncpgPoolWrapper:
                 return _CursorResult([], rowcount)
 
     async def executemany(self, sql: str, params_seq: Any) -> None:
-        pg_sql = _sqlite_to_pg(sql)
+        pg_sql = _normalize_sql(sql)
         async with self._pool.acquire() as conn:
             await conn.executemany(pg_sql, [tuple(p) for p in params_seq])
 

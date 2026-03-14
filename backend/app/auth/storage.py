@@ -1,8 +1,7 @@
 """Auth-specific storage for users and API keys.
 
 Uses its own tables (users, api_keys) on the shared database connection
-managed by the main Storage class.  Works with both aiosqlite (SQLite)
-and AsyncpgPoolWrapper (PostgreSQL).
+managed by the main Storage class.  Works with AsyncpgPoolWrapper (PostgreSQL).
 """
 
 from __future__ import annotations
@@ -18,36 +17,10 @@ from app.auth.models import APIKeyCreate, APIKeyResponse, Role, UserCreate, User
 
 logger = logging.getLogger(__name__)
 
-_AUTH_SCHEMA = """
-CREATE TABLE IF NOT EXISTS users (
-    id TEXT PRIMARY KEY,
-    username TEXT UNIQUE NOT NULL,
-    email TEXT UNIQUE NOT NULL,
-    password_hash TEXT NOT NULL,
-    role TEXT NOT NULL DEFAULT 'viewer',
-    tenant_id TEXT NOT NULL DEFAULT 'default',
-    is_active INTEGER NOT NULL DEFAULT 1,
-    created_at TEXT NOT NULL
-);
-
-CREATE TABLE IF NOT EXISTS api_keys (
-    id TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    key_hash TEXT UNIQUE NOT NULL,
-    key_prefix TEXT NOT NULL,
-    user_id TEXT NOT NULL,
-    role TEXT NOT NULL DEFAULT 'viewer',
-    created_at TEXT NOT NULL,
-    last_used TEXT,
-    FOREIGN KEY (user_id) REFERENCES users(id)
-);
-"""
-
-
 def _get_tenant_id(row: object) -> str:
     """Safely extract tenant_id from a database row, falling back to 'default'.
 
-    Works with both sqlite3.Row (no .get()) and dict-like objects.
+    Works with both asyncpg Record and dict-like objects.
     """
     try:
         val = row["tenant_id"]  # type: ignore[index]
@@ -71,11 +44,10 @@ class AuthStorage:
     async def initialize(self, db_connection: Any) -> None:
         """Initialize using the database connection from main storage.
 
-        Works with both aiosqlite.Connection and AsyncpgPoolWrapper.
+        The users and api_keys tables are already created by the
+        PostgreSQL schema in postgres.py.
         """
         self._db = db_connection
-        await self._db.executescript(_AUTH_SCHEMA)
-        await self._db.commit()
         await self._ensure_default_admin()
         logger.info("AuthStorage initialized")
 
@@ -126,7 +98,7 @@ class AuthStorage:
             )
             await self.db.commit()
         except Exception as exc:
-            # Catch IntegrityError from both aiosqlite and asyncpg
+            # Catch IntegrityError from asyncpg
             exc_name = type(exc).__name__
             if "Integrity" in exc_name or "Unique" in exc_name or "Violation" in exc_name:
                 raise ValueError(f"User already exists: {exc}") from exc

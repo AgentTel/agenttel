@@ -1,14 +1,13 @@
 """Alembic environment configuration for AgentTel Platform.
 
-The project uses raw aiosqlite (not SQLAlchemy ORM) for its data layer,
+The project uses raw asyncpg (not SQLAlchemy ORM) for its data layer,
 so we define a minimal SQLAlchemy MetaData object in ``app.data.schema``
-that mirrors the tables created in ``app.data.storage._SCHEMA``.  This
-allows Alembic's autogenerate to diff the database against the declared
+that mirrors the tables created in ``app.platform.storage.postgres._PG_SCHEMA``.
+This allows Alembic's autogenerate to diff the database against the declared
 schema.
 
-For local development the migration runner uses a synchronous SQLite
-connection.  When PostgreSQL is introduced for production the async
-path can be activated by swapping to an async engine below.
+For migrations the runner uses a synchronous PostgreSQL connection via
+psycopg2 (the default SQLAlchemy sync driver for PostgreSQL).
 """
 
 from logging.config import fileConfig
@@ -23,15 +22,12 @@ config = context.config
 import os
 
 # Allow overriding the database URL via environment variable.
-# For PostgreSQL migrations, use:
+# Usage:
 #   DATABASE_URL=postgresql://user:pass@host:5432/agenttel alembic upgrade head
 _db_url_override = os.environ.get("DATABASE_URL", "")
 if _db_url_override:
     # Alembic runs synchronously — strip async drivers if present
-    _db_url_override = _db_url_override.replace("+aiosqlite", "").replace("+asyncpg", "")
-    # Ensure postgresql:// scheme (psycopg2 is the sync default)
-    if _db_url_override.startswith("postgresql://"):
-        _db_url_override = _db_url_override  # psycopg2 handles this natively
+    _db_url_override = _db_url_override.replace("+asyncpg", "")
     config.set_main_option("sqlalchemy.url", _db_url_override)
 
 # Interpret the config file for Python logging if present.

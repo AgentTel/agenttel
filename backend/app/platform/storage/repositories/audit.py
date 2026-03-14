@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-
-import aiosqlite
+from typing import Any
 
 from app.models.audit import AuditEntry
 
@@ -14,7 +13,7 @@ class AuditRepository:
     """Audit entry CRUD operations."""
 
     async def save_audit_entry(
-        self, db: aiosqlite.Connection, tenant_id: str, entry: AuditEntry
+        self, db: Any, tenant_id: str, entry: AuditEntry
     ) -> None:
         await db.execute(
             """INSERT INTO audit_entries
@@ -38,7 +37,7 @@ class AuditRepository:
 
     async def list_audit_entries(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         agent_id: str | None = None,
         limit: int = 50,
@@ -57,7 +56,7 @@ class AuditRepository:
         return [self._row_to_audit(r) for r in rows]
 
     async def count_audit_entries(
-        self, db: aiosqlite.Connection, tenant_id: str, agent_id: str | None = None
+        self, db: Any, tenant_id: str, agent_id: str | None = None
     ) -> int:
         where_parts: list[str] = ["tenant_id = ?"]
         params: list[object] = [tenant_id]
@@ -70,7 +69,7 @@ class AuditRepository:
             row = await cur.fetchone()
         return row[0] if row else 0
 
-    def _row_to_audit(self, r: aiosqlite.Row) -> AuditEntry:
+    def _row_to_audit(self, r: Any) -> AuditEntry:
         return AuditEntry(
             id=r["id"],
             agent_id=r["agent_id"],
