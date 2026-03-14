@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-import aiosqlite
+from typing import Any
 
 
 class HealthRepository:
@@ -10,7 +10,7 @@ class HealthRepository:
 
     async def save_health_score(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         service_name: str,
         overall_score: float,
@@ -28,7 +28,7 @@ class HealthRepository:
         await db.commit()
 
     async def get_health_trend(
-        self, db: aiosqlite.Connection, tenant_id: str, service_name: str, since: str
+        self, db: Any, tenant_id: str, service_name: str, since: str
     ) -> list[dict]:
         """Return health score snapshots for *service_name* since *since*."""
         async with db.execute(

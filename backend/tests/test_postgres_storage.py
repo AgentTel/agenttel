@@ -4,58 +4,32 @@ from __future__ import annotations
 
 import pytest
 
-from app.platform.storage.connection import SqliteConnectionWrapper, _sqlite_to_pg
+from app.platform.storage.connection import _normalize_sql
 
 
 class TestPlaceholderConversion:
-    """Test SQL placeholder conversion from SQLite ? to PostgreSQL $N."""
+    """Test SQL placeholder conversion from ? to PostgreSQL $N."""
 
     def test_simple_query(self):
-        result = _sqlite_to_pg("SELECT * FROM foo WHERE id = ?")
+        result = _normalize_sql("SELECT * FROM foo WHERE id = ?")
         assert result == "SELECT * FROM foo WHERE id = $1"
 
     def test_multiple_placeholders(self):
-        result = _sqlite_to_pg("INSERT INTO foo (a, b, c) VALUES (?, ?, ?)")
+        result = _normalize_sql("INSERT INTO foo (a, b, c) VALUES (?, ?, ?)")
         assert result == "INSERT INTO foo (a, b, c) VALUES ($1, $2, $3)"
 
     def test_no_placeholders(self):
-        result = _sqlite_to_pg("SELECT * FROM foo")
+        result = _normalize_sql("SELECT * FROM foo")
         assert result == "SELECT * FROM foo"
 
     def test_question_mark_in_string_literal(self):
-        # Question marks inside string literals should ideally not be converted
-        # but our simple regex approach converts all ? — this is acceptable
-        # because parameterized queries don't have ? in string literals
-        result = _sqlite_to_pg("SELECT * FROM foo WHERE id = ?")
+        result = _normalize_sql("SELECT * FROM foo WHERE id = ?")
         assert "$1" in result
 
     def test_on_conflict_upsert(self):
         sql = "INSERT INTO foo (id, name) VALUES (?, ?) ON CONFLICT(id) DO UPDATE SET name = ?"
-        result = _sqlite_to_pg(sql)
+        result = _normalize_sql(sql)
         assert result == "INSERT INTO foo (id, name) VALUES ($1, $2) ON CONFLICT(id) DO UPDATE SET name = $3"
-
-
-class TestSqliteConnectionWrapper:
-    """Test that SqliteConnectionWrapper properly wraps aiosqlite."""
-
-    @pytest.mark.asyncio
-    async def test_wrapper_execute(self, setup_storage):
-        from app.data.storage import storage
-        wrapper = SqliteConnectionWrapper(storage.db)
-        # SqliteConnectionWrapper.execute() is async, returns aiosqlite cursor
-        cur = await wrapper.execute("SELECT 1")
-        async with cur:
-            row = await cur.fetchone()
-            assert row[0] == 1
-
-    @pytest.mark.asyncio
-    async def test_wrapper_fetchall(self, setup_storage):
-        from app.data.storage import storage
-        wrapper = SqliteConnectionWrapper(storage.db)
-        cur = await wrapper.execute("SELECT COUNT(*) FROM services")
-        async with cur:
-            rows = await cur.fetchall()
-            assert len(rows) == 1
 
 
 class TestRetentionPolicy:
@@ -71,10 +45,10 @@ class TestRetentionPolicy:
         assert all(isinstance(v, int) for v in sizes.values())
 
     @pytest.mark.asyncio
-    async def test_cleanup_sqlite_empty(self, setup_storage):
+    async def test_cleanup_empty(self, setup_storage):
         from app.data.storage import storage
         from app.platform.retention import retention_policy
-        results = await retention_policy.cleanup_sqlite(storage.db)
+        results = await retention_policy.cleanup(storage.db)
         assert isinstance(results, dict)
         # All counts should be 0 on empty DB
         assert all(v == 0 for v in results.values())

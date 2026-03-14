@@ -1,7 +1,7 @@
 """Tests for storage layer hardening (Waves 1-3).
 
 Covers:
-- _sqlite_to_pg placeholder conversion (string-literal safety)
+- _normalize_sql placeholder conversion (string-literal safety)
 - CTE/WITH query routing
 - _CursorResult and _DualResult behavior
 - Rowcount parsing from asyncpg status strings
@@ -20,59 +20,58 @@ import pytest
 from app.platform.storage import StorageProxy
 from app.platform.storage.connection import (
     AsyncpgPoolWrapper,
-    SqliteConnectionWrapper,
     _CursorResult,
     _DualResult,
-    _sqlite_to_pg,
+    _normalize_sql,
 )
 from app.platform.storage.repositories.services import ServiceRepository, _escape_like
 
 # ---------------------------------------------------------------------------
-# _sqlite_to_pg — placeholder conversion
+# _normalize_sql — placeholder conversion
 # ---------------------------------------------------------------------------
 
 
-class TestSqliteToPg:
+class TestNormalizeSql:
     """Test the ? → $N placeholder conversion."""
 
     def test_basic_conversion(self):
-        assert _sqlite_to_pg("SELECT * FROM t WHERE a = ?") == "SELECT * FROM t WHERE a = $1"
+        assert _normalize_sql("SELECT * FROM t WHERE a = ?") == "SELECT * FROM t WHERE a = $1"
 
     def test_multiple_placeholders(self):
-        result = _sqlite_to_pg("INSERT INTO t (a, b, c) VALUES (?, ?, ?)")
+        result = _normalize_sql("INSERT INTO t (a, b, c) VALUES (?, ?, ?)")
         assert result == "INSERT INTO t (a, b, c) VALUES ($1, $2, $3)"
 
     def test_no_placeholders(self):
         sql = "SELECT * FROM t"
-        assert _sqlite_to_pg(sql) == sql
+        assert _normalize_sql(sql) == sql
 
     def test_question_mark_inside_string_literal(self):
         """? inside single-quoted strings must NOT be converted."""
         sql = "SELECT * FROM t WHERE name LIKE '%?%' AND id = ?"
-        result = _sqlite_to_pg(sql)
+        result = _normalize_sql(sql)
         assert result == "SELECT * FROM t WHERE name LIKE '%?%' AND id = $1"
 
     def test_escaped_single_quote(self):
         """Escaped quotes ('') inside strings must not break parsing."""
         sql = "SELECT * FROM t WHERE name = 'it''s' AND id = ?"
-        result = _sqlite_to_pg(sql)
+        result = _normalize_sql(sql)
         assert result == "SELECT * FROM t WHERE name = 'it''s' AND id = $1"
 
     def test_question_mark_in_escaped_string(self):
         """? inside a string with escaped quotes must be preserved."""
         sql = "SELECT * FROM t WHERE name = 'what''s this?' AND id = ?"
-        result = _sqlite_to_pg(sql)
+        result = _normalize_sql(sql)
         # The ? inside the string literal should be preserved, outer ? becomes $1
         assert "$1" in result
         assert result.count("$") == 1  # Only the outer ? gets converted
 
     def test_multiple_string_literals(self):
         sql = "SELECT * FROM t WHERE a = 'foo?' AND b = ? AND c = 'bar?'"
-        result = _sqlite_to_pg(sql)
+        result = _normalize_sql(sql)
         assert result == "SELECT * FROM t WHERE a = 'foo?' AND b = $1 AND c = 'bar?'"
 
     def test_empty_string(self):
-        assert _sqlite_to_pg("") == ""
+        assert _normalize_sql("") == ""
 
 
 # ---------------------------------------------------------------------------
@@ -245,16 +244,6 @@ class TestBatchDependencyFetch:
 
 class TestTransactionSupport:
     """Test transaction context manager on wrappers."""
-
-    def test_sqlite_wrapper_has_transaction(self):
-        wrapper = SqliteConnectionWrapper(MagicMock())
-        assert hasattr(wrapper, "transaction")
-
-    @pytest.mark.asyncio
-    async def test_sqlite_transaction_yields_self(self):
-        wrapper = SqliteConnectionWrapper(MagicMock())
-        async with wrapper.transaction() as txn:
-            assert txn is wrapper
 
     def test_asyncpg_wrapper_has_transaction(self):
         wrapper = AsyncpgPoolWrapper(MagicMock())

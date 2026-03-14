@@ -1,11 +1,11 @@
-"""SQLAlchemy MetaData that mirrors the tables in app.platform.storage.sqlite._SCHEMA.
+"""SQLAlchemy MetaData that mirrors the tables in the PostgreSQL schema.
 
 This module exists so that both ``alembic/env.py`` and individual migration
 scripts can import ``target_metadata`` without pulling in the full
 application or its async dependencies.
 
 Every ``Table`` definition below must match the corresponding
-``CREATE TABLE`` statement in ``app/platform/storage/sqlite.py`` exactly.
+``CREATE TABLE`` statement in ``app/platform/storage/postgres.py`` exactly.
 """
 
 from sqlalchemy import (

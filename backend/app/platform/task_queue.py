@@ -1,7 +1,7 @@
-"""In-process async task queue backed by SQLite for persistence.
+"""In-process async task queue backed by PostgreSQL for persistence.
 
 Provides a general-purpose background task execution system with:
-- SQLite persistence (tasks survive restarts)
+- PostgreSQL persistence (tasks survive restarts)
 - Configurable concurrency via asyncio.Semaphore
 - Progress reporting via callback
 - Task timeout support
@@ -20,31 +20,12 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any
 
-import aiosqlite
 from pydantic import BaseModel
 from ulid import ULID
 
 from app.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
-
-TASKS_SCHEMA = """
-CREATE TABLE IF NOT EXISTS tasks (
-    id TEXT PRIMARY KEY,
-    task_type TEXT NOT NULL,
-    status TEXT NOT NULL DEFAULT 'pending',
-    params TEXT NOT NULL DEFAULT '{}',
-    result TEXT,
-    error TEXT,
-    created_at TEXT NOT NULL,
-    started_at TEXT,
-    completed_at TEXT,
-    progress REAL NOT NULL DEFAULT 0.0
-);
-CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
-CREATE INDEX IF NOT EXISTS idx_tasks_type ON tasks(task_type);
-"""
-
 
 class TaskStatus(str, Enum):
     PENDING = "pending"
@@ -81,24 +62,25 @@ def _utcnow() -> str:
 
 
 class TaskQueue:
-    """In-process async task queue backed by SQLite for persistence."""
+    """In-process async task queue backed by PostgreSQL for persistence."""
 
     def __init__(self, max_workers: int = 3, default_timeout: float = 300.0) -> None:
         self._handlers: dict[str, TaskHandler] = {}
         self._max_workers = max_workers
         self._default_timeout = default_timeout
-        self._db: aiosqlite.Connection | None = None
+        self._db: Any = None
         self._semaphore: asyncio.Semaphore | None = None
         self._worker_task: asyncio.Task | None = None
         self._running = False
         self._active_tasks: dict[str, asyncio.Task] = {}
 
-    async def initialize(self, db: aiosqlite.Connection) -> None:
-        """Create the tasks table and recover dead tasks."""
+    async def initialize(self, db: Any) -> None:
+        """Initialize the task queue with the database connection.
+
+        The tasks table is already created by the PostgreSQL schema.
+        """
         self._db = db
         self._semaphore = asyncio.Semaphore(self._max_workers)
-        await self._db.executescript(TASKS_SCHEMA)
-        await self._db.commit()
         # Recover tasks that were running when the process stopped
         await self._recover_dead_tasks()
         logger.info("TaskQueue initialized (max_workers=%d)", self._max_workers)
@@ -396,7 +378,7 @@ class TaskQueue:
             finally:
                 self._active_tasks.pop(task_id, None)
 
-    def _row_to_record(self, r: aiosqlite.Row) -> TaskRecord:
+    def _row_to_record(self, r: Any) -> TaskRecord:
         """Convert a database row to a TaskRecord."""
         result_raw = r["result"]
         result = json.loads(result_raw) if result_raw is not None else None

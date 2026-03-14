@@ -4,8 +4,7 @@ from __future__ import annotations
 
 import json
 from datetime import datetime
-
-import aiosqlite
+from typing import Any
 
 from app.models.service import Dependency, Operation, Service
 
@@ -45,7 +44,7 @@ def _order_clause(
 class ServiceRepository:
     """Service, Operation and Dependency CRUD operations."""
 
-    async def save_service(self, db: aiosqlite.Connection, tenant_id: str, service: Service) -> None:
+    async def save_service(self, db: Any, tenant_id: str, service: Service) -> None:
         if hasattr(db, 'transaction'):
             async with db.transaction():
                 await self._do_save_service(db, tenant_id, service)
@@ -53,7 +52,7 @@ class ServiceRepository:
             await self._do_save_service(db, tenant_id, service)
             await db.commit()
 
-    async def _do_save_service(self, db: aiosqlite.Connection, tenant_id: str, service: Service) -> None:
+    async def _do_save_service(self, db: Any, tenant_id: str, service: Service) -> None:
         """Insert/update service and its dependencies (called within a transaction)."""
         await db.execute(
             """INSERT INTO services (name, tenant_id, tier, first_seen, last_seen, metadata, team, domain)
@@ -85,7 +84,7 @@ class ServiceRepository:
                 (dep.source, tenant_id, dep.target, dep.operation, dep.avg_latency_ms, dep.error_rate),
             )
 
-    async def get_service(self, db: aiosqlite.Connection, tenant_id: str, name: str) -> Service | None:
+    async def get_service(self, db: Any, tenant_id: str, name: str) -> Service | None:
         async with db.execute(
             "SELECT * FROM services WHERE tenant_id = ? AND name = ?", (tenant_id, name)
         ) as cur:
@@ -107,7 +106,7 @@ class ServiceRepository:
 
     async def list_services(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         *,
         tier: str | None = None,
@@ -154,7 +153,7 @@ class ServiceRepository:
 
     async def count_services(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         *,
         tier: str | None = None,
@@ -175,7 +174,7 @@ class ServiceRepository:
         return row[0] if row else 0
 
     async def _get_dependencies(
-        self, db: aiosqlite.Connection, tenant_id: str, service_name: str
+        self, db: Any, tenant_id: str, service_name: str
     ) -> list[Dependency]:
         async with db.execute(
             "SELECT * FROM dependencies WHERE tenant_id = ? AND source = ?", (tenant_id, service_name)
@@ -193,7 +192,7 @@ class ServiceRepository:
         ]
 
     async def _get_all_dependencies(
-        self, db: aiosqlite.Connection, tenant_id: str, service_names: list[str]
+        self, db: Any, tenant_id: str, service_names: list[str]
     ) -> dict[str, list[Dependency]]:
         """Batch-fetch dependencies for multiple services in one query."""
         if not service_names:
@@ -221,7 +220,7 @@ class ServiceRepository:
     # ------------------------------------------------------------------
 
     async def save_operation(
-        self, db: aiosqlite.Connection, tenant_id: str, operation: Operation
+        self, db: Any, tenant_id: str, operation: Operation
     ) -> None:
         await db.execute(
             """INSERT INTO operations
@@ -260,7 +259,7 @@ class ServiceRepository:
         await db.commit()
 
     async def get_operations(
-        self, db: aiosqlite.Connection, tenant_id: str, service_name: str
+        self, db: Any, tenant_id: str, service_name: str
     ) -> list[Operation]:
         async with db.execute(
             "SELECT * FROM operations WHERE tenant_id = ? AND service_name = ?", (tenant_id, service_name)

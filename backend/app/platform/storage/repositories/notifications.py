@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 import json
-
-import aiosqlite
+from typing import Any
 
 from app.models.notification import NotificationChannel, NotificationRecord
 
@@ -33,7 +32,7 @@ class NotificationRepository:
     # ------------------------------------------------------------------
 
     async def save_channel(
-        self, db: aiosqlite.Connection, tenant_id: str, channel: NotificationChannel
+        self, db: Any, tenant_id: str, channel: NotificationChannel
     ) -> None:
         await db.execute(
             """INSERT INTO notification_channels
@@ -56,7 +55,7 @@ class NotificationRepository:
 
     async def list_channels(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         *,
         channel_type: str | None = None,
@@ -88,7 +87,7 @@ class NotificationRepository:
 
     async def count_channels(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         *,
         channel_type: str | None = None,
@@ -109,7 +108,7 @@ class NotificationRepository:
         return row[0] if row else 0
 
     async def get_channel(
-        self, db: aiosqlite.Connection, tenant_id: str, channel_id: str
+        self, db: Any, tenant_id: str, channel_id: str
     ) -> NotificationChannel | None:
         async with db.execute(
             "SELECT * FROM notification_channels WHERE tenant_id = ? AND id = ?", (tenant_id, channel_id)
@@ -120,7 +119,7 @@ class NotificationRepository:
         return self._row_to_channel(row)
 
     async def delete_channel(
-        self, db: aiosqlite.Connection, tenant_id: str, channel_id: str
+        self, db: Any, tenant_id: str, channel_id: str
     ) -> bool:
         async with db.execute(
             "DELETE FROM notification_channels WHERE tenant_id = ? AND id = ?", (tenant_id, channel_id)
@@ -129,7 +128,7 @@ class NotificationRepository:
         await db.commit()
         return deleted
 
-    def _row_to_channel(self, r: aiosqlite.Row) -> NotificationChannel:
+    def _row_to_channel(self, r: Any) -> NotificationChannel:
         return NotificationChannel(
             id=r["id"],
             channel_type=r["channel_type"],
@@ -143,7 +142,7 @@ class NotificationRepository:
     # ------------------------------------------------------------------
 
     async def save_notification(
-        self, db: aiosqlite.Connection, tenant_id: str, record: NotificationRecord
+        self, db: Any, tenant_id: str, record: NotificationRecord
     ) -> None:
         await db.execute(
             """INSERT INTO notification_history
@@ -164,7 +163,7 @@ class NotificationRepository:
 
     async def list_notifications(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         *,
         limit: int | None = 50,
@@ -196,7 +195,7 @@ class NotificationRepository:
 
     async def count_notifications(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         *,
         channel_type: str | None = None,
@@ -216,7 +215,7 @@ class NotificationRepository:
             row = await cur.fetchone()
         return row[0] if row else 0
 
-    def _row_to_notification(self, r: aiosqlite.Row) -> NotificationRecord:
+    def _row_to_notification(self, r: Any) -> NotificationRecord:
         return NotificationRecord(
             id=r["id"],
             channel_type=r["channel_type"],

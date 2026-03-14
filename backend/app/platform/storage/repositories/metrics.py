@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-
-import aiosqlite
+from typing import Any
 
 
 class MetricsRepository:
@@ -16,7 +15,7 @@ class MetricsRepository:
 
     async def record_metrics(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         service_name: str,
         operation_name: str,
@@ -35,7 +34,7 @@ class MetricsRepository:
 
     async def get_metrics(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         service_name: str,
         operation_name: str,
@@ -51,7 +50,7 @@ class MetricsRepository:
 
     async def get_metrics_batch(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         pairs: list[tuple[str, str]],
     ) -> dict[tuple[str, str], dict[str, float]]:
@@ -88,7 +87,7 @@ class MetricsRepository:
         return result
 
     async def record_metrics_batch(
-        self, db: aiosqlite.Connection, tenant_id: str, rows: list[tuple[str, str, str, float, str]]
+        self, db: Any, tenant_id: str, rows: list[tuple[str, str, str, float, str]]
     ) -> int:
         """Bulk-upsert metric snapshots.
 
@@ -115,7 +114,7 @@ class MetricsRepository:
 
     async def record_timeseries(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         service_name: str,
         operation_name: str,
@@ -133,7 +132,7 @@ class MetricsRepository:
         await db.commit()
 
     async def record_timeseries_batch(
-        self, db: aiosqlite.Connection, tenant_id: str, rows: list[tuple[str, str, str, float, str]]
+        self, db: Any, tenant_id: str, rows: list[tuple[str, str, str, float, str]]
     ) -> int:
         """Bulk-insert raw data points into metrics_timeseries.
 
@@ -155,7 +154,7 @@ class MetricsRepository:
 
     async def query_timeseries_raw(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         service_name: str,
         operation_name: str,
@@ -176,7 +175,7 @@ class MetricsRepository:
 
     async def query_timeseries_rollup(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         service_name: str,
         operation_name: str,
@@ -209,7 +208,7 @@ class MetricsRepository:
 
     async def get_unrolled_timeseries(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         resolution_seconds: int,
         before: str | None = None,
     ) -> list[dict]:
@@ -226,8 +225,8 @@ class MetricsRepository:
         if before:
             where_clause = "WHERE recorded_at < ?"
 
-        # SQLite: strftime('%s', col) gives unix epoch; integer division floors.
-        # REPLACE converts SQLite's 'YYYY-MM-DD HH:MM:SS' to ISO 'YYYY-MM-DDTHH:MM:SS'.
+        # Note: This method uses SQLite-specific SQL and is not called by PostgresStorage,
+        # which delegates to pg_timeseries.query_unrolled_timeseries_pg() instead.
         sql = f"""
             SELECT service_name, operation_name, metric_name,
                    REPLACE(
@@ -271,7 +270,7 @@ class MetricsRepository:
 
     async def upsert_rollup(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         service_name: str,
         operation_name: str,
@@ -302,7 +301,7 @@ class MetricsRepository:
         )
 
     async def delete_old_timeseries(
-        self, db: aiosqlite.Connection, before: str
+        self, db: Any, before: str
     ) -> int:
         """Delete raw timeseries data points older than *before*.
         Returns the number of rows deleted.
@@ -315,7 +314,7 @@ class MetricsRepository:
         return count
 
     async def delete_old_rollups(
-        self, db: aiosqlite.Connection, before: str
+        self, db: Any, before: str
     ) -> int:
         """Delete rollup data older than *before*.
         Returns the number of rows deleted.
@@ -328,7 +327,7 @@ class MetricsRepository:
         return count
 
     async def get_dashboard_summary(
-        self, db: aiosqlite.Connection, tenant_id: str, service_name: str, since: str
+        self, db: Any, tenant_id: str, service_name: str, since: str
     ) -> list[dict]:
         """Get aggregated metrics for all operations in a service since a timestamp."""
         async with db.execute(

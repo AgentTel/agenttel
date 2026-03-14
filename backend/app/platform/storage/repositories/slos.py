@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-
-import aiosqlite
+from typing import Any
 
 from app.models.slo import SloBudget, SloDefinition, SloProposal, SloType
 
@@ -34,7 +33,7 @@ class SloRepository:
     # SLOs
     # ------------------------------------------------------------------
 
-    async def save_slo(self, db: aiosqlite.Connection, tenant_id: str, slo: SloDefinition) -> None:
+    async def save_slo(self, db: Any, tenant_id: str, slo: SloDefinition) -> None:
         await db.execute(
             """INSERT INTO slos
                  (id, tenant_id, name, service_name, operation_name, slo_type, target,
@@ -59,7 +58,7 @@ class SloRepository:
         await db.commit()
 
     async def get_slo(
-        self, db: aiosqlite.Connection, tenant_id: str, slo_id: str
+        self, db: Any, tenant_id: str, slo_id: str
     ) -> SloDefinition | None:
         async with db.execute("SELECT * FROM slos WHERE tenant_id = ? AND id = ?", (tenant_id, slo_id)) as cur:
             row = await cur.fetchone()
@@ -69,7 +68,7 @@ class SloRepository:
 
     async def list_slos(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         service_name: str | None = None,
         *,
@@ -99,7 +98,7 @@ class SloRepository:
 
     async def count_slos(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         *,
         service_name: str | None = None,
@@ -119,7 +118,7 @@ class SloRepository:
             row = await cur.fetchone()
         return row[0] if row else 0
 
-    def _row_to_slo(self, r: aiosqlite.Row) -> SloDefinition:
+    def _row_to_slo(self, r: Any) -> SloDefinition:
         return SloDefinition(
             id=r["id"],
             name=r["name"],
@@ -137,7 +136,7 @@ class SloRepository:
     # ------------------------------------------------------------------
 
     async def save_slo_budget(
-        self, db: aiosqlite.Connection, tenant_id: str, budget: SloBudget
+        self, db: Any, tenant_id: str, budget: SloBudget
     ) -> None:
         await db.execute(
             """INSERT INTO slo_budgets
@@ -159,7 +158,7 @@ class SloRepository:
         await db.commit()
 
     async def get_slo_budget(
-        self, db: aiosqlite.Connection, tenant_id: str, slo_id: str
+        self, db: Any, tenant_id: str, slo_id: str
     ) -> SloBudget | None:
         async with db.execute(
             """SELECT b.* FROM slo_budgets b
@@ -179,7 +178,7 @@ class SloRepository:
         )
 
     async def get_all_slo_budgets(
-        self, db: aiosqlite.Connection, tenant_id: str
+        self, db: Any, tenant_id: str
     ) -> dict[str, SloBudget]:
         """Fetch ALL SLO budgets for a tenant in a single query.
 
@@ -208,7 +207,7 @@ class SloRepository:
     # ------------------------------------------------------------------
 
     async def save_slo_proposal(
-        self, db: aiosqlite.Connection, tenant_id: str, proposal: SloProposal
+        self, db: Any, tenant_id: str, proposal: SloProposal
     ) -> None:
         await db.execute(
             """INSERT INTO slo_proposals
@@ -237,7 +236,7 @@ class SloRepository:
 
     async def list_slo_proposals(
         self,
-        db: aiosqlite.Connection,
+        db: Any,
         tenant_id: str,
         status: str | None = None,
         *,
@@ -264,7 +263,7 @@ class SloRepository:
         return [self._row_to_proposal(r) for r in rows]
 
     async def count_slo_proposals(
-        self, db: aiosqlite.Connection, tenant_id: str, *, status: str | None = None
+        self, db: Any, tenant_id: str, *, status: str | None = None
     ) -> int:
         where_parts: list[str] = ["tenant_id = ?"]
         params: list[object] = [tenant_id]
@@ -278,7 +277,7 @@ class SloRepository:
         return row[0] if row else 0
 
     async def get_slo_proposal(
-        self, db: aiosqlite.Connection, tenant_id: str, proposal_id: str
+        self, db: Any, tenant_id: str, proposal_id: str
     ) -> SloProposal | None:
         async with db.execute(
             "SELECT * FROM slo_proposals WHERE tenant_id = ? AND id = ?", (tenant_id, proposal_id)
@@ -288,7 +287,7 @@ class SloRepository:
             return None
         return self._row_to_proposal(row)
 
-    def _row_to_proposal(self, r: aiosqlite.Row) -> SloProposal:
+    def _row_to_proposal(self, r: Any) -> SloProposal:
         return SloProposal(
             id=r["id"],
             agent_id=r["agent_id"],
@@ -307,7 +306,7 @@ class SloRepository:
     # SLO Coverage Map (for agent insights)
     # ------------------------------------------------------------------
 
-    async def get_slo_coverage_map(self, db: aiosqlite.Connection, tenant_id: str) -> list[dict]:
+    async def get_slo_coverage_map(self, db: Any, tenant_id: str) -> list[dict]:
         """Return per-operation SLO coverage with metrics.
 
         LEFT JOINs operations -> services -> slos to show which operations
@@ -333,7 +332,9 @@ class SloRepository:
                 AND sl.operation_name = o.name
                 AND sl.tenant_id = ?
             WHERE o.tenant_id = ?
-            GROUP BY o.service_name, o.name
+            GROUP BY o.service_name, s.tier, o.name,
+                     o.latency_p50_ms, o.latency_p99_ms,
+                     o.error_rate, o.throughput_rpm
             ORDER BY
                 CASE s.tier WHEN 'critical' THEN 1
                             WHEN 'standard' THEN 2

@@ -38,47 +38,47 @@ export interface LlmUsageSummary {
   total_cost_usd: number
   total_input_tokens: number
   total_output_tokens: number
+  total_tokens: number
   avg_latency_ms: number
-  success_rate: number
+  successful_calls: number
+  failed_calls: number
 }
 
 export interface LlmUsageByAgent {
   agent_id: string
   call_count: number
-  cost_usd: number
-  avg_latency_ms: number
-  total_input_tokens: number
-  total_output_tokens: number
+  total_cost_usd: number
+  total_tokens: number
 }
 
 export interface LlmUsageByModel {
   model: string
+  provider: string
   call_count: number
-  cost_usd: number
-  avg_latency_ms: number
-  total_input_tokens: number
-  total_output_tokens: number
+  total_cost_usd: number
+  total_tokens: number
 }
 
 export interface LlmUsageDaily {
   date: string
   call_count: number
-  cost_usd: number
-  total_input_tokens: number
-  total_output_tokens: number
+  total_cost_usd: number
+  total_tokens: number
 }
 
 export interface LlmUsageRecord {
   id: string
-  timestamp: string
+  created_at: string
   agent_id: string
   model: string
+  provider: string
   input_tokens: number
   output_tokens: number
+  total_tokens: number
   cost_usd: number
   latency_ms: number
   success: boolean
-  prompt_type?: string
+  action_type?: string
 }
 
 // --- Hooks ---

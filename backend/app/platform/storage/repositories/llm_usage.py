@@ -166,7 +166,7 @@ class LLMUsageRepository:
             params.append(since)
 
         sql = f"""
-            SELECT DATE(created_at) as date,
+            SELECT DATE(created_at)::text as date,
                    COUNT(*) as call_count,
                    COALESCE(SUM(total_tokens), 0) as total_tokens,
                    COALESCE(SUM(cost_usd), 0.0) as total_cost_usd

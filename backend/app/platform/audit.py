@@ -1,4 +1,4 @@
-"""Audit logger — records all agent decisions and actions (SQLite-backed)."""
+"""Audit logger — records all agent decisions and actions."""
 
 from __future__ import annotations
 
@@ -14,10 +14,10 @@ logger = logging.getLogger(__name__)
 
 
 class AuditLogger:
-    """Records every agent observation, decision, and action in SQLite."""
+    """Records every agent observation, decision, and action."""
 
     async def initialize(self) -> None:
-        logger.info("Audit logger initialized (SQLite-backed)")
+        logger.info("Audit logger initialized")
 
     async def log_action(
         self,
