@@ -62,3 +62,16 @@ async def get_daily_cost(
     """Get daily cost breakdown."""
     data = await storage.get_llm_daily_cost(since=since)
     return {"data": data, "error": None}
+
+
+@router.get("/optimization")
+async def get_optimization_stats():
+    """Get token optimization statistics for all agents.
+
+    Returns cache hit rates, cycle skip rates, heuristic fallback rates,
+    and token budget utilization per agent.
+    """
+    from app.platform.llm.usage_tracker import get_all_optimization_stats
+
+    stats = get_all_optimization_stats()
+    return {"data": stats, "error": None}

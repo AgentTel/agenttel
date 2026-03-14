@@ -1,12 +1,14 @@
 """Helpers for LLM response parsing with Pydantic validation.
 
-Provides two main utilities:
+Provides utilities for:
 
 - ``parse_and_validate`` — synchronous JSON parse + Pydantic validation with
   markdown code-fence stripping.  Returns a validated model instance or a
   caller-supplied fallback.
 - ``validate_and_retry`` — async wrapper that calls an LLM, validates the
   response, and optionally retries with error feedback on failure.
+- ``compact_operations`` / ``compact_metrics`` — compact TSV serialization
+  for structured data, reducing token usage by ~50% vs JSON.
 """
 
 from __future__ import annotations
@@ -20,6 +22,79 @@ from pydantic import BaseModel, ValidationError
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
+
+
+# ---------------------------------------------------------------------------
+# Compact serialization utilities — reduce token usage for LLM data payloads
+# ---------------------------------------------------------------------------
+
+def compact_operations(operations: list[dict]) -> str:
+    """Convert operations list to compact TSV for LLM consumption.
+
+    Reduces token usage by ~50% compared to JSON format while remaining
+    readable by LLMs.
+
+    Example output::
+
+        service\toperation\terror_rate\tp99_ms\tthroughput
+        payment\tPOST /charge\t0.0010\t45\t1200
+    """
+    if not operations:
+        return ""
+    header = "service\toperation\terror_rate\tp99_ms\tp50_ms\tthroughput\ttier"
+    rows = [header]
+    for op in operations:
+        rows.append(
+            f"{op.get('service', '')}\t"
+            f"{op.get('operation', '')}\t"
+            f"{float(op.get('error_rate', 0)):.4f}\t"
+            f"{float(op.get('latency_p99_ms', 0)):.0f}\t"
+            f"{float(op.get('latency_p50_ms', 0)):.0f}\t"
+            f"{float(op.get('throughput_rpm', 0)):.0f}\t"
+            f"{op.get('tier', 'standard')}"
+        )
+    return "\n".join(rows)
+
+
+def compact_services(services: list[dict]) -> str:
+    """Convert service summaries to compact TSV for LLM consumption."""
+    if not services:
+        return ""
+    header = "service\tzone\tbudget_remaining\tburn_rate\tslo_count"
+    rows = [header]
+    for svc in services:
+        rows.append(
+            f"{svc.get('service', '')}\t"
+            f"{svc.get('zone', 'green')}\t"
+            f"{float(svc.get('min_budget_remaining', 1.0)):.4f}\t"
+            f"{float(svc.get('max_burn_rate', 0.0)):.4f}\t"
+            f"{int(svc.get('slo_count', 0))}"
+        )
+    return "\n".join(rows)
+
+
+def compact_metrics(metrics: list[dict], columns: list[str] | None = None) -> str:
+    """Convert a list of metric dicts to compact TSV format.
+
+    Args:
+        metrics: List of dicts to serialize.
+        columns: Optional list of column names to include. If None, infers from first item.
+    """
+    if not metrics:
+        return ""
+    if columns is None:
+        columns = list(metrics[0].keys())
+    rows = ["\t".join(columns)]
+    for m in metrics:
+        row_parts = []
+        for col in columns:
+            val = m.get(col, "")
+            if isinstance(val, float):
+                row_parts.append(f"{val:.4f}" if abs(val) < 1 else f"{val:.1f}")
+            else:
+                row_parts.append(str(val))
+        rows.append("\t".join(row_parts))
+    return "\n".join(rows)
 
 
 def parse_and_validate(

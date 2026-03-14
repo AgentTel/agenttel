@@ -128,3 +128,36 @@ export function useLlmUsageList(params?: { agent_id?: string; limit?: number }) 
     refetchInterval: 15000,
   })
 }
+
+// --- Optimization stats ---
+
+export interface OptimizationAgentStats {
+  cycles_total: number
+  cycles_skipped_pct: number
+  cycles_heuristic_pct: number
+  cycles_llm_pct: number
+  prompt_cache_hit_rate: number
+  response_cache_hit_rate: number
+  total_tokens_sent: number
+}
+
+async function fetchOptimization<T>(path: string): Promise<T> {
+  const token = localStorage.getItem('agenttel_token')
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' }
+  if (token) {
+    headers['Authorization'] = `Bearer ${token}`
+  }
+  const res = await fetch(`/api/llm${path}`, { headers })
+  if (!res.ok) throw new Error(`API error: ${res.status}`)
+  const envelope = (await res.json()) as ApiResponse<T>
+  if (envelope.error) throw new Error(envelope.error)
+  return envelope.data
+}
+
+export function useLlmOptimizationStats() {
+  return useQuery({
+    queryKey: ['llmUsage', 'optimization'],
+    queryFn: () => fetchOptimization<Record<string, OptimizationAgentStats>>('/optimization'),
+    refetchInterval: 30000,
+  })
+}
