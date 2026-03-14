@@ -17,6 +17,7 @@ from ulid import ULID
 
 from app.data.storage import storage
 from app.models.ingest_key import IngestKeyCreate, IngestKeyResponse
+from app.platform.context import get_tenant_id
 
 logger = logging.getLogger(__name__)
 
@@ -44,6 +45,7 @@ async def create_ingest_key(body: IngestKeyCreate) -> dict:
         environment=body.environment,
         rate_limit_rpm=body.rate_limit_rpm,
         created_at=now,
+        tenant_id=get_tenant_id(),
     )
 
     response = IngestKeyResponse(
