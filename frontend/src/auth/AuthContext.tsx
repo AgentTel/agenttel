@@ -53,7 +53,7 @@ function isTokenExpired(token: string): boolean {
   }
 }
 
-const PUBLIC_PATHS = ['/login', '/signup']
+const PUBLIC_PATHS = ['/login', '/signup', '/']
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const navigate = useNavigate()
@@ -138,7 +138,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     localStorage.removeItem(ONBOARDED_KEY)
     setToken(null)
     setNeedsOnboarding(false)
-    navigate('/login', { replace: true })
+    navigate('/', { replace: true })
   }, [navigate])
 
   const completeOnboarding = useCallback(() => {
