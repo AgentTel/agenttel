@@ -13,6 +13,7 @@ requests are accepted without a key and scoped to the ``"default"`` tenant.
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
@@ -86,6 +87,23 @@ def _attrs_to_flat(attributes: list[OtlpKeyValue]) -> dict[str, object]:
     return flat
 
 
+_OTLP_SPAN_KIND_MAP = {
+    0: "UNSPECIFIED",
+    1: "INTERNAL",
+    2: "SERVER",
+    3: "CLIENT",
+    4: "PRODUCER",
+    5: "CONSUMER",
+}
+
+
+def _nano_to_iso(nano: int) -> str:
+    """Convert OTLP nanosecond unix timestamp to ISO 8601 string."""
+    if nano <= 0:
+        return ""
+    return datetime.fromtimestamp(nano / 1_000_000_000, tz=timezone.utc).isoformat()
+
+
 # --- Endpoints ---
 
 
@@ -128,6 +146,19 @@ async def otlp_traces(
                     "trace_id": span.trace_id,
                     "span_id": span.span_id,
                 }
+
+                # Parent span ID (critical for trace waterfall)
+                if span.parent_span_id:
+                    flat["parent_span_id"] = span.parent_span_id
+
+                # Span kind (SERVER, CLIENT, INTERNAL, etc.)
+                flat["span_kind"] = _OTLP_SPAN_KIND_MAP.get(span.kind, "INTERNAL")
+
+                # Timestamps (convert nanoseconds to ISO 8601)
+                if span.start_time_unix_nano:
+                    flat["start_time"] = _nano_to_iso(span.start_time_unix_nano)
+                if span.end_time_unix_nano:
+                    flat["end_time"] = _nano_to_iso(span.end_time_unix_nano)
 
                 # Duration
                 if span.start_time_unix_nano and span.end_time_unix_nano:

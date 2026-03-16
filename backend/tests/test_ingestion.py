@@ -337,3 +337,120 @@ async def test_otlp_traces_multiple_resource_spans(client: AsyncClient):
 
     assert await storage.get_service("svc-alpha") is not None
     assert await storage.get_service("svc-beta") is not None
+
+
+# ---------------------------------------------------------------------------
+# POST /v1/traces — parent_span_id extraction
+# ---------------------------------------------------------------------------
+
+
+async def test_otlp_traces_parent_span_id(client: AsyncClient):
+    """parentSpanId from OTLP payload is persisted to spans table."""
+    start_ns = 1_700_000_000_000_000_000
+    end_ns = start_ns + 100_000_000  # 100ms
+
+    response = await client.post(
+        "/v1/traces",
+        json={
+            "resourceSpans": [
+                {
+                    "resource": {
+                        "attributes": [
+                            {"key": "service.name", "value": {"stringValue": "trace-test-svc"}},
+                        ],
+                    },
+                    "scopeSpans": [
+                        {
+                            "spans": [
+                                {
+                                    "name": "GET /api/root",
+                                    "traceId": "trace-parent-test-001",
+                                    "spanId": "root-span-001",
+                                    "parentSpanId": "",
+                                    "kind": 2,
+                                    "startTimeUnixNano": start_ns,
+                                    "endTimeUnixNano": end_ns,
+                                    "status": {"code": 1},
+                                    "attributes": [],
+                                },
+                                {
+                                    "name": "DB query",
+                                    "traceId": "trace-parent-test-001",
+                                    "spanId": "child-span-002",
+                                    "parentSpanId": "root-span-001",
+                                    "kind": 3,
+                                    "startTimeUnixNano": start_ns + 10_000_000,
+                                    "endTimeUnixNano": end_ns - 10_000_000,
+                                    "status": {"code": 1},
+                                    "attributes": [],
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+
+    assert response.status_code == 200
+    data = response.json()["data"]
+    assert data["processed"] == 2
+
+    # Verify parent_span_id was persisted
+    trace_spans = await storage.get_trace("trace-parent-test-001")
+    assert len(trace_spans) == 2
+
+    by_id = {s["id"]: s for s in trace_spans}
+    root = by_id["root-span-001"]
+    child = by_id["child-span-002"]
+
+    # Root span has no parent
+    assert root["parent_span_id"] is None
+    # Child span references the root
+    assert child["parent_span_id"] == "root-span-001"
+
+
+async def test_otlp_traces_span_kind_and_timestamps(client: AsyncClient):
+    """Span kind and timestamps from OTLP payload are correctly mapped."""
+    start_ns = 1_700_000_000_000_000_000
+    end_ns = start_ns + 200_000_000  # 200ms
+
+    response = await client.post(
+        "/v1/traces",
+        json={
+            "resourceSpans": [
+                {
+                    "resource": {
+                        "attributes": [
+                            {"key": "service.name", "value": {"stringValue": "kind-test-svc"}},
+                        ],
+                    },
+                    "scopeSpans": [
+                        {
+                            "spans": [
+                                {
+                                    "name": "GET /api/data",
+                                    "traceId": "trace-kind-test-001",
+                                    "spanId": "kind-span-001",
+                                    "kind": 2,
+                                    "startTimeUnixNano": start_ns,
+                                    "endTimeUnixNano": end_ns,
+                                    "status": {"code": 1},
+                                    "attributes": [],
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        },
+    )
+
+    assert response.status_code == 200
+
+    trace_spans = await storage.get_trace("trace-kind-test-001")
+    assert len(trace_spans) == 1
+    span = trace_spans[0]
+    assert span["span_kind"] == "SERVER"
+    assert span["start_time"] != ""
+    assert span["end_time"] != ""

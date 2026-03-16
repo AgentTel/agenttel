@@ -1,7 +1,9 @@
+import { useMemo } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useTrace } from '../hooks/useTraces'
 import { PageHeader, Spinner, StatusBadge } from '../components'
 import WaterfallChart from '../components/WaterfallChart'
+import type { SpanInfo } from '../api/client'
 
 export default function TraceDetail() {
   const { traceId } = useParams<{ traceId: string }>()
@@ -76,6 +78,10 @@ export default function TraceDetail() {
   const { summary, spans } = data
   const hasErrors = summary.has_errors
 
+  // Check for correlated backend trace via span attributes
+  const correlatedTraceId = findCorrelatedBackendTraceId(spans)
+  const callChain = summary.call_chain ?? []
+
   return (
     <div className="space-y-6">
       {/* Header with back button */}
@@ -109,6 +115,39 @@ export default function TraceDetail() {
         </div>
       </div>
 
+      {/* Call chain flow direction */}
+      {callChain.length > 1 && (
+        <div className="bg-white rounded-lg border border-surface-200 shadow-card p-4">
+          <h3 className="text-xs text-surface-500 uppercase tracking-wider font-medium mb-3">
+            Call Flow
+          </h3>
+          <CallChainFlow services={callChain} spans={spans} rootCauseService={summary.root_cause_service ?? undefined} />
+        </div>
+      )}
+
+      {/* Correlated backend trace */}
+      {correlatedTraceId && (
+        <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-3">
+              <div className="flex items-center gap-1.5 text-indigo-700">
+                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                  <path strokeLinecap="round" strokeLinejoin="round" d="M13.19 8.688a4.5 4.5 0 011.242 7.244l-4.5 4.5a4.5 4.5 0 01-6.364-6.364l1.757-1.757m9.07-9.07l-1.757 1.757a4.5 4.5 0 010 6.364l4.5-4.5a4.5 4.5 0 016.364 6.364l-1.757 1.757" />
+                </svg>
+                <span className="text-sm font-medium">Correlated Backend Trace</span>
+              </div>
+              <span className="font-mono text-xs text-indigo-600">{correlatedTraceId.slice(0, 24)}...</span>
+            </div>
+            <button
+              onClick={() => navigate(`/traces/${correlatedTraceId}`)}
+              className="px-3 py-1.5 text-xs font-medium rounded-md bg-indigo-600 text-white hover:bg-indigo-500 transition-colors"
+            >
+              View Backend Trace
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Services involved */}
       {summary.services.length > 0 && (
         <div className="bg-white rounded-lg border border-surface-200 shadow-card p-4">
@@ -119,8 +158,17 @@ export default function TraceDetail() {
             {summary.services.map(svc => (
               <span
                 key={svc}
-                className="inline-block bg-primary-50 text-primary-700 text-sm px-2.5 py-1 rounded-md border border-primary-200"
+                className={`inline-flex items-center gap-1.5 text-sm px-2.5 py-1 rounded-md border ${
+                  isFrontendService(svc)
+                    ? 'bg-violet-50 text-violet-700 border-violet-200'
+                    : 'bg-primary-50 text-primary-700 border-primary-200'
+                }`}
               >
+                {isFrontendService(svc) && (
+                  <span className="text-[10px] font-semibold bg-violet-200 text-violet-800 px-1 py-0.5 rounded">
+                    FE
+                  </span>
+                )}
                 {svc}
               </span>
             ))}
@@ -157,12 +205,24 @@ export default function TraceDetail() {
             <tbody>
               {spans.map(span => {
                 const isError = span.status_code === 2
+                const isFE = isFrontendService(span.service_name)
                 return (
                   <tr
                     key={span.span_id ?? span.id}
-                    className="border-b border-surface-100 last:border-b-0 hover:bg-surface-50"
+                    className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 ${
+                      isError ? 'bg-red-50/50' : ''
+                    }`}
                   >
-                    <td className="px-4 py-2.5 text-surface-700">{span.service_name}</td>
+                    <td className="px-4 py-2.5">
+                      <div className="flex items-center gap-1.5">
+                        {isFE && (
+                          <span className="text-[9px] font-semibold bg-violet-200 text-violet-800 px-1 py-0.5 rounded shrink-0">
+                            FE
+                          </span>
+                        )}
+                        <span className="text-surface-700">{span.service_name}</span>
+                      </div>
+                    </td>
                     <td className="px-4 py-2.5 text-surface-700 truncate max-w-[250px]">{span.operation_name}</td>
                     <td className="px-4 py-2.5 text-xs text-surface-500">{span.span_kind || 'INTERNAL'}</td>
                     <td className="px-4 py-2.5 text-right font-mono text-xs">{formatDuration(span.duration_ms || 0)}</td>
@@ -179,6 +239,84 @@ export default function TraceDetail() {
           </table>
         </div>
       </div>
+    </div>
+  )
+}
+
+/** Check if a service name represents a frontend/browser service. */
+function isFrontendService(serviceName: string): boolean {
+  return serviceName.endsWith('-web') || serviceName.endsWith('-frontend') || serviceName.endsWith('-browser')
+}
+
+/** Find the backend trace ID correlated via AgentTel attributes. */
+function findCorrelatedBackendTraceId(spans: SpanInfo[]): string | null {
+  for (const span of spans) {
+    if (!span.attributes || typeof span.attributes !== 'object') continue
+    const backendTraceId = span.attributes['agenttel.client.correlation.backend_trace_id']
+    if (typeof backendTraceId === 'string' && backendTraceId.length > 0) {
+      return backendTraceId
+    }
+  }
+  return null
+}
+
+/** Visual call chain flow showing Frontend -> Backend direction. */
+function CallChainFlow({
+  services,
+  spans,
+  rootCauseService,
+}: {
+  services: string[]
+  spans: SpanInfo[]
+  rootCauseService?: string
+}) {
+  // Determine which services are frontend
+  const feServices = useMemo(
+    () => new Set(services.filter(isFrontendService)),
+    [services],
+  )
+  // Determine which services have errors
+  const errorServices = useMemo(
+    () => new Set(spans.filter(s => s.status_code === 2).map(s => s.service_name)),
+    [spans],
+  )
+
+  return (
+    <div className="flex items-center flex-wrap gap-1">
+      {services.map((svc, idx) => {
+        const isFE = feServices.has(svc)
+        const hasError = errorServices.has(svc)
+        const isRootCause = svc === rootCauseService
+
+        return (
+          <div key={svc} className="flex items-center gap-1">
+            {idx > 0 && (
+              <svg className="w-4 h-4 text-surface-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
+              </svg>
+            )}
+            <span
+              className={`inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded-md border ${
+                isRootCause
+                  ? 'bg-red-100 text-red-800 border-red-300 ring-1 ring-red-300'
+                  : hasError
+                  ? 'bg-red-50 text-red-700 border-red-200'
+                  : isFE
+                  ? 'bg-violet-50 text-violet-700 border-violet-200'
+                  : 'bg-surface-100 text-surface-700 border-surface-200'
+              }`}
+            >
+              {isFE && (
+                <span className="text-[8px] font-bold bg-violet-200 text-violet-800 px-0.5 rounded">FE</span>
+              )}
+              {svc}
+              {isRootCause && (
+                <span className="text-[8px] font-bold bg-red-200 text-red-800 px-0.5 rounded ml-0.5">ROOT CAUSE</span>
+              )}
+            </span>
+          </div>
+        )
+      })}
     </div>
   )
 }
