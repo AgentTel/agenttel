@@ -265,17 +265,58 @@ class ServiceRepository:
             "SELECT * FROM operations WHERE tenant_id = ? AND service_name = ?", (tenant_id, service_name)
         ) as cur:
             rows = await cur.fetchall()
+
+        # Fetch latest metric values from the metrics table and overlay them
+        # onto operations. This closes the sync gap where operations are created
+        # with 0.0 defaults but real metric values live in the metrics table.
+        metrics_by_op: dict[str, dict[str, float]] = {}
+        if rows:
+            async with db.execute(
+                """SELECT operation_name,
+                          MAX(CASE WHEN metric_name = 'latency_p99_ms' THEN value END) AS latency_p99_ms,
+                          MAX(CASE WHEN metric_name = 'latency_p50_ms' THEN value END) AS latency_p50_ms,
+                          MAX(CASE WHEN metric_name = 'throughput_rpm' THEN value END) AS throughput_rpm,
+                          MAX(CASE WHEN metric_name = 'error_rate' THEN value END) AS error_rate
+                   FROM metrics
+                   WHERE tenant_id = ? AND service_name = ?
+                   GROUP BY operation_name""",
+                (tenant_id, service_name),
+            ) as mcur:
+                mrows = await mcur.fetchall()
+            for mr in mrows:
+                mrd = dict(mr)
+                metrics_by_op[mrd["operation_name"]] = {
+                    k: v for k, v in mrd.items() if k != "operation_name" and v is not None
+                }
+
         result = []
         for r in rows:
             rd = dict(r)
+            # Start with values from the operations table
+            latency_p50 = r["latency_p50_ms"]
+            latency_p99 = r["latency_p99_ms"]
+            error_rate = r["error_rate"]
+            throughput = r["throughput_rpm"]
+
+            # Overlay with metrics table values when available
+            op_metrics = metrics_by_op.get(r["name"], {})
+            if op_metrics.get("latency_p50_ms") is not None:
+                latency_p50 = op_metrics["latency_p50_ms"]
+            if op_metrics.get("latency_p99_ms") is not None:
+                latency_p99 = op_metrics["latency_p99_ms"]
+            if op_metrics.get("error_rate") is not None:
+                error_rate = op_metrics["error_rate"]
+            if op_metrics.get("throughput_rpm") is not None:
+                throughput = op_metrics["throughput_rpm"]
+
             result.append(
                 Operation(
                     name=r["name"],
                     service_name=r["service_name"],
-                    latency_p50_ms=r["latency_p50_ms"],
-                    latency_p99_ms=r["latency_p99_ms"],
-                    error_rate=r["error_rate"],
-                    throughput_rpm=r["throughput_rpm"],
+                    latency_p50_ms=latency_p50,
+                    latency_p99_ms=latency_p99,
+                    error_rate=error_rate,
+                    throughput_rpm=throughput,
                     last_seen=_dt(r["last_seen"]),
                     retryable=bool(rd.get("retryable", 0)),
                     idempotent=bool(rd.get("idempotent", 0)),

@@ -173,6 +173,54 @@ export default function Traces() {
   )
 }
 
+/** Arrow icon for call chain visualization. */
+function ChainArrow() {
+  return (
+    <svg className="w-3.5 h-3.5 text-surface-400 shrink-0 mx-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
+    </svg>
+  )
+}
+
+/** Check if a service name represents a frontend/browser service. */
+function isFrontendService(serviceName: string): boolean {
+  return serviceName.endsWith('-web') || serviceName.endsWith('-frontend') || serviceName.endsWith('-browser')
+}
+
+/** Visual call chain showing service flow as arrows. */
+function CallChain({ services, rootCauseService }: { services: string[]; rootCauseService?: string | null }) {
+  if (services.length === 0) return <span className="text-surface-400 text-xs">--</span>
+
+  return (
+    <div className="flex items-center flex-wrap gap-0">
+      {services.map((svc, idx) => {
+        const isFE = isFrontendService(svc)
+        const isRootCause = svc === rootCauseService
+
+        return (
+          <div key={`${svc}-${idx}`} className="flex items-center">
+            {idx > 0 && <ChainArrow />}
+            <span
+              className={`inline-flex items-center gap-0.5 text-[11px] font-medium px-1.5 py-0.5 rounded ${
+                isRootCause
+                  ? 'bg-red-100 text-red-800 ring-1 ring-red-300'
+                  : isFE
+                  ? 'bg-violet-50 text-violet-700'
+                  : 'bg-surface-100 text-surface-600'
+              }`}
+            >
+              {isFE && (
+                <span className="text-[8px] font-bold text-violet-500">FE</span>
+              )}
+              {svc}
+            </span>
+          </div>
+        )
+      })}
+    </div>
+  )
+}
+
 /** Table for the "All Traces" tab showing aggregated trace rows. */
 function TraceTable({ traces, onSelect }: { traces: TraceSummary[]; onSelect: (traceId: string) => void }) {
   return (
@@ -182,19 +230,26 @@ function TraceTable({ traces, onSelect }: { traces: TraceSummary[]; onSelect: (t
           <thead>
             <tr className="bg-surface-50 border-b border-surface-200">
               <th className="text-left px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Trace ID</th>
-              <th className="text-left px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Services</th>
+              <th className="text-left px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Call Chain</th>
               <th className="text-right px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Spans</th>
               <th className="text-right px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Duration</th>
               <th className="text-center px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Status</th>
+              <th className="text-left px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Root Cause</th>
               <th className="text-right px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Time</th>
             </tr>
           </thead>
           <tbody>
             {traces.map(trace => {
               const hasError = (trace.has_error ?? 0) >= 2
-              const services = typeof trace.services === 'string'
-                ? trace.services.split(',')
-                : Array.isArray(trace.services) ? trace.services : []
+              const callChain = trace.call_chain ?? []
+              const rootCause = trace.root_cause_service
+
+              // Fallback: parse services if call_chain is not available
+              const displayChain = callChain.length > 0
+                ? callChain
+                : typeof trace.services === 'string'
+                  ? trace.services.split(',').map(s => s.trim()).filter(Boolean)
+                  : Array.isArray(trace.services) ? trace.services : []
 
               return (
                 <tr
@@ -206,16 +261,7 @@ function TraceTable({ traces, onSelect }: { traces: TraceSummary[]; onSelect: (t
                     <span className="font-mono text-xs text-primary-600">{trace.trace_id.slice(0, 16)}...</span>
                   </td>
                   <td className="px-4 py-3">
-                    <div className="flex flex-wrap gap-1">
-                      {services.slice(0, 3).map(svc => (
-                        <span key={svc} className="inline-block bg-surface-100 text-surface-700 text-xs px-1.5 py-0.5 rounded">
-                          {svc.trim()}
-                        </span>
-                      ))}
-                      {services.length > 3 && (
-                        <span className="text-xs text-surface-400">+{services.length - 3}</span>
-                      )}
-                    </div>
+                    <CallChain services={displayChain} rootCauseService={rootCause} />
                   </td>
                   <td className="px-4 py-3 text-right text-surface-700">
                     {trace.span_count}
@@ -229,8 +275,20 @@ function TraceTable({ traces, onSelect }: { traces: TraceSummary[]; onSelect: (t
                       label={hasError ? 'ERROR' : 'OK'}
                     />
                   </td>
+                  <td className="px-4 py-3">
+                    {hasError && rootCause ? (
+                      <span className="inline-flex items-center gap-1 text-xs font-medium text-red-700 bg-red-50 px-2 py-0.5 rounded border border-red-200">
+                        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                          <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
+                        </svg>
+                        {rootCause}
+                      </span>
+                    ) : (
+                      <span className="text-xs text-surface-400">--</span>
+                    )}
+                  </td>
                   <td className="px-4 py-3 text-right text-xs text-surface-500">
-                    {trace.start_time ? timeAgo(trace.start_time) : '—'}
+                    {trace.start_time ? timeAgo(trace.start_time) : '--'}
                   </td>
                 </tr>
               )
@@ -265,12 +323,21 @@ function SpanTable({ spans, onSelect }: { spans: SpanInfo[]; onSelect: (span: Sp
                 <tr
                   key={span.id ?? span.span_id}
                   onClick={() => onSelect(span)}
-                  className="border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer transition-colors"
+                  className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer transition-colors ${
+                    isError ? 'bg-red-50/30' : ''
+                  }`}
                 >
                   <td className="px-4 py-3">
                     <span className="font-mono text-xs text-primary-600">{(span.trace_id || '').slice(0, 16)}...</span>
                   </td>
-                  <td className="px-4 py-3 text-surface-700">{span.service_name}</td>
+                  <td className="px-4 py-3">
+                    <div className="flex items-center gap-1">
+                      {isFrontendService(span.service_name) && (
+                        <span className="text-[8px] font-bold bg-violet-200 text-violet-800 px-0.5 rounded">FE</span>
+                      )}
+                      <span className="text-surface-700">{span.service_name}</span>
+                    </div>
+                  </td>
                   <td className="px-4 py-3 text-surface-700 truncate max-w-[200px]">{span.operation_name}</td>
                   <td className="px-4 py-3 text-right font-mono text-xs">
                     {formatDurationMs(span.duration_ms)}
@@ -282,7 +349,7 @@ function SpanTable({ spans, onSelect }: { spans: SpanInfo[]; onSelect: (span: Sp
                     />
                   </td>
                   <td className="px-4 py-3 text-right text-xs text-surface-500">
-                    {span.recorded_at ? timeAgo(span.recorded_at) : span.start_time ? timeAgo(span.start_time) : '—'}
+                    {span.recorded_at ? timeAgo(span.recorded_at) : span.start_time ? timeAgo(span.start_time) : '--'}
                   </td>
                 </tr>
               )
@@ -295,7 +362,7 @@ function SpanTable({ spans, onSelect }: { spans: SpanInfo[]; onSelect: (span: Sp
 }
 
 function formatDurationMs(ms: number | undefined): string {
-  if (ms === undefined || ms === null) return '—'
+  if (ms === undefined || ms === null) return '--'
   if (ms < 1) return '<1ms'
   if (ms < 1000) return `${ms.toFixed(0)}ms`
   return `${(ms / 1000).toFixed(2)}s`

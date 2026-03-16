@@ -27,7 +27,7 @@ def _verify_ws_token(token: str) -> str | None:
             settings.jwt_secret_key,
             algorithms=["HS256"],
         )
-        return payload.get("tenant_id", "default")
+        return payload.get("tid", "default")
     except Exception:
         return None
 
