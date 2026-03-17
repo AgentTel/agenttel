@@ -147,10 +147,15 @@ class TestPasswordHashing:
 
     def test_hash_format(self):
         hashed = JWTManager.hash_password("test1234")
-        parts = hashed.split(":")
-        assert len(parts) == 2
-        assert len(parts[0]) == 32  # hex salt
-        assert len(parts[1]) == 64  # sha256 hex
+        assert hashed.startswith("$2b$12$")  # bcrypt with cost factor 12
+
+    def test_legacy_sha256_migration(self):
+        """Verify legacy SHA-256 hashes still verify correctly."""
+        import hashlib
+        salt = "a" * 32
+        legacy_hash = f"{salt}:{hashlib.sha256(f'{salt}mypassword'.encode()).hexdigest()}"
+        assert JWTManager.verify_password("mypassword", legacy_hash)
+        assert not JWTManager.verify_password("wrong", legacy_hash)
 
 
 # ---------------------------------------------------------------------------
@@ -465,9 +470,11 @@ async def test_viewer_cannot_list_users_403(
 
 @pytest.mark.asyncio
 async def test_viewer_can_read_services(auth_client: AsyncClient, viewer_token: str, enable_auth):
-    """Viewer can access read-only service data (services are unprotected)."""
-    # Services endpoint doesn't require auth yet (not wired), so it should be 200
-    resp = await auth_client.get("/api/services")
+    """Viewer can access read-only service data with valid token."""
+    resp = await auth_client.get(
+        "/api/services",
+        headers={"Authorization": f"Bearer {viewer_token}"},
+    )
     assert resp.status_code == 200
 
 

@@ -2,12 +2,82 @@
 
 from __future__ import annotations
 
+import contextlib
+import time
+
 from fastapi import APIRouter, HTTPException, Query
 
 from app.core.health import health_scorer
 from app.data.storage import storage
 
 router = APIRouter()
+
+
+@router.get(
+    "/detail",
+    response_model=dict,
+    summary="Detailed platform health (requires auth)",
+    description="Returns full internal diagnostics: DB tables, Redis, LLM, agents, ingestion stats.",
+)
+async def health_detail() -> dict:
+    """Authenticated detailed health check with full internal diagnostics."""
+    from app.agents.registry import agent_registry
+    from app.agents.scheduler import agent_scheduler
+    from app.config import settings
+    from app.platform.ingest_stats import ingest_stats
+    from app.platform.redis_client import redis_client
+    from app.platform.retention import retention_policy
+
+    db_ok = False
+    try:
+        async with storage.db.execute("SELECT 1") as cur:
+            row = await cur.fetchone()
+            db_ok = row is not None and row[0] == 1
+    except Exception:
+        db_ok = False
+
+    all_agents = agent_registry.list_all()
+    running = agent_registry.running_agents
+
+    redis_ok = redis_client.available
+    if redis_ok:
+        try:
+            await redis_client.client.ping()
+        except Exception:
+            redis_ok = False
+
+    tenant_count = 0
+    try:
+        tenants = await storage.list_tenants()
+        tenant_count = len(tenants)
+    except Exception:
+        pass
+
+    table_counts: dict[str, int] = {}
+    with contextlib.suppress(Exception):
+        table_counts = await retention_policy.get_table_sizes(storage.db)
+
+    return {
+        "status": "ok" if db_ok else "degraded",
+        "database": {
+            "status": "connected" if db_ok else "unavailable",
+            "backend": settings.storage_backend,
+            "table_counts": table_counts,
+        },
+        "redis": {
+            "status": "connected" if redis_ok else "unavailable",
+            "configured": bool(settings.redis_url),
+        },
+        "tenants": {"count": tenant_count},
+        "agents": {"total": len(all_agents), "running": len(running)},
+        "llm": {
+            "provider": settings.llm_provider,
+            "configured": bool(settings.llm_api_key),
+            "mode": "llm" if settings.llm_api_key else "heuristic-fallback",
+        },
+        "scheduler": {"running": agent_scheduler.is_running},
+        "ingestion": await ingest_stats.get_stats() if ingest_stats else {},
+    }
 
 
 @router.get(

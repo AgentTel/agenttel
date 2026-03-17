@@ -125,23 +125,16 @@ async def test_health_status_field(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_health_database_field(client: AsyncClient):
-    """Health response should report database connectivity."""
+async def test_health_minimal_response(client: AsyncClient):
+    """Public /health should return only status + uptime (no internal details)."""
     response = await client.get("/health")
     data = response.json()
-    assert data["database"]["status"] in ("connected", "unavailable")
-
-
-@pytest.mark.asyncio
-async def test_health_agents_field(client: AsyncClient):
-    """Health response should include agent counts."""
-    response = await client.get("/health")
-    data = response.json()
-    assert "agents" in data
-    assert "total" in data["agents"]
-    assert "running" in data["agents"]
-    assert isinstance(data["agents"]["total"], int)
-    assert isinstance(data["agents"]["running"], int)
+    assert data["status"] in ("ok", "degraded")
+    assert "uptime_seconds" in data
+    # Internal details moved to /api/health/detail
+    assert "database" not in data
+    assert "agents" not in data
+    assert "redis" not in data
 
 
 @pytest.mark.asyncio
@@ -152,15 +145,6 @@ async def test_health_uptime_field(client: AsyncClient):
     assert "uptime_seconds" in data
     assert isinstance(data["uptime_seconds"], (int, float))
     assert data["uptime_seconds"] >= 0
-
-
-@pytest.mark.asyncio
-async def test_health_database_connected(client: AsyncClient):
-    """With in-memory DB initialized, health should report connected."""
-    response = await client.get("/health")
-    data = response.json()
-    assert data["status"] == "ok"
-    assert data["database"]["status"] == "connected"
 
 
 # ------------------------------------------------------------------

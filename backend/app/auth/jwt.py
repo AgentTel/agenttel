@@ -6,6 +6,7 @@ import hashlib
 import secrets
 from datetime import datetime, timedelta, timezone
 
+import bcrypt
 from jose import JWTError, jwt  # noqa: F401 — JWTError re-exported for callers
 
 
@@ -60,16 +61,23 @@ class JWTManager:
 
     @staticmethod
     def hash_password(password: str) -> str:
-        """Hash password with salt using SHA-256."""
-        salt = secrets.token_hex(16)
-        hash_val = hashlib.sha256(f"{salt}{password}".encode()).hexdigest()
-        return f"{salt}:{hash_val}"
+        """Hash password using bcrypt (cost factor 12)."""
+        hashed = bcrypt.hashpw(password.encode("utf-8"), bcrypt.gensalt(rounds=12))
+        return hashed.decode("utf-8")
 
     @staticmethod
     def verify_password(password: str, hashed: str) -> bool:
-        """Verify password against stored hash."""
-        salt, hash_val = hashed.split(":", 1)
-        return hashlib.sha256(f"{salt}{password}".encode()).hexdigest() == hash_val
+        """Verify password against stored hash.
+
+        Supports both bcrypt (new) and legacy SHA-256 hashes for migration.
+        """
+        if hashed.startswith("$2b$") or hashed.startswith("$2a$"):
+            return bcrypt.checkpw(password.encode("utf-8"), hashed.encode("utf-8"))
+        # Legacy SHA-256 fallback — supports existing hashes until migrated
+        if ":" in hashed:
+            salt, hash_val = hashed.split(":", 1)
+            return hashlib.sha256(f"{salt}{password}".encode()).hexdigest() == hash_val
+        return False
 
     @staticmethod
     def generate_api_key() -> str:

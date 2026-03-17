@@ -20,13 +20,13 @@ PING_INTERVAL_SECONDS = 30
 def _verify_ws_token(token: str) -> str | None:
     """Verify a JWT token and return the tenant_id, or None on failure."""
     try:
-        import jwt as pyjwt
+        from app.auth.jwt import JWTManager
 
-        payload = pyjwt.decode(
-            token,
-            settings.jwt_secret_key,
-            algorithms=["HS256"],
+        jwt_mgr = JWTManager(
+            secret_key=settings.jwt_secret_key,
+            access_token_expire_minutes=settings.jwt_expire_minutes,
         )
+        payload = jwt_mgr.verify_token(token)
         return payload.get("tid", "default")
     except Exception:
         return None
