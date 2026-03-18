@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import contextlib
-import time
 
 from fastapi import APIRouter, HTTPException, Query
 
