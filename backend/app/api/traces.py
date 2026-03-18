@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-from typing import Optional
 
 from fastapi import APIRouter, Query
 
@@ -57,7 +56,7 @@ def _build_call_chain(spans: list[dict]) -> list[str]:
     return chain
 
 
-def _find_root_cause_service(spans: list[dict]) -> Optional[str]:
+def _find_root_cause_service(spans: list[dict]) -> str | None:
     """Find the deepest service with an error status in the span tree.
 
     'Deepest' means the span with the most ancestors in the tree that has
@@ -83,7 +82,7 @@ def _find_root_cause_service(spans: list[dict]) -> Optional[str]:
             d += 1
         return d
 
-    deepest_svc: Optional[str] = None
+    deepest_svc: str | None = None
     max_depth = -1
 
     for s in spans:
