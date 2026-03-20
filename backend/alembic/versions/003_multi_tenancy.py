@@ -10,8 +10,9 @@ Creates a default tenant and backfills existing data.
 """
 from typing import Sequence, Union
 
-from alembic import op
 import sqlalchemy as sa
+
+from alembic import op
 
 revision: str = "003"
 down_revision: Union[str, None] = "002"
