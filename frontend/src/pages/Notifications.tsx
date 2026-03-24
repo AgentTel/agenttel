@@ -1,6 +1,7 @@
 import { useState, useMemo } from 'react'
 import { useNotifications } from '../hooks'
 import { PageHeader, StatusBadge, EmptyState, Spinner } from '../components'
+import { formatTimestamp } from '../lib/format'
 
 const channelColors: Record<string, string> = {
   slack: 'bg-purple-50 text-purple-700 border-purple-200',
@@ -82,7 +83,7 @@ export default function Notifications() {
             <p className="text-sm text-surface-600 mb-2">{n.body}</p>
             <div className="flex gap-4 text-xs text-surface-500">
               <span>To: {n.recipient}</span>
-              <span>{new Date(n.created_at).toLocaleString()}</span>
+              <span>{formatTimestamp(n.created_at)}</span>
             </div>
           </div>
         ))}

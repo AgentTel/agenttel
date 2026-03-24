@@ -1,0 +1,47 @@
+import * as Dialog from '@radix-ui/react-dialog'
+import { X } from 'lucide-react'
+import type { ReactNode } from 'react'
+
+interface Props {
+  open: boolean
+  onClose: () => void
+  title: string
+  description?: string
+  children: ReactNode
+  width?: 'sm' | 'md' | 'lg' | 'xl'
+}
+
+const widthClasses = {
+  sm: 'max-w-sm',
+  md: 'max-w-md',
+  lg: 'max-w-lg',
+  xl: 'max-w-xl',
+}
+
+export default function Modal({ open, onClose, title, description, children, width = 'md' }: Props) {
+  return (
+    <Dialog.Root open={open} onOpenChange={v => { if (!v) onClose() }}>
+      <Dialog.Portal>
+        <Dialog.Overlay className="fixed inset-0 bg-black/40 z-[200] data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out" />
+        <Dialog.Content
+          className={`fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-[201] bg-white rounded-xl shadow-xl p-6 w-[calc(100%-2rem)] ${widthClasses[width]} data-[state=open]:animate-scale-in data-[state=closed]:animate-fade-out focus:outline-none`}
+        >
+          <div className="flex items-start justify-between mb-4">
+            <div>
+              <Dialog.Title className="text-lg font-semibold text-surface-900">{title}</Dialog.Title>
+              {description && (
+                <Dialog.Description className="text-sm text-surface-500 mt-1">{description}</Dialog.Description>
+              )}
+            </div>
+            <Dialog.Close asChild>
+              <button className="p-1.5 rounded-md text-surface-400 hover:text-surface-600 hover:bg-surface-100 transition-colors">
+                <X className="w-4 h-4" />
+              </button>
+            </Dialog.Close>
+          </div>
+          {children}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  )
+}

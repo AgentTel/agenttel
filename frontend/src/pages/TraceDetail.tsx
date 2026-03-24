@@ -4,6 +4,7 @@ import { useTrace } from '../hooks/useTraces'
 import { PageHeader, Spinner, StatusBadge } from '../components'
 import WaterfallChart from '../components/WaterfallChart'
 import type { SpanInfo } from '../api/client'
+import { ChevronLeft, ArrowRight, Link as LinkIcon } from 'lucide-react'
 
 export default function TraceDetail() {
   const { traceId } = useParams<{ traceId: string }>()
@@ -91,9 +92,7 @@ export default function TraceDetail() {
           className="mt-1 p-1.5 rounded-md text-surface-400 hover:text-surface-600 hover:bg-surface-100 transition-colors"
           title="Back to Traces"
         >
-          <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 19.5L8.25 12l7.5-7.5" />
-          </svg>
+          <ChevronLeft className="w-5 h-5" />
         </button>
         <PageHeader
           title="Trace Detail"
@@ -131,9 +130,7 @@ export default function TraceDetail() {
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
               <div className="flex items-center gap-1.5 text-indigo-700">
-                <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M13.19 8.688a4.5 4.5 0 011.242 7.244l-4.5 4.5a4.5 4.5 0 01-6.364-6.364l1.757-1.757m9.07-9.07l-1.757 1.757a4.5 4.5 0 010 6.364l4.5-4.5a4.5 4.5 0 016.364 6.364l-1.757 1.757" />
-                </svg>
+                <LinkIcon className="w-4 h-4" />
                 <span className="text-sm font-medium">Correlated Backend Trace</span>
               </div>
               <span className="font-mono text-xs text-indigo-600">{correlatedTraceId.slice(0, 24)}...</span>
@@ -291,9 +288,7 @@ function CallChainFlow({
         return (
           <div key={svc} className="flex items-center gap-1">
             {idx > 0 && (
-              <svg className="w-4 h-4 text-surface-400 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
-              </svg>
+              <ArrowRight className="w-4 h-4 text-surface-400 shrink-0" />
             )}
             <span
               className={`inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded-md border ${

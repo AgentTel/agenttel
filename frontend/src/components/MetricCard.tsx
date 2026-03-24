@@ -1,3 +1,5 @@
+import { TrendingUp, TrendingDown, Minus } from 'lucide-react'
+
 interface Props {
   label: string
   value: string | number
@@ -9,9 +11,9 @@ interface Props {
 }
 
 const trendIcons = {
-  up: '\u2191',
-  down: '\u2193',
-  flat: '\u2192',
+  up: <TrendingUp className="w-3.5 h-3.5" />,
+  down: <TrendingDown className="w-3.5 h-3.5" />,
+  flat: <Minus className="w-3.5 h-3.5" />,
 }
 
 const trendColors = {
@@ -35,7 +37,7 @@ export default function MetricCard({ label, value, subtitle, color, trend, trend
       <div className="flex items-baseline gap-2 mt-1.5">
         <p className={`text-2xl font-bold ${color ?? 'text-surface-900'}`}>{value}</p>
         {trend && (
-          <span className={`text-sm ${trendColors[trend]}`}>
+          <span className={`flex items-center gap-1 text-sm ${trendColors[trend]}`}>
             {trendIcons[trend]} {trendLabel}
           </span>
         )}

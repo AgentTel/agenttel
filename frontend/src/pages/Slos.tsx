@@ -1,9 +1,10 @@
 import { useState } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { useSlos, useSloProposals, useSloBudget, useServices } from '../hooks'
-import { PageHeader, StatusBadge, EmptyState, Spinner, BudgetBar, Sparkline, SmallSpinner, burnRateColor } from '../components'
-import { useToast } from '../components/Toast'
+import { PageHeader, StatusBadge, EmptyState, Spinner, BudgetBar, Sparkline, SmallSpinner, burnRateColor, Modal } from '../components'
+import { toast } from 'sonner'
 import { api } from '../api/client'
+import AgentMarkdown from '../components/AgentMarkdown'
 
 export default function Slos() {
   const slos = useSlos({ refetchInterval: 30000 })
@@ -39,17 +40,23 @@ export default function Slos() {
       {/* Create SLO button */}
       <div className="flex justify-end">
         <button
-          onClick={() => setShowCreateForm(!showCreateForm)}
+          onClick={() => setShowCreateForm(true)}
           className="px-4 py-2 text-sm rounded-md bg-primary-600 text-white hover:bg-primary-500 transition-colors"
         >
-          {showCreateForm ? 'Cancel' : 'Create SLO'}
+          Create SLO
         </button>
       </div>
 
-      {/* Create SLO Form */}
-      {showCreateForm && (
+      {/* Create SLO Modal */}
+      <Modal
+        open={showCreateForm}
+        onClose={() => setShowCreateForm(false)}
+        title="Create SLO"
+        description="Define a new Service Level Objective for agent monitoring"
+        width="xl"
+      >
         <CreateSloForm onClose={() => setShowCreateForm(false)} />
-      )}
+      </Modal>
 
       {/* Proposals */}
       {proposals.data && proposals.data.length > 0 && (
@@ -75,7 +82,7 @@ export default function Slos() {
                   </div>
                   <StatusBadge variant={p.status as 'pending' | 'approved' | 'rejected'} />
                 </div>
-                <p className="text-sm text-surface-600">{p.reasoning}</p>
+                <AgentMarkdown>{p.reasoning}</AgentMarkdown>
                 <div className="flex gap-4 mt-2 text-xs text-surface-500">
                   <span>
                     Target: {p.slo_type === 'availability'
@@ -144,7 +151,6 @@ export default function Slos() {
 }
 
 function CreateSloForm({ onClose }: { onClose: () => void }) {
-  const { addToast } = useToast()
   const queryClient = useQueryClient()
   const services = useServices()
   const [saving, setSaving] = useState(false)
@@ -161,13 +167,13 @@ function CreateSloForm({ onClose }: { onClose: () => void }) {
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault()
     if (!serviceName) {
-      addToast('error', 'Service name is required')
+      toast.error( 'Service name is required')
       return
     }
 
     const targetValue = parseFloat(target)
     if (isNaN(targetValue)) {
-      addToast('error', 'Target must be a valid number')
+      toast.error( 'Target must be a valid number')
       return
     }
 
@@ -186,20 +192,18 @@ function CreateSloForm({ onClose }: { onClose: () => void }) {
         target: normalizedTarget,
         window_days: windowDays,
       })
-      addToast('success', `SLO "${autoName}" created successfully`)
+      toast.success( `SLO "${autoName}" created successfully`)
       queryClient.invalidateQueries({ queryKey: ['slos'] })
       onClose()
     } catch (err) {
-      addToast('error', `Failed to create SLO: ${err instanceof Error ? err.message : 'Unknown error'}`)
+      toast.error( `Failed to create SLO: ${err instanceof Error ? err.message : 'Unknown error'}`)
     } finally {
       setSaving(false)
     }
   }
 
   return (
-    <section className="bg-white rounded-lg border border-surface-200 shadow-card p-6">
-      <h2 className="text-lg font-medium mb-4">Create SLO</h2>
-      <form onSubmit={handleSubmit} className="space-y-4">
+    <form onSubmit={handleSubmit} className="space-y-4">
         <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
           {/* Service Name */}
           <div>
@@ -325,7 +329,6 @@ function CreateSloForm({ onClose }: { onClose: () => void }) {
           </button>
         </div>
       </form>
-    </section>
   )
 }
 

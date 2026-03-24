@@ -40,6 +40,22 @@ const variants = {
   latency: 'bg-violet-50 text-violet-700 border-violet-200',
 } as const
 
+const dotColorMap: Record<string, string> = {
+  'text-green-700': 'bg-green-700',
+  'text-amber-700': 'bg-amber-700',
+  'text-gray-600': 'bg-gray-600',
+  'text-red-700': 'bg-red-700',
+  'text-orange-700': 'bg-orange-700',
+  'text-blue-700': 'bg-blue-700',
+  'text-emerald-700': 'bg-emerald-700',
+  'text-violet-700': 'bg-violet-700',
+}
+
+const sizeClasses = {
+  sm: { badge: 'px-2 py-0.5 text-xs', text: 'text-xs' },
+  md: { badge: 'px-2.5 py-1 text-sm', text: 'text-sm' },
+} as const
+
 type Variant = keyof typeof variants
 
 interface Props {
@@ -54,11 +70,12 @@ export default function StatusBadge({ variant, label, dot = false, size = 'sm' }
   const text = label ?? variant
 
   if (dot) {
-    const dotColor = classes.split(' ').find(c => c.startsWith('text-'))?.replace('text-', 'bg-') ?? 'bg-gray-400'
+    const textClass = classes.split(' ').find(c => c.startsWith('text-')) ?? 'text-gray-600'
+    const dotColor = dotColorMap[textClass] ?? 'bg-gray-400'
     return (
       <span className="inline-flex items-center gap-1.5">
         <span className={`w-2 h-2 rounded-full ${dotColor}`} />
-        <span className={`text-${size === 'sm' ? 'xs' : 'sm'} text-surface-700`}>{text}</span>
+        <span className={`${sizeClasses[size].text} text-surface-700`}>{text}</span>
       </span>
     )
   }
@@ -66,7 +83,7 @@ export default function StatusBadge({ variant, label, dot = false, size = 'sm' }
   return (
     <span className={`
       inline-flex items-center border rounded-md font-medium
-      ${size === 'sm' ? 'px-2 py-0.5 text-xs' : 'px-2.5 py-1 text-sm'}
+      ${sizeClasses[size].badge}
       ${classes}
     `}>
       {text}
