@@ -55,18 +55,19 @@ async def get_dashboard_summary(service_name: str) -> dict:
 
 
 @router.get(
-    "/{service_name}/{operation_name}/timeseries",
+    "/{service_name}/timeseries",
     response_model=dict,
     summary="Query time-series data",
-    description="Query time-series metric data for a specific service/operation. "
-    "Supports both raw data points and pre-aggregated rollups.",
+    description="Query time-series metric data for a specific service. "
+    "Supports both raw data points and pre-aggregated rollups. "
+    "Operation name is a query param to avoid URL path issues with slashes.",
 )
 async def get_timeseries(
     service_name: str,
-    operation_name: str,
     metric: str = Query(..., description="Metric name, e.g. error_rate"),
     start: str = Query(..., description="ISO-8601 start timestamp"),
     end: str = Query(..., description="ISO-8601 end timestamp"),
+    operation: str = Query("", description="Operation name, e.g. GET /api/users"),
     resolution: str | None = Query(
         None, description="Rollup resolution: 1m, 5m, 1h, 1d"
     ),
@@ -85,7 +86,7 @@ async def get_timeseries(
         )
 
     data = await metrics_aggregator.query_timeseries(
-        service_name, operation_name, metric,
+        service_name, operation, metric,
         start_dt, end_dt, resolution,
     )
     return {"data": data, "error": None}

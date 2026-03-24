@@ -8,7 +8,7 @@ interface Props {
   title: string
   description?: string
   children: ReactNode
-  width?: 'sm' | 'md' | 'lg' | 'xl'
+  width?: 'sm' | 'md' | 'lg' | 'xl' | '2xl'
 }
 
 const widthClasses = {
@@ -16,6 +16,7 @@ const widthClasses = {
   md: 'max-w-md',
   lg: 'max-w-lg',
   xl: 'max-w-xl',
+  '2xl': 'max-w-2xl',
 }
 
 export default function Modal({ open, onClose, title, description, children, width = 'md' }: Props) {
@@ -24,7 +25,7 @@ export default function Modal({ open, onClose, title, description, children, wid
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 bg-black/40 z-[200] data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out" />
         <Dialog.Content
-          className={`fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-[201] bg-white rounded-xl shadow-xl p-6 w-[calc(100%-2rem)] ${widthClasses[width]} data-[state=open]:animate-scale-in data-[state=closed]:animate-fade-out focus:outline-none`}
+          className={`fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-[201] bg-white rounded-xl shadow-xl p-6 w-[calc(100%-2rem)] ${widthClasses[width]} max-h-[90vh] overflow-y-auto data-[state=open]:animate-scale-in data-[state=closed]:animate-fade-out focus:outline-none`}
         >
           <div className="flex items-start justify-between mb-4">
             <div>
