@@ -1,4 +1,5 @@
-import { LineChart, Line, ResponsiveContainer } from 'recharts'
+import ReactEChartsCore from 'echarts-for-react/lib/core'
+import echarts from '../lib/echarts-setup'
 
 interface Props {
   data: number[]
@@ -8,22 +9,29 @@ interface Props {
 }
 
 export default function Sparkline({ data, color = '#3b82f6', width = 100, height = 32 }: Props) {
-  const chartData = data.map((value, index) => ({ index, value }))
+  const option = {
+    animation: false,
+    grid: { top: 2, right: 2, bottom: 2, left: 2 },
+    xAxis: { type: 'category', show: false, data: data.map((_, i) => i) },
+    yAxis: { type: 'value', show: false },
+    series: [{
+      type: 'line',
+      data,
+      smooth: true,
+      symbol: 'none',
+      lineStyle: { width: 1.5, color },
+      areaStyle: {
+        color: new echarts.graphic.LinearGradient(0, 0, 0, 1, [
+          { offset: 0, color: color + '20' },
+          { offset: 1, color: color + '05' },
+        ]),
+      },
+    }],
+  }
 
   return (
     <div style={{ width, height }}>
-      <ResponsiveContainer width="100%" height="100%">
-        <LineChart data={chartData}>
-          <Line
-            type="monotone"
-            dataKey="value"
-            stroke={color}
-            strokeWidth={1.5}
-            dot={false}
-            isAnimationActive={false}
-          />
-        </LineChart>
-      </ResponsiveContainer>
+      <ReactEChartsCore echarts={echarts} option={option} style={{ width, height }} notMerge lazyUpdate />
     </div>
   )
 }

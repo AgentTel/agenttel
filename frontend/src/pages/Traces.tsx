@@ -1,12 +1,15 @@
-import { useState, useMemo } from 'react'
+import { useState, useMemo, useEffect } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTraces, useSlowTraces, useErrorTraces } from '../hooks/useTraces'
 import { useServices } from '../hooks'
 import { PageHeader, EmptyState, Spinner, StatusBadge } from '../components'
 import { timeAgo } from '../utils'
 import type { TraceSummary, SpanInfo } from '../api/client'
+import { ArrowRight, AlertTriangle, Search } from 'lucide-react'
 
 type TabKey = 'all' | 'slow' | 'errors'
+
+const ROWS_PER_PAGE = 20
 
 export default function Traces() {
   const navigate = useNavigate()
@@ -14,8 +17,12 @@ export default function Traces() {
 
   // Filter state
   const [serviceName, setServiceName] = useState<string>('')
+  const [traceIdSearch, setTraceIdSearch] = useState<string>('')
   const [minDuration, setMinDuration] = useState<number>(1000)
   const [limit, setLimit] = useState<number>(50)
+
+  // Pagination
+  const [page, setPage] = useState(0)
 
   // Fetch services for the dropdown
   const services = useServices()
@@ -34,6 +41,9 @@ export default function Traces() {
 
   // Select data based on active tab
   const activeQuery = activeTab === 'all' ? allTraces : activeTab === 'slow' ? slowTraces : errorTraces
+
+  // Reset page on tab/filter change
+  useEffect(() => { setPage(0) }, [activeTab, serviceName, traceIdSearch, minDuration])
 
   const tabs: { key: TabKey; label: string; count?: number }[] = [
     { key: 'all', label: 'All Traces', count: allTraces.data?.length },
@@ -81,11 +91,24 @@ export default function Traces() {
       {/* Filters */}
       <div className="flex flex-wrap items-end gap-4 bg-white rounded-lg border border-surface-200 shadow-card p-4">
         <div className="flex flex-col gap-1">
+          <label className="text-xs text-surface-500 font-medium">Search</label>
+          <div className="relative">
+            <Search className="w-4 h-4 absolute left-2.5 top-1/2 -translate-y-1/2 text-surface-400" />
+            <input
+              type="text"
+              value={traceIdSearch}
+              onChange={e => setTraceIdSearch(e.target.value)}
+              placeholder="Filter by trace ID..."
+              className="bg-surface-50 border border-surface-200 rounded-md pl-8 pr-3 py-1.5 text-sm text-surface-700 min-w-[220px]"
+            />
+          </div>
+        </div>
+        <div className="flex flex-col gap-1">
           <label className="text-xs text-surface-500 font-medium">Service</label>
           <select
             value={serviceName}
             onChange={e => setServiceName(e.target.value)}
-            className="bg-surface-50 border border-surface-200 rounded-md px-3 py-1.5 text-sm min-w-[180px]"
+            className="bg-surface-50 border border-surface-200 rounded-md px-3 py-1.5 text-sm text-surface-700 min-w-[180px]"
           >
             <option value="">All services</option>
             {serviceNames.map(name => (
@@ -120,7 +143,7 @@ export default function Traces() {
               max={500}
               value={limit}
               onChange={e => setLimit(Math.max(1, Math.min(500, Number(e.target.value))))}
-              className="bg-surface-50 border border-surface-200 rounded-md px-3 py-1.5 text-sm w-24"
+              className="bg-surface-50 border border-surface-200 rounded-md px-3 py-1.5 text-sm text-surface-700 w-24"
             />
           </div>
         )}
@@ -166,8 +189,20 @@ export default function Traces() {
 
       {!activeQuery.isLoading && !activeQuery.isError && activeQuery.data && activeQuery.data.length > 0 && (
         activeTab === 'all'
-          ? <TraceTable traces={activeQuery.data as TraceSummary[]} onSelect={id => navigate(`/traces/${id}`)} />
-          : <SpanTable spans={activeQuery.data as SpanInfo[]} onSelect={span => navigate(`/traces/${span.trace_id}`)} />
+          ? <TraceTable
+              traces={activeQuery.data as TraceSummary[]}
+              traceIdSearch={traceIdSearch}
+              page={page}
+              onPageChange={setPage}
+              onSelect={id => navigate(`/traces/${id}`)}
+            />
+          : <SpanTable
+              spans={activeQuery.data as SpanInfo[]}
+              traceIdSearch={traceIdSearch}
+              page={page}
+              onPageChange={setPage}
+              onSelect={span => navigate(`/traces/${span.trace_id}`)}
+            />
       )}
     </div>
   )
@@ -176,9 +211,7 @@ export default function Traces() {
 /** Arrow icon for call chain visualization. */
 function ChainArrow() {
   return (
-    <svg className="w-3.5 h-3.5 text-surface-400 shrink-0 mx-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 4.5L21 12m0 0l-7.5 7.5M21 12H3" />
-    </svg>
+    <ArrowRight className="w-3.5 h-3.5 text-surface-400 shrink-0 mx-0.5" />
   )
 }
 
@@ -221,143 +254,215 @@ function CallChain({ services, rootCauseService }: { services: string[]; rootCau
   )
 }
 
-/** Table for the "All Traces" tab showing aggregated trace rows. */
-function TraceTable({ traces, onSelect }: { traces: TraceSummary[]; onSelect: (traceId: string) => void }) {
+/** Shared pagination component — always shows count, nav buttons only when multi-page */
+function Pagination({ page, totalPages, totalItems, label, onPageChange }: {
+  page: number; totalPages: number; totalItems: number; label: string; onPageChange: (p: number) => void
+}) {
+  if (totalItems === 0) return null
   return (
-    <div className="bg-white rounded-lg border border-surface-200 shadow-card overflow-hidden">
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="bg-surface-50 border-b border-surface-200">
-              <th className="text-left px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Trace ID</th>
-              <th className="text-left px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Call Chain</th>
-              <th className="text-right px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Spans</th>
-              <th className="text-right px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Duration</th>
-              <th className="text-center px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Status</th>
-              <th className="text-left px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Root Cause</th>
-              <th className="text-right px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Time</th>
-            </tr>
-          </thead>
-          <tbody>
-            {traces.map(trace => {
-              const hasError = (trace.has_error ?? 0) >= 2
-              const callChain = trace.call_chain ?? []
-              const rootCause = trace.root_cause_service
-
-              // Fallback: parse services if call_chain is not available
-              const displayChain = callChain.length > 0
-                ? callChain
-                : typeof trace.services === 'string'
-                  ? trace.services.split(',').map(s => s.trim()).filter(Boolean)
-                  : Array.isArray(trace.services) ? trace.services : []
-
-              return (
-                <tr
-                  key={trace.trace_id}
-                  onClick={() => onSelect(trace.trace_id)}
-                  className="border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer transition-colors"
-                >
-                  <td className="px-4 py-3">
-                    <span className="font-mono text-xs text-primary-600">{trace.trace_id.slice(0, 16)}...</span>
-                  </td>
-                  <td className="px-4 py-3">
-                    <CallChain services={displayChain} rootCauseService={rootCause} />
-                  </td>
-                  <td className="px-4 py-3 text-right text-surface-700">
-                    {trace.span_count}
-                  </td>
-                  <td className="px-4 py-3 text-right font-mono text-xs">
-                    {formatDurationMs(trace.root_duration_ms)}
-                  </td>
-                  <td className="px-4 py-3 text-center">
-                    <StatusBadge
-                      variant={hasError ? 'error' : 'success'}
-                      label={hasError ? 'ERROR' : 'OK'}
-                    />
-                  </td>
-                  <td className="px-4 py-3">
-                    {hasError && rootCause ? (
-                      <span className="inline-flex items-center gap-1 text-xs font-medium text-red-700 bg-red-50 px-2 py-0.5 rounded border border-red-200">
-                        <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                          <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
-                        </svg>
-                        {rootCause}
-                      </span>
-                    ) : (
-                      <span className="text-xs text-surface-400">--</span>
-                    )}
-                  </td>
-                  <td className="px-4 py-3 text-right text-xs text-surface-500">
-                    {trace.start_time ? timeAgo(trace.start_time) : '--'}
-                  </td>
-                </tr>
-              )
-            })}
-          </tbody>
-        </table>
-      </div>
+    <div className="flex items-center justify-between mt-4">
+      <p className="text-sm text-surface-500">
+        Showing {page * ROWS_PER_PAGE + 1}&ndash;{Math.min((page + 1) * ROWS_PER_PAGE, totalItems)} of {totalItems} {label}
+      </p>
+      {totalPages > 1 && (
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => onPageChange(Math.max(0, page - 1))}
+            disabled={page === 0}
+            className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-white hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+          >
+            Previous
+          </button>
+          <span className="text-sm text-surface-500">Page {page + 1} of {totalPages}</span>
+          <button
+            onClick={() => onPageChange(Math.min(totalPages - 1, page + 1))}
+            disabled={page >= totalPages - 1}
+            className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-white hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+          >
+            Next
+          </button>
+        </div>
+      )}
     </div>
   )
 }
 
-/** Table for "Slow Traces" and "Error Traces" tabs, which return individual span records. */
-function SpanTable({ spans, onSelect }: { spans: SpanInfo[]; onSelect: (span: SpanInfo) => void }) {
+/** Table for the "All Traces" tab showing aggregated trace rows. */
+function TraceTable({ traces, traceIdSearch, page, onPageChange, onSelect }: {
+  traces: TraceSummary[]; traceIdSearch: string; page: number; onPageChange: (p: number) => void; onSelect: (traceId: string) => void
+}) {
+  const filtered = useMemo(() => {
+    if (!traceIdSearch) return traces
+    const q = traceIdSearch.toLowerCase()
+    return traces.filter(t => t.trace_id.toLowerCase().includes(q))
+  }, [traces, traceIdSearch])
+
+  const totalPages = Math.ceil(filtered.length / ROWS_PER_PAGE)
+  const paginated = filtered.slice(page * ROWS_PER_PAGE, (page + 1) * ROWS_PER_PAGE)
+
   return (
-    <div className="bg-white rounded-lg border border-surface-200 shadow-card overflow-hidden">
-      <div className="overflow-x-auto">
-        <table className="w-full text-sm">
-          <thead>
-            <tr className="bg-surface-50 border-b border-surface-200">
-              <th className="text-left px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Trace ID</th>
-              <th className="text-left px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Service</th>
-              <th className="text-left px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Operation</th>
-              <th className="text-right px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Duration</th>
-              <th className="text-center px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Status</th>
-              <th className="text-right px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Time</th>
-            </tr>
-          </thead>
-          <tbody>
-            {spans.map(span => {
-              const isError = span.status_code === 2
-              return (
-                <tr
-                  key={span.id ?? span.span_id}
-                  onClick={() => onSelect(span)}
-                  className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer transition-colors ${
-                    isError ? 'bg-red-50/30' : ''
-                  }`}
-                >
-                  <td className="px-4 py-3">
-                    <span className="font-mono text-xs text-primary-600">{(span.trace_id || '').slice(0, 16)}...</span>
-                  </td>
-                  <td className="px-4 py-3">
-                    <div className="flex items-center gap-1">
-                      {isFrontendService(span.service_name) && (
-                        <span className="text-[8px] font-bold bg-violet-200 text-violet-800 px-0.5 rounded">FE</span>
+    <>
+      <div className="bg-white rounded-lg border border-surface-200 shadow-card overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-surface-50 border-b border-surface-200">
+                <th className="text-left px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Trace ID</th>
+                <th className="text-left px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Call Chain</th>
+                <th className="text-right px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Spans</th>
+                <th className="text-right px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Duration</th>
+                <th className="text-center px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Status</th>
+                <th className="text-left px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Root Cause</th>
+                <th className="text-right px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Time</th>
+              </tr>
+            </thead>
+            <tbody>
+              {paginated.map(trace => {
+                const hasError = (trace.has_error ?? 0) >= 2
+                const callChain = trace.call_chain ?? []
+                const rootCause = trace.root_cause_service
+
+                const displayChain = callChain.length > 0
+                  ? callChain
+                  : typeof trace.services === 'string'
+                    ? trace.services.split(',').map(s => s.trim()).filter(Boolean)
+                    : Array.isArray(trace.services) ? trace.services : []
+
+                return (
+                  <tr
+                    key={trace.trace_id}
+                    onClick={() => onSelect(trace.trace_id)}
+                    className="border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer transition-colors"
+                  >
+                    <td className="px-4 py-3">
+                      <span className="font-mono text-xs text-primary-600">{trace.trace_id.slice(0, 16)}...</span>
+                    </td>
+                    <td className="px-4 py-3">
+                      <CallChain services={displayChain} rootCauseService={rootCause} />
+                    </td>
+                    <td className="px-4 py-3 text-right text-surface-700">
+                      {trace.span_count}
+                    </td>
+                    <td className="px-4 py-3 text-right font-mono text-xs">
+                      {formatDurationMs(trace.root_duration_ms)}
+                    </td>
+                    <td className="px-4 py-3 text-center">
+                      <StatusBadge
+                        variant={hasError ? 'error' : 'success'}
+                        label={hasError ? 'ERROR' : 'OK'}
+                      />
+                    </td>
+                    <td className="px-4 py-3">
+                      {hasError && rootCause ? (
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-red-700 bg-red-50 px-2 py-0.5 rounded border border-red-200">
+                          <AlertTriangle className="w-3 h-3" />
+                          {rootCause}
+                        </span>
+                      ) : (
+                        <span className="text-xs text-surface-400">--</span>
                       )}
-                      <span className="text-surface-700">{span.service_name}</span>
-                    </div>
-                  </td>
-                  <td className="px-4 py-3 text-surface-700 truncate max-w-[200px]">{span.operation_name}</td>
-                  <td className="px-4 py-3 text-right font-mono text-xs">
-                    {formatDurationMs(span.duration_ms)}
-                  </td>
-                  <td className="px-4 py-3 text-center">
-                    <StatusBadge
-                      variant={isError ? 'error' : 'success'}
-                      label={isError ? 'ERROR' : 'OK'}
-                    />
-                  </td>
-                  <td className="px-4 py-3 text-right text-xs text-surface-500">
-                    {span.recorded_at ? timeAgo(span.recorded_at) : span.start_time ? timeAgo(span.start_time) : '--'}
+                    </td>
+                    <td className="px-4 py-3 text-right text-xs text-surface-500">
+                      {trace.start_time ? timeAgo(trace.start_time) : '--'}
+                    </td>
+                  </tr>
+                )
+              })}
+              {paginated.length === 0 && (
+                <tr>
+                  <td colSpan={7} className="px-4 py-8 text-center text-sm text-surface-500">
+                    No traces match the search filter.
                   </td>
                 </tr>
-              )
-            })}
-          </tbody>
-        </table>
+              )}
+            </tbody>
+          </table>
+        </div>
       </div>
-    </div>
+      <Pagination page={page} totalPages={totalPages} totalItems={filtered.length} label="traces" onPageChange={onPageChange} />
+    </>
+  )
+}
+
+/** Table for "Slow Traces" and "Error Traces" tabs, which return individual span records. */
+function SpanTable({ spans, traceIdSearch, page, onPageChange, onSelect }: {
+  spans: SpanInfo[]; traceIdSearch: string; page: number; onPageChange: (p: number) => void; onSelect: (span: SpanInfo) => void
+}) {
+  const filtered = useMemo(() => {
+    if (!traceIdSearch) return spans
+    const q = traceIdSearch.toLowerCase()
+    return spans.filter(s => (s.trace_id || '').toLowerCase().includes(q))
+  }, [spans, traceIdSearch])
+
+  const totalPages = Math.ceil(filtered.length / ROWS_PER_PAGE)
+  const paginated = filtered.slice(page * ROWS_PER_PAGE, (page + 1) * ROWS_PER_PAGE)
+
+  return (
+    <>
+      <div className="bg-white rounded-lg border border-surface-200 shadow-card overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-sm">
+            <thead>
+              <tr className="bg-surface-50 border-b border-surface-200">
+                <th className="text-left px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Trace ID</th>
+                <th className="text-left px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Service</th>
+                <th className="text-left px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Operation</th>
+                <th className="text-right px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Duration</th>
+                <th className="text-center px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Status</th>
+                <th className="text-right px-4 py-2.5 text-xs font-medium text-surface-500 uppercase tracking-wider">Time</th>
+              </tr>
+            </thead>
+            <tbody>
+              {paginated.map(span => {
+                const isError = span.status_code === 2
+                return (
+                  <tr
+                    key={span.id ?? span.span_id}
+                    onClick={() => onSelect(span)}
+                    className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer transition-colors ${
+                      isError ? 'bg-red-50/30' : ''
+                    }`}
+                  >
+                    <td className="px-4 py-3">
+                      <span className="font-mono text-xs text-primary-600">{(span.trace_id || '').slice(0, 16)}...</span>
+                    </td>
+                    <td className="px-4 py-3">
+                      <div className="flex items-center gap-1">
+                        {isFrontendService(span.service_name) && (
+                          <span className="text-[8px] font-bold bg-violet-200 text-violet-800 px-0.5 rounded">FE</span>
+                        )}
+                        <span className="text-surface-700">{span.service_name}</span>
+                      </div>
+                    </td>
+                    <td className="px-4 py-3 text-surface-700 truncate max-w-[200px]">{span.operation_name}</td>
+                    <td className="px-4 py-3 text-right font-mono text-xs">
+                      {formatDurationMs(span.duration_ms)}
+                    </td>
+                    <td className="px-4 py-3 text-center">
+                      <StatusBadge
+                        variant={isError ? 'error' : 'success'}
+                        label={isError ? 'ERROR' : 'OK'}
+                      />
+                    </td>
+                    <td className="px-4 py-3 text-right text-xs text-surface-500">
+                      {span.recorded_at ? timeAgo(span.recorded_at) : span.start_time ? timeAgo(span.start_time) : '--'}
+                    </td>
+                  </tr>
+                )
+              })}
+              {paginated.length === 0 && (
+                <tr>
+                  <td colSpan={6} className="px-4 py-8 text-center text-sm text-surface-500">
+                    No spans match the search filter.
+                  </td>
+                </tr>
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+      <Pagination page={page} totalPages={totalPages} totalItems={filtered.length} label="spans" onPageChange={onPageChange} />
+    </>
   )
 }
 

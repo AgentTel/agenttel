@@ -401,9 +401,10 @@ class TestMetricsAPI:
         await storage.record_timeseries("svc", "op", "error_rate", 0.05, ts.isoformat())
 
         resp = await client.get(
-            "/api/metrics/svc/op/timeseries",
+            "/api/metrics/svc/timeseries",
             params={
                 "metric": "error_rate",
+                "operation": "op",
                 "start": "2025-01-15T09:00:00+00:00",
                 "end": "2025-01-15T11:00:00+00:00",
             },
@@ -422,9 +423,10 @@ class TestMetricsAPI:
         await metrics_aggregator.rollup("1m")
 
         resp = await client.get(
-            "/api/metrics/svc/op/timeseries",
+            "/api/metrics/svc/timeseries",
             params={
                 "metric": "error_rate",
+                "operation": "op",
                 "start": "2025-01-15T09:00:00+00:00",
                 "end": "2025-01-15T11:00:00+00:00",
                 "resolution": "1m",
@@ -438,9 +440,10 @@ class TestMetricsAPI:
     @pytest.mark.asyncio
     async def test_timeseries_bad_resolution(self, client: AsyncClient):
         resp = await client.get(
-            "/api/metrics/svc/op/timeseries",
+            "/api/metrics/svc/timeseries",
             params={
                 "metric": "error_rate",
+                "operation": "op",
                 "start": "2025-01-15T09:00:00",
                 "end": "2025-01-15T10:00:00",
                 "resolution": "10s",
@@ -451,9 +454,10 @@ class TestMetricsAPI:
     @pytest.mark.asyncio
     async def test_timeseries_bad_date_format(self, client: AsyncClient):
         resp = await client.get(
-            "/api/metrics/svc/op/timeseries",
+            "/api/metrics/svc/timeseries",
             params={
                 "metric": "error_rate",
+                "operation": "op",
                 "start": "not-a-date",
                 "end": "2025-01-15T10:00:00",
             },

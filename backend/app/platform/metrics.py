@@ -23,15 +23,57 @@ STANDARD_METRICS = frozenset({
     "request_count",
 })
 
+# OTel / raw metric names → standard names mapping.
+# Used at both ingestion time (normalization) and query time (alias resolution).
+METRIC_ALIASES: dict[str, list[str]] = {
+    "latency_p99_ms": [
+        "http.server.request.duration.p99",
+        "current_latency_ms",
+    ],
+    "latency_p50_ms": [
+        "http.server.request.duration.p50",
+    ],
+    "throughput_rpm": [
+        "http.server.request.duration.count",
+    ],
+    "error_rate": [],
+}
+
+# Reverse map: raw name → standard name (for ingestion normalization)
+_RAW_TO_STANDARD: dict[str, str] = {}
+for _std, _aliases in METRIC_ALIASES.items():
+    for _alias in _aliases:
+        _RAW_TO_STANDARD[_alias] = _std
+
+
+def resolve_metric_names(metric_name: str) -> list[str]:
+    """Return list of all metric names to query for a given standard name.
+
+    If the requested metric is a standard name, returns it plus all known
+    aliases so queries match both normalized and raw data.
+    If the requested metric is a raw name, returns just that name.
+    """
+    names = [metric_name]
+    if metric_name in METRIC_ALIASES:
+        names.extend(METRIC_ALIASES[metric_name])
+    return names
+
+
+def normalize_metric_name(raw_name: str) -> str:
+    """Map a raw/OTel metric name to its standard name, or return as-is."""
+    return _RAW_TO_STANDARD.get(raw_name, raw_name)
+
 # Resolution label -> bucket width in seconds
 RESOLUTION_SECONDS: dict[str, int] = {
     "1m": 60,
     "5m": 300,
+    "15m": 900,
     "1h": 3600,
+    "6h": 21600,
     "1d": 86400,
 }
 
-Resolution = Literal["1m", "5m", "1h", "1d"]
+Resolution = Literal["1m", "5m", "15m", "1h", "6h", "1d"]
 
 
 class MetricsAggregator:
@@ -113,24 +155,52 @@ class MetricsAggregator:
         end: datetime,
         resolution: Resolution | None = None,
     ) -> list[dict]:
-        """Query time-series data.
+        """Query time-series data with automatic metric name alias resolution.
 
         If *resolution* is given, return pre-aggregated rollup buckets
         (bucket_start, min, max, avg, count).  Otherwise return raw data
         points (timestamp, value).
+
+        Tries the requested metric name first, then falls back to known
+        aliases (e.g., ``latency_p99_ms`` also searches
+        ``http.server.request.duration.p99`` and ``current_latency_ms``).
+
+        Similarly, if no data is found for the given operation, falls back
+        to trying just the HTTP method prefix (e.g., ``GET`` from
+        ``GET /auth/verify``) and then empty string (service-wide).
         """
         start_iso = start.isoformat()
         end_iso = end.isoformat()
 
-        if resolution:
-            return await storage.query_timeseries_rollup(
-                service_name, operation_name, metric_name,
-                start_iso, end_iso, resolution,
-            )
-        return await storage.query_timeseries_raw(
-            service_name, operation_name, metric_name,
-            start_iso, end_iso,
-        )
+        # Build ordered list of (operation, metric) candidates to try
+        metric_names = resolve_metric_names(metric_name)
+        op_candidates = [operation_name]
+        # If operation looks like "GET /path", also try just "GET"
+        if " " in operation_name:
+            op_candidates.append(operation_name.split(" ")[0])
+        # Also try empty string (service-wide metrics from OTLP ingest)
+        if "" not in op_candidates:
+            op_candidates.append("")
+
+        # Try rollup first if resolution requested, then fall back to raw
+        for op in op_candidates:
+            for mn in metric_names:
+                if resolution:
+                    data = await storage.query_timeseries_rollup(
+                        service_name, op, mn,
+                        start_iso, end_iso, resolution,
+                    )
+                    if data:
+                        return data
+                # Raw data (primary when no resolution, fallback when rollup empty)
+                data = await storage.query_timeseries_raw(
+                    service_name, op, mn,
+                    start_iso, end_iso,
+                )
+                if data:
+                    return data
+
+        return []
 
     # ------------------------------------------------------------------
     # Dashboard Summary

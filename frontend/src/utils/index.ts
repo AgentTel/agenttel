@@ -1,19 +1,4 @@
-/**
- * Format an ISO date string as a relative time (e.g., "5m ago", "2h 30m ago").
- */
-export function timeAgo(dateString: string): string {
-  const now = Date.now()
-  const then = new Date(dateString).getTime()
-  if (isNaN(then)) return 'unknown'
-  const diffMs = now - then
-  const diffMinutes = Math.floor(diffMs / 60000)
-  if (diffMinutes < 1) return 'just now'
-  if (diffMinutes < 60) return `${diffMinutes}m ago`
-  const diffHours = Math.floor(diffMinutes / 60)
-  if (diffHours < 24) return `${diffHours}h ${diffMinutes % 60}m ago`
-  const diffDays = Math.floor(diffHours / 24)
-  return `${diffDays}d ${diffHours % 24}h ago`
-}
+export { formatRelativeTime as timeAgo } from '../lib/format'
 
 /**
  * Convert an action_type snake_case string to a human-readable Title Case label.

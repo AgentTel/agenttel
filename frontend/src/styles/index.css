@@ -9,3 +9,10 @@ body {
   background-color: #f8f9fa;
   color: #202124;
 }
+
+/* Sidebar content offset — reset to zero on mobile where sidebar is an overlay */
+@media (max-width: 767px) {
+  .sidebar-content {
+    margin-left: 0 !important;
+  }
+}

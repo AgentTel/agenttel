@@ -1,3 +1,5 @@
+import Tooltip from './Tooltip'
+
 interface Props {
   remaining: number // 0.0 to 1.0
   burnRate: number
@@ -23,11 +25,19 @@ export default function BudgetBar({ remaining, burnRate, showLabel = true }: Pro
           className={`h-2 rounded-full transition-all duration-500 ${color}`}
           style={{ width: `${Math.max(pct, 0) > 0 ? `max(2px, ${pct}%)` : '0%'}` }}
         />
-        {/* Threshold markers */}
-        <div className="absolute left-[20%] top-0 h-full w-px border-l border-dashed border-surface-400" />
-        <span className="absolute left-[20%] -translate-x-1/2 -top-3.5 text-[9px] text-surface-500">20%</span>
-        <div className="absolute left-[50%] top-0 h-full w-px border-l border-dashed border-surface-400" />
-        <span className="absolute left-[50%] -translate-x-1/2 -top-3.5 text-[9px] text-surface-500">50%</span>
+        {/* Threshold markers with tooltips */}
+        <Tooltip content="Below 20%: critical — budget nearly exhausted" side="top">
+          <div className="absolute left-[20%] -top-1 h-[calc(100%+8px)] w-3 -translate-x-1/2 cursor-help">
+            <div className="absolute left-1/2 top-1 h-2 w-px border-l border-dashed border-surface-400" />
+            <span className="absolute left-1/2 -translate-x-1/2 -top-3.5 text-[9px] text-surface-500">20%</span>
+          </div>
+        </Tooltip>
+        <Tooltip content="Below 50%: elevated risk — monitor burn rate closely" side="top">
+          <div className="absolute left-[50%] -top-1 h-[calc(100%+8px)] w-3 -translate-x-1/2 cursor-help">
+            <div className="absolute left-1/2 top-1 h-2 w-px border-l border-dashed border-surface-400" />
+            <span className="absolute left-1/2 -translate-x-1/2 -top-3.5 text-[9px] text-surface-500">50%</span>
+          </div>
+        </Tooltip>
       </div>
     </div>
   )
