@@ -89,7 +89,7 @@ export default function Traces() {
       </div>
 
       {/* Filters */}
-      <div className="flex flex-wrap items-end gap-4 bg-white rounded-lg border border-surface-200 shadow-card p-4">
+      <div className="flex flex-wrap items-end gap-4 bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4">
         <div className="flex flex-col gap-1">
           <label className="text-xs text-surface-500 font-medium">Search</label>
           <div className="relative">
@@ -302,7 +302,7 @@ function TraceTable({ traces, traceIdSearch, page, onPageChange, onSelect }: {
 
   return (
     <>
-      <div className="bg-white rounded-lg border border-surface-200 shadow-card overflow-hidden">
+      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -399,7 +399,7 @@ function SpanTable({ spans, traceIdSearch, page, onPageChange, onSelect }: {
 
   return (
     <>
-      <div className="bg-white rounded-lg border border-surface-200 shadow-card overflow-hidden">
+      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>

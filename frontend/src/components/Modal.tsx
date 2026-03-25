@@ -25,13 +25,13 @@ export default function Modal({ open, onClose, title, description, children, wid
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 bg-black/40 z-[200] data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out" />
         <Dialog.Content
-          className={`fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-[201] bg-white rounded-xl shadow-xl p-6 w-[calc(100%-2rem)] ${widthClasses[width]} max-h-[90vh] overflow-y-auto data-[state=open]:animate-scale-in data-[state=closed]:animate-fade-out focus:outline-none`}
+          className={`fixed left-1/2 top-1/2 -translate-x-1/2 -translate-y-1/2 z-[201] bg-[var(--color-card-bg,#ffffff)] rounded-xl shadow-xl p-6 w-[calc(100%-2rem)] ${widthClasses[width]} max-h-[90vh] overflow-y-auto data-[state=open]:animate-scale-in data-[state=closed]:animate-fade-out focus:outline-none`}
         >
           <div className="flex items-start justify-between mb-4">
             <div>
-              <Dialog.Title className="text-lg font-semibold text-surface-900">{title}</Dialog.Title>
+              <Dialog.Title className="text-lg font-semibold text-[var(--color-text-primary)]">{title}</Dialog.Title>
               {description && (
-                <Dialog.Description className="text-sm text-surface-500 mt-1">{description}</Dialog.Description>
+                <Dialog.Description className="text-sm text-[var(--color-text-secondary)] mt-1">{description}</Dialog.Description>
               )}
             </div>
             <Dialog.Close asChild>

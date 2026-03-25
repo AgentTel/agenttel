@@ -28,8 +28,8 @@ export default function Card({
   return (
     <div
       className={`
-        bg-white rounded-lg border ${border} shadow-card ${paddings[padding]}
-        ${hover ? 'hover:border-surface-200 transition-colors cursor-pointer' : ''}
+        bg-[var(--color-card-bg,#ffffff)] rounded-lg border ${border} shadow-card ${paddings[padding]}
+        ${hover ? 'hover:shadow-card-hover transition-all cursor-pointer' : ''}
         ${className}
       `}
     >
@@ -47,5 +47,5 @@ export function CardHeader({ children, className = '' }: { children: ReactNode; 
 }
 
 export function CardTitle({ children }: { children: ReactNode }) {
-  return <h3 className="font-medium text-surface-800">{children}</h3>
+  return <h3 className="font-medium text-[var(--color-text-primary)]">{children}</h3>
 }

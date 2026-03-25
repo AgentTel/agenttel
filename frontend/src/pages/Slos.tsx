@@ -241,7 +241,7 @@ export default function Slos() {
       {activeTab === 'active' && (
         <>
           {/* Filter Bar */}
-          <div className="bg-white rounded-lg border border-surface-200 shadow-card p-4 flex flex-wrap items-end gap-4">
+          <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4 flex flex-wrap items-end gap-4">
             <div className="flex flex-col gap-1">
               <label className="text-xs text-surface-500 font-medium">Search</label>
               <div className="relative">
@@ -291,7 +291,7 @@ export default function Slos() {
           ) : (
             <>
               {/* Table */}
-              <div className="bg-white rounded-lg border border-surface-200 shadow-card overflow-hidden">
+              <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card overflow-hidden">
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
@@ -464,7 +464,7 @@ function ProposalsTab({ proposals, serviceNames }: { proposals: SloProposalInfo[
   return (
     <div className="space-y-4">
       {/* Filter Bar */}
-      <div className="bg-white rounded-lg border border-surface-200 shadow-card p-4 flex flex-wrap items-end gap-4">
+      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4 flex flex-wrap items-end gap-4">
         <div className="flex flex-col gap-1">
           <label className="text-xs text-surface-500 font-medium">Search</label>
           <div className="relative">
@@ -538,7 +538,7 @@ function ProposalsTab({ proposals, serviceNames }: { proposals: SloProposalInfo[
       </div>
 
       {/* Proposals Table */}
-      <div className="bg-white rounded-lg border border-surface-200 shadow-card overflow-hidden">
+      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card overflow-hidden">
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>

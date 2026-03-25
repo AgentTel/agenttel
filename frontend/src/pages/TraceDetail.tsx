@@ -116,7 +116,7 @@ export default function TraceDetail() {
 
       {/* Call chain flow direction */}
       {callChain.length > 1 && (
-        <div className="bg-white rounded-lg border border-surface-200 shadow-card p-4">
+        <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4">
           <h3 className="text-xs text-surface-500 uppercase tracking-wider font-medium mb-3">
             Call Flow
           </h3>
@@ -147,7 +147,7 @@ export default function TraceDetail() {
 
       {/* Services involved */}
       {summary.services.length > 0 && (
-        <div className="bg-white rounded-lg border border-surface-200 shadow-card p-4">
+        <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4">
           <h3 className="text-xs text-surface-500 uppercase tracking-wider font-medium mb-3">
             Services Involved ({summary.services.length})
           </h3>
@@ -174,7 +174,7 @@ export default function TraceDetail() {
       )}
 
       {/* Waterfall chart */}
-      <div className="bg-white rounded-lg border border-surface-200 shadow-card p-4">
+      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4">
         <h3 className="text-xs text-surface-500 uppercase tracking-wider font-medium mb-4">
           Span Waterfall
         </h3>
@@ -182,7 +182,7 @@ export default function TraceDetail() {
       </div>
 
       {/* Span details table */}
-      <div className="bg-white rounded-lg border border-surface-200 shadow-card overflow-hidden">
+      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card overflow-hidden">
         <div className="px-4 py-3 border-b border-surface-200">
           <h3 className="text-xs text-surface-500 uppercase tracking-wider font-medium">
             All Spans ({spans.length})
@@ -318,7 +318,7 @@ function CallChainFlow({
 
 function SummaryCard({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
   return (
-    <div className="rounded-lg border border-surface-200 bg-white p-4">
+    <div className="rounded-lg border border-surface-200 bg-[var(--color-card-bg,#ffffff)] p-4">
       <p className="text-xs text-surface-600 mb-1">{label}</p>
       <p className={`text-lg font-semibold text-surface-800 ${mono ? 'font-mono text-sm' : ''}`}>{value}</p>
     </div>
