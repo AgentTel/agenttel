@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 
 export function useSlos(options?: { refetchInterval?: number }) {
@@ -11,6 +11,18 @@ export function useSloBudget(sloId: string) {
     queryFn: () => api.getSlobudget(sloId),
     enabled: !!sloId,
     refetchInterval: 30000,
+  })
+}
+
+export function useUpdateSlo() {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: ({ id, body }: { id: string; body: { target?: number; window_days?: number } }) =>
+      api.updateSlo(id, body),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['slos'] })
+      qc.invalidateQueries({ queryKey: ['slo-budget'] })
+    },
   })
 }
 
