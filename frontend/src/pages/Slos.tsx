@@ -1,14 +1,15 @@
-import { useState, useMemo, useEffect } from 'react'
+import { useState, useMemo, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient, useQueries } from '@tanstack/react-query'
 import { useSlos, useSloProposals, useServices, useService } from '../hooks'
-import { useAcceptProposal, useRejectProposal, useAcceptAllProposals } from '../hooks'
+import { useAcceptProposal, useRejectProposal, useAcceptAllProposals, useUpdateProposal } from '../hooks'
 import { PageHeader, StatusBadge, EmptyState, Spinner, BudgetBar, SmallSpinner, Modal } from '../components'
+import { SloImpactCalculator } from '../components/SloImpactCalculator'
 import { burnRateColor } from '../lib/design-tokens'
 import { toast } from 'sonner'
 import { api } from '../api/client'
 import AgentMarkdown from '../components/AgentMarkdown'
-import { Search, ChevronUp, ChevronDown, ChevronRight, Check, X, Info } from 'lucide-react'
+import { Search, ChevronUp, ChevronDown, ChevronRight, Check, X, Info, SlidersHorizontal } from 'lucide-react'
 import type { SloProposalInfo } from '../api/client'
 
 type SortDir = 'asc' | 'desc'
@@ -418,6 +419,7 @@ export default function Slos() {
 function ProposalsTab({ proposals, serviceNames }: { proposals: SloProposalInfo[]; serviceNames: string[] }) {
   const acceptProposal = useAcceptProposal()
   const rejectProposal = useRejectProposal()
+  const updateProposal = useUpdateProposal()
   const acceptAll = useAcceptAllProposals()
   const [expandedId, setExpandedId] = useState<string | null>(null)
 
@@ -571,6 +573,21 @@ function ProposalsTab({ proposals, serviceNames }: { proposals: SloProposalInfo[
                         onError: (err) => toast.error(`Failed: ${err instanceof Error ? err.message : 'Unknown error'}`),
                       })
                     }}
+                    onModifyAndAccept={(newTarget: number) => {
+                      updateProposal.mutate(
+                        { proposalId: p.id, proposed_target: newTarget },
+                        {
+                          onSuccess: () => {
+                            acceptProposal.mutate(p.id, {
+                              onSuccess: () => toast.success(`Modified target and accepted: ${p.service_name}/${p.operation_name}`),
+                              onError: (err) => toast.error(`Accept failed: ${err instanceof Error ? err.message : 'Unknown error'}`),
+                            })
+                          },
+                          onError: (err) => toast.error(`Update failed: ${err instanceof Error ? err.message : 'Unknown error'}`),
+                        },
+                      )
+                    }}
+                    isModifying={updateProposal.isPending || acceptProposal.isPending}
                   />
                 )
               })}
@@ -615,14 +632,52 @@ function ProposalsTab({ proposals, serviceNames }: { proposals: SloProposalInfo[
   )
 }
 
-function ProposalRow({ proposal, isExpanded, onToggle, onAccept, onReject }: {
+function ProposalRow({ proposal, isExpanded, onToggle, onAccept, onReject, onModifyAndAccept, isModifying }: {
   proposal: SloProposalInfo
   isExpanded: boolean
   onToggle: () => void
   onAccept: () => void
   onReject: () => void
+  onModifyAndAccept: (newTarget: number) => void
+  isModifying: boolean
 }) {
   const isPending = proposal.status === 'pending'
+  const [showModify, setShowModify] = useState(false)
+
+  // Default window for proposals (not on the SloProposalInfo type)
+  const windowDays = 30
+
+  // Modified target state: for availability, stored as percentage (e.g. 99.9); for latency, as ms
+  const originalDisplay = proposal.slo_type === 'availability'
+    ? proposal.proposed_target * 100
+    : proposal.proposed_target
+  const [modifiedValue, setModifiedValue] = useState<number>(originalDisplay)
+
+  // Reset modified value when proposal changes or modify panel opens
+  useEffect(() => {
+    setModifiedValue(originalDisplay)
+  }, [originalDisplay, showModify])
+
+  // Compute the normalized target (0-1 for availability, ms for latency)
+  const modifiedTarget = proposal.slo_type === 'availability'
+    ? modifiedValue / 100
+    : modifiedValue
+
+  // Check if user has changed the target
+  const isModified = Math.abs(modifiedTarget - proposal.proposed_target) > 1e-8
+
+  // Compute impact for modified target (used in the modify panel)
+  const modifiedAllowedDowntime = proposal.slo_type === 'availability'
+    ? (1 - modifiedTarget) * windowDays * 24 * 60
+    : 0
+  const originalAllowedDowntime = proposal.slo_type === 'availability'
+    ? (1 - proposal.proposed_target) * windowDays * 24 * 60
+    : 0
+
+  const handleSaveAndAccept = useCallback(() => {
+    onModifyAndAccept(modifiedTarget)
+    setShowModify(false)
+  }, [modifiedTarget, onModifyAndAccept])
 
   return (
     <>
@@ -677,10 +732,43 @@ function ProposalRow({ proposal, isExpanded, onToggle, onAccept, onReject }: {
       {isExpanded && isPending && (
         <tr>
           <td colSpan={5} className="px-0 py-0">
-            <div className="bg-surface-50 px-8 py-4 border-b border-surface-200">
-              <p className="text-xs text-surface-500 uppercase font-medium mb-2">Agent Reasoning</p>
-              <AgentMarkdown>{proposal.reasoning}</AgentMarkdown>
-              <div className="flex gap-4 mt-3 text-xs text-surface-500">
+            <div className="bg-surface-50 px-8 py-4 border-b border-surface-200 space-y-5">
+              {/* Agent Reasoning */}
+              <div>
+                <p className="text-xs text-surface-500 uppercase font-medium mb-2">Agent Reasoning</p>
+                <AgentMarkdown>{proposal.reasoning}</AgentMarkdown>
+              </div>
+
+              {/* What This Means -- SLO Impact Calculator */}
+              <div className="border-t border-surface-200 pt-4">
+                <SloImpactCalculator
+                  sloType={proposal.slo_type as 'availability' | 'latency'}
+                  proposedTarget={proposal.proposed_target}
+                  observedBaseline={proposal.observed_baseline}
+                  windowDays={windowDays}
+                  headroomPct={proposal.headroom_pct}
+                />
+              </div>
+
+              {/* Budget Math Calculation */}
+              <div className="border-t border-surface-200 pt-4">
+                <h4 className="text-sm font-semibold text-surface-900 mb-3">Budget Math</h4>
+                {proposal.slo_type === 'availability' ? (
+                  <AvailabilityBudgetMath
+                    target={proposal.proposed_target}
+                    baseline={proposal.observed_baseline}
+                    windowDays={windowDays}
+                  />
+                ) : (
+                  <LatencyBudgetMath
+                    target={proposal.proposed_target}
+                    baseline={proposal.observed_baseline}
+                  />
+                )}
+              </div>
+
+              {/* Details row */}
+              <div className="flex gap-4 text-xs text-surface-500 border-t border-surface-200 pt-3">
                 <span>Baseline: {proposal.slo_type === 'availability'
                   ? `${(proposal.observed_baseline * 100).toFixed(2)}%`
                   : `${proposal.observed_baseline.toFixed(0)}ms`}
@@ -688,11 +776,242 @@ function ProposalRow({ proposal, isExpanded, onToggle, onAccept, onReject }: {
                 <span>Headroom: {proposal.headroom_pct.toFixed(1)}%</span>
                 <span>Agent: {proposal.agent_id}</span>
               </div>
+
+              {/* Modify Target inline editor */}
+              {showModify && (
+                <div className="border border-primary-200 rounded-lg bg-[var(--color-card-bg,#ffffff)] p-4 space-y-3">
+                  <h4 className="text-sm font-semibold text-surface-900 flex items-center gap-2">
+                    <SlidersHorizontal className="w-4 h-4 text-primary-600" />
+                    Modify Target
+                  </h4>
+
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                      <label className="text-xs font-medium text-surface-600 block mb-1">
+                        Original proposal
+                      </label>
+                      <p className="text-sm font-mono tabular-nums text-surface-500">
+                        {proposal.slo_type === 'availability'
+                          ? `${(proposal.proposed_target * 100).toFixed(2)}%`
+                          : `${proposal.proposed_target}ms`}
+                      </p>
+                    </div>
+                    <div>
+                      <label className="text-xs font-medium text-surface-600 block mb-1">
+                        New target
+                      </label>
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          value={modifiedValue}
+                          onChange={(e) => setModifiedValue(parseFloat(e.target.value) || 0)}
+                          step={proposal.slo_type === 'availability' ? '0.01' : '10'}
+                          min={proposal.slo_type === 'availability' ? '90' : '10'}
+                          max={proposal.slo_type === 'availability' ? '99.999' : '10000'}
+                          className="bg-surface-50 border border-surface-200 rounded-md px-3 py-1.5 text-sm font-mono tabular-nums text-surface-700 w-32 focus:outline-none focus:border-primary-500 focus:ring-1 focus:ring-primary-500"
+                        />
+                        <span className="text-xs text-surface-500">
+                          {proposal.slo_type === 'availability' ? '%' : 'ms'}
+                        </span>
+                      </div>
+                      {proposal.slo_type === 'availability' && (
+                        <input
+                          type="range"
+                          value={modifiedValue}
+                          onChange={(e) => setModifiedValue(parseFloat(e.target.value))}
+                          min={99}
+                          max={99.999}
+                          step={0.001}
+                          className="w-full mt-2 accent-primary-600"
+                        />
+                      )}
+                    </div>
+                  </div>
+
+                  {/* Real-time impact of modified target */}
+                  {isModified && (
+                    <div className="bg-surface-50 rounded-md p-3 space-y-2">
+                      <p className="text-xs font-medium text-surface-600 uppercase">Impact of Change</p>
+                      {proposal.slo_type === 'availability' ? (
+                        <div className="text-sm text-surface-700 space-y-1">
+                          <p>
+                            Allowed downtime changes from{' '}
+                            <span className="font-mono tabular-nums font-medium">{originalAllowedDowntime.toFixed(1)} min</span>
+                            {' '}to{' '}
+                            <span className="font-mono tabular-nums font-medium">{modifiedAllowedDowntime.toFixed(1)} min</span>
+                            {' '}per {windowDays} days
+                          </p>
+                          <p className="text-xs text-surface-500">
+                            Error budget: {((1 - modifiedTarget) * 100).toFixed(3)}%
+                            {' = '}
+                            {modifiedAllowedDowntime.toFixed(1)} min/month
+                          </p>
+                        </div>
+                      ) : (
+                        <div className="text-sm text-surface-700">
+                          <p>
+                            P99 threshold changes from{' '}
+                            <span className="font-mono tabular-nums font-medium">{proposal.proposed_target}ms</span>
+                            {' '}to{' '}
+                            <span className="font-mono tabular-nums font-medium">{modifiedValue}ms</span>
+                          </p>
+                          <p className="text-xs text-surface-500 mt-1">
+                            Headroom: {(modifiedValue - proposal.observed_baseline).toFixed(0)}ms
+                            ({modifiedValue > 0 ? ((modifiedValue - proposal.observed_baseline) / modifiedValue * 100).toFixed(0) : 0}%)
+                          </p>
+                        </div>
+                      )}
+
+                      {/* Live preview of comfort level for modified target */}
+                      <div className="mt-2">
+                        <SloImpactCalculator
+                          sloType={proposal.slo_type as 'availability' | 'latency'}
+                          proposedTarget={modifiedTarget}
+                          observedBaseline={proposal.observed_baseline}
+                          windowDays={windowDays}
+                          headroomPct={proposal.headroom_pct}
+                          className="text-xs"
+                        />
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="flex items-center gap-2 pt-1">
+                    <button
+                      onClick={handleSaveAndAccept}
+                      disabled={!isModified || isModifying}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-primary-600 text-white hover:bg-primary-500 disabled:opacity-40 disabled:cursor-not-allowed transition-colors"
+                    >
+                      {isModifying && <SmallSpinner className="text-white" />}
+                      Save &amp; Accept
+                    </button>
+                    <button
+                      onClick={() => { setShowModify(false); setModifiedValue(originalDisplay) }}
+                      className="px-3 py-1.5 text-xs font-medium rounded-md border border-surface-200 text-surface-600 hover:bg-surface-100 transition-colors"
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {/* Action buttons row */}
+              <div className="flex items-center gap-2 border-t border-surface-200 pt-3">
+                <button
+                  onClick={onAccept}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-green-600 text-white hover:bg-green-500 transition-colors"
+                >
+                  <Check className="w-3.5 h-3.5" /> Accept
+                </button>
+                {!showModify && (
+                  <button
+                    onClick={(e) => { e.stopPropagation(); setShowModify(true) }}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-primary-50 text-primary-700 border border-primary-200 hover:bg-primary-100 transition-colors"
+                  >
+                    <SlidersHorizontal className="w-3.5 h-3.5" /> Modify Target
+                  </button>
+                )}
+                <button
+                  onClick={onReject}
+                  className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium rounded-md bg-red-50 text-red-700 border border-red-200 hover:bg-red-100 transition-colors"
+                >
+                  <X className="w-3.5 h-3.5" /> Reject
+                </button>
+              </div>
             </div>
           </td>
         </tr>
       )}
     </>
+  )
+}
+
+/* ---------- Budget Math sub-components ---------- */
+
+function AvailabilityBudgetMath({ target, baseline, windowDays }: {
+  target: number
+  baseline: number
+  windowDays: number
+}) {
+  const errorBudgetPct = (1 - target) * 100
+  const allowedDowntime = (1 - target) * windowDays * 24 * 60
+  const currentErrorRate = (1 - baseline) * 100
+  const allowedBurnRate = 1
+  const currentBurnRate = target > 0 && target < 1
+    ? currentErrorRate / errorBudgetPct
+    : 0
+  const daysUntilExhaustion = currentBurnRate > 0
+    ? (windowDays / currentBurnRate)
+    : Infinity
+
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-md border border-surface-100 p-3">
+        <p className="text-xs text-surface-500 mb-1">Error Budget</p>
+        <p className="text-sm font-mono tabular-nums text-surface-800">
+          {errorBudgetPct.toFixed(3)}%
+        </p>
+        <p className="text-xs text-surface-500 mt-0.5">
+          = {allowedDowntime.toFixed(1)} min / {windowDays}d
+        </p>
+      </div>
+      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-md border border-surface-100 p-3">
+        <p className="text-xs text-surface-500 mb-1">Burn Rate</p>
+        <p className="text-sm font-mono tabular-nums text-surface-800">
+          Current: <span className={currentBurnRate > 1 ? 'text-red-600 font-bold' : 'text-green-600 font-bold'}>
+            {currentBurnRate.toFixed(2)}x
+          </span>
+        </p>
+        <p className="text-xs text-surface-500 mt-0.5">
+          Allowed: {allowedBurnRate.toFixed(1)}x
+        </p>
+      </div>
+      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-md border border-surface-100 p-3">
+        <p className="text-xs text-surface-500 mb-1">Budget Exhaustion</p>
+        <p className="text-sm font-mono tabular-nums text-surface-800">
+          {daysUntilExhaustion === Infinity
+            ? 'No burn'
+            : daysUntilExhaustion > windowDays
+              ? `${windowDays}+ days`
+              : `${daysUntilExhaustion.toFixed(0)} days`}
+        </p>
+        <p className="text-xs text-surface-500 mt-0.5">
+          at current error rate
+        </p>
+      </div>
+    </div>
+  )
+}
+
+function LatencyBudgetMath({ target, baseline }: {
+  target: number
+  baseline: number
+}) {
+  const headroomMs = target - baseline
+  const headroomPct = target > 0 ? (headroomMs / target) * 100 : 0
+
+  return (
+    <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-md border border-surface-100 p-3">
+        <p className="text-xs text-surface-500 mb-1">P99 Target</p>
+        <p className="text-sm font-mono tabular-nums text-surface-800">{target}ms</p>
+        <p className="text-xs text-surface-500 mt-0.5">99% of requests under this</p>
+      </div>
+      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-md border border-surface-100 p-3">
+        <p className="text-xs text-surface-500 mb-1">Current P99</p>
+        <p className="text-sm font-mono tabular-nums text-surface-800">{baseline.toFixed(0)}ms</p>
+        <p className="text-xs text-surface-500 mt-0.5">observed baseline</p>
+      </div>
+      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-md border border-surface-100 p-3">
+        <p className="text-xs text-surface-500 mb-1">Headroom</p>
+        <p className={`text-sm font-mono tabular-nums font-bold ${headroomMs > 0 ? 'text-green-600' : 'text-red-600'}`}>
+          {headroomMs.toFixed(0)}ms ({headroomPct.toFixed(0)}%)
+        </p>
+        <p className="text-xs text-surface-500 mt-0.5">
+          {headroomMs > 0 ? 'within budget' : 'exceeds target'}
+        </p>
+      </div>
+    </div>
   )
 }
 

@@ -105,19 +105,17 @@ function FeedContent() {
         count={visibleHandled.length}
         colorClass="text-green-600"
         emptyState={<FeedEmptyState variant="no-handled" />}
-        showAllLabel={
-          !handledForYouExpanded && visibleHandled.length > 3
-            ? `Show all (${visibleHandled.length})`
-            : undefined
-        }
       >
         {renderCards(handledToShow, true)}
-        {!handledForYouExpanded && visibleHandled.length > 3 && (
+        {visibleHandled.length > 3 && (
           <button
-            onClick={() => setHandledForYouExpanded(true)}
-            className="text-xs text-primary-600 hover:text-primary-800 flex items-center gap-1 mx-auto pt-1"
+            onClick={() => setHandledForYouExpanded(!handledForYouExpanded)}
+            className="text-xs text-primary-600 hover:text-primary-700 flex items-center gap-1 mx-auto pt-2 transition-colors"
           >
-            Show all ({visibleHandled.length}) &darr;
+            {handledForYouExpanded
+              ? 'Show less'
+              : `Show all (${visibleHandled.length})`}
+            <span className={handledForYouExpanded ? 'rotate-180 inline-block' : 'inline-block'}>&darr;</span>
           </button>
         )}
       </FeedSection>
