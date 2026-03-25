@@ -2,17 +2,96 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ─── Theme Color Tokens ─── */
+
+:root {
+  /* Surface (backgrounds, borders) */
+  --color-bg-primary: #ffffff;
+  --color-bg-secondary: #f9fafb;
+  --color-bg-tertiary: #f3f4f6;
+  --color-bg-inset: #e5e7eb;
+  --color-border-primary: #e5e7eb;
+  --color-border-secondary: #d1d5db;
+
+  /* Text */
+  --color-text-primary: #111827;
+  --color-text-secondary: #4b5563;
+  --color-text-tertiary: #9ca3af;
+
+  /* Cards & Surfaces */
+  --color-card-bg: #ffffff;
+  --color-card-border: #e5e7eb;
+  --color-card-hover: #f9fafb;
+
+  /* Sidebar */
+  --color-sidebar-bg: #ffffff;
+  --color-sidebar-border: #e5e7eb;
+  --color-sidebar-item-hover: #f3f4f6;
+  --color-sidebar-item-active-bg: #eef2ff;
+  --color-sidebar-item-active-text: #4338ca;
+
+  /* Code/Terminal */
+  --color-code-bg: #1f2937;
+  --color-code-text: #d1d5db;
+}
+
+.dark {
+  --color-bg-primary: #0f1117;
+  --color-bg-secondary: #161922;
+  --color-bg-tertiary: #1e2130;
+  --color-bg-inset: #262a3a;
+  --color-border-primary: #2a2e3e;
+  --color-border-secondary: #363b50;
+
+  --color-text-primary: #e5e7eb;
+  --color-text-secondary: #9ca3af;
+  --color-text-tertiary: #6b7280;
+
+  --color-card-bg: #161922;
+  --color-card-border: #2a2e3e;
+  --color-card-hover: #1e2130;
+
+  --color-sidebar-bg: #0f1117;
+  --color-sidebar-border: #2a2e3e;
+  --color-sidebar-item-hover: #1e2130;
+  --color-sidebar-item-active-bg: #1e1b4b;
+  --color-sidebar-item-active-text: #818cf8;
+
+  --color-code-bg: #0d1117;
+  --color-code-text: #c9d1d9;
+}
+
+/* ─── Dark Mode Severity Variants ─── */
+
+.dark .severity-critical { --badge-bg: rgba(239, 68, 68, 0.15); --badge-text: #fca5a5; --badge-border: rgba(239, 68, 68, 0.3); }
+.dark .severity-high { --badge-bg: rgba(249, 115, 22, 0.15); --badge-text: #fdba74; --badge-border: rgba(249, 115, 22, 0.3); }
+.dark .severity-medium { --badge-bg: rgba(245, 158, 11, 0.15); --badge-text: #fcd34d; --badge-border: rgba(245, 158, 11, 0.3); }
+.dark .severity-low { --badge-bg: rgba(59, 130, 246, 0.15); --badge-text: #93c5fd; --badge-border: rgba(59, 130, 246, 0.3); }
+.dark .severity-info { --badge-bg: rgba(107, 114, 128, 0.15); --badge-text: #d1d5db; --badge-border: rgba(107, 114, 128, 0.3); }
+
+/* ─── Base Styles ─── */
+
 body {
   margin: 0;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
-  background-color: #f8f9fa;
-  color: #202124;
+  background-color: var(--color-bg-primary);
+  color: var(--color-text-primary);
 }
 
 /* Sidebar content offset — reset to zero on mobile where sidebar is an overlay */
 @media (max-width: 767px) {
   .sidebar-content {
     margin-left: 0 !important;
+  }
+}
+
+/* ─── Reduced Motion ─── */
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }
