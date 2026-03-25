@@ -59,8 +59,8 @@ function FeedContent() {
   const visibleHandled = feedData.handledForYou.filter(c => !isCardDismissed(c.id))
   const handledToShow = handledForYouExpanded ? visibleHandled : visibleHandled.slice(0, 3)
 
-  const renderCards = (cards: FeedCardData[]) =>
-    cards.map(card => <FeedCard key={card.id} card={card} onAction={handleAction} />)
+  const renderCards = (cards: FeedCardData[], isHandled?: boolean) =>
+    cards.map(card => <FeedCard key={card.id} card={card} onAction={handleAction} isHandled={isHandled} />)
 
   return (
     <div className="space-y-0">
@@ -111,7 +111,7 @@ function FeedContent() {
             : undefined
         }
       >
-        {renderCards(handledToShow)}
+        {renderCards(handledToShow, true)}
         {!handledForYouExpanded && visibleHandled.length > 3 && (
           <button
             onClick={() => setHandledForYouExpanded(true)}

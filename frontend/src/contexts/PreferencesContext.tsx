@@ -1,6 +1,6 @@
 import { createContext, useCallback, useContext, useMemo, useState, type ReactNode } from 'react'
 
-export type Density = 'comfortable' | 'compact'
+export type Density = 'compact' | 'comfortable' | 'spacious'
 export type DateFormat = 'relative' | 'absolute' | 'iso'
 
 export interface Preferences {
