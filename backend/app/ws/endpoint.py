@@ -1,4 +1,4 @@
-"""WebSocket endpoint at /ws/events."""
+"""WebSocket endpoints at /ws/events and /ws/notifications."""
 
 from __future__ import annotations
 
@@ -15,6 +15,9 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 PING_INTERVAL_SECONDS = 30
+
+# Notification WebSocket client tracking
+_notification_clients: set[WebSocket] = set()
 
 
 def _verify_ws_token(token: str) -> str | None:
@@ -68,3 +71,54 @@ async def ws_events(ws: WebSocket) -> None:
         logger.debug("WebSocket error", exc_info=True)
     finally:
         event_bus.disconnect(ws)
+
+
+@router.websocket("/ws/notifications")
+async def ws_notifications(ws: WebSocket) -> None:
+    """WebSocket endpoint for real-time notification delivery.
+
+    Clients connect here to receive push notifications (inbox alerts,
+    agent action summaries, incident updates) without polling.
+    """
+    tenant_id = "default"
+
+    if settings.auth_enabled:
+        token = ws.query_params.get("token")
+        if not token:
+            await ws.close(code=4001, reason="Authentication required")
+            return
+        tid = _verify_ws_token(token)
+        if tid is None:
+            await ws.close(code=4001, reason="Invalid or expired token")
+            return
+        tenant_id = tid
+
+    await ws.accept()
+    _notification_clients.add(ws)
+
+    try:
+        while True:
+            try:
+                await asyncio.wait_for(
+                    ws.receive_text(), timeout=PING_INTERVAL_SECONDS
+                )
+            except asyncio.TimeoutError:
+                await ws.send_json({"type": "ping"})
+    except WebSocketDisconnect:
+        pass
+    except Exception:
+        logger.debug("Notification WebSocket error", exc_info=True)
+    finally:
+        _notification_clients.discard(ws)
+
+
+async def broadcast_notification(payload: dict) -> None:
+    """Broadcast a notification to all connected notification WebSocket clients."""
+    dead: list[WebSocket] = []
+    for ws in _notification_clients:
+        try:
+            await ws.send_json(payload)
+        except Exception:
+            dead.append(ws)
+    for ws in dead:
+        _notification_clients.discard(ws)
