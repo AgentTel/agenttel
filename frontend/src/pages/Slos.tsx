@@ -9,8 +9,8 @@ import { burnRateColor } from '../lib/design-tokens'
 import { toast } from 'sonner'
 import { api } from '../api/client'
 import AgentMarkdown from '../components/AgentMarkdown'
-import { Search, ChevronUp, ChevronDown, ChevronRight, Check, X, Info, SlidersHorizontal } from 'lucide-react'
-import type { SloProposalInfo } from '../api/client'
+import { Search, ChevronUp, ChevronDown, ChevronRight, Check, X, Info, SlidersHorizontal, AlertTriangle } from 'lucide-react'
+import type { SloProposalInfo, SloInfo } from '../api/client'
 
 type SortDir = 'asc' | 'desc'
 type SloSortKey = 'name' | 'service' | 'type' | 'target' | 'budget' | 'burn_rate' | 'window'
@@ -324,53 +324,19 @@ export default function Slos() {
                     <tbody>
                       {paginated.map(slo => {
                         const budget = budgetMap.get(slo.id)
+                        const isBurning = budget && budget.burn_rate > 1.0
+                        const exhaustionHours = isBurning && budget.budget_remaining > 0
+                          ? (budget.budget_remaining * 100) / budget.burn_rate
+                          : 0
                         return (
-                          <tr key={slo.id} onClick={() => navigate(`/slos/${slo.id}`)} className="border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer transition-colors">
-                            <td className="px-4 py-3">
-                              <div>
-                                <span className="font-medium text-surface-800">{slo.name}</span>
-                                {slo.operation_name && (
-                                  <p className="text-xs text-surface-500">{slo.operation_name}</p>
-                                )}
-                              </div>
-                            </td>
-                            <td className="px-4 py-3 text-surface-700">{slo.service_name}</td>
-                            <td className="px-4 py-3">
-                              <StatusBadge
-                                variant={slo.slo_type === 'availability' ? 'availability' : 'latency'}
-                                label={slo.slo_type}
-                              />
-                            </td>
-                            <td className="px-4 py-3 text-right text-surface-800 font-medium">
-                              {slo.slo_type === 'availability'
-                                ? `${(slo.target * 100).toFixed(2)}%`
-                                : `${slo.target}ms`}
-                            </td>
-                            <td className="px-4 py-3">
-                              {budget ? (
-                                <div className="flex items-center gap-2 min-w-[160px]">
-                                  <span className="text-xs font-medium text-surface-700 w-10 shrink-0">
-                                    {(budget.budget_remaining * 100).toFixed(1)}%
-                                  </span>
-                                  <div className="w-[120px]">
-                                    <BudgetBar remaining={budget.budget_remaining} burnRate={budget.burn_rate} showLabel={false} />
-                                  </div>
-                                </div>
-                              ) : (
-                                <span className="text-xs text-surface-400">&mdash;</span>
-                              )}
-                            </td>
-                            <td className="px-4 py-3 text-right">
-                              {budget ? (
-                                <span className="font-bold" style={{ color: burnRateColor(budget.burn_rate) }}>
-                                  {budget.burn_rate.toFixed(2)}x
-                                </span>
-                              ) : (
-                                <span className="text-surface-400">&mdash;</span>
-                              )}
-                            </td>
-                            <td className="px-4 py-3 text-right text-surface-700">{slo.window_days}d</td>
-                          </tr>
+                          <SloRowWithInsight
+                            key={slo.id}
+                            slo={slo}
+                            budget={budget}
+                            isBurning={!!isBurning}
+                            exhaustionHours={exhaustionHours}
+                            onNavigate={() => navigate(`/slos/${slo.id}`)}
+                          />
                         )
                       })}
                     </tbody>
@@ -412,6 +378,96 @@ export default function Slos() {
         <ProposalsTab proposals={proposals.data ?? []} serviceNames={serviceNames} />
       )}
     </div>
+  )
+}
+
+/* ---------- SLO Row with Burning Insight ---------- */
+
+function SloRowWithInsight({
+  slo,
+  budget,
+  isBurning,
+  exhaustionHours,
+  onNavigate,
+}: {
+  slo: SloInfo
+  budget: { budget_remaining: number; burn_rate: number } | undefined
+  isBurning: boolean
+  exhaustionHours: number
+  onNavigate: () => void
+}) {
+  const exhaustionLabel = exhaustionHours <= 0
+    ? 'Budget exhausted'
+    : exhaustionHours < 1
+      ? `Budget exhaustion in ~${Math.round(exhaustionHours * 60)}m at current burn rate`
+      : exhaustionHours < 48
+        ? `Budget exhaustion in ~${Math.round(exhaustionHours)}h at current burn rate`
+        : `Budget exhaustion in ~${Math.round(exhaustionHours / 24)}d at current burn rate`
+
+  return (
+    <>
+      <tr onClick={onNavigate} className="border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer transition-colors">
+        <td className="px-4 py-3">
+          <div>
+            <span className="font-medium text-surface-800">{slo.name}</span>
+            {slo.operation_name && (
+              <p className="text-xs text-surface-500">{slo.operation_name}</p>
+            )}
+          </div>
+        </td>
+        <td className="px-4 py-3 text-surface-700">{slo.service_name}</td>
+        <td className="px-4 py-3">
+          <StatusBadge
+            variant={slo.slo_type === 'availability' ? 'availability' : 'latency'}
+            label={slo.slo_type}
+          />
+        </td>
+        <td className="px-4 py-3 text-right text-surface-800 font-medium">
+          {slo.slo_type === 'availability'
+            ? `${(slo.target * 100).toFixed(2)}%`
+            : `${slo.target}ms`}
+        </td>
+        <td className="px-4 py-3">
+          {budget ? (
+            <div className="flex items-center gap-2 min-w-[160px]">
+              <span className="text-xs font-medium text-surface-700 w-10 shrink-0">
+                {(budget.budget_remaining * 100).toFixed(1)}%
+              </span>
+              <div className="w-[120px]">
+                <BudgetBar remaining={budget.budget_remaining} burnRate={budget.burn_rate} showLabel={false} />
+              </div>
+            </div>
+          ) : (
+            <span className="text-xs text-surface-400">&mdash;</span>
+          )}
+        </td>
+        <td className="px-4 py-3 text-right">
+          {budget ? (
+            <span className="font-bold" style={{ color: burnRateColor(budget.burn_rate) }}>
+              {budget.burn_rate.toFixed(2)}x
+            </span>
+          ) : (
+            <span className="text-surface-400">&mdash;</span>
+          )}
+        </td>
+        <td className="px-4 py-3 text-right text-surface-700">{slo.window_days}d</td>
+      </tr>
+      {isBurning && (
+        <tr className="border-b border-surface-100">
+          <td colSpan={7} className="px-4 py-1.5">
+            <div className="flex items-center gap-1.5 text-xs text-amber-700">
+              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+              <span>
+                <span className="font-medium">SLO Agent:</span>
+                {' "'}
+                {exhaustionLabel}
+                {'"'}
+              </span>
+            </div>
+          </td>
+        </tr>
+      )}
+    </>
   )
 }
 
