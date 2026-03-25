@@ -1,8 +1,10 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useTrace } from '../hooks/useTraces'
 import { PageHeader, Spinner, StatusBadge } from '../components'
 import WaterfallChart from '../components/WaterfallChart'
+import { SpanDetailPanel } from '../components/SpanDetailPanel'
+import type { SpanDetail } from '../components/SpanDetailPanel'
 import type { SpanInfo } from '../api/client'
 import { ChevronLeft, ArrowRight, Link as LinkIcon } from 'lucide-react'
 
@@ -82,6 +84,30 @@ export default function TraceDetail() {
   // Check for correlated backend trace via span attributes
   const correlatedTraceId = findCorrelatedBackendTraceId(spans)
   const callChain = summary.call_chain ?? []
+
+  const [selectedSpan, setSelectedSpan] = useState<SpanDetail | null>(null)
+
+  function handleSpanClick(span: SpanInfo) {
+    const raw = span as unknown as Record<string, unknown>
+    const detail: SpanDetail = {
+      span_id: span.span_id ?? span.id ?? '',
+      trace_id: span.trace_id ?? traceId ?? '',
+      parent_span_id: span.parent_span_id ?? null,
+      service_name: span.service_name,
+      operation_name: span.operation_name,
+      span_kind: (span.span_kind as SpanDetail['span_kind']) || 'INTERNAL',
+      start_time: span.start_time ?? '',
+      end_time: span.end_time ?? '',
+      duration_ms: span.duration_ms ?? 0,
+      status_code: span.status_code ?? 0,
+      status_message: (raw.status_message as string) ?? '',
+      attributes: (span.attributes as Record<string, string | number | boolean>) ?? {},
+      events: (span.events as SpanDetail['events']) ?? [],
+      resource_attributes: (raw.resource_attributes as Record<string, string>) ?? {},
+      links: (raw.links as SpanDetail['links']) ?? [],
+    }
+    setSelectedSpan(detail)
+  }
 
   return (
     <div className="space-y-6">
@@ -206,9 +232,10 @@ export default function TraceDetail() {
                 return (
                   <tr
                     key={span.span_id ?? span.id}
-                    className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 ${
+                    onClick={() => handleSpanClick(span)}
+                    className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer ${
                       isError ? 'bg-red-50/50' : ''
-                    }`}
+                    } ${(span.span_id ?? span.id) === selectedSpan?.span_id ? 'bg-primary-50' : ''}`}
                   >
                     <td className="px-4 py-2.5">
                       <div className="flex items-center gap-1.5">
@@ -236,6 +263,12 @@ export default function TraceDetail() {
           </table>
         </div>
       </div>
+
+      <SpanDetailPanel
+        span={selectedSpan}
+        onClose={() => setSelectedSpan(null)}
+        traceStartTime={spans[0]?.start_time}
+      />
     </div>
   )
 }

@@ -1,5 +1,5 @@
 import { useState, useMemo, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useTraces, useSlowTraces, useErrorTraces } from '../hooks/useTraces'
 import { useServices } from '../hooks'
 import { PageHeader, EmptyState, Spinner, StatusBadge } from '../components'
@@ -9,16 +9,17 @@ import { ArrowRight, AlertTriangle, Search } from 'lucide-react'
 
 type TabKey = 'all' | 'slow' | 'errors'
 
-const ROWS_PER_PAGE = 20
+const ROWS_PER_PAGE = 30
 
 export default function Traces() {
   const navigate = useNavigate()
-  const [activeTab, setActiveTab] = useState<TabKey>('all')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [activeTab, setActiveTab] = useState<TabKey>(searchParams.get('tab') as TabKey || 'all')
 
   // Filter state
-  const [serviceName, setServiceName] = useState<string>('')
-  const [traceIdSearch, setTraceIdSearch] = useState<string>('')
-  const [minDuration, setMinDuration] = useState<number>(1000)
+  const [serviceName, setServiceName] = useState<string>(searchParams.get('service') || '')
+  const [traceIdSearch, setTraceIdSearch] = useState<string>(searchParams.get('trace_id') || '')
+  const [minDuration, setMinDuration] = useState<number>(Number(searchParams.get('min_duration')) || 1000)
   const [limit, setLimit] = useState<number>(50)
 
   // Pagination
@@ -44,6 +45,16 @@ export default function Traces() {
 
   // Reset page on tab/filter change
   useEffect(() => { setPage(0) }, [activeTab, serviceName, traceIdSearch, minDuration])
+
+  // Sync state to URL params
+  useEffect(() => {
+    const params: Record<string, string> = {}
+    if (activeTab !== 'all') params.tab = activeTab
+    if (serviceName) params.service = serviceName
+    if (traceIdSearch) params.trace_id = traceIdSearch
+    if (activeTab === 'slow' && minDuration !== 1000) params.min_duration = String(minDuration)
+    setSearchParams(params, { replace: true })
+  }, [activeTab, serviceName, traceIdSearch, minDuration, setSearchParams])
 
   const tabs: { key: TabKey; label: string; count?: number }[] = [
     { key: 'all', label: 'All Traces', count: allTraces.data?.length },

@@ -7,6 +7,7 @@ interface Props {
   color?: string
   trend?: 'up' | 'down' | 'flat'
   trendLabel?: string
+  trendDirection?: 'up-is-good' | 'up-is-bad'
   accent?: 'blue' | 'green' | 'red' | 'amber' | 'purple'
 }
 
@@ -16,9 +17,15 @@ const trendIcons = {
   flat: <Minus className="w-3.5 h-3.5" />,
 }
 
-const trendColors = {
+const trendColorsUpIsBad = {
   up: 'text-red-700',
   down: 'text-green-700',
+  flat: 'text-surface-500',
+}
+
+const trendColorsUpIsGood = {
+  up: 'text-green-700',
+  down: 'text-red-700',
   flat: 'text-surface-500',
 }
 
@@ -30,7 +37,8 @@ const accentStyles = {
   purple: 'border-l-purple-500 bg-purple-50/40',
 }
 
-export default function MetricCard({ label, value, subtitle, color, trend, trendLabel, accent }: Props) {
+export default function MetricCard({ label, value, subtitle, color, trend, trendLabel, trendDirection = 'up-is-bad', accent }: Props) {
+  const trendColors = trendDirection === 'up-is-good' ? trendColorsUpIsGood : trendColorsUpIsBad
   return (
     <div className={`rounded-lg border shadow-card p-4 border-l-4 ${accent ? accentStyles[accent] : 'bg-[var(--color-card-bg,#ffffff)] border-surface-200 border-l-surface-200'}`}>
       <p className="text-xs font-medium text-surface-500 uppercase tracking-wide">{label}</p>

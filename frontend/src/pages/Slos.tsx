@@ -59,7 +59,7 @@ export default function Slos() {
   }
 
   // Pagination
-  const ROWS_PER_PAGE = 20
+  const ROWS_PER_PAGE = 30
   const [page, setPage] = useState(0)
 
   // Summary stats
@@ -487,7 +487,7 @@ function ProposalsTab({ proposals, serviceNames }: { proposals: SloProposalInfo[
   const [typeFilter, setTypeFilter] = useState('all')
 
   // Pagination
-  const ROWS_PER_PAGE = 20
+  const ROWS_PER_PAGE = 30
   const [page, setPage] = useState(0)
 
   const filtered = useMemo(() => {
