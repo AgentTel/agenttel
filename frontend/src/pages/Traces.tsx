@@ -99,6 +99,7 @@ export default function Traces() {
               value={traceIdSearch}
               onChange={e => setTraceIdSearch(e.target.value)}
               placeholder="Filter by trace ID..."
+              aria-label="Search traces"
               className="bg-surface-50 border border-surface-200 rounded-md pl-8 pr-3 py-1.5 text-sm text-surface-700 min-w-[220px]"
             />
           </div>
@@ -269,7 +270,7 @@ function Pagination({ page, totalPages, totalItems, label, onPageChange }: {
           <button
             onClick={() => onPageChange(Math.max(0, page - 1))}
             disabled={page === 0}
-            className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-white hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+            className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-[var(--color-card-bg,#ffffff)] hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
           >
             Previous
           </button>
@@ -277,7 +278,7 @@ function Pagination({ page, totalPages, totalItems, label, onPageChange }: {
           <button
             onClick={() => onPageChange(Math.min(totalPages - 1, page + 1))}
             disabled={page >= totalPages - 1}
-            className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-white hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+            className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-[var(--color-card-bg,#ffffff)] hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
           >
             Next
           </button>

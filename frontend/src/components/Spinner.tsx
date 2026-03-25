@@ -37,7 +37,7 @@ export function Skeleton({ className, style }: { className?: string; style?: Rea
 /** Card-shaped skeleton */
 export function CardSkeleton() {
   return (
-    <div className="bg-white rounded-lg border border-surface-200 shadow-card p-4">
+    <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4">
       <Skeleton className="h-3 w-24 mb-3" />
       <Skeleton className="h-8 w-20 mb-2" />
       <Skeleton className="h-3 w-32" />
@@ -48,7 +48,7 @@ export function CardSkeleton() {
 /** Chart-shaped skeleton */
 export function ChartSkeleton({ height = 240 }: { height?: number }) {
   return (
-    <div className="bg-white rounded-lg border border-surface-200 shadow-card p-4">
+    <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4">
       <Skeleton className="h-3 w-32 mb-3" />
       <Skeleton className="w-full rounded" style={{ height }} />
     </div>

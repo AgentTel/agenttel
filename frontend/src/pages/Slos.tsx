@@ -252,6 +252,7 @@ export default function Slos() {
                   value={search}
                   onChange={e => setSearch(e.target.value)}
                   placeholder="SLO or service name..."
+                  aria-label="Search SLOs"
                   className="bg-surface-50 border border-surface-200 rounded-md pl-8 pr-3 py-1.5 text-sm text-surface-700 min-w-[220px]"
                 />
               </div>
@@ -387,7 +388,7 @@ export default function Slos() {
                     <button
                       onClick={() => setPage(p => Math.max(0, p - 1))}
                       disabled={page === 0}
-                      className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-white hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+                      className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-[var(--color-card-bg,#ffffff)] hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
                     >
                       Previous
                     </button>
@@ -395,7 +396,7 @@ export default function Slos() {
                     <button
                       onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}
                       disabled={page >= totalPages - 1}
-                      className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-white hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+                      className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-[var(--color-card-bg,#ffffff)] hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
                     >
                       Next
                     </button>
@@ -613,7 +614,7 @@ function ProposalsTab({ proposals, serviceNames }: { proposals: SloProposalInfo[
             <button
               onClick={() => setPage(p => Math.max(0, p - 1))}
               disabled={page === 0}
-              className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-white hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+              className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-[var(--color-card-bg,#ffffff)] hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
             >
               Previous
             </button>
@@ -621,7 +622,7 @@ function ProposalsTab({ proposals, serviceNames }: { proposals: SloProposalInfo[
             <button
               onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}
               disabled={page >= totalPages - 1}
-              className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-white hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+              className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-[var(--color-card-bg,#ffffff)] hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
             >
               Next
             </button>
@@ -1186,7 +1187,7 @@ function CreateSloForm({ onClose }: { onClose: () => void }) {
                 className={`flex-1 px-4 py-2.5 text-sm font-medium rounded-md border transition-all ${
                   sloType === 'availability'
                     ? 'bg-emerald-50 border-emerald-300 text-emerald-700 ring-1 ring-emerald-300'
-                    : 'bg-white border-surface-200 text-surface-600 hover:border-surface-300'
+                    : 'bg-[var(--color-card-bg,#ffffff)] border-surface-200 text-surface-600 hover:border-surface-300'
                 }`}
               >
                 <span className="block font-semibold">Availability</span>
@@ -1198,7 +1199,7 @@ function CreateSloForm({ onClose }: { onClose: () => void }) {
                 className={`flex-1 px-4 py-2.5 text-sm font-medium rounded-md border transition-all ${
                   sloType === 'latency'
                     ? 'bg-violet-50 border-violet-300 text-violet-700 ring-1 ring-violet-300'
-                    : 'bg-white border-surface-200 text-surface-600 hover:border-surface-300'
+                    : 'bg-[var(--color-card-bg,#ffffff)] border-surface-200 text-surface-600 hover:border-surface-300'
                 }`}
               >
                 <span className="block font-semibold">Latency</span>
@@ -1228,7 +1229,7 @@ function CreateSloForm({ onClose }: { onClose: () => void }) {
                   className={`px-3 py-1.5 text-sm rounded-md border transition-all ${
                     target === String(n.value)
                       ? 'bg-primary-50 border-primary-300 text-primary-700 ring-1 ring-primary-300 font-medium'
-                      : 'bg-white border-surface-200 text-surface-600 hover:border-surface-300'
+                      : 'bg-[var(--color-card-bg,#ffffff)] border-surface-200 text-surface-600 hover:border-surface-300'
                   }`}
                 >
                   {n.label}
@@ -1267,7 +1268,7 @@ function CreateSloForm({ onClose }: { onClose: () => void }) {
                   className={`px-3 py-1.5 text-sm rounded-md border transition-all ${
                     target === String(p.value)
                       ? 'bg-primary-50 border-primary-300 text-primary-700 ring-1 ring-primary-300 font-medium'
-                      : 'bg-white border-surface-200 text-surface-600 hover:border-surface-300'
+                      : 'bg-[var(--color-card-bg,#ffffff)] border-surface-200 text-surface-600 hover:border-surface-300'
                   }`}
                 >
                   {p.label}
@@ -1300,7 +1301,7 @@ function CreateSloForm({ onClose }: { onClose: () => void }) {
                 className={`px-3 py-1.5 text-sm rounded-md border transition-all ${
                   windowDays === w.value
                     ? 'bg-primary-50 border-primary-300 text-primary-700 ring-1 ring-primary-300 font-medium'
-                    : 'bg-white border-surface-200 text-surface-600 hover:border-surface-300'
+                    : 'bg-[var(--color-card-bg,#ffffff)] border-surface-200 text-surface-600 hover:border-surface-300'
                 }`}
               >
                 {w.label}

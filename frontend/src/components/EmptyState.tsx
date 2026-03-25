@@ -21,7 +21,7 @@ const icons: Record<string, ReactNode> = {
 
 export default function EmptyState({ title, description, icon = 'agents', action }: Props) {
   return (
-    <div className="bg-white rounded-lg border border-surface-200 shadow-card p-8 text-center">
+    <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-8 text-center">
       <div className="flex justify-center mb-3">{icons[icon]}</div>
       <p className="text-surface-700 font-medium">{title}</p>
       {description && <p className="text-sm text-surface-500 mt-1 max-w-md mx-auto">{description}</p>}

@@ -65,7 +65,7 @@ export default function Notifications() {
         {filtered.map(n => (
           <div
             key={n.id}
-            className="bg-white rounded-lg border border-surface-200 shadow-card p-4"
+            className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4"
           >
             <div className="flex items-center justify-between mb-2">
               <div className="flex items-center gap-2">

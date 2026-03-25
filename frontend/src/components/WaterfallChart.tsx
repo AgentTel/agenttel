@@ -255,7 +255,7 @@ export default function WaterfallChart({ spans }: Props) {
                 className={`flex items-center border-b border-surface-100 last:border-b-0 transition-colors ${
                   isError
                     ? isHovered ? 'bg-red-100/60' : 'bg-red-50/40'
-                    : isHovered ? 'bg-surface-50' : 'bg-white'
+                    : isHovered ? 'bg-surface-50' : 'bg-[var(--color-card-bg,#ffffff)]'
                 } ${isBoundary && !showGroupLabel ? 'border-t border-t-surface-200' : ''}`}
                 onMouseEnter={() => setHoveredSpan(spanId)}
                 onMouseLeave={() => setHoveredSpan(null)}

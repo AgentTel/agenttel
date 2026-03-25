@@ -74,7 +74,7 @@ describe('EmptyState', () => {
 
   it('has proper card-like styling', () => {
     render(<EmptyState title="Empty" />);
-    const container = screen.getByText('Empty').closest('div.bg-white');
+    const container = screen.getByText('Empty').closest('div.rounded-lg');
     expect(container).toBeInTheDocument();
     expect(container?.className).toContain('rounded-lg');
     expect(container?.className).toContain('border');

@@ -32,7 +32,7 @@ const accentStyles = {
 
 export default function MetricCard({ label, value, subtitle, color, trend, trendLabel, accent }: Props) {
   return (
-    <div className={`rounded-lg border shadow-card p-4 border-l-4 ${accent ? accentStyles[accent] : 'bg-white border-surface-200 border-l-surface-200'}`}>
+    <div className={`rounded-lg border shadow-card p-4 border-l-4 ${accent ? accentStyles[accent] : 'bg-[var(--color-card-bg,#ffffff)] border-surface-200 border-l-surface-200'}`}>
       <p className="text-xs font-medium text-surface-500 uppercase tracking-wide">{label}</p>
       <div className="flex items-baseline gap-2 mt-1.5">
         <p className={`text-2xl font-bold ${color ?? 'text-surface-900'}`}>{value}</p>

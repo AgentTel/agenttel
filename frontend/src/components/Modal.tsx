@@ -35,7 +35,7 @@ export default function Modal({ open, onClose, title, description, children, wid
               )}
             </div>
             <Dialog.Close asChild>
-              <button className="p-1.5 rounded-md text-surface-400 hover:text-surface-600 hover:bg-surface-100 transition-colors">
+              <button className="p-1.5 rounded-md text-surface-400 hover:text-surface-600 hover:bg-surface-100 transition-colors" aria-label="Close">
                 <X className="w-4 h-4" />
               </button>
             </Dialog.Close>

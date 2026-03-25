@@ -40,7 +40,7 @@ export default function AuditLog() {
           <select
             value={agentFilter}
             onChange={e => setAgentFilter(e.target.value)}
-            className="bg-white border border-surface-200 rounded-md px-3 py-1.5 text-sm text-surface-700 focus:outline-none focus:border-primary-600"
+            className="bg-[var(--color-card-bg,#ffffff)] border border-surface-200 rounded-md px-3 py-1.5 text-sm text-surface-700 focus:outline-none focus:border-primary-600"
           >
             <option value="all">All agents</option>
             {agents.data?.map(a => (
@@ -53,7 +53,7 @@ export default function AuditLog() {
           <select
             value={statusFilter}
             onChange={e => setStatusFilter(e.target.value)}
-            className="bg-white border border-surface-200 rounded-md px-3 py-1.5 text-sm text-surface-700 focus:outline-none focus:border-primary-600"
+            className="bg-[var(--color-card-bg,#ffffff)] border border-surface-200 rounded-md px-3 py-1.5 text-sm text-surface-700 focus:outline-none focus:border-primary-600"
           >
             <option value="all">All statuses</option>
             {uniqueStatuses.map(s => (
@@ -96,7 +96,7 @@ export default function AuditLog() {
           description={entries.length > 0 ? 'No entries match the current filters.' : 'Start an agent to begin recording actions.'}
         />
       ) : (
-        <div className="bg-white rounded-lg border border-surface-200 shadow-card p-6">
+        <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-6">
           <Timeline
             items={filtered.map(entry => ({
               id: entry.id,
@@ -118,7 +118,7 @@ export default function AuditLog() {
 
 function StatCard({ label, value, color }: { label: string; value: number; color?: string }) {
   return (
-    <div className="bg-white rounded-lg border border-surface-200 shadow-card p-4">
+    <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4">
       <p className="text-xs text-surface-500 uppercase">{label}</p>
       <p className={`text-2xl font-bold mt-1 ${color ?? 'text-surface-800'}`}>{value}</p>
     </div>

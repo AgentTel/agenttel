@@ -57,7 +57,7 @@ export default function DependencyGraph({ services }: Props) {
   })
 
   return (
-    <div className="bg-white rounded-lg border border-surface-200 shadow-card p-4 overflow-x-auto">
+    <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4 overflow-x-auto">
       <p className="text-xs text-surface-500 mb-3 uppercase tracking-wider font-medium">Service Dependency Map</p>
       <svg
         width={totalW}

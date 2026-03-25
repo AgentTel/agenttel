@@ -132,7 +132,8 @@ export function SavedViews({ pageKey, className = '' }: SavedViewsProps) {
               if (e.key === 'Escape') setIsCreating(false)
             }}
             placeholder="View name..."
-            className="w-32 px-2 py-1 text-xs border border-surface-200 rounded-md bg-white focus:border-primary-500 focus:ring-1 focus:ring-primary-500 outline-none"
+            aria-label="Saved view name"
+            className="w-32 px-2 py-1 text-xs border border-surface-200 rounded-md bg-[var(--color-card-bg,#ffffff)] focus:border-primary-500 focus:ring-1 focus:ring-primary-500 outline-none"
             autoFocus
           />
           <button

@@ -38,15 +38,15 @@ describe('StatusBadge', () => {
   it('applies gray styles for stopped variant', () => {
     render(<StatusBadge variant="stopped" />);
     const badge = screen.getByText('stopped');
-    expect(badge.className).toContain('bg-gray-100');
-    expect(badge.className).toContain('text-gray-600');
+    expect(badge.className).toContain('bg-surface-100');
+    expect(badge.className).toContain('text-surface-600');
   });
 
   it('falls back to unknown styles for unrecognized variant', () => {
     render(<StatusBadge variant="nonexistent" />);
     const badge = screen.getByText('nonexistent');
-    expect(badge.className).toContain('bg-gray-100');
-    expect(badge.className).toContain('text-gray-600');
+    expect(badge.className).toContain('bg-surface-100');
+    expect(badge.className).toContain('text-surface-600');
   });
 
   it('renders dot mode with dot element', () => {
