@@ -68,6 +68,66 @@ async def list_data_sources() -> dict:
     return {"data": keys, "error": None}
 
 
+@router.get("/api/data-sources/keys/{key_id}/usage", tags=["data-sources"])
+async def get_key_usage(key_id: str) -> dict:
+    """Get usage statistics for an ingestion key.
+
+    Returns span/metric/log counts for the last 24h, 7d, and 30d windows.
+    """
+    usage = await storage.get_ingest_key_usage(key_id)
+    if usage is None:
+        raise HTTPException(status_code=404, detail="Key not found")
+    return {"data": usage, "error": None}
+
+
+@router.post("/api/data-sources/keys/{key_id}/rotate", tags=["data-sources"])
+async def rotate_ingest_key(key_id: str) -> dict:
+    """Rotate an ingestion key.
+
+    Generates a new key, marks the old one as deprecated with a grace period.
+    The new raw key is returned once — it is never stored.
+    """
+    # Verify key exists
+    keys = await storage.list_ingest_keys()
+    existing = next(
+        (k for k in keys if (k.get("id") or k.get("key_id")) == key_id), None
+    )
+    if not existing:
+        raise HTTPException(status_code=404, detail="Key not found")
+
+    # Generate new key
+    new_raw = f"at_{secrets.token_hex(24)}"
+    new_hash = hashlib.sha256(new_raw.encode()).hexdigest()
+    new_id = str(ULID())
+    now = datetime.now(timezone.utc).isoformat()
+
+    await storage.save_ingest_key(
+        key_id=new_id,
+        name=existing.get("name", "rotated"),
+        key_hash=new_hash,
+        key_prefix=new_raw[:12],
+        client_name=existing.get("client_name", ""),
+        environment=existing.get("environment", ""),
+        rate_limit_rpm=existing.get("rate_limit_rpm", 600),
+        created_at=now,
+        tenant_id=get_tenant_id(),
+    )
+
+    # Mark old key as deprecated (soft delete with grace period)
+    await storage.deprecate_ingest_key(key_id, grace_hours=24)
+
+    return {
+        "data": {
+            "new_key_id": new_id,
+            "raw_key": new_raw,
+            "old_key_id": key_id,
+            "old_key_deprecated": True,
+            "grace_period_hours": 24,
+        },
+        "error": None,
+    }
+
+
 @router.delete("/api/data-sources/keys/{key_id}", tags=["data-sources"])
 async def revoke_ingest_key(key_id: str) -> dict:
     """Revoke an ingestion key."""
