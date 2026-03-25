@@ -3,9 +3,10 @@ import { useNavigate } from 'react-router-dom'
 import { useQueryClient, useQueries } from '@tanstack/react-query'
 import { useSlos, useSloProposals, useServices, useService } from '../hooks'
 import { useAcceptProposal, useRejectProposal, useAcceptAllProposals, useUpdateProposal } from '../hooks'
-import { PageHeader, StatusBadge, EmptyState, Spinner, BudgetBar, SmallSpinner, Modal } from '../components'
+import { PageHeader, StatusBadge, EmptyState, BudgetBar, SmallSpinner, Modal, TablePageSkeleton } from '../components'
 import { SloImpactCalculator } from '../components/SloImpactCalculator'
 import { burnRateColor } from '../lib/design-tokens'
+import { useTableKeyboardNav } from '../hooks/useTableKeyboardNav'
 import { toast } from 'sonner'
 import { api } from '../api/client'
 import AgentMarkdown from '../components/AgentMarkdown'
@@ -128,13 +129,26 @@ export default function Slos() {
   // Reset page when filters change
   useEffect(() => { setPage(0) }, [search, serviceFilter, typeFilter])
 
+  const handleSloTableEnter = useCallback(
+    (index: number) => {
+      const slo = paginated[index]
+      if (slo) navigate(`/slos/${slo.id}`)
+    },
+    [paginated, navigate],
+  )
+
+  const { tableProps: kbTableProps, getRowProps: kbGetRowProps } = useTableKeyboardNav({
+    rowCount: paginated.length,
+    onEnter: handleSloTableEnter,
+  })
+
   // Tab counts
   const tabs: { key: TabKey; label: string; count: number; badgeColor?: string }[] = [
     { key: 'active', label: 'Active SLOs', count: (slos.data ?? []).length },
     { key: 'proposals', label: 'Proposals', count: pendingProposals.length, badgeColor: pendingProposals.length > 0 ? 'bg-amber-100 text-amber-700' : undefined },
   ]
 
-  if (slos.isLoading) return <Spinner label="Loading SLOs..." />
+  if (slos.isLoading) return <TablePageSkeleton rows={8} cols={7} />
 
   if (slos.isError) return (
     <div className="space-y-6">
@@ -293,7 +307,7 @@ export default function Slos() {
           ) : (
             <>
               {/* Table */}
-              <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card overflow-hidden">
+              <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card overflow-hidden" {...kbTableProps} ref={kbTableProps.ref as React.RefObject<HTMLDivElement>}>
                 <div className="overflow-x-auto">
                   <table className="w-full text-sm">
                     <thead>
@@ -322,7 +336,7 @@ export default function Slos() {
                       </tr>
                     </thead>
                     <tbody>
-                      {paginated.map(slo => {
+                      {paginated.map((slo, idx) => {
                         const budget = budgetMap.get(slo.id)
                         const isBurning = budget && budget.burn_rate > 1.0
                         const exhaustionHours = isBurning && budget.budget_remaining > 0
@@ -336,6 +350,7 @@ export default function Slos() {
                             isBurning={!!isBurning}
                             exhaustionHours={exhaustionHours}
                             onNavigate={() => navigate(`/slos/${slo.id}`)}
+                            kbRowProps={kbGetRowProps(idx)}
                           />
                         )
                       })}
@@ -389,12 +404,14 @@ function SloRowWithInsight({
   isBurning,
   exhaustionHours,
   onNavigate,
+  kbRowProps,
 }: {
   slo: SloInfo
   budget: { budget_remaining: number; burn_rate: number } | undefined
   isBurning: boolean
   exhaustionHours: number
   onNavigate: () => void
+  kbRowProps?: { id: string; 'aria-selected': boolean; className: string }
 }) {
   const exhaustionLabel = exhaustionHours <= 0
     ? 'Budget exhausted'
@@ -406,7 +423,7 @@ function SloRowWithInsight({
 
   return (
     <>
-      <tr onClick={onNavigate} className="border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer transition-colors">
+      <tr {...kbRowProps} onClick={onNavigate} className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer transition-colors ${kbRowProps?.className ?? ''}`}>
         <td className="px-4 py-3">
           <div>
             <span className="font-medium text-surface-800">{slo.name}</span>

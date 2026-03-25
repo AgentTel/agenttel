@@ -38,11 +38,12 @@ router = APIRouter()
     response_model=SloListResponse,
     summary="List SLO definitions",
     description="Return a paginated list of SLO definitions. "
-    "Supports filtering by service name and SLO type.",
+    "Supports filtering by service name, SLO type, and free-text search.",
 )
 async def list_slos(
     service_name: str | None = None,
     slo_type: str | None = None,
+    search: str | None = None,
     pagination: PaginationParams = Depends(),
 ) -> dict:
     total = await storage.count_slos(service_name=service_name, slo_type=slo_type)
@@ -54,6 +55,20 @@ async def list_slos(
         sort_by=pagination.sort_by,
         sort_order=pagination.sort_order,
     )
+
+    # Client-side search filter: match name, service_name, or description-like fields
+    if search:
+        search_lower = search.lower()
+        filtered = []
+        for s in slos:
+            name = (s.name or "").lower()
+            svc = (s.service_name or "").lower()
+            op = (s.operation_name or "").lower()
+            if search_lower in name or search_lower in svc or search_lower in op:
+                filtered.append(s)
+        slos = filtered
+        total = len(slos)
+
     return PaginatedResponse(
         data=[s.model_dump() for s in slos],
         meta=PaginationMeta(

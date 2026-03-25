@@ -1,5 +1,5 @@
-import { Link } from 'react-router-dom'
-import { ChevronRight } from 'lucide-react'
+import { Link, useLocation, useNavigate } from 'react-router-dom'
+import { ChevronRight, ArrowLeft } from 'lucide-react'
 import type { ReactNode } from 'react'
 
 interface BreadcrumbItem {
@@ -15,8 +15,21 @@ interface Props {
 }
 
 export default function PageHeader({ title, subtitle, actions, breadcrumbs }: Props) {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const fromFeed = (location.state as Record<string, unknown> | null)?.fromFeed === true
+
   return (
     <div className="mb-6">
+      {fromFeed && (
+        <button
+          onClick={() => navigate('/')}
+          className="inline-flex items-center gap-1 text-xs text-[var(--color-text-tertiary)] hover:text-[var(--color-text-primary)] transition-colors mb-2"
+        >
+          <ArrowLeft className="w-3 h-3" />
+          Back to Feed
+        </button>
+      )}
       {breadcrumbs && breadcrumbs.length > 0 && (
         <nav className="flex items-center gap-1 text-xs text-[var(--color-text-tertiary)] mb-2">
           {breadcrumbs.map((crumb, i) => (

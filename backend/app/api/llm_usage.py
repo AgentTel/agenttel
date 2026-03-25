@@ -6,13 +6,28 @@ import logging
 
 from fastapi import APIRouter, Query
 
+from app.api.response_models import (
+    LlmBudgetResponse,
+    LlmCostByAgentResponse,
+    LlmCostByModelResponse,
+    LlmCostByServiceResponse,
+    LlmDailyCostResponse,
+    LlmOptimizationResponse,
+    LlmRecommendationsResponse,
+    LlmUsageListResponse,
+    LlmUsageSummaryResponse,
+)
 from app.data.storage import storage
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/llm", tags=["llm-usage"])
 
+# Secondary router for /api/llm-usage/* paths used by the v2 frontend.
+# These simply delegate to the same handler functions.
+llm_usage_v2_router = APIRouter(prefix="/api/llm-usage", tags=["llm-usage"])
 
-@router.get("/usage")
+
+@router.get("/usage", response_model=LlmUsageListResponse)
 async def list_llm_usage(
     agent_id: str | None = Query(None),
     model: str | None = Query(None),
@@ -27,7 +42,7 @@ async def list_llm_usage(
     return {"data": records, "error": None}
 
 
-@router.get("/usage/summary")
+@router.get("/usage/summary", response_model=LlmUsageSummaryResponse)
 async def get_llm_usage_summary(
     agent_id: str | None = Query(None),
     since: str | None = Query(None),
@@ -37,7 +52,7 @@ async def get_llm_usage_summary(
     return {"data": summary, "error": None}
 
 
-@router.get("/usage/by-agent")
+@router.get("/usage/by-agent", response_model=LlmCostByAgentResponse)
 async def get_cost_by_agent(
     since: str | None = Query(None),
 ):
@@ -46,7 +61,7 @@ async def get_cost_by_agent(
     return {"data": data, "error": None}
 
 
-@router.get("/usage/by-model")
+@router.get("/usage/by-model", response_model=LlmCostByModelResponse)
 async def get_cost_by_model(
     since: str | None = Query(None),
 ):
@@ -55,7 +70,7 @@ async def get_cost_by_model(
     return {"data": data, "error": None}
 
 
-@router.get("/usage/daily")
+@router.get("/usage/daily", response_model=LlmDailyCostResponse)
 async def get_daily_cost(
     since: str | None = Query(None),
 ):
@@ -64,7 +79,7 @@ async def get_daily_cost(
     return {"data": data, "error": None}
 
 
-@router.get("/usage/budget")
+@router.get("/usage/budget", response_model=LlmBudgetResponse)
 async def get_llm_budget():
     """Get the configured LLM usage budget and current spend."""
     from app.platform.context import get_tenant_id
@@ -91,7 +106,7 @@ async def get_llm_budget():
     }
 
 
-@router.post("/usage/budget")
+@router.post("/usage/budget", response_model=LlmBudgetResponse)
 async def set_llm_budget(body: dict):
     """Set or update the LLM usage budget configuration."""
     from app.platform.context import get_tenant_id
@@ -101,7 +116,7 @@ async def set_llm_budget(body: dict):
     return {"data": body, "error": None}
 
 
-@router.get("/usage/by-service")
+@router.get("/usage/by-service", response_model=LlmCostByServiceResponse)
 async def get_cost_by_service(
     since: str | None = Query(None),
 ):
@@ -128,7 +143,7 @@ async def get_cost_by_service(
     return {"data": list(by_service.values()), "error": None}
 
 
-@router.get("/usage/recommendations")
+@router.get("/usage/recommendations", response_model=LlmRecommendationsResponse)
 async def get_llm_recommendations():
     """Get cost optimization recommendations based on usage patterns."""
     cost_by_agent = await storage.get_llm_cost_by_agent()
@@ -176,7 +191,7 @@ async def get_llm_recommendations():
     return {"data": recommendations, "error": None}
 
 
-@router.get("/optimization")
+@router.get("/optimization", response_model=LlmOptimizationResponse)
 async def get_optimization_stats():
     """Get token optimization statistics for all agents.
 
@@ -187,3 +202,44 @@ async def get_optimization_stats():
 
     stats = get_all_optimization_stats()
     return {"data": stats, "error": None}
+
+
+# ---------------------------------------------------------------------------
+# v2 alias routes — the frontend calls /api/llm-usage/budget etc.
+# These delegate to the same handler logic registered above.
+# ---------------------------------------------------------------------------
+
+@llm_usage_v2_router.get(
+    "/budget",
+    response_model=LlmBudgetResponse,
+    summary="Get LLM usage budget (v2 alias)",
+)
+async def get_llm_budget_v2():
+    return await get_llm_budget()
+
+
+@llm_usage_v2_router.post(
+    "/budget",
+    response_model=LlmBudgetResponse,
+    summary="Set LLM usage budget (v2 alias)",
+)
+async def set_llm_budget_v2(body: dict):
+    return await set_llm_budget(body)
+
+
+@llm_usage_v2_router.get(
+    "/by-service",
+    response_model=LlmCostByServiceResponse,
+    summary="LLM cost by service (v2 alias)",
+)
+async def get_cost_by_service_v2(since: str | None = Query(None)):
+    return await get_cost_by_service(since=since)
+
+
+@llm_usage_v2_router.get(
+    "/recommendations",
+    response_model=LlmRecommendationsResponse,
+    summary="LLM recommendations (v2 alias)",
+)
+async def get_llm_recommendations_v2():
+    return await get_llm_recommendations()

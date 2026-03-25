@@ -73,19 +73,22 @@ export default function StatusBadge({ variant, label, dot = false, size = 'sm' }
     const textClass = classes.split(' ').find(c => c.startsWith('text-')) ?? 'text-surface-600'
     const dotColor = dotColorMap[textClass] ?? 'bg-surface-400'
     return (
-      <span className="inline-flex items-center gap-1.5">
-        <span className={`w-2 h-2 rounded-full ${dotColor}`} />
+      <span className="inline-flex items-center gap-1.5" aria-label={`Status: ${variant}`}>
+        <span className={`w-2 h-2 rounded-full ${dotColor}`} aria-hidden="true" />
         <span className={`${sizeClasses[size].text} text-surface-700`}>{text}</span>
       </span>
     )
   }
 
   return (
-    <span className={`
-      inline-flex items-center border rounded-md font-medium
-      ${sizeClasses[size].badge}
-      ${classes}
-    `}>
+    <span
+      className={`
+        inline-flex items-center border rounded-md font-medium
+        ${sizeClasses[size].badge}
+        ${classes}
+      `}
+      aria-label={`Status: ${variant}`}
+    >
       {text}
     </span>
   )

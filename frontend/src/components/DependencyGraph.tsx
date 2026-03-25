@@ -1,4 +1,5 @@
 import { StatusBadge } from '.'
+import { useTheme } from '../contexts/ThemeContext'
 
 interface ServiceNode {
   name: string
@@ -18,6 +19,12 @@ const tierOrder: Record<string, number> = {
 }
 
 export default function DependencyGraph({ services }: Props) {
+  const { resolvedTheme } = useTheme()
+  const isDark = resolvedTheme === 'dark'
+  const edgeColor = isDark ? '#6b7280' : '#6b7280'
+  const boxFill = isDark ? '#1e2130' : '#ffffff'
+  const boxStroke = isDark ? '#363b50' : '#e2e8f0'
+
   if (services.length === 0) return null
 
   // Sort services by tier for layout
@@ -74,7 +81,7 @@ export default function DependencyGraph({ services }: Props) {
             refY="3"
             orient="auto"
           >
-            <polygon points="0 0, 8 3, 0 6" fill="#6b7280" />
+            <polygon points="0 0, 8 3, 0 6" fill={edgeColor} />
           </marker>
         </defs>
 
@@ -96,7 +103,7 @@ export default function DependencyGraph({ services }: Props) {
               key={idx}
               d={`M ${src.x} ${srcEdgeY} Q ${midX} ${clampedY} ${dst.x} ${dstEdgeY}`}
               fill="none"
-              stroke="#6b7280"
+              stroke={edgeColor}
               strokeWidth={1.5}
               strokeDasharray="4 3"
               markerEnd="url(#arrowhead)"
@@ -118,8 +125,8 @@ export default function DependencyGraph({ services }: Props) {
                 width={boxW}
                 height={boxH}
                 rx={8}
-                fill="#ffffff"
-                stroke="#e2e8f0"
+                fill={boxFill}
+                stroke={boxStroke}
                 strokeWidth={1}
               />
               <foreignObject x={x} y={y} width={boxW} height={boxH}>

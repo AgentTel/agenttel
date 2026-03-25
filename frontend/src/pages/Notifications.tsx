@@ -3,7 +3,7 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { CheckCheck, ChevronLeft, ChevronRight } from 'lucide-react'
 import { toast } from 'sonner'
-import { PageHeader, EmptyState, Spinner } from '../components'
+import { PageHeader, EmptyState, TablePageSkeleton } from '../components'
 import { formatRelativeTime, formatTimestamp } from '../lib/format'
 import { api } from '../api/client'
 import type { NotificationInboxItem } from '../api/client'
@@ -95,7 +95,7 @@ export default function Notifications() {
     setPage(1)
   }, [])
 
-  if (inboxQuery.isLoading) return <Spinner label="Loading notifications..." />
+  if (inboxQuery.isLoading) return <TablePageSkeleton rows={8} cols={4} />
 
   return (
     <div className="space-y-6">

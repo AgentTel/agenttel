@@ -3,9 +3,11 @@
  * on time-series charts. Not a visual component — a config builder.
  *
  * Usage:
- *   const markLine = buildDeploymentMarkLine(deployments)
+ *   const markLine = buildDeploymentMarkLine(deployments, undefined, chartTheme)
  *   // merge into echarts series option: { markLine }
  */
+
+import type { ChartThemeOptions } from '../lib/chart-theme'
 
 export interface DeploymentInfo {
   version: string
@@ -22,12 +24,17 @@ export interface DeploymentMarkerProps {
 /**
  * Build an ECharts markLine option object from a list of deployments.
  * The result should be merged into a series or chart option.
+ * When chartTheme is provided, non-highlighted markers use theme-aware colors.
  */
 export function buildDeploymentMarkLine(
   deployments: DeploymentInfo[],
   highlightVersion?: string,
+  chartTheme?: ChartThemeOptions,
 ) {
   if (deployments.length === 0) return undefined
+
+  const defaultLineColor = chartTheme?.axisLine.lineStyle.color ?? '#9ca3af'
+  const defaultLabelColor = chartTheme?.textStyle.color ?? '#6b7280'
 
   return {
     symbol: 'none',
@@ -38,7 +45,7 @@ export function buildDeploymentMarkLine(
         xAxis: deploy.deployed_at,
         lineStyle: {
           type: 'dashed' as const,
-          color: isHighlighted ? '#ef4444' : '#9ca3af',
+          color: isHighlighted ? '#ef4444' : defaultLineColor,
           width: isHighlighted ? 2 : 1,
         },
         label: {
@@ -46,7 +53,7 @@ export function buildDeploymentMarkLine(
           formatter: deploy.version,
           position: 'insideEndTop' as const,
           fontSize: 10,
-          color: isHighlighted ? '#ef4444' : '#6b7280',
+          color: isHighlighted ? '#ef4444' : defaultLabelColor,
           rotate: 45,
         },
       }

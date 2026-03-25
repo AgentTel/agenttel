@@ -33,6 +33,11 @@
   /* Code/Terminal */
   --color-code-bg: #1f2937;
   --color-code-text: #d1d5db;
+
+  /* Shadows */
+  --shadow-card: 0 1px 2px 0 rgba(60,64,67,0.3), 0 1px 3px 1px rgba(60,64,67,0.15);
+  --shadow-card-hover: 0 1px 3px 0 rgba(60,64,67,0.3), 0 4px 8px 3px rgba(60,64,67,0.15);
+  --shadow-elevated: 0 4px 8px 3px rgba(60,64,67,0.15), 0 1px 3px rgba(60,64,67,0.3);
 }
 
 .dark {
@@ -59,6 +64,11 @@
 
   --color-code-bg: #0d1117;
   --color-code-text: #c9d1d9;
+
+  /* Shadows — darker, more visible on dark backgrounds */
+  --shadow-card: 0 1px 2px 0 rgba(0,0,0,0.5), 0 1px 3px 1px rgba(0,0,0,0.3);
+  --shadow-card-hover: 0 1px 3px 0 rgba(0,0,0,0.5), 0 4px 8px 3px rgba(0,0,0,0.3);
+  --shadow-elevated: 0 4px 8px 3px rgba(0,0,0,0.3), 0 1px 3px rgba(0,0,0,0.5);
 }
 
 /* ─── Dark Mode Severity Variants ─── */

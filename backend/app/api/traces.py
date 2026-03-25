@@ -6,6 +6,11 @@ import logging
 
 from fastapi import APIRouter, Query
 
+from app.api.response_models import (
+    SpanDetailResponse,
+    TraceDetailResponse,
+    TraceListResponse,
+)
 from app.data.storage import storage
 
 logger = logging.getLogger(__name__)
@@ -97,7 +102,7 @@ def _find_root_cause_service(spans: list[dict]) -> str | None:
     return deepest_svc
 
 
-@router.get("")
+@router.get("", response_model=TraceListResponse)
 async def list_traces(
     service_name: str | None = Query(None),
     since: str | None = Query(None),
@@ -144,7 +149,7 @@ async def list_traces(
     return {"data": enriched, "error": None}
 
 
-@router.get("/slow")
+@router.get("/slow", response_model=TraceListResponse)
 async def list_slow_traces(
     service_name: str | None = Query(None),
     min_duration_ms: float = Query(1000.0, ge=0),
@@ -157,7 +162,7 @@ async def list_slow_traces(
     return {"data": traces, "error": None}
 
 
-@router.get("/errors")
+@router.get("/errors", response_model=TraceListResponse)
 async def list_error_traces(
     service_name: str | None = Query(None),
     limit: int = Query(20, ge=1, le=100),
@@ -169,7 +174,7 @@ async def list_error_traces(
     return {"data": traces, "error": None}
 
 
-@router.get("/{trace_id}/spans/{span_id}")
+@router.get("/{trace_id}/spans/{span_id}", response_model=SpanDetailResponse)
 async def get_span_detail(trace_id: str, span_id: str):
     """Get full detail for a single span within a trace.
 
@@ -220,7 +225,7 @@ async def get_span_detail(trace_id: str, span_id: str):
     }
 
 
-@router.get("/{trace_id}")
+@router.get("/{trace_id}", response_model=TraceDetailResponse)
 async def get_trace(trace_id: str):
     """Get all spans for a trace (waterfall data)."""
     spans = await storage.get_trace(trace_id)

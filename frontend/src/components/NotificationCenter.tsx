@@ -1,6 +1,7 @@
-import { useState, useRef, useEffect, useCallback, useMemo } from 'react'
+import { useCallback, useMemo } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { Bell, Check } from 'lucide-react'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { formatRelativeTime } from '../lib/format'
 
 // --- Types ---
@@ -39,8 +40,6 @@ export function NotificationCenter({
   onMarkAllRead,
   className = '',
 }: NotificationCenterProps) {
-  const [isOpen, setIsOpen] = useState(false)
-  const panelRef = useRef<HTMLDivElement>(null)
   const navigate = useNavigate()
 
   const unreadCount = useMemo(
@@ -48,69 +47,49 @@ export function NotificationCenter({
     [notifications],
   )
 
-  // Close on outside click
-  useEffect(() => {
-    function handleClick(e: MouseEvent) {
-      if (panelRef.current && !panelRef.current.contains(e.target as Node)) {
-        setIsOpen(false)
-      }
-    }
-    if (isOpen) {
-      document.addEventListener('mousedown', handleClick)
-      return () => document.removeEventListener('mousedown', handleClick)
-    }
-  }, [isOpen])
-
-  // Close on Escape
-  useEffect(() => {
-    function handleKey(e: KeyboardEvent) {
-      if (e.key === 'Escape') setIsOpen(false)
-    }
-    if (isOpen) {
-      document.addEventListener('keydown', handleKey)
-      return () => document.removeEventListener('keydown', handleKey)
-    }
-  }, [isOpen])
-
   const handleClick = useCallback(
     (notification: NotificationItem) => {
       if (!notification.read) onMarkRead(notification.id)
-      setIsOpen(false)
       navigate(notification.link)
     },
     [navigate, onMarkRead],
   )
 
   return (
-    <div ref={panelRef} className={`relative ${className}`}>
-      {/* Bell trigger */}
-      <button
-        onClick={() => setIsOpen(!isOpen)}
-        className="relative p-2 text-surface-500 hover:text-surface-700 transition-colors rounded-lg hover:bg-surface-100"
-        aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ''}`}
-      >
-        <Bell className="w-5 h-5" />
-        {unreadCount > 0 && (
-          <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] flex items-center justify-center text-[10px] font-bold text-white bg-red-500 rounded-full px-1">
-            {unreadCount > 9 ? '9+' : unreadCount}
-          </span>
-        )}
-      </button>
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>
+        <button
+          className={`relative p-2 text-surface-500 hover:text-surface-700 transition-colors rounded-lg hover:bg-surface-100 ${className}`}
+          aria-label={`Notifications${unreadCount > 0 ? ` (${unreadCount} unread)` : ''}`}
+        >
+          <Bell className="w-5 h-5" />
+          {unreadCount > 0 && (
+            <span className="absolute -top-0.5 -right-0.5 min-w-[18px] h-[18px] flex items-center justify-center text-[10px] font-bold text-white bg-red-500 rounded-full px-1">
+              {unreadCount > 9 ? '9+' : unreadCount}
+            </span>
+          )}
+        </button>
+      </DropdownMenu.Trigger>
 
-      {/* Dropdown */}
-      {isOpen && (
-        <div className="absolute right-0 top-full mt-2 w-96 bg-[var(--color-card-bg,#ffffff)] border border-[var(--color-border-primary,#e5e7eb)] rounded-xl shadow-lg z-50 overflow-hidden">
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content
+          align="end"
+          sideOffset={8}
+          className="w-96 bg-[var(--color-card-bg,#ffffff)] border border-[var(--color-border-primary,#e5e7eb)] rounded-xl shadow-lg z-50 overflow-hidden animate-scale-in"
+        >
           {/* Header */}
           <div className="flex items-center justify-between px-4 py-3 border-b border-surface-100">
             <h3 className="text-sm font-semibold text-surface-900">Notifications</h3>
             {unreadCount > 0 && (
-              <button
-                onClick={onMarkAllRead}
-                className="inline-flex items-center gap-1 text-xs text-primary-600 hover:text-primary-800 transition-colors"
-              >
-                <Check className="w-3 h-3" />
-                Mark all read
-              </button>
+              <DropdownMenu.Item asChild>
+                <button
+                  onClick={onMarkAllRead}
+                  className="inline-flex items-center gap-1 text-xs text-primary-600 hover:text-primary-800 transition-colors outline-none"
+                >
+                  <Check className="w-3 h-3" />
+                  Mark all read
+                </button>
+              </DropdownMenu.Item>
             )}
           </div>
 
@@ -123,66 +102,50 @@ export function NotificationCenter({
               </div>
             )}
             {notifications.slice(0, 20).map((notification) => (
-              <NotificationRow
+              <DropdownMenu.Item
                 key={notification.id}
-                notification={notification}
-                onClick={() => handleClick(notification)}
-              />
+                asChild
+              >
+                <button
+                  onClick={() => handleClick(notification)}
+                  className={`w-full text-left px-4 py-3 hover:bg-surface-50 transition-colors outline-none data-[highlighted]:bg-surface-50 ${
+                    !notification.read ? 'border-l-2 border-l-primary-500 bg-primary-50/30' : ''
+                  }`}
+                >
+                  <div className="flex gap-2.5">
+                    <span className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${severityDotColors[notification.severity] ?? 'bg-surface-400'}`} />
+                    <div className="min-w-0 flex-1">
+                      <p className={`text-sm truncate ${!notification.read ? 'font-medium text-surface-900' : 'text-surface-700'}`}>
+                        {notification.title}
+                      </p>
+                      <p className="text-xs text-[var(--color-text-secondary,#6b7280)] line-clamp-2 mt-0.5">
+                        {notification.body}
+                      </p>
+                      <p className="text-xs text-[var(--color-text-tertiary,#9ca3af)] mt-1">
+                        {formatRelativeTime(notification.created_at)}
+                      </p>
+                    </div>
+                  </div>
+                </button>
+              </DropdownMenu.Item>
             ))}
           </div>
 
           {/* Footer */}
           {notifications.length > 0 && (
             <div className="border-t border-surface-100 px-4 py-2.5">
-              <button
-                onClick={() => {
-                  setIsOpen(false)
-                  navigate('/notifications')
-                }}
-                className="text-xs text-primary-600 hover:text-primary-800 transition-colors w-full text-center"
-              >
-                View all notifications &rarr;
-              </button>
+              <DropdownMenu.Item asChild>
+                <button
+                  onClick={() => navigate('/notifications')}
+                  className="text-xs text-primary-600 hover:text-primary-800 transition-colors w-full text-center outline-none"
+                >
+                  View all notifications &rarr;
+                </button>
+              </DropdownMenu.Item>
             </div>
           )}
-        </div>
-      )}
-    </div>
-  )
-}
-
-// --- Sub-component ---
-
-function NotificationRow({
-  notification,
-  onClick,
-}: {
-  notification: NotificationItem
-  onClick: () => void
-}) {
-  const dotColor = severityDotColors[notification.severity] ?? 'bg-surface-400'
-
-  return (
-    <button
-      onClick={onClick}
-      className={`w-full text-left px-4 py-3 hover:bg-surface-50 transition-colors ${
-        !notification.read ? 'border-l-2 border-l-primary-500 bg-primary-50/30' : ''
-      }`}
-    >
-      <div className="flex gap-2.5">
-        <span className={`w-2 h-2 rounded-full mt-1.5 shrink-0 ${dotColor}`} />
-        <div className="min-w-0 flex-1">
-          <p className={`text-sm truncate ${!notification.read ? 'font-medium text-surface-900' : 'text-surface-700'}`}>
-            {notification.title}
-          </p>
-          <p className="text-xs text-[var(--color-text-secondary,#6b7280)] line-clamp-2 mt-0.5">
-            {notification.body}
-          </p>
-          <p className="text-xs text-[var(--color-text-tertiary,#9ca3af)] mt-1">
-            {formatRelativeTime(notification.created_at)}
-          </p>
-        </div>
-      </div>
-    </button>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
   )
 }

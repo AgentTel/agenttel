@@ -1,9 +1,12 @@
 import { useCallback, useEffect, useRef } from 'react'
+import { Link } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
+import { ArrowRight } from 'lucide-react'
 import { api } from '../api/client'
-import { FeedProvider, useFeed } from '../contexts/FeedContext'
+import { useFeed } from '../contexts/FeedContext'
 import { useFeedData } from '../hooks/useFeedData'
+import { useDemoMode } from '../hooks/useDemoMode'
 import type { FeedCardData } from '../hooks/useFeedData'
 import { useAuth } from '../auth/useAuth'
 import { useChatPanel } from '../contexts/ChatPanelContext'
@@ -16,8 +19,32 @@ import { ReliabilitySnapshotCard } from '../components/feed/ReliabilitySnapshotC
 import { CoverageGapsCard } from '../components/feed/CoverageGapsCard'
 import Spinner from '../components/Spinner'
 
+function DemoModeBanner() {
+  return (
+    <div className="mb-4 rounded-lg border-2 border-amber-300 bg-amber-50 px-4 py-3 flex items-center justify-between">
+      <div className="flex items-center gap-2">
+        <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-amber-200 text-amber-800 text-xs font-bold uppercase tracking-wide">
+          Demo Mode
+        </span>
+        <span className="text-sm text-amber-800">
+          This is sample data showcasing AgentTel capabilities.
+        </span>
+      </div>
+      <Link
+        to="/data-sources"
+        className="text-sm font-medium text-amber-800 hover:text-amber-900 flex items-center gap-1 transition-colors"
+      >
+        Connect your services
+        <ArrowRight className="w-3.5 h-3.5" />
+      </Link>
+    </div>
+  )
+}
+
 function FeedContent() {
-  const feedData = useFeedData()
+  const { isDemoMode, demoFeedData } = useDemoMode()
+  const liveFeedData = useFeedData()
+  const feedData = isDemoMode && demoFeedData ? demoFeedData : liveFeedData
   const { isCardDismissed, dismissCard, handledForYouExpanded, setHandledForYouExpanded } = useFeed()
   const { user } = useAuth()
   const chatPanel = useChatPanel()
@@ -95,6 +122,13 @@ function FeedContent() {
 
   const handleAction = useCallback(
     (actionId: string, cardId: string) => {
+      // In demo mode, show animations but don't call real APIs
+      if (isDemoMode) {
+        if (actionId === 'expand') return // handled by card
+        toast.success('Demo: action simulated successfully')
+        return
+      }
+
       const rawId = cardId.replace(/^(approval-|proposal-|incident-|audit-)/, '')
 
       // Approval actions
@@ -134,7 +168,7 @@ function FeedContent() {
         toast.success('Confirmed')
       }
     },
-    [approveMutation, rejectMutation, acceptProposalMutation, acknowledgeIncidentMutation, escalateIncidentMutation, dismissCard],
+    [isDemoMode, approveMutation, rejectMutation, acceptProposalMutation, acknowledgeIncidentMutation, escalateIncidentMutation, dismissCard],
   )
 
   if (feedData.isLoading) {
@@ -165,6 +199,9 @@ function FeedContent() {
 
   return (
     <div className="space-y-0">
+      {/* Demo mode banner */}
+      {isDemoMode && <DemoModeBanner />}
+
       {/* Greeting */}
       <FeedGreeting
         userName={userName}
@@ -279,10 +316,8 @@ function FeedContent() {
 
 export default function Feed() {
   return (
-    <FeedProvider>
-      <div className="max-w-3xl mx-auto px-4 py-6">
-        <FeedContent />
-      </div>
-    </FeedProvider>
+    <div className="max-w-3xl mx-auto px-4 py-6">
+      <FeedContent />
+    </div>
   )
 }

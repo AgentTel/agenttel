@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useTrace } from '../hooks/useTraces'
-import { PageHeader, Spinner, StatusBadge } from '../components'
+import { PageHeader, StatusBadge, ChartPageSkeleton } from '../components'
 import WaterfallChart from '../components/WaterfallChart'
 import { SpanDetailPanel } from '../components/SpanDetailPanel'
 import type { SpanDetail } from '../components/SpanDetailPanel'
@@ -30,7 +30,7 @@ export default function TraceDetail() {
     )
   }
 
-  if (trace.isLoading) return <Spinner label="Loading trace..." />
+  if (trace.isLoading) return <ChartPageSkeleton />
 
   if (trace.isError) {
     return (

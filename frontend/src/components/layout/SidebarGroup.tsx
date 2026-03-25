@@ -7,9 +7,11 @@ interface Props {
   label: string
   children: ReactNode
   defaultOpen?: boolean
+  role?: string
+  ariaLabel?: string
 }
 
-export default function SidebarGroup({ label, children, defaultOpen = true }: Props) {
+export default function SidebarGroup({ label, children, defaultOpen = true, role, ariaLabel }: Props) {
   const [open, setOpen] = useState(defaultOpen)
   const { collapsed } = useSidebar()
 
@@ -31,7 +33,7 @@ export default function SidebarGroup({ label, children, defaultOpen = true }: Pr
         {label}
         <ChevronDown className={`w-3 h-3 transition-transform ${open ? '' : '-rotate-90'}`} />
       </button>
-      {open && <div className="space-y-0.5">{children}</div>}
+      {open && <div className="space-y-0.5" role={role} aria-label={ariaLabel}>{children}</div>}
     </div>
   )
 }

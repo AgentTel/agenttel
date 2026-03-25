@@ -2,7 +2,7 @@ import { useState, useCallback } from 'react'
 import { Search, Download, ChevronLeft, ChevronRight } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAudit, useAgents } from '../hooks'
-import { PageHeader, Spinner, Timeline, EmptyState } from '../components'
+import { PageHeader, Timeline, EmptyState, TablePageSkeleton } from '../components'
 import type { AuditEntryInfo } from '../api/client'
 
 const ITEMS_PER_PAGE = 30
@@ -15,7 +15,7 @@ export default function AuditLog() {
   const [searchQuery, setSearchQuery] = useState('')
   const [page, setPage] = useState(1)
 
-  if (audit.isLoading) return <Spinner label="Loading audit log..." />
+  if (audit.isLoading) return <TablePageSkeleton rows={8} cols={4} />
 
   const entries = audit.data ?? []
 

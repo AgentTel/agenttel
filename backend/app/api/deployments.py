@@ -12,6 +12,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Query
 from ulid import ULID
 
+from app.api.response_models import DeploymentDetailResponse, DeploymentListResponse
 from app.data.storage import storage
 from app.models.deployment import Deployment, DeploymentCreate
 from app.platform.context import get_tenant_id
@@ -26,7 +27,7 @@ router = APIRouter()
     summary="List deployment events",
     description="Return deployment events with optional filters by service name "
     "and time range. Used for correlating deployments with incidents on charts.",
-    response_model=dict,
+    response_model=DeploymentListResponse,
 )
 async def list_deployments(
     service: str | None = Query(None, description="Filter by service name"),
@@ -48,7 +49,7 @@ async def list_deployments(
     summary="Record a deployment event",
     description="Record a new deployment event for a service. Typically called by "
     "CI/CD pipelines via webhook. Used for incident correlation.",
-    response_model=dict,
+    response_model=DeploymentDetailResponse,
 )
 async def create_deployment(body: DeploymentCreate) -> dict:
     deployment = Deployment(
