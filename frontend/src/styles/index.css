@@ -95,7 +95,22 @@ body {
 }
 
 .feed-card-new {
-  animation: pulse-glow 1.5s ease-in-out 2;
+  animation: fade-in 0.3s ease-out, pulse-glow 1.5s ease-in-out 2;
+}
+
+/* Section expand/collapse height transition */
+.feed-section-content {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 0.3s ease-out;
+}
+
+.feed-section-content[data-collapsed="true"] {
+  grid-template-rows: 0fr;
+}
+
+.feed-section-content > .feed-section-inner {
+  overflow: hidden;
 }
 
 /* ─── Reduced Motion ─── */

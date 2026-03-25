@@ -1,4 +1,4 @@
-import { useCallback } from 'react'
+import { useCallback, useEffect, useRef } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { api } from '../api/client'
@@ -7,6 +7,7 @@ import { useFeedData } from '../hooks/useFeedData'
 import type { FeedCardData } from '../hooks/useFeedData'
 import { useAuth } from '../auth/useAuth'
 import { useChatPanel } from '../contexts/ChatPanelContext'
+import { useWebSocket } from '../hooks/useWebSocket'
 import { FeedGreeting } from '../components/feed/FeedGreeting'
 import { FeedSection } from '../components/feed/FeedSection'
 import { FeedCard } from '../components/feed/FeedCard'
@@ -21,6 +22,31 @@ function FeedContent() {
   const { user } = useAuth()
   const chatPanel = useChatPanel()
   const queryClient = useQueryClient()
+  const { lastEvent } = useWebSocket()
+  const prevEventRef = useRef(lastEvent)
+
+  // React to WebSocket events: invalidate caches + show toast
+  useEffect(() => {
+    if (!lastEvent || lastEvent === prevEventRef.current) return
+    prevEventRef.current = lastEvent
+
+    const eventType = lastEvent.type
+    if (eventType === 'incident_detected') {
+      queryClient.invalidateQueries({ queryKey: ['incidents'] })
+      const title = (lastEvent.data as Record<string, unknown>).title ?? 'New incident'
+      toast.warning(`New incident detected: ${title}`)
+    } else if (eventType === 'approval_requested') {
+      queryClient.invalidateQueries({ queryKey: ['approvals'] })
+      const action = (lastEvent.data as Record<string, unknown>).action_type ?? 'Action'
+      toast.info(`Approval requested: ${action}`)
+    } else if (eventType === 'incident_resolved') {
+      queryClient.invalidateQueries({ queryKey: ['incidents'] })
+      toast.success('Incident resolved')
+    } else if (eventType === 'approval_resolved') {
+      queryClient.invalidateQueries({ queryKey: ['approvals'] })
+      toast.success('Approval resolved')
+    }
+  }, [lastEvent, queryClient])
 
   const approveMutation = useMutation({
     mutationFn: (id: string) => api.resolveApproval(id, true),
