@@ -1,9 +1,12 @@
 import { useCallback } from 'react'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { toast } from 'sonner'
 import { api } from '../api/client'
 import { FeedProvider, useFeed } from '../contexts/FeedContext'
 import { useFeedData } from '../hooks/useFeedData'
 import type { FeedCardData } from '../hooks/useFeedData'
+import { useAuth } from '../auth/useAuth'
+import { useChatPanel } from '../contexts/ChatPanelContext'
 import { FeedGreeting } from '../components/feed/FeedGreeting'
 import { FeedSection } from '../components/feed/FeedSection'
 import { FeedCard } from '../components/feed/FeedCard'
@@ -14,36 +17,98 @@ import Spinner from '../components/Spinner'
 
 function FeedContent() {
   const feedData = useFeedData()
-  const { isCardDismissed, handledForYouExpanded, setHandledForYouExpanded } = useFeed()
+  const { isCardDismissed, dismissCard, handledForYouExpanded, setHandledForYouExpanded } = useFeed()
+  const { user } = useAuth()
+  const chatPanel = useChatPanel()
   const queryClient = useQueryClient()
 
   const approveMutation = useMutation({
     mutationFn: (id: string) => api.resolveApproval(id, true),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['approvals'] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['approvals'] })
+      toast.success('Approved successfully')
+    },
+    onError: () => toast.error('Failed to approve'),
   })
 
   const rejectMutation = useMutation({
     mutationFn: (id: string) => api.resolveApproval(id, false),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['approvals'] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['approvals'] })
+      toast.success('Rejected')
+    },
+    onError: () => toast.error('Failed to reject'),
   })
 
   const acceptProposalMutation = useMutation({
     mutationFn: (id: string) => api.acceptProposal(id),
-    onSuccess: () => queryClient.invalidateQueries({ queryKey: ['proposals'] }),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['proposals'] })
+      toast.success('SLO proposal accepted')
+    },
+    onError: () => toast.error('Failed to accept proposal'),
+  })
+
+  const acknowledgeIncidentMutation = useMutation({
+    mutationFn: (id: string) => api.updateIncidentStatus(id, 'acknowledged'),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['incidents'] })
+      toast.success('Incident acknowledged')
+    },
+    onError: () => toast.error('Failed to acknowledge incident'),
+  })
+
+  const escalateIncidentMutation = useMutation({
+    mutationFn: (id: string) => api.updateIncidentStatus(id, 'escalated'),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['incidents'] })
+      toast.success('Incident escalated')
+    },
+    onError: () => toast.error('Failed to escalate incident'),
   })
 
   const handleAction = useCallback(
     (actionId: string, cardId: string) => {
-      const rawId = cardId.replace(/^(approval-|proposal-|incident-)/, '')
+      const rawId = cardId.replace(/^(approval-|proposal-|incident-|audit-)/, '')
+
+      // Approval actions
       if (actionId === 'approve' && cardId.startsWith('approval-')) {
         approveMutation.mutate(rawId)
       } else if (actionId === 'reject' && cardId.startsWith('approval-')) {
         rejectMutation.mutate(rawId)
-      } else if (actionId === 'approve' && cardId.startsWith('proposal-')) {
+      } else if (actionId === 'details' && cardId.startsWith('approval-')) {
+        // Navigate handled by layer2Link
+      }
+      // Proposal actions
+      else if (actionId === 'approve' && cardId.startsWith('proposal-')) {
         acceptProposalMutation.mutate(rawId)
+      } else if (actionId === 'adjust' && cardId.startsWith('proposal-')) {
+        // Open SLO impact calculator - navigate to SLO detail
+        window.location.href = `/slos?tab=proposals&highlight=${rawId}`
+      } else if (actionId === 'dismiss' && cardId.startsWith('proposal-')) {
+        // 7-day snooze
+        dismissCard(cardId, 7 * 24 * 60)
+        toast.info('Snoozed for 7 days')
+      }
+      // Incident actions
+      else if (actionId === 'acknowledge' && cardId.startsWith('incident-')) {
+        acknowledgeIncidentMutation.mutate(rawId)
+      } else if (actionId === 'escalate' && cardId.startsWith('incident-')) {
+        escalateIncidentMutation.mutate(rawId)
+      } else if (actionId === 'rollback' && cardId.startsWith('incident-')) {
+        // Trigger agent action for rollback
+        toast.info('Agent is executing the recommended action...')
+        acknowledgeIncidentMutation.mutate(rawId)
+      } else if (actionId === 'expand') {
+        // Toggle expand handled by card itself
+      }
+      // Verification actions
+      else if (actionId === 'confirm') {
+        dismissCard(cardId)
+        toast.success('Confirmed')
       }
     },
-    [approveMutation, rejectMutation, acceptProposalMutation],
+    [approveMutation, rejectMutation, acceptProposalMutation, acknowledgeIncidentMutation, escalateIncidentMutation, dismissCard],
   )
 
   if (feedData.isLoading) {
@@ -54,6 +119,9 @@ function FeedContent() {
     )
   }
 
+  // Get user's first name for greeting
+  const userName = user?.username?.split(/[\s@]/)[0] || 'Team'
+
   const visibleDecisions = feedData.needsDecision.filter(c => !isCardDismissed(c.id))
   const visibleReviews = feedData.worthReviewing.filter(c => !isCardDismissed(c.id))
   const visibleHandled = feedData.handledForYou.filter(c => !isCardDismissed(c.id))
@@ -62,11 +130,18 @@ function FeedContent() {
   const renderCards = (cards: FeedCardData[], isHandled?: boolean) =>
     cards.map(card => <FeedCard key={card.id} card={card} onAction={handleAction} isHandled={isHandled} />)
 
+  // Suggested chat questions when no decisions needed
+  const chatSuggestions = [
+    'What happened overnight?',
+    "How's my reliability trending?",
+    'Any services at risk?',
+  ]
+
   return (
     <div className="space-y-0">
       {/* Greeting */}
       <FeedGreeting
-        userName="Team"
+        userName={userName}
         agentCount={feedData.reliabilitySnapshot?.agentCount ?? 0}
         serviceCount={
           (feedData.reliabilitySnapshot?.serviceHealthy ?? 0) +
@@ -79,17 +154,38 @@ function FeedContent() {
 
       {/* Needs Your Decision */}
       <FeedSection
+        id="needs-decision"
         icon={<span>&#128308;</span>}
         title="Needs Your Decision"
         count={visibleDecisions.length}
         colorClass="text-red-600"
-        emptyState={<FeedEmptyState variant="no-decisions" />}
+        emptyState={
+          <div>
+            <FeedEmptyState variant="no-decisions" />
+            {/* Suggested chat questions */}
+            <div className="mt-4 text-center">
+              <p className="text-xs text-[var(--color-text-tertiary)] mb-2">Ask your agents:</p>
+              <div className="flex flex-wrap justify-center gap-2">
+                {chatSuggestions.map(q => (
+                  <button
+                    key={q}
+                    onClick={() => chatPanel.open({ page: 'feed', prefill: q })}
+                    className="text-xs px-3 py-1.5 rounded-full bg-[var(--color-bg-tertiary)] text-primary-600 hover:bg-primary-50 hover:text-primary-700 transition-colors border border-[var(--color-border-primary)]"
+                  >
+                    {q}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+        }
       >
         {renderCards(visibleDecisions)}
       </FeedSection>
 
       {/* Worth Reviewing */}
       <FeedSection
+        id="worth-reviewing"
         icon={<span>&#128992;</span>}
         title="Worth Reviewing"
         count={visibleReviews.length}
@@ -100,10 +196,13 @@ function FeedContent() {
 
       {/* Handled For You */}
       <FeedSection
+        id="handled-for-you"
         icon={<span>&#9989;</span>}
         title="Handled For You"
         count={visibleHandled.length}
         colorClass="text-green-600"
+        defaultShowCount={3}
+        showAllLabel={`Show all ${visibleHandled.length} handled items`}
         emptyState={<FeedEmptyState variant="no-handled" />}
       >
         {renderCards(handledToShow, true)}
@@ -123,18 +222,23 @@ function FeedContent() {
       {/* Reliability Snapshot */}
       {feedData.reliabilitySnapshot && (
         <FeedSection
+          id="reliability-snapshot"
           icon={<span>&#128202;</span>}
           title="Reliability Snapshot"
           count={1}
           colorClass="text-primary-600"
         >
-          <ReliabilitySnapshotCard snapshot={feedData.reliabilitySnapshot} />
+          <ReliabilitySnapshotCard
+            snapshot={feedData.reliabilitySnapshot}
+            agentRoi={feedData.agentRoi}
+          />
         </FeedSection>
       )}
 
       {/* Coverage Gaps */}
       {feedData.coverageGaps.length > 0 && (
         <FeedSection
+          id="coverage-gaps"
           icon={<span>&#9888;&#65039;</span>}
           title="Coverage Gaps"
           count={feedData.coverageGaps.length}

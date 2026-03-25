@@ -5,6 +5,7 @@ export interface ChatPanelPageContext {
   service?: string
   incidentId?: string
   sloId?: string
+  prefill?: string
 }
 
 export interface ChatPanelContextValue {
