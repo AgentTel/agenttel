@@ -35,7 +35,7 @@ describe('Card', () => {
   it('applies hover styles when hover is true', () => {
     render(<Card hover>Content</Card>);
     const card = screen.getByText('Content').closest('div');
-    expect(card?.className).toContain('hover:border-surface-200');
+    expect(card?.className).toContain('hover:shadow-card-hover');
     expect(card?.className).toContain('cursor-pointer');
   });
 
@@ -101,6 +101,6 @@ describe('CardTitle', () => {
     render(<CardTitle>My Title</CardTitle>);
     const heading = screen.getByText('My Title');
     expect(heading.className).toContain('font-medium');
-    expect(heading.className).toContain('text-surface-800');
+    expect(heading.className).toContain('text-[var(--color-text-primary)]');
   });
 });
