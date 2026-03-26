@@ -1,12 +1,15 @@
 import { useState, useMemo, useCallback } from 'react'
 import { useSearchParams } from 'react-router-dom'
 import { Plus, X } from 'lucide-react'
+import { useTimeRange } from '../contexts/TimeRangeContext'
+import type { TimeRange } from '../contexts/TimeRangeContext'
 
 export interface SavedView {
   id: string
   name: string
   page: string
   filters: Record<string, string>
+  timeRange?: TimeRange
   createdAt: string
 }
 
@@ -31,6 +34,7 @@ function saveViews(views: SavedView[]) {
 
 export function SavedViews({ pageKey, className = '' }: SavedViewsProps) {
   const [searchParams, setSearchParams] = useSearchParams()
+  const { timeRange, setTimeRange } = useTimeRange()
   const [views, setViews] = useState<SavedView[]>(loadViews)
   const [isCreating, setIsCreating] = useState(false)
   const [newName, setNewName] = useState('')
@@ -52,8 +56,11 @@ export function SavedViews({ pageKey, className = '' }: SavedViewsProps) {
     (view: SavedView) => {
       const params = new URLSearchParams(view.filters)
       setSearchParams(params)
+      if (view.timeRange) {
+        setTimeRange(view.timeRange)
+      }
     },
-    [setSearchParams],
+    [setSearchParams, setTimeRange],
   )
 
   const createView = useCallback(() => {
@@ -64,6 +71,7 @@ export function SavedViews({ pageKey, className = '' }: SavedViewsProps) {
       name: newName.trim(),
       page: pageKey,
       filters: currentFilters,
+      timeRange,
       createdAt: new Date().toISOString(),
     }
 
@@ -72,7 +80,7 @@ export function SavedViews({ pageKey, className = '' }: SavedViewsProps) {
     saveViews(updated)
     setNewName('')
     setIsCreating(false)
-  }, [newName, pageKey, currentFilters, views])
+  }, [newName, pageKey, currentFilters, timeRange, views])
 
   const deleteView = useCallback(
     (viewId: string) => {

@@ -3,6 +3,7 @@ import { Link } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { ArrowRight } from 'lucide-react'
+import { LayoutGroup } from 'motion/react'
 import { api } from '../api/client'
 import { useFeed } from '../contexts/FeedContext'
 import { useFeedData } from '../hooks/useFeedData'
@@ -68,9 +69,11 @@ function FeedContent() {
       toast.info(`Approval requested: ${action}`)
     } else if (eventType === 'incident_resolved') {
       queryClient.invalidateQueries({ queryKey: ['incidents'] })
+      queryClient.invalidateQueries({ queryKey: ['audit'] })
       toast.success('Incident resolved')
     } else if (eventType === 'approval_resolved') {
       queryClient.invalidateQueries({ queryKey: ['approvals'] })
+      queryClient.invalidateQueries({ queryKey: ['audit'] })
       toast.success('Approval resolved')
     }
   }, [lastEvent, queryClient])
@@ -198,6 +201,7 @@ function FeedContent() {
   ]
 
   return (
+    <LayoutGroup>
     <div className="space-y-0">
       {/* Demo mode banner */}
       {isDemoMode && <DemoModeBanner />}
@@ -312,6 +316,7 @@ function FeedContent() {
         </FeedSection>
       )}
     </div>
+    </LayoutGroup>
   )
 }
 

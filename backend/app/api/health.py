@@ -99,6 +99,19 @@ async def all_service_health() -> dict:
 
 
 @router.get(
+    "/scores",
+    response_model=HealthScoresResponse,
+    summary="Get all service health scores (alias)",
+    description="Alias for GET /api/health/services — returns composite health "
+    "scores for all registered services. This path matches the canonical "
+    "spec definition.",
+)
+async def all_service_health_alias() -> dict:
+    """Alias route: ``/api/health/scores`` → same result as ``/api/health/services``."""
+    return await all_service_health()
+
+
+@router.get(
     "/services/{service_name}",
     response_model=HealthScoreDetailResponse,
     summary="Get service health score",

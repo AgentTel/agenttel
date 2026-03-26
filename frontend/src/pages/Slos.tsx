@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect, useCallback } from 'react'
+import { createPortal } from 'react-dom'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient, useQueries } from '@tanstack/react-query'
 import { useSlos, useSloProposals } from '../hooks/useSlos'
@@ -404,6 +405,36 @@ export function Slos() {
 
 /* ---------- SLO Row with Burning Insight ---------- */
 
+function buildInsightDetails(
+  slo: SloInfo,
+  budget: { budget_remaining: number; burn_rate: number },
+  exhaustionHours: number,
+): { projectedBreach: string; recommendation: string; suggestedAction: string } {
+  const projectedBreach = exhaustionHours <= 0
+    ? 'Budget exhausted'
+    : exhaustionHours < 1
+      ? `~${Math.round(exhaustionHours * 60)}m at current burn rate`
+      : exhaustionHours < 48
+        ? `~${Math.round(exhaustionHours)}h at current burn rate`
+        : `~${Math.round(exhaustionHours / 24)}d at current burn rate`
+
+  // Build recommendation based on severity of burn
+  let recommendation: string
+  let suggestedAction: string
+  if (budget.burn_rate > 5) {
+    recommendation = `Critical: ${slo.name} is burning budget at ${budget.burn_rate.toFixed(1)}x. Immediate action required to prevent target breach.`
+    suggestedAction = 'Investigate root cause and consider incident declaration'
+  } else if (budget.burn_rate > 2) {
+    recommendation = `${slo.name} has an elevated burn rate. Budget remaining: ${(budget.budget_remaining * 100).toFixed(1)}%. Review recent changes or traffic patterns.`
+    suggestedAction = 'Review recent deployments and error trends'
+  } else {
+    recommendation = `${slo.name} is slightly above sustainable burn rate. Monitor closely.`
+    suggestedAction = 'Continue monitoring; consider tightening alert thresholds'
+  }
+
+  return { projectedBreach, recommendation, suggestedAction }
+}
+
 function SloRowWithInsight({
   slo,
   budget,
@@ -419,17 +450,57 @@ function SloRowWithInsight({
   onNavigate: () => void
   kbRowProps?: { id: string; 'aria-selected': boolean; className: string }
 }) {
-  const exhaustionLabel = exhaustionHours <= 0
-    ? 'Budget exhausted'
-    : exhaustionHours < 1
-      ? `Budget exhaustion in ~${Math.round(exhaustionHours * 60)}m at current burn rate`
-      : exhaustionHours < 48
-        ? `Budget exhaustion in ~${Math.round(exhaustionHours)}h at current burn rate`
-        : `Budget exhaustion in ~${Math.round(exhaustionHours / 24)}d at current burn rate`
+  const navigate = useNavigate()
+  const [ctxMenu, setCtxMenu] = useState<{ x: number; y: number } | null>(null)
+  const [insightExpanded, setInsightExpanded] = useState(false)
+
+  const insightDetails = useMemo(() => {
+    if (!isBurning || !budget) return null
+    return buildInsightDetails(slo, budget, exhaustionHours)
+  }, [slo, budget, isBurning, exhaustionHours])
+
+  // Close context menu on outside click or scroll
+  useEffect(() => {
+    if (!ctxMenu) return
+    const close = () => setCtxMenu(null)
+    document.addEventListener('click', close)
+    document.addEventListener('scroll', close, true)
+    return () => {
+      document.removeEventListener('click', close)
+      document.removeEventListener('scroll', close, true)
+    }
+  }, [ctxMenu])
 
   return (
     <>
-      <tr {...kbRowProps} onClick={onNavigate} className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer transition-colors ${kbRowProps?.className ?? ''}`}>
+      {/* Context menu — rendered via portal to avoid table DOM constraints */}
+      {ctxMenu && createPortal(
+        <div
+          className="fixed z-50 min-w-[160px] bg-[var(--color-card-bg,#ffffff)] border border-surface-200 rounded-lg shadow-lg py-1 text-sm"
+          style={{ top: ctxMenu.y, left: ctxMenu.x }}
+        >
+          <button
+            onClick={(e) => {
+              e.stopPropagation()
+              setCtxMenu(null)
+              navigate(`/services/${encodeURIComponent(slo.service_name)}`)
+            }}
+            className="w-full text-left px-3 py-1.5 hover:bg-surface-50 text-surface-700 transition-colors"
+          >
+            View Service
+          </button>
+        </div>,
+        document.body,
+      )}
+      <tr
+        {...kbRowProps}
+        onClick={onNavigate}
+        onContextMenu={(e) => {
+          e.preventDefault()
+          setCtxMenu({ x: e.clientX, y: e.clientY })
+        }}
+        className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer transition-colors ${kbRowProps?.className ?? ''}`}
+      >
         <td className="px-4 py-3">
           <div>
             <span className="font-medium text-surface-800">{slo.name}</span>
@@ -475,17 +546,42 @@ function SloRowWithInsight({
         </td>
         <td className="px-4 py-3 text-right text-surface-700">{slo.window_days}d</td>
       </tr>
-      {isBurning && (
+      {isBurning && insightDetails && (
         <tr className="border-b border-surface-100">
-          <td colSpan={7} className="px-4 py-1.5">
-            <div className="flex items-center gap-1.5 text-xs text-amber-700">
-              <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
-              <span>
-                <span className="font-medium">SLO Agent:</span>
-                {' "'}
-                {exhaustionLabel}
-                {'"'}
-              </span>
+          <td colSpan={7} className="px-0 py-0">
+            <div className="bg-amber-50 border-l-4 border-l-amber-400">
+              {/* Collapsible header */}
+              <button
+                type="button"
+                onClick={(e) => { e.stopPropagation(); setInsightExpanded(prev => !prev) }}
+                className="w-full flex items-center gap-2 px-4 py-2 text-left hover:bg-amber-100/50 transition-colors"
+              >
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
+                <span className="text-xs text-amber-800">
+                  <span className="font-semibold">SLO Agent:</span>
+                  {' '}Projected breach {insightDetails.projectedBreach}
+                </span>
+                <ChevronDown className={`w-3.5 h-3.5 text-amber-500 ml-auto shrink-0 transition-transform ${insightExpanded ? 'rotate-180' : ''}`} />
+              </button>
+              {/* Expanded insight details */}
+              {insightExpanded && (
+                <div className="px-4 pb-3 pt-0 space-y-2">
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+                    <div className="bg-amber-100/50 rounded-md p-2.5">
+                      <p className="text-[10px] text-amber-600 uppercase font-medium mb-0.5">Projected Breach</p>
+                      <p className="text-xs text-amber-900 font-semibold">{insightDetails.projectedBreach}</p>
+                    </div>
+                    <div className="bg-amber-100/50 rounded-md p-2.5">
+                      <p className="text-[10px] text-amber-600 uppercase font-medium mb-0.5">Recommendation</p>
+                      <p className="text-xs text-amber-900">{insightDetails.recommendation}</p>
+                    </div>
+                    <div className="bg-amber-100/50 rounded-md p-2.5">
+                      <p className="text-[10px] text-amber-600 uppercase font-medium mb-0.5">Suggested Action</p>
+                      <p className="text-xs text-amber-900">{insightDetails.suggestedAction}</p>
+                    </div>
+                  </div>
+                </div>
+              )}
             </div>
           </td>
         </tr>
