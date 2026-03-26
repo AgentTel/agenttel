@@ -1,7 +1,7 @@
 import { Bot, Server, AlertTriangle, BarChart3, CheckCircle } from 'lucide-react'
 import type { ReactNode } from 'react'
 
-interface Props {
+export interface EmptyStateProps {
   title: string
   description?: string
   icon?: 'agents' | 'services' | 'incidents' | 'slos' | 'approvals'
@@ -19,7 +19,7 @@ const icons: Record<string, ReactNode> = {
   approvals: <CheckCircle className="w-10 h-10 text-surface-400" strokeWidth={1.5} />,
 }
 
-export default function EmptyState({ title, description, icon = 'agents', action }: Props) {
+export function EmptyState({ title, description, icon = 'agents', action }: EmptyStateProps) {
   return (
     <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-8 text-center">
       <div className="flex justify-center mb-3">{icons[icon]}</div>

@@ -1,15 +1,21 @@
 import { useState, useMemo, useEffect, useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useQueryClient, useQueries } from '@tanstack/react-query'
-import { useSlos, useSloProposals, useServices, useService } from '../hooks'
-import { useAcceptProposal, useRejectProposal, useAcceptAllProposals, useUpdateProposal } from '../hooks'
-import { PageHeader, StatusBadge, EmptyState, BudgetBar, SmallSpinner, Modal, TablePageSkeleton } from '../components'
+import { useSlos, useSloProposals } from '../hooks/useSlos'
+import { useServices, useService } from '../hooks/useServices'
+import { useAcceptProposal, useRejectProposal, useAcceptAllProposals, useUpdateProposal } from '../hooks/useAgentInsights'
+import { PageHeader } from '../components/PageHeader'
+import { StatusBadge } from '../components/StatusBadge'
+import { EmptyState } from '../components/EmptyState'
+import { BudgetBar } from '../components/BudgetBar'
+import { SmallSpinner, TablePageSkeleton } from '../components/Spinner'
+import { Modal } from '../components/Modal'
 import { SloImpactCalculator } from '../components/SloImpactCalculator'
 import { burnRateColor } from '../lib/design-tokens'
 import { useTableKeyboardNav } from '../hooks/useTableKeyboardNav'
 import { toast } from 'sonner'
 import { api } from '../api/client'
-import AgentMarkdown from '../components/AgentMarkdown'
+import { AgentMarkdown } from '../components/AgentMarkdown'
 import { Search, ChevronUp, ChevronDown, ChevronRight, Check, X, Info, SlidersHorizontal, AlertTriangle } from 'lucide-react'
 import type { SloProposalInfo, SloInfo } from '../api/client'
 
@@ -17,7 +23,7 @@ type SortDir = 'asc' | 'desc'
 type SloSortKey = 'name' | 'service' | 'type' | 'target' | 'budget' | 'burn_rate' | 'window'
 type TabKey = 'active' | 'proposals'
 
-export default function Slos() {
+export function Slos() {
   const navigate = useNavigate()
   const slos = useSlos({ refetchInterval: 30000 })
   const proposals = useSloProposals({ refetchInterval: 30000 })

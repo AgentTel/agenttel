@@ -31,7 +31,7 @@ function isValidEmail(email: string): boolean {
   return /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)
 }
 
-export default function Signup() {
+export function Signup() {
   const { signup } = useAuth()
   const navigate = useNavigate()
   const [name, setName] = useState('')

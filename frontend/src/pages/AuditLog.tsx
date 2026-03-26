@@ -1,13 +1,17 @@
 import { useState, useCallback } from 'react'
 import { Search, Download, ChevronLeft, ChevronRight } from 'lucide-react'
 import { toast } from 'sonner'
-import { useAudit, useAgents } from '../hooks'
-import { PageHeader, Timeline, EmptyState, TablePageSkeleton } from '../components'
+import { useAudit } from '../hooks/useAudit'
+import { useAgents } from '../hooks/useAgents'
+import { PageHeader } from '../components/PageHeader'
+import { Timeline } from '../components/Timeline'
+import { EmptyState } from '../components/EmptyState'
+import { TablePageSkeleton } from '../components/Spinner'
 import type { AuditEntryInfo } from '../api/client'
 
 const ITEMS_PER_PAGE = 30
 
-export default function AuditLog() {
+export function AuditLog() {
   const audit = useAudit()
   const agents = useAgents()
   const [agentFilter, setAgentFilter] = useState<string>('all')

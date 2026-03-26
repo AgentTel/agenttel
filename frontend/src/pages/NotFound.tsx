@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom'
 
-export default function NotFound() {
+export function NotFound() {
   return (
     <div className="min-h-[600px] flex items-center justify-center">
       <div className="text-center space-y-4">

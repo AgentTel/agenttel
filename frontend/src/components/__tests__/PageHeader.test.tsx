@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen } from '../../test/utils';
-import PageHeader from '../PageHeader';
+import { PageHeader } from '../PageHeader';
 
 describe('PageHeader', () => {
   it('renders title', () => {

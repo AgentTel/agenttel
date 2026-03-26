@@ -1,14 +1,16 @@
 import { useMemo, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useTrace } from '../hooks/useTraces'
-import { PageHeader, StatusBadge, ChartPageSkeleton } from '../components'
-import WaterfallChart from '../components/WaterfallChart'
+import { PageHeader } from '../components/PageHeader'
+import { StatusBadge } from '../components/StatusBadge'
+import { ChartPageSkeleton } from '../components/Spinner'
+import { WaterfallChart } from '../components/WaterfallChart'
 import { SpanDetailPanel } from '../components/SpanDetailPanel'
 import type { SpanDetail } from '../components/SpanDetailPanel'
 import type { SpanInfo } from '../api/client'
 import { ChevronLeft, ArrowRight, Link as LinkIcon } from 'lucide-react'
 
-export default function TraceDetail() {
+export function TraceDetail() {
   const { traceId } = useParams<{ traceId: string }>()
   const navigate = useNavigate()
   const trace = useTrace(traceId ?? '')

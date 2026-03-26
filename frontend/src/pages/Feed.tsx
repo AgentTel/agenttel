@@ -17,7 +17,7 @@ import { FeedCard } from '../components/feed/FeedCard'
 import { FeedEmptyState } from '../components/feed/FeedEmptyState'
 import { ReliabilitySnapshotCard } from '../components/feed/ReliabilitySnapshotCard'
 import { CoverageGapsCard } from '../components/feed/CoverageGapsCard'
-import Spinner from '../components/Spinner'
+import { Spinner } from '../components/Spinner'
 
 function DemoModeBanner() {
   return (
@@ -314,7 +314,7 @@ function FeedContent() {
   )
 }
 
-export default function Feed() {
+export function Feed() {
   return (
     <div className="max-w-3xl mx-auto px-4 py-6">
       <FeedContent />

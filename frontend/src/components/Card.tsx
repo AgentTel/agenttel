@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 
-interface Props {
+export interface CardProps {
   children: ReactNode
   className?: string
   hover?: boolean
@@ -35,13 +35,13 @@ const borderColorMap: Record<string, string> = {
   'surface-300': 'border-surface-300',
 }
 
-export default function Card({
+export function Card({
   children,
   className = '',
   hover = false,
   borderColor,
   padding = 'md',
-}: Props) {
+}: CardProps) {
   const border = borderColor
     ? (borderColorMap[borderColor] ?? 'border-surface-200')
     : 'border-surface-200'

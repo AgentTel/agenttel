@@ -1,4 +1,4 @@
-import Modal from './Modal'
+import { Modal } from './Modal'
 
 interface Shortcut {
   keys: string[]
@@ -24,12 +24,12 @@ const SHORTCUT_GROUPS: { title: string; shortcuts: Shortcut[] }[] = [
   },
 ]
 
-interface Props {
+export interface KeyboardShortcutsModalProps {
   open: boolean
   onClose: () => void
 }
 
-export function KeyboardShortcutsModal({ open, onClose }: Props) {
+export function KeyboardShortcutsModal({ open, onClose }: KeyboardShortcutsModalProps) {
   return (
     <Modal open={open} onClose={onClose} title="Keyboard Shortcuts" width="md">
       <div className="space-y-6">

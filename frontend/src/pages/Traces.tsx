@@ -1,8 +1,11 @@
 import { useState, useMemo, useEffect, useCallback } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useTraces, useSlowTraces, useErrorTraces } from '../hooks/useTraces'
-import { useServices } from '../hooks'
-import { PageHeader, EmptyState, StatusBadge, TablePageSkeleton } from '../components'
+import { useServices } from '../hooks/useServices'
+import { PageHeader } from '../components/PageHeader'
+import { EmptyState } from '../components/EmptyState'
+import { StatusBadge } from '../components/StatusBadge'
+import { TablePageSkeleton } from '../components/Spinner'
 import { useTableKeyboardNav } from '../hooks/useTableKeyboardNav'
 import { timeAgo } from '../utils'
 import type { TraceSummary, SpanInfo } from '../api/client'
@@ -12,7 +15,7 @@ type TabKey = 'all' | 'slow' | 'errors'
 
 const ROWS_PER_PAGE = 30
 
-export default function Traces() {
+export function Traces() {
   const navigate = useNavigate()
   const [searchParams, setSearchParams] = useSearchParams()
   const [activeTab, setActiveTab] = useState<TabKey>(searchParams.get('tab') as TabKey || 'all')

@@ -3,7 +3,9 @@ import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useNavigate } from 'react-router-dom'
 import { CheckCheck, ChevronLeft, ChevronRight } from 'lucide-react'
 import { toast } from 'sonner'
-import { PageHeader, EmptyState, TablePageSkeleton } from '../components'
+import { PageHeader } from '../components/PageHeader'
+import { EmptyState } from '../components/EmptyState'
+import { TablePageSkeleton } from '../components/Spinner'
 import { formatRelativeTime, formatTimestamp } from '../lib/format'
 import { api } from '../api/client'
 import type { NotificationInboxItem } from '../api/client'
@@ -27,7 +29,7 @@ const typeLabels: Record<string, string> = {
   system: 'System',
 }
 
-export default function Notifications() {
+export function Notifications() {
   const queryClient = useQueryClient()
   const navigate = useNavigate()
   const [channelFilter, setChannelFilter] = useState<string>('all')

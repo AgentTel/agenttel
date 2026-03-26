@@ -58,14 +58,14 @@ const sizeClasses = {
 
 type Variant = keyof typeof variants
 
-interface Props {
+export interface StatusBadgeProps {
   variant: Variant | string
   label?: string
   dot?: boolean
   size?: 'sm' | 'md'
 }
 
-export default function StatusBadge({ variant, label, dot = false, size = 'sm' }: Props) {
+export function StatusBadge({ variant, label, dot = false, size = 'sm' }: StatusBadgeProps) {
   const classes = variants[variant as Variant] ?? variants.unknown
   const text = label ?? variant
 

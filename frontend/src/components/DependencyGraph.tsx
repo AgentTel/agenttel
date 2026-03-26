@@ -1,4 +1,4 @@
-import { StatusBadge } from '.'
+import { StatusBadge } from './StatusBadge'
 import { useTheme } from '../contexts/ThemeContext'
 
 interface ServiceNode {
@@ -7,7 +7,7 @@ interface ServiceNode {
   dependencies?: string[]
 }
 
-interface Props {
+export interface DependencyGraphProps {
   services: ServiceNode[]
 }
 
@@ -18,7 +18,7 @@ const tierOrder: Record<string, number> = {
   low: 3,
 }
 
-export default function DependencyGraph({ services }: Props) {
+export function DependencyGraph({ services }: DependencyGraphProps) {
   const { resolvedTheme } = useTheme()
   const isDark = resolvedTheme === 'dark'
   const edgeColor = isDark ? '#6b7280' : '#6b7280'

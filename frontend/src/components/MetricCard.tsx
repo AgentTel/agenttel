@@ -1,6 +1,6 @@
 import { TrendingUp, TrendingDown, Minus } from 'lucide-react'
 
-interface Props {
+export interface MetricCardProps {
   label: string
   value: string | number
   subtitle?: string
@@ -37,7 +37,7 @@ const accentStyles = {
   purple: 'border-l-purple-500 bg-purple-50/40',
 }
 
-export default function MetricCard({ label, value, subtitle, color, trend, trendLabel, trendDirection = 'up-is-bad', accent }: Props) {
+export function MetricCard({ label, value, subtitle, color, trend, trendLabel, trendDirection = 'up-is-bad', accent }: MetricCardProps) {
   const trendColors = trendDirection === 'up-is-good' ? trendColorsUpIsGood : trendColorsUpIsBad
   return (
     <div className={`rounded-lg border shadow-card p-4 border-l-4 ${accent ? accentStyles[accent] : 'bg-[var(--color-card-bg,#ffffff)] border-surface-200 border-l-surface-200'}`}>

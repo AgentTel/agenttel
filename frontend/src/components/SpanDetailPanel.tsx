@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { X, Copy, ChevronDown, ChevronRight } from 'lucide-react'
-import StatusBadge from './StatusBadge'
+import { StatusBadge } from './StatusBadge'
 import { formatTimestampFull } from '../lib/format'
 import { toast } from 'sonner'
 

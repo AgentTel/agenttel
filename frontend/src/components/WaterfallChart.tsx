@@ -1,7 +1,7 @@
 import { useState, useMemo, useCallback } from 'react'
 import type { SpanInfo } from '../api/client'
 
-interface Props {
+export interface WaterfallChartProps {
   spans: SpanInfo[]
 }
 
@@ -99,7 +99,7 @@ function isServiceBoundary(node: TreeNode, flatNodes: TreeNode[]): boolean {
   return prevNode.span.service_name !== node.span.service_name
 }
 
-export default function WaterfallChart({ spans }: Props) {
+export function WaterfallChart({ spans }: WaterfallChartProps) {
   const [hoveredSpan, setHoveredSpan] = useState<string | null>(null)
 
   const tree = useMemo(() => buildTree(spans), [spans])

@@ -2,7 +2,7 @@ import * as Dialog from '@radix-ui/react-dialog'
 import { X } from 'lucide-react'
 import type { ReactNode } from 'react'
 
-interface Props {
+export interface ModalProps {
   open: boolean
   onClose: () => void
   title: string
@@ -19,7 +19,7 @@ const widthClasses = {
   '2xl': 'max-w-2xl',
 }
 
-export default function Modal({ open, onClose, title, description, children, width = 'md' }: Props) {
+export function Modal({ open, onClose, title, description, children, width = 'md' }: ModalProps) {
   return (
     <Dialog.Root open={open} onOpenChange={v => { if (!v) onClose() }}>
       <Dialog.Portal>

@@ -1,6 +1,4 @@
-function SkeletonBlock({ className }: { className: string }) {
-  return <div className={`animate-pulse bg-surface-100 rounded ${className}`} />
-}
+import { SkeletonBlock } from '../../components/SkeletonBlock'
 
 export function AgentDetailSkeleton() {
   return (

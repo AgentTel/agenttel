@@ -1,6 +1,6 @@
 import { Link } from 'react-router-dom'
 import { Bot } from 'lucide-react'
-import AgentMarkdown from './AgentMarkdown'
+import { AgentMarkdown } from './AgentMarkdown'
 import { formatRelativeTime } from '../lib/format'
 
 export interface AgentInsightCardProps {

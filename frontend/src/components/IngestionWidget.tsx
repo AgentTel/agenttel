@@ -1,7 +1,7 @@
 import { useIngestionStats } from '../hooks/useIngestion'
 import { Database } from 'lucide-react'
 
-export default function IngestionWidget() {
+export function IngestionWidget() {
   const stats = useIngestionStats()
 
   if (!stats.data) return null

@@ -2,7 +2,7 @@ import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
 import type { Components } from 'react-markdown'
 
-interface Props {
+export interface AgentMarkdownProps {
   children: string
   className?: string
 }
@@ -42,7 +42,7 @@ const components: Components = {
   ),
 }
 
-export default function AgentMarkdown({ children, className = '' }: Props) {
+export function AgentMarkdown({ children, className = '' }: AgentMarkdownProps) {
   return (
     <div className={className}>
       <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>

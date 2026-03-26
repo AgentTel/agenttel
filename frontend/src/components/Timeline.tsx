@@ -9,7 +9,7 @@ interface TimelineItem {
   variant?: 'info' | 'success' | 'warning' | 'error'
 }
 
-interface Props {
+export interface TimelineProps {
   items: TimelineItem[]
   maxItems?: number
 }
@@ -27,7 +27,7 @@ const sourceColors: Record<string, string> = {
   human: 'text-green-700',
 }
 
-export default function Timeline({ items, maxItems = 20 }: Props) {
+export function Timeline({ items, maxItems = 20 }: TimelineProps) {
   const display = items.slice(0, maxItems)
 
   return (

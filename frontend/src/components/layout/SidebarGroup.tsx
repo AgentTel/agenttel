@@ -3,7 +3,7 @@ import { ChevronDown } from 'lucide-react'
 import { useSidebar } from './SidebarContext'
 import type { ReactNode } from 'react'
 
-interface Props {
+export interface SidebarGroupProps {
   label: string
   children: ReactNode
   defaultOpen?: boolean
@@ -11,7 +11,7 @@ interface Props {
   ariaLabel?: string
 }
 
-export default function SidebarGroup({ label, children, defaultOpen = true, role, ariaLabel }: Props) {
+export function SidebarGroup({ label, children, defaultOpen = true, role, ariaLabel }: SidebarGroupProps) {
   const [open, setOpen] = useState(defaultOpen)
   const { collapsed } = useSidebar()
 

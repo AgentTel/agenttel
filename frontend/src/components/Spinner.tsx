@@ -1,6 +1,6 @@
 import { Loader2 } from 'lucide-react'
 
-interface Props {
+export interface SpinnerProps {
   size?: 'sm' | 'md' | 'lg'
   label?: string
 }
@@ -11,7 +11,7 @@ const sizes = {
   lg: 'w-8 h-8',
 }
 
-export default function Spinner({ size = 'md', label }: Props) {
+export function Spinner({ size = 'md', label }: SpinnerProps) {
   return (
     <div className="flex items-center justify-center gap-2 py-8">
       <Loader2 className={`animate-spin text-primary-500 ${sizes[size]}`} />

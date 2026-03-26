@@ -7,14 +7,14 @@ interface BreadcrumbItem {
   path?: string
 }
 
-interface Props {
+export interface PageHeaderProps {
   title: string
   subtitle?: string
   actions?: ReactNode
   breadcrumbs?: BreadcrumbItem[]
 }
 
-export default function PageHeader({ title, subtitle, actions, breadcrumbs }: Props) {
+export function PageHeader({ title, subtitle, actions, breadcrumbs }: PageHeaderProps) {
   const location = useLocation()
   const navigate = useNavigate()
   const fromFeed = (location.state as Record<string, unknown> | null)?.fromFeed === true

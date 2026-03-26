@@ -1,9 +1,9 @@
 import { NavLink } from 'react-router-dom'
-import Tooltip from '../Tooltip'
+import { Tooltip } from '../Tooltip'
 import { useSidebar } from './SidebarContext'
 import type { ReactNode } from 'react'
 
-interface Props {
+export interface SidebarItemProps {
   to: string
   icon: ReactNode
   label: string
@@ -15,7 +15,7 @@ interface Props {
   trailing?: ReactNode // trailing content (e.g. sparkline)
 }
 
-export default function SidebarItem({ to, icon, label, end, badge, badgeColor, statusDot, statusPulse, trailing }: Props) {
+export function SidebarItem({ to, icon, label, end, badge, badgeColor, statusDot, statusPulse, trailing }: SidebarItemProps) {
   const { collapsed, setMobileOpen } = useSidebar()
 
   const link = (
