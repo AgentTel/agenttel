@@ -159,6 +159,13 @@ body {
   overflow: hidden;
 }
 
+/* ─── Agent Home Scrollbar ─── */
+
+.agent-home-scrollbar::-webkit-scrollbar { width: 4px; }
+.agent-home-scrollbar::-webkit-scrollbar-track { background: transparent; }
+.agent-home-scrollbar::-webkit-scrollbar-thumb { background: var(--color-border-primary, #e2e8f0); border-radius: 2px; }
+.agent-home-scrollbar::-webkit-scrollbar-thumb:hover { background: var(--color-text-tertiary, #94a3b8); }
+
 /* ─── Reduced Motion ─── */
 
 @media (prefers-reduced-motion: reduce) {
