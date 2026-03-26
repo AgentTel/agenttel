@@ -85,7 +85,7 @@ export function SpanDetailPanel({
         <div className="flex items-center gap-2">
           <span className="text-sm text-surface-600">{span.service_name}</span>
           <span className="text-surface-300">|</span>
-          <span className={`text-sm font-mono tabular-nums font-semibold ${isError ? 'text-red-600' : 'text-surface-800'}`}>
+          <span className={`text-sm font-mono tabular-nums font-semibold ${isError ? 'text-red-600 dark:text-red-400' : 'text-surface-800'}`}>
             {span.duration_ms.toFixed(0)}ms
           </span>
           <StatusBadge
@@ -214,11 +214,11 @@ function AttributeTable({ attributes }: { attributes: Record<string, string | nu
         const isError = key.startsWith('error')
         return (
           <div key={key} className="flex items-start gap-2 py-0.5 text-xs">
-            <span className={`text-surface-500 shrink-0 ${isError ? 'text-red-600' : ''}`}>
+            <span className={`text-surface-500 shrink-0 ${isError ? 'text-red-600 dark:text-red-400' : ''}`}>
               {key}:
             </span>
             <span
-              className={`font-mono break-all ${isError ? 'text-red-700' : 'text-surface-700'}`}
+              className={`font-mono break-all ${isError ? 'text-red-700 dark:text-red-400' : 'text-surface-700'}`}
               title={String(value)}
             >
               {String(value).length > 100 ? `${String(value).substring(0, 100)}...` : String(value)}
@@ -236,22 +236,22 @@ function EventItem({ event }: { event: SpanEvent }) {
   const stacktrace = event.attributes?.['exception.stacktrace']
 
   return (
-    <div className={`py-1.5 ${isException ? 'bg-red-50/50 -mx-4 px-4 rounded' : ''}`}>
+    <div className={`py-1.5 ${isException ? 'bg-red-50/50 dark:bg-red-900/20 -mx-4 px-4 rounded' : ''}`}>
       <div className="flex items-center gap-2">
         <span className="text-[10px] text-surface-400 font-mono tabular-nums shrink-0">
           {formatTimestampFull(event.timestamp)}
         </span>
-        <span className={`text-xs font-medium ${isException ? 'text-red-700' : 'text-surface-700'}`}>
+        <span className={`text-xs font-medium ${isException ? 'text-red-700 dark:text-red-400' : 'text-surface-700'}`}>
           {event.name}
         </span>
       </div>
       {isException && (
         <div className="mt-1 space-y-0.5 text-xs">
           {event.attributes?.['exception.type'] && (
-            <p className="text-red-700 font-medium">{event.attributes['exception.type']}</p>
+            <p className="text-red-700 dark:text-red-400 font-medium">{event.attributes['exception.type']}</p>
           )}
           {event.attributes?.['exception.message'] && (
-            <p className="text-red-600">{event.attributes['exception.message']}</p>
+            <p className="text-red-600 dark:text-red-400">{event.attributes['exception.message']}</p>
           )}
           {stacktrace && (
             <button

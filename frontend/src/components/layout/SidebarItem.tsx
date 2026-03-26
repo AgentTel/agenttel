@@ -26,7 +26,7 @@ export function SidebarItem({ to, icon, label, end, badge, badgeColor, statusDot
       className={({ isActive }) =>
         `group flex items-center gap-3 px-3 py-2 rounded-lg text-sm transition-colors ${
           isActive
-            ? 'bg-primary-50 text-primary-700 font-medium'
+            ? 'bg-primary-50 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300 font-medium'
             : 'text-surface-600 hover:text-surface-900 hover:bg-surface-100'
         } ${collapsed ? 'justify-center' : ''}`
       }

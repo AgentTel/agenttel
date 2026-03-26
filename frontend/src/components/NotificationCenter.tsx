@@ -109,7 +109,7 @@ export function NotificationCenter({
                 <button
                   onClick={() => handleClick(notification)}
                   className={`w-full text-left px-4 py-3 hover:bg-surface-50 transition-colors outline-none data-[highlighted]:bg-surface-50 ${
-                    !notification.read ? 'border-l-2 border-l-primary-500 bg-primary-50/30' : ''
+                    !notification.read ? 'border-l-2 border-l-primary-500 bg-primary-50/30 dark:bg-primary-900/20' : ''
                   }`}
                 >
                   <div className="flex gap-2.5">

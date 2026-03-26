@@ -5,6 +5,18 @@
 /* ─── Theme Color Tokens ─── */
 
 :root {
+  /* Surface scale (used by Tailwind surface-* utilities) */
+  --color-surface-50: #f8f9fa;
+  --color-surface-100: #f1f3f4;
+  --color-surface-200: #e8eaed;
+  --color-surface-300: #dadce0;
+  --color-surface-400: #bdc1c6;
+  --color-surface-500: #9aa0a6;
+  --color-surface-600: #80868b;
+  --color-surface-700: #5f6368;
+  --color-surface-800: #3c4043;
+  --color-surface-900: #202124;
+
   /* Surface (backgrounds, borders) */
   --color-bg-primary: #ffffff;
   --color-bg-secondary: #f9fafb;
@@ -41,6 +53,18 @@
 }
 
 .dark {
+  /* Surface scale — dark equivalents */
+  --color-surface-50: #1a1b2e;
+  --color-surface-100: #1e2035;
+  --color-surface-200: #2a2d45;
+  --color-surface-300: #363a52;
+  --color-surface-400: #6b7280;
+  --color-surface-500: #9ca3af;
+  --color-surface-600: #d1d5db;
+  --color-surface-700: #e5e7eb;
+  --color-surface-800: #f3f4f6;
+  --color-surface-900: #f9fafb;
+
   --color-bg-primary: #0f1117;
   --color-bg-secondary: #161922;
   --color-bg-tertiary: #1e2130;

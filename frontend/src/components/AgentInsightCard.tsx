@@ -22,8 +22,8 @@ const statusDotColors: Record<string, string> = {
 
 const severityStyles: Record<string, string> = {
   info: 'bg-surface-50 border-surface-100',
-  warning: 'bg-amber-50/50 border-amber-200',
-  critical: 'bg-red-50/50 border-red-200',
+  warning: 'bg-amber-50/50 dark:bg-amber-900/20 border-amber-200 dark:border-amber-800',
+  critical: 'bg-red-50/50 dark:bg-red-900/20 border-red-200 dark:border-red-800',
 }
 
 export function AgentInsightCard({

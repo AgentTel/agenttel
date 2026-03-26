@@ -104,7 +104,7 @@ export function SavedViews({ pageKey, className = '' }: SavedViewsProps) {
               onClick={() => applyView(view)}
               className={`px-2.5 py-1 text-xs rounded-full border transition-colors ${
                 active
-                  ? 'bg-primary-50 text-primary-700 border-primary-200'
+                  ? 'bg-primary-50 dark:bg-primary-900/30 text-primary-700 dark:text-primary-300 border-primary-200 dark:border-primary-800'
                   : 'bg-surface-50 text-surface-600 border-surface-200 hover:bg-surface-100'
               }`}
             >
@@ -112,7 +112,7 @@ export function SavedViews({ pageKey, className = '' }: SavedViewsProps) {
             </button>
             <button
               onClick={() => deleteView(view.id)}
-              className="hidden group-hover:flex absolute -top-1 -right-1 w-4 h-4 items-center justify-center rounded-full bg-surface-200 text-surface-600 hover:bg-red-200 hover:text-red-700"
+              className="hidden group-hover:flex absolute -top-1 -right-1 w-4 h-4 items-center justify-center rounded-full bg-surface-200 text-surface-600 hover:bg-red-200 dark:hover:bg-red-900/40 hover:text-red-700 dark:hover:text-red-400"
               aria-label={`Delete saved view: ${view.name}`}
             >
               <X className="w-2.5 h-2.5" />
@@ -153,7 +153,7 @@ export function SavedViews({ pageKey, className = '' }: SavedViewsProps) {
       ) : (
         <button
           onClick={() => setIsCreating(true)}
-          className="inline-flex items-center gap-1 px-2 py-1 text-xs text-surface-500 hover:text-primary-600 border border-dashed border-surface-300 rounded-full hover:border-primary-300 transition-colors"
+          className="inline-flex items-center gap-1 px-2 py-1 text-xs text-surface-500 hover:text-primary-600 dark:hover:text-primary-400 border border-dashed border-surface-300 rounded-full hover:border-primary-300 dark:hover:border-primary-700 transition-colors"
         >
           <Plus className="w-3 h-3" />
           Save Current
