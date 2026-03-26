@@ -294,6 +294,7 @@ function FeedContent() {
           <ReliabilitySnapshotCard
             snapshot={feedData.reliabilitySnapshot}
             agentRoi={feedData.agentRoi}
+            secondaryMetrics={feedData.secondaryMetrics}
           />
         </FeedSection>
       )}
