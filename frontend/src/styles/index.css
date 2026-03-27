@@ -152,6 +152,13 @@ body {
   animation: combat-pulse 2s ease-in-out infinite;
 }
 
+/* ─── Topology Pulse Animation ─── */
+
+@keyframes topology-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.4); }
+  50% { box-shadow: 0 0 0 12px rgba(220, 38, 38, 0); }
+}
+
 /* ─── Feed Card Animations ─── */
 
 @keyframes pulse-glow {
