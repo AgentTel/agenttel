@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen } from '../../test/utils';
-import Card, { CardHeader, CardTitle } from '../Card';
+import { Card, CardHeader, CardTitle } from '../Card';
 
 describe('Card', () => {
   it('renders children', () => {

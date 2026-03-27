@@ -1,4 +1,5 @@
-import { Target } from 'lucide-react'
+import { useMemo } from 'react'
+import { Target, Check } from 'lucide-react'
 import { AgentCard } from './AgentCard'
 import { cn } from '../../lib/utils'
 import type { AgentInfo, SloInfo, ServiceInfo } from '../../api/client'
@@ -7,21 +8,43 @@ export interface SloAgentCardProps {
   agent: AgentInfo
   slos: SloInfo[]
   services: ServiceInfo[]
+  budgets?: Array<{ slo_id: string; remaining_pct: number; burn_rate: number }>
+  pendingProposals?: number
   sparklineData?: number[]
 }
 
-export function SloAgentCard({ agent, slos, services, sparklineData }: SloAgentCardProps) {
+export function SloAgentCard({ agent, slos, services, budgets = [], pendingProposals, sparklineData }: SloAgentCardProps) {
   const totalServices = services.length
   const servicesWithSlos = new Set(slos.map(s => s.service_name)).size
-  const coveragePct = totalServices > 0 ? Math.round((servicesWithSlos / totalServices) * 100) : 0
+  const coveragePct = useMemo(
+    () => totalServices > 0 ? Math.round((servicesWithSlos / totalServices) * 100) : 0,
+    [servicesWithSlos, totalServices],
+  )
   const fullCoverage = coveragePct === 100 && totalServices > 0
 
-  const cardState: 'normal' | 'alert' | 'combat' = 'normal'
-  const alertText: string | null = null
+  // Derive card state from budget burn rates
+  const dangerCount = useMemo(
+    () => budgets.filter(b => b.remaining_pct < 15 || b.burn_rate > 1.5).length,
+    [budgets],
+  )
+  const tightCount = useMemo(
+    () => budgets.filter(b => b.remaining_pct >= 15 && b.remaining_pct < 50 && b.burn_rate <= 1.5).length,
+    [budgets],
+  )
 
-  // Latest action
+  let cardState: 'normal' | 'alert' | 'combat' = 'normal'
+  let alertText: string | null = null
+  if (dangerCount > 0) {
+    cardState = 'combat'
+    alertText = `${dangerCount} SLO${dangerCount > 1 ? 's' : ''} burning fast`
+  } else if (tightCount > 0) {
+    cardState = 'alert'
+    alertText = `${tightCount} SLO${tightCount > 1 ? 's' : ''} with tight budget`
+  } else if (pendingProposals && pendingProposals > 0) {
+    alertText = `${pendingProposals} proposal${pendingProposals > 1 ? 's' : ''} awaiting approval`
+  }
+
   const latest = agent.recent_actions?.[0]
-
   const status = agent.status as 'running' | 'idle' | 'error' | 'stopped'
 
   return (
@@ -39,30 +62,33 @@ export function SloAgentCard({ agent, slos, services, sparklineData }: SloAgentC
       alertText={alertText}
       cardState={cardState}
     >
-      {/* Coverage bar */}
-      <div>
-        <div className="flex items-center justify-between text-xs text-[var(--color-text-secondary)] mb-1">
-          <span>Service coverage</span>
-          <span className="font-medium">{coveragePct}%</span>
+      {/* Scope line — above key visual */}
+      <p className="text-xs text-[var(--color-text-tertiary)] mt-1">
+        Managing {slos.length} SLO{slos.length !== 1 ? 's' : ''} across {totalServices} service{totalServices !== 1 ? 's' : ''}
+      </p>
+
+      {/* Key Visual — Coverage bar */}
+      <div className="mt-2">
+        <div className="flex items-center justify-between text-xs mb-1">
+          <span className="text-[var(--color-text-tertiary)]">Service coverage</span>
+          <span className="font-medium text-[var(--color-text-primary)]">{coveragePct}%</span>
         </div>
         <div className="h-1.5 rounded-full bg-[var(--color-bg-tertiary)] overflow-hidden">
           <div
             className={cn(
-              'h-full rounded-full transition-all duration-300',
-              fullCoverage ? 'bg-green-500' : 'bg-primary-500',
+              'h-full rounded-full transition-all duration-500',
+              fullCoverage ? 'bg-[var(--color-severity-ok)]' : 'bg-primary-500',
             )}
             style={{ width: `${coveragePct}%` }}
           />
         </div>
         {fullCoverage && (
-          <p className="mt-1 text-xs text-green-600 font-medium">All services have SLOs</p>
+          <p className="mt-1 text-xs text-[var(--color-severity-ok)] font-medium flex items-center gap-1">
+            <Check className="w-3 h-3" />
+            All services have SLOs
+          </p>
         )}
       </div>
-
-      {/* Scope line */}
-      <p className="mt-2 text-xs text-[var(--color-text-tertiary)]">
-        Managing {slos.length} SLO{slos.length !== 1 ? 's' : ''} across {totalServices} service{totalServices !== 1 ? 's' : ''}
-      </p>
     </AgentCard>
   )
 }
