@@ -174,6 +174,84 @@ def detect_burn_trend(
     }
 
 
+def forecast_exhaustion_with_confidence(
+    budget_remaining: float,
+    burn_rate: float,
+    window_days: int = 30,
+    burn_rate_history: list[dict[str, object]] | None = None,
+) -> dict[str, object]:
+    """Forecast budget exhaustion with confidence bands based on burn rate variance.
+
+    Wraps ``forecast_exhaustion`` with best/worst case scenarios derived from
+    historical burn rate variance.
+
+    Args:
+        budget_remaining: Fraction of budget remaining (0.0 - 1.0).
+        burn_rate: Current burn rate multiplier.
+        window_days: Total SLO window in days.
+        burn_rate_history: List of {burn_rate, timestamp} dicts for variance.
+
+    Returns:
+        Dict with hours_to_exhaustion, best_case_hours, worst_case_hours,
+        confidence level, and detailed forecast.
+    """
+    base = forecast_exhaustion(budget_remaining, burn_rate, window_days)
+    base_hours = base["hours_until_exhaustion"]
+
+    if burn_rate_history is None:
+        burn_rate_history = []
+
+    # Extract historical burn rates
+    rates = [float(h.get("burn_rate", 0)) for h in burn_rate_history if h.get("burn_rate") is not None]
+
+    if len(rates) < 5:
+        confidence = "low"
+        # With low data, use wide bands (±50%)
+        if math.isinf(base_hours):
+            best_hours = float("inf")
+            worst_hours = float("inf")
+        else:
+            best_hours = base_hours * 1.5
+            worst_hours = max(base_hours * 0.5, 0)
+    else:
+        # Compute variance from last 30 samples
+        sample = rates[-30:]
+        n = len(sample)
+        mean = sum(sample) / n
+        variance = sum((r - mean) ** 2 for r in sample) / n
+        std_dev = variance ** 0.5
+
+        # Best case: lower burn rate (mean - std_dev)
+        best_rate = max(0.01, burn_rate - std_dev)
+        worst_rate = burn_rate + std_dev
+
+        best_forecast = forecast_exhaustion(budget_remaining, best_rate, window_days)
+        worst_forecast = forecast_exhaustion(budget_remaining, worst_rate, window_days)
+
+        best_hours = best_forecast["hours_until_exhaustion"]
+        worst_hours = worst_forecast["hours_until_exhaustion"]
+
+        # Confidence based on coefficient of variation
+        cv = (std_dev / mean) if mean > 0 else 0
+        if cv < 0.1 and n >= 20:
+            confidence = "high"
+        elif cv < 0.3 and n >= 10:
+            confidence = "medium"
+        else:
+            confidence = "low"
+
+    return {
+        "hours_to_exhaustion": round(base_hours, 2) if not math.isinf(base_hours) else None,
+        "best_case_hours": round(best_hours, 2) if not math.isinf(best_hours) else None,
+        "worst_case_hours": round(worst_hours, 2) if not math.isinf(worst_hours) else None,
+        "confidence": confidence,
+        "burn_rate_current": round(burn_rate, 4),
+        "is_critical": base["is_critical"],
+        "summary": base["summary"],
+        "samples_used": len(rates),
+    }
+
+
 def compute_recovery_scenario(
     current_remaining: float,
     current_burn_rate: float,

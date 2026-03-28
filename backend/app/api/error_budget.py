@@ -100,22 +100,30 @@ async def what_if_scenario(body: dict) -> dict:
 
 @router.get("/services/{service}/forecast")
 async def service_forecast(service: str) -> dict:
+    from app.agents.error_budget.forecasting import forecast_exhaustion_with_confidence
+
     agent = agent_registry.get_agent("error-budget-agent")
     if not agent:
         raise HTTPException(404, "Error Budget agent not found")
 
-    return {
-        "data": {
-            "service": service,
-            "hours_to_exhaustion": 168,
-            "best_case_hours": 336,
-            "worst_case_hours": 72,
-            "confidence": "medium",
-            "burn_rate_current": 0.5,
-            "is_critical": False,
-        },
-        "error": None,
-    }
+    # Read current budget state from agent memory
+    budget_data = agent.memory.get(f"budget_{service}") or {}
+    budget_remaining = float(budget_data.get("budget_remaining", 0.5))
+    burn_rate = float(budget_data.get("burn_rate", 0.5))
+    window_days = int(budget_data.get("window_days", 30))
+
+    # Read burn rate history for confidence bands
+    burn_history = agent.memory.get(f"burn_rate_history_{service}") or []
+
+    result = forecast_exhaustion_with_confidence(
+        budget_remaining=budget_remaining,
+        burn_rate=burn_rate,
+        window_days=window_days,
+        burn_rate_history=burn_history,
+    )
+    result["service"] = service
+
+    return {"data": result, "error": None}
 
 
 @router.get("/attribution/treemap")
