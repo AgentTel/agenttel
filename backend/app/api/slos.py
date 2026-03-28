@@ -417,6 +417,25 @@ async def patch_slo_target(
         "timestamp": datetime.now(timezone.utc).isoformat(),
     })
 
+    # Publish SLO_TARGET_CHANGED event for Error Budget Agent
+    try:
+        from app.agents.coordinator import coordinator
+        from app.models.events import AgentEvent, EventType
+
+        await coordinator.publish_event(AgentEvent(
+            event_type=EventType.SLO_TARGET_CHANGED,
+            source_agent="user",
+            data={
+                "slo_id": slo_id,
+                "service": slo.service_name,
+                "previous_target": previous_target,
+                "new_target": body.target,
+                "reason": body.reason or "Target updated via API",
+            },
+        ))
+    except Exception:
+        logger.warning("Failed to publish SLO_TARGET_CHANGED event", exc_info=True)
+
     return {
         "data": {
             "slo": slo.model_dump(),
