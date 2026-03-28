@@ -206,13 +206,8 @@ def forecast_exhaustion_with_confidence(
 
     if len(rates) < 5:
         confidence = "low"
-        # With low data, use wide bands (±50%)
-        if math.isinf(base_hours):
-            best_hours = float("inf")
-            worst_hours = float("inf")
-        else:
-            best_hours = base_hours * 1.5
-            worst_hours = max(base_hours * 0.5, 0)
+        best_hours = None
+        worst_hours = None
     else:
         # Compute variance from last 30 samples
         sample = rates[-30:]
@@ -221,9 +216,9 @@ def forecast_exhaustion_with_confidence(
         variance = sum((r - mean) ** 2 for r in sample) / n
         std_dev = variance ** 0.5
 
-        # Best case: lower burn rate (mean - std_dev)
-        best_rate = max(0.01, burn_rate - std_dev)
-        worst_rate = burn_rate + std_dev
+        # Best case: lower burn rate (mean - std_dev), clamped to 0
+        best_rate = max(0, mean - std_dev)
+        worst_rate = mean + std_dev
 
         best_forecast = forecast_exhaustion(budget_remaining, best_rate, window_days)
         worst_forecast = forecast_exhaustion(budget_remaining, worst_rate, window_days)
@@ -233,17 +228,25 @@ def forecast_exhaustion_with_confidence(
 
         # Confidence based on coefficient of variation
         cv = (std_dev / mean) if mean > 0 else 0
-        if cv < 0.1 and n >= 20:
+        if cv < 0.2:
             confidence = "high"
-        elif cv < 0.3 and n >= 10:
+        elif cv < 0.5:
             confidence = "medium"
         else:
             confidence = "low"
 
+    def _safe_round(val: object) -> object:
+        if val is None:
+            return None
+        fval = float(val)
+        if math.isinf(fval):
+            return None
+        return round(fval, 2)
+
     return {
-        "hours_to_exhaustion": round(base_hours, 2) if not math.isinf(base_hours) else None,
-        "best_case_hours": round(best_hours, 2) if not math.isinf(best_hours) else None,
-        "worst_case_hours": round(worst_hours, 2) if not math.isinf(worst_hours) else None,
+        "hours_to_exhaustion": _safe_round(base_hours),
+        "best_case_hours": _safe_round(best_hours),
+        "worst_case_hours": _safe_round(worst_hours),
         "confidence": confidence,
         "burn_rate_current": round(burn_rate, 4),
         "is_critical": base["is_critical"],

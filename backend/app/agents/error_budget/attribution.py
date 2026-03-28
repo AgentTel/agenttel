@@ -110,6 +110,43 @@ def attribute_burn_to_operations(
 # ---------------------------------------------------------------------------
 
 
+def build_attribution_treemap(
+    attributions: list[dict[str, object]],
+) -> list[dict[str, object]]:
+    """Reshape attribution data into treemap-compatible format.
+
+    Computes ``burn_share`` (0-1) for each operation based on its
+    ``burn_contribution`` relative to the total burn across all operations.
+
+    Args:
+        attributions: List of dicts, each with at minimum ``service``,
+            ``operation``, ``burn_contribution``, ``burn_rate``, ``error_rate``.
+
+    Returns:
+        List of treemap nodes sorted by ``burn_share`` descending, each with
+        ``service``, ``operation``, ``burn_share``, ``burn_rate``, ``error_rate``.
+        Returns empty list when total burn is zero or negative.
+    """
+    total_burn = sum(float(a.get("burn_contribution", 0) or 0) for a in attributions)
+    if total_burn <= 0:
+        return []
+
+    nodes: list[dict[str, object]] = []
+    for a in attributions:
+        burn_contribution = float(a.get("burn_contribution", 0) or 0)
+        burn_share = round(burn_contribution / total_burn, 4)
+        nodes.append({
+            "service": a.get("service", ""),
+            "operation": a.get("operation", ""),
+            "burn_share": burn_share,
+            "burn_rate": a.get("burn_rate", 0),
+            "error_rate": a.get("error_rate", 0),
+        })
+
+    nodes.sort(key=lambda n: float(n.get("burn_share", 0)), reverse=True)
+    return nodes
+
+
 def correlate_burn_with_deploys(
     burn_rate_history: list[dict[str, object]],
     deploy_events: list[dict[str, object]],

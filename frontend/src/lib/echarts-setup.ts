@@ -3,7 +3,7 @@
  * Import `echarts` from this module instead of from 'echarts' directly.
  */
 import * as echarts from 'echarts/core'
-import { LineChart, BarChart, GraphChart, EffectScatterChart } from 'echarts/charts'
+import { LineChart, BarChart, GraphChart, EffectScatterChart, ScatterChart } from 'echarts/charts'
 import {
   GridComponent,
   TooltipComponent,
@@ -17,6 +17,7 @@ echarts.use([
   BarChart,
   GraphChart,
   EffectScatterChart,
+  ScatterChart,
   GridComponent,
   TooltipComponent,
   MarkLineComponent,

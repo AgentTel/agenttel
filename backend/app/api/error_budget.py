@@ -78,21 +78,49 @@ async def override_freeze(service: str) -> dict:
     return {"data": {"service": service, "approval_status": decision.value, "action_id": action.id}, "error": None}
 
 
+class WhatIfRequest(BaseModel):
+    service: str
+    assumed_error_rate: float = 0.01
+
+
 @router.post("/what-if")
-async def what_if_scenario(body: dict) -> dict:
-    service = body.get("service", "")
-    assumed_error_rate = body.get("assumed_error_rate", 0.01)
+async def what_if_scenario(body: WhatIfRequest) -> dict:
+    from app.agents.error_budget.forecasting import compute_what_if_scenario
+
+    agent = agent_registry.get_agent("error-budget-agent")
+
+    # Read current budget state from agent or use defaults
+    current_budget_remaining = 0.5
+    current_burn_rate = 0.5
+    current_error_rate = 0.0
     target = 0.999
-    scenario_burn_rate = assumed_error_rate / max(1.0 - target, 0.0001)
+    current_zone = "green"
+
+    if agent:
+        # Try to find service in recent observations
+        budget_data = agent.memory.get(f"budget_{body.service}") or {}
+        if isinstance(budget_data, dict) and budget_data:
+            current_budget_remaining = float(budget_data.get("budget_remaining", 0.5))
+            current_burn_rate = float(budget_data.get("burn_rate", 0.5))
+            target = float(budget_data.get("target", 0.999))
+        current_error_rate = (1.0 - target) * current_burn_rate
+        current_zone = agent._classify_zone(current_budget_remaining, service=body.service)
+
+    result = compute_what_if_scenario(
+        current_budget_remaining=current_budget_remaining,
+        current_burn_rate=current_burn_rate,
+        assumed_error_rate=body.assumed_error_rate,
+        target=target,
+    )
 
     return {
         "data": {
-            "service": service,
-            "assumed_error_rate": assumed_error_rate,
-            "scenario_burn_rate": round(scenario_burn_rate, 2),
-            "current_zone": "green",
-            "scenario_zone": "orange" if scenario_burn_rate > 1.5 else "yellow",
-            "scenario_forecast_hours": max(1, 720 / max(scenario_burn_rate, 0.01)),
+            "service": body.service,
+            "current_error_rate": round(current_error_rate, 6),
+            "assumed_error_rate": body.assumed_error_rate,
+            "current_budget_remaining": current_budget_remaining,
+            "current_zone": current_zone,
+            **result,
         },
         "error": None,
     }
@@ -127,28 +155,24 @@ async def service_forecast(service: str) -> dict:
 
 
 @router.get("/attribution/treemap")
-async def attribution_treemap(service: str | None = Query(None)) -> dict:
+async def attribution_treemap(service: object = Query(None)) -> dict:
+    from app.agents.error_budget.attribution import build_attribution_treemap
+
     agent = agent_registry.get_agent("error-budget-agent")
     if not agent:
         raise HTTPException(404, "Error Budget agent not found")
 
     attributions = agent.memory.get("burn_attributions") or []
+    if not isinstance(attributions, list):
+        attributions = []
     if service:
-        attributions = [a for a in attributions if a.get("service") == service]
+        attributions = [a for a in attributions if isinstance(a, dict) and a.get("service") == service]
 
-    total_burn = sum(a.get("burn_contribution", 0) for a in attributions)
-    nodes = []
-    for a in attributions:
-        share = round(a.get("burn_contribution", 0) / max(total_burn, 0.0001), 4)
-        nodes.append({
-            "service": a.get("service", ""),
-            "operation": a.get("operation", ""),
-            "burn_share": share,
-            "burn_rate": a.get("burn_rate", 0),
-            "error_rate": a.get("error_rate", 0),
-        })
-    nodes.sort(key=lambda n: n["burn_share"], reverse=True)
-    return {"data": {"nodes": nodes, "total_burn": total_burn}, "error": None}
+    nodes = build_attribution_treemap(attributions)
+    total_burn = sum(float(a.get("burn_contribution", 0) or 0) for a in attributions)
+    total_operations = len(nodes)
+
+    return {"data": {"nodes": nodes, "total_burn": total_burn, "total_operations": total_operations}, "error": None}
 
 
 @router.put("/services/{service}/thresholds")
