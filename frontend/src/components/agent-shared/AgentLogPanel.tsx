@@ -8,6 +8,8 @@ import type { LogEntry } from '../../api/client'
 export interface AgentLogPanelProps {
   agentId: string
   className?: string
+  defaultCollapsed?: boolean
+  maxHeight?: string
 }
 
 const LEVEL_COLORS: Record<string, string> = {
@@ -25,9 +27,12 @@ function getInitialCollapsed(): boolean {
   }
 }
 
-export function AgentLogPanel({ agentId, className = '' }: AgentLogPanelProps) {
+export function AgentLogPanel({ agentId, className = '', defaultCollapsed, maxHeight }: AgentLogPanelProps) {
   const prefersReduced = usePrefersReducedMotion()
-  const [isCollapsed, setIsCollapsed] = useState(getInitialCollapsed)
+  const [isCollapsed, setIsCollapsed] = useState(() => {
+    if (defaultCollapsed !== undefined) return defaultCollapsed
+    return getInitialCollapsed()
+  })
   const [isPaused, setIsPaused] = useState(false)
   const [levelFilter, setLevelFilter] = useState<string>('all')
   const [logBuffer, setLogBuffer] = useState<LogEntry[]>([])
@@ -132,7 +137,7 @@ export function AgentLogPanel({ agentId, className = '' }: AgentLogPanelProps) {
         id="agent-log-content"
         initial={false}
         animate={{
-          height: isCollapsed ? 0 : 256,
+          height: isCollapsed ? 0 : (maxHeight ?? 256),
           opacity: isCollapsed ? 0 : 1,
         }}
         transition={prefersReduced ? { duration: 0 } : { duration: 0.2, ease: 'easeInOut' }}
@@ -144,7 +149,8 @@ export function AgentLogPanel({ agentId, className = '' }: AgentLogPanelProps) {
           role="log"
           aria-label="Agent activity log"
           aria-live={isPaused ? 'off' : 'polite'}
-          className="bg-[var(--color-code-bg)] text-[var(--color-code-text)] font-mono text-xs leading-5 p-4 overflow-y-auto h-64"
+          className="bg-[var(--color-code-bg)] text-[var(--color-code-text)] font-mono text-xs leading-5 p-4 overflow-y-auto"
+          style={{ height: maxHeight ?? '16rem' }}
         >
           {filteredEntries.length === 0 && (
             <p className="text-[var(--color-text-tertiary)]">No log entries yet.</p>
