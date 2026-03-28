@@ -2,21 +2,46 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import asyncio
+import logging
+from datetime import datetime, timedelta, timezone
+from typing import Union
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
 from ulid import ULID
 
+from app.agents.slo.budget import (
+    compute_budget,
+    compute_composite_budget,
+    compute_status_history,
+    forecast_target_impact,
+)
 from app.api.schemas import (
     SloBudgetEnvelope,
     SloDetailEnvelope,
     SloListResponse,
     SloProposalListResponse,
 )
+from app.core.audit import audit_logger
 from app.data.storage import storage
 from app.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
-from app.models.slo import SloBudget, SloDefinition, SloType
+from app.models.slo import (
+    AnalyzeServiceRequest,
+    ChildBudgetEntry,
+    CompositeBudget,
+    CompositeSloDef,
+    CorrectionWindow,
+    CorrectionWindowCreate,
+    SloBudget,
+    SloDefinition,
+    SloInsightsResponse,
+    SloTargetUpdate,
+    SloType,
+    StatusHistoryResponse,
+)
+
+logger = logging.getLogger(__name__)
 
 
 class RejectProposalBody(BaseModel):
@@ -288,3 +313,298 @@ async def list_proposals(
             has_more=(pagination.offset + pagination.limit) < total,
         ),
     ).model_dump()
+
+
+# ── T5: Status History Endpoint ──
+
+
+VALID_PERIODS = {"7d": 7, "28d": 28, "30d": 30, "90d": 90}
+
+
+@router.get(
+    "/{slo_id}/status-history",
+    summary="Get SLO status history",
+    description="Return status segments and summary for an SLO over a time period.",
+)
+async def get_status_history(
+    slo_id: str,
+    period: str = "30d",
+) -> dict:
+    if period not in VALID_PERIODS:
+        raise HTTPException(status_code=400, detail=f"Invalid period: {period}. Valid: {list(VALID_PERIODS.keys())}")
+
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+
+    period_days = VALID_PERIODS[period]
+    # Fetch historical SLI data points from memory
+    from app.agents.memory import AgentMemory
+    memory = AgentMemory("slo-agent")
+    history_key = f"baseline_history_{slo.service_name}||{slo.operation_name or ''}"
+    sli_data = memory.get(history_key, [])
+    if not isinstance(sli_data, list):
+        sli_data = []
+
+    result = compute_status_history(slo, sli_data, period_days)
+    return {"data": result.model_dump(), "error": None, "meta": {"timestamp": datetime.now(timezone.utc).isoformat()}}
+
+
+# ── T6: PATCH SLO Target Endpoint ──
+
+
+@router.patch(
+    "/{slo_id}",
+    summary="Update SLO target",
+    description="Update an SLO target with impact forecast and audit trail.",
+)
+async def patch_slo_target(
+    slo_id: str,
+    body: SloTargetUpdate,
+) -> dict:
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+
+    # Validation
+    if slo.slo_type == SloType.AVAILABILITY:
+        if body.target < 0.9 or body.target > 0.99999:
+            raise HTTPException(status_code=422, detail="Availability target must be between 0.9 and 0.99999")
+    else:
+        if body.target <= 0:
+            raise HTTPException(status_code=422, detail="Latency target must be positive")
+
+    if body.window_days is not None and body.window_days not in (7, 28, 30, 90):
+        raise HTTPException(status_code=422, detail="window_days must be one of: 7, 28, 30, 90")
+
+    previous_target = slo.target
+
+    # Get burn history for impact forecast
+    from app.agents.memory import AgentMemory
+    memory = AgentMemory("slo-agent")
+    burn_history = memory.get(f"burn_history_{slo.id}", [])
+    if not isinstance(burn_history, list):
+        burn_history = []
+
+    impact = forecast_target_impact(slo, body.target, burn_history)
+
+    # Apply update
+    slo.target = body.target
+    if body.window_days is not None:
+        slo.window_days = body.window_days
+    await storage.save_slo(slo)
+
+    # Recalculate budget
+    metrics = await storage.get_metrics(slo.service_name, slo.operation_name or "")
+    if metrics:
+        budget = compute_budget(slo, metrics, burn_history=burn_history)
+        await storage.save_slo_budget(budget)
+
+    # Audit
+    await audit_logger.log_action(
+        agent_id="user",
+        action_type="slo_target_edited",
+        description=f"SLO {slo.name} target changed from {previous_target} to {body.target}: {body.reason}",
+        input_data={"slo_id": slo_id, "previous_target": previous_target, "new_target": body.target, "reason": body.reason},
+        status="executed",
+    )
+
+    # Update memory
+    await memory.set(f"target_history_{slo_id}", {
+        "previous": previous_target,
+        "new": body.target,
+        "reason": body.reason,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    })
+
+    return {
+        "data": {
+            "slo": slo.model_dump(),
+            "previous_target": previous_target,
+            "impact_forecast": impact,
+        },
+        "error": None,
+    }
+
+
+# ── T7: Correction Window Endpoints ──
+
+
+# In-memory correction window store (until we have a DB table)
+_correction_windows: dict[str, list[CorrectionWindow]] = {}
+
+
+@router.post(
+    "/{slo_id}/correction-windows",
+    status_code=201,
+    summary="Create correction window",
+    description="Create a correction window for an SLO, excluding a time range from budget calculations.",
+)
+async def create_correction_window(
+    slo_id: str,
+    body: CorrectionWindowCreate,
+) -> dict:
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+
+    # Validation
+    if body.end <= body.start:
+        raise HTTPException(status_code=422, detail="end must be after start")
+
+    duration = (body.end - body.start).total_seconds()
+    if duration < 60:
+        raise HTTPException(status_code=422, detail="Duration must be at least 1 minute")
+    if duration > 7 * 24 * 3600:
+        raise HTTPException(status_code=422, detail="Duration must be at most 7 days")
+
+    now = datetime.now(timezone.utc)
+    if body.start < now - timedelta(days=90):
+        raise HTTPException(status_code=422, detail="start cannot be more than 90 days in the past")
+
+    # Check overlap
+    existing = _correction_windows.get(slo_id, [])
+    for cw in existing:
+        if body.start < cw.end and body.end > cw.start:
+            raise HTTPException(status_code=422, detail="Overlaps with existing correction window")
+
+    window = CorrectionWindow(
+        id=str(ULID()),
+        slo_id=slo_id,
+        start=body.start,
+        end=body.end,
+        reason=body.reason,
+        created_by="manual",
+    )
+    _correction_windows.setdefault(slo_id, []).append(window)
+
+    # Recalculate budget excluding correction windows
+    metrics = await storage.get_metrics(slo.service_name, slo.operation_name or "")
+    if metrics:
+        from app.agents.memory import AgentMemory
+        memory = AgentMemory("slo-agent")
+        burn_history = memory.get(f"burn_history_{slo.id}", [])
+        if not isinstance(burn_history, list):
+            burn_history = []
+        budget = compute_budget(
+            slo, metrics, burn_history=burn_history,
+            correction_windows=_correction_windows.get(slo_id),
+        )
+        await storage.save_slo_budget(budget)
+
+    # Audit
+    await audit_logger.log_action(
+        agent_id="user",
+        action_type="correction_window_created",
+        description=f"Correction window for SLO {slo.name}: {body.reason}",
+        input_data={"slo_id": slo_id, "start": body.start.isoformat(), "end": body.end.isoformat(), "reason": body.reason},
+        status="executed",
+    )
+
+    return {"data": window.model_dump(), "error": None}
+
+
+@router.get(
+    "/{slo_id}/correction-windows",
+    summary="List correction windows",
+    description="List correction windows for an SLO.",
+)
+async def list_correction_windows(
+    slo_id: str,
+    period: str = "30d",
+) -> dict:
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+
+    days = VALID_PERIODS.get(period, 30)
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    windows = [
+        cw for cw in _correction_windows.get(slo_id, [])
+        if cw.end >= cutoff
+    ]
+    return {"data": [w.model_dump() for w in windows], "error": None}
+
+
+# ── T8: Composite SLO & Insights & Analyze Endpoints ──
+
+
+class CompositeCreateBody(BaseModel):
+    """Body for creating a composite SLO (id/created_at/created_by auto-generated)."""
+
+    name: str = Field(..., min_length=3, max_length=200)
+    service_name: str
+    description: str = ""
+    child_slis: list[dict] = Field(..., min_length=2, max_length=10)
+    window_days: int = 30
+
+
+# In-memory composite store
+_composite_slos: list[CompositeSloDef] = []
+
+
+@router.post(
+    "/composite",
+    status_code=201,
+    summary="Create composite SLO",
+    description="Create a composite SLO that aggregates multiple child SLOs.",
+)
+async def create_composite_slo(body: CompositeCreateBody) -> dict:
+    from app.models.slo import CompositeChildSli
+
+    # Parse children
+    children: list[CompositeChildSli] = []
+    seen_ids: set[str] = set()
+    for child_data in body.child_slis:
+        child = CompositeChildSli(**child_data)
+        if child.slo_id in seen_ids:
+            raise HTTPException(status_code=422, detail=f"Duplicate child slo_id: {child.slo_id}")
+        seen_ids.add(child.slo_id)
+        children.append(child)
+
+    # Validate weights sum to 1.0
+    weight_sum = sum(c.weight for c in children)
+    if abs(weight_sum - 1.0) > 0.001:
+        raise HTTPException(status_code=422, detail=f"Weights must sum to 1.0 (got {weight_sum:.4f})")
+
+    # Validate window_days
+    if body.window_days not in (7, 28, 30, 90):
+        raise HTTPException(status_code=422, detail="window_days must be one of: 7, 28, 30, 90")
+
+    # Validate all child SLOs exist and belong to same service
+    services_found: set[str] = set()
+    for child in children:
+        slo = await storage.get_slo(child.slo_id)
+        if slo is None:
+            raise HTTPException(status_code=422, detail=f"Child SLO {child.slo_id} not found")
+        services_found.add(slo.service_name)
+
+    if len(services_found) > 1:
+        raise HTTPException(status_code=422, detail="All child SLOs must belong to the same service")
+
+    composite = CompositeSloDef(
+        id=str(ULID()),
+        name=body.name,
+        service_name=body.service_name,
+        description=body.description,
+        child_slis=children,
+        window_days=body.window_days,
+    )
+    _composite_slos.append(composite)
+
+    # Compute initial composite budget
+    child_budgets: dict[str, SloBudget] = {}
+    for child in children:
+        budget = await storage.get_slo_budget(child.slo_id)
+        if budget:
+            child_budgets[child.slo_id] = budget
+
+    comp_budget = compute_composite_budget(composite, child_budgets)
+
+    return {
+        "data": {
+            "composite": composite.model_dump(),
+            "budget": comp_budget.model_dump(),
+        },
+        "error": None,
+    }

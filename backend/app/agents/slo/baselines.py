@@ -490,3 +490,95 @@ def _format_hour_ranges(hours: list[int]) -> str:
         ranges.append(f"{start}:00-{prev}:00")
 
     return ", ".join(ranges)
+
+
+# ---------------------------------------------------------------------------
+# Maintenance pattern detection (T12)
+# ---------------------------------------------------------------------------
+
+
+def detect_maintenance_patterns(history: list[dict]) -> list[dict]:
+    """Detect recurring maintenance-like patterns in metric history.
+
+    Looks for periodic spikes in error rate that suggest planned maintenance
+    windows (e.g., weekly deploy windows, nightly batch jobs).
+
+    Returns a list of detected patterns with suggested correction windows.
+    """
+    if len(history) < 20:
+        return []
+
+    patterns: list[dict] = []
+
+    # Group readings by hour-of-week to find recurring spike patterns
+    hourly_errors: dict[int, list[float]] = {}
+    for entry in history:
+        try:
+            ts = datetime.fromisoformat(str(entry.get("timestamp", "")))
+            error_rate = float(entry.get("error_rate", 0))
+        except (ValueError, TypeError):
+            continue
+        hour_of_week = ts.weekday() * 24 + ts.hour
+        hourly_errors.setdefault(hour_of_week, []).append(error_rate)
+
+    if not hourly_errors:
+        return []
+
+    # Compute overall average error rate
+    all_rates = [r for rates in hourly_errors.values() for r in rates]
+    if not all_rates:
+        return []
+    overall_avg = sum(all_rates) / len(all_rates)
+    if overall_avg <= 0:
+        return []
+
+    # Find hours where error rate is >3x the average (maintenance-like)
+    spike_hours: list[int] = []
+    for hour, rates in hourly_errors.items():
+        avg = sum(rates) / len(rates)
+        if avg > overall_avg * 3 and len(rates) >= 2:
+            spike_hours.append(hour)
+
+    if not spike_hours:
+        return []
+
+    # Group consecutive spike hours into windows
+    spike_hours.sort()
+    windows: list[tuple[int, int]] = []
+    start = spike_hours[0]
+    end = spike_hours[0]
+    for h in spike_hours[1:]:
+        if h == end + 1:
+            end = h
+        else:
+            windows.append((start, end))
+            start = h
+            end = h
+    windows.append((start, end))
+
+    day_names = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+    for win_start, win_end in windows:
+        day_start = win_start // 24
+        hour_start = win_start % 24
+        day_end = win_end // 24
+        hour_end = (win_end % 24) + 1
+
+        patterns.append({
+            "type": "recurring_maintenance",
+            "day": day_names[day_start],
+            "start_hour_utc": hour_start,
+            "end_hour_utc": hour_end,
+            "duration_hours": win_end - win_start + 1,
+            "description": (
+                f"Recurring error spike on {day_names[day_start]} "
+                f"{hour_start}:00-{hour_end}:00 UTC "
+                f"(~{(win_end - win_start + 1)}h window)"
+            ),
+            "suggested_correction_window": {
+                "day_of_week": day_start,
+                "start_hour_utc": hour_start,
+                "end_hour_utc": hour_end,
+            },
+        })
+
+    return patterns

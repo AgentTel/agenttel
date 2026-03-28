@@ -210,9 +210,89 @@ Return JSON with:
 Return ONLY the JSON object, no markdown fences or extra text.
 """
 
+# ---------------------------------------------------------------------------
+# Correction Window Guidance (appended to SLO_ANALYSIS_SYSTEM contextually)
+# ---------------------------------------------------------------------------
+
+SLO_CORRECTION_WINDOW_GUIDANCE = """\
+
+## Correction Windows vs. Target Adjustments
+
+When analyzing SLO violations, distinguish between:
+
+1. **Maintenance windows** → Use correction windows
+   - Planned maintenance caused expected downtime
+   - Known infrastructure migrations
+   - Scheduled data backfills or schema changes
+   - These are EXPECTED and should not count against the error budget
+
+2. **Traffic spikes / organic degradation** → Adjust the target
+   - Increased user traffic degrades latency
+   - Gradual baseline shift over weeks
+   - Seasonal patterns that affect reliability
+   - These indicate the target may be miscalibrated
+
+Rule of thumb: If the cause is temporary and won't recur, suggest a correction window.
+If the cause reflects a new normal, recommend adjusting the target.
+"""
+
+# Append correction window guidance to the analysis system prompt
+SLO_ANALYSIS_SYSTEM += SLO_CORRECTION_WINDOW_GUIDANCE
+
+# ---------------------------------------------------------------------------
+# Composite SLO Guidance (appended to SLO_DECISION_PROMPT contextually)
+# ---------------------------------------------------------------------------
+
+SLO_COMPOSITE_GUIDANCE = """\
+
+## Composite SLO Recommendations
+
+When to recommend composite SLOs:
+- A service has 3+ related operations that should be evaluated together
+- Business-critical user journeys span multiple operations
+- Teams want a single "service health" number
+
+Weight guidelines:
+- Availability weight: 0.6 to 0.8 (availability matters most)
+- Latency weight: 0.2 to 0.4 (latency complements availability)
+- Weights across all children must sum to 1.0
+
+The composite budget is: sum(weight_i * budget_remaining_i).
+The worst-child metric catches individual SLO failures that weighted average might mask.
+"""
+
+SLO_DECISION_PROMPT += SLO_COMPOSITE_GUIDANCE
+
+# ---------------------------------------------------------------------------
+# Target Adjustment Prompt (T12)
+# ---------------------------------------------------------------------------
+
+SLO_TARGET_ADJUSTMENT_PROMPT = """\
+Evaluate whether the SLO target for {slo_name} on {service}/{operation} \
+should be changed.
+
+Current state:
+- Current target: {current_target}
+- Proposed new target: {new_target}
+- Observed baseline: {baseline}
+- Burn rate history summary: {burn_history_summary}
+- Breach count in last 30 days: {breach_count}
+
+Analyze the trade-offs and return a JSON object with:
+- recommendation: "accept" | "reject" | "modify"
+- reasoning: detailed explanation of the recommendation
+- estimated_alerts_per_month: predicted alert frequency with new target
+- risk_level: "low" | "medium" | "high" | "critical"
+
+Return ONLY the JSON object, no markdown fences or extra text.
+"""
+
 __all__ = [
     "SLO_ANALYSIS_SYSTEM",
     "SLO_BUDGET_ANALYSIS_PROMPT",
     "SLO_DECISION_PROMPT",
     "SLO_PROPOSAL_FEW_SHOT",
+    "SLO_CORRECTION_WINDOW_GUIDANCE",
+    "SLO_COMPOSITE_GUIDANCE",
+    "SLO_TARGET_ADJUSTMENT_PROMPT",
 ]

@@ -3,15 +3,28 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
+from typing import Union
 
 from app.agents.memory import AgentMemory
 from app.core.benchmarks import BURN_RATE_ALERT_WINDOWS
-from app.models.slo import SloBudget, SloDefinition, SloType
+from app.models.slo import (
+    ChildBudgetEntry,
+    CompositeBudget,
+    CompositeSloDef,
+    CorrectionWindow,
+    SloBudget,
+    SloDefinition,
+    SloType,
+    StatusHistoryResponse,
+    StatusHistorySummary,
+    StatusSegment,
+)
 
 
 def compute_budget(
     slo: SloDefinition, metrics: dict[str, float],
     burn_history: list[dict] | None = None,
+    correction_windows: Union[list[CorrectionWindow], None] = None,
 ) -> SloBudget:
     """Compute budget_remaining and burn_rate for an SLO."""
     now = datetime.now(timezone.utc)
@@ -369,3 +382,194 @@ def compute_recovery_scenario(
         "recovery_days": min(recovery_days, float(window_days)),
         "is_achievable": is_achievable,
     }
+
+
+# ---------------------------------------------------------------------------
+# T5: Status history computation
+# ---------------------------------------------------------------------------
+
+
+def compute_status_history(
+    slo: SloDefinition,
+    sli_data_points: list[dict],
+    period_days: int = 30,
+) -> StatusHistoryResponse:
+    """Compute status history segments for an SLO over a period."""
+    now = datetime.now(timezone.utc)
+    period_start = now - timedelta(days=period_days)
+    period_end = now
+
+    if not sli_data_points:
+        segment = StatusSegment(
+            start=period_start, end=period_end, status="no_data", avg_sli=None,
+        )
+        return StatusHistoryResponse(
+            slo_id=slo.id,
+            period_start=period_start,
+            period_end=period_end,
+            segments=[segment],
+            summary=StatusHistorySummary(
+                healthy_pct=0, warning_pct=0, critical_pct=0, no_data_pct=100,
+            ),
+        )
+
+    segments: list[StatusSegment] = []
+    for dp in sli_data_points:
+        try:
+            ts = datetime.fromisoformat(str(dp.get("timestamp", "")))
+        except (ValueError, TypeError):
+            continue
+        if ts < period_start:
+            continue
+
+        sli_value = float(dp.get("sli", dp.get("error_rate", 0)))
+        if slo.slo_type == SloType.AVAILABILITY:
+            actual = 1.0 - sli_value  # availability = 1 - error_rate
+            if actual >= slo.target:
+                status = "healthy"
+            elif actual >= slo.target * 0.9:
+                status = "warning"
+            else:
+                status = "critical"
+        else:
+            actual = sli_value
+            if actual <= slo.target:
+                status = "healthy"
+            elif actual <= slo.target * 1.1:
+                status = "warning"
+            else:
+                status = "critical"
+
+        segments.append(StatusSegment(
+            start=ts, end=ts + timedelta(hours=1), status=status, avg_sli=round(actual, 4),
+        ))
+
+    # Merge consecutive same-status segments
+    merged: list[StatusSegment] = []
+    for seg in segments:
+        if merged and merged[-1].status == seg.status:
+            sli_avg = None
+            if merged[-1].avg_sli is not None and seg.avg_sli is not None:
+                sli_avg = round((merged[-1].avg_sli + seg.avg_sli) / 2, 4)
+            merged[-1] = StatusSegment(
+                start=merged[-1].start, end=seg.end, status=seg.status, avg_sli=sli_avg,
+            )
+        else:
+            merged.append(seg)
+
+    if not merged:
+        merged = [StatusSegment(
+            start=period_start, end=period_end, status="no_data", avg_sli=None,
+        )]
+
+    # Compute summary percentages
+    total_duration = (period_end - period_start).total_seconds()
+    status_durations: dict[str, float] = {
+        "healthy": 0, "warning": 0, "critical": 0, "no_data": 0,
+    }
+    for seg in merged:
+        dur = (seg.end - seg.start).total_seconds()
+        status_durations[seg.status] = status_durations.get(seg.status, 0) + dur
+
+    covered = sum(status_durations.values())
+    if covered < total_duration:
+        status_durations["no_data"] += total_duration - covered
+
+    total = sum(status_durations.values()) or 1
+    summary = StatusHistorySummary(
+        healthy_pct=round(status_durations["healthy"] / total * 100, 1),
+        warning_pct=round(status_durations["warning"] / total * 100, 1),
+        critical_pct=round(status_durations["critical"] / total * 100, 1),
+        no_data_pct=round(status_durations["no_data"] / total * 100, 1),
+    )
+
+    return StatusHistoryResponse(
+        slo_id=slo.id,
+        period_start=period_start,
+        period_end=period_end,
+        segments=merged,
+        summary=summary,
+    )
+
+
+# ---------------------------------------------------------------------------
+# T6: Target impact forecast
+# ---------------------------------------------------------------------------
+
+
+def forecast_target_impact(
+    slo: SloDefinition,
+    new_target: float,
+    burn_history: list[dict],
+) -> dict:
+    """Replay historical burn rate against a new target to forecast impact."""
+    if slo.slo_type == SloType.AVAILABILITY:
+        new_error_budget = 1.0 - new_target
+        old_error_budget = 1.0 - slo.target
+        allowed_downtime_minutes = new_error_budget * slo.window_days * 24 * 60
+
+        alert_count = 0
+        for entry in burn_history:
+            raw_burn = float(entry.get("burn_rate", 0))
+            # Scale burn rate to new target
+            if new_error_budget > 0 and old_error_budget > 0:
+                scaled_burn = raw_burn * (old_error_budget / new_error_budget)
+            else:
+                scaled_burn = raw_burn
+            if scaled_burn > 1.0:
+                alert_count += 1
+
+        samples = len(burn_history) or 1
+        estimated_alerts_per_month = round(alert_count / max(samples / 720, 1), 1)
+        current_headroom_pct = round(
+            (old_error_budget - new_error_budget) / old_error_budget * 100, 1
+        ) if old_error_budget > 0 else 0.0
+    else:
+        allowed_downtime_minutes = 0.0
+        alert_count = sum(1 for e in burn_history if float(e.get("burn_rate", 0)) > 1.0)
+        samples = len(burn_history) or 1
+        estimated_alerts_per_month = round(alert_count / max(samples / 720, 1), 1)
+        current_headroom_pct = round(
+            (new_target - slo.target) / slo.target * 100, 1
+        ) if slo.target > 0 else 0.0
+
+    return {
+        "estimated_alerts_per_month": estimated_alerts_per_month,
+        "allowed_downtime_minutes": round(allowed_downtime_minutes, 2),
+        "current_headroom_pct": current_headroom_pct,
+    }
+
+
+# ---------------------------------------------------------------------------
+# T9: Composite budget calculation
+# ---------------------------------------------------------------------------
+
+
+def compute_composite_budget(
+    composite: CompositeSloDef,
+    child_budgets: dict[str, SloBudget],
+) -> CompositeBudget:
+    """Compute weighted composite budget from child SLO budgets."""
+    entries: list[ChildBudgetEntry] = []
+    weighted_sum = 0.0
+    worst = 1.0
+
+    for child in composite.child_slis:
+        budget = child_budgets.get(child.slo_id)
+        if budget is None:
+            continue
+        entries.append(ChildBudgetEntry(
+            slo_id=child.slo_id,
+            weight=child.weight,
+            budget_remaining=budget.budget_remaining,
+            burn_rate=budget.burn_rate,
+        ))
+        weighted_sum += child.weight * budget.budget_remaining
+        worst = min(worst, budget.budget_remaining)
+
+    return CompositeBudget(
+        composite_slo_id=composite.id,
+        weighted_budget_remaining=round(weighted_sum, 4),
+        worst_child_budget=round(worst, 4),
+        child_budgets=entries,
+    )
