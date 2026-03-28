@@ -255,6 +255,77 @@ def forecast_exhaustion_with_confidence(
     }
 
 
+def compute_what_if_scenario(
+    current_budget_remaining: float,
+    current_burn_rate: float,
+    assumed_error_rate: float,
+    target: float = 0.999,
+    window_days: int = 30,
+) -> dict[str, object]:
+    """Model a what-if scenario: what happens if the error rate changes?
+
+    Computes the projected burn rate, forecast exhaustion, and zone
+    classification under an assumed error rate.
+
+    Args:
+        current_budget_remaining: Current budget fraction (0.0 - 1.0).
+        current_burn_rate: Current burn rate multiplier.
+        assumed_error_rate: Hypothetical error rate to model.
+        target: SLO target (e.g. 0.999 for 99.9%).
+        window_days: SLO window in days.
+
+    Returns:
+        Dict with projected_burn_rate, projected_exhaustion, projected_zone,
+        burn_rate_delta, and a human-readable summary.
+    """
+    error_budget = 1.0 - target
+    if error_budget <= 0:
+        error_budget = 0.001
+
+    projected_burn_rate = assumed_error_rate / error_budget
+
+    forecast = forecast_exhaustion(current_budget_remaining, projected_burn_rate, window_days)
+
+    burn_rate_delta = projected_burn_rate - current_burn_rate
+
+    # Zone classification based on budget + burn rate
+    if current_budget_remaining > 0.5 and projected_burn_rate < 1.0:
+        projected_zone = "green"
+    elif current_budget_remaining > 0.25 and projected_burn_rate <= 2.0:
+        projected_zone = "yellow"
+    elif current_budget_remaining > 0.1:
+        projected_zone = "orange"
+    else:
+        projected_zone = "red"
+
+    if projected_burn_rate > 2.0:
+        projected_zone = "red" if current_budget_remaining < 0.25 else "orange"
+
+    if burn_rate_delta > 0:
+        direction = "increase"
+    elif burn_rate_delta < 0:
+        direction = "decrease"
+    else:
+        direction = "no change"
+
+    summary = (
+        f"At {assumed_error_rate:.4%} error rate, burn rate would be "
+        f"{projected_burn_rate:.2f}x ({direction} of {abs(burn_rate_delta):.2f}x). "
+        f"{forecast['summary']}"
+    )
+
+    return {
+        "projected_burn_rate": round(projected_burn_rate, 4),
+        "projected_exhaustion_hours": forecast["hours_until_exhaustion"],
+        "projected_exhaustion_days": forecast["days_until_exhaustion"],
+        "projected_exhaustion_date": forecast["exhaustion_date"],
+        "projected_zone": projected_zone,
+        "projected_is_critical": forecast["is_critical"],
+        "burn_rate_delta": round(burn_rate_delta, 4),
+        "summary": summary,
+    }
+
+
 def compute_recovery_scenario(
     current_remaining: float,
     current_burn_rate: float,
