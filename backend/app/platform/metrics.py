@@ -19,6 +19,7 @@ STANDARD_METRICS = frozenset({
     "error_rate",
     "latency_p50_ms",
     "latency_p99_ms",
+    "latency_mean_ms",
     "throughput_rpm",
     "request_count",
 })
@@ -35,6 +36,9 @@ METRIC_ALIASES: dict[str, list[str]] = {
     ],
     "throughput_rpm": [
         "http.server.request.duration.count",
+    ],
+    "latency_mean_ms": [
+        "http.server.request.duration.mean",
     ],
     "error_rate": [],
 }
