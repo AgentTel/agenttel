@@ -186,6 +186,11 @@ body {
   overflow: hidden;
 }
 
+/* ─── Scrollbar Hide ─── */
+
+.scrollbar-hide::-webkit-scrollbar { display: none; }
+.scrollbar-hide { scrollbar-width: none; -ms-overflow-style: none; }
+
 /* ─── Agent Home Scrollbar ─── */
 
 .agent-home-scrollbar::-webkit-scrollbar { width: 4px; }

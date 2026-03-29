@@ -63,7 +63,7 @@ export function AgentTabBar({ tabs, activeTab, onTabChange, className = '' }: Ag
     <div
       role="tablist"
       aria-label="Agent sections"
-      className={`flex border-b border-[var(--color-border-primary)] px-6 overflow-x-auto ${className}`}
+      className={`flex border-b border-[var(--color-border-primary)] px-6 overflow-x-auto scrollbar-hide ${className}`}
     >
       {tabs.map((tab, index) => {
         const isActive = tab.id === activeTab
