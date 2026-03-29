@@ -131,11 +131,11 @@ async def get_cost_by_service(
             svc = r.get("service_context", "unknown")
         if svc not in by_service:
             by_service[svc] = {
-                "service": svc, "total_tokens": 0, "total_cost_usd": 0, "request_count": 0,
+                "service_name": svc, "total_tokens": 0, "total_cost_usd": 0, "call_count": 0,
             }
         by_service[svc]["total_tokens"] += r.get("total_tokens", 0)
         by_service[svc]["total_cost_usd"] += r.get("cost_usd", 0)
-        by_service[svc]["request_count"] += 1
+        by_service[svc]["call_count"] += 1
 
     for entry in by_service.values():
         entry["total_cost_usd"] = round(entry["total_cost_usd"], 6)
@@ -159,20 +159,20 @@ async def get_llm_recommendations():
 
             if cost > 10:
                 recommendations.append({
+                    "id": f"rec-downgrade-{agent_id}",
                     "type": "model_downgrade",
-                    "agent_id": agent_id,
-                    "reason": f"Agent {agent_id} has spent ${cost:.2f} — consider a smaller model",
-                    "estimated_savings_pct": 40,
-                    "priority": "high" if cost > 50 else "medium",
+                    "title": f"Switch {agent_id} to a smaller model",
+                    "description": f"Agent {agent_id} has spent ${cost:.2f} — consider a smaller model for routine checks without quality loss.",
+                    "estimated_savings_usd": round(cost * 0.4, 2),
                 })
 
             if tokens > 100000:
                 recommendations.append({
+                    "id": f"rec-interval-{agent_id}",
                     "type": "interval_increase",
-                    "agent_id": agent_id,
-                    "reason": f"Agent {agent_id} used {tokens:,} tokens — increase run interval",
-                    "estimated_savings_pct": 25,
-                    "priority": "medium",
+                    "title": f"Increase {agent_id} loop interval",
+                    "description": f"Agent {agent_id} used {tokens:,} tokens — increasing the run interval reduces token consumption.",
+                    "estimated_savings_usd": round(cost * 0.25, 2) if cost > 0 else 5,
                 })
 
     if isinstance(cost_by_model, list):
@@ -181,11 +181,11 @@ async def get_llm_recommendations():
             cost = entry.get("total_cost_usd", 0)
             if "gpt-4" in model.lower() and cost > 5:
                 recommendations.append({
-                    "type": "model_switch",
-                    "model": model,
-                    "reason": f"Model {model} costs ${cost:.2f} — a smaller model may suffice",
-                    "estimated_savings_pct": 60,
-                    "priority": "high",
+                    "id": f"rec-switch-{model}",
+                    "type": "caching",
+                    "title": f"Optimize {model} usage",
+                    "description": f"Model {model} costs ${cost:.2f} — a smaller model or prompt caching may suffice.",
+                    "estimated_savings_usd": round(cost * 0.6, 2),
                 })
 
     return {"data": recommendations, "error": None}
