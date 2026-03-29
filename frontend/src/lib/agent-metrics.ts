@@ -20,8 +20,8 @@ export function deriveAgentMetrics(agent: AgentInfo) {
 
   return {
     actionsToday,
-    accuracy,
+    accuracyPercent: accuracy,
     lastRun: agent.last_run,
-    loopInterval: agent.config.loop_interval_seconds,
+    loopIntervalSeconds: agent.config.loop_interval_seconds,
   }
 }
