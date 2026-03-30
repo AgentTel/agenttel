@@ -187,12 +187,10 @@ async def list_inbox(
     limit: int = 50,
     offset: int = 0,
 ) -> dict:
-    # Storage layer not yet implemented
+    # Storage layer not yet implemented — return empty array
+    # Frontend expects data to be NotificationInboxItem[]
     return {
-        "data": {
-            "notifications": [],
-            "unread_count": 0,
-        },
+        "data": [],
         "error": None,
     }
 
