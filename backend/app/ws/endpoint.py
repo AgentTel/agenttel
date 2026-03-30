@@ -91,7 +91,7 @@ async def ws_notifications(ws: WebSocket) -> None:
         if tid is None:
             await ws.close(code=4001, reason="Invalid or expired token")
             return
-        tenant_id = tid
+        tenant_id = tid  # noqa: F841
 
     await ws.accept()
     _notification_clients.add(ws)

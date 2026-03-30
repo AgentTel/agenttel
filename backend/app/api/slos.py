@@ -2,10 +2,8 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import Union
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field
@@ -27,18 +25,13 @@ from app.core.audit import audit_logger
 from app.data.storage import storage
 from app.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
 from app.models.slo import (
-    AnalyzeServiceRequest,
-    ChildBudgetEntry,
-    CompositeBudget,
     CompositeSloDef,
     CorrectionWindow,
     CorrectionWindowCreate,
     SloBudget,
     SloDefinition,
-    SloInsightsResponse,
     SloTargetUpdate,
     SloType,
-    StatusHistoryResponse,
 )
 
 logger = logging.getLogger(__name__)

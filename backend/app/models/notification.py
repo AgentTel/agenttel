@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
-from typing import Literal, Optional
+from typing import Literal
 
 from pydantic import BaseModel, Field
 
@@ -16,8 +16,8 @@ class NotificationChannel(BaseModel):
     channel_type: str  # "slack", "pagerduty", "email", "webhook"
     enabled: bool = True
     config: dict = Field(default_factory=dict)
-    last_test_status: Optional[str] = None
-    last_test_at: Optional[str] = None
+    last_test_status: str | None = None
+    last_test_at: str | None = None
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
 
@@ -29,18 +29,18 @@ class CreateNotificationChannelRequest(BaseModel):
 
 class NotificationRoutingRule(BaseModel):
     id: str
-    severity: Optional[Literal["critical", "high", "medium", "low"]] = None
-    service_name: Optional[str] = None
+    severity: Literal["critical", "high", "medium", "low"] | None = None
+    service_name: str | None = None
     channel_ids: list[str] = Field(default_factory=list)
     channel_names: list[str] = Field(default_factory=list)
-    escalation_minutes: Optional[int] = None
+    escalation_minutes: int | None = None
 
 
 class CreateNotificationRoutingRequest(BaseModel):
-    severity: Optional[Literal["critical", "high", "medium", "low"]] = None
-    service_name: Optional[str] = None
+    severity: Literal["critical", "high", "medium", "low"] | None = None
+    service_name: str | None = None
     channel_ids: list[str]
-    escalation_minutes: Optional[int] = None
+    escalation_minutes: int | None = None
 
 
 class NotificationRecord(BaseModel):
@@ -56,8 +56,8 @@ class NotificationRecord(BaseModel):
     subject: str = ""
     body: str = ""
     status: str = "pending"  # "pending", "delivered", "failed"
-    latency_ms: Optional[int] = None
-    error: Optional[str] = None
+    latency_ms: int | None = None
+    error: str | None = None
     payload: dict = Field(default_factory=dict)
     timestamp: str = ""
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
@@ -86,6 +86,6 @@ class WebhookChannelConfig(BaseModel):
     method: Literal["POST", "PUT", "PATCH"] = "POST"
     headers: dict = Field(default_factory=dict)
     auth_type: Literal["none", "bearer", "basic", "hmac"] = "none"
-    auth_token: Optional[str] = None
+    auth_token: str | None = None
     retry_count: int = 3
     timeout_seconds: int = 30

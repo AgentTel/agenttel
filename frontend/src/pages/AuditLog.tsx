@@ -19,8 +19,6 @@ export function AuditLog() {
   const [searchQuery, setSearchQuery] = useState('')
   const [page, setPage] = useState(1)
 
-  if (audit.isLoading) return <TablePageSkeleton rows={8} cols={4} />
-
   const entries = audit.data ?? []
 
   const filtered = entries.filter((e: AuditEntryInfo) => {
@@ -45,7 +43,6 @@ export function AuditLog() {
     safePage * ITEMS_PER_PAGE,
   )
 
-  // Reset page when filters change
   const handleAgentChange = (val: string) => {
     setAgentFilter(val)
     setPage(1)
@@ -90,6 +87,8 @@ export function AuditLog() {
 
     toast.success(`Exported ${filtered.length} entries to CSV`)
   }, [filtered])
+
+  if (audit.isLoading) return <TablePageSkeleton rows={8} cols={4} />
 
   return (
     <div className="space-y-6">

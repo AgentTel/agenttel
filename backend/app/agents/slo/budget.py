@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
-from typing import Union
 
 from app.agents.memory import AgentMemory
 from app.core.benchmarks import BURN_RATE_ALERT_WINDOWS
@@ -24,7 +23,7 @@ from app.models.slo import (
 def compute_budget(
     slo: SloDefinition, metrics: dict[str, float],
     burn_history: list[dict] | None = None,
-    correction_windows: Union[list[CorrectionWindow], None] = None,
+    correction_windows: list[CorrectionWindow] | None = None,
 ) -> SloBudget:
     """Compute budget_remaining and burn_rate for an SLO."""
     now = datetime.now(timezone.utc)

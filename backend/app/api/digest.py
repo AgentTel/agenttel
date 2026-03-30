@@ -8,14 +8,12 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
-from typing import List, Optional
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
 
 from app.agents.registry import agent_registry
 from app.api.response_models import DigestPreviewResponse, DigestSendResponse
-from app.core.audit import audit_logger
 from app.core.health import health_scorer
 from app.data.storage import storage
 
@@ -27,7 +25,7 @@ router = APIRouter()
 class DigestSendBody(BaseModel):
     """Request body for triggering a digest email."""
 
-    recipients: List[str] = Field(
+    recipients: list[str] = Field(
         default_factory=list,
         description="Email addresses to send the digest to",
     )
@@ -84,7 +82,7 @@ async def _build_digest_content() -> dict:
 
     # Build plain text body
     text_lines = [
-        f"AgentTel Platform Weekly Digest",
+        "AgentTel Platform Weekly Digest",
         f"Week of {week_ago.strftime('%Y-%m-%d')} to {now.strftime('%Y-%m-%d')}",
         "",
         f"Reliability Score: {avg_score:.1f}% (Grade {grade})",
@@ -148,7 +146,7 @@ async def _build_digest_content() -> dict:
     description="Trigger delivery of the weekly reliability digest to specified recipients. "
     "If no recipients are provided, the digest is generated but not delivered.",
 )
-async def send_digest(body: Optional[DigestSendBody] = None) -> dict:
+async def send_digest(body: DigestSendBody | None = None) -> dict:
     recipients = body.recipients if body and body.recipients else []
     content = await _build_digest_content()
 

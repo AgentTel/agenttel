@@ -560,7 +560,6 @@ def detect_maintenance_patterns(history: list[dict]) -> list[dict]:
     for win_start, win_end in windows:
         day_start = win_start // 24
         hour_start = win_start % 24
-        day_end = win_end // 24
         hour_end = (win_end % 24) + 1
 
         patterns.append({
