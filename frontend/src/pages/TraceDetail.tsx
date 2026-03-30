@@ -14,6 +14,7 @@ export function TraceDetail() {
   const { traceId } = useParams<{ traceId: string }>()
   const navigate = useNavigate()
   const trace = useTrace(traceId ?? '')
+  const [selectedSpan, setSelectedSpan] = useState<SpanDetail | null>(null)
 
   if (!traceId) {
     return (
@@ -86,8 +87,6 @@ export function TraceDetail() {
   // Check for correlated backend trace via span attributes
   const correlatedTraceId = findCorrelatedBackendTraceId(spans)
   const callChain = summary.call_chain ?? []
-
-  const [selectedSpan, setSelectedSpan] = useState<SpanDetail | null>(null)
 
   function handleSpanClick(span: SpanInfo) {
     const raw = span as unknown as Record<string, unknown>
