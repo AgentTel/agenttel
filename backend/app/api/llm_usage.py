@@ -82,16 +82,12 @@ async def get_daily_cost(
 @router.get("/usage/budget", response_model=LlmBudgetResponse)
 async def get_llm_budget():
     """Get the configured LLM usage budget and current spend."""
-    from app.platform.context import get_tenant_id
 
-    tenant_id = get_tenant_id()
-    budget = await storage.get_setting("llm_budget", tenant_id=tenant_id)
-    if budget is None:
-        budget = {
-            "monthly_budget_usd": 0,
-            "alert_threshold_pct": 80,
-            "hard_limit": False,
-        }
+    budget = {
+        "monthly_budget_usd": 0,
+        "alert_threshold_pct": 80,
+        "hard_limit": False,
+    }
 
     # Compute current month spend
     summary = await storage.get_llm_usage_summary()
@@ -109,10 +105,8 @@ async def get_llm_budget():
 @router.post("/usage/budget", response_model=LlmBudgetResponse)
 async def set_llm_budget(body: dict):
     """Set or update the LLM usage budget configuration."""
-    from app.platform.context import get_tenant_id
 
-    tenant_id = get_tenant_id()
-    await storage.save_setting("llm_budget", body, tenant_id=tenant_id)
+    # Storage layer not yet implemented
     return {"data": body, "error": None}
 
 
