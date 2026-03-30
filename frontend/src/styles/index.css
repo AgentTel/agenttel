@@ -2,17 +2,208 @@
 @tailwind components;
 @tailwind utilities;
 
+/* ─── Theme Color Tokens ─── */
+
+:root {
+  /* Surface scale (used by Tailwind surface-* utilities) */
+  --color-surface-50: #f8f9fa;
+  --color-surface-100: #f1f3f4;
+  --color-surface-200: #e8eaed;
+  --color-surface-300: #dadce0;
+  --color-surface-400: #bdc1c6;
+  --color-surface-500: #9aa0a6;
+  --color-surface-600: #80868b;
+  --color-surface-700: #5f6368;
+  --color-surface-800: #3c4043;
+  --color-surface-900: #202124;
+
+  /* Surface (backgrounds, borders) */
+  --color-bg-primary: #ffffff;
+  --color-bg-secondary: #f9fafb;
+  --color-bg-tertiary: #f3f4f6;
+  --color-bg-inset: #e5e7eb;
+  --color-border-primary: #e5e7eb;
+  --color-border-secondary: #d1d5db;
+
+  /* Text */
+  --color-text-primary: #111827;
+  --color-text-secondary: #4b5563;
+  --color-text-tertiary: #9ca3af;
+
+  /* Cards & Surfaces */
+  --color-card-bg: #ffffff;
+  --color-card-border: #e5e7eb;
+  --color-card-hover: #f9fafb;
+
+  /* Sidebar */
+  --color-sidebar-bg: #ffffff;
+  --color-sidebar-border: #e5e7eb;
+  --color-sidebar-item-hover: #f3f4f6;
+  --color-sidebar-item-active-bg: #eef2ff;
+  --color-sidebar-item-active-text: #4338ca;
+
+  /* Code/Terminal */
+  --color-code-bg: #1f2937;
+  --color-code-text: #d1d5db;
+
+  /* Severity */
+  --color-severity-ok: #16a34a;
+  --color-severity-warning: #d97706;
+  --color-severity-critical: #dc2626;
+  --color-severity-info: #2563eb;
+
+  /* Layout */
+  --topbar-height: 40px;
+  --pulsebar-height: 48px;
+
+  /* Shadows */
+  --shadow-card: 0 1px 2px 0 rgba(60,64,67,0.3), 0 1px 3px 1px rgba(60,64,67,0.15);
+  --shadow-card-hover: 0 1px 3px 0 rgba(60,64,67,0.3), 0 4px 8px 3px rgba(60,64,67,0.15);
+  --shadow-elevated: 0 4px 8px 3px rgba(60,64,67,0.15), 0 1px 3px rgba(60,64,67,0.3);
+}
+
+.dark {
+  /* Surface scale — dark equivalents */
+  --color-surface-50: #1a1b2e;
+  --color-surface-100: #1e2035;
+  --color-surface-200: #2a2d45;
+  --color-surface-300: #363a52;
+  --color-surface-400: #6b7280;
+  --color-surface-500: #9ca3af;
+  --color-surface-600: #d1d5db;
+  --color-surface-700: #e5e7eb;
+  --color-surface-800: #f3f4f6;
+  --color-surface-900: #f9fafb;
+
+  --color-bg-primary: #0f1117;
+  --color-bg-secondary: #161922;
+  --color-bg-tertiary: #1e2130;
+  --color-bg-inset: #262a3a;
+  --color-border-primary: #2a2e3e;
+  --color-border-secondary: #363b50;
+
+  --color-text-primary: #e5e7eb;
+  --color-text-secondary: #9ca3af;
+  --color-text-tertiary: #6b7280;
+
+  --color-card-bg: #161922;
+  --color-card-border: #2a2e3e;
+  --color-card-hover: #1e2130;
+
+  --color-sidebar-bg: #0f1117;
+  --color-sidebar-border: #2a2e3e;
+  --color-sidebar-item-hover: #1e2130;
+  --color-sidebar-item-active-bg: #1e1b4b;
+  --color-sidebar-item-active-text: #818cf8;
+
+  --color-code-bg: #0d1117;
+  --color-code-text: #c9d1d9;
+
+  /* Severity */
+  --color-severity-ok: #4ade80;
+  --color-severity-warning: #fbbf24;
+  --color-severity-critical: #f87171;
+  --color-severity-info: #60a5fa;
+
+  /* Layout */
+  --topbar-height: 40px;
+  --pulsebar-height: 48px;
+
+  /* Shadows — darker, more visible on dark backgrounds */
+  --shadow-card: 0 1px 2px 0 rgba(0,0,0,0.5), 0 1px 3px 1px rgba(0,0,0,0.3);
+  --shadow-card-hover: 0 1px 3px 0 rgba(0,0,0,0.5), 0 4px 8px 3px rgba(0,0,0,0.3);
+  --shadow-elevated: 0 4px 8px 3px rgba(0,0,0,0.3), 0 1px 3px rgba(0,0,0,0.5);
+}
+
+/* ─── Dark Mode Severity Variants ─── */
+
+.dark .severity-critical { --badge-bg: rgba(239, 68, 68, 0.15); --badge-text: #fca5a5; --badge-border: rgba(239, 68, 68, 0.3); }
+.dark .severity-high { --badge-bg: rgba(249, 115, 22, 0.15); --badge-text: #fdba74; --badge-border: rgba(249, 115, 22, 0.3); }
+.dark .severity-medium { --badge-bg: rgba(245, 158, 11, 0.15); --badge-text: #fcd34d; --badge-border: rgba(245, 158, 11, 0.3); }
+.dark .severity-low { --badge-bg: rgba(59, 130, 246, 0.15); --badge-text: #93c5fd; --badge-border: rgba(59, 130, 246, 0.3); }
+.dark .severity-info { --badge-bg: rgba(107, 114, 128, 0.15); --badge-text: #d1d5db; --badge-border: rgba(107, 114, 128, 0.3); }
+
+/* ─── Base Styles ─── */
+
 body {
   margin: 0;
   font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
   -webkit-font-smoothing: antialiased;
-  background-color: #f8f9fa;
-  color: #202124;
+  background-color: var(--color-bg-primary);
+  color: var(--color-text-primary);
 }
 
 /* Sidebar content offset — reset to zero on mobile where sidebar is an overlay */
 @media (max-width: 767px) {
   .sidebar-content {
     margin-left: 0 !important;
+  }
+}
+
+/* ─── Agent Card Combat Pulse ─── */
+
+@keyframes combat-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0.25); }
+  50% { box-shadow: 0 0 8px 2px rgba(239, 68, 68, 0.15); }
+  100% { box-shadow: 0 0 0 0 rgba(239, 68, 68, 0); }
+}
+
+.combat-pulse {
+  animation: combat-pulse 2s ease-in-out infinite;
+}
+
+/* ─── Topology Pulse Animation ─── */
+
+@keyframes topology-pulse {
+  0%, 100% { box-shadow: 0 0 0 0 rgba(220, 38, 38, 0.4); }
+  50% { box-shadow: 0 0 0 12px rgba(220, 38, 38, 0); }
+}
+
+/* ─── Feed Card Animations ─── */
+
+@keyframes pulse-glow {
+  0% { box-shadow: 0 0 0 0 rgba(99, 102, 241, 0.3); }
+  50% { box-shadow: 0 0 8px 2px rgba(99, 102, 241, 0.15); }
+  100% { box-shadow: 0 0 0 0 rgba(99, 102, 241, 0); }
+}
+
+.feed-card-new {
+  animation: fade-in 0.3s ease-out, pulse-glow 1.5s ease-in-out 2;
+}
+
+/* Section expand/collapse height transition */
+.feed-section-content {
+  display: grid;
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 0.3s ease-out;
+}
+
+.feed-section-content[data-collapsed="true"] {
+  grid-template-rows: 0fr;
+}
+
+.feed-section-content > .feed-section-inner {
+  overflow: hidden;
+}
+
+/* ─── Scrollbar Hide ─── */
+
+.scrollbar-hide::-webkit-scrollbar { display: none; }
+.scrollbar-hide { scrollbar-width: none; -ms-overflow-style: none; }
+
+/* ─── Agent Home Scrollbar ─── */
+
+.agent-home-scrollbar::-webkit-scrollbar { width: 4px; }
+.agent-home-scrollbar::-webkit-scrollbar-track { background: transparent; }
+.agent-home-scrollbar::-webkit-scrollbar-thumb { background: var(--color-border-primary, #e2e8f0); border-radius: 2px; }
+.agent-home-scrollbar::-webkit-scrollbar-thumb:hover { background: var(--color-text-tertiary, #94a3b8); }
+
+/* ─── Reduced Motion ─── */
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
   }
 }

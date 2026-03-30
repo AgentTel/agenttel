@@ -1,7 +1,7 @@
 import { useState, useMemo, useCallback } from 'react'
 import type { SpanInfo } from '../api/client'
 
-interface Props {
+export interface WaterfallChartProps {
   spans: SpanInfo[]
 }
 
@@ -99,7 +99,7 @@ function isServiceBoundary(node: TreeNode, flatNodes: TreeNode[]): boolean {
   return prevNode.span.service_name !== node.span.service_name
 }
 
-export default function WaterfallChart({ spans }: Props) {
+export function WaterfallChart({ spans }: WaterfallChartProps) {
   const [hoveredSpan, setHoveredSpan] = useState<string | null>(null)
 
   const tree = useMemo(() => buildTree(spans), [spans])
@@ -255,7 +255,7 @@ export default function WaterfallChart({ spans }: Props) {
                 className={`flex items-center border-b border-surface-100 last:border-b-0 transition-colors ${
                   isError
                     ? isHovered ? 'bg-red-100/60' : 'bg-red-50/40'
-                    : isHovered ? 'bg-surface-50' : 'bg-white'
+                    : isHovered ? 'bg-surface-50' : 'bg-[var(--color-card-bg,#ffffff)]'
                 } ${isBoundary && !showGroupLabel ? 'border-t border-t-surface-200' : ''}`}
                 onMouseEnter={() => setHoveredSpan(spanId)}
                 onMouseLeave={() => setHoveredSpan(null)}

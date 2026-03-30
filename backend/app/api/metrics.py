@@ -7,6 +7,12 @@ from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.api.response_models import (
+    MetricsCurrentResponse,
+    MetricsRollupResponse,
+    MetricsSummaryResponse,
+    TimeseriesResponse,
+)
 from app.core.metrics import RESOLUTION_SECONDS, metrics_aggregator
 from app.data.storage import storage
 
@@ -20,7 +26,7 @@ router = APIRouter()
 
 @router.post(
     "/rollup",
-    response_model=dict,
+    response_model=MetricsRollupResponse,
     summary="Trigger metrics rollup",
     description="Admin endpoint to manually trigger a rollup aggregation "
     "for the specified time resolution.",
@@ -40,7 +46,7 @@ async def trigger_rollup(
 
 @router.get(
     "/{service_name}/summary",
-    response_model=dict,
+    response_model=MetricsSummaryResponse,
     summary="Get dashboard summary",
     description="Return last-hour aggregated stats for all operations in a service. "
     "Designed for dashboard widgets.",
@@ -56,7 +62,7 @@ async def get_dashboard_summary(service_name: str) -> dict:
 
 @router.get(
     "/{service_name}/timeseries",
-    response_model=dict,
+    response_model=TimeseriesResponse,
     summary="Query time-series data",
     description="Query time-series metric data for a specific service. "
     "Supports both raw data points and pre-aggregated rollups. "
@@ -94,7 +100,7 @@ async def get_timeseries(
 
 @router.get(
     "/{service_name}/{operation_name}",
-    response_model=dict,
+    response_model=MetricsCurrentResponse,
     summary="Get current metrics",
     description="Return the latest snapshot metrics for a given service/operation "
     "including latency percentiles, error rate, and throughput.",

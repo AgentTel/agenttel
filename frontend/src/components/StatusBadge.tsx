@@ -2,7 +2,7 @@ const variants = {
   // Agent status
   running: 'bg-green-50 text-green-700 border-green-200',
   idle: 'bg-amber-50 text-amber-700 border-amber-200',
-  stopped: 'bg-gray-100 text-gray-600 border-gray-200',
+  stopped: 'bg-surface-100 text-surface-600 border-surface-200',
   error: 'bg-red-50 text-red-700 border-red-200',
 
   // Severity
@@ -25,14 +25,14 @@ const variants = {
   healthy: 'bg-green-50 text-green-700 border-green-200',
   warning: 'bg-amber-50 text-amber-700 border-amber-200',
   degraded: 'bg-red-50 text-red-700 border-red-200',
-  unknown: 'bg-gray-100 text-gray-600 border-gray-200',
+  unknown: 'bg-surface-100 text-surface-600 border-surface-200',
 
   // Generic
   info: 'bg-blue-50 text-blue-700 border-blue-200',
   success: 'bg-green-50 text-green-700 border-green-200',
 
   // Service tiers
-  background: 'bg-gray-100 text-gray-600 border-gray-200',
+  background: 'bg-surface-100 text-surface-600 border-surface-200',
   standard: 'bg-blue-50 text-blue-700 border-blue-200',
 
   // SLO types
@@ -43,7 +43,7 @@ const variants = {
 const dotColorMap: Record<string, string> = {
   'text-green-700': 'bg-green-700',
   'text-amber-700': 'bg-amber-700',
-  'text-gray-600': 'bg-gray-600',
+  'text-surface-600': 'bg-surface-600',
   'text-red-700': 'bg-red-700',
   'text-orange-700': 'bg-orange-700',
   'text-blue-700': 'bg-blue-700',
@@ -58,34 +58,37 @@ const sizeClasses = {
 
 type Variant = keyof typeof variants
 
-interface Props {
+export interface StatusBadgeProps {
   variant: Variant | string
   label?: string
   dot?: boolean
   size?: 'sm' | 'md'
 }
 
-export default function StatusBadge({ variant, label, dot = false, size = 'sm' }: Props) {
+export function StatusBadge({ variant, label, dot = false, size = 'sm' }: StatusBadgeProps) {
   const classes = variants[variant as Variant] ?? variants.unknown
   const text = label ?? variant
 
   if (dot) {
-    const textClass = classes.split(' ').find(c => c.startsWith('text-')) ?? 'text-gray-600'
-    const dotColor = dotColorMap[textClass] ?? 'bg-gray-400'
+    const textClass = classes.split(' ').find(c => c.startsWith('text-')) ?? 'text-surface-600'
+    const dotColor = dotColorMap[textClass] ?? 'bg-surface-400'
     return (
-      <span className="inline-flex items-center gap-1.5">
-        <span className={`w-2 h-2 rounded-full ${dotColor}`} />
+      <span className="inline-flex items-center gap-1.5" aria-label={`Status: ${variant}`}>
+        <span className={`w-2 h-2 rounded-full ${dotColor}`} aria-hidden="true" />
         <span className={`${sizeClasses[size].text} text-surface-700`}>{text}</span>
       </span>
     )
   }
 
   return (
-    <span className={`
-      inline-flex items-center border rounded-md font-medium
-      ${sizeClasses[size].badge}
-      ${classes}
-    `}>
+    <span
+      className={`
+        inline-flex items-center border rounded-md font-medium
+        ${sizeClasses[size].badge}
+        ${classes}
+      `}
+      aria-label={`Status: ${variant}`}
+    >
       {text}
     </span>
   )

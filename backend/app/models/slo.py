@@ -51,3 +51,151 @@ class SloProposal(BaseModel):
     headroom_pct: float  # buffer between baseline and target
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     status: str = "pending"  # "pending", "approved", "rejected"
+
+
+# ── T1: Composite SLO Models ──
+
+
+class CompositeChildSli(BaseModel):
+    slo_id: str
+    weight: float = Field(..., gt=0, le=1)
+    label: str = ""
+
+
+class CompositeSloDef(BaseModel):
+    id: str
+    name: str = Field(..., min_length=3, max_length=200)
+    service_name: str
+    description: str = ""
+    child_slis: list[CompositeChildSli] = Field(..., min_length=2, max_length=10)
+    window_days: int = Field(30)
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    created_by: str = "manual"
+
+
+class ChildBudgetEntry(BaseModel):
+    slo_id: str
+    weight: float
+    budget_remaining: float
+    burn_rate: float
+
+
+class CompositeBudget(BaseModel):
+    composite_slo_id: str
+    weighted_budget_remaining: float
+    worst_child_budget: float
+    child_budgets: list[ChildBudgetEntry]
+    computed_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+# ── T2: Correction Window Models ──
+
+
+class CorrectionWindow(BaseModel):
+    id: str
+    slo_id: str
+    start: datetime
+    end: datetime
+    reason: str
+    created_by: str = "manual"  # "manual" or "slo-agent"
+    created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+
+
+class CorrectionWindowCreate(BaseModel):
+    start: datetime
+    end: datetime
+    reason: str = Field(..., min_length=3, max_length=500)
+
+
+# ── T3: Status History & Insights Models ──
+
+
+class StatusSegment(BaseModel):
+    start: datetime
+    end: datetime
+    status: str  # "healthy", "warning", "critical", "no_data"
+    avg_sli: float | None = None
+
+
+class StatusHistorySummary(BaseModel):
+    healthy_pct: float
+    warning_pct: float
+    critical_pct: float
+    no_data_pct: float
+
+
+class StatusHistoryResponse(BaseModel):
+    slo_id: str
+    period_start: datetime
+    period_end: datetime
+    segments: list[StatusSegment]
+    summary: StatusHistorySummary
+
+
+class TargetAdjustmentInsight(BaseModel):
+    slo_id: str
+    service: str
+    operation: str
+    slo_type: str
+    current_target: float
+    recommended_target: float
+    direction: str  # "tighten" or "loosen"
+    reasoning: str
+    confidence: float
+    evidence: dict[str, object]
+
+
+class SeasonalPatternInsight(BaseModel):
+    service: str
+    operation: str
+    has_daily_pattern: bool
+    has_weekly_pattern: bool
+    daily_peak_hours_utc: list[int] | None = None
+    peak_error_rate_multiplier: float | None = None
+    impact_description: str
+    suggested_action: str
+    reasoning: str
+
+
+class GrowthTrendInsight(BaseModel):
+    service: str
+    operation: str
+    is_growing: bool
+    growth_rate_pct_monthly: float
+    current_throughput_rpm: float
+    projected_throughput_rpm_30d: float
+    latency_trend_ms_per_week: float | None = None
+    impact_description: str
+    confidence: float
+
+
+class BaselineShiftInsight(BaseModel):
+    service: str
+    operation: str
+    metric: str
+    previous_avg: float
+    current_avg: float
+    change_pct: float
+    direction: str
+    reasoning: str
+    detected_at: datetime
+
+
+class SloInsightsResponse(BaseModel):
+    target_adjustments: list[TargetAdjustmentInsight]
+    seasonal_patterns: list[SeasonalPatternInsight]
+    growth_trends: list[GrowthTrendInsight]
+    baseline_shifts: list[BaselineShiftInsight]
+
+
+# ── T4: Target Update & Analyze Request Models ──
+
+
+class SloTargetUpdate(BaseModel):
+    target: float = Field(..., gt=0, lt=1)
+    reason: str = Field(..., min_length=5, max_length=500)
+    window_days: int | None = Field(None)
+
+
+class AnalyzeServiceRequest(BaseModel):
+    service_name: str = Field(..., min_length=1, max_length=200)

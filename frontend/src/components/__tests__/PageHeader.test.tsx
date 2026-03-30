@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { render, screen } from '../../test/utils';
-import PageHeader from '../PageHeader';
+import { PageHeader } from '../PageHeader';
 
 describe('PageHeader', () => {
   it('renders title', () => {
@@ -72,7 +72,7 @@ describe('PageHeader', () => {
     render(<PageHeader title="Test" subtitle="A subtitle" />);
     const subtitle = screen.getByText('A subtitle');
     expect(subtitle.className).toContain('text-sm');
-    expect(subtitle.className).toContain('text-surface-600');
+    expect(subtitle.className).toContain('text-[var(--color-text-secondary)]');
   });
 
   it('renders all three props together', () => {

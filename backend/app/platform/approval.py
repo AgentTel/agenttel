@@ -38,14 +38,21 @@ class ApprovalWorkflow:
         )
         await storage.save_approval(request)
         logger.info("Approval request %s created for %s", request.id, action_type)
+        event_data = {
+            "approval_id": request.id,
+            "action_type": action_type,
+            "description": description,
+            "risk_level": risk_level,
+        }
         await event_bus.publish(
             "approval_created",
-            {
-                "approval_id": request.id,
-                "action_type": action_type,
-                "description": description,
-                "risk_level": risk_level,
-            },
+            event_data,
+            agent_id=agent_id,
+        )
+        # Also publish as approval_requested for frontend query invalidation
+        await event_bus.publish(
+            "approval_requested",
+            event_data,
             agent_id=agent_id,
         )
 

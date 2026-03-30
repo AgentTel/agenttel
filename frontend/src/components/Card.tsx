@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 
-interface Props {
+export interface CardProps {
   children: ReactNode
   className?: string
   hover?: boolean
@@ -14,22 +14,43 @@ const paddings = {
   lg: 'p-6',
 }
 
-export default function Card({
+/** Mapping of borderColor values to complete Tailwind class strings.
+ *  Tailwind JIT cannot resolve dynamically-constructed class names like
+ *  `border-${color}`, so we map each known value to its full class. */
+const borderColorMap: Record<string, string> = {
+  'red-500': 'border-red-500',
+  'red-400': 'border-red-400',
+  'red-300': 'border-red-300',
+  'orange-500': 'border-orange-500',
+  'amber-500': 'border-amber-500',
+  'amber-400': 'border-amber-400',
+  'yellow-500': 'border-yellow-500',
+  'green-500': 'border-green-500',
+  'green-400': 'border-green-400',
+  'blue-500': 'border-blue-500',
+  'blue-400': 'border-blue-400',
+  'primary-500': 'border-primary-500',
+  'primary-600': 'border-primary-600',
+  'surface-200': 'border-surface-200',
+  'surface-300': 'border-surface-300',
+}
+
+export function Card({
   children,
   className = '',
   hover = false,
   borderColor,
   padding = 'md',
-}: Props) {
+}: CardProps) {
   const border = borderColor
-    ? `border-${borderColor}`
+    ? (borderColorMap[borderColor] ?? 'border-surface-200')
     : 'border-surface-200'
 
   return (
     <div
       className={`
-        bg-white rounded-lg border ${border} shadow-card ${paddings[padding]}
-        ${hover ? 'hover:border-surface-200 transition-colors cursor-pointer' : ''}
+        bg-[var(--color-card-bg,#ffffff)] rounded-lg border ${border} shadow-card ${paddings[padding]}
+        ${hover ? 'hover:shadow-card-hover transition-all cursor-pointer' : ''}
         ${className}
       `}
     >
@@ -47,5 +68,5 @@ export function CardHeader({ children, className = '' }: { children: ReactNode; 
 }
 
 export function CardTitle({ children }: { children: ReactNode }) {
-  return <h3 className="font-medium text-surface-800">{children}</h3>
+  return <h3 className="font-medium text-[var(--color-text-primary)]">{children}</h3>
 }

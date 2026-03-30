@@ -177,7 +177,8 @@ class ServiceRepository:
         self, db: Any, tenant_id: str, service_name: str
     ) -> list[Dependency]:
         async with db.execute(
-            "SELECT * FROM dependencies WHERE tenant_id = ? AND source = ?", (tenant_id, service_name)
+            "SELECT * FROM dependencies WHERE tenant_id = ? AND (source = ? OR target = ?)",
+            (tenant_id, service_name, service_name),
         ) as cur:
             rows = await cur.fetchall()
         return [

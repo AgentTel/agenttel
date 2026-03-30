@@ -1,24 +1,29 @@
-import { useState, useMemo, useEffect } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useState, useMemo, useEffect, useCallback } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useTraces, useSlowTraces, useErrorTraces } from '../hooks/useTraces'
-import { useServices } from '../hooks'
-import { PageHeader, EmptyState, Spinner, StatusBadge } from '../components'
+import { useServices } from '../hooks/useServices'
+import { PageHeader } from '../components/PageHeader'
+import { EmptyState } from '../components/EmptyState'
+import { StatusBadge } from '../components/StatusBadge'
+import { TablePageSkeleton } from '../components/Spinner'
+import { useTableKeyboardNav } from '../hooks/useTableKeyboardNav'
 import { timeAgo } from '../utils'
 import type { TraceSummary, SpanInfo } from '../api/client'
 import { ArrowRight, AlertTriangle, Search } from 'lucide-react'
 
 type TabKey = 'all' | 'slow' | 'errors'
 
-const ROWS_PER_PAGE = 20
+const ROWS_PER_PAGE = 30
 
-export default function Traces() {
+export function Traces() {
   const navigate = useNavigate()
-  const [activeTab, setActiveTab] = useState<TabKey>('all')
+  const [searchParams, setSearchParams] = useSearchParams()
+  const [activeTab, setActiveTab] = useState<TabKey>(searchParams.get('tab') as TabKey || 'all')
 
   // Filter state
-  const [serviceName, setServiceName] = useState<string>('')
-  const [traceIdSearch, setTraceIdSearch] = useState<string>('')
-  const [minDuration, setMinDuration] = useState<number>(1000)
+  const [serviceName, setServiceName] = useState<string>(searchParams.get('service') || '')
+  const [traceIdSearch, setTraceIdSearch] = useState<string>(searchParams.get('trace_id') || '')
+  const [minDuration, setMinDuration] = useState<number>(Number(searchParams.get('min_duration')) || 1000)
   const [limit, setLimit] = useState<number>(50)
 
   // Pagination
@@ -44,6 +49,16 @@ export default function Traces() {
 
   // Reset page on tab/filter change
   useEffect(() => { setPage(0) }, [activeTab, serviceName, traceIdSearch, minDuration])
+
+  // Sync state to URL params
+  useEffect(() => {
+    const params: Record<string, string> = {}
+    if (activeTab !== 'all') params.tab = activeTab
+    if (serviceName) params.service = serviceName
+    if (traceIdSearch) params.trace_id = traceIdSearch
+    if (activeTab === 'slow' && minDuration !== 1000) params.min_duration = String(minDuration)
+    setSearchParams(params, { replace: true })
+  }, [activeTab, serviceName, traceIdSearch, minDuration, setSearchParams])
 
   const tabs: { key: TabKey; label: string; count?: number }[] = [
     { key: 'all', label: 'All Traces', count: allTraces.data?.length },
@@ -89,7 +104,7 @@ export default function Traces() {
       </div>
 
       {/* Filters */}
-      <div className="flex flex-wrap items-end gap-4 bg-white rounded-lg border border-surface-200 shadow-card p-4">
+      <div className="flex flex-wrap items-end gap-4 bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4">
         <div className="flex flex-col gap-1">
           <label className="text-xs text-surface-500 font-medium">Search</label>
           <div className="relative">
@@ -99,6 +114,7 @@ export default function Traces() {
               value={traceIdSearch}
               onChange={e => setTraceIdSearch(e.target.value)}
               placeholder="Filter by trace ID..."
+              aria-label="Search traces"
               className="bg-surface-50 border border-surface-200 rounded-md pl-8 pr-3 py-1.5 text-sm text-surface-700 min-w-[220px]"
             />
           </div>
@@ -150,7 +166,7 @@ export default function Traces() {
       </div>
 
       {/* Content */}
-      {activeQuery.isLoading && <Spinner label="Loading traces..." />}
+      {activeQuery.isLoading && <TablePageSkeleton rows={8} cols={6} />}
 
       {activeQuery.isError && (
         <div className="bg-red-50 border border-red-200 rounded-lg p-6 text-center">
@@ -269,7 +285,7 @@ function Pagination({ page, totalPages, totalItems, label, onPageChange }: {
           <button
             onClick={() => onPageChange(Math.max(0, page - 1))}
             disabled={page === 0}
-            className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-white hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+            className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-[var(--color-card-bg,#ffffff)] hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
           >
             Previous
           </button>
@@ -277,7 +293,7 @@ function Pagination({ page, totalPages, totalItems, label, onPageChange }: {
           <button
             onClick={() => onPageChange(Math.min(totalPages - 1, page + 1))}
             disabled={page >= totalPages - 1}
-            className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-white hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+            className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-[var(--color-card-bg,#ffffff)] hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
           >
             Next
           </button>
@@ -300,9 +316,22 @@ function TraceTable({ traces, traceIdSearch, page, onPageChange, onSelect }: {
   const totalPages = Math.ceil(filtered.length / ROWS_PER_PAGE)
   const paginated = filtered.slice(page * ROWS_PER_PAGE, (page + 1) * ROWS_PER_PAGE)
 
+  const handleEnter = useCallback(
+    (index: number) => {
+      const trace = paginated[index]
+      if (trace) onSelect(trace.trace_id)
+    },
+    [paginated, onSelect],
+  )
+
+  const { tableProps: kbTableProps, getRowProps: kbGetRowProps } = useTableKeyboardNav({
+    rowCount: paginated.length,
+    onEnter: handleEnter,
+  })
+
   return (
     <>
-      <div className="bg-white rounded-lg border border-surface-200 shadow-card overflow-hidden">
+      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card overflow-hidden" {...kbTableProps} ref={kbTableProps.ref as React.RefObject<HTMLDivElement>}>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -317,7 +346,7 @@ function TraceTable({ traces, traceIdSearch, page, onPageChange, onSelect }: {
               </tr>
             </thead>
             <tbody>
-              {paginated.map(trace => {
+              {paginated.map((trace, idx) => {
                 const hasError = (trace.has_error ?? 0) >= 2
                 const callChain = trace.call_chain ?? []
                 const rootCause = trace.root_cause_service
@@ -328,11 +357,13 @@ function TraceTable({ traces, traceIdSearch, page, onPageChange, onSelect }: {
                     ? trace.services.split(',').map(s => s.trim()).filter(Boolean)
                     : Array.isArray(trace.services) ? trace.services : []
 
+                const rowProps = kbGetRowProps(idx)
                 return (
                   <tr
                     key={trace.trace_id}
+                    {...rowProps}
                     onClick={() => onSelect(trace.trace_id)}
-                    className="border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer transition-colors"
+                    className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer transition-colors ${rowProps.className}`}
                   >
                     <td className="px-4 py-3">
                       <span className="font-mono text-xs text-primary-600">{trace.trace_id.slice(0, 16)}...</span>
@@ -397,9 +428,22 @@ function SpanTable({ spans, traceIdSearch, page, onPageChange, onSelect }: {
   const totalPages = Math.ceil(filtered.length / ROWS_PER_PAGE)
   const paginated = filtered.slice(page * ROWS_PER_PAGE, (page + 1) * ROWS_PER_PAGE)
 
+  const handleEnter = useCallback(
+    (index: number) => {
+      const span = paginated[index]
+      if (span) onSelect(span)
+    },
+    [paginated, onSelect],
+  )
+
+  const { tableProps: kbTableProps, getRowProps: kbGetRowProps } = useTableKeyboardNav({
+    rowCount: paginated.length,
+    onEnter: handleEnter,
+  })
+
   return (
     <>
-      <div className="bg-white rounded-lg border border-surface-200 shadow-card overflow-hidden">
+      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card overflow-hidden" {...kbTableProps} ref={kbTableProps.ref as React.RefObject<HTMLDivElement>}>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -413,15 +457,17 @@ function SpanTable({ spans, traceIdSearch, page, onPageChange, onSelect }: {
               </tr>
             </thead>
             <tbody>
-              {paginated.map(span => {
+              {paginated.map((span, idx) => {
                 const isError = span.status_code === 2
+                const rowProps = kbGetRowProps(idx)
                 return (
                   <tr
                     key={span.id ?? span.span_id}
+                    {...rowProps}
                     onClick={() => onSelect(span)}
                     className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer transition-colors ${
                       isError ? 'bg-red-50/30' : ''
-                    }`}
+                    } ${rowProps.className}`}
                   >
                     <td className="px-4 py-3">
                       <span className="font-mono text-xs text-primary-600">{(span.trace_id || '').slice(0, 16)}...</span>

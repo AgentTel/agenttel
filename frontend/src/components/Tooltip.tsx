@@ -1,7 +1,7 @@
 import * as RadixTooltip from '@radix-ui/react-tooltip'
 import type { ReactNode } from 'react'
 
-interface Props {
+export interface TooltipProps {
   content: string
   children: ReactNode
   side?: 'top' | 'right' | 'bottom' | 'left'
@@ -12,7 +12,7 @@ export function TooltipProvider({ children }: { children: ReactNode }) {
   return <RadixTooltip.Provider delayDuration={300}>{children}</RadixTooltip.Provider>
 }
 
-export default function Tooltip({ content, children, side = 'top', delayDuration = 300 }: Props) {
+export function Tooltip({ content, children, side = 'top', delayDuration = 300 }: TooltipProps) {
   return (
     <RadixTooltip.Root delayDuration={delayDuration}>
       <RadixTooltip.Trigger asChild>{children}</RadixTooltip.Trigger>

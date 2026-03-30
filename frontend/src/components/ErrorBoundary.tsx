@@ -1,7 +1,7 @@
 import { Component, ReactNode } from 'react'
 import { useLocation } from 'react-router-dom'
 
-interface Props {
+export interface ErrorBoundaryProps {
   children: ReactNode
   fallback?: ReactNode
   locationKey?: string
@@ -13,8 +13,8 @@ interface State {
   locationKey?: string
 }
 
-class ErrorBoundaryInner extends Component<Props, State> {
-  constructor(props: Props) {
+class ErrorBoundaryInner extends Component<ErrorBoundaryProps, State> {
+  constructor(props: ErrorBoundaryProps) {
     super(props)
     this.state = { hasError: false, error: null, locationKey: props.locationKey }
   }
@@ -23,7 +23,7 @@ class ErrorBoundaryInner extends Component<Props, State> {
     return { hasError: true, error }
   }
 
-  static getDerivedStateFromProps(props: Props, state: State): Partial<State> | null {
+  static getDerivedStateFromProps(props: ErrorBoundaryProps, state: State): Partial<State> | null {
     // Reset error state when route changes
     if (props.locationKey !== state.locationKey) {
       return { hasError: false, error: null, locationKey: props.locationKey }

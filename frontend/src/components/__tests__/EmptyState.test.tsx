@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import { render, screen } from '../../test/utils';
 import userEvent from '@testing-library/user-event';
-import EmptyState from '../EmptyState';
+import { EmptyState } from '../EmptyState';
 
 describe('EmptyState', () => {
   it('renders title', () => {
@@ -74,7 +74,7 @@ describe('EmptyState', () => {
 
   it('has proper card-like styling', () => {
     render(<EmptyState title="Empty" />);
-    const container = screen.getByText('Empty').closest('div.bg-white');
+    const container = screen.getByText('Empty').closest('div.rounded-lg');
     expect(container).toBeInTheDocument();
     expect(container?.className).toContain('rounded-lg');
     expect(container?.className).toContain('border');

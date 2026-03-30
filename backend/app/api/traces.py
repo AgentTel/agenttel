@@ -6,6 +6,11 @@ import logging
 
 from fastapi import APIRouter, Query
 
+from app.api.response_models import (
+    SpanDetailResponse,
+    TraceDetailResponse,
+    TraceListResponse,
+)
 from app.data.storage import storage
 
 logger = logging.getLogger(__name__)
@@ -97,7 +102,7 @@ def _find_root_cause_service(spans: list[dict]) -> str | None:
     return deepest_svc
 
 
-@router.get("")
+@router.get("", response_model=TraceListResponse)
 async def list_traces(
     service_name: str | None = Query(None),
     since: str | None = Query(None),
@@ -144,7 +149,7 @@ async def list_traces(
     return {"data": enriched, "error": None}
 
 
-@router.get("/slow")
+@router.get("/slow", response_model=TraceListResponse)
 async def list_slow_traces(
     service_name: str | None = Query(None),
     min_duration_ms: float = Query(1000.0, ge=0),
@@ -157,7 +162,7 @@ async def list_slow_traces(
     return {"data": traces, "error": None}
 
 
-@router.get("/errors")
+@router.get("/errors", response_model=TraceListResponse)
 async def list_error_traces(
     service_name: str | None = Query(None),
     limit: int = Query(20, ge=1, le=100),
@@ -169,7 +174,58 @@ async def list_error_traces(
     return {"data": traces, "error": None}
 
 
-@router.get("/{trace_id}")
+@router.get("/{trace_id}/spans/{span_id}", response_model=SpanDetailResponse)
+async def get_span_detail(trace_id: str, span_id: str):
+    """Get full detail for a single span within a trace.
+
+    Returns the span with computed self_time_ms, child_time_ms, and
+    structured attributes, events, resource_attributes, and links.
+    """
+    spans = await storage.get_trace(trace_id)
+    if not spans:
+        return {"data": None, "error": "Trace not found"}
+
+    target = None
+    for s in spans:
+        sid = s.get("span_id") or s.get("id", "")
+        if sid == span_id:
+            target = s
+            break
+
+    if not target:
+        return {"data": None, "error": "Span not found"}
+
+    # Compute self_time vs child_time
+    total_ms = float(target.get("duration_ms", 0))
+    child_time_ms = 0.0
+    target_sid = target.get("span_id") or target.get("id", "")
+    for s in spans:
+        pid = s.get("parent_span_id")
+        if pid == target_sid:
+            child_time_ms += float(s.get("duration_ms", 0))
+    self_time_ms = max(total_ms - child_time_ms, 0)
+
+    # Extract structured data
+    attributes = target.get("attributes", {}) or {}
+    events = target.get("events", []) or []
+    resource_attributes = target.get("resource_attributes", {}) or {}
+    links = target.get("links", []) or []
+
+    return {
+        "data": {
+            **target,
+            "self_time_ms": round(self_time_ms, 3),
+            "child_time_ms": round(child_time_ms, 3),
+            "attributes": attributes,
+            "events": events,
+            "resource_attributes": resource_attributes,
+            "links": links,
+        },
+        "error": None,
+    }
+
+
+@router.get("/{trace_id}", response_model=TraceDetailResponse)
 async def get_trace(trace_id: str):
     """Get all spans for a trace (waterfall data)."""
     spans = await storage.get_trace(trace_id)

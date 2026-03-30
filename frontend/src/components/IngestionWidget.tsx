@@ -1,7 +1,7 @@
 import { useIngestionStats } from '../hooks/useIngestion'
 import { Database } from 'lucide-react'
 
-export default function IngestionWidget() {
+export function IngestionWidget() {
   const stats = useIngestionStats()
 
   if (!stats.data) return null
@@ -12,7 +12,7 @@ export default function IngestionWidget() {
   if (!hasData) return null
 
   return (
-    <div className="bg-white rounded-lg border border-surface-200 shadow-card p-4">
+    <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4">
       <div className="flex items-center gap-2 mb-3">
         <div className="w-6 h-6 rounded-md bg-teal-50 flex items-center justify-center">
           <Database className="w-3.5 h-3.5 text-teal-600" />

@@ -6,6 +6,12 @@ import contextlib
 
 from fastapi import APIRouter, HTTPException, Query
 
+from app.api.response_models import (
+    HealthScoreDetailResponse,
+    HealthScoresResponse,
+    HealthSummaryResponse,
+    HealthTrendResponse,
+)
 from app.core.health import health_scorer
 from app.data.storage import storage
 
@@ -81,7 +87,7 @@ async def health_detail() -> dict:
 
 @router.get(
     "/services",
-    response_model=dict,
+    response_model=HealthScoresResponse,
     summary="Get all service health scores",
     description="Return composite health scores for all registered services.",
 )
@@ -93,8 +99,21 @@ async def all_service_health() -> dict:
 
 
 @router.get(
+    "/scores",
+    response_model=HealthScoresResponse,
+    summary="Get all service health scores (alias)",
+    description="Alias for GET /api/health/services — returns composite health "
+    "scores for all registered services. This path matches the canonical "
+    "spec definition.",
+)
+async def all_service_health_alias() -> dict:
+    """Alias route: ``/api/health/scores`` → same result as ``/api/health/services``."""
+    return await all_service_health()
+
+
+@router.get(
     "/services/{service_name}",
-    response_model=dict,
+    response_model=HealthScoreDetailResponse,
     summary="Get service health score",
     description="Return the composite health score with component breakdown "
     "for a single service. Persists a snapshot for trend tracking.",
@@ -113,7 +132,7 @@ async def service_health(service_name: str) -> dict:
 
 @router.get(
     "/services/{service_name}/trend",
-    response_model=dict,
+    response_model=HealthTrendResponse,
     summary="Get service health trend",
     description="Return the health score trend for a service over the specified "
     "time window (default 24 hours, max 720 hours).",
@@ -133,7 +152,7 @@ async def service_health_trend(
 
 @router.get(
     "/summary",
-    response_model=dict,
+    response_model=HealthSummaryResponse,
     summary="Get platform health summary",
     description="Return platform-wide health summary including average score, "
     "worst and best services, and counts by health status.",

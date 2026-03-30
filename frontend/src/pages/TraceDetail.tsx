@@ -1,15 +1,20 @@
-import { useMemo } from 'react'
+import { useMemo, useState } from 'react'
 import { useParams, useNavigate } from 'react-router-dom'
 import { useTrace } from '../hooks/useTraces'
-import { PageHeader, Spinner, StatusBadge } from '../components'
-import WaterfallChart from '../components/WaterfallChart'
+import { PageHeader } from '../components/PageHeader'
+import { StatusBadge } from '../components/StatusBadge'
+import { ChartPageSkeleton } from '../components/Spinner'
+import { WaterfallChart } from '../components/WaterfallChart'
+import { SpanDetailPanel } from '../components/SpanDetailPanel'
+import type { SpanDetail } from '../components/SpanDetailPanel'
 import type { SpanInfo } from '../api/client'
 import { ChevronLeft, ArrowRight, Link as LinkIcon } from 'lucide-react'
 
-export default function TraceDetail() {
+export function TraceDetail() {
   const { traceId } = useParams<{ traceId: string }>()
   const navigate = useNavigate()
   const trace = useTrace(traceId ?? '')
+  const [selectedSpan, setSelectedSpan] = useState<SpanDetail | null>(null)
 
   if (!traceId) {
     return (
@@ -28,7 +33,7 @@ export default function TraceDetail() {
     )
   }
 
-  if (trace.isLoading) return <Spinner label="Loading trace..." />
+  if (trace.isLoading) return <ChartPageSkeleton />
 
   if (trace.isError) {
     return (
@@ -83,6 +88,28 @@ export default function TraceDetail() {
   const correlatedTraceId = findCorrelatedBackendTraceId(spans)
   const callChain = summary.call_chain ?? []
 
+  function handleSpanClick(span: SpanInfo) {
+    const raw = span as unknown as Record<string, unknown>
+    const detail: SpanDetail = {
+      span_id: span.span_id ?? span.id ?? '',
+      trace_id: span.trace_id ?? traceId ?? '',
+      parent_span_id: span.parent_span_id ?? null,
+      service_name: span.service_name,
+      operation_name: span.operation_name,
+      span_kind: (span.span_kind as SpanDetail['span_kind']) || 'INTERNAL',
+      start_time: span.start_time ?? '',
+      end_time: span.end_time ?? '',
+      duration_ms: span.duration_ms ?? 0,
+      status_code: span.status_code ?? 0,
+      status_message: (raw.status_message as string) ?? '',
+      attributes: (span.attributes as Record<string, string | number | boolean>) ?? {},
+      events: (span.events as SpanDetail['events']) ?? [],
+      resource_attributes: (raw.resource_attributes as Record<string, string>) ?? {},
+      links: (raw.links as SpanDetail['links']) ?? [],
+    }
+    setSelectedSpan(detail)
+  }
+
   return (
     <div className="space-y-6">
       {/* Header with back button */}
@@ -116,7 +143,7 @@ export default function TraceDetail() {
 
       {/* Call chain flow direction */}
       {callChain.length > 1 && (
-        <div className="bg-white rounded-lg border border-surface-200 shadow-card p-4">
+        <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4">
           <h3 className="text-xs text-surface-500 uppercase tracking-wider font-medium mb-3">
             Call Flow
           </h3>
@@ -147,7 +174,7 @@ export default function TraceDetail() {
 
       {/* Services involved */}
       {summary.services.length > 0 && (
-        <div className="bg-white rounded-lg border border-surface-200 shadow-card p-4">
+        <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4">
           <h3 className="text-xs text-surface-500 uppercase tracking-wider font-medium mb-3">
             Services Involved ({summary.services.length})
           </h3>
@@ -174,7 +201,7 @@ export default function TraceDetail() {
       )}
 
       {/* Waterfall chart */}
-      <div className="bg-white rounded-lg border border-surface-200 shadow-card p-4">
+      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4">
         <h3 className="text-xs text-surface-500 uppercase tracking-wider font-medium mb-4">
           Span Waterfall
         </h3>
@@ -182,7 +209,7 @@ export default function TraceDetail() {
       </div>
 
       {/* Span details table */}
-      <div className="bg-white rounded-lg border border-surface-200 shadow-card overflow-hidden">
+      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card overflow-hidden">
         <div className="px-4 py-3 border-b border-surface-200">
           <h3 className="text-xs text-surface-500 uppercase tracking-wider font-medium">
             All Spans ({spans.length})
@@ -206,9 +233,10 @@ export default function TraceDetail() {
                 return (
                   <tr
                     key={span.span_id ?? span.id}
-                    className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 ${
+                    onClick={() => handleSpanClick(span)}
+                    className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer ${
                       isError ? 'bg-red-50/50' : ''
-                    }`}
+                    } ${(span.span_id ?? span.id) === selectedSpan?.span_id ? 'bg-primary-50' : ''}`}
                   >
                     <td className="px-4 py-2.5">
                       <div className="flex items-center gap-1.5">
@@ -236,6 +264,12 @@ export default function TraceDetail() {
           </table>
         </div>
       </div>
+
+      <SpanDetailPanel
+        span={selectedSpan}
+        onClose={() => setSelectedSpan(null)}
+        traceStartTime={spans[0]?.start_time}
+      />
     </div>
   )
 }
@@ -318,7 +352,7 @@ function CallChainFlow({
 
 function SummaryCard({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
   return (
-    <div className="rounded-lg border border-surface-200 bg-white p-4">
+    <div className="rounded-lg border border-surface-200 bg-[var(--color-card-bg,#ffffff)] p-4">
       <p className="text-xs text-surface-600 mb-1">{label}</p>
       <p className={`text-lg font-semibold text-surface-800 ${mono ? 'font-mono text-sm' : ''}`}>{value}</p>
     </div>

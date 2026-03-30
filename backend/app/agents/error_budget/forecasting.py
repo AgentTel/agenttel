@@ -174,6 +174,158 @@ def detect_burn_trend(
     }
 
 
+def forecast_exhaustion_with_confidence(
+    budget_remaining: float,
+    burn_rate: float,
+    window_days: int = 30,
+    burn_rate_history: list[dict[str, object]] | None = None,
+) -> dict[str, object]:
+    """Forecast budget exhaustion with confidence bands based on burn rate variance.
+
+    Wraps ``forecast_exhaustion`` with best/worst case scenarios derived from
+    historical burn rate variance.
+
+    Args:
+        budget_remaining: Fraction of budget remaining (0.0 - 1.0).
+        burn_rate: Current burn rate multiplier.
+        window_days: Total SLO window in days.
+        burn_rate_history: List of {burn_rate, timestamp} dicts for variance.
+
+    Returns:
+        Dict with hours_to_exhaustion, best_case_hours, worst_case_hours,
+        confidence level, and detailed forecast.
+    """
+    base = forecast_exhaustion(budget_remaining, burn_rate, window_days)
+    base_hours = base["hours_until_exhaustion"]
+
+    if burn_rate_history is None:
+        burn_rate_history = []
+
+    # Extract historical burn rates
+    rates = [float(h.get("burn_rate", 0)) for h in burn_rate_history if h.get("burn_rate") is not None]
+
+    if len(rates) < 5:
+        confidence = "low"
+        best_hours = None
+        worst_hours = None
+    else:
+        # Compute variance from last 30 samples
+        sample = rates[-30:]
+        n = len(sample)
+        mean = sum(sample) / n
+        variance = sum((r - mean) ** 2 for r in sample) / n
+        std_dev = variance ** 0.5
+
+        # Best case: lower burn rate (mean - std_dev), clamped to 0
+        best_rate = max(0, mean - std_dev)
+        worst_rate = mean + std_dev
+
+        best_forecast = forecast_exhaustion(budget_remaining, best_rate, window_days)
+        worst_forecast = forecast_exhaustion(budget_remaining, worst_rate, window_days)
+
+        best_hours = best_forecast["hours_until_exhaustion"]
+        worst_hours = worst_forecast["hours_until_exhaustion"]
+
+        # Confidence based on coefficient of variation
+        cv = (std_dev / mean) if mean > 0 else 0
+        if cv < 0.2:
+            confidence = "high"
+        elif cv < 0.5:
+            confidence = "medium"
+        else:
+            confidence = "low"
+
+    def _safe_round(val: object) -> object:
+        if val is None:
+            return None
+        fval = float(val)
+        if math.isinf(fval):
+            return None
+        return round(fval, 2)
+
+    return {
+        "hours_to_exhaustion": _safe_round(base_hours),
+        "best_case_hours": _safe_round(best_hours),
+        "worst_case_hours": _safe_round(worst_hours),
+        "confidence": confidence,
+        "burn_rate_current": round(burn_rate, 4),
+        "is_critical": base["is_critical"],
+        "summary": base["summary"],
+        "samples_used": len(rates),
+    }
+
+
+def compute_what_if_scenario(
+    current_budget_remaining: float,
+    current_burn_rate: float,
+    assumed_error_rate: float,
+    target: float = 0.999,
+    window_days: int = 30,
+) -> dict[str, object]:
+    """Model a what-if scenario: what happens if the error rate changes?
+
+    Computes the projected burn rate, forecast exhaustion, and zone
+    classification under an assumed error rate.
+
+    Args:
+        current_budget_remaining: Current budget fraction (0.0 - 1.0).
+        current_burn_rate: Current burn rate multiplier.
+        assumed_error_rate: Hypothetical error rate to model.
+        target: SLO target (e.g. 0.999 for 99.9%).
+        window_days: SLO window in days.
+
+    Returns:
+        Dict with projected_burn_rate, projected_exhaustion, projected_zone,
+        burn_rate_delta, and a human-readable summary.
+    """
+    error_budget = 1.0 - target
+    if error_budget <= 0:
+        error_budget = 0.001
+
+    projected_burn_rate = assumed_error_rate / error_budget
+
+    forecast = forecast_exhaustion(current_budget_remaining, projected_burn_rate, window_days)
+
+    burn_rate_delta = projected_burn_rate - current_burn_rate
+
+    # Zone classification based on budget + burn rate
+    if current_budget_remaining > 0.5 and projected_burn_rate < 1.0:
+        projected_zone = "green"
+    elif current_budget_remaining > 0.25 and projected_burn_rate <= 2.0:
+        projected_zone = "yellow"
+    elif current_budget_remaining > 0.1:
+        projected_zone = "orange"
+    else:
+        projected_zone = "red"
+
+    if projected_burn_rate > 2.0:
+        projected_zone = "red" if current_budget_remaining < 0.25 else "orange"
+
+    if burn_rate_delta > 0:
+        direction = "increase"
+    elif burn_rate_delta < 0:
+        direction = "decrease"
+    else:
+        direction = "no change"
+
+    summary = (
+        f"At {assumed_error_rate:.4%} error rate, burn rate would be "
+        f"{projected_burn_rate:.2f}x ({direction} of {abs(burn_rate_delta):.2f}x). "
+        f"{forecast['summary']}"
+    )
+
+    return {
+        "projected_burn_rate": round(projected_burn_rate, 4),
+        "projected_exhaustion_hours": forecast["hours_until_exhaustion"],
+        "projected_exhaustion_days": forecast["days_until_exhaustion"],
+        "projected_exhaustion_date": forecast["exhaustion_date"],
+        "projected_zone": projected_zone,
+        "projected_is_critical": forecast["is_critical"],
+        "burn_rate_delta": round(burn_rate_delta, 4),
+        "summary": summary,
+    }
+
+
 def compute_recovery_scenario(
     current_remaining: float,
     current_burn_rate: float,
