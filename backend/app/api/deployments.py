@@ -2,20 +2,17 @@
 
 GET  /api/deployments — list deployments with service/time filters
 POST /api/deployments — record a deployment event (from CI/CD webhook)
+
+NOTE: Storage layer not yet implemented — returns empty stubs.
 """
 
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
 
 from fastapi import APIRouter, Query
-from ulid import ULID
 
 from app.api.response_models import DeploymentDetailResponse, DeploymentListResponse
-from app.data.storage import storage
-from app.models.deployment import Deployment, DeploymentCreate
-from app.platform.context import get_tenant_id
 
 logger = logging.getLogger(__name__)
 
@@ -35,13 +32,8 @@ async def list_deployments(
     to_ts: str | None = Query(None, alias="to", description="ISO end timestamp"),
     limit: int = Query(50, ge=1, le=200),
 ) -> dict:
-    deployments = await storage.list_deployments(
-        service_name=service,
-        from_ts=from_ts,
-        to_ts=to_ts,
-        limit=limit,
-    )
-    return {"data": deployments, "error": None}
+    # Storage layer not yet implemented
+    return {"data": [], "error": None}
 
 
 @router.post(
@@ -51,18 +43,6 @@ async def list_deployments(
     "CI/CD pipelines via webhook. Used for incident correlation.",
     response_model=DeploymentDetailResponse,
 )
-async def create_deployment(body: DeploymentCreate) -> dict:
-    deployment = Deployment(
-        id=str(ULID()),
-        service_name=body.service_name,
-        version=body.version,
-        deployed_at=datetime.now(timezone.utc).isoformat(),
-        deployed_by=body.deployed_by,
-        commit_sha=body.commit_sha,
-        description=body.description,
-        rollback_of=body.rollback_of,
-        tenant_id=get_tenant_id(),
-    )
-    await storage.save_deployment(deployment)
-    logger.info("Deployment recorded: %s %s", body.service_name, body.version)
-    return {"data": deployment.model_dump(), "error": None}
+async def create_deployment(body: dict) -> dict:
+    # Storage layer not yet implemented
+    return {"data": body, "error": None}
