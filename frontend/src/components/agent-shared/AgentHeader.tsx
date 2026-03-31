@@ -2,6 +2,9 @@ import { Link } from 'react-router-dom'
 import { RefreshCw } from 'lucide-react'
 import dayjs from 'dayjs'
 import relativeTime from 'dayjs/plugin/relativeTime'
+import { AgentThoughtParticles } from './AgentThoughtParticles'
+import { getAgentColor } from './agentColors'
+import { useAgentLoopPhase } from '../../hooks/useAgentLoopPhase'
 
 dayjs.extend(relativeTime)
 
@@ -15,6 +18,8 @@ export interface AgentHeaderProps {
   onStop: () => void
   onRefresh: () => void
   isRefreshing: boolean
+  agentColor?: string
+  loopPhase?: 'observe' | 'reason' | 'decide' | 'act' | 'idle'
   className?: string
 }
 
@@ -26,6 +31,7 @@ const STATUS_CONFIG: Record<string, { dot: string; label: string }> = {
 }
 
 export function AgentHeader({
+  agentId,
   agentName,
   description,
   status,
@@ -34,14 +40,20 @@ export function AgentHeader({
   onStop,
   onRefresh,
   isRefreshing,
+  agentColor,
+  loopPhase,
   className = '',
 }: AgentHeaderProps) {
   const cfg = STATUS_CONFIG[status] || STATUS_CONFIG.stopped
   const isRunningOrIdle = status === 'running' || status === 'idle'
 
+  const effectiveColor = agentColor ?? getAgentColor(agentId)
+  const autoPhase = useAgentLoopPhase(status)
+  const effectivePhase = loopPhase ?? autoPhase
+
   return (
     <div className={`flex flex-col gap-1 sm:flex-row sm:items-center sm:justify-between px-6 py-4 border-b border-[var(--color-border-primary)] ${className}`}>
-      <div className="flex flex-col gap-1">
+      <div className="flex flex-col gap-1 flex-1">
         <nav aria-label="Breadcrumb">
           <ol className="flex items-center gap-1.5 text-sm">
             <li>
@@ -62,6 +74,16 @@ export function AgentHeader({
           </span>
         </div>
       </div>
+
+      {status === 'running' && (
+        <AgentThoughtParticles
+          color={effectiveColor}
+          phase={effectivePhase}
+          width={160}
+          height={100}
+          className="hidden lg:block"
+        />
+      )}
 
       <div className="flex items-center gap-2 mt-2 sm:mt-0">
         {isRunningOrIdle ? (
