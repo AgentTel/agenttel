@@ -19,10 +19,10 @@ interface Particle {
 }
 
 const PHASE_CONFIG = {
-  observe: { radiusMult: 1.2, speedMult: 0.6, connectDist: 20, glowRadius: 6, label: 'scanning signals...' },
-  reason:  { radiusMult: 0.8, speedMult: 1.0, connectDist: 35, glowRadius: 10, label: 'forming connections...' },
-  decide:  { radiusMult: 0.5, speedMult: 0.6, connectDist: 45, glowRadius: 16, label: 'converging...' },
-  act:     { radiusMult: 1.5, speedMult: 1.8, connectDist: 15, glowRadius: 8,  label: 'executing...' },
+  observe: { radiusMult: 1.2, speedMult: 0.6, connectDist: 20, glowRadius: 6, label: 'Observe' },
+  reason:  { radiusMult: 0.8, speedMult: 1.0, connectDist: 35, glowRadius: 10, label: 'Reason' },
+  decide:  { radiusMult: 0.5, speedMult: 0.6, connectDist: 45, glowRadius: 16, label: 'Decide' },
+  act:     { radiusMult: 1.5, speedMult: 1.8, connectDist: 15, glowRadius: 8,  label: 'Act' },
   idle:    { radiusMult: 1.0, speedMult: 0.3, connectDist: 25, glowRadius: 6,  label: '' },
 } as const
 
