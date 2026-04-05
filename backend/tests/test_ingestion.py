@@ -71,8 +71,11 @@ async def test_ingest_spans_records_metrics(client: AsyncClient):
     metrics = await storage.get_metrics("user-service", "GET /api/users")
     assert metrics is not None
     assert metrics["latency_p99_ms"] == pytest.approx(80.0)
+    assert metrics["baseline_latency_p99_ms"] == pytest.approx(80.0)
     assert metrics["error_rate"] == pytest.approx(0.005)
+    assert metrics["baseline_error_rate"] == pytest.approx(0.005)
     assert metrics["throughput_rpm"] == pytest.approx(500.0)
+    assert metrics["baseline_throughput_rpm"] == pytest.approx(500.0)
     assert metrics["current_latency_ms"] == pytest.approx(45.0)
 
 
