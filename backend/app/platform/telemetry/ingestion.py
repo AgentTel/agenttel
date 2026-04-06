@@ -118,6 +118,7 @@ class TelemetryIngestion:
                 metrics["baseline_error_rate"] = tel.baseline_error_rate
             if tel.baseline_throughput_rpm is not None:
                 metrics["throughput_rpm"] = tel.baseline_throughput_rpm
+                metrics["baseline_throughput_rpm"] = tel.baseline_throughput_rpm
             else:
                 # No SDK baseline — compute from span arrival rate
                 metrics["throughput_rpm"] = self._compute_throughput_rpm(
@@ -256,6 +257,7 @@ class TelemetryIngestion:
                 metrics["baseline_error_rate"] = tel.baseline_error_rate
             if tel.baseline_throughput_rpm is not None:
                 metrics["throughput_rpm"] = tel.baseline_throughput_rpm
+                metrics["baseline_throughput_rpm"] = tel.baseline_throughput_rpm
 
             if "duration_ms" in span:
                 metrics["current_latency_ms"] = float(span["duration_ms"])
