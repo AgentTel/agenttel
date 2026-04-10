@@ -36,8 +36,13 @@ class LLMKillswitch:
 
     - ``disable(reason)`` — sets flag, persists to DB, broadcasts WS event
     - ``enable()`` — clears flag, persists to DB, broadcasts WS event
-    - ``is_disabled`` — instant bool check (no I/O)
+    - ``is_disabled`` — instant bool check (no I/O), with auto-recovery cooldown
     """
+
+    # After this many seconds, the killswitch allows a single probe call
+    # through. If the probe succeeds the killswitch is re-enabled automatically
+    # (via CircuitBreaker.on_success -> ResilientProvider success path).
+    COOLDOWN_SECONDS: float = 300.0  # 5 minutes
 
     def __init__(self) -> None:
         self._disabled: bool = False
@@ -48,7 +53,23 @@ class LLMKillswitch:
 
     @property
     def is_disabled(self) -> bool:
-        return self._disabled
+        if not self._disabled:
+            return False
+        # Auto-recovery: after COOLDOWN_SECONDS, allow a single probe through.
+        # If the call succeeds, ResilientLLMProvider will re-enable the killswitch.
+        if self._disabled_at is not None:
+            elapsed = (datetime.now(timezone.utc) - self._disabled_at).total_seconds()
+            if elapsed >= self.COOLDOWN_SECONDS:
+                logger.info(
+                    "LLM killswitch cooldown elapsed (%.0fs), allowing probe call",
+                    elapsed,
+                )
+                # Reset to allow exactly one probe. If it fails, resilience.py
+                # will re-trip the killswitch with a fresh timestamp.
+                self._disabled = False
+                self._reason = ""
+                return False
+        return True
 
     @property
     def reason(self) -> str:

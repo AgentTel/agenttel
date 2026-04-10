@@ -1,0 +1,158 @@
+"""LLM Settings Store — persists LLM configuration to PostgreSQL.
+
+API key is encrypted at rest using Fernet derived from JWT_SECRET_KEY via HKDF.
+Follows the singleton pattern established by LLMKillswitch.
+"""
+
+from __future__ import annotations
+
+import base64
+import logging
+from typing import Optional
+
+from cryptography.fernet import Fernet, InvalidToken
+from cryptography.hazmat.primitives.hashes import SHA256
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
+
+from app.config import settings
+
+logger = logging.getLogger(__name__)
+
+
+class LLMSettingsStore:
+    """Persists LLM configuration (provider, model, API key) to PostgreSQL.
+
+    API key is encrypted at rest using Fernet derived from JWT_SECRET_KEY.
+
+    Load precedence on startup:
+    1. Load from DB
+    2. If DB has a non-empty api_key_encrypted, use DB values (overrides env vars)
+    3. If DB is empty/default, fall back to env vars (first-time setup)
+    """
+
+    def __init__(self) -> None:
+        self._loaded: bool = False
+
+    async def load_from_db(self, db: object) -> bool:
+        """Load settings from DB on startup. Returns True if DB had settings."""
+        try:
+            result = await db.execute(  # type: ignore[union-attr]
+                "SELECT provider, model, api_key_encrypted, fallback_provider "
+                "FROM llm_settings WHERE id = 1",
+            )
+            row = await result.fetchone()
+            if row is None:
+                logger.info("No LLM settings in DB — using env vars")
+                return False
+
+            provider = row[0] or ""
+            model = row[1] or ""
+            api_key_encrypted = row[2] or ""
+            fallback_provider = row[3] or ""
+
+            # Only override env vars if DB actually has a configured API key
+            if not api_key_encrypted:
+                logger.info("LLM settings in DB have no API key — using env vars")
+                return False
+
+            # Decrypt the API key
+            try:
+                api_key = self._decrypt(api_key_encrypted)
+            except (InvalidToken, Exception) as exc:
+                logger.warning(
+                    "Failed to decrypt LLM API key from DB (%s) — using env vars",
+                    type(exc).__name__,
+                )
+                return False
+
+            # Apply DB values to in-memory settings
+            settings.llm_provider = provider
+            settings.llm_model = model
+            settings.llm_api_key = api_key
+            settings.llm_fallback_provider = fallback_provider
+            self._loaded = True
+
+            logger.info(
+                "LLM settings loaded from DB: provider=%s model=%s fallback=%s",
+                provider,
+                model or "(default)",
+                fallback_provider or "(none)",
+            )
+            return True
+
+        except Exception:
+            logger.debug("Could not load LLM settings from DB", exc_info=True)
+            return False
+
+    async def save_to_db(self) -> None:
+        """Persist current in-memory settings to DB."""
+        from app.data.storage import storage
+
+        api_key_encrypted = ""
+        if settings.llm_api_key:
+            api_key_encrypted = self._encrypt(settings.llm_api_key)
+
+        await storage.db.execute(
+            """UPDATE llm_settings
+               SET provider = $1,
+                   model = $2,
+                   api_key_encrypted = $3,
+                   fallback_provider = $4,
+                   updated_at = now()
+               WHERE id = 1""",
+            (
+                settings.llm_provider,
+                settings.llm_model,
+                api_key_encrypted,
+                settings.llm_fallback_provider,
+            ),
+        )
+        await storage.db.commit()
+        logger.info("LLM settings persisted to DB")
+
+    @property
+    def loaded_from_db(self) -> bool:
+        """Whether settings were successfully loaded from DB on startup."""
+        return self._loaded
+
+    # -- Encryption helpers --------------------------------------------------
+
+    @staticmethod
+    def _get_fernet() -> Fernet:
+        """Derive Fernet key from JWT_SECRET_KEY using HKDF."""
+        key_material = settings.jwt_secret_key.encode("utf-8")
+        derived = HKDF(
+            algorithm=SHA256(),
+            length=32,
+            salt=b"agenttel-llm-settings",
+            info=b"llm-api-key-encryption",
+        ).derive(key_material)
+        fernet_key = base64.urlsafe_b64encode(derived)
+        return Fernet(fernet_key)
+
+    @classmethod
+    def _encrypt(cls, plaintext: str) -> str:
+        """Encrypt a string using Fernet. Returns base64-encoded ciphertext."""
+        f = cls._get_fernet()
+        return f.encrypt(plaintext.encode("utf-8")).decode("utf-8")
+
+    @classmethod
+    def _decrypt(cls, ciphertext: str) -> str:
+        """Decrypt a Fernet-encrypted string."""
+        f = cls._get_fernet()
+        return f.decrypt(ciphertext.encode("utf-8")).decode("utf-8")
+
+
+# ---------------------------------------------------------------------------
+# Module-level singleton
+# ---------------------------------------------------------------------------
+
+_settings_store: Optional[LLMSettingsStore] = None
+
+
+def get_settings_store() -> LLMSettingsStore:
+    """Return the global LLMSettingsStore singleton."""
+    global _settings_store
+    if _settings_store is None:
+        _settings_store = LLMSettingsStore()
+    return _settings_store

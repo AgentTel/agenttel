@@ -239,6 +239,11 @@ class ResilientLLMProvider(LLMProvider):
         if ks.is_disabled:
             raise LLMDisabledError(ks.reason)
 
+        # If the killswitch just cleared (cooldown probe), also reset the
+        # circuit breaker so the probe call actually reaches the provider.
+        if self._circuit_breaker.state is CircuitState.OPEN:
+            self._circuit_breaker.reset()
+
         self._metrics.total_calls += 1
         start = time.monotonic()
 
@@ -285,6 +290,15 @@ class ResilientLLMProvider(LLMProvider):
                 return response
 
             except Exception as exc:
+                # 401 = bad API key — don't retry, fail immediately
+                if _is_auth_error(exc):
+                    logger.error(
+                        "LLM authentication failed (401) — skipping retries, "
+                        "activating killswitch"
+                    )
+                    last_exception = exc
+                    break
+
                 self._circuit_breaker.on_failure()
                 last_exception = exc
 
@@ -368,3 +382,13 @@ class ResilientLLMProvider(LLMProvider):
                         self._generation, get_provider_generation())
 
         raise RuntimeError(reason) from last_exception
+
+
+def _is_auth_error(exc: Exception) -> bool:
+    """Check if exception is a 401 AuthenticationError from any LLM SDK.
+
+    Both ``anthropic.AuthenticationError`` and ``openai.AuthenticationError``
+    expose ``status_code = 401``.  This avoids importing either SDK in
+    the resilience layer.
+    """
+    return getattr(exc, "status_code", None) == 401
