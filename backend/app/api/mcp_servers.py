@@ -46,7 +46,7 @@ async def register_external_server(body: ExternalMcpServerCreate) -> dict[str, A
         raise HTTPException(
             status_code=502,
             detail=f"Failed to connect to external server '{body.name}': {e}",
-        )
+        ) from None
 
     return {
         "data": {
@@ -102,9 +102,9 @@ async def rediscover_tools(name: str) -> dict[str, Any]:
     try:
         tools = await external_agent_connector.rediscover(name)
     except ValueError as e:
-        raise HTTPException(status_code=404, detail=str(e))
+        raise HTTPException(status_code=404, detail=str(e)) from None
     except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Re-discovery failed: {e}")
+        raise HTTPException(status_code=502, detail=f"Re-discovery failed: {e}") from None
 
     return {
         "data": {

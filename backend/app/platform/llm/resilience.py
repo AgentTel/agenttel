@@ -162,10 +162,12 @@ class ResilientLLMProvider(LLMProvider):
         primary: LLMProvider,
         fallback: LLMProvider | None = None,
         config: ResilienceConfig | None = None,
+        generation: int = 0,
     ) -> None:
         self._primary = primary
         self._fallback = fallback
         self._config = config or ResilienceConfig()
+        self._generation = generation
 
         self._circuit_breaker = CircuitBreaker(
             failure_threshold=self._config.circuit_breaker_threshold,
@@ -228,6 +230,15 @@ class ResilientLLMProvider(LLMProvider):
         call_fn,  # async callable: (LLMProvider) -> LLMResponse
     ) -> LLMResponse:
         """Orchestrates retry, timeout, circuit breaker, fallback, and metrics."""
+        # Killswitch check — instant fail if LLM is disabled (no retries,
+        # no timeouts, no circuit breaker probes).  Agents' existing
+        # try/except blocks catch this and fall back to heuristics.
+        from app.platform.llm.killswitch import LLMDisabledError, get_killswitch
+
+        ks = get_killswitch()
+        if ks.is_disabled:
+            raise LLMDisabledError(ks.reason)
+
         self._metrics.total_calls += 1
         start = time.monotonic()
 
@@ -326,10 +337,34 @@ class ResilientLLMProvider(LLMProvider):
                 logger.error("Fallback LLM provider also failed: %s", fallback_exc)
                 last_exception = fallback_exc
 
-        # Everything failed
+        # Everything failed — activate killswitch so subsequent calls
+        # return instantly without retries or timeouts.
         elapsed_ms = (time.monotonic() - start) * 1000
         self._metrics.failed_calls += 1
         self._metrics.total_latency_ms += elapsed_ms
-        raise RuntimeError(
-            f"All LLM providers exhausted after retries and fallback: {last_exception}"
-        ) from last_exception
+
+        exc_detail = f"{type(last_exception).__name__}: {last_exception}" if last_exception else "unknown"
+        reason = f"All LLM providers exhausted: {exc_detail}"
+
+        # Only trip the killswitch if this provider is still current.
+        # A stale provider (from before a config update) must NOT re-disable
+        # the killswitch after the user has entered a valid key.
+        from app.platform.llm.base import get_provider_generation
+
+        if self._generation == get_provider_generation():
+            try:
+                # Set the flag synchronously so subsequent calls fail instantly,
+                # then persist to DB and broadcast WS event asynchronously.
+                ks._disabled = True
+                ks._reason = reason
+                from datetime import datetime, timezone
+                ks._disabled_at = datetime.now(timezone.utc)
+                logger.warning("LLM killswitch ACTIVATED: %s", reason)
+                asyncio.get_event_loop().create_task(ks._persist_and_broadcast(reason))
+            except Exception:
+                pass  # best-effort killswitch activation
+        else:
+            logger.info("Stale provider (gen %d != %d) — NOT tripping killswitch",
+                        self._generation, get_provider_generation())
+
+        raise RuntimeError(reason) from last_exception
