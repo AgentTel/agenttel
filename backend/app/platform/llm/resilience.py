@@ -193,6 +193,8 @@ class ResilientLLMProvider(LLMProvider):
             return "anthropic"
         if "openai" in name:
             return "openai"
+        if "gemini" in name:
+            return "gemini"
         return name
 
     # -- LLMProvider interface -----------------------------------------------
@@ -385,10 +387,15 @@ class ResilientLLMProvider(LLMProvider):
 
 
 def _is_auth_error(exc: Exception) -> bool:
-    """Check if exception is a 401 AuthenticationError from any LLM SDK.
+    """Check if exception is an authentication error from any LLM SDK.
 
     Both ``anthropic.AuthenticationError`` and ``openai.AuthenticationError``
-    expose ``status_code = 401``.  This avoids importing either SDK in
-    the resilience layer.
+    expose ``status_code = 401``.  Google GenAI SDK raises errors with
+    ``code = 401`` or ``code = 403`` for invalid API keys.  This avoids
+    importing any SDK in the resilience layer.
     """
-    return getattr(exc, "status_code", None) == 401
+    if getattr(exc, "status_code", None) == 401:
+        return True
+    # Google GenAI SDK uses 'code' attribute for invalid API keys
+    code = getattr(exc, "code", None)
+    return code in (401, 403)
