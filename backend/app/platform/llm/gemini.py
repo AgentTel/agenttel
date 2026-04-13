@@ -29,15 +29,20 @@ class GeminiProvider(LLMProvider):
         user_message: str,
         max_tokens: int = 2048,
         temperature: float = 0.3,
+        json_mode: bool = False,
     ) -> LLMResponse:
+        config_kwargs: dict = {
+            "system_instruction": system_prompt,
+            "max_output_tokens": max_tokens,
+            "temperature": temperature,
+        }
+        if json_mode:
+            config_kwargs["response_mime_type"] = "application/json"
+
         response = await self._client.aio.models.generate_content(
             model=self._model,
             contents=user_message,
-            config=types.GenerateContentConfig(
-                system_instruction=system_prompt,
-                max_output_tokens=max_tokens,
-                temperature=temperature,
-            ),
+            config=types.GenerateContentConfig(**config_kwargs),
         )
 
         # Extract token usage from response metadata

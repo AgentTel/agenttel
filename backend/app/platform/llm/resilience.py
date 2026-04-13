@@ -205,10 +205,12 @@ class ResilientLLMProvider(LLMProvider):
         user_message: str,
         max_tokens: int = 2048,
         temperature: float = 0.3,
+        json_mode: bool = False,
     ) -> LLMResponse:
         async def _call(provider: LLMProvider) -> LLMResponse:
             return await provider.complete(
-                system_prompt, user_message, max_tokens, temperature
+                system_prompt, user_message, max_tokens, temperature,
+                json_mode=json_mode,
             )
 
         return await self._execute_with_resilience(_call)
