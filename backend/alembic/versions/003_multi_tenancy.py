@@ -8,16 +8,17 @@ Adds tenants table.
 Adds tenant_id column to 14+ data tables.
 Creates a default tenant and backfills existing data.
 """
-from typing import Sequence, Union
+import contextlib
+from collections.abc import Sequence
 
 import sqlalchemy as sa
 
 from alembic import op
 
 revision: str = "003"
-down_revision: Union[str, None] = "002"
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | None = "002"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 # Tables that need tenant_id
 _TENANT_TABLES = [
@@ -104,17 +105,13 @@ def downgrade() -> None:
     # Drop tenant_id from all tables
     all_tables = _TENANT_TABLES + ["users", "health_scores", "metrics_timeseries", "metrics_rollups"]
     for table in all_tables:
-        try:
+        with contextlib.suppress(Exception):
             op.drop_column(table, "tenant_id")
-        except Exception:
-            pass
 
     # Drop indexes
     for table in _INDEXED_TABLES:
-        try:
+        with contextlib.suppress(Exception):
             op.drop_index(f"idx_{table}_tenant", table_name=table)
-        except Exception:
-            pass
 
     # Drop tenants table
     op.drop_table("tenants")
