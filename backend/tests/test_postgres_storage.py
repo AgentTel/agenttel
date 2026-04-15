@@ -198,3 +198,94 @@ class TestIngestStatsEndpoint:
     async def test_tenant_monthly_stats_invalid_month(self, client):
         response = await client.get("/api/ingest/stats/tenant/test-tenant/monthly?month=invalid")
         assert response.status_code == 400
+
+
+class TestIngestUsagePersistence:
+    """Durable Postgres-backed per-tenant ingest counters."""
+
+    @pytest.mark.asyncio
+    async def test_record_usage_upserts(self, setup_storage):
+        from app.data.storage import storage
+        await storage.record_ingest_usage("tenant-x", "spans", 10)
+        await storage.record_ingest_usage("tenant-x", "spans", 5)
+        await storage.record_ingest_usage("tenant-x", "metrics", 3)
+
+        totals = await storage.get_ingest_usage_totals("tenant-x")
+        assert totals["spans"] == 15
+        assert totals["metrics"] == 3
+        assert totals["logs"] == 0
+
+    @pytest.mark.asyncio
+    async def test_record_usage_rejects_bad_signal(self, setup_storage):
+        from app.data.storage import storage
+        await storage.record_ingest_usage("tenant-bad-signal", "bogus", 10)
+        totals = await storage.get_ingest_usage_totals("tenant-bad-signal")
+        assert totals == {"spans": 0, "metrics": 0, "logs": 0}
+
+    @pytest.mark.asyncio
+    async def test_record_usage_ignores_nonpositive(self, setup_storage):
+        from app.data.storage import storage
+        await storage.record_ingest_usage("tenant-nonpos", "spans", 0)
+        await storage.record_ingest_usage("tenant-nonpos", "spans", -5)
+        totals = await storage.get_ingest_usage_totals("tenant-nonpos")
+        assert totals["spans"] == 0
+
+    @pytest.mark.asyncio
+    async def test_monthly_aggregation(self, setup_storage):
+        from app.platform.storage.repositories.ingest_usage import IngestUsageRepository
+        from app.data.storage import storage
+        repo = IngestUsageRepository()
+        await repo.record_usage(storage.db, "tenant-y", "spans", 100, day="2026-04-02")
+        await repo.record_usage(storage.db, "tenant-y", "spans", 50, day="2026-04-20")
+        await repo.record_usage(storage.db, "tenant-y", "spans", 7, day="2026-05-01")
+
+        april = await storage.get_ingest_usage_monthly("tenant-y", "2026-04")
+        assert april["spans"] == 150
+        may = await storage.get_ingest_usage_monthly("tenant-y", "2026-05")
+        assert may["spans"] == 7
+
+    @pytest.mark.asyncio
+    async def test_daily_breakdown(self, setup_storage):
+        from app.platform.storage.repositories.ingest_usage import IngestUsageRepository
+        from app.data.storage import storage
+        repo = IngestUsageRepository()
+        await repo.record_usage(storage.db, "tenant-z", "spans", 10, day="2026-04-10")
+        await repo.record_usage(storage.db, "tenant-z", "metrics", 2, day="2026-04-10")
+        await repo.record_usage(storage.db, "tenant-z", "spans", 4, day="2026-04-11")
+
+        daily = await storage.get_ingest_usage_daily(
+            "tenant-z", start_day="2026-04-10", end_day="2026-04-11",
+        )
+        by_key = {(r["day"], r["signal_type"]): r["count"] for r in daily}
+        assert by_key[("2026-04-10", "spans")] == 10
+        assert by_key[("2026-04-10", "metrics")] == 2
+        assert by_key[("2026-04-11", "spans")] == 4
+
+    @pytest.mark.asyncio
+    async def test_ingest_stats_persists_via_record(self, setup_storage):
+        from app.data.storage import storage
+        from app.platform.ingest_stats import IngestStats
+        stats = IngestStats()
+        await stats.record_spans(12, tenant_id="tenant-persist")
+        await stats.record_metrics(4, tenant_id="tenant-persist")
+        await stats.record_logs(9, tenant_id="tenant-persist")
+
+        totals = await storage.get_ingest_usage_totals("tenant-persist")
+        assert totals["spans"] == 12
+        assert totals["metrics"] == 4
+        assert totals["logs"] == 9
+
+    @pytest.mark.asyncio
+    async def test_history_endpoint(self, client, setup_storage):
+        from app.data.storage import storage
+        await storage.record_ingest_usage("tenant-http", "spans", 7)
+        response = await client.get("/api/ingest/stats/tenant/tenant-http/history")
+        assert response.status_code == 200
+        body = response.json()
+        assert body["data"]["tenant_id"] == "tenant-http"
+        assert body["data"]["totals"]["spans"] == 7
+
+    @pytest.mark.asyncio
+    async def test_history_endpoint_invalid_date(self, client):
+        response = await client.get("/api/ingest/stats/tenant/foo/history?start=2026-04")
+        assert response.status_code == 400
