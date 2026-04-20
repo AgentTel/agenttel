@@ -201,6 +201,39 @@ async def test_reason_skips_covered_operations():
     mock_llm.analyze.assert_not_called()  # No uncovered ops to analyze
 
 
+async def test_reason_skips_low_throughput_operations():
+    """Operations with throughput_rpm < 1 should be filtered before the LLM call."""
+    await _seed_service(
+        name="canary-service",
+        tier="standard",
+        operations=[
+            (
+                "GET /healthz",
+                {
+                    "error_rate": 0.0,
+                    "baseline_error_rate": 0.0,
+                    "latency_p99_ms": 5.0,
+                    "baseline_latency_p99_ms": 5.0,
+                    "latency_p50_ms": 2.0,
+                    "throughput_rpm": 0.5,
+                },
+            ),
+        ],
+    )
+
+    agent = SloAgent()
+    obs = await agent.observe()
+
+    mock_llm = AsyncMock()
+    mock_llm.analyze = AsyncMock(return_value=_make_llm_response([]))
+
+    with patch("app.agents.slo.agent.get_provider", return_value=mock_llm):
+        analysis = await agent.reason(obs)
+
+    assert analysis["proposals"] == []
+    mock_llm.analyze.assert_not_called()
+
+
 # ---------------------------------------------------------------------------
 # decide() — with mocked LLM
 # ---------------------------------------------------------------------------

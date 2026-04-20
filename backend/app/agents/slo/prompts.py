@@ -139,18 +139,37 @@ SLO_BUDGET_ANALYSIS_PROMPT = """\
 Analyze these operations that currently lack SLOs. For each operation, \
 propose appropriate SLO targets based on the observed telemetry.
 
-Use the following decision framework:
-1. Classify the service tier from context (critical/standard/background)
-2. Check current error rate and P99 latency against industry benchmarks:
+Use the following decision framework. Apply rules 1 and 2 FIRST to \
+establish the feasible target range, then use rules 3-7 to pick within \
+that range.
+
+1. **Baseline ceiling rule (MANDATORY).** The availability target \
+cannot be tighter than the baseline availability implied by the \
+service's own data: ceiling = 1 - baseline_error_rate. This is the \
+upper bound for any target. Any subsequent rule that suggests a \
+tighter target is wrong — the baseline wins. Example: a "critical" \
+service with baseline_error_rate=0.005 has a ceiling of 99.5%; the \
+target must be at or below 99.5% regardless of what the critical-tier \
+benchmark says.
+2. **Current-vs-baseline divergence rule.** If current metrics are \
+substantially worse than baseline (e.g. error_rate > 2x \
+baseline_error_rate, or latency_p99_ms > 2x baseline_latency_p99_ms), \
+treat the divergence as an active issue signal. Anchor the target on \
+the HEALTHY BASELINE (not the degraded current state) and note the \
+degradation in reasoning. Do not bake an incident into the target.
+3. Classify the service tier from context (critical/standard/background).
+4. Industry benchmarks per tier — aspirations, NOT automatic targets. \
+They only apply IF the baseline ceiling from rule 1 allows:
    - Critical tier: availability 99.99%, latency P99 <200ms
    - Standard tier: availability 99.9%, latency P99 <500ms
    - Background tier: availability 99%, latency P99 <5000ms
-3. Apply dynamic headroom based on variance:
+5. Apply dynamic headroom based on variance (within the ceiling):
    - Low variance (stable): 10-15% headroom
    - Medium variance: 20-30% headroom
    - High variance (volatile): 35-50% headroom
-4. For critical services, prefer tighter targets (less headroom)
-5. Consider existing SLOs on the same service for consistency
+6. For critical services, prefer tighter targets (less headroom) — \
+but still within the baseline ceiling from rule 1.
+7. Consider existing SLOs on the same service for consistency.
 
 For each operation, generate BOTH availability AND latency proposals if the \
 operation has both error_rate and latency data.

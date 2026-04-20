@@ -1,0 +1,74 @@
+"""Eval-specific fixtures — scenario loading and storage seeding.
+
+These fixtures extend the base test infrastructure (testcontainers, storage
+truncation) with helpers for loading YAML scenario definitions and seeding
+storage with their data.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from pathlib import Path
+
+import pytest
+import yaml
+
+from app.data.storage import storage
+from app.models.service import Operation, Service
+from app.models.slo import SloDefinition, SloType
+
+SCENARIOS_DIR = Path(__file__).parent / "scenarios"
+
+
+def load_scenarios(filename: str) -> list[dict]:
+    """Load scenario definitions from a YAML file."""
+    with open(SCENARIOS_DIR / filename) as f:
+        return yaml.safe_load(f)["scenarios"]
+
+
+@pytest.fixture
+def seed_scenario():
+    """Fixture that returns a coroutine to seed storage from a scenario definition.
+
+    Handles services, operations, metrics, and (optionally) existing SLOs.
+    """
+
+    async def _seed(scenario: dict) -> None:
+        seed_data = scenario["seed"]
+        now = datetime.now(timezone.utc)
+
+        for svc_def in seed_data.get("services", []):
+            svc = Service(
+                name=svc_def["name"],
+                tier=svc_def.get("tier", "standard"),
+                first_seen=now,
+                last_seen=now,
+            )
+            await storage.save_service(svc)
+
+            for op_def in svc_def.get("operations", []):
+                op = Operation(
+                    name=op_def["name"],
+                    service_name=svc_def["name"],
+                    last_seen=now,
+                )
+                await storage.save_operation(op)
+                await storage.record_metrics(
+                    svc_def["name"],
+                    op_def["name"],
+                    op_def["metrics"],
+                )
+
+        # Seed existing SLOs (for "already covered" scenarios)
+        for slo_def in seed_data.get("existing_slos", []):
+            slo = SloDefinition(
+                id=f"eval-slo-{slo_def['service_name']}-{slo_def['operation_name']}",
+                name=f"{slo_def['service_name']}-{slo_def['slo_type']}",
+                service_name=slo_def["service_name"],
+                operation_name=slo_def["operation_name"],
+                slo_type=SloType(slo_def["slo_type"]),
+                target=slo_def["target"],
+            )
+            await storage.save_slo(slo)
+
+    return _seed
