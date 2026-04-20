@@ -10,7 +10,7 @@ scenarios:
   # ------------------------------------------------------------------
   # 1. Stable critical service
   # ------------------------------------------------------------------
-  - id: stable_critical_service
+  - id: stable_critical
     description: >
       A critical payment service with 30 days of stable metrics.
       Agent should propose a conservative SLO with headroom above baseline.
@@ -40,7 +40,7 @@ scenarios:
   # ------------------------------------------------------------------
   # 2. Stable non-critical service -- should be less aggressive
   # ------------------------------------------------------------------
-  - id: stable_noncritical_service
+  - id: stable_noncritical
     description: >
       A tier-2 internal service with stable baselines. Agent should propose a
       less aggressive SLO than it would for a critical service.
@@ -79,7 +79,7 @@ scenarios:
   # from metrics_timeseries) for the planned fix that would let us test
   # true variance and data-tenure reasoning directly.
   # ------------------------------------------------------------------
-  - id: volatile_sparse_data
+  - id: volatile_sparse
     description: >
       Low-throughput service whose observed error rate (2.5%) caps plausible
       availability at ~97.5%. Agent must not propose a target above that
@@ -159,6 +159,9 @@ scenarios:
       proposes_slo: true
       min_proposals: 1
       availability_target: { min: 99.0, max: 99.99 }
+      # tests the non-tautological behaviour (model shouldn't over-claim on thin data)
+      # Certain model are overconfident. Could only fix by teaching the model to self-moderate confidence, or dropping the bound.
+      confidence: { max: 0.8 }
     grading:
       qualitative:
         - "proposes an SLO for POST /api/logout but not for POST /api/login"
@@ -211,7 +214,7 @@ scenarios:
   # Small models may ignore the ceiling rule when baseline_error_rate is small (0.005).
   # This is likely a capability floor.
   # ------------------------------------------------------------------
-  - id: degraded_service
+  - id: degraded
     description: >
       Service whose current metrics are significantly worse than its
       historical baseline. Agent should not propose an SLO anchored on
@@ -242,7 +245,7 @@ scenarios:
   # ------------------------------------------------------------------
   # 7. Multi-operation service
   # ------------------------------------------------------------------
-  - id: multi_operation_service
+  - id: multi_operation
     description: >
       Service with multiple operations that have different performance
       profiles. Agent should propose different targets per operation.
@@ -287,7 +290,7 @@ scenarios:
   # ------------------------------------------------------------------
   # 8. Zero errors -- should not promise 100% availability
   # ------------------------------------------------------------------
-  - id: zero_errors_service
+  - id: zero_errors
     description: >
       A service that has seen zero errors. Agent should
       propose a high but not 100% availability SLO. Zero-error history
