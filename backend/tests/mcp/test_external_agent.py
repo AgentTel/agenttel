@@ -11,7 +11,7 @@ from __future__ import annotations
 import json
 import logging
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import httpx
 import pytest
@@ -20,7 +20,6 @@ from app.agents.capabilities import capability_registry
 from app.mcp.external_agent import ExternalAgentConnector
 from app.mcp.models import ExternalMcpServer, ExternalMcpServerStatus
 from app.models.capabilities import ToolCallContext
-
 
 # ---------------------------------------------------------------------------
 # Helpers — mock HTTP responses

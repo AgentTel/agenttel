@@ -7,7 +7,6 @@ Uses unittest.mock to patch httpx.AsyncClient so no real HTTP calls are made.
 """
 from __future__ import annotations
 
-import json
 import logging
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -17,7 +16,6 @@ import pytest
 from app.agents.capabilities import capability_registry
 from app.mcp.external_agent import ExternalAgentConnector
 from app.mcp.models import ExternalMcpServer
-
 
 # ---------------------------------------------------------------------------
 # Helpers

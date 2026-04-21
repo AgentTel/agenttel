@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timezone
-from typing import Optional
 
 logger = logging.getLogger(__name__)
 
@@ -47,7 +46,7 @@ class LLMKillswitch:
     def __init__(self) -> None:
         self._disabled: bool = False
         self._reason: str = ""
-        self._disabled_at: Optional[datetime] = None
+        self._disabled_at: datetime | None = None
 
     # -- Public properties ---------------------------------------------------
 
@@ -76,7 +75,7 @@ class LLMKillswitch:
         return self._reason
 
     @property
-    def disabled_at(self) -> Optional[datetime]:
+    def disabled_at(self) -> datetime | None:
         return self._disabled_at
 
     def status(self) -> dict:

@@ -14,7 +14,6 @@ from app.agents.capabilities import capability_registry
 from app.mcp.server import McpJsonRpcHandler
 from app.models.capabilities import AgentTool, ToolCallContext
 
-
 # ---------------------------------------------------------------------------
 # Mock models and handlers
 # ---------------------------------------------------------------------------

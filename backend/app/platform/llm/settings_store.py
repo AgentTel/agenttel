@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import base64
 import logging
-from typing import Optional
 
 from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.hashes import SHA256
@@ -161,7 +160,7 @@ class LLMSettingsStore:
 # Module-level singleton
 # ---------------------------------------------------------------------------
 
-_settings_store: Optional[LLMSettingsStore] = None
+_settings_store: LLMSettingsStore | None = None
 
 
 def get_settings_store() -> LLMSettingsStore:

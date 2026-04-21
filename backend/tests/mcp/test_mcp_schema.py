@@ -5,13 +5,9 @@ including basic models, nested models, and optional-only models.
 """
 from __future__ import annotations
 
-from typing import Optional
-
-import pytest
 from pydantic import BaseModel, Field
 
 from app.models.capabilities import AgentTool, ToolCallContext
-
 
 # ---------------------------------------------------------------------------
 # Helper models and handler
@@ -88,7 +84,7 @@ class TestToMcpSchema:
         class NestedInput(BaseModel):
             service: str
             tags: list[Tag]
-            parent: Optional[Tag] = None
+            parent: Tag | None = None
 
         tool = _make_tool(input_schema=NestedInput)
         schema = tool.to_mcp_schema()
