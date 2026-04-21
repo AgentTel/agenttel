@@ -26,6 +26,7 @@ class AgentMessage:
     query: str
     params: dict[str, object] = field(default_factory=dict)
     timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    tenant_id: str = ""  # Tenant scope — auto-filled on send
 
 
 @dataclass
@@ -68,7 +69,13 @@ class AgentCoordinator:
         self._handlers.pop(agent_id, None)
 
     async def send(self, message: AgentMessage) -> AgentResponse:
-        """Send a message to another agent and await response."""
+        """Send a message to another agent and await response.
+
+        Auto-fills ``message.tenant_id`` from the current context if not already set,
+        so the message log can be filtered by tenant on read.
+        """
+        if not message.tenant_id:
+            message.tenant_id = get_tenant_id()
         self._message_log.append(message)
         if len(self._message_log) > 200:
             self._message_log = self._message_log[-200:]
@@ -89,10 +96,11 @@ class AgentCoordinator:
             logger.exception("Error handling message to %s", message.to_agent)
             return AgentResponse(from_agent=message.to_agent, error=str(e))
 
-    @property
-    def recent_messages(self) -> list[AgentMessage]:
-        """Return last 50 point-to-point messages for debugging."""
-        return self._message_log[-50:]
+    def recent_messages(self, tenant_id: str | None = None) -> list[AgentMessage]:
+        """Return last 50 messages for the given tenant (defaults to current ContextVar)."""
+        target = tenant_id if tenant_id is not None else get_tenant_id()
+        filtered = [m for m in self._message_log if m.tenant_id == target]
+        return filtered[-50:]
 
     # ---- Pub/sub event bus (new) ----
 
@@ -174,10 +182,10 @@ class AgentCoordinator:
 
         return notified
 
-    @property
-    def recent_events(self) -> list[AgentEvent]:
-        """Return last 100 events for debugging/UI."""
-        return list(self._event_log)
+    def recent_events(self, tenant_id: str | None = None) -> list[AgentEvent]:
+        """Return recent events for the given tenant (defaults to current ContextVar)."""
+        target = tenant_id if tenant_id is not None else get_tenant_id()
+        return [e for e in self._event_log if e.tenant_id == target]
 
     @property
     def subscriptions(self) -> dict[str, list[str]]:
