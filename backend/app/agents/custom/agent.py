@@ -23,7 +23,7 @@ from app.core.audit import audit_logger
 from app.core.notifications import notification_service
 from app.core.policy import PolicyDecision, policy_engine
 from app.data.query import query_engine
-from app.llm.base import get_provider
+from app.llm.base import get_provider_for_scope
 from app.models.agent import AgentAction
 from app.ws.events import event_bus
 
@@ -309,7 +309,7 @@ class CustomAgent(BaseAgent):
     ) -> dict[str, object] | None:
         """Use the LLM to provide deeper analysis of the violations."""
         try:
-            llm = get_provider()
+            llm = get_provider_for_scope("background")
             response = await llm.analyze(
                 system_prompt=self._llm_prompt,
                 data={

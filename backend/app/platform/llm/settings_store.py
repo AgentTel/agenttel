@@ -37,7 +37,8 @@ class LLMSettingsStore:
         """Load settings from DB on startup. Returns True if DB had settings."""
         try:
             result = await db.execute(  # type: ignore[union-attr]
-                "SELECT provider, model, api_key_encrypted, fallback_provider "
+                "SELECT provider, model, api_key_encrypted, fallback_provider, "
+                "background_agents_enabled "
                 "FROM llm_settings WHERE id = 1",
             )
             row = await result.fetchone()
@@ -49,6 +50,15 @@ class LLMSettingsStore:
             model = row[1] or ""
             api_key_encrypted = row[2] or ""
             fallback_provider = row[3] or ""
+            # Column added later; tolerate older rows where it's NULL.
+            background_agents_enabled = (
+                bool(row[4]) if len(row) > 4 and row[4] is not None else True
+            )
+
+            # The background-agents toggle applies even without an API key
+            # configured (operators can pre-disable background agents before
+            # they set up a key). Apply it first.
+            settings.llm_background_agents_enabled = background_agents_enabled
 
             # Only override env vars if DB actually has a configured API key
             if not api_key_encrypted:
@@ -73,10 +83,12 @@ class LLMSettingsStore:
             self._loaded = True
 
             logger.info(
-                "LLM settings loaded from DB: provider=%s model=%s fallback=%s",
+                "LLM settings loaded from DB: provider=%s model=%s fallback=%s "
+                "background_agents_enabled=%s",
                 provider,
                 model or "(default)",
                 fallback_provider or "(none)",
+                background_agents_enabled,
             )
             return True
 
@@ -98,6 +110,7 @@ class LLMSettingsStore:
                    model = $2,
                    api_key_encrypted = $3,
                    fallback_provider = $4,
+                   background_agents_enabled = $5,
                    updated_at = now()
                WHERE id = 1""",
             (
@@ -105,6 +118,7 @@ class LLMSettingsStore:
                 settings.llm_model,
                 api_key_encrypted,
                 settings.llm_fallback_provider,
+                settings.llm_background_agents_enabled,
             ),
         )
         await storage.db.commit()
