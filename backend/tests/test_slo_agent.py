@@ -145,7 +145,7 @@ async def test_reason_proposes_slos_via_llm():
     mock_llm = AsyncMock()
     mock_llm.analyze = AsyncMock(return_value=_make_llm_response(llm_proposals))
 
-    with patch("app.agents.slo.agent.get_provider", return_value=mock_llm):
+    with patch("app.agents.slo.agent.get_provider_for_scope", return_value=mock_llm):
         analysis = await agent.reason(obs)
 
     assert "proposals" in analysis
@@ -163,7 +163,7 @@ async def test_reason_falls_back_to_heuristics_when_llm_fails():
     mock_llm = AsyncMock()
     mock_llm.analyze = AsyncMock(side_effect=Exception("LLM unavailable"))
 
-    with patch("app.agents.slo.agent.get_provider", return_value=mock_llm):
+    with patch("app.agents.slo.agent.get_provider_for_scope", return_value=mock_llm):
         analysis = await agent.reason(obs)
 
     assert "proposals" in analysis
@@ -194,7 +194,7 @@ async def test_reason_skips_covered_operations():
     mock_llm = AsyncMock()
     mock_llm.analyze = AsyncMock(return_value=_make_llm_response([]))
 
-    with patch("app.agents.slo.agent.get_provider", return_value=mock_llm):
+    with patch("app.agents.slo.agent.get_provider_for_scope", return_value=mock_llm):
         analysis = await agent.reason(obs)
 
     assert analysis["proposals"] == []
@@ -232,7 +232,7 @@ async def test_decide_produces_proposal_actions():
     mock_llm = AsyncMock()
     mock_llm.analyze = AsyncMock(return_value=_make_llm_response(llm_decision))
 
-    with patch("app.agents.slo.agent.get_provider", return_value=mock_llm):
+    with patch("app.agents.slo.agent.get_provider_for_scope", return_value=mock_llm):
         actions = await agent.decide(analysis)
 
     assert len(actions) == 1
@@ -285,7 +285,7 @@ async def test_full_run_cycle():
         ]
     )
 
-    with patch("app.agents.slo.agent.get_provider", return_value=mock_llm):
+    with patch("app.agents.slo.agent.get_provider_for_scope", return_value=mock_llm):
         actions = await agent.run_cycle()
 
     assert len(actions) >= 1

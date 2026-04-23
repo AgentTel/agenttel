@@ -226,20 +226,24 @@ class TestResilientLLMProviderComplete:
 
     @pytest.mark.asyncio
     async def test_circuit_breaker_rejects_when_open(self):
+        from app.platform.llm.killswitch import LLMDisabledError
+
         provider = _mock_provider(side_effect=RuntimeError("fail"))
         config = _fast_config(circuit_breaker_threshold=2, max_retries=2)
         resilient = ResilientLLMProvider(provider, config=config)
 
-        # First call trips the breaker
+        # First call trips the breaker — killswitch activates
         with pytest.raises(RuntimeError):
             await resilient.complete("sys", "hello")
 
-        # Second call should be rejected immediately by the circuit breaker
-        with pytest.raises(RuntimeError, match="All LLM providers exhausted"):
+        # Second call is rejected immediately by the killswitch
+        with pytest.raises(LLMDisabledError):
             await resilient.complete("sys", "hello again")
 
     @pytest.mark.asyncio
     async def test_circuit_breaker_half_open_closes_on_success(self):
+        from app.platform.llm.killswitch import get_killswitch
+
         call_count = 0
 
         async def _fail_then_succeed(*args, **kwargs):
@@ -257,10 +261,13 @@ class TestResilientLLMProviderComplete:
         )
         resilient = ResilientLLMProvider(provider, config=config)
 
-        # Trip the breaker
+        # Trip the breaker — killswitch activates
         with pytest.raises(RuntimeError):
             await resilient.complete("sys", "hello")
         assert resilient.circuit_breaker.state is CircuitState.OPEN
+
+        # Reset killswitch (simulates user re-enable)
+        get_killswitch().reset()
 
         # Wait for half-open
         await asyncio.sleep(0.03)

@@ -75,6 +75,13 @@ export function useWebSocket() {
           if (eventType.startsWith('audit') || eventType === 'action_executed') {
             qc.invalidateQueries({ queryKey: ['audit'] })
           }
+
+          // LLM killswitch events — dispatch custom DOM event so
+          // LLMStatusContext can react without a direct import cycle.
+          if (eventType === 'llm_disabled' || eventType === 'llm_enabled') {
+            window.dispatchEvent(new CustomEvent('agenttel:ws', { detail: parsed }))
+            qc.invalidateQueries({ queryKey: ['settings', 'llm'] })
+          }
         } catch {
           // ignore malformed messages
         }

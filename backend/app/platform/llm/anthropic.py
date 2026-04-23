@@ -28,7 +28,9 @@ class AnthropicProvider(LLMProvider):
         user_message: str,
         max_tokens: int = 2048,
         temperature: float = 0.3,
+        json_mode: bool = False,
     ) -> LLMResponse:
+        # Claude follows JSON instructions from system prompt; no special mode needed.
         # Use cache_control on system prompt for Anthropic prompt caching.
         # Cached reads cost 0.1x input price (90% discount).
         system_content = [
