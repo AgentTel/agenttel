@@ -232,8 +232,8 @@ class TestIngestUsagePersistence:
 
     @pytest.mark.asyncio
     async def test_monthly_aggregation(self, setup_storage):
-        from app.platform.storage.repositories.ingest_usage import IngestUsageRepository
         from app.data.storage import storage
+        from app.platform.storage.repositories.ingest_usage import IngestUsageRepository
         repo = IngestUsageRepository()
         await repo.record_usage(storage.db, "tenant-y", "spans", 100, day="2026-04-02")
         await repo.record_usage(storage.db, "tenant-y", "spans", 50, day="2026-04-20")
@@ -246,8 +246,8 @@ class TestIngestUsagePersistence:
 
     @pytest.mark.asyncio
     async def test_daily_breakdown(self, setup_storage):
-        from app.platform.storage.repositories.ingest_usage import IngestUsageRepository
         from app.data.storage import storage
+        from app.platform.storage.repositories.ingest_usage import IngestUsageRepository
         repo = IngestUsageRepository()
         await repo.record_usage(storage.db, "tenant-z", "spans", 10, day="2026-04-10")
         await repo.record_usage(storage.db, "tenant-z", "metrics", 2, day="2026-04-10")
