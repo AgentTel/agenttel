@@ -203,6 +203,7 @@ scenarios:
       proposes_slo: true
       min_proposals: 1
       availability_target: { min: 99.0, max: 99.9 }
+      confidence: { max: 0.8 }
     grading:
       qualitative:
         - "confidence is low, reflecting the thin sample size from 3 RPM throughput"

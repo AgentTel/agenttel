@@ -201,7 +201,7 @@ class LLMKillswitch:
         """Upsert killswitch state to the single-row DB table."""
         from app.data.storage import storage
 
-        now = datetime.now(timezone.utc).isoformat()
+        now = datetime.now(timezone.utc)
         if self._disabled:
             await storage.db.execute(
                 """UPDATE llm_killswitch
@@ -209,7 +209,7 @@ class LLMKillswitch:
                        reason = $1,
                        disabled_at = $2
                    WHERE id = 1""",
-                (self._reason, self._disabled_at.isoformat() if self._disabled_at else now),
+                (self._reason, self._disabled_at or now),
             )
         else:
             await storage.db.execute(

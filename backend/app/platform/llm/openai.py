@@ -41,6 +41,8 @@ class OpenAIProvider(LLMProvider):
         }
         if json_mode:
             kwargs["response_format"] = {"type": "json_object"}
+        if settings.llm_reasoning_effort:
+            kwargs["reasoning_effort"] = settings.llm_reasoning_effort
 
         response = await self._client.chat.completions.create(**kwargs)
         choice = response.choices[0]
