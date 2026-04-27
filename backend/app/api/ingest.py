@@ -115,7 +115,7 @@ async def ingest_spans(
     """Simple span ingestion for testing -- accepts a flat list of spans."""
     span_dicts = [s.model_dump() for s in request.spans]
     processed = await telemetry_ingestion.ingest_spans(span_dicts)
-    await ingest_stats.record_spans(count=processed)
+    await ingest_stats.record_spans(count=processed, tenant_id=_ctx.tenant_id)
     return {
         "data": {"processed": processed, "total": len(request.spans)},
         "error": None,
@@ -175,7 +175,7 @@ async def otlp_traces(
                 flat_spans.append(flat)
 
     processed = await telemetry_ingestion.ingest_spans(flat_spans)
-    await ingest_stats.record_spans(count=processed)
+    await ingest_stats.record_spans(count=processed, tenant_id=_ctx.tenant_id)
     logger.info(
         "OTLP /v1/traces: received %d resource_spans, %d spans, processed %d",
         len(request.resource_spans),

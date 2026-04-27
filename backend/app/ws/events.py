@@ -45,8 +45,13 @@ class EventBus:
         data: dict[str, object],
         agent_id: str | None = None,
         tenant_id: str | None = None,
+        broadcast: bool = False,
     ) -> None:
         """Broadcast an event to connected WebSocket clients.
+
+        When *broadcast* is ``True``, the event is sent to ALL connected
+        clients regardless of tenant (used for platform-wide events like
+        the LLM killswitch).
 
         When *tenant_id* is provided, only clients belonging to that tenant
         receive the message.  When *tenant_id* is ``None``, auto-reads from
@@ -57,7 +62,7 @@ class EventBus:
             return
 
         # Auto-fill tenant_id from ContextVar if not explicitly passed
-        if tenant_id is None:
+        if not broadcast and tenant_id is None:
             tenant_id = get_tenant_id()
 
         message: dict[str, object] = {
@@ -73,7 +78,7 @@ class EventBus:
 
         for ws, ws_tenant in self._clients.items():
             # If tenant_id filtering is active, only send to matching clients
-            if tenant_id is not None and ws_tenant != tenant_id:
+            if not broadcast and tenant_id is not None and ws_tenant != tenant_id:
                 continue
             try:
                 await ws.send_text(payload)

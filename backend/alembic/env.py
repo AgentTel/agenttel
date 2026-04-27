@@ -10,6 +10,7 @@ For migrations the runner uses a synchronous PostgreSQL connection via
 psycopg2 (the default SQLAlchemy sync driver for PostgreSQL).
 """
 
+import os
 from logging.config import fileConfig
 
 from sqlalchemy import engine_from_config, pool
@@ -18,8 +19,6 @@ from alembic import context
 
 # ---- Alembic Config object -------------------------------------------
 config = context.config
-
-import os
 
 # Allow overriding the database URL via environment variable.
 # Usage:
@@ -38,7 +37,7 @@ if config.config_file_name is not None:
 # The MetaData lives in app/data/schema.py alongside storage.py.
 # It is importable because alembic.ini sets ``prepend_sys_path = .``,
 # which adds the backend/ directory to sys.path.
-from app.data.schema import target_metadata
+from app.data.schema import target_metadata  # noqa: E402
 
 
 def run_migrations_offline() -> None:

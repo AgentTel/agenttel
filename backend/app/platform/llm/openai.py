@@ -28,16 +28,21 @@ class OpenAIProvider(LLMProvider):
         user_message: str,
         max_tokens: int = 2048,
         temperature: float = 0.3,
+        json_mode: bool = False,
     ) -> LLMResponse:
-        response = await self._client.chat.completions.create(
-            model=self._model,
-            max_tokens=max_tokens,
-            temperature=temperature,
-            messages=[
+        kwargs: dict = {
+            "model": self._model,
+            "max_tokens": max_tokens,
+            "temperature": temperature,
+            "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_message},
             ],
-        )
+        }
+        if json_mode:
+            kwargs["response_format"] = {"type": "json_object"}
+
+        response = await self._client.chat.completions.create(**kwargs)
         choice = response.choices[0]
         return LLMResponse(
             content=choice.message.content or "",
