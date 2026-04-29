@@ -182,3 +182,40 @@ async def test_otlp_metrics_empty_payload(client: AsyncClient):
 
     assert resp.status_code == 200
     assert resp.json()["data"]["processed"] == 0
+
+
+async def test_otlp_metrics_drops_payload_without_service_name(client: AsyncClient):
+    """Infra-style metrics with no service.name are dropped (counted, not silent)."""
+    key = await _create_key(client)
+
+    resp = await client.post(
+        "/v1/metrics",
+        json={
+            "resourceMetrics": [
+                {
+                    "resource": {"attributes": []},
+                    "scopeMetrics": [
+                        {
+                            "metrics": [
+                                {
+                                    "name": "node.cpu.utilization",
+                                    "gauge": {
+                                        "dataPoints": [
+                                            {"asDouble": 42.0},
+                                            {"asDouble": 43.0},
+                                        ],
+                                    },
+                                },
+                            ],
+                        },
+                    ],
+                },
+            ],
+        },
+        headers={"X-AgentTel-API-Key": key},
+    )
+
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["processed"] == 0
+    assert data["dropped"] == 2
