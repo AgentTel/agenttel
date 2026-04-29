@@ -24,6 +24,18 @@ logger = logging.getLogger(__name__)
 T = TypeVar("T", bound=BaseModel)
 
 
+def strip_code_fences(raw_content: str) -> str:
+    """Strip leading/trailing whitespace and markdown code fences from LLM output.
+
+    Handles both fenced (```` ```json ... ``` ````) and unfenced responses.
+    """
+    text = raw_content.strip()
+    if text.startswith("```"):
+        lines = text.split("\n")
+        text = "\n".join(lines[1:-1]) if lines[-1].strip() == "```" else "\n".join(lines[1:])
+    return text
+
+
 # ---------------------------------------------------------------------------
 # Compact serialization utilities — reduce token usage for LLM data payloads
 # ---------------------------------------------------------------------------
@@ -124,13 +136,7 @@ def parse_and_validate(
     -------
     A validated instance of *schema*, or *fallback* on failure.
     """
-    text = raw_content.strip()
-
-    # Strip markdown code fences
-    if text.startswith("```"):
-        lines = text.split("\n")
-        # Drop first line (```json or ```) and last line (```) if present
-        text = "\n".join(lines[1:-1]) if lines[-1].strip() == "```" else "\n".join(lines[1:])
+    text = strip_code_fences(raw_content)
 
     try:
         data = json.loads(text)

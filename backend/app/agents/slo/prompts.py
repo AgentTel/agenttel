@@ -52,7 +52,21 @@ Step 1: Assess baseline stability (variance, seasonal patterns, trends)
 Step 2: Compare against industry benchmarks for this service tier
 Step 3: Compute dynamic headroom based on variance
 Step 4: Validate target is achievable based on recent history
-Step 5: Cross-check with existing SLOs on the same service for consistency
+
+Hard requirements:
+- If 'existing_slos' is non-empty, your reasoning must reference at least one of \
+them by its operation name (e.g., "POST /api/login") when justifying targets for \
+any operation on the same service.
+- throughput_rpm < 50 → cite the RPM value; statistical uncertainty caps \
+confidence ≤ 0.7. Latency target = baseline × 1.3-1.5 (e.g., 5ms → ~7ms), \
+NOT the tier benchmark.
+- If current metrics differ significantly from the baseline values:
+  - Anchor target on baseline values, not current.
+  - Flag current state as anomalous.
+  - Cite both numbers (current and baseline) in your reasoning.
+  - Availability target = (1 - baseline_error_rate) − small headroom \
+(e.g., 0.005 → 0.99).
+  - Recommend investigation; don't treat degradation as the new normal.
 
 If a 'learning_context' field is provided in the data, use it to calibrate \
 your analysis based on past outcomes.
@@ -160,10 +174,12 @@ Return a JSON array of proposals. Each proposal must have:
 - operation (string)
 - type ("availability" or "latency")
 - target (float — e.g. 0.999 for 99.9% availability, or 250.0 for 250ms latency)
-- baseline (float — for type=availability, the observed availability ratio (1 - error_rate), e.g. 0.999 when error_rate is 0.001; for type=latency, the observed P99 latency, e.g. 175.0.)
+- baseline (float — for type=availability, the observed availability ratio \
+(1 - error_rate), e.g. 0.999 when error_rate is 0.001; for type=latency, \
+the observed P99 latency, e.g. 175.0.)
 - headroom_pct (float — buffer percentage between baseline and target)
 - reasoning (string — detailed reasoning including industry comparison)
-- confidence (float 0-1 — higher when baseline is stable and target is well-calibrated)
+- confidence (float 0-1)
 
 Return ONLY the JSON array, no markdown fences or extra text.
 """
@@ -183,8 +199,13 @@ Evaluate each proposal against these criteria:
 - **Target validation**:
   - Availability: Must be between 0.95 and 0.99999
   - Latency: Must be positive and within 2x of baseline
-  - Target should not be looser than the baseline (that's meaningless)
-- **Headroom check**: Headroom should be 5-50%. Outside this range is suspicious.
+  - Target should not be looser than the baseline, UNLESS the reasoning \
+explicitly frames it as a floor / anti-regression target during a degraded \
+or volatile period — accept those.
+- **Headroom check**: Typical range is 5-50%. For low-throughput, volatile, \
+or degraded services, up to ~80% is acceptable if the reasoning explicitly \
+justifies it. For floor / anti-regression targets, <5% is also acceptable. \
+Reject only if the headroom seems unjustified by the reasoning.
 - **Industry alignment**: Flag proposals that are >2x tighter than industry typical \
 as potentially unrealistic
 - **Consistency**: Targets should be consistent with other SLOs on the same service

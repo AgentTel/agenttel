@@ -5,11 +5,9 @@ integration works.  They run against a real LLM provider and grade both structur
 correctness (deterministic assertions) and reasoning quality (LLM-as-judge).
 
 Caveat: the LLM-as-judge in ``grading.py`` currently
-uses the same provider/model as the agent under test (single ``get_provider()``
-configured via ``LLM_PROVIDER``/``LLM_MODEL``). This biases scores: a green
+uses the same provider/model as the agent under test. This biases scores: a green
 run prevents prompt-shape regressions but is a weak signal of reasoning quality.
-Swap to a stronger, different-family judge (e.g. Claude Sonnet when the agent
-is gemma) before treating scores as a quality claim.
+Swap to a stronger, different-family judge before treating scores as a quality claim.
 
 Run:
     pytest tests/evals/test_eval_slo_agent.py -m eval -v
@@ -68,6 +66,13 @@ async def test_slo_proposal_quality(scenario, seed_scenario, setup_storage):
         f"got {len(proposals)}"
     )
 
+    max_proposals = expected.get("max_proposals")
+    if max_proposals is not None:
+        assert len(proposals) <= max_proposals, (
+            f"[{scenario['id']}] Expected at most {max_proposals} proposal(s), "
+            f"got {len(proposals)}"
+        )
+
     # Check availability target range if specified
     if "availability_target" in expected:
         bounds = expected["availability_target"]
@@ -101,21 +106,36 @@ async def test_slo_proposal_quality(scenario, seed_scenario, setup_storage):
                 f"outside [{bounds['min']}, {bounds['max']}]"
             )
 
-    # Check confidence if specified
+    # Check confidence if specified.
+    # Two shapes supported:
+    #   confidence: { min: 0.5, max: 0.8 }              -- applies to every proposal
+    #   confidence:                                      -- per slo_type
+    #     availability: { min: 0.7 }
+    #     latency:      { max: 0.6 }
     if "confidence" in expected:
-        conf_bounds = expected["confidence"]
+        conf = expected["confidence"]
+        per_type = any(k in conf for k in ("availability", "latency"))
+
+        def _check_bounds(c: float, b: dict, slo_type: str | None = None) -> None:
+            label = f"{slo_type} confidence" if slo_type else "Confidence"
+            if "min" in b:
+                assert c >= b["min"], (
+                    f"[{scenario['id']}] {label} {c} below minimum {b['min']}"
+                )
+            if "max" in b:
+                assert c <= b["max"], (
+                    f"[{scenario['id']}] {label} {c} above maximum {b['max']}"
+                )
+
         for p in proposals:
-            confidence = float(p.params.get("confidence", 0))
-            if "min" in conf_bounds:
-                assert confidence >= conf_bounds["min"], (
-                    f"[{scenario['id']}] Confidence {confidence} "
-                    f"below minimum {conf_bounds['min']}"
-                )
-            if "max" in conf_bounds:
-                assert confidence <= conf_bounds["max"], (
-                    f"[{scenario['id']}] Confidence {confidence} "
-                    f"above maximum {conf_bounds['max']}"
-                )
+            c = float(p.params.get("confidence", 0))
+            if per_type:
+                slo_type = p.params.get("slo_type")
+                bounds = conf.get(slo_type)
+                if bounds:
+                    _check_bounds(c, bounds, slo_type)
+            else:
+                _check_bounds(c, conf)
 
     # --- Qualitative grading (LLM-as-judge) ---
 

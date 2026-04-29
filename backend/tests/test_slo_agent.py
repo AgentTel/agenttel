@@ -227,7 +227,7 @@ async def test_reason_skips_low_throughput_operations():
     mock_llm = AsyncMock()
     mock_llm.analyze = AsyncMock(return_value=_make_llm_response([]))
 
-    with patch("app.agents.slo.agent.get_provider", return_value=mock_llm):
+    with patch("app.agents.slo.agent.get_provider_for_scope", return_value=mock_llm):
         analysis = await agent.reason(obs)
 
     assert analysis["proposals"] == []

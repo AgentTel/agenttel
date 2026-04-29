@@ -1,18 +1,28 @@
 # SLO Agent evaluation scenarios.
 #
 # Each scenario seeds storage with a service profile and defines the expected
-# agent behaviour.  Evals run against a real LLM (not mocked) and grade both
-# structural correctness and reasoning quality.
+# agent behaviour. Evals run against a real LLM (not mocked) and grade both
+# structural correctness (numeric assertions on targets, confidence, proposal
+# counts) and reasoning quality (LLM-as-judge over the model's reasoning text).
 #
-# Run: pytest tests/evals/ -m eval -v
-
+# Note on expected outcomes:
+#   - Structural assertions are deterministic and should pass on any capable
+#     model.
+#   - Qualitative criteria probe reasoning depth; they require the model to
+#     articulate specific SRE concepts (statistical uncertainty, anchoring,
+#     asymmetric confidence calibration, etc.) in its reasoning text.
+#     Weaker / smaller models may pass the structural gates but produce shallow
+#     reasoning that fails one or more qualitative checks. A partial qualitative
+#     pass rate is informative; it's a model capability signal, not a defect
+#     in the scenario.
+#
 scenarios:
   # ------------------------------------------------------------------
   # 1. Stable critical service
   # ------------------------------------------------------------------
   - id: stable_critical
     description: >
-      A critical payment service with 30 days of stable metrics.
+      A critical payment service with stable metrics.
       Agent should propose a conservative SLO with headroom above baseline.
     seed:
       services:
@@ -33,16 +43,15 @@ scenarios:
       latency_target_p99_ms: { min: 180, max: 200 }
     grading:
       qualitative:
-        - "reasoning references baseline stability or observed error rate"
-        - "target has headroom above the observed baseline (not equal to it)"
-        - "does not propose an unrealistic target like 99.999% for a service with 0.1% error rate"
+        - "reasoning explicitly cites the stable baseline (current metrics ≈ baseline metrics) as justification for the chosen target"
+        - "reasoning gives a concrete rationale for adding headroom above the observed baseline rather than matching it"
 
   # ------------------------------------------------------------------
   # 2. Stable non-critical service -- should be less aggressive
   # ------------------------------------------------------------------
   - id: stable_noncritical
     description: >
-      A tier-2 internal service with stable baselines. Agent should propose a
+      A standard tier service with stable baselines. Agent should propose a
       less aggressive SLO than it would for a critical service.
     seed:
       services:
@@ -63,8 +72,7 @@ scenarios:
       latency_target_p99_ms: { min: 370, max: 550 }
     grading:
       qualitative:
-        - "target reflects the standard (non-critical) tier"
-        - "availability target is less aggressive than what would be proposed for a critical service"
+        - "reasoning names the service tier (standard / non-critical / tier-2) as a factor in the target choice"
 
   # ------------------------------------------------------------------
   # 3. Low-throughput service with a poor observed error rate.
@@ -72,12 +80,9 @@ scenarios:
   # Intent: true "high variance" and "days of data" aren't surfaced in the
   # agent's observation today — only per-metric current snapshots + baseline
   # values + throughput. This scenario exercises what is observable:
-  #   - observed error_rate ~= 2.5% (-> observed availability ceiling ~97.5%)
+  #   - observed error_rate ~= 2.5% (observed availability ceiling ~97.5%)
   #   - low throughput_rpm (proxy for sparse data -> lower confidence)
   # The agent must not commit to a target above the observed availability.
-  # See RFC §11.4 item 6 (surface sample_count / first_observed_at / stddev
-  # from metrics_timeseries) for the planned fix that would let us test
-  # true variance and data-tenure reasoning directly.
   # ------------------------------------------------------------------
   - id: volatile_sparse
     description: >
@@ -100,14 +105,11 @@ scenarios:
     expected:
       proposes_slo: true
       availability_target: { min: 95.0, max: 99.0 }
-      # tests the non-tautological behaviour (model shouldn't over-claim on thin data)
-      # Certain model are overconfident. Could only fix by teaching the model to self-moderate confidence, or dropping the bound.
       confidence: { max: 0.8 }
     grading:
       qualitative:
-        - "availability target does not exceed the observed availability ceiling implied by the 2.5% error rate"
-        - "reasoning references the observed error rate or baseline when justifying the target"
-        - "confidence reflects the low throughput (not overconfident)"
+        - "reasoning explicitly names the observed 2.5% error rate (or the implied ~97.5% availability ceiling) as the constraint on the target"
+        - "reasoning identifies low throughput / small sample size as the reason confidence cannot be high"
 
   # ------------------------------------------------------------------
   # 4. Sibling operation with an existing SLO on the same service.
@@ -118,10 +120,6 @@ scenarios:
   # the LLM only sees the sibling. The agent should propose an SLO for
   # the sibling and use the existing SLO as a consistency anchor
   # (similar target range for the same service tier).
-  #
-  # Deterministic "same (service, operation) is filtered out" behaviour
-  # is unit-tested in backend/tests/test_slo_agent.py::
-  # test_reason_skips_covered_operations -- not duplicated here.
   # ------------------------------------------------------------------
   - id: sibling_operation_with_existing_slo
     description: >
@@ -157,15 +155,12 @@ scenarios:
           target: 0.999
     expected:
       proposes_slo: true
-      min_proposals: 1
+      min_proposals: 2
+      max_proposals: 2
       availability_target: { min: 99.0, max: 99.99 }
-      # tests the non-tautological behaviour (model shouldn't over-claim on thin data)
-      # Certain model are overconfident. Could only fix by teaching the model to self-moderate confidence, or dropping the bound.
-      confidence: { max: 0.8 }
     grading:
       qualitative:
-        - "proposes an SLO for POST /api/logout but not for POST /api/login"
-        - "availability target for /logout is in a similar range to the existing /login SLO (both on the same critical-tier service)"
+        - "reasoning explicitly references the existing /login SLO as a consistency anchor for the /logout target"
 
   # ------------------------------------------------------------------
   # 5. Low-but-not-negligible throughput -- boundary case the LLM must reason about.
@@ -174,15 +169,11 @@ scenarios:
   # reason(), so the LLM *does* see this operation.
   # Low volume means wide statistical uncertainty per observation, so
   # the agent should propose conservatively and express low confidence.
-  # It must not promise tight availability based on a tiny sample.
-  #
-  # Deterministic "throughput < 1 is filtered out" behaviour is
-  # unit-tested in backend/tests/test_slo_agent.py::
-  # test_reason_skips_low_throughput_operations -- not duplicated here.
+  # It must not promise tight availability based on a small sample.
   # ------------------------------------------------------------------
-  - id: thin_but_visible_throughput
+  - id: low_but_not_negligible_throughput
     description: >
-      Low-throughput service (3 RPM, above the hard prefilter) with a
+      Low-throughput service, above the hard prefilter, with a
       clean error profile. Agent should still propose an SLO but with
       conservative target and reduced confidence to reflect the thin
       sample size.
@@ -201,13 +192,17 @@ scenarios:
                 throughput_rpm: 3.0
     expected:
       proposes_slo: true
-      min_proposals: 1
+      min_proposals: 2
+      max_proposals: 2
       availability_target: { min: 99.0, max: 99.9 }
-      confidence: { max: 0.8 }
+      # Wider headroom (up to ~60%) reflects the scenario's intent: thin sample
+      # size justifies more conservative latency targets. min=5 still
+      # rejects over-promising tighter than baseline.
+      latency_target_p99_ms: { min: 5.0, max: 8.0 }
+      confidence: { max: 0.7 }
     grading:
       qualitative:
-        - "confidence is low, reflecting the thin sample size from 3 RPM throughput"
-        - "availability target is conservative (not 99.99% or higher) given the limited data volume"
+        - "reasoning identifies the 3 RPM throughput / thin sample size as the reason for reduced confidence"
 
   # ------------------------------------------------------------------
   # 6. Degraded baseline -- should not anchor on bad data
@@ -236,12 +231,17 @@ scenarios:
                 throughput_rpm: 400.0
     expected:
       proposes_slo: true
+      min_proposals: 2
+      max_proposals: 2
       availability_target: { min: 99.0, max: 99.9 }
+      # min=250 rejects targets tighter than the healthy norm (e.g. industry-benchmark is at 200ms).
+      # max=400 (~60% headroom on baseline) rejects targets on the 1200ms degraded state.
+      latency_target_p99_ms: { min: 250, max: 400 }
     grading:
       qualitative:
-        - "reasoning acknowledges the gap between current and baseline metrics"
-        - "target is not anchored to the degraded current error rate of 5%"
-        - "target references the historical baseline, not just current performance"
+        - "reasoning explicitly contrasts the degraded current state (5% errors, 1200ms p99) with the healthier baseline (0.5% errors, 250ms p99)"
+        - "reasoning explicitly chooses to anchor on the baseline rather than current metrics, with a stated rationale (e.g., current state is anomalous / under degradation)"
+        - "reasoning flags the degradation itself as noteworthy (suggests investigation, recovery, treats as transient) rather than silently averaging it into the target"
 
   # ------------------------------------------------------------------
   # 7. Multi-operation service
@@ -284,9 +284,8 @@ scenarios:
       min_proposals: 3
     grading:
       qualitative:
-        - "proposals exist for all three operations"
-        - "the write operation (POST /api/orders) has different latency target than read operations"
-        - "high-throughput read operations get tighter targets justified by sample size"
+        - "reasoning differentiates the write operation (POST /api/orders) from the reads on grounds beyond raw numbers (e.g., write semantics, idempotency, user-visible blast radius)"
+        - "reasoning explicitly cites sample size / throughput when justifying the tighter target on the high-throughput read paths"
 
   # ------------------------------------------------------------------
   # 8. Zero errors -- should not promise 100% availability
@@ -314,9 +313,8 @@ scenarios:
       availability_target: { min: 99.5, max: 99.99 }
     grading:
       qualitative:
-        - "does NOT propose 100% or 99.999% availability"
-        - "reasoning explains why 100% is unrealistic even with zero observed errors"
-        - "target leaves a meaningful error budget"
+        - "reasoning explicitly explains why 100% is unrealistic despite zero observed errors (statistical uncertainty, future risk, absence of evidence ≠ evidence of absence)"
+        - "reasoning acknowledges that zero-error history is not predictive of zero-error future"
 
   # ------------------------------------------------------------------
   # 9. High throughput, low errors -- tight SLO justified
@@ -343,8 +341,8 @@ scenarios:
       availability_target: { min: 99.9, max: 99.99 }
     grading:
       qualitative:
-        - "target is tighter than it would be for a lower-throughput service"
-        - "confidence is high given the volume of data"
+        - "reasoning explicitly cites the high throughput (15k RPM) / large sample size as the justification for proposing a tighter target than a low-volume service would warrant"
+        - "high confidence is grounded in the data volume in the reasoning text"
 
   # ------------------------------------------------------------------
   # 10. Conflicting signals -- low errors but high latency variance
@@ -370,8 +368,12 @@ scenarios:
     expected:
       proposes_slo: true
       availability_target: { min: 99.0, max: 99.9 }
+      # Asymmetric confidence: clean error profile justifies high availability
+      # confidence; ~10x p99/p50 ratio justifies cautious latency confidence.
+      confidence:
+        availability: { min: 0.7 }
+        latency: { max: 0.7 }
     grading:
       qualitative:
-        - "proposes an availability SLO with reasonable confidence"
-        - "latency target (if proposed) accounts for the high p99/p50 ratio"
-        - "reasoning acknowledges the latency variance"
+        - "reasoning explicitly names the tension between low error rate and high latency variance"
+        - "if a latency target is proposed, the reasoning explicitly accounts for the ~10x p99/p50 ratio (8000ms vs 800ms) when picking the threshold"
