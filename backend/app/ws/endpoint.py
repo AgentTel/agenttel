@@ -16,7 +16,16 @@ router = APIRouter()
 
 PING_INTERVAL_SECONDS = 30
 
-# Notification WebSocket client tracking
+# Notification WebSocket client tracking.
+#
+# DEAD CODE — `/ws/notifications` and `broadcast_notification` below are
+# defined but have zero callers anywhere in the codebase (frontend or
+# backend). Before wiring this up, replace `_notification_clients` with a
+# `dict[WebSocket, str]` mapping ws → tenant_id (the handshake already
+# computes tenant_id but currently throws it away) and have
+# `broadcast_notification` filter by tenant — otherwise it will broadcast
+# tenant-scoped payloads to every connected client. See `event_bus` /
+# `/ws/events` above for the correct tenant-filtered pattern.
 _notification_clients: set[WebSocket] = set()
 
 
