@@ -4,10 +4,6 @@ Each public method reads ``get_tenant_id()`` from the request/loop context and
 namespaces keys as ``"{tenant_id}::{key}"`` inside the underlying store.
 Two tenants writing the same logical key (e.g. ``"active_alerts"``) never
 collide and never see each other's values.
-
-Legacy un-namespaced keys persisted before this scoping was introduced are
-quarantined into the ``__legacy__`` namespace on load.  No real tenant ever
-has that id, so the data becomes invisible without being deleted.
 """
 
 from __future__ import annotations
@@ -26,11 +22,6 @@ MEMORY_DIR = Path("data/agent_memory")
 # key.  ``::`` is unambiguous: tenant_ids are validated to alphanumerics + dash
 # at the auth layer, and user keys never contain ``::``.
 _TENANT_SEP = "::"
-
-# Quarantine namespace for un-namespaced keys discovered on load.  No real
-# tenant ever uses this id, so quarantined data is invisible while remaining
-# recoverable from the underlying file/hash if needed for forensics.
-_LEGACY_TENANT = "__legacy__"
 
 
 def _current_tenant() -> str:
@@ -52,10 +43,6 @@ class AgentMemory:
         self._path = MEMORY_DIR / f"{agent_id}.json"
         self._lock = asyncio.Lock()
 
-    # ------------------------------------------------------------------
-    # Tenant-namespacing helpers
-    # ------------------------------------------------------------------
-
     @staticmethod
     def _scoped(tenant_id: str, key: str) -> str:
         return f"{tenant_id}{_TENANT_SEP}{key}"
@@ -64,32 +51,10 @@ class AgentMemory:
     def _scoped_prefix(tenant_id: str) -> str:
         return f"{tenant_id}{_TENANT_SEP}"
 
-    def _migrate_legacy_in_place(self) -> None:
-        """Promote any un-namespaced keys in ``_store`` to the legacy namespace.
-
-        Idempotent — safe to call repeatedly.
-        """
-        moved = 0
-        for k in list(self._store.keys()):
-            if _TENANT_SEP not in k:
-                self._store[self._scoped(_LEGACY_TENANT, k)] = self._store.pop(k)
-                moved += 1
-        if moved:
-            logger.warning(
-                "Agent %s: quarantined %d legacy un-namespaced memory key(s) "
-                "into '%s' tenant",
-                self.agent_id, moved, _LEGACY_TENANT,
-            )
-
-    # ------------------------------------------------------------------
-    # Persistence
-    # ------------------------------------------------------------------
-
     async def load(self) -> None:
         if self._path.exists():
             content = await asyncio.to_thread(self._path.read_text)
             self._store = json.loads(content)
-            self._migrate_legacy_in_place()
             logger.debug(
                 "Loaded memory for %s (%d keys)", self.agent_id, len(self._store),
             )
@@ -98,10 +63,6 @@ class AgentMemory:
         MEMORY_DIR.mkdir(parents=True, exist_ok=True)
         content = json.dumps(self._store, default=str, indent=2)
         await asyncio.to_thread(self._path.write_text, content)
-
-    # ------------------------------------------------------------------
-    # Tenant-scoped key-value API
-    # ------------------------------------------------------------------
 
     def get(self, key: str, default: object = None) -> object:
         scoped = self._scoped(_current_tenant(), key)

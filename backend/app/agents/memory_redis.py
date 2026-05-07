@@ -15,12 +15,7 @@ from __future__ import annotations
 import json
 import logging
 
-from app.agents.memory import (
-    _LEGACY_TENANT,
-    _TENANT_SEP,
-    AgentMemory,
-    _current_tenant,
-)
+from app.agents.memory import AgentMemory, _current_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -74,16 +69,6 @@ class RedisAgentMemory(AgentMemory):
         except (json.JSONDecodeError, TypeError):
             return raw
 
-    def _migrate_list_keys_set(self) -> None:
-        """Quarantine list-keys that lack a tenant namespace."""
-        migrated: set[str] = set()
-        for k in self._list_keys_set:
-            if _TENANT_SEP in k:
-                migrated.add(k)
-            else:
-                migrated.add(self._scoped(_LEGACY_TENANT, k))
-        self._list_keys_set = migrated
-
     # ------------------------------------------------------------------
     # Load / Save
     # ------------------------------------------------------------------
@@ -92,7 +77,6 @@ class RedisAgentMemory(AgentMemory):
         """Load all keys from Redis into the local cache.
 
         Falls back to parent (file-based) load if Redis is unavailable.
-        Quarantines any pre-existing un-namespaced keys.
         """
         rc = self._redis()
         if rc is None:
@@ -110,16 +94,11 @@ class RedisAgentMemory(AgentMemory):
             if list_keys_raw:
                 self._list_keys_set = set(json.loads(list_keys_raw))
 
-            # Load lists (lookup by their stored — possibly legacy — key)
+            # Load lists
             for k in list(self._list_keys_set):
                 raw_items = await rc.lrange(self._list_key(k), 0, -1)
                 if raw_items:
                     self._store[k] = [self._deserialize(item) for item in raw_items]
-
-            # Quarantine legacy un-namespaced keys.  Affects both _store
-            # (scalars + lists) and _list_keys_set in lockstep.
-            self._migrate_legacy_in_place()
-            self._migrate_list_keys_set()
 
             logger.debug(
                 "Loaded Redis memory for %s (%d keys)", self.agent_id, len(self._store),
