@@ -1,0 +1,2 @@
+# Backups land here when the postgres-backup service runs.
+# Files matching agenttel-*.sql.gz are gitignored.

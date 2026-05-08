@@ -32,11 +32,16 @@ def fresh_bus() -> EventBus:
     return EventBus()
 
 
-async def test_publish_delivers_to_subscribers(fresh_bus: EventBus) -> None:
+async def test_publish_delivers_to_subscribers(
+    fresh_bus: EventBus, isolated_test_tenant: str,
+) -> None:
+    # EventBus.publish reads tenant_id from ContextVar (per-test tenant) and
+    # filters subscribers by the tenant they connected with — so register
+    # the fakes under the per-test tenant so they match the publish.
     ws1 = FakeWebSocket()
     ws2 = FakeWebSocket()
-    fresh_bus.connect(ws1)  # type: ignore[arg-type]
-    fresh_bus.connect(ws2)  # type: ignore[arg-type]
+    fresh_bus.connect(ws1, tenant_id=isolated_test_tenant)  # type: ignore[arg-type]
+    fresh_bus.connect(ws2, tenant_id=isolated_test_tenant)  # type: ignore[arg-type]
 
     await fresh_bus.publish("slo_proposed", {"target": 0.999}, agent_id="slo-agent")
 
@@ -50,7 +55,9 @@ async def test_publish_delivers_to_subscribers(fresh_bus: EventBus) -> None:
     assert "timestamp" in parsed
 
 
-async def test_publish_removes_stale_clients(fresh_bus: EventBus) -> None:
+async def test_publish_removes_stale_clients(
+    fresh_bus: EventBus, isolated_test_tenant: str,
+) -> None:
     """If a client raises on send_text, it should be removed."""
 
     class BrokenWS:
@@ -59,8 +66,8 @@ async def test_publish_removes_stale_clients(fresh_bus: EventBus) -> None:
 
     good = FakeWebSocket()
     bad = BrokenWS()
-    fresh_bus.connect(good)  # type: ignore[arg-type]
-    fresh_bus.connect(bad)  # type: ignore[arg-type]
+    fresh_bus.connect(good, tenant_id=isolated_test_tenant)  # type: ignore[arg-type]
+    fresh_bus.connect(bad, tenant_id=isolated_test_tenant)  # type: ignore[arg-type]
     assert fresh_bus.client_count == 2
 
     await fresh_bus.publish("test", {"x": 1})
@@ -84,10 +91,17 @@ def test_websocket_connect_and_receive() -> None:
     client = TestClient(app)
 
     with client.websocket_connect("/ws/events") as ws:
-        # Publish an event through the global event bus
+        # The endpoint registers the connection under tenant="default" when
+        # auth is disabled. Publish with broadcast=True to bypass the tenant
+        # filter (the per-test tenant ContextVar would otherwise filter this
+        # connection out).
         loop = asyncio.new_event_loop()
         loop.run_until_complete(
-            event_bus.publish("incident_created", {"id": "inc-1", "severity": "high"})
+            event_bus.publish(
+                "incident_created",
+                {"id": "inc-1", "severity": "high"},
+                broadcast=True,
+            )
         )
         loop.close()
 

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -62,8 +63,12 @@ async def _create_slo_with_budget(
     budget_remaining: float,
     burn_rate: float = 1.0,
 ) -> None:
+    # SLOs use a global ``id`` PK, so different tests using the same
+    # ``slo_id`` would collide if test data accumulates. Suffix with a
+    # short uuid to keep tests independent without relying on TRUNCATE.
+    actual_id = f"{slo_id}-{uuid.uuid4().hex[:8]}"
     slo = SloDefinition(
-        id=slo_id,
+        id=actual_id,
         name=f"SLO {slo_id}",
         service_name=service_name,
         operation_name=None,
@@ -74,7 +79,7 @@ async def _create_slo_with_budget(
     )
     await storage.save_slo(slo)
     budget = SloBudget(
-        slo_id=slo_id,
+        slo_id=actual_id,
         budget_remaining=budget_remaining,
         burn_rate=burn_rate,
         computed_at=datetime.now(timezone.utc),
