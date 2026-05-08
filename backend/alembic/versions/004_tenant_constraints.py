@@ -11,14 +11,14 @@ without colliding.
 Adds missing single-column tenant_id indexes on 12 tables that
 previously required full table scans for tenant-filtered queries.
 """
-from typing import Sequence, Union
+from collections.abc import Sequence
 
 from alembic import op
 
 revision: str = "004"
-down_revision: Union[str, None] = "003"
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | None = "003"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 # Tenant-aware unique constraints
 _UNIQUE_INDEXES = [
