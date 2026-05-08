@@ -2,14 +2,14 @@
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from httpx import ASGITransport, AsyncClient
+from httpx import AsyncClient
 
 from app.core.metrics import metrics_aggregator
 from app.data.storage import storage
-from app.main import app
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -20,13 +20,28 @@ def _utc(**kwargs: int) -> datetime:
     return datetime(2025, 1, 15, **kwargs, tzinfo=timezone.utc)
 
 
+# Per-test unique service name (rollup compute is intentionally global across
+# tenants; using a unique service name per test avoids cross-test data
+# pollution at the rollup layer).
+TEST_SERVICE = "payment-service"
+
+
+@pytest.fixture(autouse=True)
+def _set_test_service():
+    global TEST_SERVICE
+    TEST_SERVICE = f"payment-service-{uuid.uuid4().hex[:8]}"
+    yield
+
+
 async def _seed_timeseries(
-    service: str = "payment-service",
+    service: str | None = None,
     operation: str = "POST /pay",
     metric: str = "error_rate",
     values: list[tuple[datetime, float]] | None = None,
 ) -> None:
     """Insert a list of (datetime, value) pairs into the timeseries table."""
+    if service is None:
+        service = TEST_SERVICE
     if values is None:
         values = [
             (_utc(hour=10, minute=0, second=0), 0.01),
@@ -112,7 +127,7 @@ class TestRollup:
         assert count >= 1
 
         rollups = await storage.query_timeseries_rollup(
-            "payment-service", "POST /pay", "error_rate",
+            TEST_SERVICE, "POST /pay", "error_rate",
             "2025-01-15T09:00:00", "2025-01-15T11:00:00", "1m",
         )
         assert len(rollups) >= 1
@@ -137,7 +152,7 @@ class TestRollup:
         assert count >= 1
 
         rollups = await storage.query_timeseries_rollup(
-            "payment-service", "POST /pay", "error_rate",
+            TEST_SERVICE, "POST /pay", "error_rate",
             "2025-01-15T09:00:00", "2025-01-15T11:00:00", "5m",
         )
         assert len(rollups) == 1
@@ -160,7 +175,7 @@ class TestRollup:
         assert count >= 1
 
         rollups = await storage.query_timeseries_rollup(
-            "payment-service", "POST /pay", "error_rate",
+            TEST_SERVICE, "POST /pay", "error_rate",
             "2025-01-15T09:00:00", "2025-01-15T12:00:00", "1h",
         )
         assert len(rollups) == 1
@@ -183,7 +198,7 @@ class TestRollup:
         await metrics_aggregator.rollup("1m")
 
         rollups = await storage.query_timeseries_rollup(
-            "payment-service", "POST /pay", "error_rate",
+            TEST_SERVICE, "POST /pay", "error_rate",
             "2025-01-15T09:00:00", "2025-01-15T11:00:00", "1m",
         )
         # Should be exactly 1 bucket, not duplicated
@@ -200,7 +215,7 @@ class TestRollup:
         await metrics_aggregator.rollup("1m")
 
         rollups = await storage.query_timeseries_rollup(
-            "payment-service", "POST /pay", "error_rate",
+            TEST_SERVICE, "POST /pay", "error_rate",
             "2025-01-15T09:00:00", "2025-01-15T11:00:00", "1m",
         )
         assert len(rollups) >= 1
@@ -215,7 +230,7 @@ class TestQueryTimeseries:
         await _seed_timeseries()
 
         result = await metrics_aggregator.query_timeseries(
-            "payment-service", "POST /pay", "error_rate",
+            TEST_SERVICE, "POST /pay", "error_rate",
             _utc(hour=10, minute=0), _utc(hour=10, minute=1),
         )
         # Should include points at 10:00:00 and 10:00:30 and 10:01:00
@@ -229,7 +244,7 @@ class TestQueryTimeseries:
         await _seed_timeseries()
 
         result = await metrics_aggregator.query_timeseries(
-            "payment-service", "POST /pay", "error_rate",
+            TEST_SERVICE, "POST /pay", "error_rate",
             _utc(hour=11, minute=0), _utc(hour=12, minute=0),
         )
         assert len(result) == 0
@@ -243,7 +258,7 @@ class TestQueryTimeseries:
         await metrics_aggregator.rollup("1m")
 
         result = await metrics_aggregator.query_timeseries(
-            "payment-service", "POST /pay", "error_rate",
+            TEST_SERVICE, "POST /pay", "error_rate",
             _utc(hour=9), _utc(hour=11),
             resolution="1m",
         )
@@ -264,7 +279,7 @@ class TestQueryTimeseries:
         ])
 
         result = await metrics_aggregator.query_timeseries(
-            "payment-service", "POST /pay", "error_rate",
+            TEST_SERVICE, "POST /pay", "error_rate",
             _utc(hour=9), _utc(hour=11),
         )
         values = [r["value"] for r in result]
@@ -326,11 +341,14 @@ class TestCleanup:
         await _seed_timeseries(values=[(old_ts, 0.99)])
 
         result = await metrics_aggregator.cleanup(retention_days=7)
-        assert result["raw_deleted"] == 1
+        # cleanup is intentionally global (no tenant filter), so the count
+        # may include rows from other tests' tenants. We only need to confirm
+        # at least one row was removed and that *this* test's row is gone.
+        assert result["raw_deleted"] >= 1
 
-        # Verify the raw data is gone
+        # Verify the raw data this test seeded is gone
         rows = await storage.query_timeseries_raw(
-            "payment-service", "POST /pay", "error_rate",
+            TEST_SERVICE, "POST /pay", "error_rate",
             "2000-01-01T00:00:00", "2099-01-01T00:00:00",
         )
         assert len(rows) == 0
@@ -344,7 +362,7 @@ class TestCleanup:
         assert result["raw_deleted"] == 0
 
         rows = await storage.query_timeseries_raw(
-            "payment-service", "POST /pay", "error_rate",
+            TEST_SERVICE, "POST /pay", "error_rate",
             "2000-01-01T00:00:00", "2099-01-01T00:00:00",
         )
         assert len(rows) == 1
@@ -371,14 +389,6 @@ class TestCleanup:
 
 class TestMetricsAPI:
     """Integration tests for the metrics REST endpoints."""
-
-    @pytest.fixture
-    async def client(self):
-        async with AsyncClient(
-            transport=ASGITransport(app=app),
-            base_url="http://test",
-        ) as ac:
-            yield ac
 
     @pytest.mark.asyncio
     async def test_get_current_metrics(self, client: AsyncClient):

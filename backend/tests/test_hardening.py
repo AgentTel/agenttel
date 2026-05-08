@@ -14,7 +14,15 @@ from app.middleware.rate_limit import RateLimitMiddleware
 
 
 def _find_rate_limiter() -> RateLimitMiddleware | None:
-    """Walk the middleware stack to find the RateLimitMiddleware instance."""
+    """Walk the middleware stack to find the RateLimitMiddleware instance.
+
+    Starlette builds ``app.middleware_stack`` lazily on the first request, so
+    if no request has been issued yet we explicitly build it here — otherwise
+    the stack walk starts from None and the function returns None even though
+    the middleware is configured.
+    """
+    if app.middleware_stack is None:
+        app.middleware_stack = app.build_middleware_stack()
     obj = app.middleware_stack
     while obj is not None:
         if isinstance(obj, RateLimitMiddleware):
@@ -80,16 +88,22 @@ async def test_requests_under_limit_pass(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_rate_limit_returns_429(client: AsyncClient):
+async def test_rate_limit_returns_429(client: AsyncClient, isolated_test_tenant: str):
     """Exceeding the per-IP bucket should return 429."""
     # Pre-drain the bucket so the next request is rate-limited.
+    # TenantRateLimitMiddleware keys by ``tenant:<id>`` when a tenant
+    # context is set (which the per-test fixture does), and falls back to
+    # IP otherwise — drain both so the next request is rate-limited
+    # regardless of which key the middleware picks.
     limiter = _find_rate_limiter()
     assert limiter is not None
-    # httpx ASGITransport defaults client to ("127.0.0.1", ...).
-    # Also cover "unknown" in case client is None.
     now = time.monotonic()
-    for ip in ("127.0.0.1", "unknown"):
-        limiter._buckets[ip] = (0.0, now)
+    for key in (
+        f"tenant:{isolated_test_tenant}",
+        "127.0.0.1",
+        "unknown",
+    ):
+        limiter._buckets[key] = (0.0, now)
 
     response = await client.get("/health")
     assert response.status_code == 429
@@ -98,13 +112,19 @@ async def test_rate_limit_returns_429(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_rate_limit_429_has_json_content_type(client: AsyncClient):
+async def test_rate_limit_429_has_json_content_type(
+    client: AsyncClient, isolated_test_tenant: str,
+):
     """The 429 response must be valid JSON with correct content-type."""
     limiter = _find_rate_limiter()
     assert limiter is not None
     now = time.monotonic()
-    for ip in ("127.0.0.1", "unknown"):
-        limiter._buckets[ip] = (0.0, now)
+    for key in (
+        f"tenant:{isolated_test_tenant}",
+        "127.0.0.1",
+        "unknown",
+    ):
+        limiter._buckets[key] = (0.0, now)
 
     resp = await client.get("/health")
     assert resp.status_code == 429
