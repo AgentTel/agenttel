@@ -1,8 +1,14 @@
-"""Redis-backed agent memory — persistent state per agent using Redis hashes.
+"""Redis-backed agent memory — per-tenant hashes and list keys.
 
-Stores key-value pairs in Redis hashes and list values in Redis lists.
-Maintains a local cache for synchronous reads.  Falls back gracefully
-when Redis is unavailable.
+Layout mirrors the file backend's per-tenant directory structure:
+
+  scalars  → hash      ``agenttel:memory:{tenant_id}:{agent_id}``
+  lists    → list key  ``agenttel:memory:{tenant_id}:{agent_id}:list:{key}``
+  tracking → string    ``agenttel:memory:{tenant_id}:{agent_id}:__list_keys__``
+
+Each tenant's data lives under its own Redis prefix, so deleting a tenant
+is a single ``SCAN + DEL`` over ``agenttel:memory:{tenant_id}:*`` and
+``HGETALL`` on a tenant's hash never returns another tenant's fields.
 """
 
 from __future__ import annotations
@@ -10,55 +16,59 @@ from __future__ import annotations
 import json
 import logging
 
-from app.agents.memory import AgentMemory
+from app.agents.memory import AgentMemory, _current_tenant
 
 logger = logging.getLogger(__name__)
 
-# Key namespace
 HASH_PREFIX = "agenttel:memory:"
 LIST_INFIX = ":list:"
+LIST_KEYS_SUFFIX = ":__list_keys__"
 
 
 class RedisAgentMemory(AgentMemory):
-    """Redis-backed agent memory with local cache.
+    """Redis-backed agent memory with local cache, partitioned per tenant.
 
     Uses Redis hashes for scalar key-value pairs and Redis lists for
-    list-typed values.  A local ``_store`` dict provides synchronous
-    access and is kept in sync with Redis on every write.
-
-    Falls back to the parent ``AgentMemory`` (JSON file) behaviour if
-    Redis becomes unavailable mid-operation.
+    list-typed values.  A local ``_stores`` dict (inherited from
+    ``AgentMemory``) provides synchronous reads and is kept in sync with
+    Redis on every write.
     """
 
     def __init__(self, agent_id: str) -> None:
         super().__init__(agent_id)
-        self._hash_key = f"{HASH_PREFIX}{agent_id}"
-        self._list_keys_set: set[str] = set()
+        # Per-tenant tracking of which keys are list-typed.
+        self._list_keys_by_tenant: dict[str, set[str]] = {}
 
     # ------------------------------------------------------------------
     # Helpers
     # ------------------------------------------------------------------
 
     def _redis(self):
-        """Return the raw redis client, or None."""
+        """Return the raw redis client, or None if unavailable."""
         from app.platform.redis_client import redis_client
 
         if redis_client.available:
             return redis_client.client
         return None
 
-    def _list_key(self, key: str) -> str:
-        """Redis key for a list value."""
-        return f"{HASH_PREFIX}{self.agent_id}{LIST_INFIX}{key}"
+    def _hash_key_for(self, tenant_id: str) -> str:
+        return f"{HASH_PREFIX}{tenant_id}:{self.agent_id}"
+
+    def _list_key_for(self, tenant_id: str, key: str) -> str:
+        return f"{self._hash_key_for(tenant_id)}{LIST_INFIX}{key}"
+
+    def _list_keys_tracking_key_for(self, tenant_id: str) -> str:
+        return f"{self._hash_key_for(tenant_id)}{LIST_KEYS_SUFFIX}"
+
+    def _list_keys_set_for(self, tenant_id: str) -> set[str]:
+        return self._list_keys_by_tenant.setdefault(tenant_id, set())
 
     @staticmethod
     def _serialize(value: object) -> str:
-        """JSON-serialize a value for storage in Redis."""
         return json.dumps(value, default=str)
 
     @staticmethod
     def _deserialize(raw: str) -> object:
-        """Deserialize a JSON string from Redis."""
         try:
             return json.loads(raw)
         except (json.JSONDecodeError, TypeError):
@@ -69,9 +79,10 @@ class RedisAgentMemory(AgentMemory):
     # ------------------------------------------------------------------
 
     async def load(self) -> None:
-        """Load all keys from Redis into the local cache.
+        """Load every tenant's data for this agent from Redis.
 
-        Falls back to parent (file-based) load if Redis is unavailable.
+        Discovers tenants via ``SCAN agenttel:memory:*:{agent_id}``.
+        Falls back to file-based load if Redis is unavailable.
         """
         rc = self._redis()
         if rc is None:
@@ -79,24 +90,24 @@ class RedisAgentMemory(AgentMemory):
             return
 
         try:
-            # Load hash (scalar values)
-            raw_hash: dict[str, str] = await rc.hgetall(self._hash_key)
-            for k, v in raw_hash.items():
-                self._store[k] = self._deserialize(v)
+            pattern = f"{HASH_PREFIX}*:{self.agent_id}"
+            tenant_ids: list[str] = []
+            async for raw_key in rc.scan_iter(match=pattern):
+                key = raw_key.decode() if isinstance(raw_key, bytes) else raw_key
+                # Extract tenant_id from "agenttel:memory:{tenant_id}:{agent_id}"
+                rest = key[len(HASH_PREFIX):]
+                # Strip the trailing ":{agent_id}" — agent_id may itself contain
+                # dashes but never colons, so rsplit on ':' is correct.
+                tid, _, suffix = rest.rpartition(":")
+                if suffix == self.agent_id and tid:
+                    tenant_ids.append(tid)
 
-            # Load list keys tracking set
-            list_keys_raw = await rc.get(f"{self._hash_key}:__list_keys__")
-            if list_keys_raw:
-                self._list_keys_set = set(json.loads(list_keys_raw))
-
-            # Load lists
-            for k in list(self._list_keys_set):
-                raw_items = await rc.lrange(self._list_key(k), 0, -1)
-                if raw_items:
-                    self._store[k] = [self._deserialize(item) for item in raw_items]
+            for tid in tenant_ids:
+                await self._load_tenant_from_redis(rc, tid)
 
             logger.debug(
-                "Loaded Redis memory for %s (%d keys)", self.agent_id, len(self._store)
+                "Loaded Redis memory for %s across %d tenants",
+                self.agent_id, len(tenant_ids),
             )
         except Exception:
             logger.warning(
@@ -106,52 +117,41 @@ class RedisAgentMemory(AgentMemory):
             )
             await super().load()
 
-    async def save(self) -> None:
-        """Write entire local cache to Redis.
+    async def _load_tenant_from_redis(self, rc, tenant_id: str) -> None:
+        store = self._store_for(tenant_id)
 
-        Falls back to parent (file-based) save if Redis is unavailable.
-        """
+        # Scalars
+        raw_hash: dict = await rc.hgetall(self._hash_key_for(tenant_id))
+        for k, v in raw_hash.items():
+            field = k.decode() if isinstance(k, bytes) else k
+            value = v.decode() if isinstance(v, bytes) else v
+            store[field] = self._deserialize(value)
+
+        # List-key tracking set
+        list_keys_raw = await rc.get(self._list_keys_tracking_key_for(tenant_id))
+        if list_keys_raw:
+            raw = list_keys_raw.decode() if isinstance(list_keys_raw, bytes) else list_keys_raw
+            self._list_keys_by_tenant[tenant_id] = set(json.loads(raw))
+
+        # Lists
+        for k in list(self._list_keys_set_for(tenant_id)):
+            raw_items = await rc.lrange(self._list_key_for(tenant_id, k), 0, -1)
+            if raw_items:
+                store[k] = [
+                    self._deserialize(item.decode() if isinstance(item, bytes) else item)
+                    for item in raw_items
+                ]
+
+    async def save(self) -> None:
+        """Write every currently-loaded tenant's store back to Redis."""
         rc = self._redis()
         if rc is None:
             await super().save()
             return
 
         try:
-            # Separate scalars and lists
-            scalars: dict[str, str] = {}
-            list_keys: set[str] = set()
-
-            for k, v in self._store.items():
-                if isinstance(v, list):
-                    list_keys.add(k)
-                else:
-                    scalars[k] = self._serialize(v)
-
-            # Write scalars as hash
-            if scalars:
-                await rc.hset(self._hash_key, mapping=scalars)
-
-            # Write lists
-            pipe = rc.pipeline()
-            for k in list_keys:
-                lk = self._list_key(k)
-                pipe.delete(lk)
-                items = self._store[k]
-                if items:
-                    pipe.rpush(lk, *[self._serialize(item) for item in items])
-            # Track list keys
-            self._list_keys_set = list_keys
-            await pipe.execute()
-
-            # Persist list keys set
-            await rc.set(
-                f"{self._hash_key}:__list_keys__",
-                json.dumps(list(list_keys)),
-            )
-
-            logger.debug(
-                "Saved Redis memory for %s (%d keys)", self.agent_id, len(self._store)
-            )
+            for tid in list(self._stores.keys()):
+                await self._save_tenant_to_redis(rc, tid)
         except Exception:
             logger.warning(
                 "Failed to save memory to Redis for %s — falling back to file",
@@ -160,78 +160,110 @@ class RedisAgentMemory(AgentMemory):
             )
             await super().save()
 
+    async def _save_tenant_to_redis(self, rc, tenant_id: str) -> None:
+        store = self._stores[tenant_id]
+        scalars: dict[str, str] = {}
+        list_keys: set[str] = set()
+
+        for k, v in store.items():
+            if isinstance(v, list):
+                list_keys.add(k)
+            else:
+                scalars[k] = self._serialize(v)
+
+        if scalars:
+            await rc.hset(self._hash_key_for(tenant_id), mapping=scalars)
+
+        pipe = rc.pipeline()
+        for k in list_keys:
+            lk = self._list_key_for(tenant_id, k)
+            pipe.delete(lk)
+            items = store[k]
+            if items:
+                pipe.rpush(lk, *[self._serialize(item) for item in items])
+        await pipe.execute()
+
+        self._list_keys_by_tenant[tenant_id] = list_keys
+        await rc.set(
+            self._list_keys_tracking_key_for(tenant_id),
+            json.dumps(list(list_keys)),
+        )
+
     # ------------------------------------------------------------------
-    # Key-value operations
+    # Key-value operations — write-through to Redis on every mutation
     # ------------------------------------------------------------------
 
     async def set(self, key: str, value: object) -> None:
-        """Write a key to both local cache and Redis."""
-        async with self._lock:
-            self._store[key] = value
+        tid = _current_tenant()
+        async with self._lock_for(tid):
+            self._store_for(tid)[key] = value
 
             rc = self._redis()
-            if rc is not None:
-                try:
-                    if isinstance(value, list):
-                        # Store as Redis list
-                        lk = self._list_key(key)
-                        pipe = rc.pipeline()
-                        pipe.delete(lk)
-                        if value:
-                            pipe.rpush(lk, *[self._serialize(item) for item in value])
-                        await pipe.execute()
+            if rc is None:
+                # No Redis — fall back to file-based persistence for this tenant.
+                await self._save_tenant(tid)
+                return
 
-                        # Track this as a list key
-                        self._list_keys_set.add(key)
-                        await rc.set(
-                            f"{self._hash_key}:__list_keys__",
-                            json.dumps(list(self._list_keys_set)),
-                        )
-                    else:
-                        await rc.hset(self._hash_key, key, self._serialize(value))
-                except Exception:
-                    logger.warning(
-                        "Failed to write key '%s' to Redis for %s",
-                        key,
-                        self.agent_id,
-                        exc_info=True,
+            try:
+                if isinstance(value, list):
+                    lk = self._list_key_for(tid, key)
+                    pipe = rc.pipeline()
+                    pipe.delete(lk)
+                    if value:
+                        pipe.rpush(lk, *[self._serialize(item) for item in value])
+                    await pipe.execute()
+
+                    list_set = self._list_keys_set_for(tid)
+                    list_set.add(key)
+                    await rc.set(
+                        self._list_keys_tracking_key_for(tid),
+                        json.dumps(list(list_set)),
                     )
+                else:
+                    await rc.hset(
+                        self._hash_key_for(tid), key, self._serialize(value),
+                    )
+            except Exception:
+                logger.warning(
+                    "Failed to write key '%s' to Redis for %s/%s",
+                    key, tid, self.agent_id, exc_info=True,
+                )
 
-    async def append_to_list(self, key: str, value: object, max_items: int = 100) -> None:
-        """Append to a list in both local cache and Redis.
-
-        Uses RPUSH + LTRIM in Redis for atomic bounded append.
-        """
-        async with self._lock:
-            # Update local cache
-            lst = self._store.get(key, [])
+    async def append_to_list(
+        self, key: str, value: object, max_items: int = 100,
+    ) -> None:
+        tid = _current_tenant()
+        async with self._lock_for(tid):
+            store = self._store_for(tid)
+            lst = store.get(key, [])
             if not isinstance(lst, list):
                 lst = []
             lst.append(value)
             if len(lst) > max_items:
                 lst = lst[-max_items:]
-            self._store[key] = lst
+            store[key] = lst
 
             rc = self._redis()
-            if rc is not None:
-                try:
-                    lk = self._list_key(key)
-                    pipe = rc.pipeline()
-                    pipe.rpush(lk, self._serialize(value))
-                    pipe.ltrim(lk, -max_items, -1)
-                    await pipe.execute()
+            if rc is None:
+                await self._save_tenant(tid)
+                return
 
-                    # Track this as a list key
-                    if key not in self._list_keys_set:
-                        self._list_keys_set.add(key)
-                        await rc.set(
-                            f"{self._hash_key}:__list_keys__",
-                            json.dumps(list(self._list_keys_set)),
-                        )
-                except Exception:
-                    logger.warning(
-                        "Failed to append to list '%s' in Redis for %s",
-                        key,
-                        self.agent_id,
-                        exc_info=True,
+            try:
+                lk = self._list_key_for(tid, key)
+                pipe = rc.pipeline()
+                pipe.rpush(lk, self._serialize(value))
+                pipe.ltrim(lk, -max_items, -1)
+                await pipe.execute()
+
+                list_set = self._list_keys_set_for(tid)
+                if key not in list_set:
+                    list_set.add(key)
+                    await rc.set(
+                        self._list_keys_tracking_key_for(tid),
+                        json.dumps(list(list_set)),
                     )
+            except Exception:
+                logger.warning(
+                    "Failed to append to list '%s' in Redis for %s/%s",
+                    key, tid, self.agent_id, exc_info=True,
+                )
