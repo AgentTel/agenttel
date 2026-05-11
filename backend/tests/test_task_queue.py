@@ -485,31 +485,43 @@ async def test_dead_task_recovery_does_not_touch_completed():
 
 @pytest.mark.asyncio
 async def test_list_tasks_no_filter():
+    # Tasks table is global (no tenant scoping), so use unique task types
+    # to avoid cross-test pollution leaking into the assertion.
+    import uuid
+    suffix = uuid.uuid4().hex[:8]
+    type_a = f"a-{suffix}"
+    type_b = f"b-{suffix}"
     tq = await _make_queue()
-    tq.register_handler("a", _simple_handler)
-    tq.register_handler("b", _simple_handler)
+    tq.register_handler(type_a, _simple_handler)
+    tq.register_handler(type_b, _simple_handler)
 
-    await tq.submit("a")
-    await tq.submit("b")
-    await tq.submit("a")
+    await tq.submit(type_a)
+    await tq.submit(type_b)
+    await tq.submit(type_a)
 
-    tasks = await tq.list_tasks()
-    assert len(tasks) == 3
+    a_tasks = await tq.list_tasks(task_type=type_a)
+    b_tasks = await tq.list_tasks(task_type=type_b)
+    assert len(a_tasks) == 2
+    assert len(b_tasks) == 1
 
 
 @pytest.mark.asyncio
 async def test_list_tasks_filter_by_status():
+    # Tasks table is global, so combine status filter with a unique task
+    # type to isolate this test's rows from other tests' rows.
+    import uuid
+    type_name = f"status-{uuid.uuid4().hex[:8]}"
     tq = await _make_queue()
-    tq.register_handler("test", _simple_handler)
+    tq.register_handler(type_name, _simple_handler)
 
-    r1 = await tq.submit("test")
-    await tq.submit("test")
+    r1 = await tq.submit(type_name)
+    await tq.submit(type_name)
 
     # Cancel one
     await tq.cancel_task(r1.id)
 
-    pending = await tq.list_tasks(status="pending")
-    cancelled = await tq.list_tasks(status="cancelled")
+    pending = await tq.list_tasks(status="pending", task_type=type_name)
+    cancelled = await tq.list_tasks(status="cancelled", task_type=type_name)
 
     assert len(pending) == 1
     assert len(cancelled) == 1
@@ -595,8 +607,11 @@ async def test_api_submit_task(client):
 
 @pytest.mark.asyncio
 async def test_api_list_tasks(client):
+    # Tasks table is global, so use a per-test task_type and filter.
+    import uuid
+    type_name = f"test-{uuid.uuid4().hex[:8]}"
     tq = await _make_queue()
-    tq.register_handler("test", _simple_handler)
+    tq.register_handler(type_name, _simple_handler)
 
     import app.api.tasks as api_module
     import app.core.task_queue as tq_module
@@ -605,10 +620,10 @@ async def test_api_list_tasks(client):
     api_module.task_queue = tq
 
     try:
-        await tq.submit("test", {"a": 1})
-        await tq.submit("test", {"a": 2})
+        await tq.submit(type_name, {"a": 1})
+        await tq.submit(type_name, {"a": 2})
 
-        resp = await client.get("/api/tasks")
+        resp = await client.get(f"/api/tasks?task_type={type_name}")
         assert resp.status_code == 200
         data = resp.json()["data"]
         assert len(data) == 2
@@ -703,9 +718,16 @@ async def test_api_cancel_nonexistent_task(client):
 
 @pytest.mark.asyncio
 async def test_api_list_tasks_with_filters(client):
+    # Tasks table is global, so use per-test task types. The "status=pending"
+    # filter alone would match other tests' tasks, so the second assertion
+    # checks the per-test types' pending count via task_type filtering.
+    import uuid
+    suffix = uuid.uuid4().hex[:8]
+    type_alpha = f"alpha-{suffix}"
+    type_beta = f"beta-{suffix}"
     tq = await _make_queue()
-    tq.register_handler("alpha", _simple_handler)
-    tq.register_handler("beta", _simple_handler)
+    tq.register_handler(type_alpha, _simple_handler)
+    tq.register_handler(type_beta, _simple_handler)
 
     import app.api.tasks as api_module
     import app.core.task_queue as tq_module
@@ -714,18 +736,22 @@ async def test_api_list_tasks_with_filters(client):
     api_module.task_queue = tq
 
     try:
-        await tq.submit("alpha")
-        await tq.submit("beta")
+        await tq.submit(type_alpha)
+        await tq.submit(type_beta)
 
-        resp = await client.get("/api/tasks?task_type=alpha")
+        resp = await client.get(f"/api/tasks?task_type={type_alpha}")
         assert resp.status_code == 200
         data = resp.json()["data"]
         assert len(data) == 1
-        assert data[0]["task_type"] == "alpha"
+        assert data[0]["task_type"] == type_alpha
 
-        resp2 = await client.get("/api/tasks?status=pending")
-        assert resp2.status_code == 200
-        assert len(resp2.json()["data"]) == 2
+        # Verify both per-test tasks are pending by checking each type
+        resp_a = await client.get(f"/api/tasks?status=pending&task_type={type_alpha}")
+        resp_b = await client.get(f"/api/tasks?status=pending&task_type={type_beta}")
+        assert resp_a.status_code == 200
+        assert resp_b.status_code == 200
+        assert len(resp_a.json()["data"]) == 1
+        assert len(resp_b.json()["data"]) == 1
     finally:
         tq_module.task_queue = original
         api_module.task_queue = original

@@ -26,10 +26,19 @@ from app.models.notification import NotificationChannel
 
 def _make_channel(
     channel_type: str = "slack",
-    channel_id: str = "ch-test",
+    channel_id: str | None = None,
     config: dict | None = None,
     enabled: bool = True,
 ) -> NotificationChannel:
+    # ``notification_channels.id`` is a global PRIMARY KEY and
+    # ``ON CONFLICT(id)`` does not refresh ``tenant_id``. Reusing ``ch-test``
+    # across tests would leave the channel under the first test's tenant,
+    # so subsequent tests' ``list_channels()`` (tenant-scoped) would return
+    # empty and the dispatcher would silently fall through to the in-app
+    # store. Default to a per-call uuid id to keep tests independent.
+    import uuid as _uuid
+    if channel_id is None:
+        channel_id = f"ch-test-{_uuid.uuid4().hex[:8]}"
     return NotificationChannel(
         id=channel_id,
         channel_type=channel_type,
