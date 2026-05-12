@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import random
-from unittest.mock import patch
 
 import pytest
 from ddsketch import DDSketch

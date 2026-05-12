@@ -9,7 +9,7 @@ import pytest
 
 from app.platform.context import get_tenant_id, set_tenant_id
 from app.platform.telemetry.ingestion import telemetry_ingestion
-from app.platform.telemetry.sketches import SketchKey, sketch_store
+from app.platform.telemetry.sketches import sketch_store
 
 
 @pytest.fixture(autouse=True)

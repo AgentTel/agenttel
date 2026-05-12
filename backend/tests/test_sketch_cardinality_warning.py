@@ -86,11 +86,10 @@ async def test_cap_exceeded_writes_audit_entry(isolated_test_tenant) -> None:
 @pytest.mark.asyncio
 async def test_event_bridge_subscribes_to_cardinality_warning() -> None:
     """The shared event bridge subscribes to every EventType, so cap warnings flow."""
-    from app.agents.event_bridge import _BRIDGE_AGENT_ID
     from app.agents.coordinator import coordinator
 
     # Make sure the bridge has run subscribe() at least once.
-    from app.agents.event_bridge import event_bridge
+    from app.agents.event_bridge import _BRIDGE_AGENT_ID
     # event_bridge.start() is gated behind reactive_events_enabled; manually
     # subscribe to mirror its production behaviour for the test.
     for et in EventType:

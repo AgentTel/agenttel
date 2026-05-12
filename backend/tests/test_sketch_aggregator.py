@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import contextlib
 
 import pytest
 from ddsketch import DDSketch
@@ -10,7 +10,6 @@ from ddsketch import DDSketch
 from app.data.storage import storage
 from app.platform.context import get_tenant_id
 from app.platform.redis_client import redis_client
-from app.platform.telemetry import sketch_aggregator as agg_module
 from app.platform.telemetry.sketch_aggregator import (
     SketchAggregator,
     _deserialize_sketch,
@@ -34,17 +33,29 @@ def _clean_sketches():
 
 @pytest.fixture
 async def _redis_clean():
-    """Ensure Redis is initialized and free of leftover sketch keys."""
+    """Ensure Redis is initialized and free of leftover sketch keys.
+
+    Resets ``redis_client._client`` on teardown when this fixture is the one
+    that initialized it, so subsequent tests that rely on
+    ``redis_client.available == False`` aren't poisoned by session-wide
+    state leakage.
+    """
     from app.config import settings
 
+    initialized_here = False
     if not redis_client.available:
         await redis_client.initialize(settings.redis_url)
+        initialized_here = True
     try:
         async for k in redis_client.client.scan_iter(match="sketch:*", count=200):
             await redis_client.client.delete(k)
     except Exception:
         pass
     yield
+    if initialized_here:
+        with contextlib.suppress(Exception):
+            await redis_client.close()
+        redis_client._client = None
 
 
 def test_imports_clean() -> None:
@@ -204,8 +215,7 @@ def test_aggregator_singleton_is_a_sketch_aggregator() -> None:
 @pytest.mark.asyncio
 async def test_aggregate_loop_main_import_path() -> None:
     """main.py import path stays clean — covers the lifespan wiring."""
-    from app.main import app  # noqa: F401
-
     # Sanity: the module is importable and the feature flag exists.
     from app.config import settings
+    from app.main import app  # noqa: F401
     assert hasattr(settings, "slo_streaming_p99_enabled")
