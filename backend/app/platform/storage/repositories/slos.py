@@ -9,6 +9,8 @@ from app.models.slo import SloBudget, SloDefinition, SloProposal, SloType
 
 # Allowed sort columns -- used to prevent SQL injection
 _SLO_SORT_COLUMNS = {"id", "name", "service_name", "slo_type", "target", "created_at"}
+# Budget columns live in slo_budgets; sorted via the LEFT JOIN with NULLS LAST.
+_SLO_BUDGET_SORT_COLUMNS = {"burn_rate", "budget_remaining", "budget_minutes_remaining"}
 _PROPOSAL_SORT_COLUMNS = {
     "id", "service_name", "slo_type", "proposed_target", "created_at", "status",
 }
@@ -103,6 +105,7 @@ class SloRepository:
         *,
         service_name: str | None = None,
         slo_type: str | None = None,
+        search: str | None = None,
     ) -> int:
         where_parts: list[str] = ["tenant_id = ?"]
         params: list[object] = [tenant_id]
@@ -112,11 +115,146 @@ class SloRepository:
         if slo_type:
             where_parts.append("slo_type = ?")
             params.append(slo_type)
+        if search:
+            where_parts.append("(LOWER(name) LIKE ? OR LOWER(service_name) LIKE ?)")
+            pattern = f"%{search.lower()}%"
+            params.extend([pattern, pattern])
         where_clause = "WHERE " + " AND ".join(where_parts)
         sql = f"SELECT COUNT(*) FROM slos {where_clause}"
         async with db.execute(sql, params) as cur:
             row = await cur.fetchone()
         return row[0] if row else 0
+
+    async def count_slos_by_burn_status(
+        self,
+        db: Any,
+        tenant_id: str,
+        *,
+        service_name: str | None = None,
+        slo_type: str | None = None,
+        search: str | None = None,
+    ) -> dict[str, int]:
+        """Aggregate counts of SLOs by burn-rate health, for the filtered set.
+
+        Returns {'burning': N, 'healthy': M, 'no_data': K} so the UI can show
+        global stats independent of the current page. The same filters as
+        count_slos / list_slos_with_budgets apply, so meta.total ==
+        burning + healthy + no_data.
+        """
+        where_parts: list[str] = ["s.tenant_id = ?"]
+        params: list[object] = [tenant_id]
+        if service_name:
+            where_parts.append("s.service_name = ?")
+            params.append(service_name)
+        if slo_type:
+            where_parts.append("s.slo_type = ?")
+            params.append(slo_type)
+        if search:
+            where_parts.append("(LOWER(s.name) LIKE ? OR LOWER(s.service_name) LIKE ?)")
+            pattern = f"%{search.lower()}%"
+            params.extend([pattern, pattern])
+        where_clause = "WHERE " + " AND ".join(where_parts)
+        sql = f"""
+            SELECT
+              COUNT(*) FILTER (WHERE b.burn_rate > 1.0) AS burning,
+              COUNT(*) FILTER (WHERE b.burn_rate <= 1.0) AS healthy,
+              COUNT(*) FILTER (WHERE b.burn_rate IS NULL) AS no_data
+            FROM slos s
+            LEFT JOIN slo_budgets b ON b.slo_id = s.id
+            {where_clause}
+        """
+        async with db.execute(sql, params) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            return {"burning": 0, "healthy": 0, "no_data": 0}
+        return {
+            "burning": int(row["burning"] or 0),
+            "healthy": int(row["healthy"] or 0),
+            "no_data": int(row["no_data"] or 0),
+        }
+
+    async def list_slos_with_budgets(
+        self,
+        db: Any,
+        tenant_id: str,
+        *,
+        service_name: str | None = None,
+        slo_type: str | None = None,
+        search: str | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        sort_by: str | None = None,
+        sort_order: str = "desc",
+    ) -> list[dict]:
+        """Return SLOs with their current budget data via LEFT JOIN slo_budgets.
+
+        Single query — replaces N+1 pattern of list_slos + per-SLO get_slo_budget.
+        SLOs without budgets get defaults (burn_rate=0.0, budget_remaining=1.0)
+        so a freshly-created SLO sorts as healthy until the agent computes its first cycle.
+
+        Filters: service_name, slo_type, search (matches name OR service_name).
+        Sort: SLO columns (s.*) or budget columns (b.*) with NULLS LAST for budgets.
+        """
+        where_parts: list[str] = ["s.tenant_id = ?"]
+        params: list[object] = [tenant_id]
+        if service_name:
+            where_parts.append("s.service_name = ?")
+            params.append(service_name)
+        if slo_type:
+            where_parts.append("s.slo_type = ?")
+            params.append(slo_type)
+        if search:
+            where_parts.append("(LOWER(s.name) LIKE ? OR LOWER(s.service_name) LIKE ?)")
+            pattern = f"%{search.lower()}%"
+            params.extend([pattern, pattern])
+        where_clause = "WHERE " + " AND ".join(where_parts)
+
+        direction = "ASC" if sort_order.lower() == "asc" else "DESC"
+        if sort_by and sort_by in _SLO_BUDGET_SORT_COLUMNS:
+            order = (
+                f"ORDER BY b.{sort_by} {direction} NULLS LAST, s.created_at DESC"
+            )
+        elif sort_by and sort_by in _SLO_SORT_COLUMNS:
+            order = f"ORDER BY s.{sort_by} {direction}, s.created_at DESC"
+        else:
+            order = "ORDER BY s.created_at ASC"
+
+        sql = f"""
+            SELECT s.id, s.name, s.service_name, s.operation_name, s.slo_type,
+                   s.target, s.window_days, s.created_at, s.created_by,
+                   COALESCE(b.burn_rate, 0.0) AS burn_rate,
+                   COALESCE(b.budget_remaining, 1.0) AS budget_remaining,
+                   COALESCE(b.budget_minutes_remaining, 0.0) AS budget_minutes_remaining,
+                   b.computed_at AS budget_computed_at
+            FROM slos s
+            LEFT JOIN slo_budgets b ON b.slo_id = s.id
+            {where_clause}
+            {order}
+        """
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
+
+        async with db.execute(sql, params) as cur:
+            rows = await cur.fetchall()
+        return [
+            {
+                "id": r["id"],
+                "name": r["name"],
+                "service_name": r["service_name"],
+                "operation_name": r["operation_name"],
+                "slo_type": r["slo_type"],
+                "target": r["target"],
+                "window_days": r["window_days"],
+                "created_at": r["created_at"],
+                "created_by": r["created_by"],
+                "burn_rate": r["burn_rate"],
+                "budget_remaining": r["budget_remaining"],
+                "budget_minutes_remaining": r["budget_minutes_remaining"],
+                "budget_computed_at": r["budget_computed_at"],
+            }
+            for r in rows
+        ]
 
     def _row_to_slo(self, r: Any) -> SloDefinition:
         return SloDefinition(
