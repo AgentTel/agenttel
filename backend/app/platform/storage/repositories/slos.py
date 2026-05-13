@@ -273,7 +273,7 @@ class SloRepository:
             target=r["target"],
             window_days=r["window_days"],
             created_at=r["created_at"],
-            updated_at=r["updated_at"] if "updated_at" in r.keys() else None,
+            updated_at=r.get("updated_at"),
             created_by=r["created_by"],
         )
 
@@ -453,7 +453,7 @@ class SloRepository:
             observed_baseline=r["observed_baseline"],
             headroom_pct=r["headroom_pct"],
             created_at=r["created_at"],
-            updated_at=r["updated_at"] if "updated_at" in r.keys() else None,
+            updated_at=r.get("updated_at"),
             status=r["status"],
         )
 
