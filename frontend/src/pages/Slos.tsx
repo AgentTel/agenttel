@@ -1,8 +1,8 @@
 import { useState, useMemo, useEffect, useCallback } from 'react'
 import { createPortal } from 'react-dom'
-import { useNavigate } from 'react-router-dom'
-import { useQueryClient, useQueries } from '@tanstack/react-query'
-import { useSlos, useSloProposals } from '../hooks/useSlos'
+import { useNavigate, useSearchParams } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
+import { useSlosPaginated, useSloProposals } from '../hooks/useSlos'
 import { useServices, useService } from '../hooks/useServices'
 import { useAcceptProposal, useRejectProposal, useAcceptAllProposals, useUpdateProposal } from '../hooks/useAgentInsights'
 import { PageHeader } from '../components/PageHeader'
@@ -18,78 +18,98 @@ import { toast } from 'sonner'
 import { api } from '../api/client'
 import { AgentMarkdown } from '../components/AgentMarkdown'
 import { Search, ChevronUp, ChevronDown, ChevronRight, Check, X, Info, SlidersHorizontal, AlertTriangle } from 'lucide-react'
-import type { SloProposalInfo, SloInfo } from '../api/client'
+import type { SloProposalInfo, SloInfo, SloSortKey as ApiSloSortKey } from '../api/client'
 
 type SortDir = 'asc' | 'desc'
+// UI sort key — maps 1:1 onto backend ApiSloSortKey via SORT_KEY_MAP below.
 type SloSortKey = 'name' | 'service' | 'type' | 'target' | 'budget' | 'burn_rate' | 'window'
 type TabKey = 'active' | 'proposals'
 
+const ROWS_PER_PAGE = 50 // page size matches backend default; aligns server pagination
+
+const SORT_KEY_MAP: Record<SloSortKey, ApiSloSortKey> = {
+  name: 'name',
+  service: 'service_name',
+  type: 'slo_type',
+  target: 'target',
+  budget: 'budget_remaining',
+  burn_rate: 'burn_rate',
+  // 'window' has no server column; we accept the UI label and let the backend
+  // fall back to its default sort if this is selected.
+  window: 'created_at',
+}
+
 export function Slos() {
   const navigate = useNavigate()
-  const slos = useSlos({ refetchInterval: 30000 })
-  const proposals = useSloProposals({ refetchInterval: 30000 })
+  const [searchParams, setSearchParams] = useSearchParams()
   const services = useServices()
+  const proposals = useSloProposals({ refetchInterval: 30000 })
   const [showCreateForm, setShowCreateForm] = useState(false)
   const [activeTab, setActiveTab] = useState<TabKey>('active')
 
-  // Batch budget fetching
-  const sloBudgetResults = useQueries({
-    queries: (slos.data ?? []).map(slo => ({
-      queryKey: ['slo-budget', slo.id],
-      queryFn: () => api.getSlobudget(slo.id),
-      refetchInterval: 30_000,
-    })),
-  })
+  // URL-synced state — bookmarkable views.
+  const page = Math.max(0, Number(searchParams.get('page') ?? '0'))
+  const sortKey = (searchParams.get('sort') as SloSortKey | null) ?? 'burn_rate'
+  const sortDir = (searchParams.get('order') as SortDir | null) ?? 'desc'
+  const search = searchParams.get('search') ?? ''
+  const serviceFilter = searchParams.get('service') ?? 'all'
+  const typeFilter = searchParams.get('type') ?? 'all'
 
-  const budgetMap = useMemo(() => {
-    const m = new Map<string, { budget_remaining: number; burn_rate: number }>()
-    const sloList = slos.data ?? []
-    sloBudgetResults.forEach((result, i) => {
-      if (result.data?.budget && sloList[i]) {
-        m.set(sloList[i].id, result.data.budget)
-      }
-    })
-    return m
-  }, [sloBudgetResults, slos.data])
-
-  // Filter state
-  const [search, setSearch] = useState('')
-  const [serviceFilter, setServiceFilter] = useState('all')
-  const [typeFilter, setTypeFilter] = useState('all')
-
-  // Sort state
-  const [sortKey, setSortKey] = useState<SloSortKey>('burn_rate')
-  const [sortDir, setSortDir] = useState<SortDir>('desc')
-
-  function toggleSort(key: SloSortKey) {
-    if (sortKey === key) setSortDir(d => d === 'asc' ? 'desc' : 'asc')
-    else { setSortKey(key); setSortDir('desc') }
+  function setParam(key: string, value: string | null) {
+    setSearchParams(prev => {
+      const next = new URLSearchParams(prev)
+      if (value === null || value === '' || value === 'all') next.delete(key)
+      else next.set(key, value)
+      // Reset to page 0 whenever filters/sort change (but not when paginating).
+      if (key !== 'page') next.delete('page')
+      return next
+    }, { replace: true })
   }
 
-  // Pagination
-  const ROWS_PER_PAGE = 30
-  const [page, setPage] = useState(0)
+  function toggleSort(key: SloSortKey) {
+    if (sortKey === key) {
+      setParam('order', sortDir === 'asc' ? 'desc' : 'asc')
+    } else {
+      setParam('sort', key)
+      setParam('order', 'desc')
+    }
+  }
 
-  // Summary stats
-  const pendingProposals = useMemo(() => (proposals.data ?? []).filter(p => p.status === 'pending'), [proposals.data])
-  const stats = useMemo(() => {
-    const all = slos.data ?? []
-    let burning = 0
-    let healthy = 0
-    for (const slo of all) {
-      const b = budgetMap.get(slo.id)
-      if (b) {
-        if (b.burn_rate > 1) burning++
-        else healthy++
-      }
-    }
-    return {
-      total: all.length,
-      burning,
-      healthy,
-      proposals: pendingProposals.length,
-    }
-  }, [slos.data, budgetMap, pendingProposals])
+  // Single batched fetch via /api/slos — replaces the prior useSlos + N+1
+  // useQueries(getSlobudget) pattern. Server applies search/filters/sort
+  // and returns budget data joined.
+  const slos = useSlosPaginated(
+    {
+      limit: ROWS_PER_PAGE,
+      offset: page * ROWS_PER_PAGE,
+      sort_by: SORT_KEY_MAP[sortKey],
+      sort_order: sortDir,
+      search: search || undefined,
+      service_name: serviceFilter !== 'all' ? serviceFilter : undefined,
+      slo_type: typeFilter !== 'all' ? typeFilter : undefined,
+    },
+    { refetchInterval: 30000 },
+  )
+
+  // Summary stats come from the server-side aggregate (`summary`), so they
+  // reflect the GLOBAL counts across the entire filtered set — not just the
+  // current page. Without this, paginating would flicker the stat cards.
+  const pendingProposals = useMemo(
+    () => (proposals.data ?? []).filter(p => p.status === 'pending'),
+    [proposals.data],
+  )
+
+  const totalSlos = slos.data?.meta.total ?? 0
+  const currentPageRows = slos.data?.data ?? []
+  const summary = slos.data?.summary
+  const stats = useMemo(() => ({
+    total: totalSlos,
+    // `burning` counts SLOs with burn_rate > 1 across the filtered set.
+    // `healthy` counts those with burn_rate <= 1 (excludes no_data).
+    burning: summary?.burning ?? 0,
+    healthy: summary?.healthy ?? 0,
+    proposals: pendingProposals.length,
+  }), [totalSlos, summary, pendingProposals])
 
   // Service names for filter dropdown
   const serviceNames = useMemo(
@@ -97,44 +117,10 @@ export function Slos() {
     [services.data],
   )
 
-  // Filter + sort SLOs
-  const filtered = useMemo(() => {
-    return (slos.data ?? []).filter(slo => {
-      if (search) {
-        const q = search.toLowerCase()
-        if (!slo.name.toLowerCase().includes(q) && !slo.service_name.toLowerCase().includes(q)) return false
-      }
-      if (serviceFilter !== 'all' && slo.service_name !== serviceFilter) return false
-      if (typeFilter !== 'all' && slo.slo_type !== typeFilter) return false
-      return true
-    })
-  }, [slos.data, search, serviceFilter, typeFilter])
-
-  const sorted = useMemo(() => {
-    const arr = [...filtered]
-    arr.sort((a, b) => {
-      const ba = budgetMap.get(a.id)
-      const bb = budgetMap.get(b.id)
-      let cmp = 0
-      switch (sortKey) {
-        case 'name': cmp = a.name.localeCompare(b.name); break
-        case 'service': cmp = a.service_name.localeCompare(b.service_name); break
-        case 'type': cmp = a.slo_type.localeCompare(b.slo_type); break
-        case 'target': cmp = a.target - b.target; break
-        case 'budget': cmp = (ba?.budget_remaining ?? -1) - (bb?.budget_remaining ?? -1); break
-        case 'burn_rate': cmp = (ba?.burn_rate ?? -1) - (bb?.burn_rate ?? -1); break
-        case 'window': cmp = a.window_days - b.window_days; break
-      }
-      return sortDir === 'asc' ? cmp : -cmp
-    })
-    return arr
-  }, [filtered, sortKey, sortDir, budgetMap])
-
-  const totalPages = Math.ceil(sorted.length / ROWS_PER_PAGE)
-  const paginated = sorted.slice(page * ROWS_PER_PAGE, (page + 1) * ROWS_PER_PAGE)
-
-  // Reset page when filters change
-  useEffect(() => { setPage(0) }, [search, serviceFilter, typeFilter])
+  // Server returns already-sorted, already-filtered, already-paginated rows.
+  // No client-side sort/filter — that's the source of the divergence we're fixing.
+  const paginated = currentPageRows
+  const totalPages = Math.max(1, Math.ceil(totalSlos / ROWS_PER_PAGE))
 
   const handleSloTableEnter = useCallback(
     (index: number) => {
@@ -149,9 +135,9 @@ export function Slos() {
     onEnter: handleSloTableEnter,
   })
 
-  // Tab counts
+  // Tab counts (Active SLOs count = filtered total from the server, not just current page).
   const tabs: { key: TabKey; label: string; count: number; badgeColor?: string }[] = [
-    { key: 'active', label: 'Active SLOs', count: (slos.data ?? []).length },
+    { key: 'active', label: 'Active SLOs', count: totalSlos },
     { key: 'proposals', label: 'Proposals', count: pendingProposals.length, badgeColor: pendingProposals.length > 0 ? 'bg-amber-100 text-amber-700' : undefined },
   ]
 
@@ -271,7 +257,7 @@ export function Slos() {
                 <input
                   type="text"
                   value={search}
-                  onChange={e => setSearch(e.target.value)}
+                  onChange={e => setParam('search', e.target.value || null)}
                   placeholder="SLO or service name..."
                   aria-label="Search SLOs"
                   className="bg-surface-50 border border-surface-200 rounded-md pl-8 pr-3 py-1.5 text-sm text-surface-700 min-w-[220px]"
@@ -282,7 +268,7 @@ export function Slos() {
               <label className="text-xs text-surface-500 font-medium">Service</label>
               <select
                 value={serviceFilter}
-                onChange={e => setServiceFilter(e.target.value)}
+                onChange={e => setParam('service', e.target.value)}
                 className="bg-surface-50 border border-surface-200 rounded-md px-3 py-1.5 text-sm text-surface-700 min-w-[180px]"
               >
                 <option value="all">All services</option>
@@ -295,7 +281,7 @@ export function Slos() {
               <label className="text-xs text-surface-500 font-medium">Type</label>
               <select
                 value={typeFilter}
-                onChange={e => setTypeFilter(e.target.value)}
+                onChange={e => setParam('type', e.target.value)}
                 className="bg-surface-50 border border-surface-200 rounded-md px-3 py-1.5 text-sm text-surface-700 min-w-[140px]"
               >
                 <option value="all">All types</option>
@@ -305,7 +291,7 @@ export function Slos() {
             </div>
           </div>
 
-          {(slos.data ?? []).length === 0 ? (
+          {totalSlos === 0 ? (
             <EmptyState
               icon="slos"
               title="No SLOs defined yet"
@@ -344,17 +330,22 @@ export function Slos() {
                     </thead>
                     <tbody>
                       {paginated.map((slo, idx) => {
-                        const budget = budgetMap.get(slo.id)
-                        const isBurning = budget && budget.burn_rate > 1.0
-                        const exhaustionHours = isBurning && budget.budget_remaining > 0
-                          ? (budget.budget_remaining * 100) / budget.burn_rate
+                        // Budget data now lives directly on the SLO row (LEFT JOIN'd server-side).
+                        const burnRate = slo.burn_rate ?? 0
+                        const budgetRem = slo.budget_remaining ?? 1
+                        const budget = slo.burn_rate != null && slo.budget_remaining != null
+                          ? { burn_rate: burnRate, budget_remaining: budgetRem }
+                          : undefined
+                        const isBurning = burnRate > 1.0
+                        const exhaustionHours = isBurning && budgetRem > 0
+                          ? (budgetRem * 100) / burnRate
                           : 0
                         return (
                           <SloRowWithInsight
                             key={slo.id}
                             slo={slo}
                             budget={budget}
-                            isBurning={!!isBurning}
+                            isBurning={isBurning}
                             exhaustionHours={exhaustionHours}
                             onNavigate={() => navigate(`/slos/${slo.id}`)}
                             kbRowProps={kbGetRowProps(idx)}
@@ -366,24 +357,24 @@ export function Slos() {
                 </div>
               </div>
 
-              {/* Pagination */}
+              {/* Pagination — server-side, driven via URL params */}
               {totalPages > 1 && (
                 <div className="flex items-center justify-between">
                   <p className="text-sm text-surface-500">
-                    Showing {page * ROWS_PER_PAGE + 1}&ndash;{Math.min((page + 1) * ROWS_PER_PAGE, sorted.length)} of {sorted.length} SLOs
+                    Showing {page * ROWS_PER_PAGE + 1}&ndash;{Math.min((page + 1) * ROWS_PER_PAGE, totalSlos)} of {totalSlos} SLOs
                   </p>
                   <div className="flex items-center gap-2">
                     <button
-                      onClick={() => setPage(p => Math.max(0, p - 1))}
-                      disabled={page === 0}
+                      onClick={() => setParam('page', String(Math.max(0, page - 1)))}
+                      disabled={page === 0 || slos.isFetching}
                       className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-[var(--color-card-bg,#ffffff)] hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
                     >
                       Previous
                     </button>
                     <span className="text-sm text-surface-500">Page {page + 1} of {totalPages}</span>
                     <button
-                      onClick={() => setPage(p => Math.min(totalPages - 1, p + 1))}
-                      disabled={page >= totalPages - 1}
+                      onClick={() => setParam('page', String(page + 1))}
+                      disabled={!(slos.data?.meta.has_more ?? false) || slos.isFetching}
                       className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-[var(--color-card-bg,#ffffff)] hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
                     >
                       Next

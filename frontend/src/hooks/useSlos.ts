@@ -1,8 +1,27 @@
 import { useQuery, useQueries, useMutation, useQueryClient } from '@tanstack/react-query'
-import { api } from '../api/client'
+import { api, type SloListParams, type SloListPaginated } from '../api/client'
 
 export function useSlos(options?: { refetchInterval?: number }) {
   return useQuery({ queryKey: ['slos'], queryFn: api.listSlos, ...options })
+}
+
+/**
+ * Paginated SLO list with budgets joined server-side. Used by the SLOs page
+ * and the SLO Agent active-SLOs tab — both consume the same endpoint so the
+ * two views can't diverge.
+ *
+ * Default sort on the server is burn_rate DESC NULLS LAST so degraded SLOs
+ * land on page 1 regardless of how many SLOs exist in total.
+ */
+export function useSlosPaginated(
+  params: SloListParams,
+  options?: { refetchInterval?: number; enabled?: boolean },
+) {
+  return useQuery<SloListPaginated>({
+    queryKey: ['slos-paginated', params],
+    queryFn: () => api.listSlosPaginated(params),
+    ...options,
+  })
 }
 
 export function useSloBudget(sloId: string) {

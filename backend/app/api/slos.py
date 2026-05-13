@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Response
 from pydantic import BaseModel, Field
 from ulid import ULID
 
@@ -59,36 +59,51 @@ router = APIRouter()
     "Supports filtering by service name, SLO type, and free-text search.",
 )
 async def list_slos(
+    response: Response,
     service_name: str | None = None,
     slo_type: str | None = None,
     search: str | None = None,
     pagination: PaginationParams = Depends(),
 ) -> dict:
-    total = await storage.count_slos(service_name=service_name, slo_type=slo_type)
-    slos = await storage.list_slos(
-        service_name,
+    """List SLOs with current burn-rate / budget data joined in a single query.
+
+    Filters (server-side): service_name, slo_type, search (name OR service_name).
+    Sort: any of `name`, `service_name`, `slo_type`, `target`, `created_at`,
+    `burn_rate`, `budget_remaining`, `budget_minutes_remaining`. Default sort is
+    `burn_rate desc, created_at desc` so degraded SLOs surface on page 1.
+    Pagination: `limit` (default 50, max 200) + `offset`.
+
+    Returns the standard envelope and also sets the `X-Total-Count` response
+    header to the filtered total, so clients can show 'Showing X of Y' without
+    re-reading `meta.total`.
+    """
+    # Default to burn_rate desc so the hottest SLOs surface on page 1.
+    sort_by = pagination.sort_by or "burn_rate"
+    sort_order = pagination.sort_order or "desc"
+
+    total = await storage.count_slos(
+        service_name=service_name, slo_type=slo_type, search=search,
+    )
+    summary = await storage.count_slos_by_burn_status(
+        service_name=service_name, slo_type=slo_type, search=search,
+    )
+    rows = await storage.list_slos_with_budgets(
+        service_name=service_name,
         slo_type=slo_type,
+        search=search,
         limit=pagination.limit,
         offset=pagination.offset,
-        sort_by=pagination.sort_by,
-        sort_order=pagination.sort_order,
+        sort_by=sort_by,
+        sort_order=sort_order,
     )
 
-    # Client-side search filter: match name, service_name, or description-like fields
-    if search:
-        search_lower = search.lower()
-        filtered = []
-        for s in slos:
-            name = (s.name or "").lower()
-            svc = (s.service_name or "").lower()
-            op = (s.operation_name or "").lower()
-            if search_lower in name or search_lower in svc or search_lower in op:
-                filtered.append(s)
-        slos = filtered
-        total = len(slos)
+    response.headers["X-Total-Count"] = str(total)
 
-    return PaginatedResponse(
-        data=[s.model_dump() for s in slos],
+    # `summary` carries aggregate counts across the FILTERED set (not just the
+    # current page) so the dashboard stat cards can show global burning/healthy
+    # numbers without falling back to per-page counting.
+    body = PaginatedResponse(
+        data=rows,
         meta=PaginationMeta(
             total=total,
             limit=pagination.limit,
@@ -96,6 +111,8 @@ async def list_slos(
             has_more=(pagination.offset + pagination.limit) < total,
         ),
     ).model_dump()
+    body["summary"] = summary
+    return body
 
 
 @router.post(
