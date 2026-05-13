@@ -32,14 +32,44 @@ from datetime import datetime, timezone
 
 from ulid import ULID
 
+from app.config import settings
 from app.data.discovery import service_discovery
 from app.data.storage import storage
 from app.models.telemetry import AgentTelAttributes
+from app.platform.context import get_tenant_id
+from app.platform.telemetry.sketches import (
+    bucket_for_iso,
+    current_minute_bucket,
+    is_stale,
+    sketch_store,
+)
 
 logger = logging.getLogger(__name__)
 
 # Sliding window (seconds) for throughput calculation
 _THROUGHPUT_WINDOW = 300  # 5 minutes
+
+
+def _update_sketch(
+    service_name: str,
+    operation_name: str,
+    duration_ms: float,
+    recorded_at: str,
+) -> None:
+    """Add a span duration to the streaming p99 sketch (issue #58).
+
+    No-op when the timestamp cannot be parsed or is older than
+    STALE_SPAN_THRESHOLD_MIN (historical backfill is not allowed to pollute
+    live percentile estimates). Tenant comes from the ContextVar set by
+    TenantContextMiddleware — same source storage.record_metrics uses.
+    """
+    bucket = bucket_for_iso(recorded_at)
+    if bucket is None:
+        return
+    if is_stale(bucket, current_minute_bucket()):
+        return
+    tenant_id = get_tenant_id()
+    sketch_store.add(tenant_id, service_name, operation_name, bucket, duration_ms)
 
 
 class TelemetryIngestion:
@@ -126,8 +156,10 @@ class TelemetryIngestion:
                 )
 
             # Current values from span
+            duration_ms: float | None = None
             if "duration_ms" in span:
-                metrics["current_latency_ms"] = float(span["duration_ms"])
+                duration_ms = float(span["duration_ms"])
+                metrics["current_latency_ms"] = duration_ms
             if "status_code" in span:
                 metrics["is_error"] = 1.0 if int(span["status_code"]) >= 400 else 0.0
 
@@ -152,6 +184,12 @@ class TelemetryIngestion:
             recorded_at = str(
                 span.get("recorded_at", datetime.now(timezone.utc).isoformat())
             )
+
+            # Feed streaming p99 sketch (issue #58). Skipped for stale spans
+            # and historical backfill so we don't pollute live percentile
+            # estimates; the existing latency_p99_ms write is still made.
+            if duration_ms is not None and settings.slo_streaming_p99_enabled:
+                _update_sketch(service_name, operation_name, duration_ms, recorded_at)
 
             if metrics:
                 await storage.record_metrics(service_name, operation_name, metrics)
@@ -259,8 +297,10 @@ class TelemetryIngestion:
                 metrics["throughput_rpm"] = tel.baseline_throughput_rpm
                 metrics["baseline_throughput_rpm"] = tel.baseline_throughput_rpm
 
+            batch_duration_ms: float | None = None
             if "duration_ms" in span:
-                metrics["current_latency_ms"] = float(span["duration_ms"])
+                batch_duration_ms = float(span["duration_ms"])
+                metrics["current_latency_ms"] = batch_duration_ms
             if "status_code" in span:
                 metrics["is_error"] = 1.0 if int(span["status_code"]) >= 400 else 0.0
 
@@ -285,6 +325,11 @@ class TelemetryIngestion:
             recorded_at = str(
                 span.get("recorded_at", datetime.now(timezone.utc).isoformat())
             )
+
+            # Feed streaming p99 sketch (issue #58). Same gating as ingest_spans:
+            # stale buckets and historical backfill skip the sketch.
+            if batch_duration_ms is not None and settings.slo_streaming_p99_enabled:
+                _update_sketch(service_name, operation_name, batch_duration_ms, recorded_at)
 
             for metric_name, value in metrics.items():
                 row = (service_name, operation_name, metric_name, value, recorded_at)

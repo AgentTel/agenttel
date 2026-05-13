@@ -40,7 +40,12 @@ def compute_budget(
             current_error_rate / error_budget if error_budget > 0 else 0.0
         )
     else:  # LATENCY
-        p99 = metrics.get("latency_p99_ms", 0.0)
+        # Prefer server-computed streaming p99 (issue #58); fall back to the
+        # SDK-reported baseline. Treat 0 as absent so a not-yet-populated
+        # computed_* metric doesn't clobber the SDK signal.
+        p99 = metrics.get("computed_latency_p99_ms") or 0.0
+        if p99 == 0:
+            p99 = metrics.get("latency_p99_ms", 0.0)
         burn_rate = p99 / slo.target if slo.target > 0 else 0.0
 
     # Use average burn rate over window if history available

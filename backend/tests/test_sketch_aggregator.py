@@ -1,0 +1,221 @@
+"""Tests for the streaming p99 aggregator (issue #58)."""
+
+from __future__ import annotations
+
+import contextlib
+
+import pytest
+from ddsketch import DDSketch
+
+from app.data.storage import storage
+from app.platform.context import get_tenant_id
+from app.platform.redis_client import redis_client
+from app.platform.telemetry.sketch_aggregator import (
+    SketchAggregator,
+    _deserialize_sketch,
+    _redis_key,
+    _serialize_sketch,
+    sketch_aggregator,
+)
+from app.platform.telemetry.sketches import SketchKey, current_minute_bucket, sketch_store
+
+
+@pytest.fixture(autouse=True)
+def _clean_sketches():
+    sketch_store._sketches.clear()
+    sketch_store._tenant_counts.clear()
+    sketch_store._last_warning_at.clear()
+    yield
+    sketch_store._sketches.clear()
+    sketch_store._tenant_counts.clear()
+    sketch_store._last_warning_at.clear()
+
+
+@pytest.fixture
+async def _redis_clean():
+    """Ensure Redis is initialized and free of leftover sketch keys.
+
+    Resets ``redis_client._client`` on teardown when this fixture is the one
+    that initialized it, so subsequent tests that rely on
+    ``redis_client.available == False`` aren't poisoned by session-wide
+    state leakage.
+    """
+    from app.config import settings
+
+    initialized_here = False
+    if not redis_client.available:
+        await redis_client.initialize(settings.redis_url)
+        initialized_here = True
+    try:
+        async for k in redis_client.client.scan_iter(match="sketch:*", count=200):
+            await redis_client.client.delete(k)
+    except Exception:
+        pass
+    yield
+    if initialized_here:
+        with contextlib.suppress(Exception):
+            await redis_client.close()
+        redis_client._client = None
+
+
+def test_imports_clean() -> None:
+    """OVERRIDE #2 — round-trip helpers exist with the expected names."""
+    assert callable(_serialize_sketch)
+    assert callable(_deserialize_sketch)
+    assert sketch_aggregator is not None
+
+
+def test_serialize_deserialize_round_trip_preserves_p99() -> None:
+    s = DDSketch(relative_accuracy=0.01)
+    for v in [100, 200, 300, 4000, 4000, 4000]:
+        s.add(v)
+    payload = _serialize_sketch(s)
+    assert isinstance(payload, str)
+    restored = _deserialize_sketch(payload)
+    assert restored is not None
+    assert abs(restored.get_quantile_value(0.99) - s.get_quantile_value(0.99)) < 1.0
+
+
+def test_deserialize_returns_none_for_garbage() -> None:
+    assert _deserialize_sketch(None) is None
+    assert _deserialize_sketch("not-base64") is None
+    assert _deserialize_sketch(b"definitely-not-proto") is None
+
+
+def test_redis_key_format_includes_instance_id() -> None:
+    """Per-instance keys avoid cross-instance write races (Section 2.3 step 7)."""
+    key = SketchKey("t-1", "svc-x", "op-y", bucket=42)
+    rk = _redis_key(key)
+    # sketch:{tenant}:{svc}:{op}:{bucket}:{instance_id}
+    assert rk.startswith("sketch:t-1:svc-x:op-y:42:")
+    # Has instance suffix and 6 colon-separated parts.
+    assert len(rk.split(":")) == 6
+
+
+@pytest.mark.asyncio
+async def test_flush_writes_closed_buckets_to_redis(_redis_clean) -> None:
+    """_flush_once moves closed-bucket sketches from memory to Redis with TTL."""
+    tenant_id = get_tenant_id()
+    now_bucket = current_minute_bucket()
+    closed_bucket = now_bucket - 1
+
+    sketch_store.add(tenant_id, "svc", "op", closed_bucket, 1000.0)
+    sketch_store.add(tenant_id, "svc", "op", closed_bucket, 2000.0)
+    sketch_store.add(tenant_id, "svc", "op", closed_bucket, 4000.0)
+
+    assert sketch_store.total_count() == 1
+
+    await sketch_aggregator._flush_once()
+
+    # Sketch popped from local store.
+    assert sketch_store.total_count() == 0
+
+    # Key present in Redis with TTL ≤ 900s.
+    keys = []
+    async for k in redis_client.client.scan_iter(match="sketch:*", count=100):
+        keys.append(k)
+    assert len(keys) == 1
+    key = keys[0] if isinstance(keys[0], str) else keys[0].decode()
+    ttl = await redis_client.client.ttl(key)
+    assert 0 < ttl <= 900
+
+
+@pytest.mark.asyncio
+async def test_aggregate_writes_p99_to_metrics(_redis_clean) -> None:
+    """_aggregate_once reads sketches from Redis + local and writes computed_latency_*."""
+    tenant_id = get_tenant_id()
+    now_bucket = current_minute_bucket()
+    closed_bucket = now_bucket - 1
+
+    # Inject closed-bucket data, flush to Redis.
+    for _ in range(100):
+        sketch_store.add(tenant_id, "svc-a", "op-a", closed_bucket, 4000.0)
+    await sketch_aggregator._flush_once()
+
+    # Now run the aggregator.
+    await sketch_aggregator._aggregate_once()
+
+    metrics = await storage.get_metrics("svc-a", "op-a")
+    assert metrics is not None, "metrics row missing after aggregate"
+    p99 = metrics.get("computed_latency_p99_ms", 0)
+    assert 3950 <= p99 <= 4050, f"Expected p99 ≈ 4000, got {p99}"
+    assert metrics.get("computed_latency_p50_ms", 0) > 0
+    assert metrics.get("computed_latency_p95_ms", 0) > 0
+
+
+@pytest.mark.asyncio
+async def test_aggregate_falls_back_to_local_when_redis_unavailable(monkeypatch) -> None:
+    """When Redis is unavailable, the aggregator still emits p99 from local sketches."""
+    tenant_id = get_tenant_id()
+    now_bucket = current_minute_bucket()
+
+    for _ in range(100):
+        sketch_store.add(tenant_id, "svc-b", "op-b", now_bucket, 2500.0)
+
+    # Simulate Redis unavailable by patching the redis_client.available property.
+    monkeypatch.setattr(
+        type(redis_client), "available", property(lambda self: False),
+    )
+
+    await sketch_aggregator._aggregate_once()
+
+    metrics = await storage.get_metrics("svc-b", "op-b")
+    assert metrics is not None
+    p99 = metrics.get("computed_latency_p99_ms", 0)
+    assert 2475 <= p99 <= 2525, f"Expected p99 ≈ 2500 from local-only, got {p99}"
+
+
+@pytest.mark.asyncio
+async def test_flush_drops_stale_local_when_redis_down() -> None:
+    """When Redis is unavailable, closed buckets older than 15 min are dropped."""
+    tenant_id = get_tenant_id()
+    now_bucket = current_minute_bucket()
+
+    sketch_store.add(tenant_id, "svc-c", "op-c", now_bucket - 1, 1.0)
+    sketch_store.add(tenant_id, "svc-c", "op-c", now_bucket - 20, 1.0)
+    assert sketch_store.total_count() == 2
+
+    # Force "Redis unavailable" path.
+    original = type(redis_client).available
+    type(redis_client).available = property(lambda self: False)
+    try:
+        await sketch_aggregator._flush_once()
+    finally:
+        type(redis_client).available = original
+
+    # The 20-min-old bucket is dropped; the 1-min-old bucket is kept for local merge.
+    assert sketch_store.total_count() == 1
+
+
+@pytest.mark.asyncio
+async def test_aggregate_writes_zero_when_no_data_in_window(_redis_clean) -> None:
+    """When (tenant, svc, op) has no recent data, aggregator writes 0 to signal absence."""
+    tenant_id = get_tenant_id()
+    now_bucket = current_minute_bucket()
+
+    # Inject a key with a bucket far outside the 5-bucket window.
+    old_bucket = now_bucket - 100
+    sketch = DDSketch(relative_accuracy=0.01)
+    sketch.add(9999.0)
+    payload = _serialize_sketch(sketch)
+    key = SketchKey(tenant_id, "svc-z", "op-z", old_bucket)
+    await redis_client.client.set(_redis_key(key), payload, ex=900)
+
+    await sketch_aggregator._aggregate_once()
+
+    metrics = await storage.get_metrics("svc-z", "op-z")
+    assert metrics is not None
+    assert metrics.get("computed_latency_p99_ms", -1) == 0.0
+
+
+def test_aggregator_singleton_is_a_sketch_aggregator() -> None:
+    assert isinstance(sketch_aggregator, SketchAggregator)
+
+
+@pytest.mark.asyncio
+async def test_aggregate_loop_main_import_path() -> None:
+    """main.py import path stays clean — covers the lifespan wiring."""
+    # Sanity: the module is importable and the feature flag exists.
+    from app.config import settings
+    from app.main import app  # noqa: F401
+    assert hasattr(settings, "slo_streaming_p99_enabled")
