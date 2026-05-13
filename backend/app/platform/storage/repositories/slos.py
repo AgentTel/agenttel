@@ -36,14 +36,18 @@ class SloRepository:
     # ------------------------------------------------------------------
 
     async def save_slo(self, db: Any, tenant_id: str, slo: SloDefinition) -> None:
+        # `updated_at` is DB-driven (NOW()) on both INSERT and UPDATE so the
+        # value is always single-sourced from the database clock — no app/DB
+        # clock skew. `created_at` is preserved across UPDATE.
         await db.execute(
             """INSERT INTO slos
                  (id, tenant_id, name, service_name, operation_name, slo_type, target,
-                  window_days, created_at, created_by)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  window_days, created_at, updated_at, created_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)
                ON CONFLICT(id) DO UPDATE SET
                  name=excluded.name, target=excluded.target,
-                 window_days=excluded.window_days""",
+                 window_days=excluded.window_days,
+                 updated_at=NOW()""",
             (
                 slo.id,
                 tenant_id,
@@ -53,7 +57,7 @@ class SloRepository:
                 slo.slo_type.value,
                 slo.target,
                 slo.window_days,
-                slo.created_at.isoformat(),
+                slo.created_at,
                 slo.created_by,
             ),
         )
@@ -221,7 +225,7 @@ class SloRepository:
 
         sql = f"""
             SELECT s.id, s.name, s.service_name, s.operation_name, s.slo_type,
-                   s.target, s.window_days, s.created_at, s.created_by,
+                   s.target, s.window_days, s.created_at, s.updated_at, s.created_by,
                    COALESCE(b.burn_rate, 0.0) AS burn_rate,
                    COALESCE(b.budget_remaining, 1.0) AS budget_remaining,
                    COALESCE(b.budget_minutes_remaining, 0.0) AS budget_minutes_remaining,
@@ -247,6 +251,7 @@ class SloRepository:
                 "target": r["target"],
                 "window_days": r["window_days"],
                 "created_at": r["created_at"],
+                "updated_at": r["updated_at"],
                 "created_by": r["created_by"],
                 "burn_rate": r["burn_rate"],
                 "budget_remaining": r["budget_remaining"],
@@ -257,6 +262,8 @@ class SloRepository:
         ]
 
     def _row_to_slo(self, r: Any) -> SloDefinition:
+        # asyncpg returns TIMESTAMPTZ as timezone-aware datetime directly —
+        # no fromisoformat() needed after the 009 migration.
         return SloDefinition(
             id=r["id"],
             name=r["name"],
@@ -265,7 +272,8 @@ class SloRepository:
             slo_type=SloType(r["slo_type"]),
             target=r["target"],
             window_days=r["window_days"],
-            created_at=datetime.fromisoformat(r["created_at"]),
+            created_at=r["created_at"],
+            updated_at=r.get("updated_at"),
             created_by=r["created_by"],
         )
 
@@ -347,14 +355,22 @@ class SloRepository:
     async def save_slo_proposal(
         self, db: Any, tenant_id: str, proposal: SloProposal
     ) -> None:
+        # updated_at bumped on every save (insert OR upsert) — covers the
+        # mutation paths (accept/reject/update_proposal) without needing
+        # per-endpoint plumbing. proposed_target / headroom_pct are also
+        # carried across in UPDATE so PATCH /proposals/{id} is reflected.
         await db.execute(
             """INSERT INTO slo_proposals
                  (id, tenant_id, agent_id, service_name, operation_name, slo_type,
                   proposed_target, reasoning, observed_baseline, headroom_pct,
-                  created_at, status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  created_at, updated_at, status)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)
                ON CONFLICT(id) DO UPDATE SET
-                 status=excluded.status, reasoning=excluded.reasoning""",
+                 status=excluded.status,
+                 reasoning=excluded.reasoning,
+                 proposed_target=excluded.proposed_target,
+                 headroom_pct=excluded.headroom_pct,
+                 updated_at=NOW()""",
             (
                 proposal.id,
                 tenant_id,
@@ -366,7 +382,7 @@ class SloRepository:
                 proposal.reasoning,
                 proposal.observed_baseline,
                 proposal.headroom_pct,
-                proposal.created_at.isoformat(),
+                proposal.created_at,
                 proposal.status,
             ),
         )
@@ -436,7 +452,8 @@ class SloRepository:
             reasoning=r["reasoning"],
             observed_baseline=r["observed_baseline"],
             headroom_pct=r["headroom_pct"],
-            created_at=datetime.fromisoformat(r["created_at"]),
+            created_at=r["created_at"],
+            updated_at=r.get("updated_at"),
             status=r["status"],
         )
 

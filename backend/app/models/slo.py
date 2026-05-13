@@ -24,6 +24,8 @@ class SloDefinition(BaseModel):
     target: float  # e.g. 0.999 for 99.9%
     window_days: int = 30
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    # DB-driven on every save_slo (via NOW() in the upsert). None until persisted.
+    updated_at: datetime | None = None
     created_by: str = "manual"  # "manual" or agent id
 
 
@@ -50,6 +52,8 @@ class SloProposal(BaseModel):
     observed_baseline: float  # what the agent measured
     headroom_pct: float  # buffer between baseline and target
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    # DB-driven on every save_slo_proposal (NOW() in the upsert). None until persisted.
+    updated_at: datetime | None = None
     status: str = "pending"  # "pending", "approved", "rejected"
 
 
