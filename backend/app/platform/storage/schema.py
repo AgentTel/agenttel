@@ -10,6 +10,7 @@ Every ``Table`` definition below must match the corresponding
 
 from sqlalchemy import (
     Column,
+    DateTime,
     Float,
     ForeignKey,
     Index,
@@ -17,6 +18,7 @@ from sqlalchemy import (
     MetaData,
     Table,
     Text,
+    text,
 )
 
 target_metadata = MetaData()
@@ -88,7 +90,8 @@ slos = Table(
     Column("slo_type", Text, nullable=False),
     Column("target", Float, nullable=False),
     Column("window_days", Integer, nullable=False, server_default="30"),
-    Column("created_at", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=text("NOW()")),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=text("NOW()")),
     Column("created_by", Text, nullable=False, server_default="manual"),
 )
 
@@ -120,7 +123,8 @@ slo_proposals = Table(
     Column("reasoning", Text, nullable=False, server_default=""),
     Column("observed_baseline", Float, nullable=False, server_default="0"),
     Column("headroom_pct", Float, nullable=False, server_default="0"),
-    Column("created_at", Text, nullable=False),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=text("NOW()")),
+    Column("updated_at", DateTime(timezone=True), nullable=False, server_default=text("NOW()")),
     Column("status", Text, nullable=False, server_default="pending"),
 )
 
