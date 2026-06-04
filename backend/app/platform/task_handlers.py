@@ -19,17 +19,23 @@ async def metrics_rollup_handler(
     params: dict,
     update_progress: ProgressCallback,
 ) -> dict:
-    """Trigger metrics rollup.
+    """Compact raw timeseries into pre-aggregated rollups (#54).
 
-    In a real implementation this would call MetricsAggregator to
-    compact time-series data.  For now it simulates the work.
+    params:
+        resolution: rollup bucket size — one of "1m", "5m", "15m", "1h", "6h", "1d".
+                    Default "1m".
+
+    Calls MetricsAggregator.rollup which reads metrics_timeseries via
+    TimescaleDB time_bucket and upserts metrics_rollups for the bucket.
     """
-    logger.info("metrics_rollup: starting for task %s", task_id)
-    steps = params.get("steps", 5)
-    for i in range(steps):
-        await asyncio.sleep(0.01)  # simulate work
-        await update_progress((i + 1) / steps)
-    return {"rolled_up": True, "steps_completed": steps}
+    from app.platform.metrics import metrics_aggregator
+
+    resolution = params.get("resolution", "1m")
+    logger.info("metrics_rollup: starting task %s (resolution=%s)", task_id, resolution)
+    await update_progress(0.1)
+    buckets = await metrics_aggregator.rollup(resolution)
+    await update_progress(1.0)
+    return {"resolution": resolution, "buckets_written": buckets}
 
 
 async def report_generation_handler(
