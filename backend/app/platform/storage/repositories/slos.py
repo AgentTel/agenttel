@@ -72,6 +72,40 @@ class SloRepository:
             return None
         return self._row_to_slo(row)
 
+    _UPDATABLE_FIELDS = ("name", "target", "window_days", "slo_type")
+
+    async def update_slo(
+        self, db: Any, tenant_id: str, slo_id: str, fields: dict[str, Any]
+    ) -> SloDefinition | None:
+        """Partial UPDATE of an SLO. Returns the updated row, or None if not found.
+
+        Only `name`, `target`, `window_days`, `slo_type` may be updated.
+        `updated_at` is set to NOW() by the database; `created_at` and
+        `created_by` are immutable through this path.
+        """
+        updates: dict[str, Any] = {}
+        for col in self._UPDATABLE_FIELDS:
+            if col not in fields:
+                continue
+            value = fields[col]
+            if col == "slo_type" and hasattr(value, "value"):
+                value = value.value
+            updates[col] = value
+
+        if not updates:
+            return await self.get_slo(db, tenant_id, slo_id)
+
+        set_clause = ", ".join(f"{col} = ?" for col in updates) + ", updated_at = NOW()"
+        params: list[object] = list(updates.values())
+        params.extend([tenant_id, slo_id])
+        sql = f"UPDATE slos SET {set_clause} WHERE tenant_id = ? AND id = ? RETURNING *"
+        async with db.execute(sql, params) as cur:
+            row = await cur.fetchone()
+        await db.commit()
+        if row is None:
+            return None
+        return self._row_to_slo(row)
+
     async def list_slos(
         self,
         db: Any,
