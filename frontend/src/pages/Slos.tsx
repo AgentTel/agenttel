@@ -1257,9 +1257,8 @@ function CreateSloForm({ onClose }: { onClose: () => void }) {
 
     setSaving(true)
     try {
-      const sloId = crypto.randomUUID?.() ?? `slo-${Date.now()}`
+      // Server assigns the SLO id (ULID) so all SLOs share one id format — see #61.
       await api.createSlo({
-        id: sloId,
         name: autoName,
         service_name: serviceName,
         operation_name: operationName || serviceName,
