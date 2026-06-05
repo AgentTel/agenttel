@@ -1206,6 +1206,74 @@ const WINDOW_OPTIONS = [
   { label: '90 days', value: 90 },
 ] as const
 
+/**
+ * Number input with explicit +/- buttons. Replaces native <input type="number">
+ * spinner arrows, which were tiny click targets on macOS (issue #62 K).
+ *
+ * Buttons are 32x32, clamp to min/max, and the input itself remains editable
+ * for direct typing of custom values.
+ */
+function StepperInput({
+  value,
+  onChange,
+  step,
+  min,
+  max,
+  unit,
+  ariaLabel,
+}: {
+  value: string
+  onChange: (next: string) => void
+  step: number
+  min?: number
+  max?: number
+  unit: string
+  ariaLabel: string
+}) {
+  const adjust = (delta: number) => {
+    const parsed = Number(value)
+    const base = Number.isFinite(parsed) ? parsed : (min ?? 0)
+    let next = base + delta
+    if (min !== undefined && next < min) next = min
+    if (max !== undefined && next > max) next = max
+    // Round to step's precision so 99.89 + 0.01 = 99.90 not 99.89999…
+    const precision = Math.max(0, -Math.floor(Math.log10(step)))
+    onChange(next.toFixed(precision))
+  }
+  return (
+    <div className="inline-flex items-center gap-1">
+      <button
+        type="button"
+        aria-label={`Decrease ${ariaLabel}`}
+        onClick={() => adjust(-step)}
+        className="w-8 h-8 rounded-md border border-surface-200 bg-[var(--color-card-bg,#ffffff)] text-surface-600 hover:bg-surface-100 hover:border-surface-300 transition-colors flex items-center justify-center text-base leading-none select-none"
+      >
+        −
+      </button>
+      <div className="relative">
+        <input
+          type="text"
+          inputMode="decimal"
+          value={value}
+          onChange={e => onChange(e.target.value)}
+          aria-label={ariaLabel}
+          className="bg-surface-50 border border-surface-200 rounded-md pl-3 pr-7 py-1.5 text-sm text-surface-700 w-24 tabular-nums"
+          placeholder="Custom"
+        />
+        <span className="absolute right-2 top-1/2 -translate-y-1/2 text-xs text-surface-400 pointer-events-none">{unit}</span>
+      </div>
+      <button
+        type="button"
+        aria-label={`Increase ${ariaLabel}`}
+        onClick={() => adjust(step)}
+        className="w-8 h-8 rounded-md border border-surface-200 bg-[var(--color-card-bg,#ffffff)] text-surface-600 hover:bg-surface-100 hover:border-surface-300 transition-colors flex items-center justify-center text-base leading-none select-none"
+      >
+        +
+      </button>
+    </div>
+  )
+}
+
 function CreateSloForm({ onClose }: { onClose: () => void }) {
   const queryClient = useQueryClient()
   const servicesQuery = useServices()
@@ -1400,19 +1468,15 @@ function CreateSloForm({ onClose }: { onClose: () => void }) {
                   {n.label}
                 </button>
               ))}
-              <div className="relative">
-                <input
-                  type="number"
-                  value={target}
-                  onChange={e => setTarget(e.target.value)}
-                  step="0.01"
-                  min="0"
-                  max="100"
-                  className="bg-surface-50 border border-surface-200 rounded-md px-3 py-1.5 text-sm text-surface-700 w-28"
-                  placeholder="Custom"
-                />
-                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-surface-400">%</span>
-              </div>
+              <StepperInput
+                value={target}
+                onChange={setTarget}
+                step={0.01}
+                min={0}
+                max={100}
+                unit="%"
+                ariaLabel="availability target"
+              />
             </div>
             {currentNines && (
               <div className="flex items-center gap-1.5 text-xs text-surface-500 bg-surface-50 rounded-md px-3 py-2">
@@ -1439,18 +1503,14 @@ function CreateSloForm({ onClose }: { onClose: () => void }) {
                   {p.label}
                 </button>
               ))}
-              <div className="relative">
-                <input
-                  type="number"
-                  value={target}
-                  onChange={e => setTarget(e.target.value)}
-                  step="1"
-                  min="1"
-                  className="bg-surface-50 border border-surface-200 rounded-md px-3 py-1.5 text-sm text-surface-700 w-28"
-                  placeholder="Custom"
-                />
-                <span className="absolute right-3 top-1/2 -translate-y-1/2 text-xs text-surface-400">ms</span>
-              </div>
+              <StepperInput
+                value={target}
+                onChange={setTarget}
+                step={1}
+                min={1}
+                unit="ms"
+                ariaLabel="latency target"
+              />
             </div>
           </div>
         )}

@@ -21,6 +21,8 @@ from app.api.schemas import (
     SloListResponse,
     SloProposalListResponse,
 )
+from app.auth.dependencies import get_current_user
+from app.auth.models import UserResponse
 from app.core.audit import audit_logger
 from app.data.storage import storage
 from app.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
@@ -137,9 +139,13 @@ class CreateSloRequest(BaseModel):
     summary="Create an SLO",
     description="Create a new SLO definition for a service or operation. "
     "The server assigns a ULID; any client-supplied `id` is ignored so all "
-    "SLO ids share one format (#61).",
+    "SLO ids share one format (#61). `created_by` is set to the authenticated "
+    "user (#62), not whatever the client sent.",
 )
-async def create_slo(body: CreateSloRequest) -> dict:
+async def create_slo(
+    body: CreateSloRequest,
+    user: UserResponse = Depends(get_current_user),
+) -> dict:
     slo = SloDefinition(
         id=str(ULID()),
         name=body.name,
@@ -148,6 +154,7 @@ async def create_slo(body: CreateSloRequest) -> dict:
         slo_type=body.slo_type,
         target=body.target,
         window_days=body.window_days,
+        created_by=user.username,
     )
     await storage.save_slo(slo)
     return {"data": slo.model_dump(), "error": None}
@@ -192,7 +199,7 @@ async def accept_proposal(proposal_id: str) -> dict:
     slo_id = str(ULID())
     slo = SloDefinition(
         id=slo_id,
-        name=f"{proposal.service_name}-{proposal.slo_type}-{proposal.operation_name}",
+        name=f"{proposal.service_name}-{proposal.slo_type.value}-{proposal.operation_name}",
         service_name=proposal.service_name,
         operation_name=proposal.operation_name,
         slo_type=SloType(proposal.slo_type),
@@ -286,7 +293,7 @@ async def accept_all_proposals() -> dict:
     seen: set[str] = set()
 
     for proposal in proposals:
-        key = f"{proposal.service_name}/{proposal.operation_name}/{proposal.slo_type}"
+        key = f"{proposal.service_name}/{proposal.operation_name}/{proposal.slo_type.value}"
         if key in seen:
             proposal.status = "approved"
             await storage.save_slo_proposal(proposal)
@@ -297,7 +304,7 @@ async def accept_all_proposals() -> dict:
         slo_id = str(ULID())
         slo = SloDefinition(
             id=slo_id,
-            name=f"{proposal.service_name}-{proposal.slo_type}-{proposal.operation_name}",
+            name=f"{proposal.service_name}-{proposal.slo_type.value}-{proposal.operation_name}",
             service_name=proposal.service_name,
             operation_name=proposal.operation_name,
             slo_type=SloType(proposal.slo_type),
