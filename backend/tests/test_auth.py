@@ -28,7 +28,11 @@ from app.main import app
 # include it yet — the integrator will wire it later).  We guard against
 # double-registration so importing this module multiple times is safe.
 _AUTH_PREFIX = "/api/auth"
-if not any(r.path.startswith(_AUTH_PREFIX) for r in app.routes):
+# FastAPI's `app.routes` mixes APIRoute entries (have `.path`) with
+# `_IncludedRouter` entries (don't) once sub-routers are mounted. Newer
+# FastAPI releases surface the latter, breaking this import-time guard.
+# Tolerate both so the check works across versions.
+if not any(getattr(r, "path", "").startswith(_AUTH_PREFIX) for r in app.routes):
     app.include_router(auth_router, prefix=_AUTH_PREFIX, tags=["auth"])
 
 
