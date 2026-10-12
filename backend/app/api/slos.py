@@ -115,13 +115,40 @@ async def list_slos(
     return body
 
 
+class CreateSloRequest(BaseModel):
+    """Request body for POST /api/slos.
+
+    `id` is intentionally absent — the server always assigns a ULID so all
+    SLO ids share one format with the agent-accept path. See issue #61.
+    Other fields mirror SloDefinition; created_at/updated_at/created_by are
+    server-managed.
+    """
+    name: str
+    service_name: str
+    operation_name: str | None = None
+    slo_type: SloType
+    target: float
+    window_days: int = 30
+
+
 @router.post(
     "",
     response_model=SloDetailEnvelope,
     summary="Create an SLO",
-    description="Create a new SLO definition for a service or operation.",
+    description="Create a new SLO definition for a service or operation. "
+    "The server assigns a ULID; any client-supplied `id` is ignored so all "
+    "SLO ids share one format (#61).",
 )
-async def create_slo(slo: SloDefinition) -> dict:
+async def create_slo(body: CreateSloRequest) -> dict:
+    slo = SloDefinition(
+        id=str(ULID()),
+        name=body.name,
+        service_name=body.service_name,
+        operation_name=body.operation_name,
+        slo_type=body.slo_type,
+        target=body.target,
+        window_days=body.window_days,
+    )
     await storage.save_slo(slo)
     return {"data": slo.model_dump(), "error": None}
 
