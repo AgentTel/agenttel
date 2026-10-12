@@ -9,7 +9,10 @@ dayjs.extend(relativeTime)
 
 export interface AgentMetricCardsProps {
   actionsToday: number
-  accuracyPercent: number | null
+  // Execution-success rate (renamed from accuracyPercent in #66) — measures
+  // whether act() returned without raising. Liveness signal, not decision
+  // quality. Null when sample size is 0.
+  executionSuccessPercent: number | null
   lastRun: string | null
   loopIntervalSeconds: number
   className?: string
@@ -33,7 +36,7 @@ function formatInterval(seconds: number): string {
 
 export function AgentMetricCards({
   actionsToday,
-  accuracyPercent,
+  executionSuccessPercent,
   lastRun,
   loopIntervalSeconds,
   className = '',
@@ -47,8 +50,8 @@ export function AgentMetricCards({
       icon: Activity,
     },
     {
-      label: 'Accuracy',
-      value: accuracyPercent !== null ? `${accuracyPercent.toFixed(1)}%` : '--',
+      label: 'Exec success',
+      value: executionSuccessPercent !== null ? `${executionSuccessPercent.toFixed(1)}%` : '--',
       icon: Target,
     },
     {
