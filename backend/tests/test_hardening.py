@@ -8,9 +8,9 @@ import time
 import pytest
 from httpx import AsyncClient
 
-from app.main import app
-from app.middleware.correlation import get_request_id
-from app.middleware.rate_limit import RateLimitMiddleware
+from agenttel_server.main import app
+from agenttel_server.middleware.correlation import get_request_id
+from agenttel_server.middleware.rate_limit import RateLimitMiddleware
 
 
 def _find_rate_limiter() -> RateLimitMiddleware | None:
@@ -177,7 +177,7 @@ def test_json_formatter_output():
     import logging
     from io import StringIO
 
-    from app.core.logging import JSONFormatter
+    from agenttel_server.core.logging import JSONFormatter
 
     handler = logging.StreamHandler(StringIO())
     handler.setFormatter(JSONFormatter())

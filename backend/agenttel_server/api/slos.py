@@ -1,0 +1,673 @@
+"""SLO management endpoints."""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Depends, HTTPException, Response
+from pydantic import BaseModel, Field
+from ulid import ULID
+
+from agenttel_server.agents.slo.budget import (
+    compute_budget,
+    compute_composite_budget,
+    compute_status_history,
+    forecast_target_impact,
+)
+from agenttel_server.api.schemas import (
+    SloBudgetEnvelope,
+    SloDetailEnvelope,
+    SloListResponse,
+    SloProposalListResponse,
+)
+from agenttel_server.auth.dependencies import get_current_user
+from agenttel_server.auth.models import UserResponse
+from agenttel_server.core.audit import audit_logger
+from agenttel_server.data.storage import storage
+from agenttel_server.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
+from agenttel_server.models.slo import (
+    CompositeSloDef,
+    CorrectionWindow,
+    CorrectionWindowCreate,
+    SloBudget,
+    SloDefinition,
+    SloTargetUpdate,
+    SloType,
+)
+
+logger = logging.getLogger(__name__)
+
+
+class RejectProposalBody(BaseModel):
+    """Optional reason for rejecting a proposal."""
+
+    reason: str = Field("", description="Reason for rejection")
+
+
+class UpdateProposalBody(BaseModel):
+    """Fields that can be tweaked on a pending proposal."""
+
+    proposed_target: float = Field(..., description="New proposed target value")
+
+router = APIRouter()
+
+
+@router.get(
+    "",
+    response_model=SloListResponse,
+    summary="List SLO definitions",
+    description="Return a paginated list of SLO definitions. "
+    "Supports filtering by service name, SLO type, and free-text search.",
+)
+async def list_slos(
+    response: Response,
+    service_name: str | None = None,
+    slo_type: str | None = None,
+    search: str | None = None,
+    pagination: PaginationParams = Depends(),
+) -> dict:
+    """List SLOs with current burn-rate / budget data joined in a single query.
+
+    Filters (server-side): service_name, slo_type, search (name OR service_name).
+    Sort: any of `name`, `service_name`, `slo_type`, `target`, `created_at`,
+    `burn_rate`, `budget_remaining`, `budget_minutes_remaining`. Default sort is
+    `burn_rate desc, created_at desc` so degraded SLOs surface on page 1.
+    Pagination: `limit` (default 50, max 200) + `offset`.
+
+    Returns the standard envelope and also sets the `X-Total-Count` response
+    header to the filtered total, so clients can show 'Showing X of Y' without
+    re-reading `meta.total`.
+    """
+    # Default to burn_rate desc so the hottest SLOs surface on page 1.
+    sort_by = pagination.sort_by or "burn_rate"
+    sort_order = pagination.sort_order or "desc"
+
+    total = await storage.count_slos(
+        service_name=service_name, slo_type=slo_type, search=search,
+    )
+    summary = await storage.count_slos_by_burn_status(
+        service_name=service_name, slo_type=slo_type, search=search,
+    )
+    rows = await storage.list_slos_with_budgets(
+        service_name=service_name,
+        slo_type=slo_type,
+        search=search,
+        limit=pagination.limit,
+        offset=pagination.offset,
+        sort_by=sort_by,
+        sort_order=sort_order,
+    )
+
+    response.headers["X-Total-Count"] = str(total)
+
+    # `summary` carries aggregate counts across the FILTERED set (not just the
+    # current page) so the dashboard stat cards can show global burning/healthy
+    # numbers without falling back to per-page counting.
+    body = PaginatedResponse(
+        data=rows,
+        meta=PaginationMeta(
+            total=total,
+            limit=pagination.limit,
+            offset=pagination.offset,
+            has_more=(pagination.offset + pagination.limit) < total,
+        ),
+    ).model_dump()
+    body["summary"] = summary
+    return body
+
+
+class CreateSloRequest(BaseModel):
+    """Request body for POST /api/slos.
+
+    `id` is intentionally absent — the server always assigns a ULID so all
+    SLO ids share one format with the agent-accept path. See issue #61.
+    Other fields mirror SloDefinition; created_at/updated_at/created_by are
+    server-managed.
+    """
+    name: str
+    service_name: str
+    operation_name: str | None = None
+    slo_type: SloType
+    target: float
+    window_days: int = 30
+
+
+@router.post(
+    "",
+    response_model=SloDetailEnvelope,
+    summary="Create an SLO",
+    description="Create a new SLO definition for a service or operation. "
+    "The server assigns a ULID; any client-supplied `id` is ignored so all "
+    "SLO ids share one format (#61). `created_by` is set to the authenticated "
+    "user (#62), not whatever the client sent.",
+)
+async def create_slo(
+    body: CreateSloRequest,
+    user: UserResponse = Depends(get_current_user),
+) -> dict:
+    slo = SloDefinition(
+        id=str(ULID()),
+        name=body.name,
+        service_name=body.service_name,
+        operation_name=body.operation_name,
+        slo_type=body.slo_type,
+        target=body.target,
+        window_days=body.window_days,
+        created_by=user.username,
+    )
+    await storage.save_slo(slo)
+    return {"data": slo.model_dump(), "error": None}
+
+
+@router.get(
+    "/{slo_id}/budget",
+    response_model=SloBudgetEnvelope,
+    summary="Get SLO error budget",
+    description="Return the SLO definition together with its current error budget state, "
+    "including remaining budget and burn rate.",
+)
+async def get_budget(slo_id: str) -> dict:
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+
+    budget = await storage.get_slo_budget(slo_id)
+    return {
+        "data": {
+            "slo": slo.model_dump(),
+            "budget": budget.model_dump() if budget else None,
+        },
+        "error": None,
+    }
+
+
+@router.post(
+    "/proposals/{proposal_id}/accept",
+    response_model=SloDetailEnvelope,
+    summary="Accept an SLO proposal",
+    description="Convert a pending SLO proposal into an active SLO definition "
+    "with an initial healthy error budget.",
+)
+async def accept_proposal(proposal_id: str) -> dict:
+    proposal = await storage.get_slo_proposal(proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    if proposal.status != "pending":
+        raise HTTPException(status_code=400, detail=f"Proposal is {proposal.status}")
+
+    slo_id = str(ULID())
+    slo = SloDefinition(
+        id=slo_id,
+        name=f"{proposal.service_name}-{proposal.slo_type.value}-{proposal.operation_name}",
+        service_name=proposal.service_name,
+        operation_name=proposal.operation_name,
+        slo_type=SloType(proposal.slo_type),
+        target=proposal.proposed_target,
+        window_days=30,
+        created_at=datetime.now(timezone.utc),
+        created_by=proposal.agent_id,
+    )
+    await storage.save_slo(slo)
+
+    budget = SloBudget(
+        slo_id=slo_id,
+        budget_remaining=1.0,
+        burn_rate=0.0,
+    )
+    await storage.save_slo_budget(budget)
+
+    proposal.status = "approved"
+    await storage.save_slo_proposal(proposal)
+
+    return {"data": slo.model_dump(), "error": None}
+
+
+@router.post(
+    "/proposals/{proposal_id}/reject",
+    response_model=dict,
+    summary="Reject an SLO proposal",
+    description="Reject a pending SLO proposal with an optional reason.",
+)
+async def reject_proposal(
+    proposal_id: str, body: RejectProposalBody | None = None
+) -> dict:
+    proposal = await storage.get_slo_proposal(proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    if proposal.status != "pending":
+        raise HTTPException(status_code=400, detail=f"Proposal is {proposal.status}")
+
+    proposal.status = "rejected"
+    if body and body.reason:
+        proposal.reasoning = f"{proposal.reasoning}\n\n[REJECTED] {body.reason}"
+    await storage.save_slo_proposal(proposal)
+    return {"data": {"status": "rejected", "proposal_id": proposal_id}, "error": None}
+
+
+@router.patch(
+    "/proposals/{proposal_id}",
+    response_model=dict,
+    summary="Update an SLO proposal",
+    description="Modify the proposed target of a pending SLO proposal before accepting.",
+)
+async def update_proposal(proposal_id: str, body: UpdateProposalBody) -> dict:
+    proposal = await storage.get_slo_proposal(proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    if proposal.status != "pending":
+        raise HTTPException(
+            status_code=400, detail=f"Cannot edit {proposal.status} proposal"
+        )
+
+    proposal.proposed_target = body.proposed_target
+    # Recalculate headroom
+    if proposal.observed_baseline > 0:
+        if proposal.slo_type == SloType.AVAILABILITY:
+            proposal.headroom_pct = round(
+                ((proposal.observed_baseline - body.proposed_target)
+                 / proposal.observed_baseline) * 100,
+                1,
+            )
+        else:
+            proposal.headroom_pct = round(
+                ((body.proposed_target - proposal.observed_baseline)
+                 / proposal.observed_baseline) * 100,
+                1,
+            )
+    await storage.save_slo_proposal(proposal)
+    return {"data": proposal.model_dump(), "error": None}
+
+
+@router.post(
+    "/proposals/accept-all",
+    response_model=dict,
+    summary="Accept all pending proposals",
+    description="Bulk-accept all pending SLO proposals, creating active SLOs "
+    "with initial budgets. Skips duplicate (service, operation, type) combinations.",
+)
+async def accept_all_proposals() -> dict:
+    proposals = await storage.list_slo_proposals("pending")
+    created = 0
+    skipped = 0
+    seen: set[str] = set()
+
+    for proposal in proposals:
+        key = f"{proposal.service_name}/{proposal.operation_name}/{proposal.slo_type.value}"
+        if key in seen:
+            proposal.status = "approved"
+            await storage.save_slo_proposal(proposal)
+            skipped += 1
+            continue
+        seen.add(key)
+
+        slo_id = str(ULID())
+        slo = SloDefinition(
+            id=slo_id,
+            name=f"{proposal.service_name}-{proposal.slo_type.value}-{proposal.operation_name}",
+            service_name=proposal.service_name,
+            operation_name=proposal.operation_name,
+            slo_type=SloType(proposal.slo_type),
+            target=proposal.proposed_target,
+            window_days=30,
+            created_at=datetime.now(timezone.utc),
+            created_by=proposal.agent_id,
+        )
+        await storage.save_slo(slo)
+
+        budget = SloBudget(
+            slo_id=slo_id,
+            budget_remaining=1.0,
+            burn_rate=0.0,
+        )
+        await storage.save_slo_budget(budget)
+
+        proposal.status = "approved"
+        await storage.save_slo_proposal(proposal)
+        created += 1
+
+    return {"data": {"created": created, "skipped_duplicates": skipped}, "error": None}
+
+
+@router.get(
+    "/proposals",
+    response_model=SloProposalListResponse,
+    summary="List SLO proposals",
+    description="Return a paginated list of SLO proposals generated by agents, "
+    "optionally filtered by approval status.",
+)
+async def list_proposals(
+    status: str | None = None,
+    pagination: PaginationParams = Depends(),
+) -> dict:
+    total = await storage.count_slo_proposals(status=status)
+    proposals = await storage.list_slo_proposals(
+        status,
+        limit=pagination.limit,
+        offset=pagination.offset,
+        sort_by=pagination.sort_by,
+        sort_order=pagination.sort_order,
+    )
+    return PaginatedResponse(
+        data=[p.model_dump() for p in proposals],
+        meta=PaginationMeta(
+            total=total,
+            limit=pagination.limit,
+            offset=pagination.offset,
+            has_more=(pagination.offset + pagination.limit) < total,
+        ),
+    ).model_dump()
+
+
+# ── T5: Status History Endpoint ──
+
+
+VALID_PERIODS = {"7d": 7, "28d": 28, "30d": 30, "90d": 90}
+
+
+@router.get(
+    "/{slo_id}/status-history",
+    summary="Get SLO status history",
+    description="Return status segments and summary for an SLO over a time period.",
+)
+async def get_status_history(
+    slo_id: str,
+    period: str = "30d",
+) -> dict:
+    if period not in VALID_PERIODS:
+        raise HTTPException(status_code=400, detail=f"Invalid period: {period}. Valid: {list(VALID_PERIODS.keys())}")
+
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+
+    period_days = VALID_PERIODS[period]
+    # Fetch historical SLI data points from memory
+    from agenttel_server.agents.memory import AgentMemory
+    memory = AgentMemory("slo-agent")
+    history_key = f"baseline_history_{slo.service_name}||{slo.operation_name or ''}"
+    sli_data = memory.get(history_key, [])
+    if not isinstance(sli_data, list):
+        sli_data = []
+
+    result = compute_status_history(slo, sli_data, period_days)
+    return {"data": result.model_dump(), "error": None, "meta": {"timestamp": datetime.now(timezone.utc).isoformat()}}
+
+
+# ── T6: PATCH SLO Target Endpoint ──
+
+
+@router.patch(
+    "/{slo_id}",
+    summary="Update SLO target",
+    description="Update an SLO target with impact forecast and audit trail.",
+)
+async def patch_slo_target(
+    slo_id: str,
+    body: SloTargetUpdate,
+) -> dict:
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+
+    # Validation
+    if slo.slo_type == SloType.AVAILABILITY:
+        if body.target < 0.9 or body.target > 0.99999:
+            raise HTTPException(status_code=422, detail="Availability target must be between 0.9 and 0.99999")
+    else:
+        if body.target <= 0:
+            raise HTTPException(status_code=422, detail="Latency target must be positive")
+
+    if body.window_days is not None and body.window_days not in (7, 28, 30, 90):
+        raise HTTPException(status_code=422, detail="window_days must be one of: 7, 28, 30, 90")
+
+    previous_target = slo.target
+
+    # Get burn history for impact forecast
+    from agenttel_server.agents.memory import AgentMemory
+    memory = AgentMemory("slo-agent")
+    burn_history = memory.get(f"burn_history_{slo.id}", [])
+    if not isinstance(burn_history, list):
+        burn_history = []
+
+    impact = forecast_target_impact(slo, body.target, burn_history)
+
+    # Apply update
+    slo.target = body.target
+    if body.window_days is not None:
+        slo.window_days = body.window_days
+    await storage.save_slo(slo)
+
+    # Recalculate budget
+    metrics = await storage.get_metrics(slo.service_name, slo.operation_name or "")
+    if metrics:
+        budget = compute_budget(slo, metrics, burn_history=burn_history)
+        await storage.save_slo_budget(budget)
+
+    # Audit
+    await audit_logger.log_action(
+        agent_id="user",
+        action_type="slo_target_edited",
+        description=f"SLO {slo.name} target changed from {previous_target} to {body.target}: {body.reason}",
+        input_data={"slo_id": slo_id, "previous_target": previous_target, "new_target": body.target, "reason": body.reason},
+        status="executed",
+    )
+
+    # Update memory
+    await memory.set(f"target_history_{slo_id}", {
+        "previous": previous_target,
+        "new": body.target,
+        "reason": body.reason,
+        "timestamp": datetime.now(timezone.utc).isoformat(),
+    })
+
+    # Publish SLO_TARGET_CHANGED event for Error Budget Agent
+    try:
+        from agenttel_server.agents.coordinator import coordinator
+        from agenttel_server.models.events import AgentEvent, EventType
+
+        await coordinator.publish_event(AgentEvent(
+            event_type=EventType.SLO_TARGET_CHANGED,
+            source_agent="user",
+            data={
+                "slo_id": slo_id,
+                "service": slo.service_name,
+                "previous_target": previous_target,
+                "new_target": body.target,
+                "reason": body.reason or "Target updated via API",
+            },
+        ))
+    except Exception:
+        logger.warning("Failed to publish SLO_TARGET_CHANGED event", exc_info=True)
+
+    return {
+        "data": {
+            "slo": slo.model_dump(),
+            "previous_target": previous_target,
+            "impact_forecast": impact,
+        },
+        "error": None,
+    }
+
+
+# ── T7: Correction Window Endpoints ──
+
+
+# In-memory correction window store (until we have a DB table)
+_correction_windows: dict[str, list[CorrectionWindow]] = {}
+
+
+@router.post(
+    "/{slo_id}/correction-windows",
+    status_code=201,
+    summary="Create correction window",
+    description="Create a correction window for an SLO, excluding a time range from budget calculations.",
+)
+async def create_correction_window(
+    slo_id: str,
+    body: CorrectionWindowCreate,
+) -> dict:
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+
+    # Validation
+    if body.end <= body.start:
+        raise HTTPException(status_code=422, detail="end must be after start")
+
+    duration = (body.end - body.start).total_seconds()
+    if duration < 60:
+        raise HTTPException(status_code=422, detail="Duration must be at least 1 minute")
+    if duration > 7 * 24 * 3600:
+        raise HTTPException(status_code=422, detail="Duration must be at most 7 days")
+
+    now = datetime.now(timezone.utc)
+    if body.start < now - timedelta(days=90):
+        raise HTTPException(status_code=422, detail="start cannot be more than 90 days in the past")
+
+    # Check overlap
+    existing = _correction_windows.get(slo_id, [])
+    for cw in existing:
+        if body.start < cw.end and body.end > cw.start:
+            raise HTTPException(status_code=422, detail="Overlaps with existing correction window")
+
+    window = CorrectionWindow(
+        id=str(ULID()),
+        slo_id=slo_id,
+        start=body.start,
+        end=body.end,
+        reason=body.reason,
+        created_by="manual",
+    )
+    _correction_windows.setdefault(slo_id, []).append(window)
+
+    # Recalculate budget excluding correction windows
+    metrics = await storage.get_metrics(slo.service_name, slo.operation_name or "")
+    if metrics:
+        from agenttel_server.agents.memory import AgentMemory
+        memory = AgentMemory("slo-agent")
+        burn_history = memory.get(f"burn_history_{slo.id}", [])
+        if not isinstance(burn_history, list):
+            burn_history = []
+        budget = compute_budget(
+            slo, metrics, burn_history=burn_history,
+            correction_windows=_correction_windows.get(slo_id),
+        )
+        await storage.save_slo_budget(budget)
+
+    # Audit
+    await audit_logger.log_action(
+        agent_id="user",
+        action_type="correction_window_created",
+        description=f"Correction window for SLO {slo.name}: {body.reason}",
+        input_data={"slo_id": slo_id, "start": body.start.isoformat(), "end": body.end.isoformat(), "reason": body.reason},
+        status="executed",
+    )
+
+    return {"data": window.model_dump(), "error": None}
+
+
+@router.get(
+    "/{slo_id}/correction-windows",
+    summary="List correction windows",
+    description="List correction windows for an SLO.",
+)
+async def list_correction_windows(
+    slo_id: str,
+    period: str = "30d",
+) -> dict:
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+
+    days = VALID_PERIODS.get(period, 30)
+    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
+    windows = [
+        cw for cw in _correction_windows.get(slo_id, [])
+        if cw.end >= cutoff
+    ]
+    return {"data": [w.model_dump() for w in windows], "error": None}
+
+
+# ── T8: Composite SLO & Insights & Analyze Endpoints ──
+
+
+class CompositeCreateBody(BaseModel):
+    """Body for creating a composite SLO (id/created_at/created_by auto-generated)."""
+
+    name: str = Field(..., min_length=3, max_length=200)
+    service_name: str
+    description: str = ""
+    child_slis: list[dict] = Field(..., min_length=2, max_length=10)
+    window_days: int = 30
+
+
+# In-memory composite store
+_composite_slos: list[CompositeSloDef] = []
+
+
+@router.post(
+    "/composite",
+    status_code=201,
+    summary="Create composite SLO",
+    description="Create a composite SLO that aggregates multiple child SLOs.",
+)
+async def create_composite_slo(body: CompositeCreateBody) -> dict:
+    from agenttel_server.models.slo import CompositeChildSli
+
+    # Parse children
+    children: list[CompositeChildSli] = []
+    seen_ids: set[str] = set()
+    for child_data in body.child_slis:
+        child = CompositeChildSli(**child_data)
+        if child.slo_id in seen_ids:
+            raise HTTPException(status_code=422, detail=f"Duplicate child slo_id: {child.slo_id}")
+        seen_ids.add(child.slo_id)
+        children.append(child)
+
+    # Validate weights sum to 1.0
+    weight_sum = sum(c.weight for c in children)
+    if abs(weight_sum - 1.0) > 0.001:
+        raise HTTPException(status_code=422, detail=f"Weights must sum to 1.0 (got {weight_sum:.4f})")
+
+    # Validate window_days
+    if body.window_days not in (7, 28, 30, 90):
+        raise HTTPException(status_code=422, detail="window_days must be one of: 7, 28, 30, 90")
+
+    # Validate all child SLOs exist and belong to same service
+    services_found: set[str] = set()
+    for child in children:
+        slo = await storage.get_slo(child.slo_id)
+        if slo is None:
+            raise HTTPException(status_code=422, detail=f"Child SLO {child.slo_id} not found")
+        services_found.add(slo.service_name)
+
+    if len(services_found) > 1:
+        raise HTTPException(status_code=422, detail="All child SLOs must belong to the same service")
+
+    composite = CompositeSloDef(
+        id=str(ULID()),
+        name=body.name,
+        service_name=body.service_name,
+        description=body.description,
+        child_slis=children,
+        window_days=body.window_days,
+    )
+    _composite_slos.append(composite)
+
+    # Compute initial composite budget
+    child_budgets: dict[str, SloBudget] = {}
+    for child in children:
+        budget = await storage.get_slo_budget(child.slo_id)
+        if budget:
+            child_budgets[child.slo_id] = budget
+
+    comp_budget = compute_composite_budget(composite, child_budgets)
+
+    return {
+        "data": {
+            "composite": composite.model_dump(),
+            "budget": comp_budget.model_dump(),
+        },
+        "error": None,
+    }

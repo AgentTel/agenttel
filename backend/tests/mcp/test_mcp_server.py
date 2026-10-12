@@ -10,9 +10,9 @@ import json
 import pytest
 from pydantic import BaseModel
 
-from app.agents.capabilities import capability_registry
-from app.mcp.server import McpJsonRpcHandler
-from app.models.capabilities import AgentTool, ToolCallContext
+from agenttel_server.agents.capabilities import capability_registry
+from agenttel_server.mcp.server import McpJsonRpcHandler
+from agenttel_server.models.capabilities import AgentTool, ToolCallContext
 
 # ---------------------------------------------------------------------------
 # Mock tool models and handler

@@ -11,13 +11,13 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from app.core.dispatchers.base import BaseDispatcher
-from app.core.dispatchers.email import EmailDispatcher
-from app.core.dispatchers.slack import SlackDispatcher
-from app.core.dispatchers.webhook import WebhookDispatcher
-from app.core.notifications import NotificationService
-from app.data.storage import storage
-from app.models.notification import NotificationChannel
+from agenttel_server.core.dispatchers.base import BaseDispatcher
+from agenttel_server.core.dispatchers.email import EmailDispatcher
+from agenttel_server.core.dispatchers.slack import SlackDispatcher
+from agenttel_server.core.dispatchers.webhook import WebhookDispatcher
+from agenttel_server.core.notifications import NotificationService
+from agenttel_server.data.storage import storage
+from agenttel_server.models.notification import NotificationChannel
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -70,7 +70,7 @@ class TestSlackDispatcher:
     async def test_successful_webhook_call(self, dispatcher: SlackDispatcher):
         channel = _make_channel(config={"webhook_url": "https://hooks.slack.com/services/T/B/X"})
 
-        with patch("app.core.dispatchers.slack.httpx.AsyncClient") as mock_cls:
+        with patch("agenttel_server.core.dispatchers.slack.httpx.AsyncClient") as mock_cls:
             mock_client = AsyncMock()
             mock_client.post.return_value = _ok_response()
             mock_client.__aenter__ = AsyncMock(return_value=mock_client)
@@ -91,7 +91,7 @@ class TestSlackDispatcher:
     async def test_webhook_returns_500(self, dispatcher: SlackDispatcher):
         channel = _make_channel(config={"webhook_url": "https://hooks.slack.com/services/T/B/X"})
 
-        with patch("app.core.dispatchers.slack.httpx.AsyncClient") as mock_cls:
+        with patch("agenttel_server.core.dispatchers.slack.httpx.AsyncClient") as mock_cls:
             mock_client = AsyncMock()
             mock_client.post.return_value = _error_response(500)
             mock_client.__aenter__ = AsyncMock(return_value=mock_client)
@@ -112,7 +112,7 @@ class TestSlackDispatcher:
     async def test_network_timeout(self, dispatcher: SlackDispatcher):
         channel = _make_channel(config={"webhook_url": "https://hooks.slack.com/services/T/B/X"})
 
-        with patch("app.core.dispatchers.slack.httpx.AsyncClient") as mock_cls:
+        with patch("agenttel_server.core.dispatchers.slack.httpx.AsyncClient") as mock_cls:
             mock_client = AsyncMock()
             mock_client.post.side_effect = httpx.TimeoutException("timed out")
             mock_client.__aenter__ = AsyncMock(return_value=mock_client)
@@ -142,7 +142,7 @@ class TestWebhookDispatcher:
             config={"url": "https://example.com/hook"},
         )
 
-        with patch("app.core.dispatchers.webhook.httpx.AsyncClient") as mock_cls:
+        with patch("agenttel_server.core.dispatchers.webhook.httpx.AsyncClient") as mock_cls:
             mock_client = AsyncMock()
             mock_client.post.return_value = _ok_response()
             mock_client.__aenter__ = AsyncMock(return_value=mock_client)
@@ -166,7 +166,7 @@ class TestWebhookDispatcher:
             config={"url": "https://example.com/hook", "secret": "my-secret"},
         )
 
-        with patch("app.core.dispatchers.webhook.httpx.AsyncClient") as mock_cls:
+        with patch("agenttel_server.core.dispatchers.webhook.httpx.AsyncClient") as mock_cls:
             mock_client = AsyncMock()
             mock_client.post.return_value = _ok_response()
             mock_client.__aenter__ = AsyncMock(return_value=mock_client)
@@ -193,7 +193,7 @@ class TestWebhookDispatcher:
             config={"url": "https://example.com/hook"},
         )
 
-        with patch("app.core.dispatchers.webhook.httpx.AsyncClient") as mock_cls:
+        with patch("agenttel_server.core.dispatchers.webhook.httpx.AsyncClient") as mock_cls:
             mock_client = AsyncMock()
             mock_client.post.side_effect = httpx.TimeoutException("timed out")
             mock_client.__aenter__ = AsyncMock(return_value=mock_client)
@@ -237,7 +237,7 @@ class TestEmailDispatcher:
             },
         )
 
-        with patch("app.core.dispatchers.email.smtplib.SMTP") as mock_smtp_cls:
+        with patch("agenttel_server.core.dispatchers.email.smtplib.SMTP") as mock_smtp_cls:
             mock_server = MagicMock()
             mock_smtp_cls.return_value.__enter__ = MagicMock(return_value=mock_server)
             mock_smtp_cls.return_value.__exit__ = MagicMock(return_value=False)
@@ -260,7 +260,7 @@ class TestEmailDispatcher:
             config={"smtp_host": "bad-host", "smtp_port": 587, "use_tls": False},
         )
 
-        with patch("app.core.dispatchers.email.smtplib.SMTP") as mock_smtp_cls:
+        with patch("agenttel_server.core.dispatchers.email.smtplib.SMTP") as mock_smtp_cls:
             mock_smtp_cls.side_effect = smtplib.SMTPConnectError(421, b"Connection refused")
 
             result = await dispatcher.dispatch(
@@ -280,7 +280,7 @@ class TestEmailDispatcher:
             },
         )
 
-        with patch("app.core.dispatchers.email.smtplib.SMTP") as mock_smtp_cls:
+        with patch("agenttel_server.core.dispatchers.email.smtplib.SMTP") as mock_smtp_cls:
             mock_server = MagicMock()
             mock_smtp_cls.return_value.__enter__ = MagicMock(return_value=mock_server)
             mock_smtp_cls.return_value.__exit__ = MagicMock(return_value=False)
@@ -303,7 +303,7 @@ class TestEmailDispatcher:
             },
         )
 
-        with patch("app.core.dispatchers.email.smtplib.SMTP") as mock_smtp_cls:
+        with patch("agenttel_server.core.dispatchers.email.smtplib.SMTP") as mock_smtp_cls:
             mock_server = MagicMock()
             mock_smtp_cls.return_value.__enter__ = MagicMock(return_value=mock_server)
             mock_smtp_cls.return_value.__exit__ = MagicMock(return_value=False)
@@ -338,7 +338,7 @@ class TestBaseDispatcherRetry:
         d = _FlakyDispatcher()
         channel = _make_channel()
 
-        with patch("app.core.dispatchers.base.asyncio.sleep", new_callable=AsyncMock):
+        with patch("agenttel_server.core.dispatchers.base.asyncio.sleep", new_callable=AsyncMock):
             result = await d.dispatch_with_retry(channel, "r", "s", "b", max_retries=3)
 
         assert result is True
@@ -358,7 +358,7 @@ class TestBaseDispatcherRetry:
         d = _AlwaysFail()
         channel = _make_channel()
 
-        with patch("app.core.dispatchers.base.asyncio.sleep", new_callable=AsyncMock):
+        with patch("agenttel_server.core.dispatchers.base.asyncio.sleep", new_callable=AsyncMock):
             result = await d.dispatch_with_retry(channel, "r", "s", "b", max_retries=3)
 
         assert result is False
@@ -380,7 +380,7 @@ class TestBaseDispatcherRetry:
         d = _ExplodeThenSucceed()
         channel = _make_channel()
 
-        with patch("app.core.dispatchers.base.asyncio.sleep", new_callable=AsyncMock):
+        with patch("agenttel_server.core.dispatchers.base.asyncio.sleep", new_callable=AsyncMock):
             result = await d.dispatch_with_retry(channel, "r", "s", "b", max_retries=3)
 
         assert result is True

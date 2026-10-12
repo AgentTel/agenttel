@@ -1,4 +1,4 @@
-"""Tests for the external MCP server management API (app/api/mcp_servers.py).
+"""Tests for the external MCP server management API (agenttel_server/api/mcp_servers.py).
 
 Validates POST /api/mcp/servers, GET /api/mcp/servers,
 DELETE /api/mcp/servers/{name}, and POST /api/mcp/servers/{name}/rediscover
@@ -14,8 +14,8 @@ import httpx
 import pytest
 from fastapi import FastAPI
 
-from app.api.mcp_servers import router
-from app.mcp.models import (
+from agenttel_server.api.mcp_servers import router
+from agenttel_server.mcp.models import (
     ExternalMcpServer,
     ExternalMcpServerStatus,
     McpToolSchema,
@@ -78,7 +78,7 @@ def _make_tool_schemas() -> list[McpToolSchema]:
     ]
 
 
-CONNECTOR_PATH = "app.api.mcp_servers.external_agent_connector"
+CONNECTOR_PATH = "agenttel_server.api.mcp_servers.external_agent_connector"
 
 
 # ---------------------------------------------------------------------------

@@ -1,0 +1,227 @@
+"""Notification channels and history CRUD repository."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+from agenttel_server.models.notification import NotificationChannel, NotificationRecord
+
+# Allowed sort columns -- used to prevent SQL injection
+_CHANNEL_SORT_COLUMNS = {"id", "channel_type", "enabled", "created_at"}
+_HISTORY_SORT_COLUMNS = {"id", "channel_type", "recipient", "status", "created_at"}
+
+
+def _order_clause(
+    allowed: set[str],
+    sort_by: str | None,
+    sort_order: str,
+    default_sort: str,
+) -> str:
+    if sort_by and sort_by in allowed:
+        direction = "ASC" if sort_order.lower() == "asc" else "DESC"
+        return f"ORDER BY {sort_by} {direction}"
+    return f"ORDER BY {default_sort}"
+
+
+class NotificationRepository:
+    """Notification channel and history CRUD operations."""
+
+    # ------------------------------------------------------------------
+    # Notification channels
+    # ------------------------------------------------------------------
+
+    async def save_channel(
+        self, db: Any, tenant_id: str, channel: NotificationChannel
+    ) -> None:
+        await db.execute(
+            """INSERT INTO notification_channels
+                 (id, tenant_id, channel_type, enabled, config, created_at)
+               VALUES (?, ?, ?, ?, ?, ?)
+               ON CONFLICT(id) DO UPDATE SET
+                 channel_type=excluded.channel_type,
+                 enabled=excluded.enabled,
+                 config=excluded.config""",
+            (
+                channel.id,
+                tenant_id,
+                channel.channel_type,
+                1 if channel.enabled else 0,
+                json.dumps(channel.config),
+                channel.created_at,
+            ),
+        )
+        await db.commit()
+
+    async def list_channels(
+        self,
+        db: Any,
+        tenant_id: str,
+        *,
+        channel_type: str | None = None,
+        enabled: bool | None = None,
+        limit: int | None = None,
+        offset: int = 0,
+        sort_by: str | None = None,
+        sort_order: str = "desc",
+    ) -> list[NotificationChannel]:
+        where_parts: list[str] = ["tenant_id = ?"]
+        params: list[object] = [tenant_id]
+        if channel_type:
+            where_parts.append("channel_type = ?")
+            params.append(channel_type)
+        if enabled is not None:
+            where_parts.append("enabled = ?")
+            params.append(1 if enabled else 0)
+        where_clause = "WHERE " + " AND ".join(where_parts)
+        order = _order_clause(
+            _CHANNEL_SORT_COLUMNS, sort_by, sort_order, "created_at ASC"
+        )
+        sql = f"SELECT * FROM notification_channels {where_clause} {order}"
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
+        async with db.execute(sql, params) as cur:
+            rows = await cur.fetchall()
+        return [self._row_to_channel(r) for r in rows]
+
+    async def count_channels(
+        self,
+        db: Any,
+        tenant_id: str,
+        *,
+        channel_type: str | None = None,
+        enabled: bool | None = None,
+    ) -> int:
+        where_parts: list[str] = ["tenant_id = ?"]
+        params: list[object] = [tenant_id]
+        if channel_type:
+            where_parts.append("channel_type = ?")
+            params.append(channel_type)
+        if enabled is not None:
+            where_parts.append("enabled = ?")
+            params.append(1 if enabled else 0)
+        where_clause = "WHERE " + " AND ".join(where_parts)
+        sql = f"SELECT COUNT(*) FROM notification_channels {where_clause}"
+        async with db.execute(sql, params) as cur:
+            row = await cur.fetchone()
+        return row[0] if row else 0
+
+    async def get_channel(
+        self, db: Any, tenant_id: str, channel_id: str
+    ) -> NotificationChannel | None:
+        async with db.execute(
+            "SELECT * FROM notification_channels WHERE tenant_id = ? AND id = ?", (tenant_id, channel_id)
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            return None
+        return self._row_to_channel(row)
+
+    async def delete_channel(
+        self, db: Any, tenant_id: str, channel_id: str
+    ) -> bool:
+        async with db.execute(
+            "DELETE FROM notification_channels WHERE tenant_id = ? AND id = ?", (tenant_id, channel_id)
+        ) as cur:
+            deleted = cur.rowcount > 0
+        await db.commit()
+        return deleted
+
+    def _row_to_channel(self, r: Any) -> NotificationChannel:
+        return NotificationChannel(
+            id=r["id"],
+            channel_type=r["channel_type"],
+            enabled=bool(r["enabled"]),
+            config=json.loads(r["config"]),
+            created_at=r["created_at"],
+        )
+
+    # ------------------------------------------------------------------
+    # Notification history
+    # ------------------------------------------------------------------
+
+    async def save_notification(
+        self, db: Any, tenant_id: str, record: NotificationRecord
+    ) -> None:
+        await db.execute(
+            """INSERT INTO notification_history
+                 (id, tenant_id, channel_type, recipient, subject, body, status, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                record.id,
+                tenant_id,
+                record.channel_type,
+                record.recipient,
+                record.subject,
+                record.body,
+                record.status,
+                record.created_at,
+            ),
+        )
+        await db.commit()
+
+    async def list_notifications(
+        self,
+        db: Any,
+        tenant_id: str,
+        *,
+        limit: int | None = 50,
+        offset: int = 0,
+        channel_type: str | None = None,
+        status: str | None = None,
+        sort_by: str | None = None,
+        sort_order: str = "desc",
+    ) -> list[NotificationRecord]:
+        where_parts: list[str] = ["tenant_id = ?"]
+        params: list[object] = [tenant_id]
+        if channel_type:
+            where_parts.append("channel_type = ?")
+            params.append(channel_type)
+        if status:
+            where_parts.append("status = ?")
+            params.append(status)
+        where_clause = "WHERE " + " AND ".join(where_parts)
+        order = _order_clause(
+            _HISTORY_SORT_COLUMNS, sort_by, sort_order, "created_at DESC"
+        )
+        sql = f"SELECT * FROM notification_history {where_clause} {order}"
+        if limit is not None:
+            sql += " LIMIT ? OFFSET ?"
+            params.extend([limit, offset])
+        async with db.execute(sql, params) as cur:
+            rows = await cur.fetchall()
+        return [self._row_to_notification(r) for r in rows]
+
+    async def count_notifications(
+        self,
+        db: Any,
+        tenant_id: str,
+        *,
+        channel_type: str | None = None,
+        status: str | None = None,
+    ) -> int:
+        where_parts: list[str] = ["tenant_id = ?"]
+        params: list[object] = [tenant_id]
+        if channel_type:
+            where_parts.append("channel_type = ?")
+            params.append(channel_type)
+        if status:
+            where_parts.append("status = ?")
+            params.append(status)
+        where_clause = "WHERE " + " AND ".join(where_parts)
+        sql = f"SELECT COUNT(*) FROM notification_history {where_clause}"
+        async with db.execute(sql, params) as cur:
+            row = await cur.fetchone()
+        return row[0] if row else 0
+
+    def _row_to_notification(self, r: Any) -> NotificationRecord:
+        return NotificationRecord(
+            id=r["id"],
+            channel_type=r["channel_type"],
+            recipient=r["recipient"],
+            subject=r["subject"],
+            body=r["body"],
+            status=r["status"],
+            created_at=r["created_at"],
+        )

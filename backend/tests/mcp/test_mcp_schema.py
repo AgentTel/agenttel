@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from pydantic import BaseModel, Field
 
-from app.models.capabilities import AgentTool, ToolCallContext
+from agenttel_server.models.capabilities import AgentTool, ToolCallContext
 
 # ---------------------------------------------------------------------------
 # Helper models and handler

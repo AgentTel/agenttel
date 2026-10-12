@@ -1,4 +1,4 @@
-"""Tests for the FastAPI MCP router (app/mcp/router.py).
+"""Tests for the FastAPI MCP router (agenttel_server/mcp/router.py).
 
 Validates JSON-RPC 2.0 endpoints (POST /mcp), documentation (GET /mcp/docs),
 and health check (GET /mcp/health) using httpx.AsyncClient against a test app
@@ -13,9 +13,9 @@ import pytest
 from fastapi import FastAPI
 from pydantic import BaseModel, Field
 
-from app.agents.capabilities import capability_registry
-from app.mcp.router import router as mcp_router
-from app.models.capabilities import AgentTool, ToolCallContext
+from agenttel_server.agents.capabilities import capability_registry
+from agenttel_server.mcp.router import router as mcp_router
+from agenttel_server.models.capabilities import AgentTool, ToolCallContext
 
 # ---------------------------------------------------------------------------
 # Test app — mounts the MCP router directly (no settings gate)

@@ -17,14 +17,14 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.platform.storage import StorageProxy
-from app.platform.storage.connection import (
+from agenttel_server.platform.storage import StorageProxy
+from agenttel_server.platform.storage.connection import (
     AsyncpgPoolWrapper,
     _CursorResult,
     _DualResult,
     _normalize_sql,
 )
-from app.platform.storage.repositories.services import ServiceRepository, _escape_like
+from agenttel_server.platform.storage.repositories.services import ServiceRepository, _escape_like
 
 # ---------------------------------------------------------------------------
 # _normalize_sql — placeholder conversion

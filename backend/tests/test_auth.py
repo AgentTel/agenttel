@@ -18,11 +18,11 @@ from __future__ import annotations
 import pytest
 from httpx import ASGITransport, AsyncClient
 
-from app.api.auth import router as auth_router
-from app.auth.jwt import JWTManager
-from app.auth.storage import auth_storage
-from app.data.storage import storage
-from app.main import app
+from agenttel_server.api.auth import router as auth_router
+from agenttel_server.auth.jwt import JWTManager
+from agenttel_server.auth.storage import auth_storage
+from agenttel_server.data.storage import storage
+from agenttel_server.main import app
 
 # Register the auth router on the shared app instance (main.py doesn't
 # include it yet — the integrator will wire it later).  We guard against
@@ -44,7 +44,7 @@ if not any(getattr(r, "path", "").startswith(_AUTH_PREFIX) for r in app.routes):
 @pytest.fixture
 def enable_auth():
     """Temporarily enable authentication for a test."""
-    from app.config import settings
+    from agenttel_server.config import settings
 
     original = settings.auth_enabled
     settings.auth_enabled = True
@@ -54,7 +54,7 @@ def enable_auth():
 
 @pytest.fixture
 def jwt_manager() -> JWTManager:
-    from app.config import settings
+    from agenttel_server.config import settings
 
     return JWTManager(
         secret_key=settings.jwt_secret_key,
@@ -570,7 +570,7 @@ async def test_api_key_delete_nonexistent_404(auth_client: AsyncClient, admin_to
 @pytest.mark.asyncio
 async def test_auth_disabled_mode_returns_admin(auth_client: AsyncClient):
     """When auth_enabled=False (default), /me returns the synthetic admin."""
-    from app.config import settings
+    from agenttel_server.config import settings
 
     assert settings.auth_enabled is False  # default
 

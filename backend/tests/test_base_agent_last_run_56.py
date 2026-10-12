@@ -22,8 +22,8 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from app.agents.base import BaseAgent
-from app.models.agent import AgentAction, AgentStatus
+from agenttel_server.agents.base import BaseAgent
+from agenttel_server.models.agent import AgentAction, AgentStatus
 
 pytestmark = pytest.mark.asyncio
 

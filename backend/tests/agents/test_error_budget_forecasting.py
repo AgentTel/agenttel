@@ -1,7 +1,7 @@
 """Tests for error budget forecasting and attribution treemap."""
 
-from app.agents.error_budget.attribution import build_attribution_treemap
-from app.agents.error_budget.forecasting import (
+from agenttel_server.agents.error_budget.attribution import build_attribution_treemap
+from agenttel_server.agents.error_budget.forecasting import (
     compute_what_if_scenario,
     forecast_exhaustion_with_confidence,
 )

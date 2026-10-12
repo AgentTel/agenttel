@@ -8,15 +8,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.llm.base import LLMResponse
-from app.llm.resilience import (
+from agenttel_server.llm.base import LLMResponse
+from agenttel_server.llm.resilience import (
     CircuitBreaker,
     CircuitBreakerOpenError,
     CircuitState,
     ResilienceConfig,
     ResilientLLMProvider,
 )
-from app.llm.validation import LLMResponseValidator
+from agenttel_server.llm.validation import LLMResponseValidator
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -226,7 +226,7 @@ class TestResilientLLMProviderComplete:
 
     @pytest.mark.asyncio
     async def test_circuit_breaker_rejects_when_open(self):
-        from app.platform.llm.killswitch import LLMDisabledError
+        from agenttel_server.platform.llm.killswitch import LLMDisabledError
 
         provider = _mock_provider(side_effect=RuntimeError("fail"))
         config = _fast_config(circuit_breaker_threshold=2, max_retries=2)
@@ -242,7 +242,7 @@ class TestResilientLLMProviderComplete:
 
     @pytest.mark.asyncio
     async def test_circuit_breaker_half_open_closes_on_success(self):
-        from app.platform.llm.killswitch import get_killswitch
+        from agenttel_server.platform.llm.killswitch import get_killswitch
 
         call_count = 0
 

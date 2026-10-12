@@ -11,17 +11,17 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.agents.error_budget.attribution import (
+from agenttel_server.agents.error_budget.attribution import (
     attribute_burn_to_operations,
     correlate_burn_with_deploys,
     correlate_burn_with_incidents,
 )
-from app.agents.error_budget.forecasting import (
+from agenttel_server.agents.error_budget.forecasting import (
     compute_recovery_scenario,
     detect_burn_trend,
     forecast_exhaustion,
 )
-from app.agents.error_budget.policy import (
+from agenttel_server.agents.error_budget.policy import (
     DEPLOYMENT_POLICIES,
     compute_dependency_freeze_impact,
     evaluate_exception_request,
@@ -513,7 +513,7 @@ class TestHeuristicAnalysisWithForecasting:
     """Verify that heuristic_analysis (fallback) now includes forecast data."""
 
     def test_red_zone_includes_critical_forecast_in_recommendation(self):
-        from app.agents.error_budget.agent import ErrorBudgetAgent
+        from agenttel_server.agents.error_budget.agent import ErrorBudgetAgent
 
         agent = ErrorBudgetAgent()
         summaries = [
@@ -537,7 +537,7 @@ class TestHeuristicAnalysisWithForecasting:
         assert "CRITICAL" in assessment["deployment_recommendation"]
 
     def test_green_zone_no_critical_warning(self):
-        from app.agents.error_budget.agent import ErrorBudgetAgent
+        from agenttel_server.agents.error_budget.agent import ErrorBudgetAgent
 
         agent = ErrorBudgetAgent()
         summaries = [

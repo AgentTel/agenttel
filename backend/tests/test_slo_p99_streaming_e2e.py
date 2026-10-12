@@ -12,14 +12,14 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.agents.slo.agent import SloAgent
-from app.data.storage import storage
-from app.models.slo import SloDefinition, SloType
-from app.platform.context import get_tenant_id
-from app.platform.redis_client import redis_client
-from app.platform.telemetry.ingestion import telemetry_ingestion
-from app.platform.telemetry.sketch_aggregator import sketch_aggregator
-from app.platform.telemetry.sketches import sketch_store
+from agenttel_server.agents.slo.agent import SloAgent
+from agenttel_server.data.storage import storage
+from agenttel_server.models.slo import SloDefinition, SloType
+from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.redis_client import redis_client
+from agenttel_server.platform.telemetry.ingestion import telemetry_ingestion
+from agenttel_server.platform.telemetry.sketch_aggregator import sketch_aggregator
+from agenttel_server.platform.telemetry.sketches import sketch_store
 
 
 @pytest.fixture(autouse=True)
@@ -35,7 +35,7 @@ def _clean_sketches():
 
 @pytest.fixture
 async def _redis_ready():
-    from app.config import settings
+    from agenttel_server.config import settings
 
     initialized_here = False
     if not redis_client.available:
@@ -147,7 +147,7 @@ async def test_without_streaming_p99_alert_does_not_fire(monkeypatch) -> None:
     the stale SDK 50ms baseline, and the multi-window AND-check sees
     burn_rate ≈ 0.91 — well below the 14.4x critical threshold.
     """
-    from app.config import settings
+    from agenttel_server.config import settings
 
     monkeypatch.setattr(settings, "slo_streaming_p99_enabled", False)
 

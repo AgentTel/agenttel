@@ -7,8 +7,8 @@ import json
 
 import pytest
 
-from app.core.task_queue import TaskQueue, TaskRecord, TaskStatus
-from app.data.storage import storage
+from agenttel_server.core.task_queue import TaskQueue, TaskRecord, TaskStatus
+from agenttel_server.data.storage import storage
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -585,12 +585,12 @@ async def test_api_submit_task(client):
     tq.register_handler("test", _simple_handler)
 
     # Monkey-patch the singleton so the API uses our test queue
-    import app.core.task_queue as tq_module
+    import agenttel_server.core.task_queue as tq_module
     original = tq_module.task_queue
     tq_module.task_queue = tq
 
     # Also patch the import in the API module
-    import app.api.tasks as api_module
+    import agenttel_server.api.tasks as api_module
     api_module.task_queue = tq
 
     try:
@@ -613,8 +613,8 @@ async def test_api_list_tasks(client):
     tq = await _make_queue()
     tq.register_handler(type_name, _simple_handler)
 
-    import app.api.tasks as api_module
-    import app.core.task_queue as tq_module
+    import agenttel_server.api.tasks as api_module
+    import agenttel_server.core.task_queue as tq_module
     original = tq_module.task_queue
     tq_module.task_queue = tq
     api_module.task_queue = tq
@@ -637,8 +637,8 @@ async def test_api_get_task(client):
     tq = await _make_queue()
     tq.register_handler("test", _simple_handler)
 
-    import app.api.tasks as api_module
-    import app.core.task_queue as tq_module
+    import agenttel_server.api.tasks as api_module
+    import agenttel_server.core.task_queue as tq_module
     original = tq_module.task_queue
     tq_module.task_queue = tq
     api_module.task_queue = tq
@@ -658,8 +658,8 @@ async def test_api_get_task(client):
 async def test_api_get_task_not_found(client):
     tq = await _make_queue()
 
-    import app.api.tasks as api_module
-    import app.core.task_queue as tq_module
+    import agenttel_server.api.tasks as api_module
+    import agenttel_server.core.task_queue as tq_module
     original = tq_module.task_queue
     tq_module.task_queue = tq
     api_module.task_queue = tq
@@ -677,8 +677,8 @@ async def test_api_cancel_task(client):
     tq = await _make_queue()
     tq.register_handler("test", _simple_handler)
 
-    import app.api.tasks as api_module
-    import app.core.task_queue as tq_module
+    import agenttel_server.api.tasks as api_module
+    import agenttel_server.core.task_queue as tq_module
     original = tq_module.task_queue
     tq_module.task_queue = tq
     api_module.task_queue = tq
@@ -702,8 +702,8 @@ async def test_api_cancel_task(client):
 async def test_api_cancel_nonexistent_task(client):
     tq = await _make_queue()
 
-    import app.api.tasks as api_module
-    import app.core.task_queue as tq_module
+    import agenttel_server.api.tasks as api_module
+    import agenttel_server.core.task_queue as tq_module
     original = tq_module.task_queue
     tq_module.task_queue = tq
     api_module.task_queue = tq
@@ -729,8 +729,8 @@ async def test_api_list_tasks_with_filters(client):
     tq.register_handler(type_alpha, _simple_handler)
     tq.register_handler(type_beta, _simple_handler)
 
-    import app.api.tasks as api_module
-    import app.core.task_queue as tq_module
+    import agenttel_server.api.tasks as api_module
+    import agenttel_server.core.task_queue as tq_module
     original = tq_module.task_queue
     tq_module.task_queue = tq
     api_module.task_queue = tq
@@ -771,7 +771,7 @@ async def test_builtin_metrics_rollup_handler():
     full coverage; this is a smoke test."""
     from unittest.mock import AsyncMock, patch
 
-    from app.core.task_handlers import metrics_rollup_handler
+    from agenttel_server.core.task_handlers import metrics_rollup_handler
 
     progress_values = []
 
@@ -779,7 +779,7 @@ async def test_builtin_metrics_rollup_handler():
         progress_values.append(p)
 
     fake_rollup = AsyncMock(return_value=12)
-    with patch("app.platform.metrics.metrics_aggregator.rollup", fake_rollup):
+    with patch("agenttel_server.platform.metrics.metrics_aggregator.rollup", fake_rollup):
         result = await metrics_rollup_handler("t1", {}, track_progress)
 
     fake_rollup.assert_awaited_once_with("1m")
@@ -789,7 +789,7 @@ async def test_builtin_metrics_rollup_handler():
 
 @pytest.mark.asyncio
 async def test_builtin_report_generation_handler():
-    from app.core.task_handlers import report_generation_handler
+    from agenttel_server.core.task_handlers import report_generation_handler
 
     progress_values = []
 
@@ -805,7 +805,7 @@ async def test_builtin_report_generation_handler():
 
 @pytest.mark.asyncio
 async def test_builtin_cleanup_handler():
-    from app.core.task_handlers import cleanup_handler
+    from agenttel_server.core.task_handlers import cleanup_handler
 
     progress_values = []
 
@@ -819,7 +819,7 @@ async def test_builtin_cleanup_handler():
 
 @pytest.mark.asyncio
 async def test_register_builtin_handlers():
-    from app.core.task_handlers import register_builtin_handlers
+    from agenttel_server.core.task_handlers import register_builtin_handlers
 
     tq = await _make_queue()
     register_builtin_handlers(tq)
