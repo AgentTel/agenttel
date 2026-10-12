@@ -1,0 +1,203 @@
+"""Health scoring API endpoints."""
+
+from __future__ import annotations
+
+import contextlib
+
+from fastapi import APIRouter, HTTPException, Query
+
+from agenttel_server.api.response_models import (
+    HealthScoreDetailResponse,
+    HealthScoresResponse,
+    HealthSummaryResponse,
+    HealthTrendResponse,
+)
+from agenttel_server.core.health import health_scorer
+from agenttel_server.data.storage import storage
+
+router = APIRouter()
+
+
+@router.get(
+    "/detail",
+    response_model=dict,
+    summary="Detailed platform health (requires auth)",
+    description="Returns full internal diagnostics: DB tables, Redis, LLM, agents, ingestion stats.",
+)
+async def health_detail() -> dict:
+    """Authenticated detailed health check with full internal diagnostics."""
+    from agenttel_server.agents.registry import agent_registry
+    from agenttel_server.agents.scheduler import agent_scheduler
+    from agenttel_server.config import settings
+    from agenttel_server.platform.ingest_stats import ingest_stats
+    from agenttel_server.platform.redis_client import redis_client
+    from agenttel_server.platform.retention import retention_policy
+
+    db_ok = False
+    try:
+        async with storage.db.execute("SELECT 1") as cur:
+            row = await cur.fetchone()
+            db_ok = row is not None and row[0] == 1
+    except Exception:
+        db_ok = False
+
+    all_agents = agent_registry.list_all()
+    running = agent_registry.running_agents
+
+    redis_ok = redis_client.available
+    if redis_ok:
+        try:
+            await redis_client.client.ping()
+        except Exception:
+            redis_ok = False
+
+    tenant_count = 0
+    try:
+        tenants = await storage.list_tenants()
+        tenant_count = len(tenants)
+    except Exception:
+        pass
+
+    table_counts: dict[str, int] = {}
+    with contextlib.suppress(Exception):
+        table_counts = await retention_policy.get_table_sizes(storage.db)
+
+    return {
+        "status": "ok" if db_ok else "degraded",
+        "database": {
+            "status": "connected" if db_ok else "unavailable",
+            "backend": settings.storage_backend,
+            "table_counts": table_counts,
+        },
+        "redis": {
+            "status": "connected" if redis_ok else "unavailable",
+            "configured": bool(settings.redis_url),
+        },
+        "tenants": {"count": tenant_count},
+        "agents": {"total": len(all_agents), "running": len(running)},
+        "llm": {
+            "provider": settings.llm_provider,
+            "configured": bool(settings.llm_api_key),
+            "mode": "llm" if settings.llm_api_key else "heuristic-fallback",
+        },
+        "scheduler": {"running": agent_scheduler.is_running},
+        "ingestion": await ingest_stats.get_stats() if ingest_stats else {},
+    }
+
+
+@router.get(
+    "/services",
+    response_model=HealthScoresResponse,
+    summary="Get all service health scores",
+    description="Return composite health scores for all registered services.",
+)
+async def all_service_health() -> dict:
+    """Return health scores for all registered services."""
+    scores = await health_scorer.compute_all_scores()
+    data = [hs.model_dump() for hs in scores.values()]
+    return {"data": data, "error": None}
+
+
+@router.get(
+    "/scores",
+    response_model=HealthScoresResponse,
+    summary="Get all service health scores (alias)",
+    description="Alias for GET /api/health/services — returns composite health "
+    "scores for all registered services. This path matches the canonical "
+    "spec definition.",
+)
+async def all_service_health_alias() -> dict:
+    """Alias route: ``/api/health/scores`` → same result as ``/api/health/services``."""
+    return await all_service_health()
+
+
+@router.get(
+    "/services/{service_name}",
+    response_model=HealthScoreDetailResponse,
+    summary="Get service health score",
+    description="Return the composite health score with component breakdown "
+    "for a single service. Persists a snapshot for trend tracking.",
+)
+async def service_health(service_name: str) -> dict:
+    """Return health score with component breakdown for a single service."""
+    svc = await storage.get_service(service_name)
+    if svc is None:
+        raise HTTPException(status_code=404, detail=f"Service {service_name} not found")
+
+    score = await health_scorer.compute_score(service_name)
+    # Persist a snapshot for trend tracking
+    await health_scorer.save_snapshot(score)
+    return {"data": score.model_dump(), "error": None}
+
+
+@router.get(
+    "/services/{service_name}/trend",
+    response_model=HealthTrendResponse,
+    summary="Get service health trend",
+    description="Return the health score trend for a service over the specified "
+    "time window (default 24 hours, max 720 hours).",
+)
+async def service_health_trend(
+    service_name: str,
+    hours: int = Query(default=24, ge=1, le=720),
+) -> dict:
+    """Return health score trend over the specified time window."""
+    svc = await storage.get_service(service_name)
+    if svc is None:
+        raise HTTPException(status_code=404, detail=f"Service {service_name} not found")
+
+    trend = await health_scorer.get_health_trend(service_name, hours=hours)
+    return {"data": trend, "error": None}
+
+
+@router.get(
+    "/summary",
+    response_model=HealthSummaryResponse,
+    summary="Get platform health summary",
+    description="Return platform-wide health summary including average score, "
+    "worst and best services, and counts by health status.",
+)
+async def platform_health_summary() -> dict:
+    """Platform-wide health summary: avg score, worst services, counts by status."""
+    scores = await health_scorer.compute_all_scores()
+
+    if not scores:
+        return {
+            "data": {
+                "total_services": 0,
+                "average_score": 0.0,
+                "status_counts": {},
+                "worst_services": [],
+                "best_services": [],
+            },
+            "error": None,
+        }
+
+    all_scores = list(scores.values())
+
+    avg_score = sum(hs.overall_score for hs in all_scores) / len(all_scores)
+
+    status_counts: dict[str, int] = {}
+    for hs in all_scores:
+        status_counts[hs.status] = status_counts.get(hs.status, 0) + 1
+
+    sorted_by_score = sorted(all_scores, key=lambda h: h.overall_score)
+    worst = [
+        {"service_name": h.service_name, "score": h.overall_score, "status": h.status}
+        for h in sorted_by_score[:5]
+    ]
+    best = [
+        {"service_name": h.service_name, "score": h.overall_score, "status": h.status}
+        for h in reversed(sorted_by_score[-5:])
+    ]
+
+    return {
+        "data": {
+            "total_services": len(all_scores),
+            "average_score": round(avg_score, 2),
+            "status_counts": status_counts,
+            "worst_services": worst,
+            "best_services": best,
+        },
+        "error": None,
+    }

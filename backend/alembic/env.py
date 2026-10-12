@@ -1,8 +1,8 @@
 """Alembic environment configuration for AgentTel Platform.
 
 The project uses raw asyncpg (not SQLAlchemy ORM) for its data layer,
-so we define a minimal SQLAlchemy MetaData object in ``app.data.schema``
-that mirrors the tables created in ``app.platform.storage.postgres._PG_SCHEMA``.
+so we define a minimal SQLAlchemy MetaData object in ``agenttel_server.data.schema``
+that mirrors the tables created in ``agenttel_server.platform.storage.postgres._PG_SCHEMA``.
 This allows Alembic's autogenerate to diff the database against the declared
 schema.
 
@@ -34,10 +34,10 @@ if config.config_file_name is not None:
     fileConfig(config.config_file_name)
 
 # ---- Schema metadata -------------------------------------------------
-# The MetaData lives in app/data/schema.py alongside storage.py.
+# The MetaData lives in agenttel_server/data/schema.py alongside storage.py.
 # It is importable because alembic.ini sets ``prepend_sys_path = .``,
 # which adds the backend/ directory to sys.path.
-from app.data.schema import target_metadata  # noqa: E402
+from agenttel_server.data.schema import target_metadata  # noqa: E402
 
 
 def run_migrations_offline() -> None:

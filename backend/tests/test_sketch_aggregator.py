@@ -7,17 +7,21 @@ import contextlib
 import pytest
 from ddsketch import DDSketch
 
-from app.data.storage import storage
-from app.platform.context import get_tenant_id
-from app.platform.redis_client import redis_client
-from app.platform.telemetry.sketch_aggregator import (
+from agenttel_server.data.storage import storage
+from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.redis_client import redis_client
+from agenttel_server.platform.telemetry.sketch_aggregator import (
     SketchAggregator,
     _deserialize_sketch,
     _redis_key,
     _serialize_sketch,
     sketch_aggregator,
 )
-from app.platform.telemetry.sketches import SketchKey, current_minute_bucket, sketch_store
+from agenttel_server.platform.telemetry.sketches import (
+    SketchKey,
+    current_minute_bucket,
+    sketch_store,
+)
 
 
 @pytest.fixture(autouse=True)
@@ -40,7 +44,7 @@ async def _redis_clean():
     ``redis_client.available == False`` aren't poisoned by session-wide
     state leakage.
     """
-    from app.config import settings
+    from agenttel_server.config import settings
 
     initialized_here = False
     if not redis_client.available:
@@ -216,6 +220,6 @@ def test_aggregator_singleton_is_a_sketch_aggregator() -> None:
 async def test_aggregate_loop_main_import_path() -> None:
     """main.py import path stays clean — covers the lifespan wiring."""
     # Sanity: the module is importable and the feature flag exists.
-    from app.config import settings
-    from app.main import app  # noqa: F401
+    from agenttel_server.config import settings
+    from agenttel_server.main import app  # noqa: F401
     assert hasattr(settings, "slo_streaming_p99_enabled")

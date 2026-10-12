@@ -6,7 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.platform.llm.settings_store import LLMSettingsStore, get_settings_store
+from agenttel_server.platform.llm.settings_store import LLMSettingsStore, get_settings_store
 
 
 class TestEncryptDecrypt:
@@ -36,7 +36,7 @@ class TestEncryptDecrypt:
 
         encrypted = LLMSettingsStore._encrypt("my-secret")
         # Change jwt_secret_key to simulate different key
-        with patch("app.platform.llm.settings_store.settings") as mock_settings:
+        with patch("agenttel_server.platform.llm.settings_store.settings") as mock_settings:
             mock_settings.jwt_secret_key = "completely-different-secret"
             with pytest.raises(InvalidToken):
                 LLMSettingsStore._decrypt(encrypted)
@@ -64,7 +64,7 @@ class TestLoadFromDB:
 
         # Don't patch settings — use the real settings object so
         # the same jwt_secret_key is used for encrypt and decrypt.
-        from app.config import settings as real_settings
+        from agenttel_server.config import settings as real_settings
 
         old_provider = real_settings.llm_provider
         old_model = real_settings.llm_model
@@ -155,9 +155,9 @@ class TestSaveToDB:
         mock_storage = MagicMock()
         mock_storage.db = mock_db
 
-        with patch("app.platform.llm.settings_store.settings") as mock_settings, \
-             patch("app.platform.llm.settings_store.storage", mock_storage, create=True), \
-             patch("app.data.storage.storage", mock_storage):
+        with patch("agenttel_server.platform.llm.settings_store.settings") as mock_settings, \
+             patch("agenttel_server.platform.llm.settings_store.storage", mock_storage, create=True), \
+             patch("agenttel_server.data.storage.storage", mock_storage):
             mock_settings.jwt_secret_key = "change-me-in-production-use-a-real-secret"
             mock_settings.llm_provider = "anthropic"
             mock_settings.llm_model = "claude-sonnet-4-5-20250929"

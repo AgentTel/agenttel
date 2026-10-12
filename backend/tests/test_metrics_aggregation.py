@@ -8,8 +8,8 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from httpx import AsyncClient
 
-from app.core.metrics import metrics_aggregator
-from app.data.storage import storage
+from agenttel_server.core.metrics import metrics_aggregator
+from agenttel_server.data.storage import storage
 
 # ---------------------------------------------------------------------------
 # Helpers

@@ -1,0 +1,67 @@
+"""Approval workflow endpoints."""
+
+from __future__ import annotations
+
+from fastapi import APIRouter, Depends, HTTPException
+
+from agenttel_server.api.schemas import ApprovalDetailEnvelope, ApprovalListResponse
+from agenttel_server.data.storage import storage
+from agenttel_server.models.approval import ApprovalDecision
+from agenttel_server.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
+
+router = APIRouter()
+
+
+@router.get(
+    "",
+    response_model=ApprovalListResponse,
+    summary="List approval requests",
+    description="Return a paginated list of approval requests. By default only "
+    "pending approvals are shown. Supports filtering by status and risk level.",
+)
+async def list_approvals(
+    status: str | None = None,
+    risk_level: str | None = None,
+    pending_only: bool = True,
+    pagination: PaginationParams = Depends(),
+) -> dict:
+    # Backward compat: if no explicit status filter and pending_only is True,
+    # default to showing only pending approvals.
+    effective_status = status
+    if effective_status is None and pending_only:
+        effective_status = "pending"
+
+    total = await storage.count_approvals(status=effective_status, risk_level=risk_level)
+    approvals = await storage.list_approvals(
+        effective_status,
+        risk_level=risk_level,
+        limit=pagination.limit,
+        offset=pagination.offset,
+        sort_by=pagination.sort_by,
+        sort_order=pagination.sort_order,
+    )
+    return PaginatedResponse(
+        data=[a.model_dump() for a in approvals],
+        meta=PaginationMeta(
+            total=total,
+            limit=pagination.limit,
+            offset=pagination.offset,
+            has_more=(pagination.offset + pagination.limit) < total,
+        ),
+    ).model_dump()
+
+
+@router.post(
+    "/{request_id}",
+    response_model=ApprovalDetailEnvelope,
+    summary="Resolve an approval request",
+    description="Approve or reject a pending approval request. The decision "
+    "triggers the associated agent action or cancels it.",
+)
+async def resolve_approval(request_id: str, decision: ApprovalDecision) -> dict:
+    from agenttel_server.core.approval import approval_workflow
+
+    result = await approval_workflow.resolve(request_id, decision)
+    if result is None:
+        raise HTTPException(status_code=404, detail=f"Approval {request_id} not found")
+    return {"data": result.model_dump(), "error": None}

@@ -10,9 +10,9 @@ from ddsketch import DDSketch
 from ddsketch.pb.ddsketch_pb2 import DDSketch as DDSketchPb
 from ddsketch.pb.proto import DDSketchProto
 
-from app.models.events import EventType
-from app.platform.telemetry import sketches as sketches_mod
-from app.platform.telemetry.sketches import (
+from agenttel_server.models.events import EventType
+from agenttel_server.platform.telemetry import sketches as sketches_mod
+from agenttel_server.platform.telemetry.sketches import (
     PER_TENANT_SKETCH_CAP,
     SketchStore,
     bucket_for_iso,
@@ -39,8 +39,8 @@ def test_sketch_p99_accuracy_within_1pct() -> None:
 @pytest.mark.asyncio
 async def test_cardinality_cap_enforced_and_warning_emitted() -> None:
     """10,001 unique keys: only the first 10,000 are accepted; one warning fires."""
-    from app.agents import coordinator as coord_mod
-    from app.core import audit as audit_mod
+    from agenttel_server.agents import coordinator as coord_mod
+    from agenttel_server.core import audit as audit_mod
 
     store = SketchStore()
     published: list = []
@@ -78,8 +78,8 @@ async def test_cardinality_cap_enforced_and_warning_emitted() -> None:
 @pytest.mark.asyncio
 async def test_warning_dedup_within_5min_window() -> None:
     """Second cap-exceeded inside the 5-min window emits no new warning."""
-    from app.agents import coordinator as coord_mod
-    from app.core import audit as audit_mod
+    from agenttel_server.agents import coordinator as coord_mod
+    from agenttel_server.core import audit as audit_mod
 
     store = SketchStore()
     published: list = []
@@ -203,7 +203,7 @@ def test_cardinality_warning_event_type_value() -> None:
 @pytest.mark.asyncio
 async def test_maybe_warn_publishes_agent_event_with_correct_payload() -> None:
     """Verify _maybe_warn schedules a publish with the right AgentEvent shape."""
-    from app.agents import coordinator as coord_mod
+    from agenttel_server.agents import coordinator as coord_mod
 
     store = SketchStore()
     # Pre-fill to cap

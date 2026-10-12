@@ -20,9 +20,9 @@ import pytest
 from httpx import AsyncClient
 from ulid import ULID
 
-from app.data.storage import storage
-from app.models.service import Service
-from app.models.slo import SloProposal, SloType
+from agenttel_server.data.storage import storage
+from agenttel_server.models.service import Service
+from agenttel_server.models.slo import SloProposal, SloType
 
 pytestmark = pytest.mark.asyncio
 

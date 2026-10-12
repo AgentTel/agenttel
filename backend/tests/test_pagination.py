@@ -8,12 +8,12 @@ import pytest
 from httpx import AsyncClient
 from ulid import ULID
 
-from app.data.storage import storage
-from app.models.approval import ApprovalRequest, ApprovalStatus
-from app.models.incident import Incident, Severity
-from app.models.notification import NotificationChannel, NotificationRecord
-from app.models.service import Service
-from app.models.slo import SloDefinition, SloProposal, SloType
+from agenttel_server.data.storage import storage
+from agenttel_server.models.approval import ApprovalRequest, ApprovalStatus
+from agenttel_server.models.incident import Incident, Severity
+from agenttel_server.models.notification import NotificationChannel, NotificationRecord
+from agenttel_server.models.service import Service
+from agenttel_server.models.slo import SloDefinition, SloProposal, SloType
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -537,7 +537,7 @@ async def test_channels_filter_by_enabled(client: AsyncClient):
 @pytest.mark.asyncio
 async def test_audit_pagination_meta(client: AsyncClient):
     """Audit endpoint now returns full meta with has_more."""
-    from app.core.audit import audit_logger
+    from agenttel_server.core.audit import audit_logger
 
     for i in range(5):
         await audit_logger.log_action(

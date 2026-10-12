@@ -7,9 +7,9 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.platform.context import get_tenant_id, set_tenant_id
-from app.platform.telemetry.ingestion import telemetry_ingestion
-from app.platform.telemetry.sketches import sketch_store
+from agenttel_server.platform.context import get_tenant_id, set_tenant_id
+from agenttel_server.platform.telemetry.ingestion import telemetry_ingestion
+from agenttel_server.platform.telemetry.sketches import sketch_store
 
 
 @pytest.fixture(autouse=True)
@@ -86,7 +86,7 @@ async def test_multi_tenant_isolation() -> None:
 @pytest.mark.asyncio
 async def test_feature_flag_disables_sketch_writes(monkeypatch) -> None:
     """When slo_streaming_p99_enabled=False, ingest skips the sketch entirely."""
-    from app.config import settings
+    from agenttel_server.config import settings
 
     monkeypatch.setattr(settings, "slo_streaming_p99_enabled", False)
     now_iso = datetime.now(timezone.utc).isoformat()
@@ -127,14 +127,14 @@ async def test_ingest_microbench_under_10us_per_span() -> None:
 
 @pytest.mark.asyncio
 async def test_ingest_uses_correct_tenant_import() -> None:
-    """OVERRIDE #1 — must import get_tenant_id from app.platform.context."""
+    """OVERRIDE #1 — must import get_tenant_id from agenttel_server.platform.context."""
     import inspect
 
-    from app.platform.telemetry import ingestion as ingestion_mod
+    from agenttel_server.platform.telemetry import ingestion as ingestion_mod
 
     source = inspect.getsource(ingestion_mod)
-    assert "from app.platform.context import get_tenant_id" in source
-    assert "app.middleware.tenant" not in source
+    assert "from agenttel_server.platform.context import get_tenant_id" in source
+    assert "agenttel_server.middleware.tenant" not in source
 
 
 @pytest.mark.asyncio

@@ -4,7 +4,7 @@ Revision ID: 001
 Revises: None
 Create Date: 2026-03-03
 
-This migration creates every table that ``app.data.storage.Storage.initialize()``
+This migration creates every table that ``agenttel_server.data.storage.Storage.initialize()``
 currently creates via its ``_SCHEMA`` constant.  Running this on a fresh database
 produces the exact same schema.
 """

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.agents.error_budget.portfolio import (
+from agenttel_server.agents.error_budget.portfolio import (
     compute_fleet_health_score,
     compute_portfolio_view,
     propagate_freeze,

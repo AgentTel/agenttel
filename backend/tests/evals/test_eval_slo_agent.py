@@ -20,7 +20,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.agents.slo import SloAgent
+from agenttel_server.agents.slo import SloAgent
 from tests.evals.conftest import load_scenarios
 from tests.evals.grading import llm_judge
 

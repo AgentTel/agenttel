@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import logging
 
-from app.platform.llm.base import get_provider
+from agenttel_server.platform.llm.base import get_provider
 
 logger = logging.getLogger(__name__)
 

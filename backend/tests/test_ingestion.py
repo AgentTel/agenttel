@@ -5,7 +5,7 @@ from __future__ import annotations
 import pytest
 from httpx import AsyncClient
 
-from app.data.storage import storage
+from agenttel_server.data.storage import storage
 
 # ---------------------------------------------------------------------------
 # POST /api/ingest/spans — simple span ingestion

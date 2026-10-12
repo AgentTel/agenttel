@@ -8,8 +8,8 @@ import json
 import pytest
 from starlette.testclient import TestClient
 
-from app.main import app
-from app.ws.events import EventBus, event_bus
+from agenttel_server.main import app
+from agenttel_server.ws.events import EventBus, event_bus
 
 # ---------------------------------------------------------------------------
 # 1. EventBus publish/subscribe (unit test — no WebSocket transport needed)

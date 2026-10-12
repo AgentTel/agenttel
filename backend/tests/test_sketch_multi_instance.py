@@ -8,11 +8,11 @@ import random
 import pytest
 from ddsketch import DDSketch
 
-from app.data.storage import storage
-from app.platform.context import get_tenant_id
-from app.platform.redis_client import redis_client
-from app.platform.telemetry import sketch_aggregator as agg_module
-from app.platform.telemetry.sketches import current_minute_bucket, sketch_store
+from agenttel_server.data.storage import storage
+from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.redis_client import redis_client
+from agenttel_server.platform.telemetry import sketch_aggregator as agg_module
+from agenttel_server.platform.telemetry.sketches import current_minute_bucket, sketch_store
 
 
 @pytest.fixture(autouse=True)
@@ -28,7 +28,7 @@ def _clean_sketches():
 
 @pytest.fixture
 async def _redis_clean():
-    from app.config import settings
+    from agenttel_server.config import settings
 
     initialized_here = False
     if not redis_client.available:

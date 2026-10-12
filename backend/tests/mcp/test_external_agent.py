@@ -1,4 +1,4 @@
-"""Tests for ExternalAgentConnector (app/mcp/external_agent.py).
+"""Tests for ExternalAgentConnector (agenttel_server/mcp/external_agent.py).
 
 Validates connecting to external MCP servers, discovering tools,
 proxy handler invocation, disconnecting, and re-discovery with
@@ -16,10 +16,10 @@ from unittest.mock import AsyncMock, patch
 import httpx
 import pytest
 
-from app.agents.capabilities import capability_registry
-from app.mcp.external_agent import ExternalAgentConnector
-from app.mcp.models import ExternalMcpServer, ExternalMcpServerStatus
-from app.models.capabilities import ToolCallContext
+from agenttel_server.agents.capabilities import capability_registry
+from agenttel_server.mcp.external_agent import ExternalAgentConnector
+from agenttel_server.mcp.models import ExternalMcpServer, ExternalMcpServerStatus
+from agenttel_server.models.capabilities import ToolCallContext
 
 # ---------------------------------------------------------------------------
 # Helpers — mock HTTP responses
@@ -154,7 +154,7 @@ async def test_connect_discovers_tools() -> None:
     mock_post = _make_mock_post(_tools_list_response(SAMPLE_TOOLS_V1))
 
     try:
-        with patch("app.mcp.external_agent.httpx.AsyncClient") as MockClient:
+        with patch("agenttel_server.mcp.external_agent.httpx.AsyncClient") as MockClient:
             instance = AsyncMock()
             instance.post = mock_post
             instance.__aenter__ = AsyncMock(return_value=instance)
@@ -201,7 +201,7 @@ async def test_proxy_handler_calls_external() -> None:
     )
 
     try:
-        with patch("app.mcp.external_agent.httpx.AsyncClient") as MockClient:
+        with patch("agenttel_server.mcp.external_agent.httpx.AsyncClient") as MockClient:
             instance = AsyncMock()
             instance.post = mock_post
             instance.__aenter__ = AsyncMock(return_value=instance)
@@ -213,7 +213,7 @@ async def test_proxy_handler_calls_external() -> None:
         # Now call the proxy tool through capability_registry
         context = ToolCallContext(tenant_id="default", caller_agent_id="test")
 
-        with patch("app.mcp.external_agent.httpx.AsyncClient") as MockClient2:
+        with patch("agenttel_server.mcp.external_agent.httpx.AsyncClient") as MockClient2:
             instance2 = AsyncMock()
             instance2.post = mock_post
             instance2.__aenter__ = AsyncMock(return_value=instance2)
@@ -245,7 +245,7 @@ async def test_disconnect_unregisters() -> None:
     mock_post = _make_mock_post(_tools_list_response(SAMPLE_TOOLS_V1))
 
     try:
-        with patch("app.mcp.external_agent.httpx.AsyncClient") as MockClient:
+        with patch("agenttel_server.mcp.external_agent.httpx.AsyncClient") as MockClient:
             instance = AsyncMock()
             instance.post = mock_post
             instance.__aenter__ = AsyncMock(return_value=instance)
@@ -284,7 +284,7 @@ async def test_connect_failure_sets_error_status() -> None:
         return resp
 
     try:
-        with patch("app.mcp.external_agent.httpx.AsyncClient") as MockClient:
+        with patch("agenttel_server.mcp.external_agent.httpx.AsyncClient") as MockClient:
             instance = AsyncMock()
             instance.post = AsyncMock(side_effect=_mock_post_500)
             instance.__aenter__ = AsyncMock(return_value=instance)
@@ -317,7 +317,7 @@ async def test_list_servers() -> None:
     agent_ids = [f"external:{s.name}" for s in [server1, server2]]
 
     try:
-        with patch("app.mcp.external_agent.httpx.AsyncClient") as MockClient:
+        with patch("agenttel_server.mcp.external_agent.httpx.AsyncClient") as MockClient:
             instance = AsyncMock()
             instance.post = mock_post
             instance.__aenter__ = AsyncMock(return_value=instance)
@@ -350,7 +350,7 @@ async def test_rediscover_detects_schema_change(caplog: pytest.LogCaptureFixture
     mock_post_v1 = _make_mock_post(_tools_list_response(SAMPLE_TOOLS_V1))
 
     try:
-        with patch("app.mcp.external_agent.httpx.AsyncClient") as MockClient:
+        with patch("agenttel_server.mcp.external_agent.httpx.AsyncClient") as MockClient:
             instance = AsyncMock()
             instance.post = mock_post_v1
             instance.__aenter__ = AsyncMock(return_value=instance)
@@ -366,8 +366,8 @@ async def test_rediscover_detects_schema_change(caplog: pytest.LogCaptureFixture
         # Phase 2: rediscover with v2 tools (version + schema change)
         mock_post_v2 = _make_mock_post(_tools_list_response(SAMPLE_TOOLS_V2))
 
-        with caplog.at_level(logging.WARNING, logger="app.mcp.external_agent"):
-            with patch("app.mcp.external_agent.httpx.AsyncClient") as MockClient:
+        with caplog.at_level(logging.WARNING, logger="agenttel_server.mcp.external_agent"):
+            with patch("agenttel_server.mcp.external_agent.httpx.AsyncClient") as MockClient:
                 instance = AsyncMock()
                 instance.post = mock_post_v2
                 instance.__aenter__ = AsyncMock(return_value=instance)

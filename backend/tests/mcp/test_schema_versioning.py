@@ -13,9 +13,9 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from app.agents.capabilities import capability_registry
-from app.mcp.external_agent import ExternalAgentConnector
-from app.mcp.models import ExternalMcpServer
+from agenttel_server.agents.capabilities import capability_registry
+from agenttel_server.mcp.external_agent import ExternalAgentConnector
+from agenttel_server.mcp.models import ExternalMcpServer
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -59,7 +59,7 @@ def _patch_httpx_client(response_body: dict[str, Any]) -> Any:
     mock_client_instance.__aenter__ = AsyncMock(return_value=mock_client_instance)
     mock_client_instance.__aexit__ = AsyncMock(return_value=False)
 
-    return patch("app.mcp.external_agent.httpx.AsyncClient", return_value=mock_client_instance)
+    return patch("agenttel_server.mcp.external_agent.httpx.AsyncClient", return_value=mock_client_instance)
 
 
 # ---------------------------------------------------------------------------
@@ -136,7 +136,7 @@ async def test_rediscover_same_schema_no_warnings(caplog: pytest.LogCaptureFixtu
 
     # Rediscover with the same schema
     with _patch_httpx_client(response_body):
-        with caplog.at_level(logging.WARNING, logger="app.mcp.external_agent"):
+        with caplog.at_level(logging.WARNING, logger="agenttel_server.mcp.external_agent"):
             caplog.clear()
             await connector.rediscover("test_server")
 
@@ -158,7 +158,7 @@ async def test_rediscover_version_change_warns(caplog: pytest.LogCaptureFixture)
 
     # Rediscover with v2 (version change only)
     with _patch_httpx_client(_make_tools_list_response([TOOL_V2_VERSION_CHANGE])):
-        with caplog.at_level(logging.WARNING, logger="app.mcp.external_agent"):
+        with caplog.at_level(logging.WARNING, logger="agenttel_server.mcp.external_agent"):
             caplog.clear()
             await connector.rediscover("test_server")
 
@@ -185,7 +185,7 @@ async def test_rediscover_schema_change_warns(caplog: pytest.LogCaptureFixture) 
 
     # Rediscover with changed schema (added 'region' property)
     with _patch_httpx_client(_make_tools_list_response([TOOL_V2_SCHEMA_CHANGE])):
-        with caplog.at_level(logging.WARNING, logger="app.mcp.external_agent"):
+        with caplog.at_level(logging.WARNING, logger="agenttel_server.mcp.external_agent"):
             caplog.clear()
             await connector.rediscover("test_server")
 
@@ -212,7 +212,7 @@ async def test_rediscover_removed_tool_warns(caplog: pytest.LogCaptureFixture) -
 
     # Rediscover with only one tool (TOOL_EXTRA removed)
     with _patch_httpx_client(_make_tools_list_response([TOOL_V1])):
-        with caplog.at_level(logging.WARNING, logger="app.mcp.external_agent"):
+        with caplog.at_level(logging.WARNING, logger="agenttel_server.mcp.external_agent"):
             caplog.clear()
             await connector.rediscover("test_server")
 

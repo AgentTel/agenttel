@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.agents.parallel import gather_operation_metrics
+from agenttel_server.agents.parallel import gather_operation_metrics
 
 # ---------------------------------------------------------------------------
 # Helpers

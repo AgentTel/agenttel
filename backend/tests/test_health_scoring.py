@@ -7,16 +7,16 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from app.core.health import (
+from agenttel_server.core.health import (
     WEIGHTS,
     ComponentScore,
     HealthScore,
     _status_from_score,
     health_scorer,
 )
-from app.data.storage import storage
-from app.models.service import Dependency, Operation, Service
-from app.models.slo import SloBudget, SloDefinition, SloType
+from agenttel_server.data.storage import storage
+from agenttel_server.models.service import Dependency, Operation, Service
+from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
 
 # ---------------------------------------------------------------------------
 # Helpers

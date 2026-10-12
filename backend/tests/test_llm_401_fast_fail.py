@@ -6,12 +6,12 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.llm.base import LLMResponse
-from app.llm.resilience import (
+from agenttel_server.llm.base import LLMResponse
+from agenttel_server.llm.resilience import (
     ResilienceConfig,
     ResilientLLMProvider,
 )
-from app.platform.llm.resilience import _is_auth_error
+from agenttel_server.platform.llm.resilience import _is_auth_error
 
 
 def _make_response(content: str = "ok") -> LLMResponse:
@@ -100,7 +100,7 @@ class TestAuthErrorFastFail:
     @pytest.mark.asyncio
     async def test_401_activates_killswitch(self):
         """A 401 should activate the killswitch immediately."""
-        from app.platform.llm.killswitch import get_killswitch
+        from agenttel_server.platform.llm.killswitch import get_killswitch
 
         ks = get_killswitch()
         assert not ks.is_disabled  # precondition (reset by conftest)

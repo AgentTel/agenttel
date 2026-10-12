@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from httpx import AsyncClient
 
-from app.platform.ingest_stats import ingest_stats
+from agenttel_server.platform.ingest_stats import ingest_stats
 
 
 async def _create_key(client: AsyncClient) -> str:

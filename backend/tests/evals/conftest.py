@@ -13,9 +13,9 @@ from pathlib import Path
 import pytest
 import yaml
 
-from app.data.storage import storage
-from app.models.service import Operation, Service
-from app.models.slo import SloDefinition, SloType
+from agenttel_server.data.storage import storage
+from agenttel_server.models.service import Operation, Service
+from agenttel_server.models.slo import SloDefinition, SloType
 
 SCENARIOS_DIR = Path(__file__).parent / "scenarios"
 

@@ -6,11 +6,11 @@ import asyncio
 
 import pytest
 
-from app.agents import coordinator as coord_mod
-from app.core import audit as audit_mod
-from app.data.storage import storage
-from app.models.events import EventType
-from app.platform.telemetry.sketches import PER_TENANT_SKETCH_CAP, SketchStore
+from agenttel_server.agents import coordinator as coord_mod
+from agenttel_server.core import audit as audit_mod
+from agenttel_server.data.storage import storage
+from agenttel_server.models.events import EventType
+from agenttel_server.platform.telemetry.sketches import PER_TENANT_SKETCH_CAP, SketchStore
 
 
 @pytest.mark.asyncio
@@ -86,10 +86,10 @@ async def test_cap_exceeded_writes_audit_entry(isolated_test_tenant) -> None:
 @pytest.mark.asyncio
 async def test_event_bridge_subscribes_to_cardinality_warning() -> None:
     """The shared event bridge subscribes to every EventType, so cap warnings flow."""
-    from app.agents.coordinator import coordinator
+    from agenttel_server.agents.coordinator import coordinator
 
     # Make sure the bridge has run subscribe() at least once.
-    from app.agents.event_bridge import _BRIDGE_AGENT_ID
+    from agenttel_server.agents.event_bridge import _BRIDGE_AGENT_ID
     # event_bridge.start() is gated behind reactive_events_enabled; manually
     # subscribe to mirror its production behaviour for the test.
     for et in EventType:

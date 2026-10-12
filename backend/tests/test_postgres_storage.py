@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import pytest
 
-from app.platform.storage.connection import _normalize_sql
+from agenttel_server.platform.storage.connection import _normalize_sql
 
 
 class TestPlaceholderConversion:
@@ -37,8 +37,8 @@ class TestRetentionPolicy:
 
     @pytest.mark.asyncio
     async def test_get_table_sizes(self, setup_storage):
-        from app.data.storage import storage
-        from app.platform.retention import retention_policy
+        from agenttel_server.data.storage import storage
+        from agenttel_server.platform.retention import retention_policy
         sizes = await retention_policy.get_table_sizes(storage.db)
         assert "metrics_timeseries" in sizes
         assert "services" in sizes
@@ -46,8 +46,8 @@ class TestRetentionPolicy:
 
     @pytest.mark.asyncio
     async def test_cleanup_empty(self, setup_storage):
-        from app.data.storage import storage
-        from app.platform.retention import retention_policy
+        from agenttel_server.data.storage import storage
+        from agenttel_server.platform.retention import retention_policy
         results = await retention_policy.cleanup(storage.db)
         assert isinstance(results, dict)
         # Cleanup is intentionally global (no tenant filter) and the
@@ -62,7 +62,7 @@ class TestIngestStats:
 
     @pytest.mark.asyncio
     async def test_record_and_get_stats(self):
-        from app.platform.ingest_stats import IngestStats
+        from agenttel_server.platform.ingest_stats import IngestStats
         stats = IngestStats()
         await stats.record_spans(10, errors=2)
         await stats.record_metrics(5)
@@ -76,7 +76,7 @@ class TestIngestStats:
 
     @pytest.mark.asyncio
     async def test_reset(self):
-        from app.platform.ingest_stats import IngestStats
+        from agenttel_server.platform.ingest_stats import IngestStats
         stats = IngestStats()
         await stats.record_spans(5)
         await stats.reset()
@@ -85,7 +85,7 @@ class TestIngestStats:
 
     @pytest.mark.asyncio
     async def test_error_rate_calculation(self):
-        from app.platform.ingest_stats import IngestStats
+        from agenttel_server.platform.ingest_stats import IngestStats
         stats = IngestStats()
         await stats.record_spans(100, errors=5)
         result = await stats.get_stats()
@@ -97,7 +97,7 @@ class TestPerTenantIngestStats:
 
     @pytest.mark.asyncio
     async def test_record_with_tenant_id(self):
-        from app.platform.ingest_stats import IngestStats
+        from agenttel_server.platform.ingest_stats import IngestStats
         stats = IngestStats()
         await stats.record_spans(10, errors=1, tenant_id="tenant-a")
         await stats.record_spans(5, tenant_id="tenant-b")
@@ -113,7 +113,7 @@ class TestPerTenantIngestStats:
 
     @pytest.mark.asyncio
     async def test_get_tenant_stats(self):
-        from app.platform.ingest_stats import IngestStats
+        from agenttel_server.platform.ingest_stats import IngestStats
         stats = IngestStats()
         await stats.record_spans(20, errors=2, tenant_id="tenant-a")
         await stats.record_metrics(8, tenant_id="tenant-a")
@@ -134,7 +134,7 @@ class TestPerTenantIngestStats:
 
     @pytest.mark.asyncio
     async def test_get_tenant_stats_unknown_tenant(self):
-        from app.platform.ingest_stats import IngestStats
+        from agenttel_server.platform.ingest_stats import IngestStats
         stats = IngestStats()
         result = await stats.get_tenant_stats("nonexistent")
         assert result["all_time"]["spans"]["total"] == 0
@@ -143,7 +143,7 @@ class TestPerTenantIngestStats:
 
     @pytest.mark.asyncio
     async def test_reset_clears_tenant_data(self):
-        from app.platform.ingest_stats import IngestStats
+        from agenttel_server.platform.ingest_stats import IngestStats
         stats = IngestStats()
         await stats.record_spans(10, tenant_id="tenant-a")
         await stats.reset()
@@ -152,7 +152,7 @@ class TestPerTenantIngestStats:
 
     @pytest.mark.asyncio
     async def test_record_without_tenant_id_only_global(self):
-        from app.platform.ingest_stats import IngestStats
+        from agenttel_server.platform.ingest_stats import IngestStats
         stats = IngestStats()
         await stats.record_spans(10)
         await stats.record_metrics(5)
@@ -208,7 +208,7 @@ class TestIngestUsagePersistence:
 
     @pytest.mark.asyncio
     async def test_record_usage_upserts(self, setup_storage):
-        from app.data.storage import storage
+        from agenttel_server.data.storage import storage
         await storage.record_ingest_usage("tenant-x", "spans", 10)
         await storage.record_ingest_usage("tenant-x", "spans", 5)
         await storage.record_ingest_usage("tenant-x", "metrics", 3)
@@ -220,14 +220,14 @@ class TestIngestUsagePersistence:
 
     @pytest.mark.asyncio
     async def test_record_usage_rejects_bad_signal(self, setup_storage):
-        from app.data.storage import storage
+        from agenttel_server.data.storage import storage
         await storage.record_ingest_usage("tenant-bad-signal", "bogus", 10)
         totals = await storage.get_ingest_usage_totals("tenant-bad-signal")
         assert totals == {"spans": 0, "metrics": 0, "logs": 0}
 
     @pytest.mark.asyncio
     async def test_record_usage_ignores_nonpositive(self, setup_storage):
-        from app.data.storage import storage
+        from agenttel_server.data.storage import storage
         await storage.record_ingest_usage("tenant-nonpos", "spans", 0)
         await storage.record_ingest_usage("tenant-nonpos", "spans", -5)
         totals = await storage.get_ingest_usage_totals("tenant-nonpos")
@@ -235,8 +235,8 @@ class TestIngestUsagePersistence:
 
     @pytest.mark.asyncio
     async def test_monthly_aggregation(self, setup_storage):
-        from app.data.storage import storage
-        from app.platform.storage.repositories.ingest_usage import IngestUsageRepository
+        from agenttel_server.data.storage import storage
+        from agenttel_server.platform.storage.repositories.ingest_usage import IngestUsageRepository
         repo = IngestUsageRepository()
         await repo.record_usage(storage.db, "tenant-y", "spans", 100, day="2026-04-02")
         await repo.record_usage(storage.db, "tenant-y", "spans", 50, day="2026-04-20")
@@ -249,8 +249,8 @@ class TestIngestUsagePersistence:
 
     @pytest.mark.asyncio
     async def test_daily_breakdown(self, setup_storage):
-        from app.data.storage import storage
-        from app.platform.storage.repositories.ingest_usage import IngestUsageRepository
+        from agenttel_server.data.storage import storage
+        from agenttel_server.platform.storage.repositories.ingest_usage import IngestUsageRepository
         repo = IngestUsageRepository()
         await repo.record_usage(storage.db, "tenant-z", "spans", 10, day="2026-04-10")
         await repo.record_usage(storage.db, "tenant-z", "metrics", 2, day="2026-04-10")
@@ -266,8 +266,8 @@ class TestIngestUsagePersistence:
 
     @pytest.mark.asyncio
     async def test_ingest_stats_persists_via_record(self, setup_storage):
-        from app.data.storage import storage
-        from app.platform.ingest_stats import IngestStats
+        from agenttel_server.data.storage import storage
+        from agenttel_server.platform.ingest_stats import IngestStats
         stats = IngestStats()
         await stats.record_spans(12, tenant_id="tenant-persist")
         await stats.record_metrics(4, tenant_id="tenant-persist")
@@ -280,7 +280,7 @@ class TestIngestUsagePersistence:
 
     @pytest.mark.asyncio
     async def test_history_endpoint(self, client, setup_storage):
-        from app.data.storage import storage
+        from agenttel_server.data.storage import storage
         await storage.record_ingest_usage("tenant-http", "spans", 7)
         response = await client.get("/api/ingest/stats/tenant/tenant-http/history")
         assert response.status_code == 200
