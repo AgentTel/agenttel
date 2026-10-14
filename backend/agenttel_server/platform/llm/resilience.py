@@ -13,7 +13,7 @@ import random
 import time
 from dataclasses import dataclass
 
-from agenttel_server.platform.llm.base import LLMProvider, LLMResponse
+from agenttel_server.platform.llm.base import LLMProvider, LLMRefusalError, LLMResponse
 
 logger = logging.getLogger(__name__)
 
@@ -29,7 +29,7 @@ class ResilienceConfig:
     max_retries: int = 3
     base_delay: float = 1.0  # seconds
     max_delay: float = 10.0  # seconds
-    timeout_seconds: float = 30.0
+    timeout_seconds: float = 120.0
     circuit_breaker_threshold: int = 5  # consecutive failures before OPEN
     circuit_breaker_reset_seconds: float = 60.0  # time in OPEN before HALF_OPEN
 
@@ -141,6 +141,7 @@ class ResilienceMetrics:
     total_latency_ms: float = 0.0
     circuit_breaker_trips: int = 0
     fallback_calls: int = 0
+    refused_calls: int = 0
     total_retries: int = 0
     total_input_tokens: int = 0
     total_output_tokens: int = 0
@@ -293,6 +294,15 @@ class ResilientLLMProvider(LLMProvider):
 
                 return response
 
+            except LLMRefusalError:
+                # A refusal is an answer about this one request, not a provider
+                # failure: no retry, no killswitch. The provider did respond,
+                # so it counts as healthy for the circuit breaker.
+                self._circuit_breaker.on_success()
+                self._metrics.refused_calls += 1
+                logger.warning("LLM declined a request after server-side fallback")
+                raise
+
             except Exception as exc:
                 # 401 = bad API key — don't retry, fail immediately
                 if _is_auth_error(exc):
@@ -377,7 +387,10 @@ class ResilientLLMProvider(LLMProvider):
                 ks._reason = reason
                 from datetime import datetime, timezone
                 ks._disabled_at = datetime.now(timezone.utc)
-                logger.warning("LLM killswitch ACTIVATED: %s", reason)
+                logger.error(
+                    "LLM killswitch ACTIVATED — agents are running on heuristics only: %s",
+                    reason,
+                )
                 asyncio.get_event_loop().create_task(ks._persist_and_broadcast(reason))
             except Exception:
                 pass  # best-effort killswitch activation
