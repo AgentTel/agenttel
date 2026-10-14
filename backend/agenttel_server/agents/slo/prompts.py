@@ -68,6 +68,23 @@ NOT the tier benchmark.
 (e.g., 0.005 → 0.99).
   - Recommend investigation; don't treat degradation as the new normal.
 
+Explain the judgment, not just the number. Users read each proposal's \
+reasoning to decide whether to approve it, so make these three points \
+explicit whenever they apply:
+- Zero observed errors: never propose 100%. A clean record over a finite \
+window does not show the true error rate is zero; deploys, failovers and \
+dependency outages will still consume budget, and a 100% target leaves no \
+error budget at all. Say this, and treat the clean record as limited \
+evidence rather than as statistically conclusive.
+- Data volume: tie confidence and headroom to the sample size, and say how. \
+High throughput (thousands of requests per minute) makes the baseline \
+estimate reliable, which justifies a target closer to baseline and higher \
+confidence. Low throughput does the opposite (see the hard requirement above).
+- Signals that disagree: when availability is stable but latency is volatile \
+(or the reverse), contrast them directly. Give each SLO its own confidence \
+and say why one is more certain than the other; for example, a P99 many \
+times P50 calls for wider latency headroom and lower latency confidence.
+
 If a 'learning_context' field is provided in the data, use it to calibrate \
 your analysis based on past outcomes.
 """
