@@ -85,8 +85,8 @@ async def test_slo_proposal_quality(scenario, seed_scenario, setup_storage):
             f"[{scenario['id']}] Expected an availability proposal"
         )
         target = float(avail_proposals[0].params["target"])
-        # Normalise: target may be 0.999 or 99.9
-        target_pct = target * 100 if target < 1 else target
+        # Normalise: target may be a fraction (0.999, or 1.0 for 100%) or a percent (99.9)
+        target_pct = target * 100 if target <= 1 else target
         assert bounds["min"] <= target_pct <= bounds["max"], (
             f"[{scenario['id']}] Availability target {target_pct}% "
             f"outside [{bounds['min']}, {bounds['max']}]"

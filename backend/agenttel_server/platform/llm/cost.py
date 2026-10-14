@@ -2,10 +2,16 @@
 
 from __future__ import annotations
 
-# Pricing per 1M tokens (USD) — updated March 2026
+# Pricing per 1M tokens (USD) — updated October 2026
 PRICING: dict[str, dict[str, float]] = {
-    # Anthropic — latest models
-    "claude-opus-4-6": {"input": 15.00, "output": 75.00},
+    # Anthropic — current models
+    "claude-opus-5-5": {"input": 4.00, "output": 20.00},
+    "claude-sonnet-5-5": {"input": 2.00, "output": 10.00},
+    "claude-haiku-5-5": {"input": 0.10, "output": 0.50},
+    "claude-opus-5": {"input": 5.00, "output": 25.00},
+    "claude-opus-4-8": {"input": 5.00, "output": 25.00},
+    # Anthropic — previous models
+    "claude-opus-4-6": {"input": 5.00, "output": 25.00},
     "claude-sonnet-4-5-20250929": {"input": 3.00, "output": 15.00},
     "claude-haiku-4-5-20251001": {"input": 1.00, "output": 5.00},
     # Anthropic — older model aliases

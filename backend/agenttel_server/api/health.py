@@ -62,8 +62,22 @@ async def health_detail() -> dict:
     with contextlib.suppress(Exception):
         table_counts = await retention_policy.get_table_sizes(storage.db)
 
+    from agenttel_server.platform.llm.killswitch import get_killswitch
+
+    # status() has no side effects; is_disabled would consume the cooldown probe.
+    killswitch = get_killswitch().status()
+    llm_configured = bool(settings.llm_api_key)
+    llm_down = llm_configured and killswitch["disabled"]
+    llm_model = settings.llm_model
+    llm_effort = settings.llm_reasoning_effort or None
+    if settings.llm_provider == "anthropic":
+        from agenttel_server.platform.llm.anthropic import DEFAULT_EFFORT, DEFAULT_MODEL
+
+        llm_model = llm_model or DEFAULT_MODEL
+        llm_effort = llm_effort or DEFAULT_EFFORT
+
     return {
-        "status": "ok" if db_ok else "degraded",
+        "status": "ok" if db_ok and not llm_down else "degraded",
         "database": {
             "status": "connected" if db_ok else "unavailable",
             "backend": settings.storage_backend,
@@ -77,8 +91,11 @@ async def health_detail() -> dict:
         "agents": {"total": len(all_agents), "running": len(running)},
         "llm": {
             "provider": settings.llm_provider,
-            "configured": bool(settings.llm_api_key),
-            "mode": "llm" if settings.llm_api_key else "heuristic-fallback",
+            "model": llm_model or None,
+            "effort": llm_effort,
+            "configured": llm_configured,
+            "mode": "llm" if llm_configured and not llm_down else "heuristic-fallback",
+            "killswitch": killswitch,
         },
         "scheduler": {"running": agent_scheduler.is_running},
         "ingestion": await ingest_stats.get_stats() if ingest_stats else {},
