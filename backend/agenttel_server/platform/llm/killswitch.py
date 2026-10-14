@@ -96,7 +96,10 @@ class LLMKillswitch:
         self._reason = reason
         self._disabled_at = datetime.now(timezone.utc)
 
-        logger.warning("LLM killswitch ACTIVATED: %s", reason)
+        logger.error(
+            "LLM killswitch ACTIVATED — agents are running on heuristics only: %s",
+            reason,
+        )
 
         # Persist to DB (fire-and-forget, best-effort)
         try:
