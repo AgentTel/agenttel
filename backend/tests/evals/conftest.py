@@ -20,6 +20,34 @@ from agenttel_server.models.slo import SloDefinition, SloType
 SCENARIOS_DIR = Path(__file__).parent / "scenarios"
 
 
+@pytest.fixture(autouse=True)
+def fail_if_llm_failed():
+    """Fail the eval if an LLM call failed during the test.
+
+    Agents fall back to heuristics when the LLM fails, so a broken LLM still
+    produces proposals and the eval would quietly measure the heuristic instead
+    of the model's judgment. That went unnoticed for 60+ days in 2026.
+    """
+    from agenttel_server.platform.llm.base import get_provider
+    from agenttel_server.platform.llm.killswitch import get_killswitch
+
+    killswitch = get_killswitch()
+    killswitch.reset()
+    provider = get_provider()
+    failed_before = getattr(getattr(provider, "metrics", None), "failed_calls", 0)
+
+    yield
+
+    status = killswitch.status()
+    failed_after = getattr(getattr(provider, "metrics", None), "failed_calls", 0)
+    if status["disabled"] or failed_after > failed_before:
+        pytest.fail(
+            "An LLM call failed during this eval, so the agent fell back to "
+            "heuristics and the result does not measure LLM judgment. "
+            f"Killswitch: {status['reason'] or 'not tripped'}"
+        )
+
+
 def load_scenarios(filename: str) -> list[dict]:
     """Load scenario definitions from a YAML file."""
     with open(SCENARIOS_DIR / filename) as f:
