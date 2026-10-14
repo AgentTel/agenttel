@@ -122,6 +122,53 @@ def compute_dynamic_headroom(
     return round(max(0.05, min(0.50, headroom)), 4)
 
 
+def heuristic_availability_target(
+    error_rate: float,
+    baseline_error_rate: float | None,
+    error_stddev: float,
+    tier: str,
+) -> tuple[float, float]:
+    """Availability SLO target for the no-LLM path.
+
+    Returns ``(target, normal_availability)`` as fractions (0.999 = 99.9%).
+
+    Targets come from the operation's *normal* behaviour: when a baseline
+    error rate is known it wins over the latest reading, so an operation in
+    the middle of an incident is not given its degraded level as a goal.
+
+    The target is never above what the operation normally achieves (it would
+    burn budget from day one) and never above the tier's ceiling (99.99%
+    critical, 99.9% standard, 99% background). In particular an error-free
+    operation never gets 100%: that leaves zero error budget.
+    """
+    normal_error = baseline_error_rate if baseline_error_rate is not None else error_rate
+    normal_error = max(0.0, normal_error)
+    normal_avail = 1.0 - normal_error
+
+    headroom = compute_dynamic_headroom(normal_error, error_stddev, tier)
+    target = max(0.99, normal_avail - normal_error * headroom)
+
+    ceiling = get_benchmark_for_tier(tier)["availability_target"]
+    target = min(target, normal_avail, ceiling)
+    return round(target, 4), round(normal_avail, 4)
+
+
+def heuristic_latency_target(
+    p99_ms: float,
+    baseline_p99_ms: float | None,
+    latency_stddev: float,
+    tier: str,
+) -> tuple[float, float]:
+    """Latency (p99) SLO target in ms for the no-LLM path.
+
+    Returns ``(target_ms, normal_p99_ms)``. Like availability, the target is
+    based on the normal p99 (the baseline when known), not a spike.
+    """
+    normal_p99 = baseline_p99_ms if baseline_p99_ms and baseline_p99_ms > 0 else p99_ms
+    headroom = compute_dynamic_headroom(normal_p99, latency_stddev, tier)
+    return round(normal_p99 * (1.0 + headroom), 0), normal_p99
+
+
 def nines_label(target: float) -> str:
     """Return human-readable nines label for an availability target.
 
