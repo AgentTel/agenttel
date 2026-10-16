@@ -27,7 +27,9 @@ class AgentRegistry:
         return self._agents.get(agent_id)
 
     def list_all(self) -> list[AgentInfo]:
-        return [agent.info for agent in self._agents.values()]
+        """All agents, ordered by display_order (registration order breaks ties)."""
+        agents = sorted(self._agents.values(), key=lambda a: getattr(a, "display_order", 100))
+        return [agent.info for agent in agents]
 
     def start_agent(self, agent_id: str) -> bool:
         agent = self._agents.get(agent_id)
