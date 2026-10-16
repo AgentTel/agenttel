@@ -1,6 +1,1186 @@
+"""Agent management endpoints."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, HTTPException, Query
+from ulid import ULID
+
+from agenttel_server.agents.capabilities import capability_registry
+from agenttel_server.agents.registry import agent_registry
+from agenttel_server.agents.slo.reports import generate_compliance_report
+from agenttel_server.api.insights_schemas import (
+    ErrorBudgetAgentInsights as ErrorBudgetInsightsSchema,
+)
+from agenttel_server.api.insights_schemas import (
+    SloAgentInsights as SloInsightsSchema,
+)
+from agenttel_server.api.schemas import AgentDetailEnvelope, AgentListEnvelope, AgentStatusEnvelope
+from agenttel_server.core.audit import audit_logger
+from agenttel_server.core.benchmarks import get_all_benchmarks
+from agenttel_server.data.storage import storage
+from agenttel_server.models.agent import AgentConfig, AgentExecutionStats, AgentReasoningTrace
+from agenttel_server.models.slo import AnalyzeServiceRequest
+
+logger = logging.getLogger(__name__)
+router = APIRouter()
+
+
+@router.get(
+    "",
+    response_model=AgentListEnvelope,
+    summary="List all agents",
+    description="Return all registered AI agents with their current status, "
+    "configuration, and recent actions.",
+)
+async def list_agents() -> dict:
+    agents = agent_registry.list_all()
+    agent_dicts = [a.model_dump() for a in agents]
+    return {"data": agent_dicts, "error": None}
+
+
+@router.get(
+    "/events",
+    response_model=dict,
+    summary="Get coordinator event log",
+    description="Return the coordinator's recent events and subscription map.",
+)
+async def get_agent_events() -> dict:
+    from agenttel_server.agents.coordinator import coordinator
     events = coordinator.recent_events()
+    event_list = [{
+        "event_type": e.event_type.value,
+        "source_agent": e.source_agent,
+        "data": e.data,
+        "timestamp": e.timestamp.isoformat(),
+    } for e in events]
+    sub_map = coordinator.subscriptions
+    return {"data": {"events": event_list, "subscriptions": sub_map}, "error": None}
+
+
+@router.get(
+    "/insights",
+    response_model=dict,
+    summary="Aggregated cross-agent insights for a service",
+    description="Query all agents for findings relevant to a specific service. "
+    "Returns a combined list of insights sorted by severity.",
+)
+async def get_aggregated_insights(
+    service: str | None = None,
+) -> dict:
+    """Aggregated cross-agent insights for a service.
+
+    Queries each registered agent's memory for service-relevant findings
+    and returns a combined, severity-sorted list.
+    """
+    all_insights: list[dict] = []
+    agents = agent_registry.list_all()
+
+    severity_order = {"critical": 0, "high": 1, "warning": 2, "medium": 3, "info": 4, "low": 5}
+
+    for agent_info in agents:
+        agent = agent_registry.get(agent_info.id)
+        if agent is None or not hasattr(agent, "memory"):
+            continue
+
+        agent_id = agent_info.id
+
+        # Agents that describe themselves come first.
+        own = agent.service_findings(service)
+        if own is not None:
+            all_insights.extend(own)
+            continue
+
+        # SLO agent: budget warnings
+        if agent_id == "slo-agent":
+            alerts = agent.memory.get("active_alerts", []) or []
+            for alert in (alerts if isinstance(alerts, list) else []):
+                if not isinstance(alert, dict):
+                    continue
+                alert_svc = alert.get("service_name", alert.get("service", ""))
+                if service and alert_svc != service:
+                    continue
+                all_insights.append({
+                    "agent": agent_id,
+                    "type": "slo_alert",
+                    "severity": alert.get("severity", "warning"),
+                    "service": alert_svc,
+                    "summary": alert.get("message", alert.get("description", "")),
+                    "data": alert,
+                })
+
+        # Error budget agent: zone warnings
+        elif agent_id == "error-budget-agent":
+            if service:
+                zone_key = f"burn_rate_history_{service}"
+                zone_data = agent.memory.get(zone_key, [])
+                if isinstance(zone_data, list) and zone_data:
+                    latest = zone_data[-1] if isinstance(zone_data[-1], dict) else {}
+                    remaining = latest.get("budget_remaining", 1.0)
+                    if remaining < 0.25:
+                        all_insights.append({
+                            "agent": agent_id,
+                            "type": "budget_warning",
+                            "severity": "critical" if remaining < 0.10 else "high",
+                            "service": service,
+                            "summary": f"Error budget at {remaining:.0%} for {service}",
+                            "data": latest,
+                        })
+
+    # Sort by severity
+    all_insights.sort(key=lambda i: severity_order.get(i.get("severity", "info"), 5))
+
+    # Frontend expects data to be AggregatedInsight[] (an array)
+    return {
+        "data": all_insights,
+        "error": None,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Capability Discovery (MUST be defined before /{agent_id} to avoid path conflict)
+# ---------------------------------------------------------------------------
+
+@router.get(
+    "/capabilities",
+    summary="List all agent capabilities",
+    description="Return capabilities (tools) registered by all agents, grouped by agent.",
+)
+async def list_all_capabilities() -> dict:
+    """List capabilities (tools) registered by all agents."""
+    result = []
+    for agent_id, tools in capability_registry._tools.items():
+        result.append({
+            "agent_id": agent_id,
+            "agent_name": agent_id.replace("-", " ").title(),
+            "tools": [
+                {"name": t.name, "description": t.description, "tags": t.tags}
+                for t in tools
+            ],
+        })
+    return {"data": result, "error": None}
+
+
+@router.get(
+    "/{agent_id}",
+    response_model=AgentDetailEnvelope,
+    summary="Get agent details",
+    description="Return detailed information for a single agent including its "
+    "configuration and recent action history.",
+)
+async def get_agent(agent_id: str) -> dict:
+    agent = agent_registry.get(agent_id)
+    if agent is None:
+        raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
+    return {"data": agent.info.model_dump(), "error": None}
+
+
+@router.get(
+    "/{agent_id}/insights",
+    response_model=dict,
+    summary="Get agent-specific insights",
+    description="Return rich, agent-specific data for the agent detail view. "
+    "For the SLO agent: coverage map, proposals, budget health, benchmarks.",
+)
+async def get_agent_insights(agent_id: str) -> dict:
+    agent = agent_registry.get(agent_id)
+    if agent is None:
+        raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
+
+    # Agents that describe themselves come first.
+    own = await agent.insights()
+    if own is not None:
+        return {"data": own, "error": None}
+
+    if agent_id == "slo-agent":
+        return {"data": await _slo_agent_insights(agent), "error": None}
+    elif agent_id == "error-budget-agent":
+        return {"data": await _error_budget_agent_insights(agent), "error": None}
+
+    # Generic fallback for other agents
+    return {
+        "data": {
+            "agent": agent.info.model_dump(),
+            "summary": {},
+        },
+        "error": None,
+    }
+
+
+async def _slo_agent_insights(agent: object) -> dict:
+    """Assemble SLO agent insights: coverage, proposals, budgets, benchmarks."""
+    # 1) Coverage map
+    coverage_rows = await storage.get_slo_coverage_map()
+
+    # Fetch ALL budgets in a single query — used for both coverage enrichment
+    # and the active-SLO budget list below.
+    all_budgets = await storage.get_all_slo_budgets()
+
+    # Group coverage by service, enriching with budget data from the dict
+    services_map: dict[str, dict] = {}
+    for row in coverage_rows:
+        svc = row["service_name"]
+        if svc not in services_map:
+            services_map[svc] = {
+                "service_name": svc,
+                "tier": row["tier"],
+                "operations": [],
+            }
+
+        avail_slo = None
+        if row["avail_slo_id"]:
+            b = all_budgets.get(row["avail_slo_id"])
+            avail_slo = {
+                "slo_id": row["avail_slo_id"],
+                "target": row["avail_target"],
+                "budget_remaining": b.budget_remaining if b else 1.0,
+                "burn_rate": b.burn_rate if b else 0.0,
+            }
+
+        lat_slo = None
+        if row["lat_slo_id"]:
+            b = all_budgets.get(row["lat_slo_id"])
+            lat_slo = {
+                "slo_id": row["lat_slo_id"],
+                "target": row["lat_target"],
+                "budget_remaining": b.budget_remaining if b else 1.0,
+                "burn_rate": b.burn_rate if b else 0.0,
+            }
+
+        services_map[svc]["operations"].append({
+            "name": row["operation_name"],
+            "metrics": {
+                "latency_p50_ms": row["latency_p50_ms"],
+                "latency_p99_ms": row["latency_p99_ms"],
+                "error_rate": row["error_rate"],
+                "throughput_rpm": row["throughput_rpm"],
+            },
+            "slos": {
+                "availability": avail_slo,
+                "latency": lat_slo,
+            },
+        })
+
+    # Compute coverage percentages
+    coverage_list = []
+    total_ops = 0
+    covered_ops = 0
+    for svc_data in services_map.values():
+        ops = svc_data["operations"]
+        svc_total = len(ops)
+        svc_covered = sum(
+            1 for op in ops if op["slos"]["availability"] or op["slos"]["latency"]
+        )
+        svc_data["coverage_pct"] = round(
+            (svc_covered / svc_total * 100) if svc_total else 0, 1
+        )
+        coverage_list.append(svc_data)
+        total_ops += svc_total
+        covered_ops += svc_covered
+
+    # 2) Pending proposals
+    proposals = await storage.list_slo_proposals("pending")
+    proposal_dicts = [p.model_dump() for p in proposals]
+    # Convert datetime objects to strings for JSON serialization
+    for p in proposal_dicts:
+        if hasattr(p.get("created_at"), "isoformat"):
+            p["created_at"] = p["created_at"].isoformat()
+        if hasattr(p.get("slo_type"), "value"):
+            p["slo_type"] = p["slo_type"].value
+
+    # 3) Active SLO budgets — reuse the same all_budgets dict (no extra queries)
+    all_slos = await storage.list_slos()
+    budget_list = []
+    budgets_at_risk = 0
+    for slo in all_slos:
+        budget = all_budgets.get(slo.id)
+        entry = {
+            "slo_id": slo.id,
+            "slo_name": slo.name,
+            "service_name": slo.service_name,
+            "operation_name": slo.operation_name or "",
+            "slo_type": slo.slo_type.value,
+            "target": slo.target,
+            "budget_remaining": budget.budget_remaining if budget else 1.0,
+            "burn_rate": budget.burn_rate if budget else 0.0,
+            "budget_minutes_remaining": budget.budget_minutes_remaining if budget else 0.0,
+        }
+        budget_list.append(entry)
+        if budget and budget.budget_remaining < 0.2:
+            budgets_at_risk += 1
+
+    # 4) Summary
+    total_services = len(services_map)
+    summary = {
+        "total_services": total_services,
+        "total_operations": total_ops,
+        "covered_operations": covered_ops,
+        "uncovered_operations": total_ops - covered_ops,
+        "coverage_pct": round(
+            (covered_ops / total_ops * 100) if total_ops else 0, 1
+        ),
+        "active_slos": len(all_slos),
+        "pending_proposals": len(proposals),
+        "budgets_at_risk": budgets_at_risk,
+    }
+
+    # 5) Memory-backed insights (alerts, sparklines, recommendations, etc.)
+    alerts: list = []
+    burn_sparklines: dict[str, list[dict]] = {}
+    recommendations: list = []
+    incident_correlations: list = []
+    latest_report = None
+    report_history: list = []
+
+    if hasattr(agent, "memory"):
+        alerts = agent.memory.get("active_alerts", []) or []
+        recommendations = agent.memory.get("recommendations", []) or []
+        incident_correlations = agent.memory.get("incident_correlations", []) or []
+        latest_report = agent.memory.get("latest_report")
+        report_history = agent.memory.get("report_history", []) or []
+
+        # Build burn sparklines: last 200 readings per SLO
+        for slo in all_slos:
+            history = agent.memory.get(f"burn_history_{slo.id}", [])
+            if isinstance(history, list) and history:
+                burn_sparklines[slo.id] = [
+                    {
+                        "burn_rate": entry.get("burn_rate"),
+                        "budget_remaining": entry.get("budget_remaining"),
+                        "timestamp": entry.get("timestamp"),
+                    }
+                    for entry in history[-200:]
+                ]
+
+    result = {
+        "agent": agent.info.model_dump(),
+        "summary": summary,
+        "coverage": coverage_list,
+        "proposals": proposal_dicts,
+        "budgets": budget_list,
+        "benchmarks": get_all_benchmarks(),
+        "alerts": alerts,
+        "burn_sparklines": burn_sparklines,
+        "recommendations": recommendations,
+        "incident_correlations": incident_correlations,
+        "latest_report": latest_report,
+        "report_history": report_history,
+    }
+    return SloInsightsSchema(**result).model_dump()
+
+
+
+
+
+
+
+
+
+
+async def _error_budget_agent_insights(agent: object) -> dict:
+    """Error Budget Agent insights: service zones, freezes, budget health,
+    burn rate trends, freeze history, deploy/incident correlations, and zone transitions."""
+    actions: list = []
+    budget_snapshots: list = []
+    burn_rate_trends: dict[str, list] = {}
+    freeze_history: dict[str, list] = {}
+    deploy_correlations: list = []
+    incident_correlations: list = []
+    zone_transitions: list = []
+
+    if hasattr(agent, "memory"):
+        actions = agent.memory.get("actions", []) or []
+        budget_snapshots = agent.memory.get("budget_snapshots", []) or []
+
+    # Compute per-service budget status from SLOs
+    all_slos = await storage.list_slos()
+    all_budgets = await storage.get_all_slo_budgets()
+
+    # Collect unique service names for per-service memory queries
+    service_names: set[str] = set()
+    for slo in all_slos:
+        service_names.add(slo.service_name)
+
+    service_budgets: dict[str, dict] = {}
+    for slo in all_slos:
+        svc = slo.service_name
+        budget = all_budgets.get(slo.id)
+        remaining = budget.budget_remaining if budget else 1.0
+        burn = budget.burn_rate if budget else 0.0
+
+        if svc not in service_budgets:
+            service_budgets[svc] = {
+                "service": svc,
+                "slo_count": 0,
+                "min_budget_remaining": 1.0,
+                "avg_budget_remaining": 0.0,
+                "max_burn_rate": 0.0,
+                "zone": "green",
+                "is_frozen": False,
+            }
+        sb = service_budgets[svc]
+        sb["slo_count"] += 1
+        sb["min_budget_remaining"] = min(sb["min_budget_remaining"], remaining)
+        sb["avg_budget_remaining"] += remaining
+        sb["max_burn_rate"] = max(sb["max_burn_rate"], burn)
+
+    # Use the agent's _classify_zone method to ensure zone thresholds match
+    # the agent's own classification logic (reads zone_green/yellow/orange_threshold params).
+    classify_zone = getattr(agent, "_classify_zone", None)
+
+    def _fallback_classify_zone(budget_remaining: float) -> str:
+        """Fallback matching the agent's default thresholds."""
+        if budget_remaining > 0.50:
+            return "green"
+        if budget_remaining > 0.25:
+            return "yellow"
+        if budget_remaining > 0.10:
+            return "orange"
+        return "red"
+
+    zone_fn = classify_zone if classify_zone else _fallback_classify_zone
+
+    # Finalize averages and zones
+    zone_counts = {"green": 0, "yellow": 0, "orange": 0, "red": 0}
+    for sb in service_budgets.values():
+        if sb["slo_count"] > 0:
+            sb["avg_budget_remaining"] = round(sb["avg_budget_remaining"] / sb["slo_count"], 4)
+        min_b = sb["min_budget_remaining"]
+
+        sb["zone"] = zone_fn(min_b)
+        zone_counts[sb["zone"]] = zone_counts.get(sb["zone"], 0) + 1
+
+        # Check freeze status from memory
+        if hasattr(agent, "memory"):
+            sb["is_frozen"] = bool(agent.memory.get(f"freeze_active_{sb['service']}", False))
+
+    frozen_count = sum(1 for sb in service_budgets.values() if sb["is_frozen"])
+    at_risk = zone_counts.get("orange", 0) + zone_counts.get("red", 0)
+
+    # Per-service memory data: burn rate trends, freeze history, zone transitions
+    if hasattr(agent, "memory"):
+        for svc in service_names:
+            # Burn rate trends
+            raw_burn = agent.memory.get(f"burn_rate_history_{svc}", [])
+            if isinstance(raw_burn, list) and raw_burn:
+                burn_rate_trends[svc] = raw_burn[-30:]
+
+            # Freeze history
+            raw_freeze = agent.memory.get(f"freeze_history_{svc}", [])
+            if isinstance(raw_freeze, list) and raw_freeze:
+                freeze_history[svc] = raw_freeze  # all entries
+
+        # Zone transitions: compute from burn_rate_trends data
+        for svc, trend_data in burn_rate_trends.items():
+            prev_zone = None
+            for entry in trend_data:
+                if not isinstance(entry, dict):
+                    continue
+                br = entry.get("burn_rate", 0)
+                remaining = entry.get("budget_remaining", 1.0)
+                if isinstance(remaining, (int, float)):
+                    cur_zone = zone_fn(float(remaining))
+                else:
+                    cur_zone = "green"
+                if prev_zone is not None and cur_zone != prev_zone:
+                    zone_transitions.append({
+                        "service": svc,
+                        "from_zone": prev_zone,
+                        "to_zone": cur_zone,
+                        "burn_rate": br,
+                        "budget_remaining": remaining,
+                        "timestamp": entry.get("timestamp"),
+                    })
+                prev_zone = cur_zone
+
+        # Deploy correlations -- prefer correlation results over raw deploy events (Issue #10)
+        # The agent's reason() method computes correlate_burn_with_deploys() results
+        # which have is_likely_cause, correlation_confidence, burn_rate_before/after fields.
+        raw_corr_results = agent.memory.get("deploy_correlation_results", [])
+        if isinstance(raw_corr_results, list) and raw_corr_results:
+            deploy_correlations = raw_corr_results[-20:]
+        else:
+            # Fallback to raw deploy_events with defaults added
+            raw_deploy = agent.memory.get("deploy_events", [])
+            if isinstance(raw_deploy, list):
+                deploy_correlations = []
+                for evt in raw_deploy[-20:]:
+                    if not isinstance(evt, dict):
+                        continue
+                    enriched = dict(evt)
+                    if "is_likely_cause" not in enriched:
+                        enriched["is_likely_cause"] = False
+                    if "correlation_confidence" not in enriched:
+                        enriched["correlation_confidence"] = 0
+                    deploy_correlations.append(enriched)
+            else:
+                deploy_correlations = []
+
+        # Incident correlations
+        raw_incidents = agent.memory.get("event_incidents", [])
+        incident_correlations = raw_incidents[-10:] if isinstance(raw_incidents, list) else []
+
+    audit_entries = await audit_logger.list_entries(agent_id="error-budget-agent", limit=200)
+
+    result = {
+        "agent": agent.info.model_dump(),
+        "summary": {
+            "total_services": len(service_budgets),
+            "zone_counts": zone_counts,
+            "frozen_services": frozen_count,
+            "services_at_risk": at_risk,
+            "total_actions": len(audit_entries),
+        },
+        "service_budgets": list(service_budgets.values()),
+        "recent_actions": actions[-20:] if isinstance(actions, list) else [],
+        "budget_snapshots": budget_snapshots[-10:] if isinstance(budget_snapshots, list) else [],
+        "burn_rate_trends": burn_rate_trends,
+        "freeze_history": freeze_history,
+        "deploy_correlations": deploy_correlations,
+        "incident_correlations": incident_correlations,
+        "zone_transitions": zone_transitions,
+    }
+    return ErrorBudgetInsightsSchema(**result).model_dump()
+
+
+@router.post(
+    "/{agent_id}/start",
+    response_model=AgentStatusEnvelope,
+    summary="Start an agent",
+    description="Activate an agent so it begins its autonomous loop.",
+)
+async def start_agent(agent_id: str) -> dict:
+    if not agent_registry.start_agent(agent_id):
+        raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
+    return {"data": {"status": "running"}, "error": None}
+
+
+@router.post(
+    "/{agent_id}/stop",
+    response_model=AgentStatusEnvelope,
+    summary="Stop an agent",
+    description="Deactivate an agent, halting its autonomous loop.",
+)
+async def stop_agent(agent_id: str) -> dict:
+    if not agent_registry.stop_agent(agent_id):
+        raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
+    return {"data": {"status": "stopped"}, "error": None}
+
+
+@router.patch(
+    "/{agent_id}/config",
+    response_model=AgentStatusEnvelope,
+    summary="Update agent configuration",
+    description="Update an agent's configuration including loop interval, "
+    "approval policy, and custom parameters.",
+)
+async def update_config(agent_id: str, config: AgentConfig) -> dict:
+    # Validate loop_interval_seconds range
+    if config.loop_interval_seconds < 10 or config.loop_interval_seconds > 3600:
+        raise HTTPException(
+            status_code=422,
+            detail="loop_interval_seconds must be between 10 and 3600",
+        )
+    # Validate policy value
+    allowed_policies = {"auto-approve", "require-approval", "disabled"}
+    if config.policy not in allowed_policies:
+        raise HTTPException(
+            status_code=422,
+            detail=f"policy must be one of: {', '.join(sorted(allowed_policies))}",
+        )
+    if not agent_registry.update_config(agent_id, config):
+        raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
+    return {"data": {"updated": True}, "error": None}
+
+
+@router.post(
+    "/{agent_id}/generate-report",
+    response_model=dict,
+    summary="Generate SLO compliance report",
+    description="Immediately generate an SLO compliance report for the SLO agent. "
+    "Returns the full report with per-service breakdown, top risks, and coverage gaps.",
+)
+async def generate_report(agent_id: str) -> dict:
+    agent = agent_registry.get(agent_id)
+    if agent is None:
+        raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
+
+    if agent_id != "slo-agent" or not hasattr(agent, "memory"):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Agent {agent_id} does not support report generation",
+        )
+
+    # Gather budget data from storage
+    all_slos = await storage.list_slos()
+    all_budgets = await storage.get_all_slo_budgets()
+
+    budgets_data = []
+    for slo in all_slos:
+        budget = all_budgets.get(slo.id)
+        budgets_data.append({
+            "slo_id": slo.id,
+            "slo_name": slo.name,
+            "service": slo.service_name,
+            "operation": slo.operation_name or "",
+            "slo_type": slo.slo_type.value,
+            "target": slo.target,
+            "budget_remaining": budget.budget_remaining if budget else 1.0,
+            "burn_rate": budget.burn_rate if budget else 0.0,
+        })
+
+    # Call the standalone report generator (Issue #16)
+    report = await generate_compliance_report(agent.memory, budgets_data)
+
+    if report is None:
+        raise HTTPException(status_code=404, detail="No SLO data available for report")
+
+    # Store in agent memory
+    await agent.memory.set("latest_report", report)
+    await agent.memory.append_to_list("report_history", report, max_items=10)
+
+    return {"data": report, "error": None}
+
+
+@router.get(
+    "/{agent_id}/logs",
+    response_model=dict,
+    summary="Get agent log entries",
+    description="Return buffered log entries for an agent with optional filtering.",
+)
+async def get_agent_logs(
+    agent_id: str,
+    since: str | None = Query(None, description="ISO timestamp to filter from"),
+    limit: int = Query(100, ge=1, le=500, description="Max entries to return"),
+    level: str = Query("all", description="Log level filter: all, info, warn, error"),
+) -> dict:
+    agent = agent_registry.get(agent_id)
+    if agent is None:
+        raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
+
+    entries = agent.get_logs(since=since, limit=limit)
+    if level != "all":
+        entries = [e for e in entries if e.level == level]
+
+    total_buffered = len(agent._log_buffer)
+    return {
+        "data": {
+            "entries": [e.model_dump() for e in entries],
+            "has_more": total_buffered > limit,
+            "total_buffered": total_buffered,
+        },
+        "error": None,
+    }
+
+
+@router.get(
+    "/{agent_id}/execution-stats",
+    response_model=dict,
+    summary="Get agent execution-success / liveness stats",
+    description=(
+        "Return per-action-type execution-success breakdown (did act() return "
+        "without raising) for an agent. This is a LIVENESS signal — a sudden "
+        "drop indicates broken agent code, not a regression in decision "
+        "quality. Outcome-based decision quality is a separate concern "
+        "tracked elsewhere. See issue #66."
+    ),
+)
+async def get_agent_execution_stats(agent_id: str) -> dict:
+    agent = agent_registry.get(agent_id)
+    if agent is None:
+        raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
+
     actions = agent.recent_actions_for_tenant()
     total = len(actions)
     successful = sum(1 for a in actions if a.status in ("executed", "approved"))
     overall = round(successful / total * 100, 1) if total > 0 else None
+
+    by_action_type: dict[str, dict[str, object]] = {}
     for a in actions:
+        if a.action_type not in by_action_type:
+            by_action_type[a.action_type] = {"action_type": a.action_type, "total": 0, "successful": 0}
+        by_action_type[a.action_type]["total"] += 1
+        if a.status in ("executed", "approved"):
+            by_action_type[a.action_type]["successful"] += 1
+
+    for _k, v in by_action_type.items():
+        v["success_rate"] = round(v["successful"] / v["total"] * 100, 1) if v["total"] > 0 else 0.0
+
+    stats = AgentExecutionStats(
+        agent_id=agent_id,
+        overall=overall,
+        by_action_type={k: v for k, v in by_action_type.items()},
+        total_actions=total,
+        successful_actions=successful,
+        sample_size_sufficient=total >= 10,
+    )
+    return {"data": stats.model_dump(), "error": None}
+
+
+@router.get(
+    "/{agent_id}/reasoning/{action_id}",
+    response_model=dict,
+    summary="Get reasoning trace for an action",
+    description="Return the full LLM reasoning trace for a specific action.",
+)
+async def get_agent_reasoning(agent_id: str, action_id: str) -> dict:
+    agent = agent_registry.get(agent_id)
+    if agent is None:
+        raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
+
+    # Check agent memory for reasoning traces
+    trace = None
+    if hasattr(agent, "memory"):
+        traces = agent.memory.get("reasoning_traces", {})
+        if isinstance(traces, dict):
+            trace = traces.get(action_id)
+
+    if trace is None:
+        # Return a stub trace
+        trace = AgentReasoningTrace(
+            action_id=action_id,
+            agent_id=agent_id,
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            llm_provider="stub",
+            llm_model="stub-model",
+            prompt_messages=[],
+            prompt_tokens=0,
+            response_text="No reasoning trace available",
+            response_tokens=0,
+            latency_ms=0,
+            observations_summary="No observations recorded",
+            analysis_summary="No analysis recorded",
+            decision_rationale="No rationale recorded",
+        )
+        return {"data": trace.model_dump(), "error": None}
+
+    return {"data": trace if isinstance(trace, dict) else trace, "error": None}
+
+
+@router.post(
+    "/{agent_id}/dry-run",
+    response_model=dict,
+    summary="Execute a dry-run cycle",
+    description="Run one agent cycle in dry-run mode without executing actions.",
+)
+async def dry_run_agent(agent_id: str) -> dict:
+    import time as _time
+
+    agent = agent_registry.get(agent_id)
+    if agent is None:
+        raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
+
+    start = _time.monotonic()
+
+    # Save original mode, enable dry-run
+    original_mode = agent._dry_run_mode
+    agent._dry_run_mode = True
+
+    try:
+        # Temporarily set to RUNNING for the cycle
+        original_status = agent.status
+        from agenttel_server.models.agent import AgentStatus
+        agent.status = AgentStatus.RUNNING
+
+        observations = await agent.observe()
+        obs_count = len(observations) if isinstance(observations, dict) else 0
+
+        proposed_actions = []
+        if observations:
+            analysis = await agent.reason(observations)
+            actions = await agent.decide(analysis)
+            for action in actions:
+                proposed_actions.append({
+                    "action_type": action.action_type,
+                    "description": action.description,
+                    "would_succeed": True,
+                    "estimated_impact": "Dry-run evaluation",
+                    "affected_resources": [],
+                    "prerequisites_met": True,
+                    "missing_prerequisites": [],
+                    "params": action.params,
+                })
+
+        agent.status = original_status
+        duration_ms = (_time.monotonic() - start) * 1000
+
+        return {
+            "data": {
+                "agent_id": agent_id,
+                "cycle_duration_ms": round(duration_ms, 1),
+                "observations_count": obs_count,
+                "proposed_actions": proposed_actions,
+            },
+            "error": None,
+        }
+    finally:
+        agent._dry_run_mode = original_mode
+
+
+# ── T8: SLO Agent Insights & Analyze Service ──
+
+
+@router.get(
+    "/slo-agent/insights",
+    summary="Get SLO Agent insights",
+    description="Return target adjustments, seasonal patterns, growth trends, and baseline shifts.",
+)
+async def get_slo_agent_insights(
+    category: str | None = None,
+    service_name: str | None = None,
+) -> dict:
+    from agenttel_server.agents.memory import AgentMemory
+    from agenttel_server.agents.slo.baselines import (
+        analyze_baseline_shifts,
+        detect_growth_trend,
+        detect_seasonal_patterns,
+        exclude_incident_windows,
+    )
+    from agenttel_server.models.slo import (
+        BaselineShiftInsight,
+        GrowthTrendInsight,
+        SeasonalPatternInsight,
+        SloInsightsResponse,
+        TargetAdjustmentInsight,
+    )
+
+    memory = AgentMemory("slo-agent")
+
+    # Build insights from agent memory
+    target_adjustments: list[TargetAdjustmentInsight] = []
+    seasonal_patterns: list[SeasonalPatternInsight] = []
+    growth_trends: list[GrowthTrendInsight] = []
+    baseline_shifts: list[BaselineShiftInsight] = []
+
+    # Get baseline shifts
+    raw_shifts = analyze_baseline_shifts(memory)
+    for shift in raw_shifts:
+        svc = shift.get("service", "")
+        if service_name and svc != service_name:
+            continue
+        baseline_shifts.append(BaselineShiftInsight(
+            service=svc,
+            operation=shift.get("operation", ""),
+            metric=shift.get("metric", ""),
+            previous_avg=float(shift.get("previous_avg", 0)),
+            current_avg=float(shift.get("current_avg", 0)),
+            change_pct=float(shift.get("change_pct", 0)),
+            direction=shift.get("direction", ""),
+            reasoning=shift.get("reasoning", ""),
+            detected_at=datetime.now(timezone.utc),
+        ))
+
+    # Scan services for growth/seasonal patterns
+    services = await storage.list_services() if hasattr(storage, "list_services") else []
+    from agenttel_server.data.query import query_engine
+    try:
+        services = await query_engine.list_services()
+    except Exception:
+        services = []
+
+    for svc in services:
+        if service_name and svc.name != service_name:
+            continue
+        try:
+            ops = await query_engine.get_operations(svc.name)
+        except Exception:
+            ops = []
+        for op in ops:
+            op_name = op.name if hasattr(op, "name") else str(op)
+            key = f"baseline_history_{svc.name}||{op_name}"
+            history = memory.get(key, [])
+            if not isinstance(history, list) or len(history) < 10:
+                continue
+
+            clean = exclude_incident_windows(history, [])
+            trend = detect_growth_trend(clean)
+            if trend.get("is_growing"):
+                growth_trends.append(GrowthTrendInsight(
+                    service=svc.name,
+                    operation=op_name,
+                    is_growing=True,
+                    growth_rate_pct_monthly=float(trend.get("growth_rate_pct_monthly", 0)),
+                    current_throughput_rpm=float(trend.get("current_throughput_rpm", 0)),
+                    projected_throughput_rpm_30d=float(trend.get("projected_throughput_rpm_30d", 0)),
+                    latency_trend_ms_per_week=trend.get("latency_trend_ms_per_week"),
+                    impact_description=str(trend.get("impact_description", "")),
+                    confidence=float(trend.get("confidence", 0.5)),
+                ))
+
+            seasonal = detect_seasonal_patterns(clean)
+            if seasonal.get("has_daily_pattern") or seasonal.get("has_weekly_pattern"):
+                seasonal_patterns.append(SeasonalPatternInsight(
+                    service=svc.name,
+                    operation=op_name,
+                    has_daily_pattern=bool(seasonal.get("has_daily_pattern")),
+                    has_weekly_pattern=bool(seasonal.get("has_weekly_pattern")),
+                    daily_peak_hours_utc=seasonal.get("daily_peak_hours_utc"),
+                    peak_error_rate_multiplier=seasonal.get("peak_error_rate_multiplier"),
+                    impact_description=str(seasonal.get("impact_description", "")),
+                    suggested_action=str(seasonal.get("suggested_action", "")),
+                    reasoning=str(seasonal.get("reasoning", "")),
+                ))
+
+    response = SloInsightsResponse(
+        target_adjustments=target_adjustments,
+        seasonal_patterns=seasonal_patterns,
+        growth_trends=growth_trends,
+        baseline_shifts=baseline_shifts,
+    )
+
+    # Filter by category if specified
+    if category:
+        data = response.model_dump()
+        if category in data:
+            return {"data": {category: data[category]}, "error": None}
+        return {"data": {}, "error": None}
+
+    return {"data": response.model_dump(), "error": None}
+
+
+@router.post(
+    "/slo-agent/analyze-service",
+    status_code=202,
+    summary="Analyze a service for SLO opportunities",
+    description="Queue an async analysis cycle scoped to a specific service.",
+)
+async def analyze_service(body: AnalyzeServiceRequest) -> dict:
+    from agenttel_server.data.query import query_engine
+
+    # Verify service exists
+    try:
+        services = await query_engine.list_services()
+        service_names = [s.name for s in services]
+    except Exception:
+        service_names = []
+
+    if body.service_name not in service_names:
+        raise HTTPException(status_code=404, detail=f"Service '{body.service_name}' not found")
+
+    task_id = str(ULID())
+
+    # Queue analysis as background task
+
+    async def _run_analysis() -> None:
+        agent = agent_registry.get("slo-agent")
+        if agent is None:
+            return
+        try:
+            await agent.run_cycle()
+        except Exception as e:
+            logger.warning("Analyze-service background task failed: %s", e)
+
+    asyncio.create_task(_run_analysis())
+
+    return {
+        "data": {
+            "task_id": task_id,
+            "status": "queued",
+            "message": f"Analysis queued for service '{body.service_name}'",
+            "estimated_duration_seconds": 30,
+        },
+        "error": None,
+    }
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+# =========================================================================
+# ERROR BUDGET AGENT — Enhanced endpoints
+# =========================================================================
+
+
+@router.get(
+    "/error-budget-agent/zone-distribution",
+    summary="Error Budget zone distribution",
+)
+async def error_budget_zone_distribution() -> dict:
+    agent = agent_registry.get_agent("error-budget-agent")
+    if not agent:
+        raise HTTPException(404, "Error Budget agent not found")
+
+    zones = agent.memory.get("zone_counts") or {"green": 0, "yellow": 0, "orange": 0, "red": 0}
+    budgets = agent.memory.get("service_budgets") or []
+    return {"data": {"zones": zones, "service_budgets": budgets}, "error": None}
+
+
+@router.get(
+    "/error-budget-agent/freeze-status",
+    summary="Error Budget freeze status",
+)
+async def error_budget_freeze_status() -> dict:
+    agent = agent_registry.get_agent("error-budget-agent")
+    if not agent:
+        raise HTTPException(404, "Error Budget agent not found")
+
+    freezes = []
+    keys = agent.memory.keys_with_prefix("freeze_active_")
+    for key in keys:
+        freeze = agent.memory.get(key)
+        if freeze:
+            service = key.replace("freeze_active_", "")
+            freezes.append({"service": service, **freeze})
+
+    return {"data": {"active_freezes": freezes}, "error": None}
+
+
+@router.post(
+    "/error-budget-agent/services/{service}/freeze",
+    summary="Freeze deployments for service",
+)
+async def freeze_service(service: str) -> dict:
+    agent = agent_registry.get_agent("error-budget-agent")
+    if not agent:
+        raise HTTPException(404, "Error Budget agent not found")
+
+    now = datetime.now(timezone.utc).isoformat()
+    freeze = {"reason": "manual", "started_at": now, "initiated_by": "user"}
+    await agent.memory.set(f"freeze_active_{service}", freeze)
+    await audit_logger.log(
+        agent_id="error-budget-agent",
+        action_type="enforce_deployment_freeze",
+        description=f"Manual freeze: {service}",
+        status="executed",
+    )
+    return {"data": {"service": service, "frozen": True, "started_at": now}, "error": None}
+
+
+@router.post(
+    "/error-budget-agent/services/{service}/unfreeze",
+    summary="Unfreeze deployments for service",
+)
+async def unfreeze_service(service: str) -> dict:
+    agent = agent_registry.get_agent("error-budget-agent")
+    if not agent:
+        raise HTTPException(404, "Error Budget agent not found")
+
+    await agent.memory.set(f"freeze_active_{service}", None)
+    await audit_logger.log(
+        agent_id="error-budget-agent",
+        action_type="lift_deployment_freeze",
+        description=f"Manual unfreeze: {service}",
+        status="executed",
+    )
+    return {"data": {"service": service, "frozen": False}, "error": None}
+
+
+@router.post(
+    "/error-budget-agent/what-if",
+    summary="What-if scenario calculator",
+)
+async def error_budget_what_if(body: dict) -> dict:
+    service = body.get("service", "")
+    assumed_error_rate = body.get("assumed_error_rate", 0.01)
+    agent = agent_registry.get_agent("error-budget-agent")
+    if not agent:
+        raise HTTPException(404, "Error Budget agent not found")
+
+    # Simplified calculation
+    budget_remaining = 0.5
+    current_burn_rate = 0.5
+    target = 0.999
+    scenario_burn_rate = assumed_error_rate / max(1.0 - target, 0.0001)
+
+    return {
+        "data": {
+            "service": service,
+            "current_burn_rate": current_burn_rate,
+            "scenario_burn_rate": scenario_burn_rate,
+            "current_budget_remaining": budget_remaining,
+            "current_forecast_hours": 72.0 if current_burn_rate < 1.0 else None,
+            "scenario_forecast_hours": 48.0 if scenario_burn_rate < 2.0 else 12.0,
+            "scenario_zone": "orange" if scenario_burn_rate > 1.5 else "yellow",
+        },
+        "error": None,
+    }
+
+
+@router.get(
+    "/error-budget-agent/attribution/treemap",
+    summary="Burn attribution treemap data",
+)
+async def error_budget_treemap(service: str | None = Query(None)) -> dict:
+    agent = agent_registry.get_agent("error-budget-agent")
+    if not agent:
+        raise HTTPException(404, "Error Budget agent not found")
+
+    attributions = agent.memory.get("burn_attributions") or []
+    if service:
+        attributions = [a for a in attributions if a.get("service") == service]
+
+    total_burn = sum(a.get("burn_contribution", 0) for a in attributions)
+    nodes = []
+    for a in attributions:
+        share = round(a.get("burn_contribution", 0) / max(total_burn, 0.0001), 4)
+        nodes.append({
+            "service": a.get("service", ""),
+            "operation": a.get("operation", ""),
+            "burn_share": share,
+            "burn_rate": a.get("burn_rate", 0),
+            "error_rate": a.get("error_rate", 0),
+        })
+    nodes.sort(key=lambda n: n["burn_share"], reverse=True)
+    return {"data": {"nodes": nodes, "total_burn": total_burn, "total_operations": len(nodes)}, "error": None}
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+@router.get(
+    "/{agent_id}/capabilities",
+    summary="List capabilities for a specific agent",
+    description="Return capabilities (tools) registered by a specific agent.",
+)
+async def get_agent_capabilities(agent_id: str) -> dict:
+    """List capabilities (tools) registered by a specific agent."""
+    tools = capability_registry.get_tools(agent_id=agent_id)
+    if not tools:
+        raise HTTPException(status_code=404, detail=f"No capabilities found for agent '{agent_id}'")
+    return {
+        "data": {
+            "agent_id": agent_id,
+            "tools": [
+                {
+                    "name": t.name,
+                    "description": t.description,
+                    "tags": t.tags,
+                }
+                for t in tools
+            ],
+        },
+        "error": None,
+    }

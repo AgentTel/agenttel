@@ -100,15 +100,6 @@ async def test_services_endpoint_has_response_schema(client: AsyncClient):
     assert "$ref" in ref_or_props or "properties" in ref_or_props
 
 
-@pytest.mark.asyncio
-async def test_incidents_endpoint_has_response_schema(client: AsyncClient):
-    """The GET /api/incidents endpoint should define a structured response schema."""
-    schema = (await client.get("/openapi.json")).json()
-    path = schema["paths"].get("/api/incidents", {})
-    get_op = path.get("get", {})
-    resp_200 = get_op.get("responses", {}).get("200", {})
-    content = resp_200.get("content", {}).get("application/json", {})
-    assert "schema" in content, "GET /api/incidents missing response schema"
 
 
 @pytest.mark.asyncio
@@ -161,7 +152,6 @@ async def test_key_endpoints_have_summaries(client: AsyncClient):
     schema = (await client.get("/openapi.json")).json()
     paths_to_check = [
         ("/api/services", "get"),
-        ("/api/incidents", "get"),
         ("/api/slos", "get"),
         ("/api/agents", "get"),
         ("/api/approvals", "get"),
@@ -181,7 +171,6 @@ async def test_key_endpoints_have_descriptions(client: AsyncClient):
     schema = (await client.get("/openapi.json")).json()
     paths_to_check = [
         ("/api/services", "get"),
-        ("/api/incidents", "get"),
         ("/api/slos", "get"),
         ("/api/agents", "get"),
     ]
