@@ -1,0 +1,25 @@
+fastapi>=0.115.0
+uvicorn[standard]>=0.34.0
+pydantic>=2.10.0
+pydantic-settings>=2.7.0
+anthropic>=1,<2
+openai>=1.60.0
+google-genai>=1.0.0
+httpx>=0.28.0
+websockets>=14.0
+python-ulid>=3.0.0
+python-jose[cryptography]>=3.3.0
+cryptography>=42.0
+bcrypt>=4.0.0
+aiosmtplib>=3.0.0
+alembic>=1.13.0
+sqlalchemy>=2.0.0
+asyncpg>=0.29.0
+redis[hiredis]>=5.0.0
+boto3>=1.34.0
+numpy>=1.26.0
+testcontainers[postgres,redis]>=4.0.0
+# DDSketch for server-side streaming p50/p95/p99 (issue #58). 1% relative
+# accuracy quantile sketch with mergeable proto serialization for cross-
+# instance aggregation in Redis.
+ddsketch>=2.0
