@@ -1,7 +1,59 @@
+"""Base agent class — observe/reason/decide/act loop."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import logging
+from abc import ABC, abstractmethod
 from collections import deque
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, ClassVar
+
+from agenttel_server.models.agent import (
+    AgentAction,
+    AgentConfig,
+    AgentInfo,
+    AgentLogEntry,
+    AgentStatus,
+    RateLimit,
+)
+
+if TYPE_CHECKING:
+    from agenttel_server.agents.runtime import AgentRuntime
+
+logger = logging.getLogger(__name__)
+
+
+class BaseAgent(ABC):
+    """Abstract base class for all agents.
+
+    Each agent implements the autonomous loop:
+        observe → reason → decide → act → record → learn
+    """
+
+    # Position in agent lists (GET /api/agents); lower comes first.
+    display_order: ClassVar[int] = 100
+
+    def __init__(
+        self,
+        agent_id: str,
+        name: str,
+        description: str,
+        runtime: AgentRuntime | None = None,
+    ) -> None:
+        self.id = agent_id
+        self.name = name
+        self.description = description
+        self.status = AgentStatus.STOPPED
+        # Apply global AGENT_DEFAULT_POLICY from settings to the agent config.
+        from agenttel_server.config import settings
+        self.config = AgentConfig(policy=settings.agent_default_policy)
+        self.last_run: datetime | None = None
         # Per-tenant action history with each tenant getting an independent
         # ``deque(maxlen=N)`` - O(1) append operation.
         self._recent_actions_by_tenant: dict[str, deque[AgentAction]] = {}
+        # Per-tenant retention cap for ``execution_summary`` sample size.
         # For lifetime stats, query the audit log in Postgres.
         self._max_actions_per_tenant: int = 50
         # Number of actions exposed via ``/api/agents``.
@@ -11,11 +63,68 @@ from collections import deque
         # assumes failures here reflect shared infra, not per-tenant data.
         # For per-tenant failure visibility, use metrics on (agent, tenant).
         self._max_consecutive_failures: int = 5
+        self._consecutive_failures: int = 0
+
+        # Shared patterns: dry-run, rate limiting, log buffer
+        self._dry_run_mode: bool = False
+        self._rate_limiter: dict[str, RateLimit] = {}
+        self._log_buffer: list[AgentLogEntry] = []
+        self._max_log_buffer: int = 500
+
         # Observation fingerprinting — skip LLM when data unchanged.
         # Per-tenant: a fresh tenant must not match a cache entry from
         # another tenant whose observations happen to hash identically.
         self._last_fingerprint_by_tenant: dict[str, str] = {}
         self._last_analysis_by_tenant: dict[str, dict[str, object]] = {}
+
+        # DI container — lazy-created if not provided
+        if runtime is not None:
+            self.runtime = runtime
+        else:
+            from agenttel_server.agents.runtime import create_default_runtime
+
+            self.runtime = create_default_runtime()
+
+    def _emit_log(
+        self, level: str, message: str, action_type: str | None = None, duration_ms: float | None = None,
+    ) -> None:
+        """Append a log entry to the buffer and log via logging."""
+        entry = AgentLogEntry(
+            timestamp=datetime.now(timezone.utc).isoformat(),
+            level=level,
+            message=message,
+            action_type=action_type,
+            duration_ms=duration_ms,
+        )
+        self._log_buffer.append(entry)
+        if len(self._log_buffer) > self._max_log_buffer:
+            self._log_buffer = self._log_buffer[-self._max_log_buffer:]
+
+        log_fn = getattr(logger, level if level != "warn" else "warning", logger.info)
+        log_fn("Agent %s: %s", self.id, message)
+
+    def _is_rate_limited(self, action_type: str) -> bool:
+        """Check if an action type is rate-limited. Prunes old timestamps."""
+        rl = self._rate_limiter.get(action_type)
+        if rl is None:
+            return False
+        now = datetime.now(timezone.utc)
+        cutoff = now.timestamp() - rl.window_seconds
+        rl.timestamps = [t for t in rl.timestamps if t.timestamp() > cutoff]
+        if len(rl.timestamps) >= rl.max_count:
+            return True
+        rl.timestamps.append(now)
+        return False
+
+    def get_logs(
+        self, since: str | None = None, limit: int = 100,
+    ) -> list[AgentLogEntry]:
+        """Return log entries, optionally filtered by timestamp."""
+        entries = self._log_buffer
+        if since:
+            entries = [e for e in entries if e.timestamp >= since]
+        return entries[-limit:]
+
     def recent_actions_for_tenant(
         self, tenant_id: str | None = None,
     ) -> list[AgentAction]:
@@ -25,6 +134,7 @@ from collections import deque
         (set by the auth dependency on API requests, or by the scheduler on
         agent loops).  Returns a copy so callers can't mutate internal state.
         """
+        from agenttel_server.platform.context import get_tenant_id
 
         tid = tenant_id if tenant_id is not None else get_tenant_id()
         return list(self._recent_actions_by_tenant.get(tid, []))
@@ -41,23 +151,364 @@ from collections import deque
             self._recent_actions_by_tenant[action.tenant_id] = bucket
         bucket.append(action)
 
+    @property
+    def info(self) -> AgentInfo:
         actions = self.recent_actions_for_tenant()
         sample_size = len(actions)
+        today_start = datetime.now(timezone.utc).replace(hour=0, minute=0, second=0, microsecond=0)
         actions_today = sum(1 for a in actions if a.created_at >= today_start)
+        # Execution-success counts actions whose act() returned without raising
+        # ("executed") and those queued for approval ("approved"). This is a
+        # LIVENESS signal — a sudden drop indicates the agent code is broken,
+        # NOT that decisions got worse. See issue #66.
         successful = sum(1 for a in actions if a.status in ("executed", "approved"))
+        execution_summary = {
             "overall": round(successful / sample_size * 100, 1) if sample_size > 0 else None,
             "sample_size_sufficient": sample_size >= 10,
+        }
+        return AgentInfo(
+            id=self.id,
+            name=self.name,
+            description=self.description,
+            status=self.status,
+            config=self.config,
+            last_run=self.last_run,
+            last_heartbeat=self.last_run,
+            actions_today=actions_today,
+            execution_summary=execution_summary,
             recent_actions=actions[-self._max_recent_actions_in_response:],
+        )
+
+    def _get_tenant_id(self) -> str:
+        """Return the tenant_id this agent should operate under.
+
+        Priority: config.params['tenant_id'] > current ContextVar > DEFAULT_TENANT_ID.
+        The scheduler sets the ContextVar before calling run_cycle() so that
+        agents process each active tenant in turn.
+        """
+        if hasattr(self, "config") and self.config.params:
+            tid = self.config.params.get("tenant_id")
+            if tid:
+                return str(tid)
+        # Respect tenant context already set by scheduler
+        from agenttel_server.platform.context import DEFAULT_TENANT_ID, get_tenant_id
+
+        current = get_tenant_id()
+        if current and current != DEFAULT_TENANT_ID:
+            return current
+        return DEFAULT_TENANT_ID
+
+    async def run_cycle(self) -> list[AgentAction]:
+        """Execute one observe → reason → decide → act cycle.
+
+        Sets tenant context before running so that all storage calls
+        within the cycle are scoped to the correct tenant.
+
+        Transient errors (DB locks, timeouts) are logged but do NOT
+        change the agent status — the next scheduler tick will retry.
+        Only repeated consecutive failures transition to ERROR.
+        """
+        if self.status != AgentStatus.RUNNING:
+            return []
+
+        # Ensure tenant context is set for background agent loops
+        from agenttel_server.platform.context import set_tenant_id
+
+        set_tenant_id(self._get_tenant_id())
+
+        # Set current agent for LLM usage attribution
+        try:
+            from agenttel_server.platform.llm.usage_tracker import set_current_agent
+            set_current_agent(self.id)
+        except Exception:
+            pass
+
+        import time as _time
+        cycle_start = _time.monotonic()
+
+        try:
+            self._emit_log("info", "Cycle started: observing", action_type="observe")
+            observations = await self.observe()
+            if not observations:
+                # Advance last_run on the idle-cycle path so an agent that ticks
+                # but sees no work doesn't look identical to a broken/uncalled one.
+                # Exception paths still leave last_run stale (the "agent broken"
+                # signal). See issue #56.
+                self.last_run = datetime.now(timezone.utc)
+                self._consecutive_failures = 0
+                self._emit_log("info", "No observations, cycle complete", action_type="complete")
+                return []
+
+            obs_count = len(observations) if isinstance(observations, dict) else 0
+            self._emit_log("info", f"Observed {obs_count} data points", action_type="observe")
+
             # Observation fingerprinting: skip LLM if data is unchanged.
             # Cache is per-tenant — see _last_fingerprint_by_tenant.
+            fingerprint = hashlib.sha256(
+                json.dumps(observations, default=str, sort_keys=True).encode()
+            ).hexdigest()
             tid = self._get_tenant_id()
             cached_fingerprint = self._last_fingerprint_by_tenant.get(tid)
             cached_analysis = self._last_analysis_by_tenant.get(tid)
+
             if fingerprint == cached_fingerprint and cached_analysis:
+                logger.debug(
                     "Agent %s tenant %s: observations unchanged, reusing cached analysis",
                     self.id, tid,
+                )
                 analysis = cached_analysis
+                self._emit_log("info", "Reusing cached analysis (fingerprint match)", action_type="reason")
+            else:
+                self._emit_log("info", "Reasoning over observations", action_type="reason")
+                analysis = await self.reason(observations)
                 self._last_fingerprint_by_tenant[tid] = fingerprint
                 self._last_analysis_by_tenant[tid] = analysis
+                self._emit_log("info", "Analysis complete", action_type="reason")
+
+            self._emit_log("info", "Deciding on actions", action_type="decide")
+            actions = await self.decide(analysis)
+            self._emit_log("info", f"Decided on {len(actions)} action(s)", action_type="decide")
+
+            executed: list[AgentAction] = []
+            for action in actions:
+                # Rate limiting check
+                if self._is_rate_limited(action.action_type):
+                    self._emit_log("warn", f"Action {action.action_type} rate-limited, skipping", action_type="act")
+                    continue
+
+                # Dry-run mode
+                if self._dry_run_mode:
+                    action.status = "dry_run"
+                    self._emit_log("info", f"Dry-run: {action.action_type} — {action.description}", action_type="act")
+                    executed.append(action)
+                    continue
+
+                try:
+                    result = await self.act(action)
                     self._append_action(result)
+                    executed.append(result)
+                    self._emit_log("info", f"Executed: {action.action_type}", action_type="act")
+                except Exception:
+                    logger.warning(
+                        "Agent %s action '%s' failed, skipping",
+                        self.id, action.action_type, exc_info=True,
+                    )
+                    self._emit_log("warn", f"Action {action.action_type} failed", action_type="act")
+
+            self.last_run = datetime.now(timezone.utc)
+            self._consecutive_failures = 0
+            await self.learn(executed)
+
+            duration_ms = (_time.monotonic() - cycle_start) * 1000
+            self._emit_log(
+                "info",
+                f"Cycle complete: {len(executed)} action(s) in {duration_ms:.0f}ms",
+                action_type="complete",
+                duration_ms=duration_ms,
+            )
+            return executed
+
+        except Exception:
+            self._consecutive_failures = getattr(self, "_consecutive_failures", 0) + 1
+            logger.warning(
+                "Agent %s cycle failed (attempt %d)",
+                self.id, self._consecutive_failures, exc_info=True,
+            )
+            self._emit_log("error", f"Cycle failed (attempt {self._consecutive_failures})")
             if self._consecutive_failures >= self._max_consecutive_failures:
+                logger.error(
+                    "Agent %s: %d consecutive failures, transitioning to ERROR",
+                    self.id, self._consecutive_failures,
+                )
+                self.status = AgentStatus.ERROR
+            return []
+
+    @abstractmethod
+    async def observe(self) -> dict[str, object]:
+        """Observe current state from telemetry data.
+
+        Returns a dict of observations that will be passed to reason().
+        """
+
+    @abstractmethod
+    async def reason(self, observations: dict[str, object]) -> dict[str, object]:
+        """Analyze observations against baselines, policies, and history.
+
+        Returns analysis that will be passed to decide().
+        """
+
+    @abstractmethod
+    async def decide(self, analysis: dict[str, object]) -> list[AgentAction]:
+        """Determine what actions to take (if any).
+
+        Returns a list of proposed actions.
+        """
+
+    @abstractmethod
+    async def act(self, action: AgentAction) -> AgentAction:
+        """Execute an action (or queue it for approval).
+
+        Returns the action with updated status and result.
+        """
+
+    async def learn(self, actions: list[AgentAction]) -> None:
+        """Update memory with outcomes for future decisions.
+
+        Override in subclasses to implement learning.
+        """
+
+    def _needs_llm_reasoning(self, heuristic_result: dict[str, object], observations: dict[str, object]) -> bool:
+        """Determine if LLM reasoning is needed beyond heuristics.
+
+        Override in subclasses for agent-specific LLM gates. Default
+        implementation always returns True (LLM always called).
+        """
+        return True
+
+    def _compute_observation_delta(
+        self, previous: dict[str, object], current: dict[str, object]
+    ) -> dict[str, object]:
+        """Compute changed fields between two observation dicts.
+
+        Returns only the keys that changed plus a list of unchanged keys.
+        Useful for sending incremental context to the LLM.
+        """
+        delta: dict[str, object] = {}
+        for key in current:
+            if key not in previous or previous[key] != current[key]:
+                delta[key] = current[key]
+        if delta:
+            unchanged = [k for k in current if k not in delta]
+            if unchanged:
+                delta["_unchanged_keys"] = unchanged
+        return delta if delta else current
+
+    async def insights(self) -> dict | None:
+        """This agent's detail-page data (GET /api/agents/{id}/insights).
+
+        Return None to use the platform's built-in view for this agent.
+        """
+        return None
+
+    def register_capabilities(self) -> list:
+        """Return tools this agent exposes. Override in subclasses.
+
+        Called by start() to register tools with CapabilityRegistry.
+        Default returns empty list — agents without tools still work.
+        TASKS_02 overrides this in each domain agent.
+        """
+        return []
+
+    async def _dispatch_message(self, message) -> dict[str, object]:
+        """Route coordinator messages to registered tool handlers, with fallback.
+
+        Flow:
+        1. Check if message.query matches a registered tool name for this agent
+        2. If match: call tool handler via CapabilityRegistry (validated, typed)
+        3. If no match: fall back to self.handle_message(message) if it exists
+        4. If no handle_message: return error dict
+        """
+        from agenttel_server.agents.capabilities import capability_registry
+        from agenttel_server.models.capabilities import ToolCallContext
+
+        query = message.query if hasattr(message, "query") else ""
+        params = message.params if hasattr(message, "params") else {}
+
+        # Check if query matches a registered tool name
+        tool_index_key = (self.id, query)
+        if tool_index_key in capability_registry._tool_index:
+            # Route through registry for validation + timeout
+            context = ToolCallContext(
+                tenant_id=self._get_tenant_id(),
+                caller_agent_id=getattr(message, "from_agent", "unknown"),
+            )
+            result = await capability_registry.call_tool(
+                self.id, query, params, context,
+            )
+            if result.success:
+                if hasattr(result.data, "model_dump"):
+                    return result.data.model_dump()
+                return result.data if isinstance(result.data, dict) else {"data": result.data}
+            return {"error": result.error.message if result.error else "Unknown error"}
+
+        # Fallback to existing handle_message
+        if hasattr(self, "handle_message"):
+            handler = self.handle_message
+            if callable(handler):
+                import asyncio
+                if asyncio.iscoroutinefunction(handler):
+                    return await handler(message)
+                return handler(message)
+
+        # No handler found
+        return {"error": f"Unknown query '{query}' for agent {self.id}"}
+
+    async def call_tool(
+        self,
+        agent_id: str,
+        tool_name: str,
+        params: dict[str, object] | None = None,
+    ):
+        """Call another agent's tool via the shared CapabilityRegistry.
+
+        Auto-fills tenant context from self. Any agent can call any other agent.
+        Returns ToolCallResult (never raises).
+        """
+        from agenttel_server.agents.capabilities import capability_registry
+        from agenttel_server.models.capabilities import ToolCallContext
+
+        context = ToolCallContext(
+            tenant_id=self._get_tenant_id(),
+            caller_agent_id=self.id,
+        )
+        return await capability_registry.call_tool(
+            agent_id, tool_name, params or {}, context,
+        )
+
+    def discover_tools(self, need: str, agent_id: str | None = None) -> list:
+        """Find tools across all agents matching a need description.
+
+        Delegates to CapabilityRegistry.find_tools(). Returns list of AgentTool.
+        """
+        from agenttel_server.agents.capabilities import capability_registry
+
+        return capability_registry.find_tools(need=need, agent_id=agent_id)
+
+    def start(self) -> None:
+        self.status = AgentStatus.RUNNING
+        self._consecutive_failures = 0
+
+        # Register tools and route coordinator messages through them
+        from agenttel_server.config import settings
+        if settings.agent_tools_enabled:
+            try:
+                tools = self.register_capabilities()
+                if tools:
+                    from agenttel_server.agents.capabilities import capability_registry
+                    capability_registry.register_tools(self.id, tools)
+                    logger.info("Agent %s registered %d tool(s)", self.id, len(tools))
+
+                # Replace coordinator handler with _dispatch_message
+                # (routes to tools first, falls back to handle_message)
+                from agenttel_server.agents.coordinator import coordinator
+                coordinator.register_handler(self.id, self._dispatch_message)
+            except Exception:
+                logger.warning(
+                    "Agent %s: tool registration failed, continuing without tools",
+                    self.id, exc_info=True,
+                )
+
+        logger.info("Agent %s started", self.id)
+
+    def stop(self) -> None:
+        # Unregister tools
+        from agenttel_server.config import settings
+        if settings.agent_tools_enabled:
+            try:
+                from agenttel_server.agents.capabilities import capability_registry
+                capability_registry.unregister_tools(self.id)
+            except Exception:
+                logger.warning("Agent %s: tool unregistration failed", self.id, exc_info=True)
+
+        self.status = AgentStatus.STOPPED
+        logger.info("Agent %s stopped", self.id)
