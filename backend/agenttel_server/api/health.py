@@ -14,6 +14,7 @@ from agenttel_server.api.response_models import (
 )
 from agenttel_server.core.health import health_scorer
 from agenttel_server.data.storage import storage
+from agenttel_server.plugins import loaded_plugins
 
 router = APIRouter()
 
@@ -99,6 +100,10 @@ async def health_detail() -> dict:
         },
         "scheduler": {"running": agent_scheduler.is_running},
         "ingestion": await ingest_stats.get_stats() if ingest_stats else {},
+        "plugins": [
+            {"name": p.name, "version": p.version, "builtin": p.builtin}
+            for p in loaded_plugins()
+        ],
     }
 
 
