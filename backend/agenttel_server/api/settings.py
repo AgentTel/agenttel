@@ -1,0 +1,302 @@
+"""Settings API — platform configuration endpoints."""
+
+from __future__ import annotations
+
+import logging
+import time
+
+from fastapi import APIRouter
+from pydantic import BaseModel, Field
+
+from agenttel_server.api.response_models import (
+    BusinessValueResponse,
+    LLMConfigResponse,
+    LLMTestResponse,
+    PreferencesResponse,
+)
+from agenttel_server.config import settings
+from agenttel_server.llm.base import reset_provider
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+
+class LLMConfig(BaseModel):
+    """LLM configuration visible to the frontend."""
+
+    provider: str
+    model: str
+    api_key_set: bool  # never expose the actual key
+    fallback_provider: str
+    # Scope toggle — lets operators stop the background agents from consuming
+    # LLM quota while interactive chat still has access. Default True.
+    background_agents_enabled: bool = True
+
+
+class LLMConfigUpdate(BaseModel):
+    """Updatable LLM fields."""
+
+    provider: str | None = None
+    model: str | None = None
+    api_key: str | None = None  # write-only
+    fallback_provider: str | None = None
+    background_agents_enabled: bool | None = None
+
+
+@router.get(
+    "/llm",
+    summary="Get LLM configuration",
+    description="Returns current LLM provider, model, whether an API key is configured, "
+    "and killswitch status.",
+    response_model=LLMConfigResponse,
+)
+async def get_llm_config() -> dict:
+    from agenttel_server.platform.llm.killswitch import get_killswitch
+
+    ks = get_killswitch()
+    data = LLMConfig(
+        provider=settings.llm_provider,
+        model=settings.llm_model,
+        api_key_set=bool(settings.llm_api_key),
+        fallback_provider=settings.llm_fallback_provider,
+        background_agents_enabled=settings.llm_background_agents_enabled,
+    ).model_dump()
+    data["llm_disabled"] = ks.is_disabled
+    data["llm_disabled_reason"] = ks.reason
+    data["llm_disabled_at"] = ks.disabled_at.isoformat() if ks.disabled_at else None
+    return {"data": data, "error": None}
+
+
+@router.put(
+    "/llm",
+    summary="Update LLM configuration",
+    description="Update LLM provider, model, or API key. Changes take effect immediately. "
+    "If the LLM killswitch was active and the new config passes a health check, "
+    "the killswitch is automatically re-enabled.",
+    response_model=LLMConfigResponse,
+)
+async def update_llm_config(body: LLMConfigUpdate) -> dict:
+    from agenttel_server.platform.llm.killswitch import get_killswitch
+
+    # Track what changed so we can (a) decide whether to run the connection
+    # test (only needed when provider/model/key changed) and (b) persist to
+    # DB regardless. The background-agents toggle is cheap and must take
+    # effect immediately even without an API key configured.
+    provider_changed = False
+    toggle_changed = False
+
+    if body.provider is not None and body.provider != settings.llm_provider:
+        settings.llm_provider = body.provider
+        provider_changed = True
+
+    if body.model is not None and body.model != settings.llm_model:
+        settings.llm_model = body.model
+        provider_changed = True
+
+    if body.api_key is not None and body.api_key != settings.llm_api_key:
+        settings.llm_api_key = body.api_key
+        provider_changed = True
+
+    if body.fallback_provider is not None and body.fallback_provider != settings.llm_fallback_provider:
+        settings.llm_fallback_provider = body.fallback_provider
+        provider_changed = True
+
+    if (
+        body.background_agents_enabled is not None
+        and body.background_agents_enabled != settings.llm_background_agents_enabled
+    ):
+        settings.llm_background_agents_enabled = body.background_agents_enabled
+        toggle_changed = True
+        logger.info(
+            "LLM background-agents toggle: %s",
+            "enabled" if body.background_agents_enabled else "DISABLED",
+        )
+
+    any_change = provider_changed or toggle_changed
+
+    if provider_changed:
+        reset_provider()
+        logger.info("LLM configuration updated: provider=%s model=%s", settings.llm_provider, settings.llm_model)
+
+    # Test connection only for provider-shape changes. The toggle doesn't
+    # need it — we're just turning a gate on/off.
+    ks = get_killswitch()
+    reenable_error: str | None = None
+    if provider_changed and settings.llm_api_key:
+        try:
+            from agenttel_server.platform.llm.base import _create_provider
+
+            raw_provider = _create_provider(settings.llm_provider)
+            if raw_provider is None:
+                raise ValueError(f"Unknown provider: {settings.llm_provider}")
+            await raw_provider.complete("You are a test assistant.", "Respond with exactly: OK", max_tokens=10)
+            # Test passed — clear killswitch (if active) and reset provider
+            if ks.is_disabled:
+                await ks.enable()
+                logger.info("LLM killswitch re-enabled after config update")
+            reset_provider()
+        except Exception as exc:
+            reenable_error = str(exc)
+            logger.warning("LLM config test failed after update: %s", exc)
+
+    # Persist on any change (toggle-only updates included). save_to_db is
+    # idempotent; writing the same row twice is harmless.
+    if any_change:
+        try:
+            from agenttel_server.platform.llm.settings_store import get_settings_store
+            await get_settings_store().save_to_db()
+        except Exception as persist_exc:
+            logger.warning("Failed to persist LLM settings to DB: %s", persist_exc)
+
+    data = LLMConfig(
+        provider=settings.llm_provider,
+        model=settings.llm_model,
+        api_key_set=bool(settings.llm_api_key),
+        fallback_provider=settings.llm_fallback_provider,
+        background_agents_enabled=settings.llm_background_agents_enabled,
+    ).model_dump()
+    data["llm_disabled"] = ks.is_disabled
+    data["llm_disabled_reason"] = ks.reason
+    data["llm_disabled_at"] = ks.disabled_at.isoformat() if ks.disabled_at else None
+    if reenable_error:
+        data["reenable_error"] = reenable_error
+    return {"data": data, "error": None}
+
+
+# ------------------------------------------------------------------
+# LLM connection test
+# ------------------------------------------------------------------
+
+
+@router.post(
+    "/llm/test",
+    summary="Test LLM connection",
+    description="Send a test prompt to the configured LLM provider and return "
+    "latency, model, and success/failure status.",
+    response_model=LLMTestResponse,
+)
+async def test_llm_connection() -> dict:
+    if not settings.llm_api_key:
+        return {
+            "data": {"success": False, "error": "No LLM API key configured"},
+            "error": None,
+        }
+    try:
+        # Use the RAW provider to bypass killswitch and circuit breaker.
+        # This lets us test even when the killswitch is active.
+        from agenttel_server.platform.llm.base import _create_provider
+
+        raw_provider = _create_provider(settings.llm_provider)
+        if raw_provider is None:
+            raise ValueError(f"Unknown provider: {settings.llm_provider}")
+
+        start = time.monotonic()
+        response = await raw_provider.complete(
+            "You are a test assistant.",
+            "Respond with exactly: OK",
+            max_tokens=10,
+        )
+        elapsed_ms = round((time.monotonic() - start) * 1000, 1)
+
+        # If killswitch was active and test passed, re-enable LLM
+        from agenttel_server.platform.llm.killswitch import get_killswitch
+
+        ks = get_killswitch()
+        if ks.is_disabled:
+            await ks.enable()
+            reset_provider()
+            logger.info("LLM killswitch re-enabled after successful connection test")
+
+        return {
+            "data": {
+                "success": True,
+                "latency_ms": elapsed_ms,
+                "provider": settings.llm_provider,
+                "model": settings.llm_model,
+                "response_preview": str(response.content)[:100],
+            },
+            "error": None,
+        }
+    except Exception as exc:
+        return {
+            "data": {
+                "success": False,
+                "error": str(exc),
+                "provider": settings.llm_provider,
+                "model": settings.llm_model,
+            },
+            "error": None,
+        }
+
+
+# ------------------------------------------------------------------
+# Business value configuration
+# ------------------------------------------------------------------
+
+
+class BusinessValueConfig(BaseModel):
+    """Per-service business value configuration for impact calculations."""
+
+    services: dict = Field(
+        default_factory=dict,
+        description="Map of service_name to revenue_per_transaction and cost_per_minute_downtime",
+    )
+
+
+@router.get(
+    "/business-value",
+    summary="Get business value configuration",
+    description="Returns per-service business value settings used for impact calculations.",
+    response_model=BusinessValueResponse,
+)
+async def get_business_value() -> dict:
+    # Storage layer not yet implemented
+    return {"data": {"services": {}}, "error": None}
+
+
+@router.post(
+    "/business-value",
+    summary="Update business value configuration",
+    description="Set per-service business value config (revenue per transaction, cost per minute downtime).",
+    response_model=BusinessValueResponse,
+)
+async def update_business_value(body: BusinessValueConfig) -> dict:
+    # Storage layer not yet implemented
+    return {"data": body.model_dump(), "error": None}
+
+
+# ------------------------------------------------------------------
+# Display preferences
+# ------------------------------------------------------------------
+
+
+class DisplayPreferences(BaseModel):
+    """User display preferences stored per tenant."""
+
+    theme: str = "system"  # "light", "dark", "system"
+    density: str = "comfortable"  # "comfortable", "compact"
+    timezone: str = "UTC"
+    date_format: str = "relative"  # "relative", "absolute", "iso"
+
+
+@router.get(
+    "/preferences",
+    summary="Get display preferences",
+    description="Returns tenant display preferences (theme, density, timezone, date format).",
+    response_model=PreferencesResponse,
+)
+async def get_preferences() -> dict:
+    # Storage layer not yet implemented — return defaults
+    return {"data": DisplayPreferences().model_dump(), "error": None}
+
+
+@router.patch(
+    "/preferences",
+    summary="Update display preferences",
+    description="Partially update display preferences. Only provided fields are changed.",
+    response_model=PreferencesResponse,
+)
+async def update_preferences(body: DisplayPreferences) -> dict:
+    # Storage layer not yet implemented
+    return {"data": body.model_dump(), "error": None}
