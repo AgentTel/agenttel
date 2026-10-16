@@ -7,8 +7,6 @@ import type { ChatHost } from '../extensions/types'
 import { AgentMarkdown } from './AgentMarkdown'
 import { formatRelativeTime } from '../lib/format'
 
-const chatExt = extensions.chat
-
 export interface ChatPanelContext {
   page: string
   service?: string
@@ -34,6 +32,7 @@ function getContextLabel(context?: ChatPanelContext): string {
 }
 
 export function ChatPanel({ isOpen, onClose, context, className = '' }: ChatPanelProps) {
+  const chatExt = extensions.chat
   const { messages, isLoading, sendMessage, addMessage } = useChat()
   const navigate = useNavigate()
   const [input, setInput] = useState('')

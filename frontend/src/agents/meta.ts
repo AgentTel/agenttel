@@ -8,8 +8,16 @@ import type { AgentMeta } from '../extensions/types'
 
 const FALLBACK_COLOR = '#71717a'
 
-const byId = new Map(extensions.agentMeta.map(m => [m.id, m]))
-const byType = new Map(extensions.agentMeta.map(m => [m.type, m]))
+// Built on first use, not at import: agent extensions import components that
+// import this module, so the registry may still be initialising at load time.
+let lookup: { byId: Map<string, AgentMeta>; byType: Map<string, AgentMeta> } | undefined
+function maps() {
+  lookup ??= {
+    byId: new Map(extensions.agentMeta.map(m => [m.id, m])),
+    byType: new Map(extensions.agentMeta.map(m => [m.type, m])),
+  }
+  return lookup
+}
 
 /** All registered agents, in display order. */
 export function allAgentMeta(): AgentMeta[] {
@@ -18,6 +26,7 @@ export function allAgentMeta(): AgentMeta[] {
 
 /** Metadata for an agent id (e.g. "slo-agent") or type key (e.g. "slo"). */
 export function getAgentMeta(idOrType: string): AgentMeta | undefined {
+  const { byId, byType } = maps()
   return byId.get(idOrType) ?? byType.get(idOrType)
 }
 

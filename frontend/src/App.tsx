@@ -33,7 +33,6 @@ const TraceDetail = lazy(() => import('./pages/TraceDetail').then(m => ({ defaul
 const Services = lazy(() => import('./pages/Services').then(m => ({ default: m.Services })))
 const ServiceDetail = lazy(() => import('./pages/ServiceDetail').then(m => ({ default: m.ServiceDetail })))
 const SloDetail = lazy(() => import('./pages/SloDetail').then(m => ({ default: m.SloDetail })))
-const Landing = lazy(() => import('./pages/Landing').then(m => ({ default: m.Landing })))
 const ReliabilityReport = lazy(() => import('./pages/ReliabilityReport').then(m => ({ default: m.ReliabilityReport })))
 const Topology = lazy(() => import('./pages/Topology').then(m => ({ default: m.Topology })))
 
@@ -150,7 +149,8 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
 
 function UnauthenticatedCatchAll() {
   const location = useLocation()
-  if (location.pathname === '/') {
+  const Landing = extensions.landing
+  if (location.pathname === '/' && Landing) {
     return <Landing />
   }
   return <Navigate to="/login" replace />

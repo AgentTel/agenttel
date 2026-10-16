@@ -12,6 +12,7 @@ export function mergeExtensions(...parts: Partial<Extensions>[]): Extensions {
     settingsTabs: [],
     data: {},
     chat: {},
+    entityActions: {},
   }
   for (const part of parts) {
     out.routes.push(...(part.routes ?? []))
@@ -23,6 +24,11 @@ export function mergeExtensions(...parts: Partial<Extensions>[]): Extensions {
     mergeRecord(out.homeAgentCards, part.homeAgentCards, 'homeAgentCards')
     mergeRecord(out.data as Record<string, unknown>, part.data as Record<string, unknown> | undefined, 'data')
     mergeRecord(out.chat as Record<string, unknown>, part.chat as Record<string, unknown> | undefined, 'chat')
+    mergeRecord(out.entityActions, part.entityActions, 'entityActions')
+    if (part.landing) {
+      if (out.landing) throw new Error('Extension slot "landing" is defined twice')
+      out.landing = part.landing
+    }
   }
   assertUnique(out.agentMeta.map(m => m.id), 'agentMeta')
   assertUnique(out.agentDetailTabs.map(t => t.id), 'agentDetailTabs')
