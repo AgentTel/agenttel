@@ -58,7 +58,7 @@ export function ChatPanel({ isOpen, onClose, context, className = '' }: ChatPane
     setInput('')
     if (chatExt.interceptSend?.(trimmed, host, navigate)) return
     sendMessage(trimmed)
-  }, [input, isLoading, extensionBusy, sendMessage, host, navigate])
+  }, [input, isLoading, extensionBusy, sendMessage, host, navigate, chatExt])
 
   const handleKeyDown = useCallback(
     (e: React.KeyboardEvent) => {

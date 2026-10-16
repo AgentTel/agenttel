@@ -1,3 +1,4 @@
+import { Activity } from 'lucide-react'
 import { useMemo } from 'react'
 import { agentIcon, agentPath } from '../../agents/meta'
 import { useAgents } from '../../hooks/useAgents'
@@ -109,6 +110,6 @@ export function SidebarAgentList() {
 }
 
 function AgentIcon({ id }: { id: string }) {
-  const Icon = agentIcon(id)
+  const Icon = agentIcon(id, Activity)
   return <Icon className="w-4 h-4" />
 }

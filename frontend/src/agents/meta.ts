@@ -47,8 +47,8 @@ export function agentType(idOrType: string): string | undefined {
   return getAgentMeta(idOrType)?.type
 }
 
-export function agentIcon(idOrType: string): LucideIcon {
-  return getAgentMeta(idOrType)?.icon ?? Bot
+export function agentIcon(idOrType: string, fallback: LucideIcon = Bot): LucideIcon {
+  return getAgentMeta(idOrType)?.icon ?? fallback
 }
 
 export function agentPath(id: string): string {
