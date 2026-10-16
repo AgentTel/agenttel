@@ -390,6 +390,14 @@ class BaseAgent(ABC):
         """
         return None
 
+    def service_findings(self, service: str | None) -> list[dict] | None:
+        """This agent's findings for GET /api/agents/insights, optionally for one service.
+
+        Each item: {"agent", "type", "severity", "service", "summary", "data"}.
+        Return None to use the platform's built-in view for this agent.
+        """
+        return None
+
     def register_capabilities(self) -> list:
         """Return tools this agent exposes. Override in subclasses.
 

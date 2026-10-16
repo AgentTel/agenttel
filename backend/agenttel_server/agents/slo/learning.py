@@ -243,3 +243,43 @@ def get_breach_insights(memory: AgentMemory) -> dict:
         "services_with_tight_slos": tight_services,
         "recommendation": recommendation,
     }
+
+
+def summarize_slo_learning(memory: AgentMemory) -> str:
+    """Summarize SLO learning for injection into reason() LLM prompt.
+
+    Pulls proposal acceptance stats and breach insights from the SLO
+    learning module and returns a concise text block the LLM can use to
+    calibrate future proposals.
+    """
+    try:
+        stats = get_proposal_stats(memory)
+        breaches = get_breach_insights(memory)
+    except Exception:
+        return ""
+
+    total_proposals = int(stats.get("total_proposals", 0))
+    total_breaches = int(breaches.get("total_breaches", 0))
+    if total_proposals == 0 and total_breaches == 0:
+        return ""
+
+    parts: list[str] = []
+    if total_proposals > 0:
+        acceptance = float(stats.get("acceptance_rate", 0))
+        parts.append(
+            f"Past SLO proposals: {total_proposals} total, "
+            f"{acceptance:.0%} acceptance rate."
+        )
+        if stats.get("should_adjust_headroom"):
+            adj = float(stats.get("recommended_headroom_adjustment", 0))
+            direction = "more" if adj > 0 else "less"
+            parts.append(
+                f"Recommend {abs(adj) * 100:.0f}% {direction} headroom "
+                f"based on outcome patterns."
+            )
+
+    if total_breaches > 0:
+        recommendation = str(breaches.get("recommendation", ""))
+        parts.append(recommendation)
+
+    return " ".join(parts)

@@ -1,0 +1,162 @@
+"""Pydantic response models for agent insights endpoints.
+
+These schemas define the EXACT shape of every agent insights API response,
+ensuring the backend can never return data that doesn't match the frontend's
+TypeScript interfaces.  Each model uses ``extra="allow"`` so that unexpected
+fields from agent memory don't cause validation failures — they are simply
+passed through.  Every field that the frontend reads has a declared type and a
+sensible default so Pydantic fills in any missing values automatically.
+"""
+
+from __future__ import annotations
+
+from typing import Any
+
+from pydantic import BaseModel, ConfigDict
+
+# ---------------------------------------------------------------------------
+# Base model — all insights models inherit this
+# ---------------------------------------------------------------------------
+
+
+class _Base(BaseModel):
+    """Common base: allow extra fields from agent memory without crashing."""
+
+    model_config = ConfigDict(extra="allow")
+
+
+# ===========================================================================
+# SLO Agent
+# ===========================================================================
+
+
+class SloProposalEntry(_Base):
+    """A pending SLO proposal surfaced in the insights response."""
+
+    id: str = ""
+    agent_id: str = ""
+    service_name: str = ""
+    operation_name: str = ""
+    slo_type: str = "availability"
+    proposed_target: float = 0.0
+    observed_baseline: float = 0.0
+    reasoning: str = ""
+    status: str = "pending"
+    headroom_pct: float = 0.0
+    created_at: str = ""
+
+
+class BurnAlertEntry(_Base):
+    """A burn-rate alert for a specific SLO."""
+
+    slo_id: str = ""
+    slo_name: str = ""
+    service: str = ""
+    operation: str = ""
+    severity: str = "medium"
+    burn_rate: float = 0.0
+    budget_remaining: float = 0.0
+    alert_window: dict = {}
+    projected_exhaustion_hours: float = 0.0
+    fired_at: str = ""
+
+
+class BurnSparklinePoint(_Base):
+    """A single data point in a burn-rate sparkline."""
+
+    burn_rate: float | None = 0.0
+    budget_remaining: float | None = 0.0
+    timestamp: str | None = ""
+
+
+class BudgetHealthEntry(_Base):
+    """Budget health for a single SLO."""
+
+    slo_id: str = ""
+    slo_name: str = ""
+    service_name: str = ""
+    operation_name: str = ""
+    slo_type: str = ""
+    target: float = 0.0
+    budget_remaining: float = 1.0
+    burn_rate: float = 0.0
+    budget_minutes_remaining: float = 0.0
+
+
+class ServiceCoverageEntry(_Base):
+    """Coverage data for a single service."""
+
+    service_name: str = ""
+    tier: str = "standard"
+    operations: list[dict] = []
+    coverage_pct: float = 0.0
+
+
+class SloAgentInsights(_Base):
+    """Full SLO Agent insights — mirrors frontend ``SloAgentInsights``."""
+
+    agent: dict = {}
+    summary: dict = {}
+    coverage: list[ServiceCoverageEntry] = []
+    proposals: list[SloProposalEntry] = []
+    budgets: list[BudgetHealthEntry] = []
+    benchmarks: Any = {}
+    alerts: list[BurnAlertEntry] = []
+    burn_sparklines: dict[str, list[BurnSparklinePoint]] = {}
+    recommendations: list = []
+    incident_correlations: list[dict] = []
+    latest_report: dict | None = None
+    report_history: list[dict] = []
+
+
+# ===========================================================================
+# Error Budget Agent
+# ===========================================================================
+
+
+class ServiceBudgetEntry(_Base):
+    """Budget status for a single service."""
+
+    service: str = ""
+    slo_count: int = 0
+    min_budget_remaining: float = 100.0
+    avg_budget_remaining: float = 100.0
+    max_burn_rate: float = 0.0
+    zone: str = "green"
+    is_frozen: bool = False
+
+
+class ErrorBudgetSummary(_Base):
+    """Summary section of the Error Budget Agent insights."""
+
+    total_services: int = 0
+    zone_counts: dict[str, int] = {}
+    frozen_services: int = 0
+    services_at_risk: int = 0
+    total_actions: int = 0
+
+
+class ZoneTransition(_Base):
+    """A zone transition for a service."""
+
+    service: str = ""
+    from_zone: str = ""
+    to_zone: str = ""
+    burn_rate: float = 0.0
+    budget_remaining: float = 0.0
+    timestamp: str | None = None
+
+
+class ErrorBudgetAgentInsights(_Base):
+    """Full Error Budget Agent insights — mirrors frontend ``ErrorBudgetAgentInsights``."""
+
+    agent: dict = {}
+    summary: ErrorBudgetSummary = ErrorBudgetSummary()
+    service_budgets: list[ServiceBudgetEntry] = []
+    recent_actions: list[dict] = []
+    budget_snapshots: list[dict] = []
+    burn_rate_trends: dict[str, list] = {}
+    freeze_history: dict[str, list] = {}
+    deploy_correlations: list[dict] = []
+    incident_correlations: list[dict] = []
+    zone_transitions: list[ZoneTransition] = []

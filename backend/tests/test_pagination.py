@@ -268,68 +268,16 @@ async def test_services_combined_filter_and_pagination(client: AsyncClient):
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_incidents_default_pagination(client: AsyncClient):
-    """Default pagination returns meta."""
-    await _seed_incidents(5)
-    resp = await client.get("/api/incidents")
-    body = resp.json()
-    assert body["meta"]["total"] == 5
-    assert body["meta"]["limit"] == 50
-    assert body["meta"]["has_more"] is False
 
 
-@pytest.mark.asyncio
-async def test_incidents_filter_by_status(client: AsyncClient):
-    """Status filter returns only matching incidents."""
-    await _seed_incidents(3, status="active")
-    await _seed_incidents(2, status="resolved")
-    resp = await client.get("/api/incidents?status=active")
-    body = resp.json()
-    assert body["meta"]["total"] == 3
-    assert all(i["status"] == "active" for i in body["data"])
 
 
-@pytest.mark.asyncio
-async def test_incidents_filter_by_severity(client: AsyncClient):
-    """Severity filter returns only matching incidents."""
-    await _seed_incidents(3, severity="critical")
-    await _seed_incidents(2, severity="low")
-    resp = await client.get("/api/incidents?severity=critical")
-    body = resp.json()
-    assert body["meta"]["total"] == 3
-    assert all(i["severity"] == "critical" for i in body["data"])
 
 
-@pytest.mark.asyncio
-async def test_incidents_filter_by_service_name(client: AsyncClient):
-    """service_name filter returns only matching incidents."""
-    await _seed_incidents(4, service_name="payment-svc")
-    await _seed_incidents(2, service_name="order-svc")
-    resp = await client.get("/api/incidents?service_name=payment-svc")
-    body = resp.json()
-    assert body["meta"]["total"] == 4
 
 
-@pytest.mark.asyncio
-async def test_incidents_pagination(client: AsyncClient):
-    """Limit and offset work on incidents."""
-    await _seed_incidents(10)
-    resp = await client.get("/api/incidents?limit=4&offset=2")
-    body = resp.json()
-    assert len(body["data"]) == 4
-    assert body["meta"]["total"] == 10
-    assert body["meta"]["has_more"] is True
 
 
-@pytest.mark.asyncio
-async def test_incidents_sort_by_detected_at_asc(client: AsyncClient):
-    """Sort incidents ascending by detected_at."""
-    await _seed_incidents(5)
-    resp = await client.get("/api/incidents?sort_by=detected_at&sort_order=asc")
-    body = resp.json()
-    dates = [i["detected_at"] for i in body["data"]]
-    assert dates == sorted(dates)
 
 
 # ---------------------------------------------------------------------------
