@@ -324,3 +324,41 @@ def _parse_timestamp(ts: str) -> datetime | None:
         return datetime.fromisoformat(cleaned)
     except (ValueError, TypeError):
         return None
+
+
+def summarize_error_budget_learning(memory: AgentMemory) -> str:
+    """Summarize Error Budget Agent learning for injection into reason() LLM prompt.
+
+    Pulls breach patterns and forecast accuracy from the error budget
+    learning module.
+    """
+    try:
+        summary = get_learning_summary(memory)
+    except Exception:
+        return ""
+
+    breach_patterns = summary.get("breach_patterns", {})
+    forecast_accuracy = summary.get("forecast_accuracy", {})
+
+    total_breaches = int(breach_patterns.get("total_breaches", 0))
+    total_forecasts = int(forecast_accuracy.get("total_forecasts", 0))
+
+    if total_breaches == 0 and total_forecasts == 0:
+        return ""
+
+    parts: list[str] = []
+    if total_breaches > 0:
+        recommendation = str(breach_patterns.get("recommendation", ""))
+        parts.append(
+            f"Budget breach history: {total_breaches} breaches. "
+            f"{recommendation}"
+        )
+
+    if total_forecasts > 0:
+        mae = float(forecast_accuracy.get("mean_absolute_error_days", 0))
+        bias = str(forecast_accuracy.get("bias", "unknown"))
+        parts.append(
+            f"Forecast accuracy: MAE {mae:.1f} days, bias is {bias}."
+        )
+
+    return " ".join(parts)
