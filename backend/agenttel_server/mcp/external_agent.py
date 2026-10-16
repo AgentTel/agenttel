@@ -1,0 +1,314 @@
+"""Connector for external MCP servers.
+
+Discovers tools from external MCP servers and registers them
+in capability_registry so agents can discover and call them
+like any internal tool.
+
+Flow:
+1. Connect to external server URL
+2. Call tools/list to discover available tools
+3. For each tool: create a proxy handler and register in capability_registry
+4. Proxy handler makes tools/call to external server on invocation
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from datetime import datetime, timezone
+from typing import Any, Optional
+
+import httpx
+
+from agenttel_server.agents.capabilities import capability_registry
+from agenttel_server.config import settings
+from agenttel_server.mcp.models import ExternalMcpServer, ExternalMcpServerStatus, McpToolSchema
+from agenttel_server.models.capabilities import AgentTool, ToolCallContext
+
+logger = logging.getLogger(__name__)
+
+
+class ExternalAgentConnector:
+    """Manages connections to external MCP servers."""
+
+    def __init__(self) -> None:
+        self._servers: dict[str, ExternalMcpServer] = {}
+
+    async def connect(self, server: ExternalMcpServer) -> list[McpToolSchema]:
+        """Connect to external MCP server and discover tools.
+
+        Returns list of discovered tool schemas.
+        Raises on connection failure (caller handles).
+        """
+        agent_id = f"external:{server.name}"
+        discovered: list[McpToolSchema] = []
+
+        try:
+            async with httpx.AsyncClient(
+                timeout=settings.mcp_external_timeout_seconds,
+            ) as client:
+                response = await client.post(
+                    server.url,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "tools/list",
+                    },
+                    headers=_auth_headers(server.auth_token),
+                )
+                response.raise_for_status()
+                body = response.json()
+
+            if "error" in body and body["error"] is not None:
+                raise RuntimeError(f"JSON-RPC error: {body['error']}")
+
+            tools_data = body.get("result", {}).get("tools", [])
+            discovered = [McpToolSchema(**t) for t in tools_data]
+
+        except Exception as e:
+            server.status = ExternalMcpServerStatus.ERROR
+            server.last_error = str(e)
+            self._servers[server.name] = server
+            logger.error(
+                "Failed to connect to external MCP server '%s': %s",
+                server.name, e,
+            )
+            raise
+
+        # Register proxy tools in capability_registry
+        agent_tools: list[AgentTool] = []
+        for tool_schema in discovered:
+            proxy_handler = _create_proxy_handler(
+                server_url=server.url,
+                server_auth_token=server.auth_token,
+                tool_name=tool_schema.name,
+            )
+            input_model = _create_dynamic_input_model(
+                tool_schema.name, tool_schema.input_schema,
+            )
+            output_model = _create_dynamic_output_model(tool_schema.name)
+
+            agent_tools.append(AgentTool(
+                name=tool_schema.name,
+                description=tool_schema.description
+                or f"External tool: {tool_schema.name}",
+                input_schema=input_model,
+                output_schema=output_model,
+                handler=proxy_handler,
+                when_to_use=f"External tool from {server.name}: "
+                f"{tool_schema.description}",
+                version=tool_schema.version,
+                tags=["external", server.name],
+                timeout_seconds=settings.mcp_external_timeout_seconds,
+            ))
+
+        capability_registry.register_tools(agent_id, agent_tools)
+
+        server.status = ExternalMcpServerStatus.CONNECTED
+        server.tools_discovered = len(discovered)
+        server.last_connected_at = datetime.now(timezone.utc)
+        server.last_error = None
+        self._servers[server.name] = server
+
+        logger.info(
+            "Connected to external MCP server '%s' — discovered %d tools: %s",
+            server.name, len(discovered), [t.name for t in discovered],
+        )
+        return discovered
+
+    async def disconnect(self, server_name: str) -> None:
+        """Disconnect from external MCP server and unregister tools."""
+        agent_id = f"external:{server_name}"
+        capability_registry.unregister_tools(agent_id)
+        server = self._servers.pop(server_name, None)
+        if server:
+            server.status = ExternalMcpServerStatus.DISCONNECTED
+        logger.info("Disconnected from external MCP server '%s'", server_name)
+
+    async def rediscover(self, server_name: str) -> list[McpToolSchema]:
+        """Re-discover tools from an already connected server.
+
+        Detects version changes, schema changes, and removed tools.
+        """
+        server = self._servers.get(server_name)
+        if not server:
+            raise ValueError(f"Server '{server_name}' not registered")
+
+        old_tools = capability_registry.get_tools(f"external:{server_name}")
+        old_schemas = {t.name: t.to_mcp_schema() for t in old_tools}
+
+        new_schemas = await self.connect(server)
+
+        # Detect schema and version changes
+        for schema in new_schemas:
+            old_tool_schema = old_schemas.get(schema.name)
+            if old_tool_schema is not None:
+                old_version = old_tool_schema.get("version", "1.0.0")
+                new_version = schema.version
+
+                if old_version != new_version:
+                    logger.warning(
+                        "Version change for external tool '%s' on server '%s': "
+                        "%s -> %s",
+                        schema.name, server_name, old_version, new_version,
+                    )
+
+                # Compare structural schema changes (property names + required)
+                # Avoids false positives from Pydantic metadata (title, etc.)
+                old_input = old_tool_schema.get("inputSchema", {})
+                new_input = schema.input_schema
+                old_props = set(old_input.get("properties", {}).keys())
+                new_props = set(new_input.get("properties", {}).keys())
+                old_required = set(old_input.get("required", []))
+                new_required = set(new_input.get("required", []))
+
+                if old_props != new_props or old_required != new_required:
+                    logger.warning(
+                        "Schema change for external tool '%s' on server '%s': "
+                        "inputSchema changed (version: %s -> %s). "
+                        "Old properties: %s, New properties: %s",
+                        schema.name, server_name,
+                        old_version, new_version,
+                        sorted(old_props),
+                        sorted(new_props),
+                    )
+
+        # Detect removed tools
+        new_tool_names = {s.name for s in new_schemas}
+        for old_name in old_schemas:
+            if old_name not in new_tool_names:
+                logger.warning(
+                    "Tool '%s' removed from external server '%s'",
+                    old_name, server_name,
+                )
+
+        return new_schemas
+
+    def list_servers(self) -> list[ExternalMcpServer]:
+        """Return all registered external servers."""
+        return list(self._servers.values())
+
+    def get_server(self, name: str) -> ExternalMcpServer | None:
+        """Return a specific external server by name."""
+        return self._servers.get(name)
+
+
+def _auth_headers(token: str) -> dict[str, str]:
+    """Build auth headers for external MCP calls."""
+    if token:
+        return {
+            "Authorization": f"Bearer {token}",
+            "Content-Type": "application/json",
+        }
+    return {"Content-Type": "application/json"}
+
+
+def _create_proxy_handler(
+    server_url: str, server_auth_token: str, tool_name: str,
+) -> Any:
+    """Create an async handler that proxies tool calls to external MCP server."""
+
+    async def proxy_handler(
+        validated_input: Any, context: ToolCallContext,
+    ) -> Any:
+        """Proxy tool call to external MCP server via JSON-RPC."""
+        if hasattr(validated_input, "model_dump"):
+            args = validated_input.model_dump()
+        else:
+            args = dict(validated_input) if validated_input else {}
+
+        async with httpx.AsyncClient(
+            timeout=settings.mcp_external_timeout_seconds,
+        ) as client:
+            response = await client.post(
+                server_url,
+                json={
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "tools/call",
+                    "params": {
+                        "name": tool_name,
+                        "arguments": args,
+                    },
+                },
+                headers=_auth_headers(server_auth_token),
+            )
+            response.raise_for_status()
+            body = response.json()
+
+        if "error" in body and body["error"] is not None:
+            raise RuntimeError(f"External tool error: {body['error']}")
+
+        result = body.get("result", {})
+        content = result.get("content", [])
+        if content and content[0].get("type") == "text":
+            try:
+                return json.loads(content[0]["text"])
+            except (json.JSONDecodeError, KeyError):
+                return content[0].get("text", "")
+        return result
+
+    return proxy_handler
+
+
+def _create_dynamic_input_model(
+    tool_name: str, json_schema: dict[str, Any],
+) -> type:
+    """Create a Pydantic model from JSON Schema for external tool input.
+
+    MVP: maps JSON Schema types to Python types. Falls back to permissive
+    model for unknown schemas.
+    """
+    from pydantic import BaseModel, Field
+
+    properties = json_schema.get("properties", {})
+    required = set(json_schema.get("required", []))
+
+    if not properties:
+        model = type(
+            f"External_{tool_name}_Input",
+            (BaseModel,),
+            {"__annotations__": {}, "model_config": {"extra": "allow"}},
+        )
+        return model
+
+    _type_map = {
+        "string": str,
+        "integer": int,
+        "number": float,
+        "boolean": bool,
+        "array": list,
+        "object": dict,
+    }
+
+    annotations: dict[str, Any] = {}
+    field_defs: dict[str, Any] = {}
+    for prop_name, prop_schema in properties.items():
+        prop_type = prop_schema.get("type", "string")
+        python_type = _type_map.get(prop_type, Any)
+
+        if prop_name in required:
+            annotations[prop_name] = python_type
+            field_defs[prop_name] = Field(...)
+        else:
+            annotations[prop_name] = Optional[python_type]  # noqa: UP045 — runtime expression, not annotation
+            field_defs[prop_name] = Field(default=None)
+
+    namespace: dict[str, Any] = {"__annotations__": annotations, **field_defs}
+    model = type(f"External_{tool_name}_Input", (BaseModel,), namespace)
+    return model
+
+
+def _create_dynamic_output_model(tool_name: str) -> type:
+    """Create a permissive output model for external tool results."""
+    from pydantic import BaseModel
+
+    return type(
+        f"External_{tool_name}_Output",
+        (BaseModel,),
+        {"__annotations__": {}, "model_config": {"extra": "allow"}},
+    )
+
+
+# Singleton
+external_agent_connector = ExternalAgentConnector()
