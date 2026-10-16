@@ -1,0 +1,169 @@
+import { lazy, Suspense } from 'react'
+import { Routes, Route, Navigate, useLocation } from 'react-router-dom'
+import { Toaster } from 'sonner'
+import { ErrorBoundary } from './components/ErrorBoundary'
+import { TooltipProvider } from './components/Tooltip'
+import { CommandPalette } from './components/CommandPalette'
+import { ChatPanelWrapper } from './components/ChatPanelWrapper'
+import { AuthProvider } from './auth/AuthContext'
+import { useAuth } from './auth/useAuth'
+import { SidebarProvider, Sidebar, TopBar, useSidebar } from './components/layout'
+// LLMDisabledBanner removed — LLM status now shown as toast (bottom-right)
+import { ThemeProvider } from './contexts/ThemeContext'
+import { TimeRangeProvider } from './contexts/TimeRangeContext'
+import { PreferencesProvider } from './contexts/PreferencesContext'
+import { ChatPanelProvider } from './contexts/ChatPanelContext'
+import { LLMStatusProvider } from './contexts/LLMStatusContext'
+import { FeedProvider } from './contexts/FeedContext'
+import { extensions } from '@extensions'
+
+const AgentHome = lazy(() => import('./pages/AgentHome').then(m => ({ default: m.AgentHome })))
+const Approvals = lazy(() => import('./pages/Approvals').then(m => ({ default: m.Approvals })))
+const Slos = lazy(() => import('./pages/Slos').then(m => ({ default: m.Slos })))
+const DataSources = lazy(() => import('./pages/DataSources').then(m => ({ default: m.DataSources })))
+const SettingsPage = lazy(() => import('./pages/Settings').then(m => ({ default: m.Settings })))
+const AgentDetail = lazy(() => import('./pages/AgentDetailRouter').then(m => ({ default: m.AgentDetailRouter })))
+const NotFound = lazy(() => import('./pages/NotFound').then(m => ({ default: m.NotFound })))
+const Login = lazy(() => import('./pages/Login').then(m => ({ default: m.Login })))
+const Signup = lazy(() => import('./pages/Signup').then(m => ({ default: m.Signup })))
+const Onboarding = lazy(() => import('./pages/Onboarding').then(m => ({ default: m.Onboarding })))
+const LlmUsage = lazy(() => import('./pages/LlmUsage').then(m => ({ default: m.LlmUsage })))
+const Traces = lazy(() => import('./pages/Traces').then(m => ({ default: m.Traces })))
+const TraceDetail = lazy(() => import('./pages/TraceDetail').then(m => ({ default: m.TraceDetail })))
+const Services = lazy(() => import('./pages/Services').then(m => ({ default: m.Services })))
+const ServiceDetail = lazy(() => import('./pages/ServiceDetail').then(m => ({ default: m.ServiceDetail })))
+const SloDetail = lazy(() => import('./pages/SloDetail').then(m => ({ default: m.SloDetail })))
+const ReliabilityReport = lazy(() => import('./pages/ReliabilityReport').then(m => ({ default: m.ReliabilityReport })))
+const Topology = lazy(() => import('./pages/Topology').then(m => ({ default: m.Topology })))
+
+function PageLoader() {
+  return (
+    <div className="flex items-center justify-center py-32">
+      <div className="flex flex-col items-center gap-3">
+        <div className="w-8 h-8 border-2 border-primary-600 border-t-transparent rounded-full animate-spin" />
+        <span className="text-sm text-surface-600">Loading...</span>
+      </div>
+    </div>
+  )
+}
+
+export function App() {
+  return (
+    <ThemeProvider>
+      <PreferencesProvider>
+        <TimeRangeProvider>
+          <ChatPanelProvider>
+            <TooltipProvider>
+              <Toaster position="bottom-right" richColors closeButton />
+              <AuthProvider>
+                <Suspense fallback={<PageLoader />}>
+                  <AppRoutes />
+                </Suspense>
+              </AuthProvider>
+            </TooltipProvider>
+          </ChatPanelProvider>
+        </TimeRangeProvider>
+      </PreferencesProvider>
+    </ThemeProvider>
+  )
+}
+
+function AppRoutes() {
+  const { isAuthenticated, authEnabled, needsOnboarding, user } = useAuth()
+
+  if (authEnabled === null) {
+    return <PageLoader />
+  }
+
+  if (!authEnabled) {
+    return <AuthenticatedLayout showLogout={false} />
+  }
+
+  return (
+    <Routes>
+      <Route path="/login" element={
+        isAuthenticated ? <Navigate to="/" replace /> : <Login />
+      } />
+      <Route path="/signup" element={
+        isAuthenticated ? <Navigate to={needsOnboarding ? '/onboarding' : '/'} replace /> : <Signup />
+      } />
+      <Route path="/onboarding" element={
+        isAuthenticated ? <Onboarding /> : <Navigate to="/login" replace />
+      } />
+      <Route path="/*" element={
+        isAuthenticated
+          ? (needsOnboarding ? <Navigate to="/onboarding" replace /> : <AuthenticatedLayout showLogout username={user?.username} />)
+          : <UnauthenticatedCatchAll />
+      } />
+    </Routes>
+  )
+}
+
+function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boolean; username?: string }) {
+  return (
+    <LLMStatusProvider>
+      <SidebarProvider>
+        <FeedProvider>
+          <div className="min-h-screen bg-[var(--color-bg-primary)]">
+            <CommandPalette />
+            <ChatPanelWrapper />
+            <TopBar />
+            <Sidebar showLogout={showLogout} username={username} />
+
+            <ContentArea>
+            <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+              <ErrorBoundary>
+                <Suspense fallback={<PageLoader />}>
+                  <Routes>
+                    <Route path="/" element={<AgentHome />} />
+                    <Route path="/dashboard" element={<Navigate to="/" replace />} />
+                    <Route path="/feed" element={<Navigate to="/" replace />} />
+                    <Route path="/report" element={<ReliabilityReport />} />
+                    <Route path="/services" element={<Services />} />
+                    <Route path="/services/:serviceName" element={<ServiceDetail />} />
+                    <Route path="/slos" element={<Slos />} />
+                    <Route path="/slos/:sloId" element={<SloDetail />} />
+                    <Route path="/approvals" element={<Approvals />} />
+                    <Route path="/topology" element={<Topology />} />
+                    <Route path="/settings" element={<SettingsPage />} />
+                    <Route path="/agents/:agentId" element={<AgentDetail />} />
+                    <Route path="/traces" element={<Traces />} />
+                    <Route path="/traces/:traceId" element={<TraceDetail />} />
+                    <Route path="/data-sources" element={<DataSources />} />
+                    <Route path="/llm-usage" element={<LlmUsage />} />
+                    {extensions.routes.map(route => (
+                      <Route key={route.path} path={route.path} element={route.element} />
+                    ))}
+                    <Route path="*" element={<NotFound />} />
+                  </Routes>
+                </Suspense>
+              </ErrorBoundary>
+            </main>
+          </ContentArea>
+          </div>
+        </FeedProvider>
+      </SidebarProvider>
+    </LLMStatusProvider>
+  )
+}
+
+function UnauthenticatedCatchAll() {
+  const location = useLocation()
+  const Landing = extensions.landing
+  if (location.pathname === '/' && Landing) {
+    return <Landing />
+  }
+  return <Navigate to="/login" replace />
+}
+
+function ContentArea({ children }: { children: React.ReactNode }) {
+  const { collapsed } = useSidebar()
+  return (
+    <div
+      className="sidebar-content transition-[margin-left] duration-200 mt-10"
+      style={{ marginLeft: collapsed ? 56 : 240 }}
+    >
+      {children}
+    </div>
+  )
+}
