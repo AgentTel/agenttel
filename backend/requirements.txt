@@ -22,4 +22,4 @@ testcontainers[postgres,redis]>=4.0.0
 # DDSketch for server-side streaming p50/p95/p99 (issue #58). 1% relative
 # accuracy quantile sketch with mergeable proto serialization for cross-
 # instance aggregation in Redis.
-ddsketch>=2.0
+ddsketch[serialization]>=2.0
