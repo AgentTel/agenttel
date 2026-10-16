@@ -9,6 +9,9 @@ if TYPE_CHECKING:
 
 
 def register(ctx: PluginContext) -> None:
-    from agenttel_server.agents.slo import SloAgent
+    from agenttel_server.agents.slo import (
+        SloAgent,
+        actions,  # noqa: F401 — registers its action handlers
+    )
 
     ctx.add_agent(lambda runtime: SloAgent(runtime=runtime))

@@ -9,6 +9,9 @@ if TYPE_CHECKING:
 
 
 def register(ctx: PluginContext) -> None:
-    from agenttel_server.agents.error_budget import ErrorBudgetAgent
+    from agenttel_server.agents.error_budget import (
+        ErrorBudgetAgent,
+        actions,  # noqa: F401 — registers its action handlers
+    )
 
     ctx.add_agent(lambda runtime: ErrorBudgetAgent(runtime=runtime))
