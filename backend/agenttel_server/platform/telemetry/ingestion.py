@@ -37,6 +37,7 @@ from agenttel_server.data.discovery import service_discovery
 from agenttel_server.data.storage import storage
 from agenttel_server.models.telemetry import AgentTelAttributes
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.telemetry.errors import span_is_error
 from agenttel_server.platform.telemetry.sketches import (
     bucket_for_iso,
     current_minute_bucket,
@@ -161,7 +162,7 @@ class TelemetryIngestion:
                 duration_ms = float(span["duration_ms"])
                 metrics["current_latency_ms"] = duration_ms
             if "status_code" in span:
-                metrics["is_error"] = 1.0 if int(span["status_code"]) >= 400 else 0.0
+                metrics["is_error"] = 1.0 if span_is_error(span) else 0.0
 
             # Capacity signals
             if tel.capacity_utilization is not None:
@@ -302,7 +303,7 @@ class TelemetryIngestion:
                 batch_duration_ms = float(span["duration_ms"])
                 metrics["current_latency_ms"] = batch_duration_ms
             if "status_code" in span:
-                metrics["is_error"] = 1.0 if int(span["status_code"]) >= 400 else 0.0
+                metrics["is_error"] = 1.0 if span_is_error(span) else 0.0
 
             # Capacity signals
             if tel.capacity_utilization is not None:
