@@ -173,6 +173,36 @@ class MetricsRepository:
             rows = await cur.fetchall()
         return [{"timestamp": r["recorded_at"], "value": r["value"]} for r in rows]
 
+    async def hourly_timeseries_averages(
+        self,
+        db: Any,
+        tenant_id: str,
+        service_name: str,
+        operation_name: str,
+        metric_name: str,
+        start: str,
+        positive_only: bool = False,
+    ) -> list[float]:
+        """The average of each UTC hour's points since ``start``, oldest hour first.
+
+        ``recorded_at`` is ISO-8601 UTC text, so its first 13 characters
+        (``YYYY-MM-DDTHH``) name the hour. Reads the raw table, not
+        ``metrics_rollups``, because rollups aren't kept per tenant yet.
+        ``positive_only`` skips zeros, for metrics that write 0 to mean "no data".
+        """
+        value_filter = " AND value > 0" if positive_only else ""
+        async with db.execute(
+            f"""SELECT substr(recorded_at, 1, 13) AS hour, AVG(value) AS value
+               FROM metrics_timeseries
+               WHERE tenant_id = ? AND service_name = ? AND operation_name = ? AND metric_name = ?
+                 AND recorded_at >= ?{value_filter}
+               GROUP BY substr(recorded_at, 1, 13)
+               ORDER BY hour""",
+            (tenant_id, service_name, operation_name, metric_name, start),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [float(r["value"]) for r in rows]
+
     async def query_timeseries_rollup(
         self,
         db: Any,
