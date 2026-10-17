@@ -1,0 +1,44 @@
+{
+  "resourceMetrics": [
+    {
+      "resource": {
+        "attributes": [
+          {
+            "key": "service.name",
+            "value": {
+              "stringValue": "fixture-svc"
+            }
+          }
+        ]
+      },
+      "scopeMetrics": [
+        {
+          "metrics": [
+            {
+              "name": "cpu.utilization",
+              "gauge": {
+                "dataPoints": [
+                  {
+                    "timeUnixNano": "1767225600000000000",
+                    "asDouble": 75.5
+                  }
+                ]
+              }
+            },
+            {
+              "name": "http.server.requests",
+              "sum": {
+                "dataPoints": [
+                  {
+                    "timeUnixNano": "1767225600000000000",
+                    "asInt": "42"
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}
