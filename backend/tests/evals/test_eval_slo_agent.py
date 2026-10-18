@@ -24,7 +24,8 @@ from agenttel_server.agents.slo import SloAgent
 from tests.evals.conftest import load_scenarios
 from tests.evals.grading import llm_judge
 
-SCENARIOS = load_scenarios("slo_proposals.yaml")
+# SDK-attribute scenarios, then plain OpenTelemetry ones (server-computed metrics only).
+SCENARIOS = load_scenarios("slo_proposals.yaml") + load_scenarios("slo_proposals_plain_otel.yaml")
 
 _PROPOSAL_SCENARIOS = [s for s in SCENARIOS if s["expected"].get("proposes_slo", True)]
 
