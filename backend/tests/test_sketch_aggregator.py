@@ -10,6 +10,7 @@ from ddsketch import DDSketch
 from agenttel_server.data.storage import storage
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.redis_client import redis_client
+from agenttel_server.platform.telemetry.error_counters import error_counter_store
 from agenttel_server.platform.telemetry.sketch_aggregator import (
     SketchAggregator,
     _deserialize_sketch,
@@ -26,6 +27,7 @@ from agenttel_server.platform.telemetry.sketches import (
 
 @pytest.fixture(autouse=True)
 def _clean_sketches():
+    error_counter_store.clear()
     sketch_store._sketches.clear()
     sketch_store._tenant_counts.clear()
     sketch_store._last_warning_at.clear()

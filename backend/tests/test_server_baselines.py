@@ -82,10 +82,11 @@ async def test_baselines_are_written_once_an_hour(monkeypatch):
     monkeypatch.setattr(aggregator, "_write_baselines", spy)
     monkeypatch.setattr(agg_module.error_counter_store, "active_keys", lambda: {(get_tenant_id(), "svc-c", "op-c")})
 
+    mine = ("svc-c", "op-c")  # other tests may leave operations behind; count ours only
     await aggregator._aggregate_once()
     await aggregator._aggregate_once()
-    assert calls == [("svc-c", "op-c")]
+    assert calls.count(mine) == 1
 
     aggregator._baselines_written_at -= agg_module.BASELINE_INTERVAL_SEC
     await aggregator._aggregate_once()
-    assert len(calls) == 2
+    assert calls.count(mine) == 2
