@@ -119,6 +119,7 @@ async def test_plain_otel_app_gets_real_error_rates_and_sane_slos(client: AsyncC
         assert metrics["computed_error_rate"] == pytest.approx(expected, abs=0.005), (svc, op)
         assert 20 <= metrics["computed_latency_p99_ms"] <= 85, (svc, op)
         assert "error_rate" not in metrics  # no SDK attributes were sent
+        assert metrics["computed_span_count"] == SPANS_PER_OPERATION
 
     def no_llm(scope):
         raise RuntimeError("no LLM in this test")
@@ -136,3 +137,6 @@ async def test_plain_otel_app_gets_real_error_rates_and_sane_slos(client: AsyncC
         if every:
             assert availability["baseline"] == pytest.approx(1 - 1 / every, abs=0.005)
         assert (svc, op, "latency") in proposals
+        # Minutes of data, no baseline yet: provisional.
+        assert availability["confidence"] <= 0.6
+        assert "Provisional" in availability["reasoning"]

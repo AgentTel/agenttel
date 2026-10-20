@@ -57,6 +57,9 @@ Hard requirements:
 - If 'existing_slos' is non-empty, your reasoning must reference at least one of \
 them by its operation name (e.g., "POST /api/login") when justifying targets for \
 any operation on the same service.
+- "provisional": true → the operation has under 24 hours of data and no \
+baseline yet. Set confidence ≤ 0.6 and say in the reasoning that the target is \
+provisional and should be revisited after a day of traffic.
 - throughput_rpm < 50 → cite the RPM value; statistical uncertainty caps \
 confidence ≤ 0.7. Latency target = baseline × 1.3-1.5 (e.g., 5ms → ~7ms), \
 NOT the tier benchmark.

@@ -48,6 +48,7 @@ from agenttel_server.agents.slo.prompts import (
     SLO_DECISION_PROMPT,
 )
 from agenttel_server.agents.slo.reports import generate_compliance_report
+from agenttel_server.agents.slo.sample import cap_provisional, has_history, ready_for_proposal
 from agenttel_server.core.approval import approval_workflow
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.policy import PolicyDecision, policy_engine
@@ -314,12 +315,15 @@ class SloAgent(BaseAgent):
         proposed = {(p.service_name, p.operation_name) for p in pending_proposals}
 
         uncovered = [
-            entry
+            # The LLM sees the flag; cap_provisional enforces it either way.
+            {**entry, "provisional": not has_history(entry)}
             for entry in services_data
             if (entry["service"], entry["operation"]) not in covered
             and (entry["service"], entry["operation"]) not in proposed
             and float(entry.get("throughput_rpm", 0)) >= 1
+            and ready_for_proposal(entry)  # enough spans, or a baseline (sample.py)
         ]
+        provisional = {(e["service"], e["operation"]) for e in uncovered if e["provisional"]}
 
         proposals: list[dict[str, object]] = []
         if uncovered:
@@ -363,6 +367,7 @@ class SloAgent(BaseAgent):
                     "LLM analysis failed, falling back to heuristics: %s", e, exc_info=True
                 )
                 proposals = self._heuristic_proposals(uncovered)
+            proposals = cap_provisional(proposals, provisional)
 
         # Capability 2: Analyze baseline shifts
         baseline_shifts = analyze_baseline_shifts(self.memory)
