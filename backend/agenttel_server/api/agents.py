@@ -22,7 +22,11 @@ from agenttel_server.api.schemas import AgentDetailEnvelope, AgentListEnvelope, 
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.benchmarks import get_all_benchmarks
 from agenttel_server.data.storage import storage
-from agenttel_server.models.agent import AgentConfig, AgentExecutionStats, AgentReasoningTrace
+from agenttel_server.models.agent import (
+    AgentConfigUpdate,
+    AgentExecutionStats,
+    AgentReasoningTrace,
+)
 from agenttel_server.models.slo import AnalyzeServiceRequest
 
 logger = logging.getLogger(__name__)
@@ -574,10 +578,20 @@ async def stop_agent(agent_id: str) -> dict:
     "/{agent_id}/config",
     response_model=AgentStatusEnvelope,
     summary="Update agent configuration",
-    description="Update an agent's configuration including loop interval, "
-    "approval policy, and custom parameters.",
+    description="Update an agent's configuration: loop interval, approval policy, "
+    "enabled flag and custom parameters. Only the fields sent change; params "
+    "merge key by key into the existing ones.",
 )
-async def update_config(agent_id: str, config: AgentConfig) -> dict:
+async def update_config(agent_id: str, update: AgentConfigUpdate) -> dict:
+    agent = agent_registry.get(agent_id)
+    if agent is None:
+        raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
+    # Only the fields sent change; params merge key by key, so a screen that
+    # edits one setting doesn't reset the others.
+    changes = update.model_dump(exclude_unset=True, exclude_none=True)
+    params = {**agent.config.params, **changes.pop("params", {})}
+    config = agent.config.model_copy(update={**changes, "params": params})
+
     # Validate loop_interval_seconds range
     if config.loop_interval_seconds < 10 or config.loop_interval_seconds > 3600:
         raise HTTPException(
@@ -591,8 +605,7 @@ async def update_config(agent_id: str, config: AgentConfig) -> dict:
             status_code=422,
             detail=f"policy must be one of: {', '.join(sorted(allowed_policies))}",
         )
-    if not agent_registry.update_config(agent_id, config):
-        raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
+    agent_registry.update_config(agent_id, config)
     return {"data": {"updated": True}, "error": None}
 
 

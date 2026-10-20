@@ -5,8 +5,8 @@ from __future__ import annotations
 import logging
 import time
 
-from fastapi import APIRouter
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field, field_validator
 
 from agenttel_server.api.response_models import (
     BusinessValueResponse,
@@ -14,6 +14,8 @@ from agenttel_server.api.response_models import (
     LLMTestResponse,
     PreferencesResponse,
 )
+from agenttel_server.auth.dependencies import require_role
+from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.config import settings
 from agenttel_server.llm.base import reset_provider
 
@@ -27,6 +29,7 @@ class LLMConfig(BaseModel):
 
     provider: str
     model: str
+    base_url: str  # OpenAI-compatible server; '' = api.openai.com
     api_key_set: bool  # never expose the actual key
     fallback_provider: str
     # Scope toggle — lets operators stop the background agents from consuming
@@ -39,9 +42,20 @@ class LLMConfigUpdate(BaseModel):
 
     provider: str | None = None
     model: str | None = None
+    base_url: str | None = None  # '' clears it
     api_key: str | None = None  # write-only
     fallback_provider: str | None = None
     background_agents_enabled: bool | None = None
+
+    @field_validator("base_url")
+    @classmethod
+    def _http_url(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip()
+        if v and not v.startswith(("http://", "https://")):
+            raise ValueError("base_url must start with http:// or https://")
+        return v.rstrip("/")
 
 
 @router.get(
@@ -58,6 +72,7 @@ async def get_llm_config() -> dict:
     data = LLMConfig(
         provider=settings.llm_provider,
         model=settings.llm_model,
+        base_url=settings.llm_base_url,
         api_key_set=bool(settings.llm_api_key),
         fallback_provider=settings.llm_fallback_provider,
         background_agents_enabled=settings.llm_background_agents_enabled,
@@ -71,12 +86,16 @@ async def get_llm_config() -> dict:
 @router.put(
     "/llm",
     summary="Update LLM configuration",
-    description="Update LLM provider, model, or API key. Changes take effect immediately. "
+    description="Update LLM provider, model, base URL, or API key. Changes take effect immediately. "
     "If the LLM killswitch was active and the new config passes a health check, "
     "the killswitch is automatically re-enabled.",
     response_model=LLMConfigResponse,
 )
-async def update_llm_config(body: LLMConfigUpdate) -> dict:
+async def update_llm_config(
+    body: LLMConfigUpdate,
+    # Admins only: base_url decides where the API key is sent.
+    _user: UserResponse = Depends(require_role(Role.ADMIN)),
+) -> dict:
     from agenttel_server.platform.llm.killswitch import get_killswitch
 
     # Track what changed so we can (a) decide whether to run the connection
@@ -92,6 +111,10 @@ async def update_llm_config(body: LLMConfigUpdate) -> dict:
 
     if body.model is not None and body.model != settings.llm_model:
         settings.llm_model = body.model
+        provider_changed = True
+
+    if body.base_url is not None and body.base_url != settings.llm_base_url:
+        settings.llm_base_url = body.base_url
         provider_changed = True
 
     if body.api_key is not None and body.api_key != settings.llm_api_key:
@@ -152,6 +175,7 @@ async def update_llm_config(body: LLMConfigUpdate) -> dict:
     data = LLMConfig(
         provider=settings.llm_provider,
         model=settings.llm_model,
+        base_url=settings.llm_base_url,
         api_key_set=bool(settings.llm_api_key),
         fallback_provider=settings.llm_fallback_provider,
         background_agents_enabled=settings.llm_background_agents_enabled,

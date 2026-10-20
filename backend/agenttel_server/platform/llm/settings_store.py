@@ -13,13 +13,13 @@ from cryptography.fernet import Fernet, InvalidToken
 from cryptography.hazmat.primitives.hashes import SHA256
 from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
-from agenttel_server.config import settings
+from agenttel_server.config import PLACEHOLDER_SECRETS, settings
 
 logger = logging.getLogger(__name__)
 
 
 class LLMSettingsStore:
-    """Persists LLM configuration (provider, model, API key) to PostgreSQL.
+    """Persists LLM configuration (provider, model, base URL, API key) to PostgreSQL.
 
     API key is encrypted at rest using Fernet derived from JWT_SECRET_KEY.
 
@@ -37,7 +37,7 @@ class LLMSettingsStore:
         try:
             result = await db.execute(  # type: ignore[union-attr]
                 "SELECT provider, model, api_key_encrypted, fallback_provider, "
-                "background_agents_enabled "
+                "background_agents_enabled, base_url "
                 "FROM llm_settings WHERE id = 1",
             )
             row = await result.fetchone()
@@ -53,6 +53,7 @@ class LLMSettingsStore:
             background_agents_enabled = (
                 bool(row[4]) if len(row) > 4 and row[4] is not None else True
             )
+            base_url = (row[5] or "") if len(row) > 5 else ""
 
             # The background-agents toggle applies even without an API key
             # configured (operators can pre-disable background agents before
@@ -66,26 +67,35 @@ class LLMSettingsStore:
 
             # Decrypt the API key
             try:
-                api_key = self._decrypt(api_key_encrypted)
+                api_key, from_placeholder = self._decrypt_with_fallback(api_key_encrypted)
             except (InvalidToken, Exception) as exc:
                 logger.warning(
                     "Failed to decrypt LLM API key from DB (%s) — using env vars",
                     type(exc).__name__,
                 )
                 return False
+            if from_placeholder:
+                await db.execute(  # type: ignore[union-attr]
+                    "UPDATE llm_settings SET api_key_encrypted = $1 WHERE id = 1",
+                    (self._encrypt(api_key),),
+                )
+                await db.commit()  # type: ignore[union-attr]
+                logger.info("LLM API key re-encrypted with the current JWT secret")
 
             # Apply DB values to in-memory settings
             settings.llm_provider = provider
             settings.llm_model = model
             settings.llm_api_key = api_key
             settings.llm_fallback_provider = fallback_provider
+            settings.llm_base_url = base_url
             self._loaded = True
 
             logger.info(
-                "LLM settings loaded from DB: provider=%s model=%s fallback=%s "
+                "LLM settings loaded from DB: provider=%s model=%s base_url=%s fallback=%s "
                 "background_agents_enabled=%s",
                 provider,
                 model or "(default)",
+                base_url or "(default)",
                 fallback_provider or "(none)",
                 background_agents_enabled,
             )
@@ -110,6 +120,7 @@ class LLMSettingsStore:
                    api_key_encrypted = $3,
                    fallback_provider = $4,
                    background_agents_enabled = $5,
+                   base_url = $6,
                    updated_at = now()
                WHERE id = 1""",
             (
@@ -118,6 +129,7 @@ class LLMSettingsStore:
                 api_key_encrypted,
                 settings.llm_fallback_provider,
                 settings.llm_background_agents_enabled,
+                settings.llm_base_url,
             ),
         )
         await storage.db.commit()
@@ -131,9 +143,9 @@ class LLMSettingsStore:
     # -- Encryption helpers --------------------------------------------------
 
     @staticmethod
-    def _get_fernet() -> Fernet:
-        """Derive Fernet key from JWT_SECRET_KEY using HKDF."""
-        key_material = settings.jwt_secret_key.encode("utf-8")
+    def _get_fernet(secret: str | None = None) -> Fernet:
+        """Derive Fernet key from JWT_SECRET_KEY (or ``secret``) using HKDF."""
+        key_material = (settings.jwt_secret_key if secret is None else secret).encode("utf-8")
         derived = HKDF(
             algorithm=SHA256(),
             length=32,
@@ -154,6 +166,27 @@ class LLMSettingsStore:
         """Decrypt a Fernet-encrypted string."""
         f = cls._get_fernet()
         return f.decrypt(ciphertext.encode("utf-8")).decode("utf-8")
+
+    @classmethod
+    def _decrypt_with_fallback(cls, ciphertext: str) -> tuple[str, bool]:
+        """Decrypt with the current secret, else with an old placeholder secret.
+
+        Installs from before secrets were generated on first start ran with
+        a placeholder JWT_SECRET_KEY, so their saved key was encrypted under
+        it. Returns (plaintext, True) when a placeholder decrypted it, so the
+        caller re-encrypts it under the current secret. Raises InvalidToken
+        when nothing decrypts it.
+        """
+        try:
+            return cls._decrypt(ciphertext), False
+        except InvalidToken:
+            for placeholder in sorted(PLACEHOLDER_SECRETS):
+                try:
+                    plaintext = cls._get_fernet(placeholder).decrypt(ciphertext.encode("utf-8"))
+                except InvalidToken:
+                    continue
+                return plaintext.decode("utf-8"), True
+            raise
 
 
 # ---------------------------------------------------------------------------

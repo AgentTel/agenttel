@@ -21,6 +21,7 @@ from httpx import ASGITransport, AsyncClient
 from agenttel_server.api.auth import router as auth_router
 from agenttel_server.auth.jwt import JWTManager
 from agenttel_server.auth.storage import auth_storage
+from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
 from agenttel_server.main import app
 
@@ -78,7 +79,7 @@ async def admin_token(auth_client: AsyncClient, enable_auth) -> str:
     """Login as the default admin and return a valid JWT token."""
     resp = await auth_client.post(
         "/api/auth/login",
-        json={"username": "admin", "password": "admin"},
+        json={"username": "admin", "password": settings.default_admin_password},
     )
     assert resp.status_code == 200, resp.text
     return resp.json()["access_token"]
@@ -230,7 +231,7 @@ async def test_default_admin_created_on_startup(auth_client: AsyncClient, enable
     """The default admin user should be auto-created when auth storage initializes."""
     resp = await auth_client.post(
         "/api/auth/login",
-        json={"username": "admin", "password": "admin"},
+        json={"username": "admin", "password": settings.default_admin_password},
     )
     assert resp.status_code == 200
     data = resp.json()
@@ -299,7 +300,7 @@ async def test_login_valid_credentials(auth_client: AsyncClient, enable_auth):
     """Valid credentials produce a JWT token."""
     resp = await auth_client.post(
         "/api/auth/login",
-        json={"username": "admin", "password": "admin"},
+        json={"username": "admin", "password": settings.default_admin_password},
     )
     assert resp.status_code == 200
     data = resp.json()
@@ -607,7 +608,7 @@ async def test_login_response_format(auth_client: AsyncClient, enable_auth):
     """Verify the complete login response structure."""
     resp = await auth_client.post(
         "/api/auth/login",
-        json={"username": "admin", "password": "admin"},
+        json={"username": "admin", "password": settings.default_admin_password},
     )
     assert resp.status_code == 200
     data = resp.json()

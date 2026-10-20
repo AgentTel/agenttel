@@ -15,6 +15,7 @@ from fastapi import APIRouter, Request, Response
 
 from agenttel_server.agents.capabilities import capability_registry
 from agenttel_server.mcp.server import McpJsonRpcHandler, _jsonrpc_error
+from agenttel_server.platform.context import get_tenant_id
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["mcp"])
@@ -39,9 +40,8 @@ async def mcp_jsonrpc(request: Request) -> Response:
             status_code=400,
         )
 
-    tenant_id = getattr(request.state, "tenant_id", "default")
-
-    result = await _handler.handle(body, tenant_id=tenant_id)
+    # The caller's tenant, set by the auth dependency (main.py mounts this router with it).
+    result = await _handler.handle(body, tenant_id=get_tenant_id())
     return Response(
         content=json.dumps(result, default=str),
         media_type="application/json",

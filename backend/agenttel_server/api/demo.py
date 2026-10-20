@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel
 
+from agenttel_server.auth.dependencies import require_role
+from agenttel_server.auth.models import Role
 from agenttel_server.demo.seed import (
     PAYFLOW_OPERATIONS,
     PAYFLOW_SERVICES,
@@ -19,19 +21,21 @@ from agenttel_server.demo.seed import (
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+# Seeding, injecting failures and wiping data change the tenant's data: admins only.
+_admin = [Depends(require_role(Role.ADMIN))]
 
 class InjectRequest(BaseModel):
     failure_type: str
 
 
-@router.post("/seed", response_model=dict)
+@router.post("/seed", response_model=dict, dependencies=_admin)
 async def seed() -> dict:
     """Seed the PayFlow FinTech topology with 24h of AgentTel telemetry."""
     result = await seed_demo_data()
     return {"data": result, "error": None}
 
 
-@router.post("/inject", response_model=dict)
+@router.post("/inject", response_model=dict, dependencies=_admin)
 async def inject(req: InjectRequest) -> dict:
     """Inject a failure scenario into the demo environment.
 
@@ -44,14 +48,14 @@ async def inject(req: InjectRequest) -> dict:
     return {"data": result, "error": None}
 
 
-@router.post("/clear", response_model=dict)
+@router.post("/clear", response_model=dict, dependencies=_admin)
 async def clear() -> dict:
     """Reset all operations to healthy baselines."""
     result = await clear_failure()
     return {"data": result, "error": None}
 
 
-@router.post("/reset", response_model=dict)
+@router.post("/reset", response_model=dict, dependencies=_admin)
 async def reset() -> dict:
     """Full reset — wipe all demo data and return to clean state."""
     result = await reset_demo()
