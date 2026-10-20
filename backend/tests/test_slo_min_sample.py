@@ -81,7 +81,15 @@ async def test_an_sdk_baseline_counts_as_history(heuristics_only):
     assert all(p["confidence"] == HEURISTIC_CONFIDENCE for p in proposals)
 
 
-async def test_without_a_server_count_throughput_estimates_the_sample(heuristics_only):
+async def test_no_proposal_before_the_servers_first_count(heuristics_only):
+    """Seconds after the first spans: high throughput, but no count yet."""
+    assert await _proposals(_op("GET /just-started", throughput_rpm=600.0)) == []
+
+
+async def test_with_streaming_off_throughput_estimates_the_sample(heuristics_only, monkeypatch):
+    from agenttel_server.config import settings
+
+    monkeypatch.setattr(settings, "slo_streaming_error_rate_enabled", False)
     assert await _proposals(_op("GET /quiet", throughput_rpm=5.0)) == []  # ~25 spans
     busy = await _proposals(_op("GET /busy", throughput_rpm=20.0))  # ~100 spans
     assert busy and all(p["confidence"] <= PROVISIONAL_MAX_CONFIDENCE for p in busy)
@@ -120,8 +128,12 @@ async def test_llm_sees_the_flag_and_cannot_exceed_the_cap(monkeypatch):
 # --- helpers --------------------------------------------------------------------
 
 
-def test_span_sample_prefers_the_server_count():
+def test_span_sample_prefers_the_server_count(monkeypatch):
+    from agenttel_server.config import settings
+
     assert span_sample({"computed_span_count": 12.0, "throughput_rpm": 1000.0}) == 12.0
+    assert span_sample({"throughput_rpm": 10.0}) == 0  # count not in yet
+    monkeypatch.setattr(settings, "slo_streaming_error_rate_enabled", False)
     assert span_sample({"throughput_rpm": 10.0}) == MIN_PROPOSAL_SPANS
 
 

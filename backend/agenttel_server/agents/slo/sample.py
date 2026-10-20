@@ -12,14 +12,18 @@
     reasoning says the target rests on under a day of data
 
 "The window" is the streaming aggregator's: the server counts spans over its last
-AGGREGATE_WINDOW_BUCKETS minutes (``computed_span_count``). Without that count
-(streaming error rates off), throughput × the same window estimates it.
+AGGREGATE_WINDOW_BUCKETS minutes (``computed_span_count``). Until its first count
+arrives (under a minute after the first spans) the sample is 0: throughput
+estimated from a few seconds of arrivals would let a proposal through on almost
+no data. Only with streaming error rates off, so that no count ever comes, does
+throughput × the same window stand in for it.
 """
 
 from __future__ import annotations
 
 from collections.abc import Mapping
 
+from agenttel_server.config import settings
 from agenttel_server.platform.telemetry.sketch_aggregator import AGGREGATE_WINDOW_BUCKETS
 
 MIN_PROPOSAL_SPANS = 50
@@ -35,6 +39,8 @@ def span_sample(entry: Mapping[str, object]) -> float:
     count = entry.get("computed_span_count")
     if count is not None:
         return float(count)  # type: ignore[arg-type]
+    if settings.slo_streaming_error_rate_enabled:
+        return 0.0  # the server's first count is on its way
     return float(entry.get("throughput_rpm", 0) or 0) * AGGREGATE_WINDOW_BUCKETS  # type: ignore[arg-type]
 
 
