@@ -13,6 +13,9 @@ from agenttel_server.agents.custom.agent import CustomAgent
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.data.query import query_engine
 from agenttel_server.data.storage import storage
+from agenttel_server.models.telemetry_store import OperationKey
+from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.telemetry_store import telemetry_store
 
 logger = logging.getLogger(__name__)
 
@@ -378,20 +381,18 @@ async def get_edge_detail(source: str, target: str) -> dict:
     since = now - timedelta(hours=24)
 
     try:
-        # Try to get real timeseries data
-        ts_data = await storage.query_timeseries_rollup(
-            source, "*", "throughput_rpm", since.isoformat(), now.isoformat(), "1h"
-        )
-        if ts_data and len(ts_data) >= 12:
-            volume_trend = [round(d.get("avg_value", 0.0), 1) for d in ts_data[-24:]]
-
-        err_data = await storage.query_timeseries_rollup(
-            source, "*", "error_rate", since.isoformat(), now.isoformat(), "1h"
-        )
-        if err_data and len(err_data) >= 12:
-            error_trend = [round(d.get("avg_value", 0.0), 4) for d in err_data[-24:]]
+        # Hourly SLI buckets for the source service over the last day. Use them
+        # once at least half the hours have traffic.
+        key = OperationKey(source, None)
+        series = (await telemetry_store.sli_series(
+            get_tenant_id(), [key], since, now, timedelta(hours=1),
+        ))[key]
+        hours = series.buckets[-24:]
+        if sum(1 for b in hours if b.total > 0) >= 12:
+            volume_trend = [round(b.total / 60.0, 1) for b in hours]
+            error_trend = [round(b.errors / b.total, 4) if b.total > 0 else 0.0 for b in hours]
     except Exception:
-        logger.debug("Timeseries unavailable for %s -> %s, using current values", source, target)
+        logger.debug("SLI series unavailable for %s -> %s, using current values", source, target)
 
     # If no timeseries data, fill 24 buckets with current values
     if not volume_trend:

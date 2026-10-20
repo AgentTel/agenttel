@@ -763,14 +763,9 @@ async def test_api_list_tasks_with_filters(client):
 
 
 @pytest.mark.asyncio
-async def test_builtin_metrics_rollup_handler():
-    """metrics_rollup_handler dispatches to MetricsAggregator.rollup and
-    reports buckets written. The previous stub returned `rolled_up: True`
-    and `steps_completed: N`; both were removed when #54 wired it to the
-    real aggregator. See tests/test_metrics_rollup_handler_54.py for the
-    full coverage; this is a smoke test."""
-    from unittest.mock import AsyncMock, patch
-
+async def test_builtin_metrics_rollup_handler_is_a_no_op():
+    """Rollups moved into the telemetry store; tasks queued before the upgrade
+    finish with a clear 'skipped' instead of failing."""
     from agenttel_server.core.task_handlers import metrics_rollup_handler
 
     progress_values = []
@@ -778,12 +773,9 @@ async def test_builtin_metrics_rollup_handler():
     async def track_progress(p):
         progress_values.append(p)
 
-    fake_rollup = AsyncMock(return_value=12)
-    with patch("agenttel_server.platform.metrics.metrics_aggregator.rollup", fake_rollup):
-        result = await metrics_rollup_handler("t1", {}, track_progress)
+    result = await metrics_rollup_handler("t1", {}, track_progress)
 
-    fake_rollup.assert_awaited_once_with("1m")
-    assert result == {"resolution": "1m", "buckets_written": 12}
+    assert result == {"skipped": "rollups are computed by the telemetry store"}
     assert progress_values[-1] == pytest.approx(1.0)
 
 

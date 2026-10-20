@@ -19,23 +19,14 @@ async def metrics_rollup_handler(
     params: dict,
     update_progress: ProgressCallback,
 ) -> dict:
-    """Compact raw timeseries into pre-aggregated rollups (#54).
+    """No-op: the telemetry store computes its rollups as data arrives.
 
-    params:
-        resolution: rollup bucket size — one of "1m", "5m", "15m", "1h", "6h", "1d".
-                    Default "1m".
-
-    Calls MetricsAggregator.rollup which reads metrics_timeseries via
-    TimescaleDB time_bucket and upserts metrics_rollups for the bucket.
+    Kept registered so ``metrics_rollup`` tasks queued before the upgrade
+    finish instead of failing.
     """
-    from agenttel_server.platform.metrics import metrics_aggregator
-
-    resolution = params.get("resolution", "1m")
-    logger.info("metrics_rollup: starting task %s (resolution=%s)", task_id, resolution)
-    await update_progress(0.1)
-    buckets = await metrics_aggregator.rollup(resolution)
+    logger.info("metrics_rollup: task %s skipped; the telemetry store keeps its own rollups", task_id)
     await update_progress(1.0)
-    return {"resolution": resolution, "buckets_written": buckets}
+    return {"skipped": "rollups are computed by the telemetry store"}
 
 
 async def report_generation_handler(

@@ -26,3 +26,25 @@ def summarize_trace(trace_id: str, spans: Sequence[SpanRecord]) -> TraceSummary:
         root_service=root.service_name,
         root_operation=root.operation_name,
     )
+
+
+def span_as_dict(span: SpanRecord) -> dict:
+    """A span in the dict shape the trace API, agents and tools have always read."""
+    return {
+        "id": span.span_id,
+        "span_id": span.span_id,
+        "trace_id": span.trace_id,
+        "parent_span_id": span.parent_span_id or None,
+        "service_name": span.service_name,
+        "operation_name": span.operation_name,
+        "span_kind": span.span_kind,
+        "status_code": span.status_code,
+        "status_message": span.status_message,
+        "is_error": span.is_error,
+        "start_time": to_utc(span.start_time).isoformat(),
+        "end_time": to_utc(span.end_time).isoformat(),
+        "duration_ms": span.duration_ms,
+        "attributes": span.attributes,
+        "resource_attributes": span.resource_attributes,
+        "events": span.events,
+    }

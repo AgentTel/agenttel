@@ -347,7 +347,7 @@ function TraceTable({ traces, traceIdSearch, page, onPageChange, onSelect }: {
             </thead>
             <tbody>
               {paginated.map((trace, idx) => {
-                const hasError = (trace.has_error ?? 0) >= 2
+                const hasError = (trace.has_error ?? 0) > 0  // 0 or 1 from the API
                 const callChain = trace.call_chain ?? []
                 const rootCause = trace.root_cause_service
 
