@@ -13,6 +13,10 @@ class Role(str, Enum):
     VIEWER = "viewer"  # Read-only access to dashboards and data
 
 
+# A higher role can do everything a lower one can.
+ROLE_RANK: dict[Role, int] = {Role.VIEWER: 0, Role.OPERATOR: 1, Role.ADMIN: 2}
+
+
 class UserCreate(BaseModel):
     username: str = Field(min_length=3, max_length=50)
     password: str = Field(min_length=8)
