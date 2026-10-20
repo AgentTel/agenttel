@@ -10,6 +10,15 @@ export function formatRelativeTime(iso: string): string {
   return dayjs(iso).fromNow()
 }
 
+/**
+ * A `datetime-local` input's value ("2026-10-20T14:30", the user's local time,
+ * no zone) as an ISO timestamp in UTC; null if it isn't a valid date.
+ */
+export function localInputToIso(value: string): string | null {
+  const date = new Date(value)
+  return Number.isNaN(date.getTime()) ? null : date.toISOString()
+}
+
 /** Absolute timestamp: "Mar 24, 2:15 PM" */
 export function formatTimestamp(iso: string): string {
   return dayjs(iso).format('MMM D, h:mm A')
