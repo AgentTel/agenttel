@@ -90,6 +90,19 @@ class ApprovalRepository:
             row = await cur.fetchone()
         return None if row is None else self._row_to_approval(row)
 
+    async def get_latest_for_service(
+        self, db: Any, tenant_id: str, agent_id: str, action_type: str, service: str
+    ) -> ApprovalRequest | None:
+        """The newest request by ``agent_id`` for ``action_type`` on ``service``."""
+        async with db.execute(
+            """SELECT * FROM approvals
+               WHERE tenant_id = ? AND agent_id = ? AND action_type = ? AND params->>'service' = ?
+               ORDER BY created_at DESC LIMIT 1""",
+            (tenant_id, agent_id, action_type, service),
+        ) as cur:
+            row = await cur.fetchone()
+        return None if row is None else self._row_to_approval(row)
+
     async def resolve_pending(
         self,
         db: Any,
