@@ -225,3 +225,105 @@ async def test_aggregate_loop_main_import_path() -> None:
     from agenttel_server.config import settings
     from agenttel_server.main import app  # noqa: F401
     assert hasattr(settings, "slo_streaming_p99_enabled")
+
+
+# --- #156: the just-closed minute, flushes in flight, late spans ---------------
+
+
+@pytest.mark.asyncio
+async def test_merge_sees_the_just_closed_minute_before_its_flush(_redis_clean) -> None:
+    """A minute that closed but isn't flushed yet still counts (#156).
+
+    The merge used to read Redis plus only the current minute, so right after
+    a rollover a pass found nothing and wrote p99 = 0.
+    """
+    tenant_id = get_tenant_id()
+    closed_bucket = current_minute_bucket() - 1
+    for _ in range(50):
+        sketch_store.add(tenant_id, "svc-r", "op-r", closed_bucket, 3000.0)
+
+    merged = await sketch_aggregator._merge_recent_buckets(tenant_id, "svc-r", "op-r")
+
+    assert merged is not None
+    assert 2970 <= merged.get_quantile_value(0.99) <= 3030
+
+
+@pytest.mark.asyncio
+async def test_aggregate_across_a_minute_rollover_writes_the_real_p99(_redis_clean, monkeypatch) -> None:
+    """Spans land in minute M; the pass runs in M+1 before any flush (#156).
+
+    This is the order that made test_sustained_latency_injection_fires_critical_alert flaky.
+    """
+    from agenttel_server.platform.telemetry import sketch_aggregator as aggregator_module
+
+    tenant_id = get_tenant_id()
+    minute = current_minute_bucket()
+    for _ in range(100):
+        sketch_store.add(tenant_id, "svc-roll", "op-roll", minute, 4000.0)
+    monkeypatch.setattr(aggregator_module, "current_minute_bucket", lambda: minute + 1)
+
+    await sketch_aggregator._aggregate_once()
+
+    metrics = await storage.get_metrics("svc-roll", "op-roll")
+    assert metrics is not None
+    assert 3950 <= metrics.get("computed_latency_p99_ms", 0) <= 4050
+
+
+@pytest.mark.asyncio
+async def test_minute_stays_visible_while_its_flush_is_in_flight(_redis_clean, monkeypatch) -> None:
+    """A pass that runs during the Redis write still sees the minute (#156)."""
+    tenant_id = get_tenant_id()
+    closed_bucket = current_minute_bucket() - 1
+    for _ in range(50):
+        sketch_store.add(tenant_id, "svc-f", "op-f", closed_bucket, 2000.0)
+
+    seen = []
+    real_set = redis_client.client.set
+
+    async def set_with_a_pass_in_between(*args, **kwargs):
+        seen.append(await sketch_aggregator._merge_recent_buckets(tenant_id, "svc-f", "op-f"))
+        return await real_set(*args, **kwargs)
+
+    monkeypatch.setattr(redis_client.client, "set", set_with_a_pass_in_between)
+    await sketch_aggregator._flush_once()
+
+    assert len(seen) == 1 and seen[0] is not None
+    assert 1980 <= seen[0].get_quantile_value(0.99) <= 2020
+    assert sketch_store.total_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_failed_flush_keeps_the_minute_for_the_next_flush(_redis_clean, monkeypatch) -> None:
+    """A Redis error during the write must not lose the minute (#156)."""
+    tenant_id = get_tenant_id()
+    closed_bucket = current_minute_bucket() - 1
+    sketch_store.add(tenant_id, "svc-x", "op-x", closed_bucket, 1500.0)
+
+    async def failing_set(*args, **kwargs):
+        raise ConnectionError("redis went away")
+
+    monkeypatch.setattr(redis_client.client, "set", failing_set)
+    await sketch_aggregator._flush_once()
+
+    assert sketch_store.total_count() == 1
+    merged = await sketch_aggregator._merge_recent_buckets(tenant_id, "svc-x", "op-x")
+    assert merged is not None and merged.count == 1
+
+    monkeypatch.undo()
+    await sketch_aggregator._flush_once()
+    assert sketch_store.total_count() == 0
+
+
+@pytest.mark.asyncio
+async def test_late_spans_add_to_a_minute_already_flushed(_redis_clean) -> None:
+    """A second flush of the same minute merges in Redis instead of overwriting (#156)."""
+    tenant_id = get_tenant_id()
+    closed_bucket = current_minute_bucket() - 1
+    key = SketchKey(tenant_id, "svc-l", "op-l", closed_bucket)
+    sketch_store.add(tenant_id, "svc-l", "op-l", closed_bucket, 100.0)
+    await sketch_aggregator._flush_once()
+    sketch_store.add(tenant_id, "svc-l", "op-l", closed_bucket, 200.0)  # a late span
+    await sketch_aggregator._flush_once()
+
+    stored = _deserialize_sketch(await redis_client.client.get(_redis_key(key)))
+    assert stored is not None and stored.count == 2
