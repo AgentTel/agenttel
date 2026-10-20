@@ -4,13 +4,15 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from agenttel_server.agents.registry import agent_registry
+from agenttel_server.auth.dependencies import require_operator
 from agenttel_server.core.audit import audit_logger
 
 router = APIRouter(prefix="/api/error-budget", tags=["error-budget"])
+_operator = [Depends(require_operator)]
 
 
 class FreezeRequest(BaseModel):
@@ -29,7 +31,7 @@ class ThresholdUpdate(BaseModel):
     orange: float = 0.10
 
 
-@router.post("/services/{service}/freeze")
+@router.post("/services/{service}/freeze", dependencies=_operator)
 async def freeze_service(service: str, body: FreezeRequest) -> dict:
     agent = agent_registry.get_agent("error-budget-agent")
     if not agent:
@@ -45,7 +47,7 @@ async def freeze_service(service: str, body: FreezeRequest) -> dict:
     return {"data": {"service": service, "frozen": True, "started_at": now}, "error": None}
 
 
-@router.post("/services/{service}/unfreeze")
+@router.post("/services/{service}/unfreeze", dependencies=_operator)
 async def unfreeze_service(service: str, body: UnfreezeRequest) -> dict:
     agent = agent_registry.get_agent("error-budget-agent")
     if not agent:
@@ -59,13 +61,17 @@ async def unfreeze_service(service: str, body: UnfreezeRequest) -> dict:
     return {"data": {"service": service, "frozen": False}, "error": None}
 
 
-@router.post("/services/{service}/override")
+@router.post("/services/{service}/override", dependencies=_operator)
 async def override_freeze(service: str) -> dict:
-    """Override freeze through approval workflow."""
+    """Ask to override a freeze: the agent routes it through policy, which
+    requires approval, so this creates an approval request."""
     from ulid import ULID
 
-    from agenttel_server.core.policy import policy_engine
     from agenttel_server.models.agent import AgentAction
+
+    agent = agent_registry.get_agent("error-budget-agent")
+    if not agent:
+        raise HTTPException(404, "Error Budget agent not found")
 
     action = AgentAction(
         id=str(ULID()),
@@ -74,8 +80,8 @@ async def override_freeze(service: str) -> dict:
         description=f"Override freeze for {service}",
         params={"service": service},
     )
-    decision = await policy_engine.evaluate(action)
-    return {"data": {"service": service, "approval_status": decision.value, "action_id": action.id}, "error": None}
+    result = await agent.act(action)
+    return {"data": {"service": service, "approval_status": result.status, "action_id": action.id}, "error": None}
 
 
 class WhatIfRequest(BaseModel):
@@ -175,7 +181,7 @@ async def attribution_treemap(service: object = Query(None)) -> dict:
     return {"data": {"nodes": nodes, "total_burn": total_burn, "total_operations": total_operations}, "error": None}
 
 
-@router.put("/services/{service}/thresholds")
+@router.put("/services/{service}/thresholds", dependencies=_operator)
 async def update_zone_thresholds(service: str, body: ThresholdUpdate) -> dict:
     agent = agent_registry.get_agent("error-budget-agent")
     if not agent:

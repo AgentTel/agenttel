@@ -6,7 +6,7 @@ import asyncio
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from ulid import ULID
 
 from agenttel_server.agents.capabilities import capability_registry
@@ -19,10 +19,13 @@ from agenttel_server.api.insights_schemas import (
     SloAgentInsights as SloInsightsSchema,
 )
 from agenttel_server.api.schemas import AgentDetailEnvelope, AgentListEnvelope, AgentStatusEnvelope
+from agenttel_server.auth.dependencies import require_operator
+from agenttel_server.auth.models import UserResponse
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.benchmarks import get_all_benchmarks
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import (
+    AgentConfig,
     AgentConfigUpdate,
     AgentExecutionStats,
     AgentReasoningTrace,
@@ -31,6 +34,7 @@ from agenttel_server.models.slo import AnalyzeServiceRequest
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+_operator = [Depends(require_operator)]
 
 
 @router.get(
@@ -550,45 +554,67 @@ async def _error_budget_agent_insights(agent: object) -> dict:
     return ErrorBudgetInsightsSchema(**result).model_dump()
 
 
+async def _save_settings(agent_id: str, config: AgentConfig, user: UserResponse, change: str) -> None:
+    """Save the caller's tenant's settings for an agent and audit who changed what."""
+    await agent_registry.save_config(agent_id, config, updated_by=user.username)
+    await audit_logger.log_action(
+        agent_id=agent_id,
+        action_type="update_agent_settings",
+        description=f"{change} by {user.username}",
+        input_data=config.model_dump(),
+    )
+
+
+async def _set_enabled(agent_id: str, enabled: bool, user: UserResponse) -> dict:
+    agent = agent_registry.get(agent_id)
+    if agent is None:
+        raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
+    config = agent.config.model_copy(update={"enabled": enabled})
+    await _save_settings(agent_id, config, user, "Started" if enabled else "Stopped")
+    return {"data": {"status": "running" if agent.runs_for_tenant else "stopped"}, "error": None}
+
+
 @router.post(
     "/{agent_id}/start",
     response_model=AgentStatusEnvelope,
     summary="Start an agent",
-    description="Activate an agent so it begins its autonomous loop.",
+    description="Start an agent's autonomous loop for the caller's tenant. The setting is "
+    "saved, so it survives restarts. Operator or admin.",
 )
-async def start_agent(agent_id: str) -> dict:
-    if not agent_registry.start_agent(agent_id):
-        raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
-    return {"data": {"status": "running"}, "error": None}
+async def start_agent(agent_id: str, user: UserResponse = Depends(require_operator)) -> dict:
+    return await _set_enabled(agent_id, True, user)
 
 
 @router.post(
     "/{agent_id}/stop",
     response_model=AgentStatusEnvelope,
     summary="Stop an agent",
-    description="Deactivate an agent, halting its autonomous loop.",
+    description="Stop an agent's autonomous loop for the caller's tenant until it is started "
+    "again, across restarts. Operator or admin.",
 )
-async def stop_agent(agent_id: str) -> dict:
-    if not agent_registry.stop_agent(agent_id):
-        raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
-    return {"data": {"status": "stopped"}, "error": None}
+async def stop_agent(agent_id: str, user: UserResponse = Depends(require_operator)) -> dict:
+    return await _set_enabled(agent_id, False, user)
 
 
 @router.patch(
     "/{agent_id}/config",
     response_model=AgentStatusEnvelope,
     summary="Update agent configuration",
-    description="Update an agent's configuration: loop interval, approval policy, "
-    "enabled flag and custom parameters. Only the fields sent change; params "
-    "merge key by key into the existing ones.",
+    description="Update an agent's configuration for the caller's tenant: loop interval, "
+    "approval policy (``disabled`` stops it running), enabled flag and custom parameters. "
+    "Only the fields sent change; params merge key by key into the existing ones. "
+    "Saved, so it survives restarts. Operator or admin.",
 )
-async def update_config(agent_id: str, update: AgentConfigUpdate) -> dict:
+async def update_config(
+    agent_id: str, update: AgentConfigUpdate, user: UserResponse = Depends(require_operator),
+) -> dict:
     agent = agent_registry.get(agent_id)
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
     # Only the fields sent change; params merge key by key, so a screen that
     # edits one setting doesn't reset the others.
     changes = update.model_dump(exclude_unset=True, exclude_none=True)
+    changed_fields = sorted(changes)
     params = {**agent.config.params, **changes.pop("params", {})}
     config = agent.config.model_copy(update={**changes, "params": params})
 
@@ -605,7 +631,7 @@ async def update_config(agent_id: str, update: AgentConfigUpdate) -> dict:
             status_code=422,
             detail=f"policy must be one of: {', '.join(sorted(allowed_policies))}",
         )
-    agent_registry.update_config(agent_id, config)
+    await _save_settings(agent_id, config, user, f"Settings changed ({', '.join(changed_fields)})")
     return {"data": {"updated": True}, "error": None}
 
 
@@ -789,6 +815,7 @@ async def get_agent_reasoning(agent_id: str, action_id: str) -> dict:
     response_model=dict,
     summary="Execute a dry-run cycle",
     description="Run one agent cycle in dry-run mode without executing actions.",
+    dependencies=_operator,
 )
 async def dry_run_agent(agent_id: str) -> dict:
     import time as _time
@@ -970,6 +997,7 @@ async def get_slo_agent_insights(
     status_code=202,
     summary="Analyze a service for SLO opportunities",
     description="Queue an async analysis cycle scoped to a specific service.",
+    dependencies=_operator,
 )
 async def analyze_service(body: AnalyzeServiceRequest) -> dict:
     from agenttel_server.data.query import query_engine
@@ -1072,6 +1100,7 @@ async def error_budget_freeze_status() -> dict:
 @router.post(
     "/error-budget-agent/services/{service}/freeze",
     summary="Freeze deployments for service",
+    dependencies=_operator,
 )
 async def freeze_service(service: str) -> dict:
     agent = agent_registry.get_agent("error-budget-agent")
@@ -1093,6 +1122,7 @@ async def freeze_service(service: str) -> dict:
 @router.post(
     "/error-budget-agent/services/{service}/unfreeze",
     summary="Unfreeze deployments for service",
+    dependencies=_operator,
 )
 async def unfreeze_service(service: str) -> dict:
     agent = agent_registry.get_agent("error-budget-agent")
