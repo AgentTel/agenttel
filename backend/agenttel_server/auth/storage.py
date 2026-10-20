@@ -52,33 +52,45 @@ class AuthStorage:
         logger.info("AuthStorage initialized")
 
     async def _ensure_default_admin(self) -> None:
-        """Create default admin user on first run if no users exist."""
+        """Create the first admin on first run (no users yet).
+
+        DEFAULT_ADMIN_PASSWORD set → that password. Unset → a generated one,
+        logged once in a banner. Workers starting together may all get here;
+        the insert is ON CONFLICT DO NOTHING and only the worker whose insert
+        created the user logs the password.
+        """
         from agenttel_server.config import settings
+        from agenttel_server.platform.secrets_bootstrap import generate_admin_password
 
         async with self.db.execute("SELECT COUNT(*) FROM users") as cur:
             row = await cur.fetchone()
             if row and row[0] > 0:
                 return
 
-        password_hash = JWTManager.hash_password(settings.default_admin_password)
+        generated = not settings.default_admin_password
+        password = generate_admin_password() if generated else settings.default_admin_password
         now = datetime.now(timezone.utc).isoformat()
-        user_id = str(ULID())
-
-        try:
-            await self.db.execute(
-                "INSERT INTO users (id, username, email, password_hash, role, tenant_id, is_active, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (user_id, "admin", "admin@localhost", password_hash, Role.ADMIN.value, "default", 1, now),
+        async with self.db.execute(
+            "INSERT INTO users (id, username, email, password_hash, role, tenant_id, is_active, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT DO NOTHING RETURNING id",
+            (str(ULID()), "admin", "admin@localhost", JWTManager.hash_password(password),
+             Role.ADMIN.value, "default", 1, now),
+        ) as cur:
+            created = await cur.fetchone()
+        await self.db.commit()
+        if created is None:
+            logger.info("Default admin user already exists (created by another worker)")
+            return
+        if generated:
+            logger.warning(
+                "\n%s\nAgentTel first start: created the admin account.\n"
+                "  username: admin\n  password: %s\n"
+                "This password is shown once. To choose your own instead, set\n"
+                "DEFAULT_ADMIN_PASSWORD before the first start.\n%s",
+                "=" * 64, password, "=" * 64,
             )
-            await self.db.commit()
-            logger.info("Default admin user created (id=%s)", user_id)
-        except Exception as exc:
-            # Handle race condition: another worker may have created the admin concurrently
-            exc_name = type(exc).__name__
-            if "Integrity" in exc_name or "Unique" in exc_name or "Violation" in exc_name:
-                logger.info("Default admin user already exists (concurrent creation)")
-            else:
-                raise
+        else:
+            logger.info("Default admin user created with DEFAULT_ADMIN_PASSWORD (id=%s)", created[0])
 
     # ------------------------------------------------------------------
     # Users
