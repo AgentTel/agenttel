@@ -121,10 +121,13 @@ class AgentScheduler:
                         if not agent.runs_for_tenant:
                             continue  # stopped, or policy disabled, for this tenant
 
-                        # Enforce the tenant's loop interval for non-triggered runs
+                        # Enforce the tenant's loop interval for non-triggered runs.
+                        # The first run isn't throttled: monotonic time starts at
+                        # boot, so it can be shorter than the interval.
                         key = (agent.id, tenant_id)
+                        last = self._last_run.get(key)
                         interval = agent.config.loop_interval_seconds
-                        if not is_triggered and (now - self._last_run.get(key, 0.0)) < interval:
+                        if not is_triggered and last is not None and (now - last) < interval:
                             continue  # Not yet time for this agent and tenant
                         self._last_run[key] = time.monotonic()
 

@@ -132,6 +132,18 @@ async def test_stop_sticks_across_ticks_and_a_restart(client, stub_agent, isolat
     assert await _one_tick(monkeypatch, stub_agent, [tenant]) == [tenant]
 
 
+async def test_first_run_is_not_held_back_by_a_long_interval(stub_agent, isolated_test_tenant, monkeypatch):
+    """Monotonic time starts at boot, so on a fresh machine it can be below the interval."""
+    import types
+
+    from agenttel_server.agents import scheduler
+
+    # Only the scheduler's clock: asyncio needs the real one.
+    monkeypatch.setattr(scheduler, "time", types.SimpleNamespace(monotonic=lambda: 5.0))
+    stub_agent.config = stub_agent.config.model_copy(update={"loop_interval_seconds": 3600})
+    assert await _one_tick(monkeypatch, stub_agent, [isolated_test_tenant]) == [isolated_test_tenant]
+
+
 async def test_a_trigger_does_not_run_a_stopped_agent(client, stub_agent, isolated_test_tenant, monkeypatch):
     await client.post(f"/api/agents/{stub_agent.id}/stop")
     assert await _one_tick(monkeypatch, stub_agent, [isolated_test_tenant], trigger=True) == []
