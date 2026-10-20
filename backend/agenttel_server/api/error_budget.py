@@ -38,7 +38,7 @@ async def freeze_service(service: str, body: FreezeRequest) -> dict:
     now = datetime.now(timezone.utc).isoformat()
     freeze = {"reason": "manual", "started_at": now, "initiated_by": body.initiated_by, "note": body.note}
     await agent.memory.set(f"freeze_active_{service}", freeze)
-    await audit_logger.log(
+    await audit_logger.log_action(
         agent_id="error-budget-agent", action_type="enforce_deployment_freeze",
         description=f"Manual freeze: {service}", status="executed",
     )
@@ -52,7 +52,7 @@ async def unfreeze_service(service: str, body: UnfreezeRequest) -> dict:
         raise HTTPException(404, "Error Budget agent not found")
 
     await agent.memory.set(f"freeze_active_{service}", None)
-    await audit_logger.log(
+    await audit_logger.log_action(
         agent_id="error-budget-agent", action_type="lift_deployment_freeze",
         description=f"Manual unfreeze: {service}", status="executed",
     )
