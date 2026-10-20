@@ -385,6 +385,20 @@ class BaseAgent(ABC):
         Returns the action with updated status and result.
         """
 
+    async def execute(self, action: AgentAction) -> AgentAction:
+        """Carry out an action that policy or a person approved.
+
+        Agents override this for their own action types. The default runs a
+        handler registered with the action gate, if the type has one.
+        """
+        from agenttel_server.platform.actions import has_action_handler, run_action
+
+        if has_action_handler(action.action_type):
+            return await run_action(action)
+        action.status = "failed"
+        action.result = f"{self.name} can't carry out {action.action_type} after approval yet"
+        return action
+
     async def learn(self, actions: list[AgentAction]) -> None:
         """Update memory with outcomes for future decisions.
 

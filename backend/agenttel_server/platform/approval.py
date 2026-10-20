@@ -1,18 +1,53 @@
-"""Approval workflow — queues and resolves human approvals."""
+"""Approval workflow — queues human approvals and runs what is approved.
+
+    agent: action needs approval ──► create_request (stores the whole action)
+    person approves ──► resolve: pending → approved in one UPDATE (only one wins)
+                          └─► the owning agent's executor runs the action once
+                              └─► execution_status / execution_result on the request
+    person rejects  ──► resolve: pending → rejected; nothing runs
+
+Agents register their executor (``register_executor``) when they're added to
+the agent registry, so the platform runs approvals without knowing any agent.
+"""
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 
 from ulid import ULID
 
 from agenttel_server.data.storage import storage
+from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.approval import ApprovalDecision, ApprovalRequest, ApprovalStatus
+from agenttel_server.platform.audit import audit_logger
 from agenttel_server.platform.notifications import notification_service
 from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
+
+# Runs an approved action and returns it with its outcome (status and result).
+ActionExecutor = Callable[[AgentAction], Awaitable[AgentAction]]
+
+_EXECUTORS: dict[str, ActionExecutor] = {}
+
+
+def register_executor(agent_id: str, executor: ActionExecutor) -> None:
+    """Register what runs ``agent_id``'s approved actions. Re-registering replaces it."""
+    _EXECUTORS[agent_id] = executor
+
+
+def unregister_executor(agent_id: str) -> None:
+    _EXECUTORS.pop(agent_id, None)
+
+
+class ApprovalAlreadyResolvedError(Exception):
+    """The request was already approved, rejected or expired."""
+
+    def __init__(self, request: ApprovalRequest) -> None:
+        super().__init__(f"Approval {request.id} is already {request.status.value}")
+        self.request = request
 
 
 class ApprovalWorkflow:
@@ -26,6 +61,7 @@ class ApprovalWorkflow:
         description: str,
         reasoning: str,
         risk_level: str = "medium",
+        params: dict[str, object] | None = None,
     ) -> ApprovalRequest:
         request = ApprovalRequest(
             id=str(ULID()),
@@ -35,6 +71,7 @@ class ApprovalWorkflow:
             description=description,
             reasoning=reasoning,
             risk_level=risk_level,
+            params=params or {},
         )
         await storage.save_approval(request)
         logger.info("Approval request %s created for %s", request.id, action_type)
@@ -72,23 +109,38 @@ class ApprovalWorkflow:
     async def resolve(
         self, request_id: str, decision: ApprovalDecision
     ) -> ApprovalRequest | None:
-        request = await storage.get_approval(request_id)
+        """Approve or reject a pending request; approving runs its action once.
+
+        Returns None if there's no such request (in the caller's tenant), and
+        raises ApprovalAlreadyResolvedError if it isn't pending any more.
+        """
+        status = ApprovalStatus.APPROVED if decision.approved else ApprovalStatus.REJECTED
+        request = await storage.resolve_pending_approval(
+            request_id, status, decision.decided_by, datetime.now(timezone.utc),
+        )
         if request is None:
-            return None
+            existing = await storage.get_approval(request_id)
+            if existing is None:
+                return None
+            raise ApprovalAlreadyResolvedError(existing)
 
-        request.status = (
-            ApprovalStatus.APPROVED if decision.approved else ApprovalStatus.REJECTED
+        logger.info("Approval %s %s by %s", request_id, request.status.value, decision.decided_by)
+        if decision.approved:
+            request = await self._run(request)
+        await audit_logger.log_action(
+            agent_id=request.agent_id,
+            action_type=request.action_type,
+            description=f"{'Approved' if decision.approved else 'Rejected'} by {decision.decided_by}: {request.description}",
+            input_data=request.params,
+            output_data={
+                "approval_id": request.id,
+                "comment": decision.comment,
+                "execution_status": request.execution_status,
+                "execution_result": request.execution_result,
+            },
+            status=request.status.value,
         )
-        request.resolved_at = datetime.now(timezone.utc)
-        request.resolved_by = decision.decided_by
-        await storage.save_approval(request)
 
-        logger.info(
-            "Approval %s %s by %s",
-            request_id,
-            request.status.value,
-            decision.decided_by,
-        )
         await event_bus.publish(
             "approval_resolved",
             {
@@ -96,10 +148,39 @@ class ApprovalWorkflow:
                 "status": request.status.value,
                 "decided_by": decision.decided_by,
                 "action_type": request.action_type,
+                "execution_status": request.execution_status,
             },
             agent_id=request.agent_id,
         )
         return request
+
+    async def _run(self, request: ApprovalRequest) -> ApprovalRequest:
+        """Run an approved request's action through its agent and record the outcome."""
+        executor = _EXECUTORS.get(request.agent_id)
+        action = AgentAction(
+            id=request.action_id,
+            agent_id=request.agent_id,
+            action_type=request.action_type,
+            description=request.description,
+            params=request.params,
+            status="approved",
+        )
+        if executor is None:
+            outcome, result = "failed", f"{request.agent_id} isn't running, so the action wasn't carried out"
+        else:
+            try:
+                done = await executor(action)
+                outcome = "executed" if done.status == "executed" else "failed"
+                result = done.result or ""
+            except Exception as exc:
+                logger.exception("Approved action %s (%s) failed", request.action_id, request.action_type)
+                outcome, result = "failed", f"Execution failed: {exc}"
+
+        executed_at = datetime.now(timezone.utc)
+        await storage.record_approval_execution(request.id, outcome, result, executed_at)
+        return request.model_copy(update={
+            "execution_status": outcome, "execution_result": result, "executed_at": executed_at,
+        })
 
     async def list_pending(self) -> list[ApprovalRequest]:
         return await storage.list_approvals(status="pending")

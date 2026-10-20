@@ -429,6 +429,7 @@ class CustomAgent(BaseAgent):
                 description=action.description,
                 reasoning=str(action.params.get("llm_analysis", action.description)),
                 risk_level=str(action.params.get("severity", "medium")),
+                params=action.params,
             )
             action.status = "pending_approval"
             action.result = (

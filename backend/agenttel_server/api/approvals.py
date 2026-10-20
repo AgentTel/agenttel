@@ -5,6 +5,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 
 from agenttel_server.api.schemas import ApprovalDetailEnvelope, ApprovalListResponse
+from agenttel_server.auth.dependencies import require_operator
+from agenttel_server.auth.models import UserResponse
 from agenttel_server.data.storage import storage
 from agenttel_server.models.approval import ApprovalDecision
 from agenttel_server.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
@@ -55,13 +57,22 @@ async def list_approvals(
     "/{request_id}",
     response_model=ApprovalDetailEnvelope,
     summary="Resolve an approval request",
-    description="Approve or reject a pending approval request. The decision "
-    "triggers the associated agent action or cancels it.",
+    description="Approve or reject a pending approval request. Approving runs the "
+    "action once; the response's execution_status says whether it ran. A request "
+    "that was already resolved returns 409. Operator or admin.",
 )
-async def resolve_approval(request_id: str, decision: ApprovalDecision) -> dict:
+async def resolve_approval(
+    request_id: str, decision: ApprovalDecision, user: UserResponse = Depends(require_operator),
+) -> dict:
     from agenttel_server.core.approval import approval_workflow
+    from agenttel_server.platform.approval import ApprovalAlreadyResolvedError
 
-    result = await approval_workflow.resolve(request_id, decision)
+    # Who decided is the signed-in user, not whatever the request body says.
+    decision = decision.model_copy(update={"decided_by": user.username})
+    try:
+        result = await approval_workflow.resolve(request_id, decision)
+    except ApprovalAlreadyResolvedError as exc:
+        raise HTTPException(status_code=409, detail=f"Already {exc.request.status.value}") from exc
     if result is None:
         raise HTTPException(status_code=404, detail=f"Approval {request_id} not found")
     return {"data": result.model_dump(), "error": None}
