@@ -1,9 +1,13 @@
 """Agent scheduler — runs agent loops on configurable intervals.
 
 Supports both polling (default 1s) and event-driven triggers for
-immediate agent execution when critical events occur.  Respects each
-agent's ``config.loop_interval_seconds`` so agents don't run more
-often than configured.
+immediate agent execution when critical events occur.
+
+Each tenant's settings (``agent_settings``) decide whether an agent runs
+for that tenant and how often: a stopped agent or one whose policy is
+``disabled`` doesn't run, and ``loop_interval_seconds`` is kept per
+(agent, tenant). Settings are reloaded every tick, so a change made
+through any worker applies within a second.
 """
 
 from __future__ import annotations
@@ -15,6 +19,7 @@ import time
 
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.core.audit import audit_logger
+from agenttel_server.models.agent import AgentStatus
 from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
@@ -27,16 +32,16 @@ class AgentScheduler:
     wake the scheduler immediately and run that agent's cycle without
     waiting for the next poll interval.
 
-    Each agent's ``config.loop_interval_seconds`` is respected — an
-    agent will not be polled more frequently than its configured
-    interval.  Triggered agents always bypass the interval check.
+    Each tenant's ``loop_interval_seconds`` is respected — an agent will
+    not run for a tenant more often than that tenant set.  Triggered
+    agents bypass the interval check, but never a stop or ``disabled``.
     """
 
     def __init__(self) -> None:
         self._running = False
         self._wake_event = asyncio.Event()
         self._triggered_agents: set[str] = set()
-        self._last_run: dict[str, float] = {}  # agent_id → monotonic time
+        self._last_run: dict[tuple[str, str], float] = {}  # (agent_id, tenant_id) → monotonic time
 
     def trigger_agent(self, agent_id: str) -> None:
         """Request immediate execution of a specific agent's cycle.
@@ -61,16 +66,22 @@ class AgentScheduler:
             logger.debug("Failed to fetch tenant list, using default")
         return ["default"]
 
+    async def _reload_settings(self) -> None:
+        """Load every tenant's agent settings; on failure keep the last ones."""
+        try:
+            await agent_registry.reload_configs()
+        except Exception:
+            logger.warning("Could not reload agent settings; using the last loaded", exc_info=True)
+
     async def run(self) -> None:
         """Main scheduler loop — runs forever until stopped.
 
         Uses an asyncio.Event to wake early when trigger_agent() is called,
-        falling back to a 1-second poll interval otherwise.  Only runs each
-        agent when its configured loop_interval_seconds has elapsed since its
-        last run (triggered agents always run immediately).
+        falling back to a 1-second poll interval otherwise.
 
-        Each agent cycle is run once per active tenant so that all tenants'
-        data is processed independently with proper isolation.
+        Each agent cycle runs once per active tenant whose settings let it
+        run, when that tenant's interval has elapsed (triggered agents run
+        immediately), so all tenants' data is processed independently.
         """
         self._running = True
         logger.info("Agent scheduler started")
@@ -83,73 +94,71 @@ class AgentScheduler:
 
             now = time.monotonic()
 
-            # Fetch active tenants once per scheduler tick
+            # Fetch active tenants and their agent settings once per tick
             tenant_ids = await self._get_tenant_ids()
+            await self._reload_settings()
 
-            # Auto-start all registered agents that aren't running yet
+            # Start agents that haven't started yet and restart any in ERROR.
+            # Stopping an agent is a tenant setting, not the agent's status.
             for agent_info in agent_registry.list_all():
-                if agent_info.status != "running":
+                agent = agent_registry.get(agent_info.id)
+                if agent is not None and agent.status != AgentStatus.RUNNING:
                     try:
-                        agent_registry.start_agent(agent_info.id)
-                        logger.info("Auto-started agent %s", agent_info.id)
+                        agent_registry.start_agent(agent.id)
+                        logger.info("Started agent %s", agent.id)
                     except Exception:
-                        logger.debug("Auto-start skipped for %s", agent_info.id, exc_info=True)
+                        logger.debug("Start skipped for %s", agent.id, exc_info=True)
 
             for agent in agent_registry.running_agents:
-                try:
-                    is_triggered = agent.id in triggered
+                is_triggered = agent.id in triggered
 
-                    # Enforce per-agent loop interval for non-triggered runs
-                    if not is_triggered:
-                        last = self._last_run.get(agent.id, 0.0)
-                        interval = getattr(agent.config, "loop_interval_seconds", 30)
-                        if (now - last) < interval:
-                            continue  # Not yet time for this agent
+                # Run agent cycle for EACH active tenant that has it running
+                for tenant_id in tenant_ids:
+                    try:
+                        from agenttel_server.platform.context import set_tenant_id
 
-                    # If we have a triggered set but this agent isn't in it,
-                    # only run it if its interval has elapsed (handled above)
-                    if triggered and not is_triggered:
-                        # Already passed interval check above, so run it
-                        pass
+                        set_tenant_id(tenant_id)
+                        if not agent.runs_for_tenant:
+                            continue  # stopped, or policy disabled, for this tenant
 
-                    self._last_run[agent.id] = time.monotonic()
+                        # Enforce the tenant's loop interval for non-triggered runs.
+                        # The first run isn't throttled: monotonic time starts at
+                        # boot, so it can be shorter than the interval.
+                        key = (agent.id, tenant_id)
+                        last = self._last_run.get(key)
+                        interval = agent.config.loop_interval_seconds
+                        if not is_triggered and last is not None and (now - last) < interval:
+                            continue  # Not yet time for this agent and tenant
+                        self._last_run[key] = time.monotonic()
 
-                    # Run agent cycle for EACH active tenant
-                    for tenant_id in tenant_ids:
-                        try:
-                            from agenttel_server.platform.context import set_tenant_id
-
-                            set_tenant_id(tenant_id)
-                            actions = await agent.run_cycle()
-                            for action in actions:
-                                await audit_logger.log_action(
-                                    agent_id=agent.id,
-                                    action_type=action.action_type,
-                                    description=action.description,
-                                    input_data=action.params,
-                                    output_data={"result": action.result},
-                                    status=action.status,
-                                )
-                                await event_bus.publish(
-                                    "action_executed",
-                                    {
-                                        "action_id": action.id,
-                                        "action_type": action.action_type,
-                                        "description": action.description,
-                                        "status": action.status,
-                                        "result": action.result,
-                                        "tenant_id": tenant_id,
-                                    },
-                                    agent_id=agent.id,
-                                )
-                        except Exception:
-                            logger.exception(
-                                "Scheduler error for agent %s tenant %s",
-                                agent.id,
-                                tenant_id,
+                        actions = await agent.run_cycle()
+                        for action in actions:
+                            await audit_logger.log_action(
+                                agent_id=agent.id,
+                                action_type=action.action_type,
+                                description=action.description,
+                                input_data=action.params,
+                                output_data={"result": action.result},
+                                status=action.status,
                             )
-                except Exception:
-                    logger.exception("Scheduler error for agent %s", agent.id)
+                            await event_bus.publish(
+                                "action_executed",
+                                {
+                                    "action_id": action.id,
+                                    "action_type": action.action_type,
+                                    "description": action.description,
+                                    "status": action.status,
+                                    "result": action.result,
+                                    "tenant_id": tenant_id,
+                                },
+                                agent_id=agent.id,
+                            )
+                    except Exception:
+                        logger.exception(
+                            "Scheduler error for agent %s tenant %s",
+                            agent.id,
+                            tenant_id,
+                        )
 
             # If we ran triggered agents, yield but still fall through to normal wait
             if triggered:

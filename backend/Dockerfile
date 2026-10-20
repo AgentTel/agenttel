@@ -42,8 +42,7 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
 
 EXPOSE 8000
 
-# Configurable workers
-ENV UVICORN_WORKERS=2
+# One worker: each worker runs every agent until agent runs are queued.
+ENV UVICORN_WORKERS=1
 
-# Use uvicorn with multiple workers for production
 CMD ["sh", "-c", "python3 -m uvicorn agenttel_server.main:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS} --timeout-keep-alive 30"]
