@@ -6,6 +6,7 @@ import logging
 
 from agenttel_server.agents.base import BaseAgent
 from agenttel_server.models.agent import AgentConfig, AgentInfo
+from agenttel_server.platform.approval import register_executor, unregister_executor
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +19,8 @@ class AgentRegistry:
 
     def register(self, agent: BaseAgent) -> None:
         self._agents[agent.id] = agent
+        # Approved actions for this agent run through it (platform/approval.py).
+        register_executor(agent.id, agent.execute)
         logger.info("Registered agent: %s (%s)", agent.name, agent.id)
 
     def get(self, agent_id: str) -> BaseAgent | None:
@@ -45,18 +48,33 @@ class AgentRegistry:
         agent.stop()
         return True
 
-    def update_config(self, agent_id: str, config: AgentConfig) -> bool:
+    async def save_config(self, agent_id: str, config: AgentConfig, *, updated_by: str | None) -> bool:
+        """Save the current tenant's settings for an agent; they apply from its next run."""
+        from agenttel_server.data.storage import storage
+        from agenttel_server.platform.context import get_tenant_id
+
         agent = self._agents.get(agent_id)
         if agent is None:
             return False
+        await storage.save_agent_settings(get_tenant_id(), agent_id, config, updated_by)
         agent.config = config
         return True
+
+    async def reload_configs(self) -> None:
+        """Load every tenant's saved settings into the agents (each scheduler tick),
+        so a change made through any worker reaches all of them."""
+        from agenttel_server.data.storage import storage
+
+        saved = await storage.list_all_agent_settings()
+        for agent in self._agents.values():
+            agent.load_configs({tenant: config for (tenant, agent_id), config in saved.items() if agent_id == agent.id})
 
     def unregister(self, agent_id: str) -> bool:
         """Remove an agent from the registry."""
         agent = self._agents.pop(agent_id, None)
         if agent is None:
             return False
+        unregister_executor(agent_id)
         if agent.status.value == "running":
             agent.stop()
         logger.info("Unregistered agent: %s (%s)", agent.name, agent.id)

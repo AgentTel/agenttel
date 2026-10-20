@@ -46,9 +46,11 @@ class BaseAgent(ABC):
         self.name = name
         self.description = description
         self.status = AgentStatus.STOPPED
-        # Apply global AGENT_DEFAULT_POLICY from settings to the agent config.
+        # Settings for tenants with no saved row: the global AGENT_DEFAULT_POLICY.
         from agenttel_server.config import settings
-        self.config = AgentConfig(policy=settings.agent_default_policy)
+        self.default_config = AgentConfig(policy=settings.agent_default_policy)
+        # Saved settings per tenant (agent_settings), reloaded by the scheduler.
+        self._config_by_tenant: dict[str, AgentConfig] = {}
         self.last_run: datetime | None = None
         # Per-tenant action history with each tenant getting an independent
         # ``deque(maxlen=N)`` - O(1) append operation.
@@ -152,6 +154,35 @@ class BaseAgent(ABC):
         bucket.append(action)
 
     @property
+    def config(self) -> AgentConfig:
+        """The current tenant's settings, or the defaults if it has saved none.
+
+        One agent object serves every tenant, so settings are kept per tenant.
+        The scheduler sets the tenant before each run and the auth dependency
+        sets it for each request, so both see their own tenant's settings.
+        """
+        from agenttel_server.platform.context import get_tenant_id
+
+        return self._config_by_tenant.get(get_tenant_id(), self.default_config)
+
+    @config.setter
+    def config(self, value: AgentConfig) -> None:
+        from agenttel_server.platform.context import get_tenant_id
+
+        self._config_by_tenant[get_tenant_id()] = value
+
+    def load_configs(self, by_tenant: dict[str, AgentConfig]) -> None:
+        """Replace every tenant's settings with the saved ones."""
+        self._config_by_tenant = dict(by_tenant)
+
+    @property
+    def runs_for_tenant(self) -> bool:
+        """Whether the current tenant's settings let this agent run:
+        started, and its policy isn't ``disabled``."""
+        config = self.config
+        return config.enabled and config.policy != "disabled"
+
+    @property
     def info(self) -> AgentInfo:
         actions = self.recent_actions_for_tenant()
         sample_size = len(actions)
@@ -170,7 +201,10 @@ class BaseAgent(ABC):
             id=self.id,
             name=self.name,
             description=self.description,
-            status=self.status,
+            # Stopped or disabled for this tenant shows as stopped, even while
+            # the agent runs for other tenants.
+            status=self.status if self.status != AgentStatus.RUNNING or self.runs_for_tenant
+            else AgentStatus.STOPPED,
             config=self.config,
             last_run=self.last_run,
             last_heartbeat=self.last_run,
@@ -350,6 +384,20 @@ class BaseAgent(ABC):
 
         Returns the action with updated status and result.
         """
+
+    async def execute(self, action: AgentAction) -> AgentAction:
+        """Carry out an action that policy or a person approved.
+
+        Agents override this for their own action types. The default runs a
+        handler registered with the action gate, if the type has one.
+        """
+        from agenttel_server.platform.actions import has_action_handler, run_action
+
+        if has_action_handler(action.action_type):
+            return await run_action(action)
+        action.status = "failed"
+        action.result = f"{self.name} can't carry out {action.action_type} after approval yet"
+        return action
 
     async def learn(self, actions: list[AgentAction]) -> None:
         """Update memory with outcomes for future decisions.

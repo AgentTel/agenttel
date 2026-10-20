@@ -1,5 +1,6 @@
 """Repository modules for domain-specific storage operations."""
 
+from agenttel_server.platform.storage.repositories.agent_settings import AgentSettingsRepository
 from agenttel_server.platform.storage.repositories.alert_rules import AlertRuleRepository
 from agenttel_server.platform.storage.repositories.approvals import ApprovalRepository
 from agenttel_server.platform.storage.repositories.audit import AuditRepository
@@ -14,6 +15,7 @@ from agenttel_server.platform.storage.repositories.slos import SloRepository
 from agenttel_server.platform.storage.repositories.spans import SpanRepository
 
 __all__ = [
+    "AgentSettingsRepository",
     "AlertRuleRepository",
     "ApprovalRepository",
     "AuditRepository",

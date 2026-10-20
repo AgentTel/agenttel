@@ -13,9 +13,11 @@ from agenttel_server.platform import actions
 
 @pytest.fixture
 def gate(monkeypatch):
-    """Isolated handlers and pending store; approval workflow and audit log mocked."""
+    """Isolated handlers; approval workflow and audit log mocked.
+
+    Approving and rejecting run through the real approval workflow:
+    tests/test_approvals_run.py."""
     monkeypatch.setattr(actions, "_HANDLERS", {})
-    monkeypatch.setattr(actions, "_pending_actions", {})
     workflow = SimpleNamespace(create_request=AsyncMock(), resolve=AsyncMock())
     audit = SimpleNamespace(log_action=AsyncMock())
     monkeypatch.setattr("agenttel_server.platform.approval.approval_workflow", workflow)
@@ -71,32 +73,6 @@ async def test_governed_action_becomes_a_proposal_named_after_its_agent(gate):
     assert calls == []
     kwargs = gate.workflow.create_request.await_args.kwargs
     assert kwargs["reasoning"] == "error-budget-agent proposes: Freeze deploys"
-
-
-async def test_approving_a_proposal_runs_the_handler(gate):
-    calls: list = []
-    actions.register_action_handler("do_thing", _recording_handler(calls))
-    _decide(gate, "require-approval")
-    proposed = await actions.execute_or_propose("do_thing", "slo-agent", {"y": 2}, "d", "medium", _ctx())
-
-    out = await actions.approve_and_execute(proposed["action_id"], user_id="u1", comment="Looks right")
-
-    assert out["success"] is True and calls == [({"y": 2}, "")]
-    decision = gate.workflow.resolve.await_args.args[1]
-    assert decision.approved is True and decision.comment == "Looks right"
-    assert (await actions.approve_and_execute(proposed["action_id"]))["success"] is False
-
-
-async def test_rejecting_a_proposal_never_runs_the_handler(gate):
-    calls: list = []
-    actions.register_action_handler("do_thing", _recording_handler(calls))
-    _decide(gate, "require-approval")
-    proposed = await actions.execute_or_propose("do_thing", "slo-agent", {}, "d", "medium", _ctx())
-
-    out = await actions.reject_action(proposed["action_id"], reason="not now")
-
-    assert out["success"] is True and calls == []
-    assert gate.workflow.resolve.await_args.args[1].comment == "not now"
 
 
 async def test_unknown_action_type_fails_cleanly(gate):

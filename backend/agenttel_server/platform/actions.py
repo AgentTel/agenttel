@@ -2,9 +2,10 @@
 
     agent tool ──► execute_or_propose(action_type, ...)
                      ├─ PolicyEngine says auto-approve ──► run handler ──► audit log
-                     └─ otherwise ──► pending proposal + ApprovalRequest
-                                        ├─ approve_and_execute ──► run handler ──► audit log
-                                        └─ reject_action ──► dropped
+                     └─ otherwise ──► ApprovalRequest holding the action (platform/approval.py)
+                                        ├─ approved (Approvals page or approve_and_execute)
+                                        │    ──► the agent's executor ──► run_action ──► handler
+                                        └─ rejected ──► nothing runs
 
 Agents own their actions: each one registers a handler per action type with
 ``register_action_handler``. The gate itself knows no agent.
@@ -28,9 +29,6 @@ logger = logging.getLogger(__name__)
 ActionHandler = Callable[[dict, ToolCallContext, str], Awaitable[dict]]
 
 _HANDLERS: dict[str, ActionHandler] = {}
-
-# In-memory store for pending action proposals (production would use DB)
-_pending_actions: dict[str, dict] = {}
 
 
 class ActionProposal(BaseModel):
@@ -59,6 +57,25 @@ class ActionResult(BaseModel):
 def register_action_handler(action_type: str, handler: ActionHandler) -> None:
     """Register the function that performs ``action_type``. Re-registering replaces it."""
     _HANDLERS[action_type] = handler
+
+
+def has_action_handler(action_type: str) -> bool:
+    return action_type in _HANDLERS
+
+
+async def run_action(action: AgentAction) -> AgentAction:
+    """Run an approved gate action through its handler, in the current tenant."""
+    from agenttel_server.platform.context import get_tenant_id
+
+    context = ToolCallContext(tenant_id=get_tenant_id(), caller_agent_id=action.agent_id)
+    result = await _execute_action(
+        action.id, action.action_type, action.agent_id, action.params, context,
+        action.description, str(action.params.get("service", "")),
+    )
+    action.status = "executed" if result["success"] else "failed"
+    action.result = result["message"]
+    action.executed_at = datetime.now(timezone.utc)
+    return action
 
 
 async def execute_or_propose(
@@ -125,25 +142,18 @@ async def execute_or_propose(
             created_at=datetime.now(timezone.utc).isoformat(),
         )
 
-        # Store pending action
-        _pending_actions[action_id] = {
-            "proposal": proposal.model_dump(),
-            "context": {"tenant_id": context.tenant_id, "caller_agent_id": context.caller_agent_id},
-        }
-
-        # Create approval request in the workflow
-        try:
-            from agenttel_server.platform.approval import approval_workflow
-            await approval_workflow.create_request(
-                agent_id=agent_id,
-                action_id=action_id,
-                action_type=action_type,
-                description=description,
-                reasoning=f"{agent_id} proposes: {description}",
-                risk_level=risk_level,
-            )
-        except Exception:
-            logger.debug("Approval request creation failed", exc_info=True)
+        # The approval request holds the whole action, so it survives restarts
+        # and approving it (anywhere) runs it.
+        from agenttel_server.platform.approval import approval_workflow
+        await approval_workflow.create_request(
+            agent_id=agent_id,
+            action_id=action_id,
+            action_type=action_type,
+            description=description,
+            reasoning=f"{agent_id} proposes: {description}",
+            risk_level=risk_level,
+            params={**params, "service": service} if service else params,
+        )
 
         return {
             "executed": False,
@@ -153,67 +163,44 @@ async def execute_or_propose(
 
 
 async def approve_and_execute(action_id: str, user_id: str = "user", comment: str = "Approved") -> dict:
-    """Approve a pending action and execute it."""
-    pending = _pending_actions.get(action_id)
-    if not pending:
-        return {"success": False, "message": f"Action {action_id} not found or already resolved"}
-
-    proposal = pending["proposal"]
-    ctx_data = pending["context"]
-
-    context = ToolCallContext(
-        tenant_id=ctx_data["tenant_id"],
-        caller_agent_id=ctx_data.get("caller_agent_id", "api"),
-    )
-
-    # Resolve approval in workflow
-    try:
-        from agenttel_server.models.approval import ApprovalDecision
-        from agenttel_server.platform.approval import approval_workflow
-        await approval_workflow.resolve(
-            action_id,
-            ApprovalDecision(approved=True, comment=comment, decided_by=user_id),
-        )
-    except Exception:
-        logger.debug("Approval resolution failed", exc_info=True)
-
-    # Execute
-    result = await _execute_action(
-        action_id,
-        proposal["action_type"],
-        proposal["agent_id"],
-        proposal["params"],
-        context,
-        proposal["description"],
-        proposal.get("service", ""),
-    )
-
-    # Clean up
-    _pending_actions.pop(action_id, None)
-
-    return {"success": True, "result": result, "action_id": action_id}
+    """Approve a proposed action by its action id; the approval workflow runs it."""
+    return await _resolve(action_id, approved=True, user_id=user_id, comment=comment)
 
 
 async def reject_action(
     action_id: str, reason: str = "", user_id: str = "user", comment: str = "Rejected",
 ) -> dict:
-    """Reject a pending action."""
-    pending = _pending_actions.pop(action_id, None)
-    if not pending:
-        return {"success": False, "message": f"Action {action_id} not found or already resolved"}
+    """Reject a proposed action by its action id."""
+    out = await _resolve(action_id, approved=False, user_id=user_id, comment=reason or comment)
+    if out["success"]:
+        out = {"success": True, "message": f"Action {action_id} rejected", "reason": reason}
+    return out
 
-    # Resolve approval as rejected
+
+async def _resolve(action_id: str, *, approved: bool, user_id: str, comment: str) -> dict:
+    from agenttel_server.data.storage import storage
+    from agenttel_server.models.approval import ApprovalDecision
+    from agenttel_server.platform.approval import ApprovalAlreadyResolvedError, approval_workflow
+
+    not_found = {"success": False, "message": f"Action {action_id} not found or already resolved"}
+    request = await storage.get_approval_by_action_id(action_id)
+    if request is None:
+        return not_found
     try:
-        from agenttel_server.models.approval import ApprovalDecision
-        from agenttel_server.platform.approval import approval_workflow
-        await approval_workflow.resolve(
-            action_id,
-            ApprovalDecision(approved=False, comment=reason or comment, decided_by=user_id),
+        resolved = await approval_workflow.resolve(
+            request.id, ApprovalDecision(approved=approved, comment=comment, decided_by=user_id),
         )
-    except Exception:
-        logger.debug("Approval rejection failed", exc_info=True)
-
-    return {"success": True, "message": f"Action {action_id} rejected", "reason": reason}
+    except ApprovalAlreadyResolvedError:
+        return not_found
+    if resolved is None:
+        return not_found
+    result = {
+        "action_id": action_id,
+        "action_type": resolved.action_type,
+        "success": resolved.execution_status == "executed",
+        "message": resolved.execution_result or "",
+    }
+    return {"success": True, "result": result, "action_id": action_id}
 
 
 async def _execute_action(

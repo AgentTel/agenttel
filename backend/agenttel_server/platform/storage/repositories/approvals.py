@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any
 
@@ -44,8 +45,8 @@ class ApprovalRepository:
         await db.execute(
             """INSERT INTO approvals
                  (id, tenant_id, agent_id, action_id, action_type, description, reasoning,
-                  risk_level, status, created_at, resolved_at, resolved_by)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  risk_level, status, created_at, resolved_at, resolved_by, params)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb)
                ON CONFLICT(id) DO UPDATE SET
                  status=excluded.status,
                  resolved_at=excluded.resolved_at,
@@ -63,6 +64,7 @@ class ApprovalRepository:
                 approval.created_at.isoformat(),
                 _dt_str(approval.resolved_at),
                 approval.resolved_by,
+                json.dumps(approval.params, default=str),
             ),
         )
         await db.commit()
@@ -77,6 +79,65 @@ class ApprovalRepository:
         if row is None:
             return None
         return self._row_to_approval(row)
+
+    async def get_approval_by_action_id(
+        self, db: Any, tenant_id: str, action_id: str
+    ) -> ApprovalRequest | None:
+        async with db.execute(
+            "SELECT * FROM approvals WHERE tenant_id = ? AND action_id = ? ORDER BY created_at DESC LIMIT 1",
+            (tenant_id, action_id),
+        ) as cur:
+            row = await cur.fetchone()
+        return None if row is None else self._row_to_approval(row)
+
+    async def get_latest_for_service(
+        self, db: Any, tenant_id: str, agent_id: str, action_type: str, service: str
+    ) -> ApprovalRequest | None:
+        """The newest request by ``agent_id`` for ``action_type`` on ``service``."""
+        async with db.execute(
+            """SELECT * FROM approvals
+               WHERE tenant_id = ? AND agent_id = ? AND action_type = ? AND params->>'service' = ?
+               ORDER BY created_at DESC LIMIT 1""",
+            (tenant_id, agent_id, action_type, service),
+        ) as cur:
+            row = await cur.fetchone()
+        return None if row is None else self._row_to_approval(row)
+
+    async def resolve_pending(
+        self,
+        db: Any,
+        tenant_id: str,
+        approval_id: str,
+        status: ApprovalStatus,
+        resolved_by: str,
+        resolved_at: datetime,
+    ) -> ApprovalRequest | None:
+        """Approve or reject in one statement, only while the request is pending,
+        so two people (or two workers) can't both resolve it."""
+        async with db.execute(
+            """UPDATE approvals SET status = ?, resolved_by = ?, resolved_at = ?
+               WHERE tenant_id = ? AND id = ? AND status = 'pending'
+               RETURNING *""",
+            (status.value, resolved_by, resolved_at.isoformat(), tenant_id, approval_id),
+        ) as cur:
+            row = await cur.fetchone()
+        return None if row is None else self._row_to_approval(row)
+
+    async def record_execution(
+        self,
+        db: Any,
+        tenant_id: str,
+        approval_id: str,
+        execution_status: str,
+        execution_result: str,
+        executed_at: datetime,
+    ) -> None:
+        await db.execute(
+            """UPDATE approvals SET execution_status = ?, execution_result = ?, executed_at = ?
+               WHERE tenant_id = ? AND id = ?""",
+            (execution_status, execution_result, executed_at.isoformat(), tenant_id, approval_id),
+        )
+        await db.commit()
 
     async def list_approvals(
         self,
@@ -143,4 +204,8 @@ class ApprovalRepository:
             created_at=datetime.fromisoformat(r["created_at"]),
             resolved_at=_dt(r["resolved_at"]),
             resolved_by=r["resolved_by"],
+            params=json.loads(r["params"]) if isinstance(r["params"], str) else (r["params"] or {}),
+            execution_status=r["execution_status"],
+            execution_result=r["execution_result"],
+            executed_at=_dt(r["executed_at"]),
         )
