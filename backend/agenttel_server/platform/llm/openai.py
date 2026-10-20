@@ -1,4 +1,4 @@
-"""GPT-4 (OpenAI) LLM provider."""
+"""OpenAI LLM provider, also used for OpenAI-compatible servers (LLM_BASE_URL)."""
 
 from __future__ import annotations
 
@@ -19,7 +19,10 @@ class OpenAIProvider(LLMProvider):
     """GPT-4 via OpenAI API."""
 
     def __init__(self) -> None:
-        self._client = openai.AsyncOpenAI(api_key=settings.llm_api_key)
+        self._client = openai.AsyncOpenAI(
+            api_key=settings.llm_api_key,
+            base_url=settings.llm_base_url or None,  # None = api.openai.com
+        )
         self._model = settings.llm_model or DEFAULT_MODEL
 
     async def complete(

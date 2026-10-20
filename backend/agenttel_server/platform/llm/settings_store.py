@@ -19,7 +19,7 @@ logger = logging.getLogger(__name__)
 
 
 class LLMSettingsStore:
-    """Persists LLM configuration (provider, model, API key) to PostgreSQL.
+    """Persists LLM configuration (provider, model, base URL, API key) to PostgreSQL.
 
     API key is encrypted at rest using Fernet derived from JWT_SECRET_KEY.
 
@@ -37,7 +37,7 @@ class LLMSettingsStore:
         try:
             result = await db.execute(  # type: ignore[union-attr]
                 "SELECT provider, model, api_key_encrypted, fallback_provider, "
-                "background_agents_enabled "
+                "background_agents_enabled, base_url "
                 "FROM llm_settings WHERE id = 1",
             )
             row = await result.fetchone()
@@ -53,6 +53,7 @@ class LLMSettingsStore:
             background_agents_enabled = (
                 bool(row[4]) if len(row) > 4 and row[4] is not None else True
             )
+            base_url = (row[5] or "") if len(row) > 5 else ""
 
             # The background-agents toggle applies even without an API key
             # configured (operators can pre-disable background agents before
@@ -86,13 +87,15 @@ class LLMSettingsStore:
             settings.llm_model = model
             settings.llm_api_key = api_key
             settings.llm_fallback_provider = fallback_provider
+            settings.llm_base_url = base_url
             self._loaded = True
 
             logger.info(
-                "LLM settings loaded from DB: provider=%s model=%s fallback=%s "
+                "LLM settings loaded from DB: provider=%s model=%s base_url=%s fallback=%s "
                 "background_agents_enabled=%s",
                 provider,
                 model or "(default)",
+                base_url or "(default)",
                 fallback_provider or "(none)",
                 background_agents_enabled,
             )
@@ -117,6 +120,7 @@ class LLMSettingsStore:
                    api_key_encrypted = $3,
                    fallback_provider = $4,
                    background_agents_enabled = $5,
+                   base_url = $6,
                    updated_at = now()
                WHERE id = 1""",
             (
@@ -125,6 +129,7 @@ class LLMSettingsStore:
                 api_key_encrypted,
                 settings.llm_fallback_provider,
                 settings.llm_background_agents_enabled,
+                settings.llm_base_url,
             ),
         )
         await storage.db.commit()
