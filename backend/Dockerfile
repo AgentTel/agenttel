@@ -26,6 +26,10 @@ COPY scripts/ scripts/
 # Create data directory with proper permissions
 RUN mkdir -p /app/data && chown -R agenttel:agenttel /app
 
+# `agenttel <command>` inside the container, e.g. `agenttel reset-password admin`.
+RUN printf '#!/bin/sh\ncd /app && exec python3 -m agenttel_server.cli "$@"\n' > /usr/local/bin/agenttel \
+    && chmod 755 /usr/local/bin/agenttel
+
 # Install curl for health check
 RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf /var/lib/apt/lists/*
 

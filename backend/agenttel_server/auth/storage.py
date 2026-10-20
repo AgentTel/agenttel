@@ -40,8 +40,9 @@ def _get_tenant_id(row: object) -> str:
 class AuthStorage:
     """Auth-specific storage for users and API keys."""
 
-    def __init__(self) -> None:
-        self._db: Any = None
+    def __init__(self, db: Any = None) -> None:
+        """``db`` given: use it as is (admin commands); the app calls initialize()."""
+        self._db: Any = db
 
     @property
     def db(self) -> Any:
@@ -68,7 +69,7 @@ class AuthStorage:
         created the user logs the password.
         """
         from agenttel_server.config import settings
-        from agenttel_server.platform.secrets_bootstrap import generate_admin_password
+        from agenttel_server.platform.secrets_bootstrap import generate_password
 
         async with self.db.execute("SELECT COUNT(*) FROM users") as cur:
             row = await cur.fetchone()
@@ -76,7 +77,7 @@ class AuthStorage:
                 return
 
         generated = not settings.default_admin_password
-        password = generate_admin_password() if generated else settings.default_admin_password
+        password = generate_password() if generated else settings.default_admin_password
         now = datetime.now(timezone.utc).isoformat()
         async with self.db.execute(
             "INSERT INTO users (id, username, email, password_hash, role, tenant_id, is_active, created_at) "
@@ -96,8 +97,10 @@ class AuthStorage:
             print(
                 f"\n{rule}\nAgentTel first start: created the admin account.\n"
                 f"  username: admin\n  password: {password}\n"
-                "This password is shown once. To choose your own instead, set\n"
-                f"DEFAULT_ADMIN_PASSWORD before the first start.\n{rule}\n",
+                "This password is shown once. Lost it? Get a new one with\n"
+                "  docker compose exec backend agenttel reset-password admin\n"
+                "To choose your own instead, set DEFAULT_ADMIN_PASSWORD before the\n"
+                f"first start.\n{rule}\n",
                 file=sys.stderr, flush=True,
             )
             logger.warning("Created the admin account; its generated password is printed once above, in the plain-text output")
@@ -202,10 +205,19 @@ class AuthStorage:
         await self.db.commit()
         return cursor.rowcount > 0
 
-    async def deactivate_user(self, user_id: str) -> bool:
-        """Deactivate a user. Returns True if the user was found and deactivated."""
+    async def deactivate_user(self, user_id: str, tenant_id: str) -> bool:
+        """Deactivate a user of ``tenant_id``. True if found and deactivated."""
         cursor = await self.db.execute(
-            "UPDATE users SET is_active = 0 WHERE id = ?", (user_id,)
+            "UPDATE users SET is_active = 0 WHERE id = ? AND tenant_id = ?", (user_id, tenant_id)
+        )
+        await self.db.commit()
+        return cursor.rowcount > 0
+
+    async def set_password(self, user_id: str, password: str) -> bool:
+        """Replace a user's password. True if the user exists."""
+        cursor = await self.db.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ?",
+            (JWTManager.hash_password(password), user_id),
         )
         await self.db.commit()
         return cursor.rowcount > 0

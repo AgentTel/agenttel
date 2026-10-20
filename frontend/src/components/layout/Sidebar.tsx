@@ -1,7 +1,8 @@
+import { useState } from 'react'
 import {
   Home, CheckCircle, MessageSquare,
   Settings, Database, Coins,
-  LogOut, FileText, Network,
+  LogOut, KeyRound, FileText, Network,
   Server, Target, GitBranch,
 } from 'lucide-react'
 import { extensions } from '@extensions'
@@ -14,6 +15,7 @@ import { SidebarItem } from './SidebarItem'
 import { SidebarGroup } from './SidebarGroup'
 import { SidebarAgentList } from './SidebarAgentList'
 import { Tooltip } from '../Tooltip'
+import { ChangePasswordDialog } from '../ChangePasswordDialog'
 
 export interface SidebarProps {
   showLogout?: boolean
@@ -24,6 +26,7 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
   const { collapsed, mobileOpen, setMobileOpen } = useSidebar()
   const approvals = useApprovals()
   const auth = useAuth()
+  const [changingPassword, setChangingPassword] = useState(false)
   const { open: openChat } = useChatPanel()
 
   const pendingCount = approvals.data?.length ?? 0
@@ -104,8 +107,17 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
             <span className="text-xs text-surface-500 truncate px-1">{username}</span>
           )}
           {showLogout && (
-            collapsed ? (
-              <Tooltip content="Sign out" side="right">
+            <div className={collapsed ? 'flex flex-col items-center gap-1' : 'flex items-center'}>
+              <Tooltip content="Change password" side={collapsed ? 'right' : 'top'}>
+                <button
+                  onClick={() => setChangingPassword(true)}
+                  className="p-2 rounded-md text-surface-400 hover:text-surface-700 hover:bg-surface-100 transition-colors"
+                  aria-label="Change password"
+                >
+                  <KeyRound className="w-4 h-4" />
+                </button>
+              </Tooltip>
+              <Tooltip content="Sign out" side={collapsed ? 'right' : 'top'}>
                 <button
                   onClick={auth.logout}
                   className="p-2 rounded-md text-surface-400 hover:text-surface-700 hover:bg-surface-100 transition-colors"
@@ -114,17 +126,10 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
                   <LogOut className="w-4 h-4" />
                 </button>
               </Tooltip>
-            ) : (
-              <button
-                onClick={auth.logout}
-                className="p-2 rounded-md text-surface-400 hover:text-surface-700 hover:bg-surface-100 transition-colors"
-                aria-label="Sign out"
-              >
-                <LogOut className="w-4 h-4" />
-              </button>
-            )
+            </div>
           )}
         </div>
+        <ChangePasswordDialog open={changingPassword} onClose={() => setChangingPassword(false)} />
       </aside>
     </>
   )

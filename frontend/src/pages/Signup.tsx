@@ -32,6 +32,28 @@ function isValidEmail(email: string): boolean {
 }
 
 export function Signup() {
+  const { signupEnabled } = useAuth()
+  return signupEnabled ? <SignupForm /> : <SignupClosed />
+}
+
+/** Self-hosted installs: teammates are added by an admin, not by signing up. */
+function SignupClosed() {
+  return (
+    <div className="min-h-screen bg-[var(--color-bg-secondary)] flex items-center justify-center px-4">
+      <div className="w-full max-w-sm bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-[var(--color-card-border)] p-6 text-center">
+        <h1 className="text-lg font-semibold text-[var(--color-text-primary)]">Sign-up is off</h1>
+        <p className="text-sm text-[var(--color-text-secondary)] mt-2">
+          This AgentTel server doesn't take sign-ups. Ask your admin to add you in Settings → Team.
+        </p>
+        <Link to="/login" className="inline-block mt-4 text-sm text-primary-600 hover:text-primary-700 font-medium">
+          Back to sign in
+        </Link>
+      </div>
+    </div>
+  )
+}
+
+function SignupForm() {
   const { signup } = useAuth()
   const navigate = useNavigate()
   const [name, setName] = useState('')

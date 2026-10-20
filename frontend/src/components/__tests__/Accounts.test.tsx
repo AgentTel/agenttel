@@ -1,0 +1,110 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import userEvent from '@testing-library/user-event'
+import { render, screen, waitFor } from '../../test/utils'
+
+const { listTeam, addTeammate, deactivateTeammate, changePassword } = vi.hoisted(() => ({
+  listTeam: vi.fn(),
+  addTeammate: vi.fn(),
+  deactivateTeammate: vi.fn(),
+  changePassword: vi.fn(),
+}))
+
+vi.mock('../../api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../api/client')>()
+  return { ...actual, api: { ...actual.api, listTeam, addTeammate, deactivateTeammate, changePassword } }
+})
+vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
+
+const auth = { signupEnabled: false }
+vi.mock('../../auth/useAuth', () => ({
+  useAuth: () => ({
+    user: { id: 'me', username: 'admin', role: 'admin', tenant_id: 'default' },
+    authEnabled: true,
+    signupEnabled: auth.signupEnabled,
+    signup: vi.fn(),
+  }),
+}))
+
+import { TeamSettings } from '../TeamSettings'
+import { ChangePasswordDialog } from '../ChangePasswordDialog'
+import { Signup } from '../../pages/Signup'
+
+const member = (id: string, username: string, extra: object = {}) => ({
+  id, username, email: `${username}@t.test`, role: 'viewer', tenant_id: 'default',
+  created_at: '2026-10-20T00:00:00Z', is_active: true, ...extra,
+})
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  auth.signupEnabled = false
+})
+
+describe('Settings → Team', () => {
+  it('adds a teammate and shows their password once', async () => {
+    listTeam.mockResolvedValue([member('me', 'admin', { role: 'admin' })])
+    addTeammate.mockResolvedValue({ user: member('u2', 'sam'), password: 'Gen3rated-Passw0rd-x' })
+    const user = userEvent.setup()
+    render(<TeamSettings />)
+
+    await user.type(await screen.findByLabelText('Username'), 'sam')
+    await user.type(screen.getByLabelText('Email'), 'sam@t.test')
+    await user.selectOptions(screen.getByLabelText('Role'), 'operator')
+    await user.click(screen.getByRole('button', { name: 'Add teammate' }))
+
+    await waitFor(() => expect(addTeammate).toHaveBeenCalledWith({ username: 'sam', email: 'sam@t.test', role: 'operator' }))
+    expect(await screen.findByText('Gen3rated-Passw0rd-x')).toBeInTheDocument()
+    expect(screen.getByText(/won't be shown again/)).toBeInTheDocument()
+  })
+
+  it('deactivates teammates but never yourself', async () => {
+    listTeam.mockResolvedValue([member('me', 'admin', { role: 'admin' }), member('u2', 'sam')])
+    deactivateTeammate.mockResolvedValue({ deactivated: true })
+    vi.spyOn(window, 'confirm').mockReturnValue(true)
+    const user = userEvent.setup()
+    render(<TeamSettings />)
+
+    const buttons = await screen.findAllByRole('button', { name: 'Deactivate' })
+    expect(buttons).toHaveLength(1) // only sam's row
+    await user.click(buttons[0]!)
+    await waitFor(() => expect(deactivateTeammate).toHaveBeenCalledWith('u2'))
+  })
+})
+
+describe('Change password', () => {
+  it("won't submit until the new passwords match and are long enough", async () => {
+    const user = userEvent.setup()
+    render(<ChangePasswordDialog open onClose={vi.fn()} />)
+    await user.type(screen.getByLabelText('Current password'), 'old-password')
+    await user.type(screen.getByLabelText('New password'), 'short')
+    expect(screen.getByRole('alert')).toHaveTextContent('at least 8')
+    await user.clear(screen.getByLabelText('New password'))
+    await user.type(screen.getByLabelText('New password'), 'new-password-1')
+    await user.type(screen.getByLabelText('Repeat new password'), 'new-password-2')
+    expect(screen.getByRole('alert')).toHaveTextContent("don't match")
+    expect(screen.getByRole('button', { name: 'Change password' })).toBeDisabled()
+  })
+
+  it('shows the server error for a wrong current password, and closes on success', async () => {
+    changePassword.mockRejectedValueOnce(new Error('Current password is wrong')).mockResolvedValueOnce({ changed: true })
+    const onClose = vi.fn()
+    const user = userEvent.setup()
+    render(<ChangePasswordDialog open onClose={onClose} />)
+    await user.type(screen.getByLabelText('Current password'), 'not-it')
+    await user.type(screen.getByLabelText('New password'), 'new-password-1')
+    await user.type(screen.getByLabelText('Repeat new password'), 'new-password-1')
+    await user.click(screen.getByRole('button', { name: 'Change password' }))
+    expect(await screen.findByText('Current password is wrong')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: 'Change password' }))
+    await waitFor(() => expect(onClose).toHaveBeenCalled())
+    expect(changePassword).toHaveBeenLastCalledWith('not-it', 'new-password-1')
+  })
+})
+
+describe('Sign-up page', () => {
+  it('says sign-up is off and points to the admin', () => {
+    render(<Signup />)
+    expect(screen.getByText('Sign-up is off')).toBeInTheDocument()
+    expect(screen.getByText(/Settings → Team/)).toBeInTheDocument()
+  })
+})
