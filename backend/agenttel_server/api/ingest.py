@@ -18,6 +18,7 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
+from agenttel_server.api.otlp_codec import PROTOBUF_BODY_DOC, OtlpRoute
 from agenttel_server.data.ingestion import telemetry_ingestion
 from agenttel_server.middleware.ingest_auth import IngestionContext, verify_ingest_api_key
 from agenttel_server.models.otlp import ExportTraceServiceRequest, OtlpKeyValue
@@ -25,7 +26,8 @@ from agenttel_server.platform.ingest_stats import ingest_stats
 
 logger = logging.getLogger(__name__)
 
-router = APIRouter()
+# OtlpRoute lets the OTLP route below take protobuf and gzip bodies as well as JSON.
+router = APIRouter(route_class=OtlpRoute)
 
 
 # --- Request models (simplified / legacy) ---
@@ -122,7 +124,7 @@ async def ingest_spans(
     }
 
 
-@router.post("/v1/traces", tags=["otlp"])
+@router.post("/v1/traces", tags=["otlp"], openapi_extra=PROTOBUF_BODY_DOC)
 async def otlp_traces(
     request: ExportTraceServiceRequest,
     _ctx: IngestionContext = Depends(verify_ingest_api_key),

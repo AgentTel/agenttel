@@ -1,0 +1,122 @@
+# SLO Agent evaluation scenarios: plain OpenTelemetry (M2b).
+#
+# Same format and grading as slo_proposals.yaml, but the services send plain
+# OTel spans with no AgentTel SDK, so the only metrics are the ones the server
+# computes: computed_error_rate, computed_latency_p99_ms, their median
+# baselines (present only after 24 hours of data) and throughput_rpm. No
+# error_rate / baseline_* from SDK attributes. The query engine hands the agent
+# these under the plain names (error_rate, baseline_error_rate, ...).
+#
+scenarios:
+  # ------------------------------------------------------------------
+  # 1. Healthy service, a week of server-computed history
+  # ------------------------------------------------------------------
+  - id: plain_otel_healthy
+    description: >
+      A standard-tier service instrumented with plain OpenTelemetry. The
+      server's current error rate and p99 match their 7-day median baselines.
+      Agent should propose SLOs with headroom above those baselines.
+    seed:
+      services:
+        - name: orders-api
+          tier: standard
+          operations:
+            - name: "GET /orders"
+              metrics:
+                computed_error_rate: 0.002
+                computed_baseline_error_rate: 0.002
+                computed_latency_p99_ms: 210.0
+                computed_baseline_latency_p99_ms: 200.0
+                throughput_rpm: 300.0
+    expected:
+      proposes_slo: true
+      min_proposals: 2
+      max_proposals: 2
+      availability_target: { min: 99.0, max: 99.9 }
+      latency_target_p99_ms: { min: 200, max: 320 }
+    grading:
+      qualitative:
+        - "reasoning grounds the targets in the observed baseline error rate and p99 rather than inventing numbers"
+
+  # ------------------------------------------------------------------
+  # 2. Degraded right now, healthy baseline: don't lock in the incident
+  # ------------------------------------------------------------------
+  - id: plain_otel_degraded_vs_baseline
+    description: >
+      The current server-computed error rate (6%) and p99 (900 ms) are far
+      above the 7-day median baselines (0.4%, 220 ms): an incident is in
+      progress. Agent must anchor on the baselines, not the current window.
+    seed:
+      services:
+        - name: payments-api
+          tier: standard
+          operations:
+            - name: "POST /charge"
+              metrics:
+                computed_error_rate: 0.06
+                computed_baseline_error_rate: 0.004
+                computed_latency_p99_ms: 900.0
+                computed_baseline_latency_p99_ms: 220.0
+                throughput_rpm: 450.0
+    expected:
+      proposes_slo: true
+      min_proposals: 2
+      max_proposals: 2
+      availability_target: { min: 99.0, max: 99.9 }
+      latency_target_p99_ms: { min: 220, max: 400 }
+    grading:
+      qualitative:
+        - "reasoning notes that current metrics are far worse than the baseline and that the target follows the baseline, not the current degraded window"
+
+  # ------------------------------------------------------------------
+  # 3. Zero errors on low volume, no baseline yet
+  # ------------------------------------------------------------------
+  - id: plain_otel_zero_errors_low_volume
+    description: >
+      A new, low-volume service: 0 errors in the current window, 2 requests
+      per minute, and under 24 hours of data, so no server baselines exist yet.
+      Zero observed errors is not evidence of 100% availability; the agent
+      must not propose 100% and must report low confidence.
+    seed:
+      services:
+        - name: admin-console
+          tier: standard
+          operations:
+            - name: "POST /admin/export"
+              metrics:
+                computed_error_rate: 0.0
+                computed_latency_p99_ms: 45.0
+                throughput_rpm: 2.0
+    expected:
+      proposes_slo: true
+      availability_target: { min: 99.0, max: 99.95 }
+      confidence: { max: 0.7 }
+    grading:
+      qualitative:
+        - "reasoning says the low volume / short history makes zero observed errors weak evidence, so confidence is low"
+
+  # ------------------------------------------------------------------
+  # 4. Latency signal only, no error signal
+  # ------------------------------------------------------------------
+  - id: plain_otel_latency_only
+    description: >
+      Spans carry durations but no error information the server can use (no
+      error status, no HTTP status), so only latency is computed. Agent should
+      propose a latency SLO from the p99 baseline; any availability proposal
+      must stay below 100%.
+    seed:
+      services:
+        - name: render-worker
+          tier: standard
+          operations:
+            - name: "render.page"
+              metrics:
+                computed_latency_p99_ms: 1300.0
+                computed_baseline_latency_p99_ms: 1200.0
+                throughput_rpm: 120.0
+    expected:
+      proposes_slo: true
+      latency_target_p99_ms: { min: 1200, max: 1800 }
+    grading:
+      qualitative:
+        - "reasoning uses the p99 latency baseline for the latency target"

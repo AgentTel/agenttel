@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 from agenttel_server.data.storage import storage
 from agenttel_server.models.service import Dependency, Operation, Service
+from agenttel_server.platform.telemetry.server_values import with_server_values
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +64,7 @@ class ServiceDiscovery:
             existing.last_seen = datetime.now(timezone.utc)
             # Sync latest metrics from the metrics table into operation columns
             # so that queries against the operations table reflect real values.
-            metrics = await storage.get_metrics(service_name, operation_name)
+            metrics = with_server_values(await storage.get_metrics(service_name, operation_name))
             if metrics:
                 if "throughput_rpm" in metrics:
                     existing.throughput_rpm = float(metrics["throughput_rpm"])

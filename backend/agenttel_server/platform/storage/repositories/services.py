@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from agenttel_server.models.service import Dependency, Operation, Service
+from agenttel_server.platform.telemetry.server_values import with_server_values
 
 
 def _dt(val: str | None) -> datetime | None:
@@ -277,7 +278,11 @@ class ServiceRepository:
                           MAX(CASE WHEN metric_name = 'latency_p99_ms' THEN value END) AS latency_p99_ms,
                           MAX(CASE WHEN metric_name = 'latency_p50_ms' THEN value END) AS latency_p50_ms,
                           MAX(CASE WHEN metric_name = 'throughput_rpm' THEN value END) AS throughput_rpm,
-                          MAX(CASE WHEN metric_name = 'error_rate' THEN value END) AS error_rate
+                          MAX(CASE WHEN metric_name = 'error_rate' THEN value END) AS error_rate,
+                          MAX(CASE WHEN metric_name = 'computed_latency_p99_ms' THEN value END)
+                            AS computed_latency_p99_ms,
+                          MAX(CASE WHEN metric_name = 'computed_error_rate' THEN value END)
+                            AS computed_error_rate
                    FROM metrics
                    WHERE tenant_id = ? AND service_name = ?
                    GROUP BY operation_name""",
@@ -286,9 +291,9 @@ class ServiceRepository:
                 mrows = await mcur.fetchall()
             for mr in mrows:
                 mrd = dict(mr)
-                metrics_by_op[mrd["operation_name"]] = {
+                metrics_by_op[mrd["operation_name"]] = with_server_values({
                     k: v for k, v in mrd.items() if k != "operation_name" and v is not None
-                }
+                }) or {}
 
         result = []
         for r in rows:

@@ -18,6 +18,7 @@ from agenttel_server.models.slo import (
     StatusHistorySummary,
     StatusSegment,
 )
+from agenttel_server.platform.telemetry.server_values import prefer_server
 
 
 def compute_budget(
@@ -35,17 +36,15 @@ def compute_budget(
 
     if slo.slo_type == SloType.AVAILABILITY:
         error_budget = 1.0 - slo.target  # e.g. 0.001 for 99.9%
-        current_error_rate = metrics.get("error_rate", 0.0)
+        # Server-computed error rate first (M2b), then the SDK-reported one.
+        current_error_rate = prefer_server(metrics, "error_rate")
         burn_rate = (
             current_error_rate / error_budget if error_budget > 0 else 0.0
         )
     else:  # LATENCY
-        # Prefer server-computed streaming p99 (issue #58); fall back to the
-        # SDK-reported baseline. Treat 0 as absent so a not-yet-populated
-        # computed_* metric doesn't clobber the SDK signal.
-        p99 = metrics.get("computed_latency_p99_ms") or 0.0
-        if p99 == 0:
-            p99 = metrics.get("latency_p99_ms", 0.0)
+        # Server-computed streaming p99 first (issue #58), then the SDK-reported
+        # baseline; a computed p99 of 0 counts as absent.
+        p99 = prefer_server(metrics, "latency_p99_ms")
         burn_rate = p99 / slo.target if slo.target > 0 else 0.0
 
     # Use average burn rate over window if history available

@@ -23,3 +23,5 @@ testcontainers[postgres,redis]>=4.0.0
 # accuracy quantile sketch with mergeable proto serialization for cross-
 # instance aggregation in Redis.
 ddsketch[serialization]>=2.0
+# OTLP protobuf messages, so /v1/* accept the OTel SDKs' default http/protobuf.
+opentelemetry-proto>=1.45,<2
