@@ -616,7 +616,15 @@ async def update_config(agent_id: str, update: AgentConfigUpdate) -> dict:
     description="Immediately generate an SLO compliance report for the SLO agent. "
     "Returns the full report with per-service breakdown, top risks, and coverage gaps.",
 )
-async def generate_report(agent_id: str) -> dict:
+async def generate_report(
+    agent_id: str,
+    service: str | None = Query(None, description="Only this service's SLOs and coverage gaps"),
+) -> dict:
+    """Generate the caller's compliance report, optionally for one service.
+
+    A report for one service is returned but not stored: the stored report is
+    the tenant-wide one, which the next report compares its trends against.
+    """
     agent = agent_registry.get(agent_id)
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
@@ -628,7 +636,7 @@ async def generate_report(agent_id: str) -> dict:
         )
 
     # Gather budget data from storage
-    all_slos = await storage.list_slos()
+    all_slos = await storage.list_slos(service_name=service) if service else await storage.list_slos()
     all_budgets = await storage.get_all_slo_budgets()
 
     budgets_data = []
@@ -646,14 +654,17 @@ async def generate_report(agent_id: str) -> dict:
         })
 
     # Call the standalone report generator (Issue #16)
-    report = await generate_compliance_report(agent.memory, budgets_data)
+    report = await generate_compliance_report(agent.memory, budgets_data, service=service)
 
     if report is None:
-        raise HTTPException(status_code=404, detail="No SLO data available for report")
+        raise HTTPException(
+            status_code=404,
+            detail=f"No SLOs for {service} yet" if service else "No SLOs yet: accept a proposal first",
+        )
 
-    # Store in agent memory
-    await agent.memory.set("latest_report", report)
-    await agent.memory.append_to_list("report_history", report, max_items=10)
+    if service is None:
+        await agent.memory.set("latest_report", report)
+        await agent.memory.append_to_list("report_history", report, max_items=10)
 
     return {"data": report, "error": None}
 
