@@ -21,7 +21,7 @@ from agenttel_server.api.schemas import (
     SloListResponse,
     SloProposalListResponse,
 )
-from agenttel_server.auth.dependencies import get_current_user
+from agenttel_server.auth.dependencies import get_current_user, require_operator
 from agenttel_server.auth.models import UserResponse
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.data.storage import storage
@@ -493,19 +493,17 @@ async def patch_slo_target(
 # ── T7: Correction Window Endpoints ──
 
 
-# In-memory correction window store (until we have a DB table)
-_correction_windows: dict[str, list[CorrectionWindow]] = {}
-
-
 @router.post(
     "/{slo_id}/correction-windows",
     status_code=201,
     summary="Create correction window",
-    description="Create a correction window for an SLO, excluding a time range from budget calculations.",
+    description="Create a correction window for an SLO, excluding a time range from budget calculations. "
+    "Operator or admin: it changes what counts against the budget.",
 )
 async def create_correction_window(
     slo_id: str,
     body: CorrectionWindowCreate,
+    user: UserResponse = Depends(require_operator),
 ) -> dict:
     slo = await storage.get_slo(slo_id)
     if slo is None:
@@ -526,10 +524,8 @@ async def create_correction_window(
         raise HTTPException(status_code=422, detail="start cannot be more than 90 days in the past")
 
     # Check overlap
-    existing = _correction_windows.get(slo_id, [])
-    for cw in existing:
-        if body.start < cw.end and body.end > cw.start:
-            raise HTTPException(status_code=422, detail="Overlaps with existing correction window")
+    if await storage.correction_window_overlaps(slo_id, body.start, body.end):
+        raise HTTPException(status_code=422, detail="Overlaps with existing correction window")
 
     window = CorrectionWindow(
         id=str(ULID()),
@@ -537,9 +533,9 @@ async def create_correction_window(
         start=body.start,
         end=body.end,
         reason=body.reason,
-        created_by="manual",
+        created_by=user.username,
     )
-    _correction_windows.setdefault(slo_id, []).append(window)
+    await storage.create_correction_window(window)
 
     # Recalculate budget excluding correction windows
     metrics = await storage.get_metrics(slo.service_name, slo.operation_name or "")
@@ -551,7 +547,7 @@ async def create_correction_window(
             burn_history = []
         budget = compute_budget(
             slo, metrics, burn_history=burn_history,
-            correction_windows=_correction_windows.get(slo_id),
+            correction_windows=await storage.list_correction_windows(slo_id),
         )
         await storage.save_slo_budget(budget)
 
@@ -582,10 +578,7 @@ async def list_correction_windows(
 
     days = VALID_PERIODS.get(period, 30)
     cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    windows = [
-        cw for cw in _correction_windows.get(slo_id, [])
-        if cw.end >= cutoff
-    ]
+    windows = await storage.list_correction_windows(slo_id, ending_after=cutoff)
     return {"data": [w.model_dump() for w in windows], "error": None}
 
 

@@ -30,3 +30,18 @@ class DeploymentCreate(BaseModel):
     commit_sha: str | None = None
     description: str | None = None
     rollback_of: str | None = None
+
+
+class DeployFreeze(BaseModel):
+    """A deploy freeze on a service: a safety gate, kept with its history.
+
+    Active while ``lifted_at`` is None; at most one active freeze per service.
+    """
+
+    id: str
+    service_name: str
+    reason: str = ""
+    started_at: datetime
+    started_by: str  # "error-budget-agent", or the user who froze it
+    lifted_at: datetime | None = None
+    lifted_by: str | None = None

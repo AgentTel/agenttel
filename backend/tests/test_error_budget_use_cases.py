@@ -152,7 +152,7 @@ async def test_uc05_exhausted_budget_asks_for_one_freeze_approval(agent):
 
     approved = await approval_workflow.resolve(pending[0].id, ApprovalDecision(approved=True, decided_by="ops"))
     assert approved.execution_status == "executed"
-    assert agent.memory.get("freeze_active_checkout") is True
+    assert await storage.get_active_deploy_freeze("checkout") is not None
 
     await _cycles(agent, slo, [0.0] * 4)
     assert await _pending_freezes("checkout") == []
@@ -179,7 +179,7 @@ async def test_uc06_recovery_lifts_the_freeze_and_reports_the_zone_change(agent)
 
     taken = await _cycles(agent, slo, [0.3])
     assert [a.action_type for a in taken if "freeze" in a.action_type] == ["lift_deployment_freeze"]
-    assert not agent.memory.get("freeze_active_checkout")
+    assert await storage.get_active_deploy_freeze("checkout") is None
     assert _zone_events()[-1] == ("red", "yellow")
 
 
