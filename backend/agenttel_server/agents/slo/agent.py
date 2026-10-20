@@ -58,6 +58,7 @@ from agenttel_server.llm.base import get_provider_for_scope
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.events import AgentEvent, EventType
 from agenttel_server.models.slo import SloDefinition, SloType
+from agenttel_server.platform.actions import has_action_handler
 
 logger = logging.getLogger(__name__)
 
@@ -879,6 +880,7 @@ class SloAgent(BaseAgent):
                 action_type=action.action_type,
                 description=action.description,
                 reasoning=str(action.params.get("reasoning", action.description)),
+                params=action.params,
             )
             action.status = "pending_approval"
             action.result = (
@@ -893,7 +895,11 @@ class SloAgent(BaseAgent):
             )
             return action
 
-        # AUTO_APPROVE — execute directly via handler functions
+        # AUTO_APPROVE
+        return await self.execute(action)
+
+    async def execute(self, action: AgentAction) -> AgentAction:
+        """Carry out an action that policy or a person approved."""
         try:
             if action.action_type == "propose_slo":
                 action = await execute_slo_proposal(self.id, self.memory, action)
@@ -919,6 +925,8 @@ class SloAgent(BaseAgent):
                 return await execute_incident_budget_impact(self.id, self.memory, action)
             elif action.action_type == "generate_slo_report":
                 return await execute_slo_report(self.id, self.memory, action)
+            elif has_action_handler(action.action_type):
+                return await super().execute(action)
             else:
                 action.status = "executed"
                 action.executed_at = datetime.now(timezone.utc)

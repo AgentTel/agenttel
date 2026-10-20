@@ -6,6 +6,7 @@ import logging
 
 from agenttel_server.agents.base import BaseAgent
 from agenttel_server.models.agent import AgentConfig, AgentInfo
+from agenttel_server.platform.approval import register_executor, unregister_executor
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +19,8 @@ class AgentRegistry:
 
     def register(self, agent: BaseAgent) -> None:
         self._agents[agent.id] = agent
+        # Approved actions for this agent run through it (platform/approval.py).
+        register_executor(agent.id, agent.execute)
         logger.info("Registered agent: %s (%s)", agent.name, agent.id)
 
     def get(self, agent_id: str) -> BaseAgent | None:
@@ -71,6 +74,7 @@ class AgentRegistry:
         agent = self._agents.pop(agent_id, None)
         if agent is None:
             return False
+        unregister_executor(agent_id)
         if agent.status.value == "running":
             agent.stop()
         logger.info("Unregistered agent: %s (%s)", agent.name, agent.id)

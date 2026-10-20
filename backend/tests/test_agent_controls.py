@@ -17,10 +17,7 @@ import pytest
 from agenttel_server.agents.base import BaseAgent
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.agents.scheduler import AgentScheduler
-from agenttel_server.auth.jwt import JWTManager
-from agenttel_server.auth.models import Role, UserCreate
-from agenttel_server.auth.storage import auth_storage
-from agenttel_server.config import settings
+from agenttel_server.auth.models import Role
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction, AgentStatus
@@ -208,24 +205,6 @@ _CONTROLS = [
     ("post", "/api/error-budget/services/checkout/override", None),
     ("put", "/api/error-budget/services/checkout/thresholds", {}),
 ]
-
-
-@pytest.fixture
-async def as_role(isolated_test_tenant, monkeypatch):
-    """Auth on; returns a bearer header for a new user with the given role in this tenant."""
-    monkeypatch.setattr(settings, "auth_enabled", True)
-    await auth_storage.initialize(storage.db)
-
-    async def header(role: Role) -> dict[str, str]:
-        name = f"u{uuid.uuid4().hex[:10]}"
-        user = await auth_storage.create_user(UserCreate(
-            username=name, password="a-test-password-1", email=f"{name}@test.local",
-            role=role, tenant_id=isolated_test_tenant,
-        ))
-        token = JWTManager(settings.jwt_secret_key).create_access_token(user.id, name, role.value, isolated_test_tenant)
-        return {"Authorization": f"Bearer {token}"}
-
-    return header
 
 
 @pytest.mark.parametrize(("method", "path", "body"), _CONTROLS)
