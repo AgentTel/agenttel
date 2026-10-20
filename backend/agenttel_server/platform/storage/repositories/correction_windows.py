@@ -1,0 +1,56 @@
+"""SLO correction window repository — time ranges left out of an SLO's budget."""
+
+from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
+
+from agenttel_server.models.slo import CorrectionWindow
+
+_COLUMNS = "id, slo_id, start_at, end_at, reason, created_by, created_at"
+
+
+def _window(row: Any) -> CorrectionWindow:
+    return CorrectionWindow(
+        id=row[0], slo_id=row[1], start=row[2], end=row[3],
+        reason=row[4], created_by=row[5], created_at=row[6],
+    )
+
+
+class CorrectionWindowRepository:
+    """Create and list an SLO's correction windows, per tenant."""
+
+    async def create(self, db: Any, tenant_id: str, window: CorrectionWindow) -> None:
+        await db.execute(
+            """INSERT INTO slo_correction_windows
+                 (id, tenant_id, slo_id, start_at, end_at, reason, created_by, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                window.id, tenant_id, window.slo_id, window.start, window.end,
+                window.reason, window.created_by, window.created_at,
+            ),
+        )
+        await db.commit()
+
+    async def list(
+        self, db: Any, tenant_id: str, slo_id: str, ending_after: datetime | None = None,
+    ) -> list[CorrectionWindow]:
+        """An SLO's windows, oldest first; optionally only those ending after a time."""
+        sql = f"SELECT {_COLUMNS} FROM slo_correction_windows WHERE tenant_id = ? AND slo_id = ?"
+        params: list[object] = [tenant_id, slo_id]
+        if ending_after is not None:
+            sql += " AND end_at >= ?"
+            params.append(ending_after)
+        async with db.execute(sql + " ORDER BY start_at", params) as cur:
+            rows = await cur.fetchall()
+        return [_window(r) for r in rows]
+
+    async def overlaps(
+        self, db: Any, tenant_id: str, slo_id: str, start: datetime, end: datetime,
+    ) -> bool:
+        async with db.execute(
+            """SELECT 1 FROM slo_correction_windows
+               WHERE tenant_id = ? AND slo_id = ? AND start_at < ? AND end_at > ? LIMIT 1""",
+            (tenant_id, slo_id, end, start),
+        ) as cur:
+            return await cur.fetchone() is not None

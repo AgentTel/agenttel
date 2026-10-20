@@ -453,6 +453,7 @@ async def _error_budget_agent_insights(agent: object) -> dict:
 
     # Finalize averages and zones
     zone_counts = {"green": 0, "yellow": 0, "orange": 0, "red": 0}
+    frozen_services = {f.service_name for f in await storage.list_active_deploy_freezes()}
     for sb in service_budgets.values():
         if sb["slo_count"] > 0:
             sb["avg_budget_remaining"] = round(sb["avg_budget_remaining"] / sb["slo_count"], 4)
@@ -461,9 +462,7 @@ async def _error_budget_agent_insights(agent: object) -> dict:
         sb["zone"] = zone_fn(min_b)
         zone_counts[sb["zone"]] = zone_counts.get(sb["zone"], 0) + 1
 
-        # Check freeze status from memory
-        if hasattr(agent, "memory"):
-            sb["is_frozen"] = bool(agent.memory.get(f"freeze_active_{sb['service']}", False))
+        sb["is_frozen"] = sb["service"] in frozen_services
 
     frozen_count = sum(1 for sb in service_budgets.values() if sb["is_frozen"])
     at_risk = zone_counts.get("orange", 0) + zone_counts.get("red", 0)
@@ -1082,61 +1081,31 @@ async def error_budget_zone_distribution() -> dict:
     summary="Error Budget freeze status",
 )
 async def error_budget_freeze_status() -> dict:
-    agent = agent_registry.get_agent("error-budget-agent")
-    if not agent:
-        raise HTTPException(404, "Error Budget agent not found")
-
-    freezes = []
-    keys = agent.memory.keys_with_prefix("freeze_active_")
-    for key in keys:
-        freeze = agent.memory.get(key)
-        if freeze:
-            service = key.replace("freeze_active_", "")
-            freezes.append({"service": service, **freeze})
-
+    freezes = [
+        {"service": f.service_name, "reason": f.reason, "started_at": f.started_at.isoformat(), "started_by": f.started_by}
+        for f in await storage.list_active_deploy_freezes()
+    ]
     return {"data": {"active_freezes": freezes}, "error": None}
 
 
 @router.post(
     "/error-budget-agent/services/{service}/freeze",
     summary="Freeze deployments for service",
-    dependencies=_operator,
 )
-async def freeze_service(service: str) -> dict:
-    agent = agent_registry.get_agent("error-budget-agent")
-    if not agent:
-        raise HTTPException(404, "Error Budget agent not found")
+async def freeze_service(service: str, user: UserResponse = Depends(require_operator)) -> dict:
+    from agenttel_server.api.error_budget import manual_freeze
 
-    now = datetime.now(timezone.utc).isoformat()
-    freeze = {"reason": "manual", "started_at": now, "initiated_by": "user"}
-    await agent.memory.set(f"freeze_active_{service}", freeze)
-    await audit_logger.log_action(
-        agent_id="error-budget-agent",
-        action_type="enforce_deployment_freeze",
-        description=f"Manual freeze: {service}",
-        status="executed",
-    )
-    return {"data": {"service": service, "frozen": True, "started_at": now}, "error": None}
+    return await manual_freeze(service, user.username)
 
 
 @router.post(
     "/error-budget-agent/services/{service}/unfreeze",
     summary="Unfreeze deployments for service",
-    dependencies=_operator,
 )
-async def unfreeze_service(service: str) -> dict:
-    agent = agent_registry.get_agent("error-budget-agent")
-    if not agent:
-        raise HTTPException(404, "Error Budget agent not found")
+async def unfreeze_service(service: str, user: UserResponse = Depends(require_operator)) -> dict:
+    from agenttel_server.api.error_budget import manual_unfreeze
 
-    await agent.memory.set(f"freeze_active_{service}", None)
-    await audit_logger.log_action(
-        agent_id="error-budget-agent",
-        action_type="lift_deployment_freeze",
-        description=f"Manual unfreeze: {service}",
-        status="executed",
-    )
-    return {"data": {"service": service, "frozen": False}, "error": None}
+    return await manual_unfreeze(service, user.username)
 
 
 @router.post(

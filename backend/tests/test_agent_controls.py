@@ -232,11 +232,11 @@ async def test_freeze_and_unfreeze_are_saved_and_audited(client, error_budget_ag
 
     resp = await client.post(f"{prefix}/services/checkout/freeze", json=body)
     assert resp.status_code == 200, resp.text
-    assert error_budget_agent.memory.get("freeze_active_checkout")["reason"] == "manual"
+    assert (await storage.get_active_deploy_freeze("checkout")).started_by == "admin"
 
     resp = await client.post(f"{prefix}/services/checkout/unfreeze", json=body)
     assert resp.status_code == 200, resp.text
-    assert error_budget_agent.memory.get("freeze_active_checkout") is None
+    assert await storage.get_active_deploy_freeze("checkout") is None
 
     actions = [e.action_type for e in await audit_logger.list_entries(agent_id="error-budget-agent")]
     assert {"enforce_deployment_freeze", "lift_deployment_freeze"} <= set(actions)

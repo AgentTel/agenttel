@@ -2,21 +2,21 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
-
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.auth.dependencies import require_operator
+from agenttel_server.auth.models import UserResponse
 from agenttel_server.core.audit import audit_logger
+from agenttel_server.data.storage import storage
 
 router = APIRouter(prefix="/api/error-budget", tags=["error-budget"])
 _operator = [Depends(require_operator)]
 
 
 class FreezeRequest(BaseModel):
-    initiated_by: str = "user"
+    initiated_by: str = "user"  # ignored: the freeze records the signed-in user
     note: str | None = None
 
 
@@ -31,34 +31,39 @@ class ThresholdUpdate(BaseModel):
     orange: float = 0.10
 
 
-@router.post("/services/{service}/freeze", dependencies=_operator)
-async def freeze_service(service: str, body: FreezeRequest) -> dict:
-    agent = agent_registry.get_agent("error-budget-agent")
-    if not agent:
-        raise HTTPException(404, "Error Budget agent not found")
-
-    now = datetime.now(timezone.utc).isoformat()
-    freeze = {"reason": "manual", "started_at": now, "initiated_by": body.initiated_by, "note": body.note}
-    await agent.memory.set(f"freeze_active_{service}", freeze)
-    await audit_logger.log_action(
-        agent_id="error-budget-agent", action_type="enforce_deployment_freeze",
-        description=f"Manual freeze: {service}", status="executed",
-    )
-    return {"data": {"service": service, "frozen": True, "started_at": now}, "error": None}
+async def manual_freeze(service: str, by: str, note: str | None = None) -> dict:
+    """Freeze a service by hand (a row in deploy_freezes); idempotent and audited."""
+    freeze, started = await storage.start_deploy_freeze(service, reason=note or "Manual freeze", started_by=by)
+    if started:
+        await audit_logger.log_action(
+            agent_id="error-budget-agent", action_type="enforce_deployment_freeze",
+            description=f"Manual freeze: {service} by {by}", input_data={"note": note}, status="executed",
+        )
+    return {"data": {
+        "service": service, "frozen": True, "already_frozen": not started,
+        "started_at": freeze.started_at.isoformat(), "started_by": freeze.started_by,
+    }, "error": None}
 
 
-@router.post("/services/{service}/unfreeze", dependencies=_operator)
-async def unfreeze_service(service: str, body: UnfreezeRequest) -> dict:
-    agent = agent_registry.get_agent("error-budget-agent")
-    if not agent:
-        raise HTTPException(404, "Error Budget agent not found")
+async def manual_unfreeze(service: str, by: str, note: str | None = None) -> dict:
+    """Lift a service's freeze by hand; idempotent and audited."""
+    lifted = await storage.lift_deploy_freeze(service, lifted_by=by)
+    if lifted:
+        await audit_logger.log_action(
+            agent_id="error-budget-agent", action_type="lift_deployment_freeze",
+            description=f"Manual unfreeze: {service} by {by}", input_data={"note": note}, status="executed",
+        )
+    return {"data": {"service": service, "frozen": False, "was_frozen": lifted is not None}, "error": None}
 
-    await agent.memory.set(f"freeze_active_{service}", None)
-    await audit_logger.log_action(
-        agent_id="error-budget-agent", action_type="lift_deployment_freeze",
-        description=f"Manual unfreeze: {service}", status="executed",
-    )
-    return {"data": {"service": service, "frozen": False}, "error": None}
+
+@router.post("/services/{service}/freeze")
+async def freeze_service(service: str, body: FreezeRequest, user: UserResponse = Depends(require_operator)) -> dict:
+    return await manual_freeze(service, user.username, body.note)
+
+
+@router.post("/services/{service}/unfreeze")
+async def unfreeze_service(service: str, body: UnfreezeRequest, user: UserResponse = Depends(require_operator)) -> dict:
+    return await manual_unfreeze(service, user.username, body.note)
 
 
 @router.post("/services/{service}/override", dependencies=_operator)
