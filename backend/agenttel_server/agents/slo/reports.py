@@ -14,8 +14,13 @@ logger = logging.getLogger(__name__)
 async def generate_compliance_report(
     memory: AgentMemory,
     budgets: list[dict],
+    service: str | None = None,
 ) -> dict | None:
-    """Generate an SLO compliance report from current budget data."""
+    """Generate an SLO compliance report from current budget data.
+
+    ``budgets`` are the SLOs to report on. With ``service``, coverage gaps are
+    limited to that service too, and the report says which service it covers.
+    """
     if not budgets:
         return None
 
@@ -98,6 +103,8 @@ async def generate_compliance_report(
     try:
         coverage_map = await storage.get_slo_coverage_map()
         for entry in coverage_map:
+            if service and entry.get("service_name") != service:
+                continue
             if not entry.get("avail_slo_id") and not entry.get("lat_slo_id"):
                 coverage_gaps.append({
                     "service": entry.get("service_name", ""),
@@ -115,5 +122,6 @@ async def generate_compliance_report(
         "service_breakdown": service_breakdown,
         "top_risks": top_risks_out,
         "coverage_gaps": coverage_gaps,
+        "service": service,
         "generated_at": datetime.now(timezone.utc).isoformat(),
     }
