@@ -7,9 +7,7 @@ list calls expose only the prefix for identification.
 
 from __future__ import annotations
 
-import hashlib
 import logging
-import secrets
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException
@@ -25,6 +23,7 @@ from agenttel_server.api.response_models import (
 from agenttel_server.data.storage import storage
 from agenttel_server.models.ingest_key import IngestKeyCreate, IngestKeyResponse
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.ingest_keys import new_ingest_key
 
 logger = logging.getLogger(__name__)
 
@@ -38,8 +37,7 @@ async def create_ingest_key(body: IngestKeyCreate) -> dict:
     The raw key (``at_...``) is returned once in the response.  It is
     never stored -- only its SHA-256 hash is persisted.
     """
-    raw_key = f"at_{secrets.token_hex(24)}"
-    key_hash = hashlib.sha256(raw_key.encode()).hexdigest()
+    raw_key, key_hash = new_ingest_key()
     key_id = str(ULID())
     now = datetime.now(timezone.utc).isoformat()
 
@@ -103,8 +101,7 @@ async def rotate_ingest_key(key_id: str) -> dict:
         raise HTTPException(status_code=404, detail="Key not found")
 
     # Generate new key
-    new_raw = f"at_{secrets.token_hex(24)}"
-    new_hash = hashlib.sha256(new_raw.encode()).hexdigest()
+    new_raw, new_hash = new_ingest_key()
     new_id = str(ULID())
     now = datetime.now(timezone.utc).isoformat()
 
