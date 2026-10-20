@@ -7,6 +7,7 @@ managed by the main Storage class.  Works with AsyncpgPoolWrapper (PostgreSQL).
 from __future__ import annotations
 
 import logging
+import sys
 from datetime import datetime, timezone
 from typing import Any
 
@@ -82,13 +83,17 @@ class AuthStorage:
             logger.info("Default admin user already exists (created by another worker)")
             return
         if generated:
-            logger.warning(
-                "\n%s\nAgentTel first start: created the admin account.\n"
-                "  username: admin\n  password: %s\n"
+            # Plain text on stderr, not the JSON log: `docker compose logs backend`
+            # shows it framed, and the password stays out of structured log pipelines.
+            rule = "=" * 64
+            print(
+                f"\n{rule}\nAgentTel first start: created the admin account.\n"
+                f"  username: admin\n  password: {password}\n"
                 "This password is shown once. To choose your own instead, set\n"
-                "DEFAULT_ADMIN_PASSWORD before the first start.\n%s",
-                "=" * 64, password, "=" * 64,
+                f"DEFAULT_ADMIN_PASSWORD before the first start.\n{rule}\n",
+                file=sys.stderr, flush=True,
             )
+            logger.warning("Created the admin account; its generated password is printed once above, in the plain-text output")
         else:
             logger.info("Default admin user created with DEFAULT_ADMIN_PASSWORD (id=%s)", created[0])
 

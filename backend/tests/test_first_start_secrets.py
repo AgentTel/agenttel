@@ -75,6 +75,12 @@ def test_published_placeholder_secret_is_refused(placeholder):
         Settings(jwt_secret_key=placeholder)
 
 
+def test_config_errors_do_not_print_the_input():
+    with pytest.raises(ValidationError) as err:
+        Settings(jwt_secret_key="change-me-in-production", llm_api_key="sk-must-not-appear")
+    assert "sk-must-not-appear" not in str(err.value)
+
+
 def test_admin_as_admin_password_is_refused():
     with pytest.raises(ValidationError, match="DEFAULT_ADMIN_PASSWORD=admin"):
         Settings(default_admin_password="admin")
@@ -91,16 +97,17 @@ def test_unset_secrets_are_allowed_and_auth_is_on_by_default():
 # --- First admin --------------------------------------------------------------
 
 
-async def test_unset_admin_password_is_generated_and_shown_once(fresh_database_url, monkeypatch, caplog):
+async def test_unset_admin_password_is_generated_and_shown_once(fresh_database_url, monkeypatch, caplog, capsys):
     monkeypatch.setattr(settings, "default_admin_password", "")
     caplog.set_level(logging.INFO, logger="agenttel_server.auth.storage")
     async with started_workers(fresh_database_url, 3) as workers:
         await asyncio.gather(*(AuthStorage().initialize(w.db) for w in workers))
 
-        banners = [r.getMessage() for r in caplog.records if BANNER in r.getMessage()]
-        assert len(banners) == 1
-        password = re.search(r"password: (\S+)", banners[0]).group(1)
+        stderr = capsys.readouterr().err
+        assert stderr.count(BANNER) == 1
+        password = re.search(r"password: (\S+)", stderr).group(1)
         assert len(password) >= 16
+        assert password not in caplog.text  # never in the structured log
 
         rows = await _fetch(workers[0], "SELECT username, password_hash, role FROM users")
         assert len(rows) == 1
@@ -109,21 +116,21 @@ async def test_unset_admin_password_is_generated_and_shown_once(fresh_database_u
         assert JWTManager.verify_password(password, password_hash)
 
         # A restart with the user already there creates nothing and shows nothing.
-        caplog.clear()
         await AuthStorage().initialize(workers[1].db)
-        assert not [r for r in caplog.records if BANNER in r.getMessage()]
+        assert BANNER not in capsys.readouterr().err
         assert len(await _fetch(workers[0], "SELECT id FROM users")) == 1
 
 
-async def test_configured_admin_password_is_used_without_a_banner(fresh_database_url, monkeypatch, caplog):
+async def test_configured_admin_password_is_used_without_a_banner(fresh_database_url, monkeypatch, caplog, capsys):
     monkeypatch.setattr(settings, "default_admin_password", "operator-chosen-password")
     caplog.set_level(logging.INFO, logger="agenttel_server.auth.storage")
     async with started_workers(fresh_database_url, 1) as (worker,):
         await AuthStorage().initialize(worker.db)
         rows = await _fetch(worker, "SELECT password_hash FROM users WHERE username = 'admin'")
         assert JWTManager.verify_password("operator-chosen-password", rows[0][0])
-        assert not [r for r in caplog.records if BANNER in r.getMessage()]
-        assert "operator-chosen-password" not in caplog.text
+        output = capsys.readouterr()
+        assert BANNER not in output.err
+        assert "operator-chosen-password" not in caplog.text + output.err + output.out
 
 
 # --- Saved LLM key across the secret change -----------------------------------
