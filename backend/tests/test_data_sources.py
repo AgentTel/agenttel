@@ -90,3 +90,11 @@ async def test_create_key_default_values(client: AsyncClient):
     assert key["client_name"] == ""
     assert key["environment"] == ""
     assert key["rate_limit_rpm"] == 10000
+
+
+async def test_per_key_ingest_usage_says_it_is_not_tracked(client):
+    """It used to raise (no such storage method) and the UI showed made-up numbers (#142)."""
+    for path in ("/api/data-sources/keys/k1/usage", "/api/data-sources/k1/usage"):
+        resp = await client.get(path)
+        assert resp.status_code == 501
+        assert "isn't tracked" in resp.json()["detail"]
