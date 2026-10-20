@@ -16,6 +16,7 @@ export interface AuthContextValue {
   token: string | null
   isAuthenticated: boolean
   authEnabled: boolean | null  // null = still loading
+  signupEnabled: boolean  // public sign-up (off on self-hosted installs)
   login: (username: string, password: string) => Promise<void>
   signup: (name: string, email: string, password: string, company: string) => Promise<{ isNewSignup: boolean }>
   logout: () => void
@@ -68,6 +69,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     return stored
   })
   const [authEnabled, setAuthEnabled] = useState<boolean | null>(null)
+  const [signupEnabled, setSignupEnabled] = useState(false)
   const [needsOnboarding, setNeedsOnboarding] = useState(false)
 
   const user = useMemo(() => (token ? decodeJwtPayload(token) : null), [token])
@@ -81,6 +83,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       .then(body => {
         if (!cancelled) {
           setAuthEnabled(body.data?.auth_enabled ?? false)
+          setSignupEnabled(body.data?.signup_enabled ?? false)
         }
       })
       .catch(() => {
@@ -152,12 +155,13 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     token,
     isAuthenticated,
     authEnabled,
+    signupEnabled,
     login,
     signup,
     logout,
     needsOnboarding,
     completeOnboarding,
-  }), [user, token, isAuthenticated, authEnabled, login, signup, logout, needsOnboarding, completeOnboarding])
+  }), [user, token, isAuthenticated, authEnabled, signupEnabled, login, signup, logout, needsOnboarding, completeOnboarding])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

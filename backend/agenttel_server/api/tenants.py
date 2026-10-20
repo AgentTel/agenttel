@@ -7,8 +7,8 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Depends, HTTPException
 from ulid import ULID
 
-from agenttel_server.auth.dependencies import require_role
-from agenttel_server.auth.models import Role, UserResponse
+from agenttel_server.auth.dependencies import require_platform_admin
+from agenttel_server.auth.models import UserResponse
 from agenttel_server.data.storage import storage
 from agenttel_server.models.tenant import TenantCreate
 
@@ -18,7 +18,7 @@ router = APIRouter()
 @router.post("", status_code=201, summary="Create a new tenant")
 async def create_tenant(
     body: TenantCreate,
-    _user: UserResponse = Depends(require_role(Role.ADMIN)),
+    _user: UserResponse = Depends(require_platform_admin),
 ) -> dict:
     # Check slug uniqueness
     existing = await storage.list_tenants()
@@ -50,7 +50,7 @@ async def create_tenant(
 
 @router.get("", summary="List all tenants")
 async def list_tenants(
-    _user: UserResponse = Depends(require_role(Role.ADMIN)),
+    _user: UserResponse = Depends(require_platform_admin),
 ) -> dict:
     tenants = await storage.list_tenants()
     return {"data": tenants, "error": None}
@@ -59,7 +59,7 @@ async def list_tenants(
 @router.get("/{tenant_id}", summary="Get tenant details")
 async def get_tenant(
     tenant_id: str,
-    _user: UserResponse = Depends(require_role(Role.ADMIN)),
+    _user: UserResponse = Depends(require_platform_admin),
 ) -> dict:
     tenant = await storage.get_tenant(tenant_id)
     if tenant is None:
@@ -71,7 +71,7 @@ async def get_tenant(
 async def update_tenant(
     tenant_id: str,
     body: dict,
-    _user: UserResponse = Depends(require_role(Role.ADMIN)),
+    _user: UserResponse = Depends(require_platform_admin),
 ) -> dict:
     tenant = await storage.get_tenant(tenant_id)
     if tenant is None:

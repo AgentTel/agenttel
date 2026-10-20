@@ -45,6 +45,6 @@ async def ensure_jwt_secret(db: Any) -> None:
     logger.info("JWT_SECRET_KEY not set: using the secret generated on first start (stored in the database)")
 
 
-def generate_admin_password() -> str:
-    """A 20-character password for the first admin account."""
+def generate_password() -> str:
+    """A random 20-character password (first admin, new teammates, resets)."""
     return secrets.token_urlsafe(15)[:20]

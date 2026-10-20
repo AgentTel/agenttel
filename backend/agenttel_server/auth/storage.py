@@ -14,7 +14,14 @@ from typing import Any
 from ulid import ULID
 
 from agenttel_server.auth.jwt import JWTManager
-from agenttel_server.auth.models import APIKeyCreate, APIKeyResponse, Role, UserCreate, UserResponse
+from agenttel_server.auth.models import (
+    ROLE_RANK,
+    APIKeyCreate,
+    APIKeyResponse,
+    Role,
+    UserCreate,
+    UserResponse,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +40,9 @@ def _get_tenant_id(row: object) -> str:
 class AuthStorage:
     """Auth-specific storage for users and API keys."""
 
-    def __init__(self) -> None:
-        self._db: Any = None
+    def __init__(self, db: Any = None) -> None:
+        """``db`` given: use it as is (admin commands); the app calls initialize()."""
+        self._db: Any = db
 
     @property
     def db(self) -> Any:
@@ -61,7 +69,7 @@ class AuthStorage:
         created the user logs the password.
         """
         from agenttel_server.config import settings
-        from agenttel_server.platform.secrets_bootstrap import generate_admin_password
+        from agenttel_server.platform.secrets_bootstrap import generate_password
 
         async with self.db.execute("SELECT COUNT(*) FROM users") as cur:
             row = await cur.fetchone()
@@ -69,7 +77,7 @@ class AuthStorage:
                 return
 
         generated = not settings.default_admin_password
-        password = generate_admin_password() if generated else settings.default_admin_password
+        password = generate_password() if generated else settings.default_admin_password
         now = datetime.now(timezone.utc).isoformat()
         async with self.db.execute(
             "INSERT INTO users (id, username, email, password_hash, role, tenant_id, is_active, created_at) "
@@ -89,8 +97,10 @@ class AuthStorage:
             print(
                 f"\n{rule}\nAgentTel first start: created the admin account.\n"
                 f"  username: admin\n  password: {password}\n"
-                "This password is shown once. To choose your own instead, set\n"
-                f"DEFAULT_ADMIN_PASSWORD before the first start.\n{rule}\n",
+                "This password is shown once. Lost it? Get a new one with\n"
+                "  docker compose exec backend agenttel reset-password admin\n"
+                "To choose your own instead, set DEFAULT_ADMIN_PASSWORD before the\n"
+                f"first start.\n{rule}\n",
                 file=sys.stderr, flush=True,
             )
             logger.warning("Created the admin account; its generated password is printed once above, in the plain-text output")
@@ -166,9 +176,13 @@ class AuthStorage:
             )
             return user, row["password_hash"]
 
-    async def list_users(self) -> list[UserResponse]:
-        """List all users."""
-        async with self.db.execute("SELECT * FROM users ORDER BY created_at") as cur:
+    async def list_users(self, tenant_id: str | None = None) -> list[UserResponse]:
+        """List one tenant's users, or every user when ``tenant_id`` is None (platform admin)."""
+        if tenant_id is None:
+            query, params = "SELECT * FROM users ORDER BY created_at", ()
+        else:
+            query, params = "SELECT * FROM users WHERE tenant_id = ? ORDER BY created_at", (tenant_id,)
+        async with self.db.execute(query, params) as cur:
             rows = await cur.fetchall()
             return [
                 UserResponse(
@@ -191,10 +205,19 @@ class AuthStorage:
         await self.db.commit()
         return cursor.rowcount > 0
 
-    async def deactivate_user(self, user_id: str) -> bool:
-        """Deactivate a user. Returns True if the user was found and deactivated."""
+    async def deactivate_user(self, user_id: str, tenant_id: str) -> bool:
+        """Deactivate a user of ``tenant_id``. True if found and deactivated."""
         cursor = await self.db.execute(
-            "UPDATE users SET is_active = 0 WHERE id = ?", (user_id,)
+            "UPDATE users SET is_active = 0 WHERE id = ? AND tenant_id = ?", (user_id, tenant_id)
+        )
+        await self.db.commit()
+        return cursor.rowcount > 0
+
+    async def set_password(self, user_id: str, password: str) -> bool:
+        """Replace a user's password. True if the user exists."""
+        cursor = await self.db.execute(
+            "UPDATE users SET password_hash = ? WHERE id = ?",
+            (JWTManager.hash_password(password), user_id),
         )
         await self.db.commit()
         return cursor.rowcount > 0
@@ -252,12 +275,14 @@ class AuthStorage:
             )
             await self.db.commit()
 
-            # Return user with the API key's role (not the user's role)
+            # The key's role, but never more than the user's current role:
+            # a key can't outrank its owner, even after the owner is demoted.
+            key_role, user_role = Role(row["key_role"]), Role(row["role"])
             return UserResponse(
                 id=row["id"],
                 username=row["username"],
                 email=row["email"],
-                role=Role(row["key_role"]),
+                role=min(key_role, user_role, key=ROLE_RANK.__getitem__),
                 tenant_id=_get_tenant_id(row),
                 created_at=row["created_at"],
                 is_active=bool(row["is_active"]),
