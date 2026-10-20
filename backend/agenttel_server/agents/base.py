@@ -250,6 +250,11 @@ class BaseAgent(ABC):
 
         set_tenant_id(self._get_tenant_id())
 
+        # Read this tenant's memory if this process hasn't yet (e.g. a new tenant).
+        memory = getattr(self, "memory", None)
+        if memory is not None and hasattr(memory, "ensure_loaded"):
+            await memory.ensure_loaded()
+
         # Set current agent for LLM usage attribution
         try:
             from agenttel_server.platform.llm.usage_tracker import set_current_agent

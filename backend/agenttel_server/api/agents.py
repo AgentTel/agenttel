@@ -883,7 +883,7 @@ async def get_slo_agent_insights(
     category: str | None = None,
     service_name: str | None = None,
 ) -> dict:
-    from agenttel_server.agents.memory import AgentMemory
+    from agenttel_server.agents.memory import memory_for
     from agenttel_server.agents.slo.baselines import (
         analyze_baseline_shifts,
         detect_growth_trend,
@@ -898,7 +898,7 @@ async def get_slo_agent_insights(
         TargetAdjustmentInsight,
     )
 
-    memory = AgentMemory("slo-agent")
+    memory = await memory_for("slo-agent")
 
     # Build insights from agent memory
     target_adjustments: list[TargetAdjustmentInsight] = []

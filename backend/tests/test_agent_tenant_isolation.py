@@ -6,16 +6,23 @@ Covers two surfaces that previously leaked across tenants on a singleton
 1. ``BaseAgent._recent_actions`` — global deque shared across tenants.
 2. ``AgentMemory._store`` — global key-value dict shared across tenants.
 
+Both are now tenant-partitioned.  ``AgentMemory`` stores one row per
+``(tenant_id, agent_id, key)`` in the ``agent_memory`` table.
 """
 
 from __future__ import annotations
 
 import asyncio
+import uuid
 from datetime import datetime, timedelta, timezone
 from unittest.mock import MagicMock
 
 import pytest
 
+from agenttel_server.agents.base import BaseAgent
+from agenttel_server.agents.memory import AgentMemory
+from agenttel_server.models.agent import AgentAction
+from agenttel_server.platform.context import (
     DEFAULT_TENANT_ID,
     clear_tenant_id,
     set_tenant_id,
@@ -49,6 +56,7 @@ class _StubAgent(BaseAgent):
         return {"ok": True}
 
     async def reason(self, observations: dict[str, object]) -> dict[str, object]:
+        from agenttel_server.platform.context import get_tenant_id
 
         self.reason_calls.append(get_tenant_id())
         return {"action_needed": True}
@@ -85,6 +93,9 @@ def _action(action_id: str, *, status: str = "executed") -> AgentAction:
 
 
 @pytest.fixture
+def mem_id() -> str:
+    """A unique agent id per test: memory rows live in the shared test database."""
+    return f"test-agent-{uuid.uuid4().hex[:8]}"
 
 
 # ===========================================================================
@@ -172,6 +183,9 @@ class TestRecentActionsTenantIsolation:
         set_tenant_id("tenant-b")
         assert agent.info.actions_today == 1
 
+    async def test_execution_summary_scoped_per_tenant(self):
+        """info.execution_summary computes overall execution-success % from
+        current tenant only. (Renamed from accuracy_summary in #66.)"""
         agent = _StubAgent()
 
         set_tenant_id("tenant-a")
@@ -184,12 +198,16 @@ class TestRecentActionsTenantIsolation:
         agent._append_action(_action("b-ok", status="executed"))
 
         set_tenant_id("tenant-a")
+        assert agent.info.execution_summary["overall"] == 50.0
 
         set_tenant_id("tenant-b")
+        assert agent.info.execution_summary["overall"] == 100.0
 
+    async def test_execution_overall_is_none_when_no_actions(self):
         """A fresh agent has no signal — ``overall`` must be None, not 100."""
         agent = _StubAgent()
         set_tenant_id("tenant-fresh")
+        summary = agent.info.execution_summary
         assert summary["overall"] is None
         assert summary["sample_size_sufficient"] is False
 
@@ -292,6 +310,8 @@ class TestRecentActionsTenantIsolation:
 class TestAgentMemoryTenantIsolation:
     """Per-tenant key-value memory on a singleton AgentMemory instance."""
 
+    async def test_set_and_get_isolated_between_tenants(self, mem_id):
+        memory = AgentMemory(mem_id)
 
         set_tenant_id("tenant-a")
         await memory.set("active_alerts", ["alert-a-1", "alert-a-2"])
@@ -305,6 +325,8 @@ class TestAgentMemoryTenantIsolation:
         set_tenant_id("tenant-b")
         assert memory.get("active_alerts") == ["alert-b-1"]
 
+    async def test_get_returns_default_for_other_tenants_data(self, mem_id):
+        memory = AgentMemory(mem_id)
 
         set_tenant_id("tenant-a")
         await memory.set("latest_report", {"compliance_pct": 99.9})
@@ -313,6 +335,8 @@ class TestAgentMemoryTenantIsolation:
         assert memory.get("latest_report") is None
         assert memory.get("latest_report", "fallback") == "fallback"
 
+    async def test_append_to_list_isolated_between_tenants(self, mem_id):
+        memory = AgentMemory(mem_id)
 
         set_tenant_id("tenant-a")
         await memory.append_to_list("incidents", {"id": "inc-a"})
@@ -327,6 +351,8 @@ class TestAgentMemoryTenantIsolation:
         set_tenant_id("tenant-b")
         assert memory.get("incidents") == [{"id": "inc-b"}]
 
+    async def test_items_returns_only_current_tenant(self, mem_id):
+        memory = AgentMemory(mem_id)
 
         set_tenant_id("tenant-a")
         await memory.set("k1", "va1")
@@ -343,6 +369,8 @@ class TestAgentMemoryTenantIsolation:
         items_b = dict(memory.items())
         assert items_b == {"k1": "vb1"}
 
+    async def test_keys_with_prefix_returns_only_current_tenant(self, mem_id):
+        memory = AgentMemory(mem_id)
 
         set_tenant_id("tenant-a")
         await memory.set("perf_svc1", 1)
@@ -360,6 +388,8 @@ class TestAgentMemoryTenantIsolation:
         keys = sorted(memory.keys_with_prefix("perf_"))
         assert keys == ["perf_svc3"]
 
+    async def test_all_keys_returns_only_current_tenant(self, mem_id):
+        memory = AgentMemory(mem_id)
 
         set_tenant_id("tenant-a")
         await memory.set("alert_rules", {})
@@ -374,7 +404,9 @@ class TestAgentMemoryTenantIsolation:
         set_tenant_id("tenant-b")
         assert sorted(memory.all_keys) == ["alert_rules"]
 
+    async def test_set_sync_is_tenant_scoped(self, mem_id):
         """set_sync must namespace by tenant just like async set()."""
+        memory = AgentMemory(mem_id)
 
         set_tenant_id("tenant-a")
         memory.set_sync("threshold_adjustments", {"a": 1})
@@ -388,6 +420,8 @@ class TestAgentMemoryTenantIsolation:
         set_tenant_id("tenant-b")
         assert memory.get("threshold_adjustments") == {"b": 2}
 
+    async def test_default_tenant_isolated_from_named_tenants(self, mem_id):
+        memory = AgentMemory(mem_id)
 
         clear_tenant_id()
         await memory.set("latest_report", {"tenant": "default"})
@@ -401,6 +435,8 @@ class TestAgentMemoryTenantIsolation:
         set_tenant_id("tenant-x")
         assert memory.get("latest_report") == {"tenant": "x"}
 
+    async def test_save_and_load_round_trip_per_tenant(self, mem_id):
+        memory = AgentMemory(mem_id)
 
         set_tenant_id("tenant-a")
         await memory.set("key1", "value-a")
@@ -409,6 +445,8 @@ class TestAgentMemoryTenantIsolation:
         set_tenant_id("tenant-b")
         await memory.set("key1", "value-b")
 
+        # Reload from the database into a fresh instance (a restart)
+        memory2 = AgentMemory(mem_id)
         await memory2.load()
 
         set_tenant_id("tenant-a")
@@ -419,19 +457,32 @@ class TestAgentMemoryTenantIsolation:
         assert memory2.get("key1") == "value-b"
         assert memory2.get("history") is None
 
+    async def test_rows_hold_bare_keys_per_tenant(self, mem_id):
+        """One row per key, per tenant: no `tenant::key` prefix, no other tenants."""
+        from agenttel_server.data.storage import storage
 
+        memory = AgentMemory(mem_id)
         set_tenant_id("tenant-a")
         await memory.set("active_alerts", ["alert-1"])
 
+        assert await storage.load_agent_memory(mem_id) == {"tenant-a": {"active_alerts": ["alert-1"]}}
 
+    async def test_removing_a_tenants_rows_removes_only_that_tenant(self, mem_id):
+        from agenttel_server.data.storage import storage
 
+        memory = AgentMemory(mem_id)
         set_tenant_id("tenant-a")
         await memory.set("k", "value-a")
         set_tenant_id("tenant-b")
         await memory.set("k", "value-b")
 
+        # A tenant deletion (test database only)
+        await storage.db.execute(
+            "DELETE FROM agent_memory WHERE tenant_id = ? AND agent_id = ?", ("tenant-a", mem_id),
+        )
 
         # A fresh process picks up only tenant B's data
+        memory2 = AgentMemory(mem_id)
         await memory2.load()
 
         set_tenant_id("tenant-a")
@@ -439,7 +490,9 @@ class TestAgentMemoryTenantIsolation:
         set_tenant_id("tenant-b")
         assert memory2.get("k") == "value-b"
 
+    async def test_per_tenant_locks_are_independent(self, mem_id):
         """Two tenants get distinct asyncio.Locks — no cross-tenant contention."""
+        memory = AgentMemory(mem_id)
         set_tenant_id("tenant-a")
         await memory.set("k", 1)
         set_tenant_id("tenant-b")
@@ -450,12 +503,14 @@ class TestAgentMemoryTenantIsolation:
         assert lock_a is not lock_b
 
     async def test_concurrent_writes_from_different_tenants_dont_collide(
+        self, mem_id,
     ):
         """Two concurrent writes under different tenant contexts must not lose data.
 
         ``asyncio.create_task`` copies the calling context, so each task's
         ``set_tenant_id`` is isolated from the sibling.
         """
+        memory = AgentMemory(mem_id)
 
         async def writer(tenant: str, value: str) -> None:
             set_tenant_id(tenant)
@@ -471,6 +526,8 @@ class TestAgentMemoryTenantIsolation:
         set_tenant_id("tenant-b")
         assert memory.get("shared_key") == "value-b"
 
+    async def test_switching_tenant_mid_flow_is_respected(self, mem_id):
+        memory = AgentMemory(mem_id)
 
         set_tenant_id("tenant-a")
         await memory.set("k", 1)

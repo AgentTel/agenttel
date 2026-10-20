@@ -383,8 +383,8 @@ async def get_status_history(
 
     period_days = VALID_PERIODS[period]
     # Fetch historical SLI data points from memory
-    from agenttel_server.agents.memory import AgentMemory
-    memory = AgentMemory("slo-agent")
+    from agenttel_server.agents.memory import memory_for
+    memory = await memory_for("slo-agent")
     history_key = f"baseline_history_{slo.service_name}||{slo.operation_name or ''}"
     sli_data = memory.get(history_key, [])
     if not isinstance(sli_data, list):
@@ -424,8 +424,8 @@ async def patch_slo_target(
     previous_target = slo.target
 
     # Get burn history for impact forecast
-    from agenttel_server.agents.memory import AgentMemory
-    memory = AgentMemory("slo-agent")
+    from agenttel_server.agents.memory import memory_for
+    memory = await memory_for("slo-agent")
     burn_history = memory.get(f"burn_history_{slo.id}", [])
     if not isinstance(burn_history, list):
         burn_history = []
@@ -544,8 +544,8 @@ async def create_correction_window(
     # Recalculate budget excluding correction windows
     metrics = await storage.get_metrics(slo.service_name, slo.operation_name or "")
     if metrics:
-        from agenttel_server.agents.memory import AgentMemory
-        memory = AgentMemory("slo-agent")
+        from agenttel_server.agents.memory import memory_for
+        memory = await memory_for("slo-agent")
         burn_history = memory.get(f"burn_history_{slo.id}", [])
         if not isinstance(burn_history, list):
             burn_history = []

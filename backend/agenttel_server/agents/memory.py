@@ -1,12 +1,21 @@
-"""Agent memory — per-tenant persistent state.
+"""Agent memory — per-tenant persistent state, stored in Postgres.
 
-Layout: ``data/agent_memory/{tenant_id}/{agent_id}.json`` — one file per
-``(tenant, agent)`` pair, bare keys inside.  The tenant boundary is the
-filesystem boundary, which makes tenant deletion (``rm -rf``), backup,
-export, quota, and per-tenant encryption-at-rest natural FS operations.
+    agent code ── get(key) ──────────────▶ in-process copy of the tenant's keys
+               ── set / append_to_list ──▶ in-process copy + upsert into agent_memory
+    startup ───── import_legacy_files() ─▶ old data/agent_memory/*.json, once
+    startup ───── load() ────────────────▶ every tenant's keys for the agent
+
+One row per (tenant, agent, key) in ``agent_memory``. ``get`` stays sync, so
+it reads the in-process copy: agents load all tenants at startup, and every
+async call loads the current tenant first if it hasn't been. Writes go
+through to the database, so memory survives restarts and is in backups.
 
 Each public method reads ``get_tenant_id()`` from the request/loop context
-and operates on that tenant's per-tenant store only.
+and operates on that tenant's keys only.
+
+API routes and tools don't construct their own ``AgentMemory``: they use
+``memory_for(agent_id)``, the registered agent's memory loaded for the
+caller's tenant.
 """
 
 from __future__ import annotations
@@ -19,6 +28,8 @@ from pathlib import Path
 
 logger = logging.getLogger(__name__)
 
+# Where agents kept memory before it moved to the database; read once by
+# import_legacy_files().
 MEMORY_DIR = Path("data/agent_memory")
 
 
@@ -28,26 +39,25 @@ def _current_tenant() -> str:
     return get_tenant_id()
 
 
-class AgentMemory:
-    """Persistent key-value memory for a single agent, partitioned per tenant.
+def _storage():
+    from agenttel_server.data.storage import storage
 
-    MVP: JSON files on disk.  Production: database-backed.
-    """
+    return storage
+
+
+class AgentMemory:
+    """Persistent key-value memory for a single agent, partitioned per tenant."""
 
     def __init__(self, agent_id: str) -> None:
         self.agent_id = agent_id
-        # Per-tenant in-memory stores. A tenant's entry is created lazily on
-        # first read or write under that tenant's context.
+        # Per-tenant in-process copies of the stored keys.
         self._stores: dict[str, dict[str, object]] = {}
+        # Tenants whose keys have been read from the database in this process.
+        self._loaded: set[str] = set()
+        # Keys written with set_sync and not yet saved, per tenant.
+        self._dirty: dict[str, set[str]] = {}
         # Per-tenant locks so writes for tenant A never block tenant B's writes.
         self._locks: dict[str, asyncio.Lock] = {}
-
-    # ------------------------------------------------------------------
-    # Path / store / lock helpers
-    # ------------------------------------------------------------------
-
-    def _path_for(self, tenant_id: str) -> Path:
-        return MEMORY_DIR / tenant_id / f"{self.agent_id}.json"
 
     def _store_for(self, tenant_id: str) -> dict[str, object]:
         return self._stores.setdefault(tenant_id, {})
@@ -60,40 +70,38 @@ class AgentMemory:
         return lock
 
     # ------------------------------------------------------------------
-    # Persistence
+    # Loading and saving
     # ------------------------------------------------------------------
 
     async def load(self) -> None:
-        """Eagerly load every tenant's file for this agent.
+        """Read every tenant's keys for this agent (startup, or to simulate one)."""
+        stored = await _storage().load_agent_memory(self.agent_id)
+        self._stores = stored
+        self._loaded = set(stored)
+        self._dirty = {}
+        logger.debug("Loaded memory for %s (%d tenants)", self.agent_id, len(stored))
 
-        Walks ``data/agent_memory/*/`` looking for ``{agent_id}.json``.
-        Production code never calls this — agents accumulate state lazily
-        via writes during cycles.  Tests use it to simulate a restart.
-        """
-        if not MEMORY_DIR.exists():
+    async def ensure_loaded(self) -> None:
+        """Read the current tenant's keys if this process hasn't yet."""
+        tid = _current_tenant()
+        if tid in self._loaded:
             return
-
-        for tenant_dir in await asyncio.to_thread(_list_subdirs, MEMORY_DIR):
-            path = tenant_dir / f"{self.agent_id}.json"
-            if not path.exists():
-                continue
-            content = await asyncio.to_thread(path.read_text)
-            self._stores[tenant_dir.name] = json.loads(content)
-            logger.debug(
-                "Loaded memory for %s/%s (%d keys)",
-                tenant_dir.name, self.agent_id, len(self._stores[tenant_dir.name]),
-            )
+        async with self._lock_for(tid):
+            if tid in self._loaded:
+                return
+            stored = await _storage().load_agent_memory(self.agent_id, tenant_id=tid)
+            # Keys written before the load (set_sync) win over stored ones.
+            self._stores[tid] = {**stored.get(tid, {}), **self._stores.get(tid, {})}
+            self._loaded.add(tid)
 
     async def save(self) -> None:
-        """Persist every currently-loaded tenant's store to disk."""
-        for tenant_id in list(self._stores.keys()):
-            await self._save_tenant(tenant_id)
-
-    async def _save_tenant(self, tenant_id: str) -> None:
-        path = self._path_for(tenant_id)
-        await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
-        content = json.dumps(self._stores[tenant_id], default=str, indent=2)
-        await asyncio.to_thread(path.write_text, content)
+        """Write keys changed with ``set_sync`` (other writes are already saved)."""
+        for tenant_id, keys in list(self._dirty.items()):
+            store = self._stores.get(tenant_id, {})
+            items = {k: store[k] for k in keys if k in store}
+            if items:
+                await _storage().save_agent_memory(tenant_id, self.agent_id, items)
+        self._dirty = {}
 
     # ------------------------------------------------------------------
     # Tenant-scoped key-value API (each method operates on the calling
@@ -110,15 +118,22 @@ class AgentMemory:
             return copy.copy(val)
         return val
 
+    async def aget(self, key: str, default: object = None) -> object:
+        """``get`` after making sure the current tenant is loaded (for API paths)."""
+        await self.ensure_loaded()
+        return self.get(key, default)
+
     async def set(self, key: str, value: object) -> None:
+        await self.ensure_loaded()
         tid = _current_tenant()
         async with self._lock_for(tid):
             self._store_for(tid)[key] = value
-            await self._save_tenant(tid)
+            await _storage().save_agent_memory(tid, self.agent_id, {key: value})
 
     async def append_to_list(
         self, key: str, value: object, max_items: int = 100,
     ) -> None:
+        await self.ensure_loaded()
         tid = _current_tenant()
         async with self._lock_for(tid):
             store = self._store_for(tid)
@@ -129,7 +144,7 @@ class AgentMemory:
             if len(lst) > max_items:
                 lst = lst[-max_items:]
             store[key] = lst
-            await self._save_tenant(tid)
+            await _storage().save_agent_memory(tid, self.agent_id, {key: lst})
 
     def items(self):
         """Return current-tenant ``(key, value)`` pairs."""
@@ -144,24 +159,79 @@ class AgentMemory:
         ]
 
     def set_sync(self, key: str, value: object) -> None:
-        """Synchronous in-memory write (NOT persisted until save())."""
-        self._store_for(_current_tenant())[key] = value
+        """Synchronous in-process write, saved by the next ``save()``."""
+        tid = _current_tenant()
+        self._store_for(tid)[key] = value
+        self._dirty.setdefault(tid, set()).add(key)
 
     @property
     def all_keys(self) -> list[str]:
         return list(self._stores.get(_current_tenant(), {}).keys())
 
 
-def _list_subdirs(path: Path) -> list[Path]:
-    """List immediate subdirectories of ``path`` (sync, runs in thread)."""
-    return [p for p in path.iterdir() if p.is_dir()]
+async def memory_for(agent_id: str) -> AgentMemory:
+    """The registered agent's memory, loaded for the caller's tenant.
+
+    API routes and tools use this rather than constructing an AgentMemory, so
+    they read what the agent wrote. An agent that isn't registered gets a
+    fresh instance over the same rows.
+    """
+    from agenttel_server.agents.registry import agent_registry
+
+    memory = getattr(agent_registry.get(agent_id), "memory", None)
+    if memory is None:
+        memory = AgentMemory(agent_id)
+    if hasattr(memory, "ensure_loaded"):
+        await memory.ensure_loaded()
+    return memory
+
+
+async def load_registered_memories(memory_dir: Path | None = None) -> None:
+    """Startup: import the old memory files once, then read every registered
+    agent's keys for all tenants, so sync ``get`` sees them from the first run."""
+    from agenttel_server.agents.registry import agent_registry
+
+    await import_legacy_files(memory_dir)
+    for info in agent_registry.list_all():
+        memory = getattr(agent_registry.get(info.id), "memory", None)
+        if isinstance(memory, AgentMemory):
+            await memory.load()
+
+
+async def import_legacy_files(memory_dir: Path | None = None) -> int:
+    """Copy memory from the old JSON files into the database, once.
+
+    ``{memory_dir}/{tenant}/{agent}.json`` files are imported without
+    overwriting keys already in the table, then renamed ``*.json.imported``.
+    Runs at startup under an advisory lock, so workers starting together
+    import each file once. Returns the number of keys imported.
+    """
+    memory_dir = memory_dir or MEMORY_DIR
+    if not await asyncio.to_thread(memory_dir.exists):
+        return 0
+    storage = _storage()
+    imported = 0
+    async with storage.agent_memory_import_lock():
+        for path in await asyncio.to_thread(lambda: sorted(memory_dir.glob("*/*.json"))):
+            tenant_id, agent_id = path.parent.name, path.stem
+            try:
+                items = json.loads(await asyncio.to_thread(path.read_text))
+            except (OSError, ValueError):
+                logger.warning("Skipping unreadable agent memory file %s", path)
+                continue
+            if isinstance(items, dict) and items:
+                imported += await storage.import_agent_memory(tenant_id, agent_id, items)
+            await asyncio.to_thread(path.rename, path.with_name(path.name + ".imported"))
+    if imported:
+        logger.info("Imported %d agent memory keys from %s", imported, memory_dir)
+    return imported
 
 
 def create_agent_memory(agent_id: str) -> AgentMemory:
     """Create the best available AgentMemory implementation.
 
-    Returns a RedisAgentMemory when Redis is connected, otherwise falls back
-    to the file-based AgentMemory.
+    Returns a RedisAgentMemory when Redis is connected, otherwise the
+    Postgres-backed AgentMemory.
     """
     from agenttel_server.platform.redis_client import redis_client
 
