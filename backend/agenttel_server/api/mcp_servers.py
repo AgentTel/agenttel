@@ -11,20 +11,27 @@ from __future__ import annotations
 import logging
 from typing import Any
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 
+from agenttel_server.auth.dependencies import require_role
+from agenttel_server.auth.models import Role
 from agenttel_server.mcp.external_agent import external_agent_connector
 from agenttel_server.mcp.models import (
     ExternalMcpServer,
     ExternalMcpServerCreate,
     ExternalMcpServerResponse,
 )
+from agenttel_server.platform.context import get_tenant_id
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/mcp/servers", tags=["mcp-servers"])
 
 
-@router.post("", response_model=dict[str, Any])
+# Registering a server makes the backend connect to its URL with its token: admins only.
+_admin = [Depends(require_role(Role.ADMIN))]
+
+
+@router.post("", response_model=dict[str, Any], dependencies=_admin)
 async def register_external_server(body: ExternalMcpServerCreate) -> dict[str, Any]:
     """Register an external MCP server and discover its tools."""
     existing = external_agent_connector.get_server(body.name)
@@ -37,7 +44,7 @@ async def register_external_server(body: ExternalMcpServerCreate) -> dict[str, A
         name=body.name,
         url=body.url,
         auth_token=body.auth_token,
-        tenant_id="default",  # MVP: from auth context in production
+        tenant_id=get_tenant_id(),
     )
 
     try:
@@ -80,7 +87,7 @@ async def list_external_servers() -> dict[str, Any]:
     }
 
 
-@router.delete("/{name}", response_model=dict[str, Any])
+@router.delete("/{name}", response_model=dict[str, Any], dependencies=_admin)
 async def remove_external_server(name: str) -> dict[str, Any]:
     """Remove an external MCP server and unregister its tools."""
     server = external_agent_connector.get_server(name)
@@ -96,7 +103,7 @@ async def remove_external_server(name: str) -> dict[str, Any]:
     }
 
 
-@router.post("/{name}/rediscover", response_model=dict[str, Any])
+@router.post("/{name}/rediscover", response_model=dict[str, Any], dependencies=_admin)
 async def rediscover_tools(name: str) -> dict[str, Any]:
     """Re-discover tools from an external MCP server."""
     try:
