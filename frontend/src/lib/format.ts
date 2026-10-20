@@ -19,6 +19,13 @@ export function localInputToIso(value: string): string | null {
   return Number.isNaN(date.getTime()) ? null : date.toISOString()
 }
 
+/** An SLO target as people read it: "99.90%" for availability, "300 ms" for latency. */
+export function formatSloTarget(sloType: string, target: number): string {
+  if (sloType === 'availability') return `${(target * 100).toFixed(2)}%`
+  // Latency thresholds read better as whole milliseconds.
+  return `${target % 1 === 0 ? target.toFixed(0) : target.toFixed(1)} ms`
+}
+
 /** Absolute timestamp: "Mar 24, 2:15 PM" */
 export function formatTimestamp(iso: string): string {
   return dayjs(iso).format('MMM D, h:mm A')

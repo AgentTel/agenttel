@@ -5,6 +5,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { api } from '../api/client'
+import { formatSloTarget } from '../lib/format'
 import type {
   CorrectionWindowCreateBody,
   CorrectionWindowInfo,
@@ -45,14 +46,17 @@ export function useCreateCorrectionWindow(sloId: string) {
   })
 }
 
-export function useEditSloTarget(sloId: string) {
+export function useEditSloTarget() {
   const queryClient = useQueryClient()
-  return useMutation<TargetEditResponse, Error, SloTargetUpdateBody>({
-    mutationFn: (body) => api.patchSloTarget(sloId, body),
+  return useMutation<TargetEditResponse, Error, { sloId: string; body: SloTargetUpdateBody }>({
+    mutationFn: ({ sloId, body }) => api.patchSloTarget(sloId, body),
     onSuccess: (data) => {
-      toast.success(`Target updated to ${(data.slo.target * 100).toFixed(2)}%`)
-      queryClient.invalidateQueries({ queryKey: ['slos'] })
-      queryClient.invalidateQueries({ queryKey: ['agent-insights'] })
+      const type = data.slo.slo_type
+      toast.success(`Target updated: ${formatSloTarget(type, data.previous_target)} → ${formatSloTarget(type, data.slo.target)}`)
+      // Every list and detail that shows the target or its budget.
+      for (const key of ['slos', 'slos-paginated', 'agent-insights', 'slo-budget']) {
+        queryClient.invalidateQueries({ queryKey: [key] })
+      }
     },
     onError: (err: Error) => toast.error(`Failed to update target: ${err.message}`),
   })
