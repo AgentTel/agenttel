@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from enum import Enum
 
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, Field
 
 
 class SloType(str, Enum):
@@ -106,8 +106,9 @@ class CorrectionWindow(BaseModel):
 
 
 class CorrectionWindowCreate(BaseModel):
-    start: datetime
-    end: datetime
+    # With a timezone: a bare local time can't be compared with stored UTC times.
+    start: AwareDatetime
+    end: AwareDatetime
     reason: str = Field(..., min_length=3, max_length=500)
 
 
