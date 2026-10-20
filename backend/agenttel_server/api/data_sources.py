@@ -75,14 +75,9 @@ async def list_data_sources() -> dict:
 
 @router.get("/api/data-sources/keys/{key_id}/usage", tags=["data-sources"], response_model=DataSourceUsageResponse)
 async def get_key_usage(key_id: str) -> dict:
-    """Get usage statistics for an ingestion key.
-
-    Returns span/metric/log counts for the last 24h, 7d, and 30d windows.
-    """
-    usage = await storage.get_ingest_key_usage(key_id)
-    if usage is None:
-        raise HTTPException(status_code=404, detail="Key not found")
-    return {"data": usage, "error": None}
+    """Usage per ingestion key isn't tracked: ingest counts usage per tenant
+    (``ingest_usage``). Answer that plainly rather than invent numbers."""
+    raise HTTPException(status_code=501, detail="Per-key usage isn't tracked yet; usage is counted per tenant")
 
 
 @router.post("/api/data-sources/keys/{key_id}/rotate", tags=["data-sources"], response_model=DataSourceRotateResponse)
