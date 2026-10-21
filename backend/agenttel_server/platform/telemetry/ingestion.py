@@ -31,6 +31,7 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.events import AgentEvent, EventType
 from agenttel_server.models.telemetry import AgentTelAttributes
 from agenttel_server.models.telemetry_store import SpanRecord
+from agenttel_server.platform import prometheus
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.telemetry.error_counters import error_counter_store
 from agenttel_server.platform.telemetry.ingest_events import ingest_events
@@ -125,12 +126,15 @@ class TelemetryIngestion:
             spans, now=datetime.now(timezone.utc), raw_retention_days=settings.retention_raw_days,
         )
         outcome = IngestOutcome(rejected=built.rejected, truncated=built.truncated)
+        prometheus.INGEST_SPANS.labels("rejected").inc(built.rejected)
+        prometheus.INGEST_SPANS.labels("truncated").inc(built.truncated)
         if built.invalid_weights:
             logger.debug("%d spans had unusable sampling data; counted with weight 1", built.invalid_weights)
         if not built.records:
             return outcome
         known, unreadable = await self._known_operations(tenant_id, {r.service_name for r in built.records})
         outcome.renamed = apply_operation_cap(built.records, known, settings.max_operations_per_service)
+        prometheus.INGEST_SPANS.labels("renamed").inc(outcome.renamed)
         for (service_name, names) in known.items():
             if service_name in unreadable:
                 continue  # Postgres didn't answer: read the real names on the next request
@@ -149,6 +153,7 @@ class TelemetryIngestion:
             tenant_id, built.records, dedup_token=dedup_token(tenant_id, built.records),
         )
         outcome.accepted = len(built.records)
+        prometheus.INGEST_SPANS.labels("accepted").inc(outcome.accepted)
 
         for record in built.records:
             _update_streaming(record, tenant_id)

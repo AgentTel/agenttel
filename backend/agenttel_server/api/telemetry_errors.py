@@ -1,13 +1,17 @@
-"""HTTP answers for telemetry store errors, in one place so no route handles them itself.
+"""HTTP answers for telemetry errors, in one place so no route handles them itself.
 
     TelemetryStoreUnavailableError ──▶ 503, with Retry-After on ingest routes (exporters retry)
     TelemetryQueryLimitError ────────▶ 422 (the query was too expensive; narrow it)
     TelemetryRequestError ───────────▶ 400 (over a limit, or a bad range)
+    an ingest body that fails validation ──▶ 400, as OTLP/HTTP requires (not retried);
+                                             FastAPI's 422 on every other route
 """
 
 from __future__ import annotations
 
 from fastapi import FastAPI, Request
+from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
 from agenttel_server.middleware.load_shedding import INGEST_PATH_PREFIXES
@@ -40,7 +44,17 @@ async def _bad_request(request: Request, exc: Exception) -> JSONResponse:
     return _error(400, str(exc))
 
 
+async def _invalid_body(request: Request, exc: RequestValidationError) -> JSONResponse:
+    if not request.url.path.startswith(INGEST_PATH_PREFIXES):
+        return await request_validation_exception_handler(request, exc)
+    errors = exc.errors()
+    first = errors[0] if errors else {}
+    where = ".".join(str(part) for part in first.get("loc", ()))
+    return _error(400, f"Invalid request body: {first.get('msg', 'unreadable')} ({where})")
+
+
 def register_telemetry_error_handlers(app: FastAPI) -> None:
     app.add_exception_handler(TelemetryStoreUnavailableError, _unavailable)
     app.add_exception_handler(TelemetryQueryLimitError, _query_limit)
     app.add_exception_handler(TelemetryRequestError, _bad_request)
+    app.add_exception_handler(RequestValidationError, _invalid_body)
