@@ -1,8 +1,10 @@
-"""End-to-end regression for the SLO p99 streaming pipeline (issue #58).
+"""End-to-end regression for issue #58: real latency must reach the SLO agent.
 
 Simulates the bug scenario: 4-second sustained latency with an SDK that
-keeps reporting a stale 50ms baseline. Verifies the new streaming pipeline
-surfaces the real p99, and the SLO Agent fires a critical burn_rate_alert.
+keeps reporting a stale 50ms baseline. The streaming pipeline surfaces the
+real p99 in the operation metrics, and the SLO agent, which reads p99 from
+the telemetry store's histograms (runtime PR b2), fires a critical
+burn_rate_alert from the ingested spans alone: no seeded history.
 """
 
 from __future__ import annotations
@@ -89,21 +91,8 @@ async def test_sustained_latency_injection_fires_critical_alert(_redis_ready) ->
     slo = _build_slo(tenant_id, "test-slo-p99-e2e")
     await storage.save_slo(slo)
 
-    # Seed burn_history to satisfy the multi-window AND-check. T5's backfill
-    # also handles this in production, but we seed directly so the test
-    # doesn't depend on backfill running.
     agent = SloAgent()
     now = datetime.now(timezone.utc)
-    history = [
-        {
-            "burn_rate": 20.0,
-            "budget_remaining": 0.5,
-            "timestamp": (now - timedelta(minutes=60 - i)).isoformat(),
-        }
-        for i in range(60)
-    ]
-    await agent.memory.set(f"burn_history_{slo.id}", history)
-    await agent.memory.set(f"burn_history_backfilled_{slo.id}", True)
 
     # Inject the latency spike — 100 spans @ 4000ms with stale SDK baseline.
     spans = [_spike_span(4000.0, now.isoformat()) for _ in range(100)]
@@ -139,59 +128,24 @@ async def test_sustained_latency_injection_fires_critical_alert(_redis_ready) ->
 
 
 @pytest.mark.asyncio
-async def test_without_streaming_p99_alert_does_not_fire(monkeypatch) -> None:
-    """Negative: disabling the streaming flag reproduces the original #58 bug.
-
-    With slo_streaming_p99_enabled=False the ingest path skips the sketch,
-    no computed_latency_p99_ms is written, compute_budget falls back to
-    the stale SDK 50ms baseline, and the multi-window AND-check sees
-    burn_rate ≈ 0.91 — well below the 14.4x critical threshold.
-    """
+async def test_budget_reads_real_latency_even_without_streaming_p99(monkeypatch) -> None:
+    """With the streaming flag off the operation metrics only have the SDK's
+    stale 50ms, but budgets come from the spans themselves: the alert fires."""
     from agenttel_server.config import settings
 
     monkeypatch.setattr(settings, "slo_streaming_p99_enabled", False)
-
-    tenant_id = get_tenant_id()
-    slo = _build_slo(tenant_id, "test-slo-p99-e2e-disabled")
+    slo = _build_slo(get_tenant_id(), "test-slo-p99-e2e-disabled")
     await storage.save_slo(slo)
 
-    agent = SloAgent()
-    # Backfill burn_history so the AND-check isn't blocked by empty history;
-    # we want the test to prove the SDK-stale path produces low burn_rate.
     now = datetime.now(timezone.utc)
-    history = [
-        {
-            "burn_rate": 0.5,
-            "budget_remaining": 1.0,
-            "timestamp": (now - timedelta(minutes=60 - i)).isoformat(),
-        }
-        for i in range(60)
-    ]
-    await agent.memory.set(f"burn_history_{slo.id}", history)
-    await agent.memory.set(f"burn_history_backfilled_{slo.id}", True)
-
-    spans = [_spike_span(4000.0, now.isoformat()) for _ in range(100)]
-    await telemetry_ingestion.ingest_spans(spans)
-    # Aggregator must NOT find any sketches because the flag is off.
+    await telemetry_ingestion.ingest_spans([_spike_span(4000.0, now.isoformat()) for _ in range(100)])
     assert sketch_store.total_count() == 0
 
-    metrics = await storage.get_metrics("inventory-service", "GET /api/inventory")
-    assert metrics is not None
-    # No computed metric written.
-    assert metrics.get("computed_latency_p99_ms", 0) == 0
-    # SDK p99 is still the stale baseline.
-    assert metrics.get("latency_p99_ms", 0) == 50.0
-
-    observations = await agent.observe()
-    analysis = await agent.reason(observations)
-    actions = await agent.decide(analysis)
+    agent = SloAgent()
+    actions = await agent.decide(await agent.reason(await agent.observe()))
 
     critical_alerts = [
         a for a in actions
-        if a.action_type == "burn_rate_alert"
-        and a.params.get("severity") == "critical"
+        if a.action_type == "burn_rate_alert" and a.params.get("severity") == "critical"
     ]
-    assert len(critical_alerts) == 0, (
-        "With streaming disabled, the SDK-stale path must not trigger a "
-        f"critical alert. Got: {critical_alerts}"
-    )
+    assert len(critical_alerts) == 1

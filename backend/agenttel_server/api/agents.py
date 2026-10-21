@@ -186,6 +186,25 @@ async def get_agent(agent_id: str) -> dict:
     return {"data": agent.info.model_dump(), "error": None}
 
 
+
+SPARKLINE_HOURS = 24
+
+
+async def _burn_sparklines(slos: list) -> dict[str, list[dict]]:
+    """Each SLO's hourly burn rate and rolling budget over the last day, from
+    the telemetry store. Empty when the store can't answer (no line, not zero)."""
+    from agenttel_server.platform.context import get_tenant_id
+    from agenttel_server.platform.slo.reads import budget_series
+    from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
+
+    if not slos:
+        return {}
+    try:
+        series = await budget_series(get_tenant_id(), slos, datetime.now(timezone.utc), SPARKLINE_HOURS)
+    except TelemetryStoreUnavailableError:
+        return {}
+    return {slo_id: points for slo_id, points in series.items() if points}
+
 @router.get(
     "/{agent_id}/insights",
     response_model=dict,
@@ -315,9 +334,11 @@ async def _slo_agent_insights(agent: object) -> dict:
             "budget_remaining": budget.budget_remaining if budget else 1.0,
             "burn_rate": budget.burn_rate if budget else 0.0,
             "budget_minutes_remaining": budget.budget_minutes_remaining if budget else 0.0,
+            # No saved budget yet, or nothing served in the window: "No data", not a full budget.
+            "has_data": bool(budget and budget.has_data),
         }
         budget_list.append(entry)
-        if budget and budget.budget_remaining < 0.2:
+        if budget and budget.has_data and budget.budget_remaining < 0.2:
             budgets_at_risk += 1
 
     # 4) Summary
@@ -337,7 +358,6 @@ async def _slo_agent_insights(agent: object) -> dict:
 
     # 5) Memory-backed insights (alerts, sparklines, recommendations, etc.)
     alerts: list = []
-    burn_sparklines: dict[str, list[dict]] = {}
     recommendations: list = []
     incident_correlations: list = []
     latest_report = None
@@ -350,18 +370,8 @@ async def _slo_agent_insights(agent: object) -> dict:
         latest_report = agent.memory.get("latest_report")
         report_history = agent.memory.get("report_history", []) or []
 
-        # Build burn sparklines: last 200 readings per SLO
-        for slo in all_slos:
-            history = agent.memory.get(f"burn_history_{slo.id}", [])
-            if isinstance(history, list) and history:
-                burn_sparklines[slo.id] = [
-                    {
-                        "burn_rate": entry.get("burn_rate"),
-                        "budget_remaining": entry.get("budget_remaining"),
-                        "timestamp": entry.get("timestamp"),
-                    }
-                    for entry in history[-200:]
-                ]
+    # Burn sparklines: the last 24 hours in 15-minute buckets, per SLO
+    burn_sparklines = await _burn_sparklines(all_slos)
 
     result = {
         "agent": agent.info.model_dump(),
@@ -882,7 +892,6 @@ async def get_slo_agent_insights(
     category: str | None = None,
     service_name: str | None = None,
 ) -> dict:
-    from agenttel_server.agents.memory import memory_for
     from agenttel_server.agents.slo.baselines import (
         analyze_baseline_shifts,
         detect_growth_trend,
@@ -896,23 +905,40 @@ async def get_slo_agent_insights(
         SloInsightsResponse,
         TargetAdjustmentInsight,
     )
+    from agenttel_server.models.telemetry_store import OperationKey
+    from agenttel_server.platform.context import get_tenant_id
+    from agenttel_server.platform.slo.reads import baseline_histories
+    from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
 
-    memory = await memory_for("slo-agent")
-
-    # Build insights from agent memory
+    # Insights from 14 days of hourly SLI readings per operation
     target_adjustments: list[TargetAdjustmentInsight] = []
     seasonal_patterns: list[SeasonalPatternInsight] = []
     growth_trends: list[GrowthTrendInsight] = []
     baseline_shifts: list[BaselineShiftInsight] = []
 
-    # Get baseline shifts
-    raw_shifts = analyze_baseline_shifts(memory)
-    for shift in raw_shifts:
-        svc = shift.get("service", "")
-        if service_name and svc != service_name:
+    from agenttel_server.data.query import query_engine
+    try:
+        services = await query_engine.list_services()
+    except Exception:
+        services = []
+    keys: list[OperationKey] = []
+    for svc in services:
+        if service_name and svc.name != service_name:
             continue
+        try:
+            ops = await query_engine.get_operations(svc.name)
+        except Exception:
+            ops = []
+        keys.extend(OperationKey(svc.name, (op.name if hasattr(op, "name") else str(op)) or None) for op in ops)
+    try:
+        histories = await baseline_histories(get_tenant_id(), keys, datetime.now(timezone.utc)) if keys else {}
+    except TelemetryStoreUnavailableError:
+        histories = {}
+
+    raw_shifts = analyze_baseline_shifts({(k.service_name, k.operation_name): h for k, h in histories.items()})
+    for shift in raw_shifts:
         baseline_shifts.append(BaselineShiftInsight(
-            service=svc,
+            service=shift.get("service", ""),
             operation=shift.get("operation", ""),
             metric=shift.get("metric", ""),
             previous_avg=float(shift.get("previous_avg", 0)),
@@ -923,56 +949,38 @@ async def get_slo_agent_insights(
             detected_at=datetime.now(timezone.utc),
         ))
 
-    # Scan services for growth/seasonal patterns
-    services = await storage.list_services() if hasattr(storage, "list_services") else []
-    from agenttel_server.data.query import query_engine
-    try:
-        services = await query_engine.list_services()
-    except Exception:
-        services = []
-
-    for svc in services:
-        if service_name and svc.name != service_name:
+    for key, history in histories.items():
+        if len(history) < 10:
             continue
-        try:
-            ops = await query_engine.get_operations(svc.name)
-        except Exception:
-            ops = []
-        for op in ops:
-            op_name = op.name if hasattr(op, "name") else str(op)
-            key = f"baseline_history_{svc.name}||{op_name}"
-            history = memory.get(key, [])
-            if not isinstance(history, list) or len(history) < 10:
-                continue
+        op_name = key.operation_name or ""
+        clean = exclude_incident_windows(history, [])
+        trend = detect_growth_trend(clean)
+        if trend.get("is_growing"):
+            growth_trends.append(GrowthTrendInsight(
+                service=key.service_name,
+                operation=op_name,
+                is_growing=True,
+                growth_rate_pct_monthly=float(trend.get("growth_rate_pct_monthly", 0)),
+                current_throughput_rpm=float(trend.get("current_throughput_rpm", 0)),
+                projected_throughput_rpm_30d=float(trend.get("projected_throughput_rpm_30d", 0)),
+                latency_trend_ms_per_week=trend.get("latency_trend_ms_per_week"),
+                impact_description=str(trend.get("impact_description", "")),
+                confidence=float(trend.get("confidence", 0.5)),
+            ))
 
-            clean = exclude_incident_windows(history, [])
-            trend = detect_growth_trend(clean)
-            if trend.get("is_growing"):
-                growth_trends.append(GrowthTrendInsight(
-                    service=svc.name,
-                    operation=op_name,
-                    is_growing=True,
-                    growth_rate_pct_monthly=float(trend.get("growth_rate_pct_monthly", 0)),
-                    current_throughput_rpm=float(trend.get("current_throughput_rpm", 0)),
-                    projected_throughput_rpm_30d=float(trend.get("projected_throughput_rpm_30d", 0)),
-                    latency_trend_ms_per_week=trend.get("latency_trend_ms_per_week"),
-                    impact_description=str(trend.get("impact_description", "")),
-                    confidence=float(trend.get("confidence", 0.5)),
-                ))
-
-            seasonal = detect_seasonal_patterns(clean)
-            if seasonal.get("has_daily_pattern") or seasonal.get("has_weekly_pattern"):
-                seasonal_patterns.append(SeasonalPatternInsight(
-                    service=svc.name,
-                    operation=op_name,
-                    has_daily_pattern=bool(seasonal.get("has_daily_pattern")),
-                    has_weekly_pattern=bool(seasonal.get("has_weekly_pattern")),
-                    daily_peak_hours_utc=seasonal.get("daily_peak_hours_utc"),
-                    peak_error_rate_multiplier=seasonal.get("peak_error_rate_multiplier"),
-                    impact_description=str(seasonal.get("impact_description", "")),
-                    suggested_action=str(seasonal.get("suggested_action", "")),
-                    reasoning=str(seasonal.get("reasoning", "")),
-                ))
+        seasonal = detect_seasonal_patterns(clean)
+        if seasonal.get("has_daily_pattern") or seasonal.get("has_weekly_pattern"):
+            seasonal_patterns.append(SeasonalPatternInsight(
+                service=key.service_name,
+                operation=op_name,
+                has_daily_pattern=bool(seasonal.get("has_daily_pattern")),
+                has_weekly_pattern=bool(seasonal.get("has_weekly_pattern")),
+                daily_peak_hours_utc=seasonal.get("daily_peak_hours_utc"),
+                peak_error_rate_multiplier=seasonal.get("peak_error_rate_multiplier"),
+                impact_description=str(seasonal.get("impact_description", "")),
+                suggested_action=str(seasonal.get("suggested_action", "")),
+                reasoning=str(seasonal.get("reasoning", "")),
+            ))
 
     response = SloInsightsResponse(
         target_adjustments=target_adjustments,

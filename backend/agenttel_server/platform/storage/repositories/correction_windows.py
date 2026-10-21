@@ -45,6 +45,16 @@ class CorrectionWindowRepository:
             rows = await cur.fetchall()
         return [_window(r) for r in rows]
 
+    async def list_ending_after(self, db: Any, tenant_id: str, ending_after: datetime) -> list[CorrectionWindow]:
+        """Every SLO's windows ending after a time, oldest first: one query per agent run."""
+        sql = (
+            f"SELECT {_COLUMNS} FROM slo_correction_windows"
+            " WHERE tenant_id = ? AND end_at >= ? ORDER BY start_at"
+        )
+        async with db.execute(sql, [tenant_id, ending_after]) as cur:
+            rows = await cur.fetchall()
+        return [_window(r) for r in rows]
+
     async def overlaps(
         self, db: Any, tenant_id: str, slo_id: str, start: datetime, end: datetime,
     ) -> bool:

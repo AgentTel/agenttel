@@ -1,0 +1,8 @@
+"""SLO maths and reads over the telemetry store's SLI series.
+
+    windows.py  pure maths: burn rate, budget, multiwindow alerts, status
+    reads.py    batched reads: windows, burn series, hourly SLI, baselines
+    measure.py  an SLO's budget and burn alerts as of now
+
+Shared by the SLO and Error Budget agents and the SLO API (runtime spec §5.3).
+"""

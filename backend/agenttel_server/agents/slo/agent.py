@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from ulid import ULID
 
@@ -27,7 +27,6 @@ from agenttel_server.agents.slo.benchmarks import (
     heuristic_latency_target,
     nines_label,
 )
-from agenttel_server.agents.slo.budget import compute_budget, evaluate_multi_window_alerts
 from agenttel_server.agents.slo.correlation import correlate_incidents_with_budgets
 from agenttel_server.agents.slo.handlers import (
     execute_burn_rate_alert,
@@ -58,11 +57,14 @@ from agenttel_server.llm.base import get_provider_for_scope
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.events import AgentEvent, EventType
 from agenttel_server.models.slo import SloDefinition, SloType
+from agenttel_server.models.telemetry_store import OperationKey
 from agenttel_server.platform.actions import has_action_handler
+from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.slo.measure import measure_slos
+from agenttel_server.platform.slo.reads import baseline_histories
+from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
 
 logger = logging.getLogger(__name__)
-
-BURN_HISTORY_BACKFILL_LOOKBACK_HOURS = 72
 
 
 def _optional_float(value: object) -> float | None:
@@ -91,6 +93,8 @@ class SloAgent(BaseAgent):
         coordinator.register_handler(self.id, self.handle_message)
         coordinator.subscribe(self.id, EventType.BUDGET_ZONE_CHANGED, self._on_budget_zone_changed)
         self._cycle_count = 0
+        # Each tenant's hourly SLI readings from the last observe, for reason().
+        self._histories_by_tenant: dict[str, dict[OperationKey, list[dict]]] = {}
 
     def stop(self) -> None:
         """Stop the agent and clean up event subscriptions."""
@@ -110,12 +114,19 @@ class SloAgent(BaseAgent):
     # ------------------------------------------------------------------
 
     async def observe(self) -> dict[str, object]:
-        """Query telemetry for operation baselines and existing SLO budget status."""
+        """Query telemetry for operation baselines and existing SLO budget status.
+
+            operations ──▶ services[] (+ percentile baselines from 14 days of hourly SLI)
+            SLOs ──▶ measure_slos ──▶ budgets[] (+ burn_alerts), saved for the API
+            telemetry store down ──▶ budgets left as last saved, no alerts this run
+        """
         services = await query_engine.list_services()
         if not services:
             return {}
 
         observations: dict[str, object] = {"services": [], "budgets": []}
+        tenant_id = get_tenant_id()
+        now = datetime.now(timezone.utc)
 
         # Parallel metric fetch across all services/operations
         all_metrics = await gather_operation_metrics(
@@ -124,84 +135,62 @@ class SloAgent(BaseAgent):
             get_metrics=query_engine.get_operation_metrics,
         )
 
+        # Hourly readings per operation, for baselines, trends and seasonality.
+        try:
+            histories = await baseline_histories(
+                tenant_id, [OperationKey(e["service"], e["operation"] or None) for e in all_metrics], now,
+            )
+        except TelemetryStoreUnavailableError:
+            logger.warning("Telemetry store unavailable: SLO baselines skipped this run")
+            histories = {}
+        self._histories_by_tenant[tenant_id] = histories
+
         for entry in all_metrics:
             svc_name = entry["service"]
             op_name = entry["operation"]
-            tier = entry["service_tier"]
-
-            # Build enriched observation with percentile baselines
             obs_entry: dict[str, object] = {
                 "service": svc_name,
                 "operation": op_name,
-                "tier": tier,
+                "tier": entry["service_tier"],
                 **{k: v for k, v in entry.items()
                    if k not in ("service", "service_tier", "operation")},
             }
-
-            # Capability 2: Record baseline history for adaptive targets
-            await self.memory.append_to_list(
-                f"baseline_history_{svc_name}||{op_name}",
-                {
-                    "error_rate": entry.get("error_rate", 0),
-                    "latency_p99_ms": entry.get("latency_p99_ms", 0),
-                    "throughput_rpm": entry.get("throughput_rpm", 0),
-                    "timestamp": datetime.now(timezone.utc).isoformat(),
-                },
-                max_items=500,
-            )
-
-            # Enrich with percentile baselines from history
-            history_key = f"baseline_history_{svc_name}||{op_name}"
-            history = self.memory.get(history_key, [])
-            if isinstance(history, list) and len(history) >= 10:
+            history = histories.get(OperationKey(svc_name, op_name or None), [])
+            if len(history) >= 10:
                 percentiles = compute_percentile_baselines(history)
                 if percentiles:
                     obs_entry["percentile_baselines"] = percentiles
-
             observations["services"].append(obs_entry)  # type: ignore[union-attr]
 
-        # Budget tracking for existing SLOs
+        # Budgets and burn alerts for existing SLOs, from the SLI series.
         existing_slos = await storage.list_slos()
-
-        # Issue #58: seed burn_history from computed_latency_p99_ms so the
-        # 1h-long-window AND-check at budget.py:139 can fire within minutes
-        # of process start, not after a full hour of accumulated samples.
-        await self._backfill_burn_history(existing_slos)
+        try:
+            statuses = await measure_slos(tenant_id, existing_slos, now)
+        except TelemetryStoreUnavailableError:
+            logger.warning("Telemetry store unavailable: SLO budgets left as last saved")
+            statuses = {}
 
         for slo in existing_slos:
-            metrics = await storage.get_metrics(
-                slo.service_name, slo.operation_name or ""
-            )
-            if metrics:
-                # Fetch burn rate history for rolling window calculation
-                burn_history = self.memory.get(f"burn_history_{slo.id}", [])
-                if not isinstance(burn_history, list):
-                    burn_history = []
-                budget = compute_budget(slo, metrics, burn_history=burn_history)
-                await storage.save_slo_budget(budget)
-
-                # Capability 1: Record burn rate history for multi-window alerting
-                await self.memory.append_to_list(
-                    f"burn_history_{slo.id}",
-                    {
-                        "burn_rate": budget.burn_rate,
-                        "budget_remaining": budget.budget_remaining,
-                        "timestamp": datetime.now(timezone.utc).isoformat(),
-                    },
-                    max_items=500,
-                )
-
-                observations["budgets"].append({  # type: ignore[union-attr]
-                    "slo_id": slo.id,
-                    "slo_name": slo.name,
-                    "service": slo.service_name,
-                    "operation": slo.operation_name,
-                    "slo_type": slo.slo_type.value,
-                    "target": slo.target,
-                    "budget_remaining": budget.budget_remaining,
-                    "burn_rate": budget.burn_rate,
-                    "budget_minutes_remaining": budget.budget_minutes_remaining,
-                })
+            status = statuses.get(slo.id)
+            if status is None:
+                continue
+            budget = status.budget
+            await storage.save_slo_budget(budget)
+            if not budget.has_data:
+                continue  # nothing served in the window: nothing to decide on
+            observations["budgets"].append({  # type: ignore[union-attr]
+                "slo_id": slo.id,
+                "slo_name": slo.name,
+                "service": slo.service_name,
+                "operation": slo.operation_name,
+                "slo_type": slo.slo_type.value,
+                "target": slo.target,
+                "budget_remaining": budget.budget_remaining,
+                "burn_rate": budget.burn_rate,
+                "budget_minutes_remaining": budget.budget_minutes_remaining,
+                "burn_alerts": status.alerts,
+                **({"covered_from": status.covered_from.isoformat()} if status.covered_from else {}),
+            })
 
         # Capability 3: Collect active incidents for correlation
         active_incidents = await storage.list_incidents(status="active")
@@ -218,77 +207,6 @@ class SloAgent(BaseAgent):
         ]
 
         return observations
-
-    async def _backfill_burn_history(self, existing_slos: list[SloDefinition]) -> None:
-        """Seed burn_history memory from computed_latency_p99_ms timeseries (#58).
-
-        The 1h-long-window AND-check at ``budget.py:139`` cannot fire in the
-        first hour after process start unless burn_history is seeded. This
-        method runs once per SLO per process lifetime (tracked via memory
-        key ``burn_history_backfilled_{slo_id}``) and queries the last
-        BURN_HISTORY_BACKFILL_LOOKBACK_HOURS of computed_latency_p99_ms
-        timeseries to derive synthetic burn-rate samples.
-
-        Idempotent: a second call is a no-op (cheap memory get). Latency-
-        only (availability SLOs use error_rate, which has its own path).
-        """
-        for slo in existing_slos:
-            flag_key = f"burn_history_backfilled_{slo.id}"
-            if self.memory.get(flag_key):
-                continue
-            if slo.slo_type != SloType.LATENCY:
-                await self.memory.set(flag_key, True)
-                continue
-
-            start = (
-                datetime.now(timezone.utc)
-                - timedelta(hours=BURN_HISTORY_BACKFILL_LOOKBACK_HOURS)
-            ).isoformat()
-            end = datetime.now(timezone.utc).isoformat()
-
-            try:
-                rows = await storage.query_timeseries_raw(
-                    slo.service_name,
-                    slo.operation_name or "",
-                    "computed_latency_p99_ms",
-                    start,
-                    end,
-                )
-            except Exception:
-                logger.warning(
-                    "burn_history backfill query failed for SLO %s",
-                    slo.id, exc_info=True,
-                )
-                # Don't set the flag — retry next observe cycle.
-                continue
-
-            if not rows:
-                # No backfill data yet; flag set so we don't query repeatedly.
-                # When timeseries starts filling, the live append_to_list path
-                # takes over.
-                await self.memory.set(flag_key, True)
-                continue
-
-            target = slo.target if slo.target > 0 else 1.0
-            history = []
-            for r in rows:
-                try:
-                    value = float(r["value"])
-                except (KeyError, TypeError, ValueError):
-                    continue
-                history.append({
-                    "burn_rate": value / target,
-                    "budget_remaining": 1.0,  # placeholder; not used by AND-check
-                    "timestamp": r["timestamp"],
-                })
-
-            history = history[-500:]  # match append_to_list max_items
-            await self.memory.set(f"burn_history_{slo.id}", history)
-            await self.memory.set(flag_key, True)
-            logger.info(
-                "Backfilled %d burn_history entries for SLO %s",
-                len(history), slo.id,
-            )
 
     # ------------------------------------------------------------------
     # reason: LLM-powered analysis of uncovered operations
@@ -370,8 +288,11 @@ class SloAgent(BaseAgent):
                 proposals = self._heuristic_proposals(uncovered)
             proposals = cap_provisional(proposals, provisional)
 
-        # Capability 2: Analyze baseline shifts
-        baseline_shifts = analyze_baseline_shifts(self.memory)
+        # Capability 2: Analyze baseline shifts (last 7 days against the 7 before)
+        histories = self._histories_by_tenant.get(get_tenant_id(), {})
+        baseline_shifts = analyze_baseline_shifts(
+            {(key.service_name, key.operation_name): h for key, h in histories.items()},
+        )
 
         # Capability 3: Correlate incidents with budgets
         incident_correlations = correlate_incidents_with_budgets(
@@ -383,9 +304,8 @@ class SloAgent(BaseAgent):
         growth_trends: list[dict[str, object]] = []
         seasonal_patterns: list[dict[str, object]] = []
         for entry in services_data:
-            history_key = f"baseline_history_{entry['service']}||{entry['operation']}"
-            history = self.memory.get(history_key, [])
-            if isinstance(history, list) and len(history) >= 10:
+            history = histories.get(OperationKey(entry["service"], entry["operation"] or None), [])
+            if len(history) >= 10:
                 # Exclude incident windows for cleaner analysis
                 clean_history = exclude_incident_windows(
                     history,
@@ -410,9 +330,8 @@ class SloAgent(BaseAgent):
         # T12: Detect maintenance patterns and suggest correction windows
         suggested_correction_windows: list[dict[str, object]] = []
         for entry in services_data:
-            history_key = f"baseline_history_{entry['service']}||{entry['operation']}"
-            history = self.memory.get(history_key, [])
-            if isinstance(history, list) and len(history) >= 20:
+            history = histories.get(OperationKey(entry["service"], entry["operation"] or None), [])
+            if len(history) >= 20:
                 clean_history = exclude_incident_windows(
                     history,
                     active_incidents if isinstance(active_incidents, list) else [],
@@ -635,17 +554,19 @@ class SloAgent(BaseAgent):
         self,
         budgets: list[object],
     ) -> list[AgentAction]:
-        """Generate burn rate alert actions using multi-window evaluation."""
+        """Burn rate alert actions from the multiwindow alerts observe() measured.
+
+        An alert fires when both its long and short window burn at or above
+        the threshold (Google SRE workbook, ch. 5); the most severe one per
+        SLO is raised, at most once per long window.
+        """
         actions: list[AgentAction] = []
         for budget in budgets:
-            burn_rate = float(budget.get("burn_rate", 0))
             slo_id = str(budget.get("slo_id", ""))
-            if not slo_id:
+            triggered = budget.get("burn_alerts") or []
+            if not slo_id or not triggered:
                 continue
-
-            triggered = evaluate_multi_window_alerts(self.memory, slo_id, burn_rate)
-            if not triggered:
-                continue
+            burn_rate = float(budget.get("burn_rate", 0))
 
             alert = triggered[0]  # Highest severity
             dedup_key = f"alert_fired_{slo_id}_{alert['severity']}"
@@ -664,12 +585,10 @@ class SloAgent(BaseAgent):
                 action_type="burn_rate_alert",
                 description=(
                     f"ALERT [{alert['severity'].upper()}]: SLO "
-                    f"{budget.get('slo_name', slo_id)} burn rate {burn_rate:.1f}x "
-                    f"exceeds {alert['threshold']}x. "
-                    f"Long window ({alert['long_window_hours']}h): "
-                    f"{alert['long_avg']:.2f}x, "
-                    f"Short window ({alert['short_window_minutes']}m): "
-                    f"{alert['short_avg']:.2f}x. "
+                    f"{budget.get('slo_name', slo_id)} burning budget at "
+                    f"{alert['long_burn_rate']:.1f}x over {alert['long_window_hours']:g}h "
+                    f"and {alert['short_burn_rate']:.1f}x over {alert['short_window_minutes']:g}m "
+                    f"(threshold {alert['threshold']}x). "
                     f"Budget remaining: "
                     f"{float(budget.get('budget_remaining', 0)) * 100:.1f}%."
                 ),
@@ -684,12 +603,10 @@ class SloAgent(BaseAgent):
                     "alert_window": {
                         "long_window_hours": alert["long_window_hours"],
                         "short_window_minutes": alert["short_window_minutes"],
-                        "long_avg_burn_rate": alert["long_avg"],
-                        "short_avg_burn_rate": alert["short_avg"],
+                        "long_avg_burn_rate": round(float(alert["long_burn_rate"]), 4),
+                        "short_avg_burn_rate": round(float(alert["short_burn_rate"]), 4),
                     },
-                    "projected_exhaustion_hours": alert.get(
-                        "projected_exhaustion_hours", 0
-                    ),
+                    "projected_exhaustion_hours": alert.get("projected_exhaustion_hours"),
                 },
             )
             actions.append(action)
@@ -1048,6 +965,7 @@ class SloAgent(BaseAgent):
                             "budget_remaining": b.budget_remaining,
                             "burn_rate": b.burn_rate,
                             "budget_minutes_remaining": b.budget_minutes_remaining,
+                            "has_data": b.has_data,
                         })
                 return {"status": "ok", "service": service, "budgets": budgets}
 

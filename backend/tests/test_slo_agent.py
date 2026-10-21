@@ -9,12 +9,14 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from agenttel_server.agents.slo import SloAgent
-from agenttel_server.agents.slo.budget import compute_budget
 from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import LLMResponse
 from agenttel_server.models.agent import AgentStatus
 from agenttel_server.models.service import Operation, Service
 from agenttel_server.models.slo import SloDefinition, SloType
+from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.slo.measure import measure_slos
+from tests.sli_traffic import write_traffic
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -95,8 +97,9 @@ async def test_observe_empty_storage():
     assert obs == {}
 
 
-async def test_observe_includes_budget_for_existing_slo():
+async def test_observe_includes_budget_for_existing_slo(memory_telemetry_store):
     await _seed_service()
+    await write_traffic(memory_telemetry_store, "payment-service", "POST /api/payments", requests=1000, errors=2)
     slo = SloDefinition(
         id="slo-1",
         name="payment-avail",
@@ -116,7 +119,44 @@ async def test_observe_includes_budget_for_existing_slo():
     assert isinstance(budgets, list)
     assert len(budgets) == 1
     assert budgets[0]["slo_id"] == "slo-1"
-    assert budgets[0]["burn_rate"] >= 0
+    assert budgets[0]["burn_rate"] == pytest.approx(2.0)  # 0.2% errors against 0.1% allowed
+    # 2x over 3 days and 6 hours is a ticket (threshold 1x), not a page (6x, 14.4x)
+    assert [a["severity"] for a in budgets[0]["burn_alerts"]] == ["medium"]
+
+
+async def test_observe_leaves_out_slos_with_no_traffic(memory_telemetry_store):
+    """#143: a silent service has no budget to report; it is saved as no data
+    and never alerts."""
+    await _seed_service()
+    slo = SloDefinition(
+        id="slo-quiet", name="quiet", service_name="payment-service",
+        operation_name="POST /api/payments", slo_type=SloType.AVAILABILITY, target=0.999,
+    )
+    await storage.save_slo(slo)
+
+    obs = await SloAgent().observe()
+
+    assert obs["budgets"] == []
+    saved = await storage.get_slo_budget("slo-quiet")
+    assert saved is not None and saved.has_data is False
+
+
+async def test_observe_keeps_saved_budgets_when_the_telemetry_store_is_down(memory_telemetry_store):
+    await _seed_service()
+    slo = SloDefinition(
+        id="slo-down", name="down", service_name="payment-service",
+        operation_name="POST /api/payments", slo_type=SloType.AVAILABILITY, target=0.999,
+    )
+    await storage.save_slo(slo)
+    await write_traffic(memory_telemetry_store, "payment-service", "POST /api/payments", requests=1000, errors=500)
+    await SloAgent().observe()
+    before = await storage.get_slo_budget("slo-down")
+
+    memory_telemetry_store.available = False
+    obs = await SloAgent().observe()
+
+    assert obs["budgets"] == []  # nothing to alert on from a store that can't answer
+    assert await storage.get_slo_budget("slo-down") == before
 
 
 # ---------------------------------------------------------------------------
@@ -335,10 +375,9 @@ async def test_full_run_cycle():
 # ---------------------------------------------------------------------------
 
 
-async def test_budget_computation_availability():
-    """Seed an SLO + metrics, verify burn rate calculation."""
-    await _seed_service()
-
+async def test_budget_computation_availability(memory_telemetry_store):
+    """Budget over the SLO window: 0.2% errors against a 99.9% target burns at 2x
+    and has used twice the budget allowed for what was served."""
     slo = SloDefinition(
         id="slo-avail-1",
         name="payment-availability",
@@ -347,25 +386,21 @@ async def test_budget_computation_availability():
         slo_type=SloType.AVAILABILITY,
         target=0.999,
         window_days=30,
-        created_at=datetime.now(timezone.utc) - timedelta(days=1),
     )
-    await storage.save_slo(slo)
+    await write_traffic(memory_telemetry_store, "payment-service", "POST /api/payments", requests=100_000, errors=50,
+                        at=datetime.now(timezone.utc) - timedelta(days=3))
+    await write_traffic(memory_telemetry_store, "payment-service", "POST /api/payments", requests=1000, errors=2)
 
-    budget = compute_budget(
-        slo,
-        {"error_rate": 0.002, "latency_p99_ms": 180.0},
-    )
+    budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
 
-    # error_budget = 1 - 0.999 = 0.001
-    # burn_rate = 0.002 / 0.001 = 2.0
+    # errors 52 of 101,000; allowed 0.1% of 101,000 = 101 → 51.5% used
     assert budget.slo_id == "slo-avail-1"
-    assert budget.burn_rate == pytest.approx(2.0, abs=0.01)
-    assert 0.0 <= budget.budget_remaining <= 1.0
+    assert budget.burn_rate == pytest.approx(2.0, abs=0.01)  # the last hour
+    assert budget.budget_remaining == pytest.approx(1 - 52 / 101, abs=1e-3)
+    assert budget.has_data
 
 
-async def test_budget_computation_latency():
-    await _seed_service()
-
+async def test_budget_computation_latency(memory_telemetry_store):
     slo = SloDefinition(
         id="slo-lat-1",
         name="payment-latency",
@@ -374,23 +409,20 @@ async def test_budget_computation_latency():
         slo_type=SloType.LATENCY,
         target=250.0,
         window_days=30,
-        created_at=datetime.now(timezone.utc) - timedelta(hours=1),
     )
-    await storage.save_slo(slo)
+    await write_traffic(memory_telemetry_store, "payment-service", "POST /api/payments", requests=500, latency_ms=180.0)
 
-    budget = compute_budget(
-        slo,
-        {"latency_p99_ms": 180.0},
-    )
+    budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
 
-    # burn_rate = 180 / 250 = 0.72  (within budget)
-    assert budget.burn_rate == pytest.approx(0.72, abs=0.01)
-    assert budget.budget_remaining > 0.9  # Barely consumed, just 1 hour elapsed
+    # burn_rate = p99 / target = 180 / 250 = 0.72 (histogram error ≤ 2.2%)
+    assert budget.burn_rate == pytest.approx(0.72, rel=0.025)
+    assert budget.budget_remaining == 1.0
 
 
-async def test_observe_saves_budget_to_storage():
+async def test_observe_saves_budget_to_storage(memory_telemetry_store):
     """After observe(), SLO budgets should be persisted."""
     await _seed_service()
+    await write_traffic(memory_telemetry_store, "payment-service", "POST /api/payments", requests=1000, errors=2)
 
     slo = SloDefinition(
         id="slo-persist",

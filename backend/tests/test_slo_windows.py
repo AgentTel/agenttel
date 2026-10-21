@@ -6,7 +6,8 @@ from datetime import timedelta
 
 import pytest
 
-from agenttel_server.agents.slo.windows import (
+from agenttel_server.core.benchmarks import BURN_RATE_ALERT_WINDOWS
+from agenttel_server.platform.slo.windows import (
     BurnAlertWindow,
     Counts,
     alert_windows,
@@ -20,7 +21,6 @@ from agenttel_server.agents.slo.windows import (
     needed_windows,
     without,
 )
-from agenttel_server.core.benchmarks import BURN_RATE_ALERT_WINDOWS
 
 TARGET = 0.999  # 0.1 % of requests may fail
 
