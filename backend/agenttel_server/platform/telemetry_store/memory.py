@@ -1,0 +1,303 @@
+"""In-memory telemetry store: the fake for unit tests, and the plainest reading of the contract.
+
+Keeps raw spans, logs and points in lists per tenant and computes every
+answer from them with the shared helpers, so it returns exactly what the
+Postgres and ClickHouse stores return for the same input. Runtime PR b's
+unit tests seed it with spans instead of mocking the store.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable, Sequence
+from datetime import datetime, timedelta, timezone
+
+from agenttel_server.models.telemetry_store import (
+    LogQuery,
+    LogRecord,
+    MetricBucket,
+    MetricPoint,
+    OperationActivity,
+    OperationKey,
+    RetentionSettings,
+    SliBucket,
+    SliSeries,
+    SpanRecord,
+    StoreHealth,
+    TraceQuery,
+    TraceSummary,
+)
+from agenttel_server.platform.telemetry_store import histogram
+from agenttel_server.platform.telemetry_store.attributes import read_back, read_back_all
+from agenttel_server.platform.telemetry_store.base import (
+    DERIVE_PREFIXES,
+    DERIVE_RESOURCE_KEYS,
+    MAX_LOGS,
+    MAX_TRACES,
+    TelemetryStore,
+    TelemetryStoreUnavailableError,
+    check_keys,
+    check_limit,
+    lookup_window,
+)
+from agenttel_server.platform.telemetry_store.series import (
+    CellKey,
+    SliCell,
+    assemble_series,
+    assemble_window,
+    plan_series,
+    plan_window,
+    to_utc,
+)
+from agenttel_server.platform.telemetry_store.traces import summarize_trace
+
+
+class MemoryTelemetryStore(TelemetryStore):
+    """Everything in process memory; ``available = False`` simulates an outage."""
+
+    name = "memory"
+
+    def __init__(self, now: Callable[[], datetime] | None = None) -> None:
+        self.available = True
+        self._now = now or (lambda: datetime.now(timezone.utc))
+        self._spans: dict[str, list[SpanRecord]] = {}
+        self._logs: dict[str, list[LogRecord]] = {}
+        self._points: dict[str, list[MetricPoint]] = {}
+        self._tokens: set[tuple[str, str, str]] = set()  # (tenant, signal, token)
+        self._horizon: datetime | None = None  # oldest span time kept, once retention has run
+
+    def _check(self) -> None:
+        if not self.available:
+            raise TelemetryStoreUnavailableError("in-memory store marked unavailable")
+
+    def _seen(self, tenant_id: str, signal: str, dedup_token: str | None) -> bool:
+        if dedup_token is None:
+            return False
+        key = (tenant_id, signal, dedup_token)
+        if key in self._tokens:
+            return True
+        self._tokens.add(key)
+        return False
+
+    async def health(self) -> StoreHealth:
+        return StoreHealth(ok=self.available, backend=self.name)
+
+    # -- writes --------------------------------------------------------------------
+
+    async def write_spans(
+        self, tenant_id: str, spans: Sequence[SpanRecord], *, dedup_token: str | None = None,
+    ) -> None:
+        self._check()
+        if self._seen(tenant_id, "spans", dedup_token):
+            return
+        self._spans.setdefault(tenant_id, []).extend(s.model_copy(deep=True) for s in spans)
+
+    async def write_logs(
+        self, tenant_id: str, logs: Sequence[LogRecord], *, dedup_token: str | None = None,
+    ) -> None:
+        self._check()
+        if self._seen(tenant_id, "logs", dedup_token):
+            return
+        self._logs.setdefault(tenant_id, []).extend(r.model_copy(deep=True) for r in logs)
+
+    async def write_metric_points(self, tenant_id: str, points: Sequence[MetricPoint]) -> None:
+        self._check()
+        self._points.setdefault(tenant_id, []).extend(p.model_copy() for p in points)
+
+    # -- reads ---------------------------------------------------------------------
+
+    async def sli_series(
+        self,
+        tenant_id: str,
+        keys: Sequence[OperationKey],
+        start: datetime,
+        end: datetime,
+        step: timedelta,
+        *,
+        with_p50: bool = False,
+    ) -> dict[OperationKey, SliSeries]:
+        self._check()
+        check_keys(keys)
+        plan = plan_series(start, end, step, now=self._now())
+        services = {k.service_name for k in keys}
+        cells: dict[CellKey, SliCell] = {}
+        for span in self._spans.get(tenant_id, []):
+            if span.service_name not in services:
+                continue
+            bucket = plan.bucket_of(span.end_time)
+            if bucket is None:
+                continue
+            cell = cells.setdefault((span.service_name, span.operation_name, bucket), SliCell())
+            cell.total += span.sample_weight
+            if span.is_error:
+                cell.errors += span.sample_weight
+            histogram.add(cell.latency, span.duration_ms, span.sample_weight)
+        return assemble_series(plan, keys, cells, with_p50=with_p50)
+
+    async def sli_window(
+        self,
+        tenant_id: str,
+        keys: Sequence[OperationKey],
+        start: datetime,
+        end: datetime,
+        *,
+        with_p50: bool = False,
+    ) -> dict[OperationKey, SliBucket]:
+        self._check()
+        check_keys(keys)
+        plan = plan_window(start, end, now=self._now(), horizon=self._horizon)
+        services = {k.service_name for k in keys}
+        cells: dict[tuple[str, str], SliCell] = {}
+        for span in self._spans.get(tenant_id, []):
+            if span.service_name not in services or not plan.contains(span.end_time):
+                continue
+            cell = cells.setdefault((span.service_name, span.operation_name), SliCell())
+            cell.total += span.sample_weight
+            if span.is_error:
+                cell.errors += span.sample_weight
+            histogram.add(cell.latency, span.duration_ms, span.sample_weight)
+        return assemble_window(plan, keys, cells, with_p50=with_p50)
+
+    async def get_trace(self, tenant_id: str, trace_id: str) -> list[SpanRecord]:
+        self._check()
+        seen: set[str] = set()
+        spans = []
+        for span in sorted(
+            (s for s in self._spans.get(tenant_id, []) if s.trace_id == trace_id),
+            key=lambda s: s.start_time,
+        ):
+            if span.span_id in seen:  # a duplicate from a retried batch
+                continue
+            seen.add(span.span_id)
+            spans.append(_as_returned(span))
+        return spans
+
+    async def find_traces(self, tenant_id: str, query: TraceQuery) -> list[TraceSummary]:
+        self._check()
+        check_limit(query.limit, MAX_TRACES)
+        start, end = lookup_window(query.start, query.end, now=self._now())
+        traces: dict[str, list[SpanRecord]] = {}
+        for span in self._spans.get(tenant_id, []):
+            if start <= to_utc(span.end_time) < end:
+                traces.setdefault(span.trace_id, []).append(span)
+        summaries = []
+        for trace_id, spans in traces.items():
+            if query.service_name and all(s.service_name != query.service_name for s in spans):
+                continue
+            summary = summarize_trace(trace_id, spans)
+            if query.errors_only and not summary.has_error:
+                continue
+            if query.min_duration_ms is not None and summary.duration_ms < query.min_duration_ms:
+                continue
+            summaries.append(summary)
+        summaries.sort(key=lambda t: (t.start_time, t.trace_id), reverse=True)
+        return summaries[: query.limit]
+
+    async def search_logs(self, tenant_id: str, query: LogQuery) -> list[LogRecord]:
+        self._check()
+        check_limit(query.limit, MAX_LOGS)
+        start, end = lookup_window(query.start, query.end, now=self._now())
+        text = query.text.lower() if query.text else None
+        matches = [
+            record for record in self._logs.get(tenant_id, [])
+            if start <= to_utc(record.timestamp) < end
+            and (query.service_name is None or record.service_name == query.service_name)
+            and (query.trace_id is None or record.trace_id == query.trace_id)
+            and (
+                query.min_severity_number is None
+                or record.severity_number >= query.min_severity_number
+            )
+            and (text is None or text in record.body.lower())
+        ]
+        matches.sort(key=lambda r: r.timestamp, reverse=True)
+        return [
+            r.model_copy(update={"attributes": read_back_all(r.attributes)})
+            for r in matches[: query.limit]
+        ]
+
+    async def metric_series(
+        self,
+        tenant_id: str,
+        service_name: str,
+        operation_name: str | None,
+        metric_name: str,
+        start: datetime,
+        end: datetime,
+        step: timedelta,
+    ) -> list[MetricBucket]:
+        self._check()
+        plan = plan_series(start, end, step, now=self._now())
+        values: dict[datetime, list[float]] = {}
+        for point in self._points.get(tenant_id, []):
+            if (
+                point.service_name != service_name
+                or point.metric_name != metric_name
+                or (operation_name is not None and point.operation_name != operation_name)
+            ):
+                continue
+            bucket = plan.bucket_of(point.timestamp)
+            if bucket is not None:
+                values.setdefault(bucket, []).append(point.value)
+        return [
+            MetricBucket(start=b, count=len(v), sum=sum(v), min=min(v), max=max(v))
+            for b, v in sorted(values.items())
+        ]
+
+    async def operation_activity(
+        self, tenant_id: str, since: datetime, prefixes: Sequence[str] = DERIVE_PREFIXES,
+    ) -> dict[OperationKey, OperationActivity]:
+        self._check()
+        since = to_utc(since)
+        latest: dict[OperationKey, dict[str, tuple[datetime, object]]] = {}
+        activity: dict[OperationKey, OperationActivity] = {}
+        for span in self._spans.get(tenant_id, []):
+            when = to_utc(span.end_time)
+            if when < since:
+                continue
+            key = OperationKey(span.service_name, span.operation_name)
+            entry = activity.get(key)
+            if entry is None:
+                entry = activity[key] = OperationActivity(last_seen=when, span_count=0.0)
+            entry.last_seen = max(entry.last_seen, when)
+            entry.span_count += span.sample_weight
+            values = latest.setdefault(key, {})
+            candidates = [(k, v) for k, v in span.attributes.items() if k.startswith(tuple(prefixes))]
+            candidates += [
+                (k, span.resource_attributes[k])
+                for k in DERIVE_RESOURCE_KEYS if k in span.resource_attributes
+            ]
+            for attr, value in candidates:
+                if attr not in values or values[attr][0] <= when:
+                    values[attr] = (when, value)
+        for key, values in latest.items():
+            for attr, (_, value) in values.items():
+                converted = read_back(value)
+                if converted is not None:
+                    activity[key].latest[attr] = converted
+        return activity
+
+    # -- ops -----------------------------------------------------------------------
+
+    async def apply_retention(self, retention: RetentionSettings) -> None:
+        self._check()
+        now = to_utc(self._now())
+        raw_cutoff = now - timedelta(days=retention.raw_days)
+        self._horizon = max(self._horizon or raw_cutoff, raw_cutoff)
+        log_cutoff = now - timedelta(days=retention.log_days)
+        for tenant_id, spans in self._spans.items():
+            self._spans[tenant_id] = [s for s in spans if to_utc(s.end_time) >= raw_cutoff]
+        for tenant_id, logs in self._logs.items():
+            self._logs[tenant_id] = [r for r in logs if to_utc(r.timestamp) >= log_cutoff]
+        for tenant_id, points in self._points.items():
+            self._points[tenant_id] = [p for p in points if to_utc(p.timestamp) >= raw_cutoff]
+
+    async def delete_tenant(self, tenant_id: str) -> None:
+        self._check()
+        self._spans.pop(tenant_id, None)
+        self._logs.pop(tenant_id, None)
+        self._points.pop(tenant_id, None)
+        self._tokens = {t for t in self._tokens if t[0] != tenant_id}
+
+
+def _as_returned(span: SpanRecord) -> SpanRecord:
+    """A span as stores return it: attribute values per the read-back rule."""
+    return span.model_copy(update={"attributes": read_back_all(span.attributes)}, deep=True)

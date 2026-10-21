@@ -1,0 +1,140 @@
+"""The helpers every telemetry store shares: the series time rule, the latency histogram, attribute read-back."""
+
+from __future__ import annotations
+
+import math
+import random
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from agenttel_server.platform.telemetry_store import histogram
+from agenttel_server.platform.telemetry_store.attributes import read_back, read_back_all
+from agenttel_server.platform.telemetry_store.base import lookup_window
+from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, plan_series
+
+NOW = datetime(2026, 10, 21, 12, 0, 30, tzinfo=timezone.utc)
+
+
+# --- the series time rule -----------------------------------------------------------
+
+
+def test_recent_ranges_use_minutes_older_ones_hours():
+    recent = plan_series(NOW - timedelta(hours=3), NOW, MINUTE, now=NOW)
+    old = plan_series(NOW - timedelta(days=10), NOW, MINUTE, now=NOW)
+    assert recent.resolution == MINUTE and recent.step == MINUTE
+    assert old.resolution == HOUR and old.step == HOUR
+
+
+def test_the_7_day_boundary():
+    at = plan_series(NOW - timedelta(days=7), NOW, timedelta(hours=1), now=NOW)
+    past = plan_series(NOW - timedelta(days=7, seconds=1), NOW, timedelta(hours=1), now=NOW)
+    assert at.resolution == MINUTE
+    assert past.resolution == HOUR
+
+
+def test_step_rounds_up_to_the_resolution():
+    assert plan_series(NOW - timedelta(hours=1), NOW, timedelta(seconds=90), now=NOW).step == 2 * MINUTE
+    assert plan_series(NOW - timedelta(days=9), NOW, timedelta(minutes=61), now=NOW).step == 2 * HOUR
+
+
+def test_start_floors_to_the_step_since_the_epoch_and_end_is_exclusive():
+    plan = plan_series(
+        datetime(2026, 10, 21, 10, 7, tzinfo=timezone.utc), datetime(2026, 10, 21, 10, 15, tzinfo=timezone.utc),
+        timedelta(minutes=5), now=NOW,
+    )
+    assert plan.start == datetime(2026, 10, 21, 10, 5, tzinfo=timezone.utc)
+    assert plan.bucket_starts() == [
+        datetime(2026, 10, 21, 10, 5, tzinfo=timezone.utc),
+        datetime(2026, 10, 21, 10, 10, tzinfo=timezone.utc),
+    ]
+    assert plan.bucket_of(datetime(2026, 10, 21, 10, 14, 59, tzinfo=timezone.utc)) == plan.bucket_starts()[1]
+    assert plan.bucket_of(datetime(2026, 10, 21, 10, 15, tzinfo=timezone.utc)) is None
+
+
+def test_a_span_counts_by_its_minute():
+    plan = plan_series(
+        datetime(2026, 10, 21, 10, 0, tzinfo=timezone.utc), datetime(2026, 10, 21, 10, 2, 30, tzinfo=timezone.utc),
+        MINUTE, now=NOW,
+    )
+    # 10:02:45 floors to 10:02, which is before end (10:02:30), so it counts.
+    assert plan.bucket_of(datetime(2026, 10, 21, 10, 2, 45, tzinfo=timezone.utc)) == datetime(
+        2026, 10, 21, 10, 2, tzinfo=timezone.utc,
+    )
+
+
+def test_naive_times_are_utc():
+    naive = plan_series(datetime(2026, 10, 21, 10, 0), datetime(2026, 10, 21, 11, 0), MINUTE, now=NOW)
+    assert naive.start.tzinfo is not None and naive.start.hour == 10
+
+
+def test_bad_or_oversized_series_are_rejected():
+    with pytest.raises(ValueError):
+        plan_series(NOW, NOW - timedelta(minutes=1), MINUTE, now=NOW)
+    with pytest.raises(ValueError):
+        plan_series(NOW - timedelta(hours=1), NOW, timedelta(0), now=NOW)
+    with pytest.raises(ValueError):
+        plan_series(NOW - timedelta(days=6, hours=23), NOW + timedelta(days=1), MINUTE, now=NOW)
+
+
+def test_lookup_window_defaults_and_cap():
+    start, end = lookup_window(None, None, now=NOW)
+    assert (start, end) == (NOW - timedelta(hours=1), NOW)
+    with pytest.raises(ValueError):
+        lookup_window(NOW - timedelta(days=8), NOW)
+
+
+# --- the latency histogram ----------------------------------------------------------
+
+
+def test_bucket_boundaries_follow_otel_scale_4():
+    assert histogram.bucket_index(1.0) == -1  # 1.0 is the upper bound of bucket -1
+    assert histogram.bucket_index(1.0001) == 0
+    assert histogram.bucket_index(4.0) == 31  # exact powers of two stay exact
+    assert histogram.bucket_index(0.0) == histogram.ZERO_BUCKET
+    assert histogram.bucket_value(histogram.ZERO_BUCKET) == 0.0
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_percentiles_are_within_2_2_percent_of_exact(seed):
+    rng = random.Random(seed)
+    values = [rng.lognormvariate(math.log(80), 0.9) for _ in range(5000)]
+    buckets: dict[int, float] = {}
+    for v in values:
+        histogram.add(buckets, v)
+    ordered = sorted(values)
+    for q in (0.5, 0.95, 0.99):
+        exact = ordered[math.ceil(q * len(ordered)) - 1]
+        assert histogram.quantile(buckets, q) == pytest.approx(exact, rel=0.022)
+
+
+def test_weights_count_in_percentiles():
+    buckets: dict[int, float] = {}
+    for _ in range(9):
+        histogram.add(buckets, 10.0)
+    histogram.add(buckets, 1000.0, weight=100.0)  # one sampled span standing for 100
+    assert histogram.quantile(buckets, 0.5) == pytest.approx(1000.0, rel=0.022)
+
+
+def test_merge_adds_counts_and_empty_has_no_percentile():
+    a, b = {}, {}
+    histogram.add(a, 5.0)
+    histogram.add(b, 5.0, weight=2.0)
+    merged = histogram.merge([a, b])
+    assert merged == {histogram.bucket_index(5.0): 3.0}
+    assert histogram.quantile({}, 0.99) is None
+
+
+# --- attribute read-back ----------------------------------------------------------
+
+
+def test_read_back_keeps_types_the_way_every_store_returns_them():
+    assert read_back("x") == "x"
+    assert read_back(False) is False
+    assert read_back(500) == 500 and isinstance(read_back(500.0), int)
+    assert read_back(1.5) == 1.5
+    assert read_back([1, "a"]) == '[1,"a"]'
+    assert read_back({"b": 1, "a": 2}) == '{"a":2,"b":1}'
+    assert read_back(b"\x00\x01") == "AAE="
+    assert read_back(None) is None
+    assert read_back_all({"keep": 1, "drop": None}) == {"keep": 1}
