@@ -8,7 +8,8 @@
 
 ClickHouse keeps numbers in a Float64 map and arrays as JSON text, so the
 other stores apply the same rule on read and all three return the same
-values for the same input.
+values for the same input. ``split_typed`` and ``join_typed`` convert to and
+from ClickHouse's typed maps.
 """
 
 from __future__ import annotations
@@ -48,4 +49,41 @@ def read_back_all(attributes: Mapping[str, Any]) -> dict[str, AttributeValue]:
         converted = read_back(value)
         if converted is not None:
             result[key] = converted
+    return result
+
+
+TypedMaps = tuple[dict[str, str], dict[str, float], dict[str, bool]]
+
+
+def split_typed(attributes: Mapping[str, Any]) -> TypedMaps:
+    """Attributes as the typed maps ClickHouse stores (spec §6.4): strings, numbers, bools.
+
+    Values go through ``read_back`` first, so arrays and kvlists land in the
+    string map as JSON text and bytes as base64, exactly as every store returns them.
+    """
+    strings: dict[str, str] = {}
+    numbers: dict[str, float] = {}
+    bools: dict[str, bool] = {}
+    for key, value in attributes.items():
+        converted = read_back(value)
+        if converted is None:
+            continue
+        if isinstance(converted, bool):
+            bools[key] = converted
+        elif isinstance(converted, (int, float)):
+            numbers[key] = float(converted)
+        else:
+            strings[key] = converted
+    return strings, numbers, bools
+
+
+def join_typed(
+    strings: Mapping[str, str], numbers: Mapping[str, float], bools: Mapping[str, bool],
+) -> dict[str, AttributeValue]:
+    """The typed maps back as one attribute map, numbers by the read-back rule."""
+    result: dict[str, AttributeValue] = dict(strings)
+    for key, value in numbers.items():
+        result[key] = read_back(value)  # type: ignore[assignment]
+    for key, value in bools.items():
+        result[key] = bool(value)
     return result

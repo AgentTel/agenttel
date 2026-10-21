@@ -63,6 +63,17 @@ async def health_detail() -> dict:
     with contextlib.suppress(Exception):
         table_counts = await retention_policy.get_table_sizes(storage.db)
 
+    # Telemetry may live in another store (ClickHouse): its outage degrades the
+    # platform (no new SLIs, ingest answers 503) without taking the UI down.
+    from agenttel_server.platform.telemetry_store import telemetry_store
+
+    try:
+        store_health = await telemetry_store.health()
+        telemetry = {"status": "connected" if store_health.ok else "unavailable",
+                     "backend": store_health.backend, "detail": store_health.detail or None}
+    except Exception as exc:
+        telemetry = {"status": "unavailable", "backend": settings.telemetry_store, "detail": str(exc)}
+
     from agenttel_server.platform.llm.killswitch import get_killswitch
 
     # status() has no side effects; is_disabled would consume the cooldown probe.
@@ -78,7 +89,8 @@ async def health_detail() -> dict:
         llm_effort = llm_effort or DEFAULT_EFFORT
 
     return {
-        "status": "ok" if db_ok and not llm_down else "degraded",
+        "status": "ok" if db_ok and not llm_down and telemetry["status"] == "connected" else "degraded",
+        "telemetry_store": telemetry,
         "database": {
             "status": "connected" if db_ok else "unavailable",
             "backend": settings.storage_backend,

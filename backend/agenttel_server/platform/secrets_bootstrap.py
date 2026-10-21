@@ -48,3 +48,17 @@ async def ensure_jwt_secret(db: Any) -> None:
 def generate_password() -> str:
     """A random 20-character password (first admin, new teammates, resets)."""
     return secrets.token_urlsafe(15)[:20]
+
+
+async def ensure_platform_secret(db: Any, name: str) -> str:
+    """The secret stored under ``name``, generated on first use (the same race-safe insert as the JWT secret)."""
+    now = datetime.now(timezone.utc).isoformat()
+    await db.execute(
+        "INSERT INTO platform_secrets (name, value, created_at) VALUES (?, ?, ?) "
+        "ON CONFLICT (name) DO NOTHING",
+        (name, secrets.token_urlsafe(24), now),
+    )
+    await db.commit()
+    async with db.execute("SELECT value FROM platform_secrets WHERE name = ?", (name,)) as cur:
+        row = await cur.fetchone()
+    return row[0]
