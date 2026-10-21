@@ -46,7 +46,7 @@ docker compose --profile demo down -v
 
 ```bash
 pip install -r requirements.txt
-export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:8000
+export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
 export AGENTTEL_INGEST_KEY=<an ingest key from Data Sources>
 python app.py
@@ -56,7 +56,7 @@ python app.py
 
 | Variable | Meaning |
 |----------|---------|
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | AgentTel's base URL; the exporter adds `/v1/traces` |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | AgentTel's ingest URL (port 4318); the exporter adds `/v1/traces` |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | `http/protobuf` |
 | `OTEL_EXPORTER_OTLP_COMPRESSION` | `gzip` (optional) |
 | `AGENTTEL_INGEST_KEY` | The ingest key, sent as `X-AgentTel-API-Key` |
