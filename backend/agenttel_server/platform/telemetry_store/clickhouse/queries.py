@@ -64,6 +64,8 @@ GET_TRACE = f"""
     LIMIT 1 BY span_id"""
 
 # Pick the traces first (filters on the whole trace), then load only their spans.
+# Both read [start, end): a trace that crosses the window's edge is summarized from its
+# spans inside the window (as the other stores do); get_trace returns all of it.
 FIND_TRACE_IDS = """
     SELECT trace_id
     FROM spans
