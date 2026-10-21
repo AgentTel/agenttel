@@ -40,10 +40,12 @@ from agenttel_server.platform.telemetry_store.base import (
     lookup_window,
 )
 from agenttel_server.platform.telemetry_store.series import (
+    MINUTE,
     CellKey,
     SliCell,
     assemble_series,
     assemble_window,
+    floor_to,
     plan_series,
     plan_window,
     to_utc,
@@ -246,7 +248,7 @@ class MemoryTelemetryStore(TelemetryStore):
         self, tenant_id: str, since: datetime, prefixes: Sequence[str] = DERIVE_PREFIXES,
     ) -> dict[OperationKey, OperationActivity]:
         self._check()
-        since = to_utc(since)
+        since = floor_to(to_utc(since), MINUTE)
         latest: dict[OperationKey, dict[str, tuple[datetime, object]]] = {}
         activity: dict[OperationKey, OperationActivity] = {}
         for span in self._spans.get(tenant_id, []):
