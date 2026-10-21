@@ -40,9 +40,9 @@ class SloBudget(BaseModel):
     # False when the SLO window had no requests: then there is no budget to
     # report (budget_remaining stays 1.0, burn_rate 0.0) and nothing may alert.
     has_data: bool = True
-    # Set when the telemetry store's history starts inside the SLO window (it
-    # keeps raw spans for less than the window): the budget covers this time
-    # to now, not the whole window. None: the whole window.
+    # Set when the telemetry store holds less history than the SLO window
+    # (shorter retention, or a store started inside the window): the budget
+    # covers this time to now, not the whole window. None: the whole window.
     covered_from: datetime | None = None
 
 
