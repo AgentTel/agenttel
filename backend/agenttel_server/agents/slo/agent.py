@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from ulid import ULID
 
@@ -65,6 +65,15 @@ from agenttel_server.platform.slo.reads import baseline_histories
 from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
 
 logger = logging.getLogger(__name__)
+
+
+def _target_for_baseline(slo_type: str, baseline: float) -> float:
+    """The target a baseline supports with proposal headroom: availability
+    allows 3x the baseline error rate (kept within 90 % to 99.999 %), latency
+    1.35x the baseline p99."""
+    if slo_type == "availability":
+        return round(min(max(1.0 - baseline * 3, 0.9), 0.99999), 4)
+    return round(baseline * 1.35, 0)
 
 
 def _optional_float(value: object) -> float | None:
@@ -232,6 +241,16 @@ class SloAgent(BaseAgent):
         # Also exclude operations that already have pending proposals
         pending_proposals = await storage.list_slo_proposals("pending")
         proposed = {(p.service_name, p.operation_name) for p in pending_proposals}
+        # And SLOs a person turned down: "Never" for good, "Not now" until the snooze ends (#57).
+        now = datetime.now(timezone.utc)
+        declined = {
+            (p.service_name, p.operation_name, p.slo_type.value)
+            for p in await storage.list_slo_proposals("rejected")
+        } | {
+            (p.service_name, p.operation_name, p.slo_type.value)
+            for p in await storage.list_slo_proposals("snoozed")
+            if p.snoozed_until is None or p.snoozed_until > now
+        }
 
         uncovered = [
             # The LLM sees the flag; cap_provisional enforces it either way.
@@ -287,6 +306,10 @@ class SloAgent(BaseAgent):
                 )
                 proposals = self._heuristic_proposals(uncovered)
             proposals = cap_provisional(proposals, provisional)
+            proposals = [
+                p for p in proposals
+                if (p.get("service"), p.get("operation"), p.get("type")) not in declined
+            ]
 
         # Capability 2: Analyze baseline shifts (last 7 days against the 7 before)
         histories = self._histories_by_tenant.get(get_tenant_id(), {})
@@ -465,10 +488,9 @@ class SloAgent(BaseAgent):
         if not isinstance(budgets, list):
             budgets = []
 
-        if not proposals and not budgets:
-            return []
-
         # --- LLM decision on proposals and budget alerts ---
+        # (Target adjustments and incident correlations below don't depend on
+        # either, so an SLO with no budget this run can still get them.)
         submit_indexes: set[int] = set(range(len(proposals)))
 
         if proposals or budgets:
@@ -629,6 +651,12 @@ class SloAgent(BaseAgent):
                 (s.service_name, s.operation_name or "", s.slo_type.value)
             ] = s
 
+        # One recommendation per (SLO, metric, direction) per baseline window:
+        # the comparison is 7 days against the 7 before, so the same shift is
+        # seen on every run for days and would otherwise be re-sent each cycle.
+        repeat = timedelta(hours=self._param("recommendation_repeat_hours", 7 * 24))
+        now = datetime.now(timezone.utc)
+
         for shift in baseline_shifts:
             slo_type = (
                 "availability"
@@ -641,14 +669,25 @@ class SloAgent(BaseAgent):
             if not existing:
                 continue
 
+            dedup_key = f"recommended_{existing.id}_{shift['metric']}_{shift['direction']}"
+            last_made = self.memory.get(dedup_key)
+            if last_made:
+                try:
+                    if now - datetime.fromisoformat(str(last_made)) < repeat:
+                        continue
+                except (ValueError, TypeError):
+                    pass
+
+            # The target the new baseline supports, with the same headroom as a
+            # proposal: 3x the error rate, or 1.35x the p99.
+            suggested = _target_for_baseline(slo_type, float(shift["current_avg"]))
+            stricter = (
+                suggested > existing.target if slo_type == "availability" else suggested < existing.target
+            )
             if shift["direction"] == "tighten":
-                if slo_type == "availability":
-                    new_target = round(
-                        max(existing.target, 1.0 - shift["current_avg"] * 3),
-                        4,
-                    )
-                else:
-                    new_target = round(shift["current_avg"] * 1.35, 0)
+                if not stricter:
+                    continue  # the target is already at least this strict
+                new_target = suggested
 
                 action = AgentAction(
                     id=str(ULID()),
@@ -677,6 +716,8 @@ class SloAgent(BaseAgent):
                 )
                 actions.append(action)
             else:
+                if stricter or suggested == existing.target:
+                    continue  # worse, but the target still fits the new baseline
                 action = AgentAction(
                     id=str(ULID()),
                     agent_id=self.id,
@@ -685,7 +726,7 @@ class SloAgent(BaseAgent):
                         f"WARNING: {slo_type} baseline for "
                         f"{shift['operation']} on {shift['service']} "
                         f"degraded {shift['change_pct']}%. "
-                        f"Target {existing.target} may become unachievable."
+                        f"Target {existing.target} no longer fits; {suggested} would."
                     ),
                     params={
                         "slo_id": existing.id,
@@ -693,6 +734,7 @@ class SloAgent(BaseAgent):
                         "operation": shift["operation"],
                         "slo_type": slo_type,
                         "current_target": existing.target,
+                        "suggested_target": suggested,
                         "metric": shift["metric"],
                         "previous_avg": shift["previous_avg"],
                         "current_avg": shift["current_avg"],
@@ -701,6 +743,7 @@ class SloAgent(BaseAgent):
                     },
                 )
                 actions.append(action)
+            await self.memory.set(dedup_key, now.isoformat())
         return actions
 
     def _decide_incident_correlations(

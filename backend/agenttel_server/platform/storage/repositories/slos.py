@@ -405,10 +405,11 @@ class SloRepository:
             """INSERT INTO slo_proposals
                  (id, tenant_id, agent_id, service_name, operation_name, slo_type,
                   proposed_target, reasoning, observed_baseline, headroom_pct,
-                  created_at, updated_at, status)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)
+                  created_at, updated_at, status, snoozed_until)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  status=excluded.status,
+                 snoozed_until=excluded.snoozed_until,
                  reasoning=excluded.reasoning,
                  proposed_target=excluded.proposed_target,
                  headroom_pct=excluded.headroom_pct,
@@ -426,6 +427,7 @@ class SloRepository:
                 proposal.headroom_pct,
                 proposal.created_at,
                 proposal.status,
+                proposal.snoozed_until,
             ),
         )
         await db.commit()
@@ -497,6 +499,7 @@ class SloRepository:
             created_at=r["created_at"],
             updated_at=r.get("updated_at"),
             status=r["status"],
+            snoozed_until=r.get("snoozed_until"),
         )
 
     # ------------------------------------------------------------------

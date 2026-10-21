@@ -884,9 +884,11 @@ async def dry_run_agent(agent_id: str) -> dict:
 
 
 @router.get(
-    "/slo-agent/insights",
-    summary="Get SLO Agent insights",
-    description="Return target adjustments, seasonal patterns, growth trends, and baseline shifts.",
+    "/slo-agent/trends",
+    summary="Get SLO Agent trends and recommendations",
+    description="Return target adjustments, seasonal patterns, growth trends, and baseline shifts. "
+    "(It was served at /slo-agent/insights, which /{agent_id}/insights always answered first, so "
+    "the Insights tab got the wrong data.)",
 )
 async def get_slo_agent_insights(
     category: str | None = None,
@@ -910,8 +912,36 @@ async def get_slo_agent_insights(
     from agenttel_server.platform.slo.reads import baseline_histories
     from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
 
-    # Insights from 14 days of hourly SLI readings per operation
+    # Target adjustments: the agent's open recommendations (tighten, or loosen
+    # when the target no longer fits), newest per SLO and direction.
     target_adjustments: list[TargetAdjustmentInsight] = []
+    from agenttel_server.agents.memory import memory_for
+
+    memory = await memory_for("slo-agent")
+    seen: set[tuple[str, str]] = set()
+    for rec in reversed(memory.get("recommendations", []) or []):
+        if not isinstance(rec, dict) or rec.get("new_target") is None:
+            continue
+        key = (str(rec.get("slo_id", "")), str(rec.get("direction", "")))
+        if key in seen or (service_name and rec.get("service") != service_name):
+            continue
+        seen.add(key)
+        change = abs(float(rec.get("change_pct", 0) or 0))
+        target_adjustments.append(TargetAdjustmentInsight(
+            slo_id=key[0],
+            service=str(rec.get("service", "")),
+            operation=str(rec.get("operation", "")),
+            slo_type=str(rec.get("slo_type", "")),
+            current_target=float(rec.get("old_target", rec.get("current_target", 0)) or 0),
+            recommended_target=float(rec["new_target"]),
+            direction=key[1],
+            reasoning=str(rec.get("reasoning", "")),
+            # A bigger, week-long shift is a surer signal; capped below certainty.
+            confidence=round(min(0.95, 0.5 + change / 100), 2),
+            evidence={"change_pct": rec.get("change_pct", 0), "created_at": rec.get("created_at", "")},
+        ))
+
+    # Insights from 14 days of hourly SLI readings per operation
     seasonal_patterns: list[SeasonalPatternInsight] = []
     growth_trends: list[GrowthTrendInsight] = []
     baseline_shifts: list[BaselineShiftInsight] = []
