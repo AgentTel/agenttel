@@ -52,6 +52,8 @@ logger = logging.getLogger(__name__)
 FIRST_SIGHT_CACHE_SIZE = 200_000
 # The SDK flags every span while an anomaly lasts; agents need one event, not thousands.
 ANOMALY_EVENT_INTERVAL_SEC = 60.0
+# Services whose known operation names this process keeps for the cap (each up to the cap).
+KNOWN_OPERATIONS_SERVICES = 20_000
 
 
 @dataclass
@@ -111,8 +113,8 @@ class TelemetryIngestion:
         self._services = _LruSet(FIRST_SIGHT_CACHE_SIZE)
         self._operations = _LruSet(FIRST_SIGHT_CACHE_SIZE)
         self._dependencies = _LruSet(FIRST_SIGHT_CACHE_SIZE)
-        # Known operation names per (tenant, service), for the cardinality cap.
-        self._operation_names: dict[tuple[str, str], set[str]] = {}
+        # Known operation names per (tenant, service), for the cardinality cap (LRU-bounded).
+        self._operation_names: OrderedDict[tuple[str, str], set[str]] = OrderedDict()
         # When each (tenant, service, operation) last raised an anomaly event.
         self._anomaly_sent: OrderedDict[tuple[str, str, str], float] = OrderedDict()
 
@@ -127,10 +129,16 @@ class TelemetryIngestion:
             logger.debug("%d spans had unusable sampling data; counted with weight 1", built.invalid_weights)
         if not built.records:
             return outcome
-        known = await self._known_operations(tenant_id, {r.service_name for r in built.records})
+        known, unreadable = await self._known_operations(tenant_id, {r.service_name for r in built.records})
         outcome.renamed = apply_operation_cap(built.records, known, settings.max_operations_per_service)
         for (service_name, names) in known.items():
-            self._operation_names[(tenant_id, service_name)] = names
+            if service_name in unreadable:
+                continue  # Postgres didn't answer: read the real names on the next request
+            cache_key = (tenant_id, service_name)
+            self._operation_names[cache_key] = names
+            self._operation_names.move_to_end(cache_key)
+        while len(self._operation_names) > KNOWN_OPERATIONS_SERVICES:
+            self._operation_names.popitem(last=False)
         if outcome.renamed:
             logger.warning(
                 "%d spans over the per-service operation cap (%d) stored as __other__ (tenant %s)",
@@ -144,8 +152,9 @@ class TelemetryIngestion:
 
         for record in built.records:
             _update_streaming(record, tenant_id)
-        await self._discover(tenant_id, built.records)
-        await self._publish_anomalies(tenant_id, built.records)
+        tels = [AgentTelAttributes.from_span_attributes(r.attributes) for r in built.records]
+        await self._discover(tenant_id, built.records, tels)
+        await self._publish_anomalies(tenant_id, built.records, tels)
         return outcome
 
     async def ingest_spans(self, spans: Iterable[Mapping[str, object]]) -> int:
@@ -156,8 +165,12 @@ class TelemetryIngestion:
         """Same as ``ingest_spans`` (historical backfill used a separate path before)."""
         return await self.ingest_spans(spans)
 
-    async def _known_operations(self, tenant_id: str, services: set[str]) -> dict[str, set[str]]:
+    async def _known_operations(
+        self, tenant_id: str, services: set[str],
+    ) -> tuple[dict[str, set[str]], set[str]]:
+        """Known operation names per service, and the services whose names couldn't be read."""
         known: dict[str, set[str]] = {}
+        unreadable: set[str] = set()
         for service_name in services:
             names = self._operation_names.get((tenant_id, service_name))
             if names is None:
@@ -166,16 +179,19 @@ class TelemetryIngestion:
                 except Exception:
                     logger.debug("operations of %s unavailable; cap counts from now", service_name, exc_info=True)
                     names = set()
+                    unreadable.add(service_name)
             known[service_name] = names
-        return known
+        return known, unreadable
 
-    async def _discover(self, tenant_id: str, records: list[SpanRecord]) -> None:
+    async def _discover(
+        self, tenant_id: str, records: list[SpanRecord], tels: list[AgentTelAttributes],
+    ) -> None:
         """Insert services, operations and dependencies the first time this process sees them.
 
         A key is marked only after its write succeeds, so a Postgres blip
         never hides a new service: the next span tries again.
         """
-        for record in records:
+        for record, tel in zip(records, tels):
             span = {
                 "attributes": record.attributes,
                 "resource_attributes": record.resource_attributes,
@@ -189,7 +205,7 @@ class TelemetryIngestion:
                 if operation_key not in self._operations:
                     await service_discovery.discover_operation(record.service_name, record.operation_name, span)
                     self._operations.add(operation_key)
-                for target in AgentTelAttributes.from_span_attributes(record.attributes).dependency_targets:
+                for target in tel.dependency_targets:
                     dependency_key = (tenant_id, record.service_name, target)
                     if dependency_key not in self._dependencies:
                         await service_discovery.discover_dependency(record.service_name, target, span)
@@ -200,10 +216,11 @@ class TelemetryIngestion:
                     record.service_name, record.operation_name, exc_info=True,
                 )
 
-    async def _publish_anomalies(self, tenant_id: str, records: list[SpanRecord]) -> None:
+    async def _publish_anomalies(
+        self, tenant_id: str, records: list[SpanRecord], tels: list[AgentTelAttributes],
+    ) -> None:
         now = time.monotonic()
-        for record in records:
-            tel = AgentTelAttributes.from_span_attributes(record.attributes)
+        for record, tel in zip(records, tels):
             if not tel.anomaly_detected:
                 continue
             key = (tenant_id, record.service_name, record.operation_name)

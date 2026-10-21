@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException, Query
 
@@ -12,7 +13,7 @@ from agenttel_server.api.response_models import (
     TraceDetailResponse,
     TraceListResponse,
 )
-from agenttel_server.models.telemetry_store import TraceQuery
+from agenttel_server.models.telemetry_store import TraceQuery, TraceSummary
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.base import MAX_TRACES
@@ -23,6 +24,9 @@ router = APIRouter(prefix="/api/traces", tags=["traces"])
 
 # Raw spans are kept 7 days, so a trace an old incident or proposal links to may be gone.
 TRACE_NOT_FOUND = "Trace not found or expired"
+# Without a start, lists look back this far, widening until they have enough traces.
+RECENT_LOOKBACKS = (timedelta(hours=1), timedelta(days=1), timedelta(days=7))
+TRACE_FETCH_CONCURRENCY = 8
 
 
 def _build_call_chain(spans: list[dict]) -> list[str]:
@@ -115,6 +119,37 @@ async def _trace_spans(trace_id: str) -> list[dict]:
     return [span_as_dict(s) for s in spans]
 
 
+async def _spans_of(traces: list[TraceSummary]) -> list[list[dict]]:
+    """Each trace's spans, fetched a few at a time instead of one after another."""
+    gate = asyncio.Semaphore(TRACE_FETCH_CONCURRENCY)
+
+    async def one(trace_id: str) -> list[dict]:
+        async with gate:
+            return await _trace_spans(trace_id)
+
+    return list(await asyncio.gather(*(one(t.trace_id) for t in traces)))
+
+
+async def _recent_traces(query: TraceQuery) -> list[TraceSummary]:
+    """``query``'s traces; without a start, the newest ones from the last hour, day or week.
+
+    The store looks at the last hour by default, which left the Traces page
+    empty after an hour without traffic. Widening only when too few came
+    back keeps a busy install's query to the last hour.
+    """
+    if query.start is not None:
+        return await telemetry_store.find_traces(get_tenant_id(), query)
+    end = datetime.now(timezone.utc)
+    traces: list[TraceSummary] = []
+    for lookback in RECENT_LOOKBACKS:
+        traces = await telemetry_store.find_traces(
+            get_tenant_id(), query.model_copy(update={"start": end - lookback, "end": end}),
+        )
+        if len(traces) >= query.limit:
+            break
+    return traces
+
+
 def _since(since: str | None) -> datetime | None:
     if not since:
         return None
@@ -137,13 +172,12 @@ async def list_traces(
     traces, computed from each returned trace's spans. At most 100 traces per
     call (the telemetry store's limit), whatever ``limit`` asks for.
     """
-    traces = await telemetry_store.find_traces(get_tenant_id(), TraceQuery(
+    traces = await _recent_traces(TraceQuery(
         service_name=service_name, start=_since(since),
         min_duration_ms=min_duration_ms, limit=min(limit, MAX_TRACES),
     ))
     enriched = []
-    for trace in traces:
-        spans = await _trace_spans(trace.trace_id)
+    for trace, spans in zip(traces, await _spans_of(traces)):
         enriched.append({
             "trace_id": trace.trace_id,
             "start_time": trace.start_time.isoformat(),
@@ -167,11 +201,11 @@ async def list_slow_traces(
     limit: int = Query(20, ge=1, le=100),
 ):
     """Spans at or over the duration threshold, slowest first, from the slowest recent traces."""
-    traces = await telemetry_store.find_traces(get_tenant_id(), TraceQuery(
+    traces = await _recent_traces(TraceQuery(
         service_name=service_name, min_duration_ms=min_duration_ms, limit=limit,
     ))
     spans = [
-        span for trace in traces for span in await _trace_spans(trace.trace_id)
+        span for trace_spans in await _spans_of(traces) for span in trace_spans
         if span["duration_ms"] >= min_duration_ms
         and (service_name is None or span["service_name"] == service_name)
     ]
@@ -185,11 +219,11 @@ async def list_error_traces(
     limit: int = Query(20, ge=1, le=100),
 ):
     """Error spans from recent failed traces, newest first."""
-    traces = await telemetry_store.find_traces(get_tenant_id(), TraceQuery(
+    traces = await _recent_traces(TraceQuery(
         service_name=service_name, errors_only=True, limit=limit,
     ))
     spans = [
-        span for trace in traces for span in await _trace_spans(trace.trace_id)
+        span for trace_spans in await _spans_of(traces) for span in trace_spans
         if span["is_error"] and (service_name is None or span["service_name"] == service_name)
     ]
     spans.sort(key=lambda s: s["end_time"], reverse=True)
