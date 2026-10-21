@@ -19,6 +19,7 @@ from agenttel_server.models.telemetry_store import (
     OperationActivity,
     OperationKey,
     RetentionSettings,
+    SliBucket,
     SliSeries,
     SpanRecord,
     StoreHealth,
@@ -42,7 +43,9 @@ from agenttel_server.platform.telemetry_store.series import (
     CellKey,
     SliCell,
     assemble_series,
+    assemble_window,
     plan_series,
+    plan_window,
     to_utc,
 )
 from agenttel_server.platform.telemetry_store.traces import summarize_trace
@@ -60,6 +63,7 @@ class MemoryTelemetryStore(TelemetryStore):
         self._logs: dict[str, list[LogRecord]] = {}
         self._points: dict[str, list[MetricPoint]] = {}
         self._tokens: set[tuple[str, str, str]] = set()  # (tenant, signal, token)
+        self._horizon: datetime | None = None  # oldest span time kept, once retention has run
 
     def _check(self) -> None:
         if not self.available:
@@ -128,6 +132,30 @@ class MemoryTelemetryStore(TelemetryStore):
                 cell.errors += span.sample_weight
             histogram.add(cell.latency, span.duration_ms, span.sample_weight)
         return assemble_series(plan, keys, cells, with_p50=with_p50)
+
+    async def sli_window(
+        self,
+        tenant_id: str,
+        keys: Sequence[OperationKey],
+        start: datetime,
+        end: datetime,
+        *,
+        with_p50: bool = False,
+    ) -> dict[OperationKey, SliBucket]:
+        self._check()
+        check_keys(keys)
+        plan = plan_window(start, end, now=self._now(), horizon=self._horizon)
+        services = {k.service_name for k in keys}
+        cells: dict[tuple[str, str], SliCell] = {}
+        for span in self._spans.get(tenant_id, []):
+            if span.service_name not in services or not plan.contains(span.end_time):
+                continue
+            cell = cells.setdefault((span.service_name, span.operation_name), SliCell())
+            cell.total += span.sample_weight
+            if span.is_error:
+                cell.errors += span.sample_weight
+            histogram.add(cell.latency, span.duration_ms, span.sample_weight)
+        return assemble_window(plan, keys, cells, with_p50=with_p50)
 
     async def get_trace(self, tenant_id: str, trace_id: str) -> list[SpanRecord]:
         self._check()
@@ -253,6 +281,7 @@ class MemoryTelemetryStore(TelemetryStore):
         self._check()
         now = to_utc(self._now())
         raw_cutoff = now - timedelta(days=retention.raw_days)
+        self._horizon = max(self._horizon or raw_cutoff, raw_cutoff)
         log_cutoff = now - timedelta(days=retention.log_days)
         for tenant_id, spans in self._spans.items():
             self._spans[tenant_id] = [s for s in spans if to_utc(s.end_time) >= raw_cutoff]
