@@ -429,7 +429,11 @@ async def _error_budget_agent_insights(agent: object) -> dict:
 
     # Use the agent's _classify_zone method to ensure zone thresholds match
     # the agent's own classification logic (reads zone_green/yellow/orange_threshold params).
-    zone_fn = getattr(agent, "_classify_zone", None) or default_zone
+    classify_zone = getattr(agent, "_classify_zone", None)
+
+    def zone_fn(budget_remaining: float, service: str) -> str:
+        # The agent's own classifier, so a service's threshold overrides apply here too
+        return classify_zone(budget_remaining, service=service) if classify_zone else default_zone(budget_remaining)
 
     def _pct(fraction: float | None) -> float | None:
         return None if fraction is None else round(fraction * 100, 2)
@@ -438,7 +442,7 @@ async def _error_budget_agent_insights(agent: object) -> dict:
     frozen_services = {f.service_name for f in await storage.list_active_deploy_freezes()}
     service_budgets: dict[str, dict] = {}
     for svc, sb in by_service.items():
-        zone = zone_fn(sb.min_budget_remaining)
+        zone = zone_fn(sb.min_budget_remaining, svc)
         zone_counts[zone] = zone_counts.get(zone, 0) + 1
         service_budgets[svc] = {
             "service": svc,
@@ -453,7 +457,7 @@ async def _error_budget_agent_insights(agent: object) -> dict:
     frozen_count = sum(1 for sb in service_budgets.values() if sb["is_frozen"])
     at_risk = zone_counts.get("orange", 0) + zone_counts.get("red", 0)
 
-    # Burn rate trends: each service's hourly burn and budget over the last day
+    # Burn rate trends: each service's 5-minute burn and the hour's budget, last day
     measured = [slo for slo in all_slos if slo.service_name in by_service]
     try:
         history = await service_burn_history(get_tenant_id(), measured, datetime.now(timezone.utc))
@@ -468,7 +472,7 @@ async def _error_budget_agent_insights(agent: object) -> dict:
         for p in points:
             if p["budget_remaining"] is None:
                 continue
-            cur_zone = zone_fn(float(p["budget_remaining"]))  # type: ignore[arg-type]
+            cur_zone = zone_fn(float(p["budget_remaining"]), svc)  # type: ignore[arg-type]
             if prev_zone is not None and cur_zone != prev_zone:
                 zone_transitions.append({
                     "service": svc,

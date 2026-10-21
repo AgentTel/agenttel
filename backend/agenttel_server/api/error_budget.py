@@ -147,7 +147,7 @@ async def what_if_scenario(body: WhatIfRequest) -> dict:
 @router.get("/services/{service}/forecast")
 async def service_forecast(service: str) -> dict:
     """When the service's tightest budget runs out at its current burn, with
-    confidence bands from the last day's hourly burn."""
+    confidence bands from the last day's 5-minute burn."""
     from agenttel_server.agents.error_budget.forecasting import forecast_exhaustion_with_confidence
     from agenttel_server.agents.error_budget.service_budgets import service_burn_history
     from agenttel_server.platform.context import get_tenant_id
