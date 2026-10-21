@@ -8,7 +8,7 @@
       │ only after the write succeeds:
       ├─ sketches + error counters (live p99 and error rate, via Redis)
       ├─ first sight of a service / operation / dependency → Postgres (cached; best effort)
-      └─ anomaly events from the AgentTel SDK
+      └─ anomaly events from the AgentTel SDK (at most one per operation a minute) → ingest_events
 
 Ingest no longer writes the ``metrics`` snapshot, per-span ``metrics_timeseries``
 rows or dependency metrics: the worker's derive pass builds those from the
@@ -19,6 +19,7 @@ traffic or ingest replicas.
 from __future__ import annotations
 
 import logging
+import time
 from collections import OrderedDict
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
@@ -27,10 +28,12 @@ from datetime import datetime, timezone
 from agenttel_server.config import settings
 from agenttel_server.data.discovery import service_discovery
 from agenttel_server.data.storage import storage
+from agenttel_server.models.events import AgentEvent, EventType
 from agenttel_server.models.telemetry import AgentTelAttributes
 from agenttel_server.models.telemetry_store import SpanRecord
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.telemetry.error_counters import error_counter_store
+from agenttel_server.platform.telemetry.ingest_events import ingest_events
 from agenttel_server.platform.telemetry.sketches import (
     current_minute_bucket,
     is_stale,
@@ -47,6 +50,8 @@ logger = logging.getLogger(__name__)
 
 # First-sight caches hold at most this many keys of each kind per process.
 FIRST_SIGHT_CACHE_SIZE = 200_000
+# The SDK flags every span while an anomaly lasts; agents need one event, not thousands.
+ANOMALY_EVENT_INTERVAL_SEC = 60.0
 
 
 @dataclass
@@ -71,7 +76,9 @@ def _update_streaming(record: SpanRecord, tenant_id: str) -> None:
     if settings.slo_streaming_p99_enabled:
         sketch_store.add(tenant_id, record.service_name, record.operation_name, bucket, record.duration_ms)
     if settings.slo_streaming_error_rate_enabled:
-        error_counter_store.add(tenant_id, record.service_name, record.operation_name, bucket, record.is_error)
+        error_counter_store.add(
+            tenant_id, record.service_name, record.operation_name, bucket, record.is_error, record.sample_weight,
+        )
 
 
 class _LruSet:
@@ -106,6 +113,8 @@ class TelemetryIngestion:
         self._dependencies = _LruSet(FIRST_SIGHT_CACHE_SIZE)
         # Known operation names per (tenant, service), for the cardinality cap.
         self._operation_names: dict[tuple[str, str], set[str]] = {}
+        # When each (tenant, service, operation) last raised an anomaly event.
+        self._anomaly_sent: OrderedDict[tuple[str, str, str], float] = OrderedDict()
 
     async def ingest(self, spans: Iterable[Mapping[str, object]]) -> IngestOutcome:
         """Store one request's spans for the caller's tenant. Raises when the store can't take them."""
@@ -136,7 +145,7 @@ class TelemetryIngestion:
         for record in built.records:
             _update_streaming(record, tenant_id)
         await self._discover(tenant_id, built.records)
-        await self._publish_anomalies(built.records)
+        await self._publish_anomalies(tenant_id, built.records)
         return outcome
 
     async def ingest_spans(self, spans: Iterable[Mapping[str, object]]) -> int:
@@ -191,22 +200,31 @@ class TelemetryIngestion:
                     record.service_name, record.operation_name, exc_info=True,
                 )
 
-    async def _publish_anomalies(self, records: list[SpanRecord]) -> None:
+    async def _publish_anomalies(self, tenant_id: str, records: list[SpanRecord]) -> None:
+        now = time.monotonic()
         for record in records:
             tel = AgentTelAttributes.from_span_attributes(record.attributes)
             if not tel.anomaly_detected:
                 continue
-            try:
-                from agenttel_server.agents.coordinator import coordinator
-
-                await coordinator.publish_event("anomaly_detected", {
+            key = (tenant_id, record.service_name, record.operation_name)
+            sent = self._anomaly_sent.get(key)
+            if sent is not None and now - sent < ANOMALY_EVENT_INTERVAL_SEC:
+                continue
+            self._anomaly_sent[key] = now
+            self._anomaly_sent.move_to_end(key)
+            while len(self._anomaly_sent) > FIRST_SIGHT_CACHE_SIZE:
+                self._anomaly_sent.popitem(last=False)
+            await ingest_events.publish(AgentEvent(
+                event_type=EventType.ANOMALY_DETECTED,
+                source_agent="ingestion-pipeline",
+                data={
                     "service": record.service_name,
                     "operation": record.operation_name,
                     "pattern": tel.anomaly_pattern,
                     "score": tel.anomaly_score,
-                })
-            except Exception:
-                logger.debug("anomaly event not published", exc_info=True)
+                },
+                tenant_id=tenant_id,
+            ))
 
     def forget(self) -> None:
         """Drop the first-sight caches (tests, and after a tenant is deleted)."""
@@ -214,6 +232,7 @@ class TelemetryIngestion:
         self._operations.clear()
         self._dependencies.clear()
         self._operation_names.clear()
+        self._anomaly_sent.clear()
 
 
 # Singleton
