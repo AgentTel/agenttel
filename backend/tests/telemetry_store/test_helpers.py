@@ -11,12 +11,35 @@ import pytest
 from agenttel_server.platform.telemetry_store import histogram
 from agenttel_server.platform.telemetry_store.attributes import read_back, read_back_all
 from agenttel_server.platform.telemetry_store.base import lookup_window
-from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, plan_series
+from agenttel_server.platform.telemetry_store.series import (
+    HOUR,
+    MINUTE,
+    floor_to,
+    plan_series,
+    plan_window,
+)
 
 NOW = datetime(2026, 10, 21, 12, 0, 30, tzinfo=timezone.utc)
 
 
 # --- the series time rule -----------------------------------------------------------
+
+
+def test_a_window_starts_no_earlier_than_the_store_floored_to_its_bucket():
+    """Nothing exists before the store's start, so the bucket it falls in is complete."""
+    started = NOW - timedelta(hours=5, minutes=20)
+    month = plan_window(NOW - timedelta(days=30), NOW, now=NOW, store_start=started)
+    assert (month.start, month.resolution) == (floor_to(started, HOUR), HOUR)
+    hour = plan_window(NOW - timedelta(hours=1), NOW, now=NOW, store_start=started)
+    assert hour.start == floor_to(NOW - timedelta(hours=1), MINUTE)  # the store is older than the window
+
+
+def test_a_short_minute_retention_moves_older_ranges_to_hours():
+    three_days = timedelta(days=3)
+    assert plan_window(NOW - timedelta(days=5), NOW, now=NOW).resolution == MINUTE
+    assert plan_window(NOW - timedelta(days=5), NOW, now=NOW, minute_horizon=three_days).resolution == HOUR
+    assert plan_series(NOW - timedelta(days=5), NOW, HOUR, now=NOW, minute_horizon=three_days).resolution == HOUR
+    assert plan_series(NOW - timedelta(days=2), NOW, HOUR, now=NOW, minute_horizon=three_days).resolution == MINUTE
 
 
 def test_recent_ranges_use_minutes_older_ones_hours():
