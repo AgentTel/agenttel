@@ -191,6 +191,7 @@ class TelemetryIngestion:
         A key is marked only after its write succeeds, so a Postgres blip
         never hides a new service: the next span tries again.
         """
+        failures = 0
         for record, tel in zip(records, tels):
             span = {
                 "attributes": record.attributes,
@@ -211,10 +212,15 @@ class TelemetryIngestion:
                         await service_discovery.discover_dependency(record.service_name, target, span)
                         self._dependencies.add(dependency_key)
             except Exception:
-                logger.warning(
-                    "discovery of %s/%s failed; retried on its next span",
-                    record.service_name, record.operation_name, exc_info=True,
-                )
+                failures += 1
+                if failures == 1:
+                    logger.warning(
+                        "discovery of %s/%s failed; retried on its next span",
+                        record.service_name, record.operation_name, exc_info=True,
+                    )
+        if failures > 1:
+            # One warning per request, not one per span, while Postgres is down.
+            logger.warning("discovery failed for %d more spans in this request", failures - 1)
 
     async def _publish_anomalies(
         self, tenant_id: str, records: list[SpanRecord], tels: list[AgentTelAttributes],
