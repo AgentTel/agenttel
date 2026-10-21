@@ -47,3 +47,21 @@ async def test_a_failed_flush_keeps_the_counts(client: AsyncClient, isolated_tes
 
     await ingest_stats.flush_usage()
     assert (await _usage(isolated_test_tenant))["spans"] == 5
+
+
+async def test_counts_added_during_a_flush_wait_for_the_next(isolated_test_tenant, monkeypatch):
+    await ingest_stats.flush_usage()
+    await ingest_stats.record_spans(2, tenant_id=isolated_test_tenant)
+    real = storage.record_ingest_usage
+
+    async def slow_write(*args, **kwargs):
+        await ingest_stats.record_spans(3, tenant_id=isolated_test_tenant)  # a request lands mid-flush
+        await real(*args, **kwargs)
+
+    monkeypatch.setattr(storage, "record_ingest_usage", slow_write)
+    await ingest_stats.flush_usage()
+    monkeypatch.setattr(storage, "record_ingest_usage", real)
+    assert (await _usage(isolated_test_tenant))["spans"] == 2
+
+    await ingest_stats.flush_usage()
+    assert (await _usage(isolated_test_tenant))["spans"] == 5
