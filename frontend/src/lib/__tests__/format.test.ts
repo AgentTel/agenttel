@@ -13,3 +13,12 @@ describe('localInputToIso', () => {
     expect(localInputToIso('not a date')).toBeNull()
   })
 })
+
+describe('formatSloTarget', () => {
+  it('reads availability as a percentage and latency as milliseconds', async () => {
+    const { formatSloTarget } = await import('../format')
+    expect(formatSloTarget('availability', 0.999)).toBe('99.90%')
+    expect(formatSloTarget('latency', 300)).toBe('300 ms')
+    expect(formatSloTarget('latency', 12.5)).toBe('12.5 ms')
+  })
+})
