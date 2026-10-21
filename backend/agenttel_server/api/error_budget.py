@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
@@ -94,42 +96,47 @@ class WhatIfRequest(BaseModel):
     assumed_error_rate: float = 0.01
 
 
+async def _measured_budgets(service: str, *, availability_only: bool = False):
+    """The service's budget from its measured SLOs, or 404 when it has none
+    (no SLOs, or none saw requests): no made-up budget to compute from."""
+    from agenttel_server.agents.error_budget.service_budgets import summarize
+    from agenttel_server.models.slo import SloType
+
+    slos = await storage.list_slos(service_name=service)
+    if availability_only:
+        slos = [s for s in slos if s.slo_type == SloType.AVAILABILITY]
+    sb = summarize(slos, await storage.get_all_slo_budgets()).get(service)
+    if sb is None:
+        kind = "availability SLO" if availability_only else "SLO"
+        raise HTTPException(404, f"{service} has no measured {kind} budget yet")
+    return slos, sb
+
+
 @router.post("/what-if")
 async def what_if_scenario(body: WhatIfRequest) -> dict:
+    """What happens to the service's tightest availability budget if its error rate changes."""
     from agenttel_server.agents.error_budget.forecasting import compute_what_if_scenario
+    from agenttel_server.agents.error_budget.service_budgets import default_zone
 
+    _, sb = await _measured_budgets(body.service, availability_only=True)
     agent = agent_registry.get_agent("error-budget-agent")
-
-    # Read current budget state from agent or use defaults
-    current_budget_remaining = 0.5
-    current_burn_rate = 0.5
-    current_error_rate = 0.0
-    target = 0.999
-    current_zone = "green"
-
-    if agent:
-        # Try to find service in recent observations
-        budget_data = agent.memory.get(f"budget_{body.service}") or {}
-        if isinstance(budget_data, dict) and budget_data:
-            current_budget_remaining = float(budget_data.get("budget_remaining", 0.5))
-            current_burn_rate = float(budget_data.get("burn_rate", 0.5))
-            target = float(budget_data.get("target", 0.999))
-        current_error_rate = (1.0 - target) * current_burn_rate
-        current_zone = agent._classify_zone(current_budget_remaining, service=body.service)
-
-    result = compute_what_if_scenario(
-        current_budget_remaining=current_budget_remaining,
-        current_burn_rate=current_burn_rate,
-        assumed_error_rate=body.assumed_error_rate,
-        target=target,
+    current_zone = (
+        agent._classify_zone(sb.min_budget_remaining, service=body.service)
+        if agent else default_zone(sb.min_budget_remaining)
     )
-
+    result = compute_what_if_scenario(
+        current_budget_remaining=sb.min_budget_remaining,
+        current_burn_rate=sb.tightest_burn_rate,
+        assumed_error_rate=body.assumed_error_rate,
+        target=sb.target,
+    )
     return {
         "data": {
             "service": body.service,
-            "current_error_rate": round(current_error_rate, 6),
+            "current_error_rate": round((1.0 - sb.target) * sb.tightest_burn_rate, 6),
+            "current_burn_rate": sb.tightest_burn_rate,
             "assumed_error_rate": body.assumed_error_rate,
-            "current_budget_remaining": current_budget_remaining,
+            "current_budget_remaining": sb.min_budget_remaining,
             "current_zone": current_zone,
             **result,
         },
@@ -139,26 +146,24 @@ async def what_if_scenario(body: WhatIfRequest) -> dict:
 
 @router.get("/services/{service}/forecast")
 async def service_forecast(service: str) -> dict:
+    """When the service's tightest budget runs out at its current burn, with
+    confidence bands from the last day's hourly burn."""
     from agenttel_server.agents.error_budget.forecasting import forecast_exhaustion_with_confidence
+    from agenttel_server.agents.error_budget.service_budgets import service_burn_history
+    from agenttel_server.platform.context import get_tenant_id
+    from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
 
-    agent = agent_registry.get_agent("error-budget-agent")
-    if not agent:
-        raise HTTPException(404, "Error Budget agent not found")
-
-    # Read current budget state from agent memory
-    budget_data = agent.memory.get(f"budget_{service}") or {}
-    budget_remaining = float(budget_data.get("budget_remaining", 0.5))
-    burn_rate = float(budget_data.get("burn_rate", 0.5))
-    window_days = int(budget_data.get("window_days", 30))
-
-    # Read burn rate history for confidence bands
-    burn_history = agent.memory.get(f"burn_rate_history_{service}") or []
+    slos, sb = await _measured_budgets(service)
+    try:
+        history = (await service_burn_history(get_tenant_id(), slos, datetime.now(timezone.utc))).get(service, [])
+    except TelemetryStoreUnavailableError:
+        history = []
 
     result = forecast_exhaustion_with_confidence(
-        budget_remaining=budget_remaining,
-        burn_rate=burn_rate,
-        window_days=window_days,
-        burn_rate_history=burn_history,
+        budget_remaining=sb.min_budget_remaining,
+        burn_rate=sb.tightest_burn_rate,
+        window_days=sb.window_days,
+        burn_rate_history=history,
     )
     result["service"] = service
 

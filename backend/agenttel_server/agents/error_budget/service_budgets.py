@@ -1,0 +1,131 @@
+"""Each service's error budget, from the SLO budgets measured on the SLI series.
+
+    slo_budgets (with data) ──▶ summarize ──▶ per service: least budget left
+                                              (its zone), average, fastest burn,
+                                              and the window and target of the
+                                              SLO with the least left
+    platform/slo burn_series + budget_series ──▶ service_burn_history ──▶
+                                              per service, every 5 minutes: fastest
+                                              burn, and the hour's least budget left
+
+The Error Budget agent, its insights and the forecast and what-if endpoints all
+read service budgets through here, so they agree. SLOs with no data are left
+out: a service whose SLOs saw no requests has no budget, not a full one.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+
+from agenttel_server.data.storage import storage
+from agenttel_server.models.slo import SloBudget, SloDefinition
+from agenttel_server.platform.slo.reads import budget_series, burn_series
+from agenttel_server.platform.telemetry_store.series import HOUR, floor_to
+
+
+@dataclass
+class ServiceBudget:
+    """A service's budget across its SLOs (fractions, 0 to 1)."""
+
+    service: str
+    slo_count: int
+    min_budget_remaining: float
+    avg_budget_remaining: float
+    max_burn_rate: float
+    avg_burn_rate: float
+    # The SLO with the least budget left: it sets the zone and the forecast.
+    tightest_slo_id: str
+    tightest_burn_rate: float
+    window_days: int
+    target: float
+
+
+def summarize(
+    slos: Iterable[SloDefinition], budgets: Mapping[str, SloBudget],
+) -> dict[str, ServiceBudget]:
+    """Per-service budgets from SLO budgets; SLOs without data don't count."""
+    by_service: dict[str, list[tuple[SloDefinition, SloBudget]]] = {}
+    for slo in slos:
+        budget = budgets.get(slo.id)
+        if budget is not None and budget.has_data:
+            by_service.setdefault(slo.service_name, []).append((slo, budget))
+
+    result: dict[str, ServiceBudget] = {}
+    for service, pairs in by_service.items():
+        tightest_slo, tightest = min(pairs, key=lambda p: p[1].budget_remaining)
+        result[service] = ServiceBudget(
+            service=service,
+            slo_count=len(pairs),
+            min_budget_remaining=round(tightest.budget_remaining, 4),
+            avg_budget_remaining=round(sum(b.budget_remaining for _, b in pairs) / len(pairs), 4),
+            max_burn_rate=round(max(b.burn_rate for _, b in pairs), 4),
+            avg_burn_rate=round(sum(b.burn_rate for _, b in pairs) / len(pairs), 4),
+            tightest_slo_id=tightest_slo.id,
+            tightest_burn_rate=round(tightest.burn_rate, 4),
+            window_days=tightest_slo.window_days,
+            target=tightest_slo.target,
+        )
+    return result
+
+
+def default_zone(budget_remaining: float) -> str:
+    """The zone for a budget under the agent's default thresholds (its params
+    can move them per tenant and service; use the agent's _classify_zone when it's there)."""
+    if budget_remaining > 0.50:
+        return "green"
+    if budget_remaining > 0.25:
+        return "yellow"
+    if budget_remaining > 0.10:
+        return "orange"
+    return "red"
+
+
+async def load_service_budgets() -> dict[str, ServiceBudget]:
+    """The current tenant's service budgets from the saved SLO budgets."""
+    return summarize(await storage.list_slos(), await storage.get_all_slo_budgets())
+
+
+BURN_HISTORY_STEP = timedelta(minutes=5)
+
+
+async def service_burn_history(
+    tenant_id: str, slos: list[SloDefinition], now: datetime, hours: int = 24,
+) -> dict[str, list[dict[str, object]]]:
+    """Each service's burn every 5 minutes (its fastest SLO) over the last
+    ``hours``, with the budget left at that hour (its tightest SLO's rolling
+    window), oldest first. Buckets without requests are left out.
+
+    Five minutes, not hours, because deploy and incident correlation compare
+    the burn just before and after an event.
+
+    Raises ``TelemetryStoreUnavailableError`` when the store can't answer.
+    """
+    burns = await burn_series(tenant_id, slos, now - timedelta(hours=hours), now, BURN_HISTORY_STEP)
+    hourly = await budget_series(tenant_id, slos, now, hours)
+    budget_at: dict[str, dict[str, float]] = {
+        slo.id: {
+            str(p["timestamp"]): float(p["budget_remaining"])  # type: ignore[arg-type]
+            for p in hourly.get(slo.id, []) if p.get("budget_remaining") is not None
+        }
+        for slo in slos
+    }
+
+    by_step: dict[str, dict[str, dict[str, float | None]]] = {}
+    for slo in slos:
+        for point in burns.get(slo.id, []):
+            ts = str(point["timestamp"])
+            step = by_step.setdefault(slo.service_name, {}).setdefault(
+                ts, {"burn_rate": 0.0, "budget_remaining": None},
+            )
+            step["burn_rate"] = max(step["burn_rate"] or 0.0, float(point["burn_rate"]))  # type: ignore[arg-type]
+            hour = floor_to(datetime.fromisoformat(ts), HOUR).isoformat()
+            remaining = budget_at[slo.id].get(hour)
+            if remaining is not None:
+                current = step["budget_remaining"]
+                step["budget_remaining"] = remaining if current is None else min(current, remaining)
+    return {
+        service: [{"timestamp": ts, **values} for ts, values in sorted(steps.items())]
+        for service, steps in by_step.items()
+    }
