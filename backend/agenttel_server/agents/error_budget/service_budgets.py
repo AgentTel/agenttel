@@ -2,8 +2,9 @@
 
     slo_budgets (with data) ──▶ summarize ──▶ per service: least budget left
                                               (its zone), average, fastest burn,
-                                              and the window and target of the
-                                              SLO with the least left
+                                              the window and target of the
+                                              SLO with the least left, and the
+                                              shortest history (covered_from)
     platform/slo burn_series + budget_series ──▶ service_burn_history ──▶
                                               per service, every 5 minutes: fastest
                                               burn, and the hour's least budget left
@@ -40,6 +41,8 @@ class ServiceBudget:
     tightest_burn_rate: float
     window_days: int
     target: float
+    # The latest covered_from of its SLOs: the shortest history any of them has.
+    covered_from: datetime | None = None
 
 
 def summarize(
@@ -66,6 +69,7 @@ def summarize(
             tightest_burn_rate=round(tightest.burn_rate, 4),
             window_days=tightest_slo.window_days,
             target=tightest_slo.target,
+            covered_from=max((b.covered_from for _, b in pairs if b.covered_from), default=None),
         )
     return result
 

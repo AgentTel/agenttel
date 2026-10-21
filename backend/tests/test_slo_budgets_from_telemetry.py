@@ -249,6 +249,54 @@ async def test_a_budget_over_a_shorter_history_says_where_it_starts(memory_telem
 
     assert status.covered_from is not None
     assert status.covered_from > _ago(days=8)
+    assert status.budget.covered_from == status.covered_from  # saved with the budget
+
+
+async def test_a_budget_over_the_whole_window_has_no_start(memory_telemetry_store):
+    slo = await _slo()
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, errors=1)
+
+    budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
+
+    assert budget.has_data and budget.covered_from is None
+
+
+async def test_a_latency_budget_is_the_last_hours_so_its_history_doesnt_matter(memory_telemetry_store):
+    slo = await _slo(SloType.LATENCY, target=500.0)
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=100, latency_ms=50.0)
+    await memory_telemetry_store.apply_retention(
+        RetentionSettings(raw_days=7, minute_rollup_days=7, hourly_rollup_days=7),
+    )
+
+    budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
+
+    assert budget.has_data and budget.covered_from is None
+
+
+async def test_where_a_budget_starts_is_saved_and_served(client, slo_agent):
+    """The SLO list, the budget endpoint and the agent's insights all say a budget
+    covers a shorter history, so a 30-day budget over 7 days isn't read as 30."""
+    slo = await _slo()
+    since = _ago(days=7)
+    await storage.save_slo_budget(SloBudget(slo_id=slo.id, budget_remaining=0.8, burn_rate=0.5, covered_from=since))
+
+    assert (await storage.get_slo_budget(slo.id)).covered_from == since
+    assert (await storage.get_all_slo_budgets())[slo.id].covered_from == since
+    rows = (await client.get("/api/slos")).json()["data"]
+    assert datetime.fromisoformat(next(r for r in rows if r["id"] == slo.id)["budget_covered_from"]) == since
+    budget = (await client.get(f"/api/slos/{slo.id}/budget")).json()["data"]["budget"]
+    assert datetime.fromisoformat(budget["covered_from"]) == since
+    insights = (await client.get("/api/agents/slo-agent/insights")).json()["data"]["budgets"]
+    assert datetime.fromisoformat(next(b for b in insights if b["slo_id"] == slo.id)["covered_from"]) == since
+
+
+async def test_a_budget_over_the_whole_window_is_served_without_a_start(client):
+    slo = await _slo()
+    await storage.save_slo_budget(SloBudget(slo_id=slo.id, budget_remaining=0.8, burn_rate=0.5))
+
+    rows = (await client.get("/api/slos")).json()["data"]
+    assert next(r for r in rows if r["id"] == slo.id)["budget_covered_from"] is None
+    assert (await client.get(f"/api/slos/{slo.id}/budget")).json()["data"]["budget"]["covered_from"] is None
 
 
 async def test_a_composite_slo_leaves_out_a_child_with_no_data(client):

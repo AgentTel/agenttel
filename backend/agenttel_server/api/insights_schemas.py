@@ -82,6 +82,7 @@ class BudgetHealthEntry(_Base):
     burn_rate: float = 0.0
     budget_minutes_remaining: float = 0.0
     has_data: bool = True  # False: nothing served in the SLO window ("No data")
+    covered_from: str | None = None  # the store's history starts inside the window: measured from here
 
 
 class ServiceCoverageEntry(_Base):
@@ -125,6 +126,7 @@ class ServiceBudgetEntry(_Base):
     max_burn_rate: float = 0.0
     zone: str = "green"
     is_frozen: bool = False
+    covered_from: str | None = None  # the latest of its SLOs' covered_from: measured from here
 
 
 class ErrorBudgetSummary(_Base):
