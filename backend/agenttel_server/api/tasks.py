@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 
+from agenttel_server.auth.dependencies import require_operator
 from agenttel_server.core.task_queue import task_queue
 
 router = APIRouter()
@@ -28,6 +29,7 @@ class SubmitTaskBody(BaseModel):
 @router.post(
     "",
     response_model=dict,
+    dependencies=[Depends(require_operator)],
     summary="Submit a background task",
     description="Submit a new background task for asynchronous processing. "
     "Returns immediately with the task record including its ID for polling.",
@@ -71,6 +73,7 @@ async def get_task(task_id: str) -> dict:
 @router.delete(
     "/{task_id}",
     response_model=dict,
+    dependencies=[Depends(require_operator)],
     summary="Cancel a background task",
     description="Cancel a pending or running task. Returns 409 if the task "
     "cannot be cancelled due to its current status.",
