@@ -25,6 +25,16 @@ async def _make_queue(
     return tq
 
 
+async def _wait_for(tq: TaskQueue, task_id: str, status: TaskStatus, *, any_tenant: bool = False) -> None:
+    """Poll until the task reaches ``status``, for up to 10 s (a loaded CI runner can be slow)."""
+    deadline = asyncio.get_running_loop().time() + 10.0
+    while asyncio.get_running_loop().time() < deadline:
+        task = await tq.get_task(task_id, any_tenant=any_tenant)
+        if task and task.status == status:
+            return
+        await asyncio.sleep(0.05)
+
+
 async def _simple_handler(
     task_id: str,
     params: dict,
@@ -170,11 +180,7 @@ async def test_worker_picks_up_and_executes_task():
 
     await tq.start()
     # Give the worker time to process
-    for _ in range(50):
-        await asyncio.sleep(0.05)
-        task = await tq.get_task(record.id)
-        if task and task.status == TaskStatus.COMPLETED:
-            break
+    await _wait_for(tq, record.id, TaskStatus.COMPLETED)
     await tq.stop()
 
     task = await tq.get_task(record.id)
@@ -199,11 +205,7 @@ async def test_handler_receives_correct_params():
     record = await tq.submit("capture", {"data": [1, 2, 3]})
 
     await tq.start()
-    for _ in range(50):
-        await asyncio.sleep(0.05)
-        task = await tq.get_task(record.id)
-        if task and task.status == TaskStatus.COMPLETED:
-            break
+    await _wait_for(tq, record.id, TaskStatus.COMPLETED)
     await tq.stop()
 
     assert received["task_id"] == record.id
@@ -217,11 +219,7 @@ async def test_progress_updates_work():
     record = await tq.submit("progress", {"steps": 4})
 
     await tq.start()
-    for _ in range(50):
-        await asyncio.sleep(0.05)
-        task = await tq.get_task(record.id)
-        if task and task.status == TaskStatus.COMPLETED:
-            break
+    await _wait_for(tq, record.id, TaskStatus.COMPLETED)
     await tq.stop()
 
     task = await tq.get_task(record.id)
@@ -238,11 +236,7 @@ async def test_task_completion_stores_result():
     record = await tq.submit("test", {"value": 42})
 
     await tq.start()
-    for _ in range(50):
-        await asyncio.sleep(0.05)
-        task = await tq.get_task(record.id)
-        if task and task.status == TaskStatus.COMPLETED:
-            break
+    await _wait_for(tq, record.id, TaskStatus.COMPLETED)
     await tq.stop()
 
     task = await tq.get_task(record.id)
@@ -259,11 +253,7 @@ async def test_failed_task_stores_error():
     record = await tq.submit("fail")
 
     await tq.start()
-    for _ in range(50):
-        await asyncio.sleep(0.05)
-        task = await tq.get_task(record.id)
-        if task and task.status == TaskStatus.FAILED:
-            break
+    await _wait_for(tq, record.id, TaskStatus.FAILED)
     await tq.stop()
 
     task = await tq.get_task(record.id)
@@ -281,11 +271,7 @@ async def test_no_handler_fails_task():
     record = await tq.submit("unknown_type")
 
     await tq.start()
-    for _ in range(50):
-        await asyncio.sleep(0.05)
-        task = await tq.get_task(record.id)
-        if task and task.status == TaskStatus.FAILED:
-            break
+    await _wait_for(tq, record.id, TaskStatus.FAILED)
     await tq.stop()
 
     task = await tq.get_task(record.id)
@@ -343,11 +329,7 @@ async def test_cancel_completed_task_returns_false():
     record = await tq.submit("test")
 
     await tq.start()
-    for _ in range(50):
-        await asyncio.sleep(0.05)
-        task = await tq.get_task(record.id)
-        if task and task.status == TaskStatus.COMPLETED:
-            break
+    await _wait_for(tq, record.id, TaskStatus.COMPLETED)
     await tq.stop()
 
     # Try to cancel a completed task
@@ -393,7 +375,7 @@ async def test_concurrency_limit():
 
     await tq.start()
     # Wait for all tasks to complete
-    for _ in range(100):
+    for _ in range(200):  # up to 10 s
         await asyncio.sleep(0.05)
         tasks = await tq.list_tasks(status="pending")
         running = await tq.list_tasks(status="running")
@@ -417,11 +399,7 @@ async def test_task_timeout():
     record = await tq.submit("slow", {"duration": 10.0})
 
     await tq.start()
-    for _ in range(50):
-        await asyncio.sleep(0.1)
-        task = await tq.get_task(record.id)
-        if task and task.status == TaskStatus.FAILED:
-            break
+    await _wait_for(tq, record.id, TaskStatus.FAILED)
     await tq.stop()
 
     task = await tq.get_task(record.id)
@@ -837,7 +815,7 @@ async def test_multiple_tasks_all_complete():
         records.append(r)
 
     await tq.start()
-    for _ in range(100):
+    for _ in range(200):  # up to 10 s
         await asyncio.sleep(0.05)
         all_done = True
         for r in records:
@@ -907,11 +885,7 @@ async def test_progress_clamping():
     record = await tq.submit("clamp")
 
     await tq.start()
-    for _ in range(50):
-        await asyncio.sleep(0.05)
-        task = await tq.get_task(record.id)
-        if task and task.status == TaskStatus.COMPLETED:
-            break
+    await _wait_for(tq, record.id, TaskStatus.COMPLETED)
     await tq.stop()
 
     # The task should complete successfully despite out-of-range progress values
@@ -960,11 +934,7 @@ async def test_a_task_runs_as_the_tenant_that_submitted_it(isolated_test_tenant)
     set_tenant_id(isolated_test_tenant)  # the worker starts from another tenant's context
 
     await tq.start()
-    for _ in range(50):
-        await asyncio.sleep(0.05)
-        task = await tq.get_task(record.id, any_tenant=True)
-        if task and task.status == TaskStatus.COMPLETED:
-            break
+    await _wait_for(tq, record.id, TaskStatus.COMPLETED, any_tenant=True)
     await tq.stop()
 
     assert (await tq.get_task(record.id, any_tenant=True)).result == {"tenant": submitter}
