@@ -23,6 +23,7 @@ from typing import Any
 from pydantic import BaseModel
 from ulid import ULID
 
+from agenttel_server.platform.context import get_tenant_id, set_tenant_id
 from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
@@ -37,6 +38,7 @@ class TaskStatus(str, Enum):
 
 class TaskRecord(BaseModel):
     id: str
+    tenant_id: str = "default"  # the tenant that submitted it; the task runs as that tenant
     task_type: str
     status: TaskStatus
     params: dict = {}
@@ -119,6 +121,7 @@ class TaskQueue:
 
         record = TaskRecord(
             id=task_id,
+            tenant_id=get_tenant_id(),
             task_type=task_type,
             status=TaskStatus.PENDING,
             params=params,
@@ -126,10 +129,11 @@ class TaskQueue:
         )
 
         await self._db.execute(
-            """INSERT INTO tasks (id, task_type, status, params, created_at, progress)
-               VALUES (?, ?, ?, ?, ?, ?)""",
+            """INSERT INTO tasks (id, tenant_id, task_type, status, params, created_at, progress)
+               VALUES (?, ?, ?, ?, ?, ?, ?)""",
             (
                 record.id,
+                record.tenant_id,
                 record.task_type,
                 record.status.value,
                 json.dumps(record.params),
@@ -141,13 +145,14 @@ class TaskQueue:
         logger.info("Task submitted: %s (type=%s)", task_id, task_type)
         return record
 
-    async def get_task(self, task_id: str) -> TaskRecord | None:
-        """Fetch a single task by ID."""
+    async def get_task(self, task_id: str, *, any_tenant: bool = False) -> TaskRecord | None:
+        """Fetch one of the current tenant's tasks by ID (only the worker reads any tenant's)."""
         if self._db is None:
             raise RuntimeError("Storage not initialized -- call initialize() first")
-        async with self._db.execute(
-            "SELECT * FROM tasks WHERE id = ?", (task_id,)
-        ) as cur:
+        sql, args = "SELECT * FROM tasks WHERE id = ? AND tenant_id = ?", [task_id, get_tenant_id()]
+        if any_tenant:
+            sql, args = "SELECT * FROM tasks WHERE id = ?", [task_id]
+        async with self._db.execute(sql, args) as cur:
             row = await cur.fetchone()
         if row is None:
             return None
@@ -159,11 +164,11 @@ class TaskQueue:
         task_type: str | None = None,
         limit: int = 50,
     ) -> list[TaskRecord]:
-        """List tasks with optional filters."""
+        """The current tenant's tasks, newest first, with optional filters."""
         if self._db is None:
             raise RuntimeError("Storage not initialized -- call initialize() first")
-        conditions: list[str] = []
-        params: list[Any] = []
+        conditions: list[str] = ["tenant_id = ?"]
+        params: list[Any] = [get_tenant_id()]
 
         if status is not None:
             conditions.append("status = ?")
@@ -184,7 +189,7 @@ class TaskQueue:
         return [self._row_to_record(r) for r in rows]
 
     async def cancel_task(self, task_id: str) -> bool:
-        """Cancel a pending or running task. Returns True if cancelled."""
+        """Cancel one of the current tenant's pending or running tasks. Returns True if cancelled."""
         if self._db is None:
             raise RuntimeError("Storage not initialized -- call initialize() first")
         task = await self.get_task(task_id)
@@ -289,9 +294,13 @@ class TaskQueue:
             raise RuntimeError("Storage not initialized -- call initialize() first")
         task_id = record.id
 
+        # The handler acts for the tenant that submitted the task (this coroutine
+        # runs in its own asyncio Task, so the context var is local to it).
+        set_tenant_id(record.tenant_id)
+
         async with self._semaphore:  # type: ignore[union-attr]
             # Re-check status — might have been cancelled between pickup and semaphore acquire
-            current = await self.get_task(task_id)
+            current = await self.get_task(task_id, any_tenant=True)
             if current is None or current.status != TaskStatus.PENDING:
                 self._active_tasks.pop(task_id, None)
                 return
@@ -387,6 +396,7 @@ class TaskQueue:
 
         return TaskRecord(
             id=r["id"],
+            tenant_id=r["tenant_id"],
             task_type=r["task_type"],
             status=TaskStatus(r["status"]),
             params=params,

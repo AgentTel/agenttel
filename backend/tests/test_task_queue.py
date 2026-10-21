@@ -452,7 +452,7 @@ async def test_dead_task_recovery():
     tq2 = TaskQueue()
     await tq2.initialize(storage.db)
 
-    task = await tq2.get_task("stuck-task-1")
+    task = await tq2.get_task("stuck-task-1", any_tenant=True)
     assert task is not None
     assert task.status == TaskStatus.PENDING
     assert task.progress == 0.0
@@ -473,7 +473,7 @@ async def test_dead_task_recovery_does_not_touch_completed():
     tq2 = TaskQueue()
     await tq2.initialize(storage.db)
 
-    task = await tq2.get_task("done-task")
+    task = await tq2.get_task("done-task", any_tenant=True)
     assert task is not None
     assert task.status == TaskStatus.COMPLETED
 
@@ -925,3 +925,54 @@ async def test_progress_clamping():
     # The task should complete successfully despite out-of-range progress values
     task = await tq.get_task(record.id)
     assert task.status == TaskStatus.COMPLETED
+
+
+# ---------------------------------------------------------------------------
+# Tests — Tenants (CC-UC-01: tasks were readable and cancellable by every tenant)
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_tasks_belong_to_the_tenant_that_submitted_them(isolated_test_tenant):
+    import uuid
+
+    from agenttel_server.platform.context import set_tenant_id
+
+    tq = await _make_queue()
+    other = f"test_{uuid.uuid4().hex[:8]}"
+    set_tenant_id(other)
+    theirs = await tq.submit("test", {"secret": "theirs"})
+    set_tenant_id(isolated_test_tenant)
+    mine = await tq.submit("test", {"secret": "mine"})
+
+    assert [t.id for t in await tq.list_tasks()] == [mine.id]
+    assert await tq.get_task(theirs.id) is None
+    assert await tq.cancel_task(theirs.id) is False
+    assert (await tq.get_task(theirs.id, any_tenant=True)).status == TaskStatus.PENDING
+
+
+@pytest.mark.asyncio
+async def test_a_task_runs_as_the_tenant_that_submitted_it(isolated_test_tenant):
+    import uuid
+
+    from agenttel_server.platform.context import get_tenant_id, set_tenant_id
+
+    async def whoami(task_id, params, update_progress):
+        return {"tenant": get_tenant_id()}
+
+    tq = await _make_queue()
+    tq.register_handler("whoami", whoami)
+    submitter = f"test_{uuid.uuid4().hex[:8]}"
+    set_tenant_id(submitter)
+    record = await tq.submit("whoami")
+    set_tenant_id(isolated_test_tenant)  # the worker starts from another tenant's context
+
+    await tq.start()
+    for _ in range(50):
+        await asyncio.sleep(0.05)
+        task = await tq.get_task(record.id, any_tenant=True)
+        if task and task.status == TaskStatus.COMPLETED:
+            break
+    await tq.stop()
+
+    assert (await tq.get_task(record.id, any_tenant=True)).result == {"tenant": submitter}
