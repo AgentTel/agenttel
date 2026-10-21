@@ -87,16 +87,17 @@ def test_lookup_window_defaults_and_cap():
 # --- the latency histogram ----------------------------------------------------------
 
 
-def test_bucket_boundaries_follow_otel_scale_4():
+def test_bucket_boundaries_follow_otel_scale_5():
     assert histogram.bucket_index(1.0) == -1  # 1.0 is the upper bound of bucket -1
     assert histogram.bucket_index(1.0001) == 0
-    assert histogram.bucket_index(4.0) == 31  # exact powers of two stay exact
+    assert histogram.bucket_index(4.0) == 63  # exact powers of two stay exact
+    assert histogram.bucket_index(2 ** (1 / 32) * 1.0001) == 1
     assert histogram.bucket_index(0.0) == histogram.ZERO_BUCKET
     assert histogram.bucket_value(histogram.ZERO_BUCKET) == 0.0
 
 
 @pytest.mark.parametrize("seed", [1, 2, 3])
-def test_percentiles_are_within_2_2_percent_of_exact(seed):
+def test_percentiles_are_within_1_1_percent_of_exact(seed):
     rng = random.Random(seed)
     values = [rng.lognormvariate(math.log(80), 0.9) for _ in range(5000)]
     buckets: dict[int, float] = {}
@@ -105,7 +106,7 @@ def test_percentiles_are_within_2_2_percent_of_exact(seed):
     ordered = sorted(values)
     for q in (0.5, 0.95, 0.99):
         exact = ordered[math.ceil(q * len(ordered)) - 1]
-        assert histogram.quantile(buckets, q) == pytest.approx(exact, rel=0.022)
+        assert histogram.quantile(buckets, q) == pytest.approx(exact, rel=0.011)
 
 
 def test_weights_count_in_percentiles():
@@ -113,7 +114,7 @@ def test_weights_count_in_percentiles():
     for _ in range(9):
         histogram.add(buckets, 10.0)
     histogram.add(buckets, 1000.0, weight=100.0)  # one sampled span standing for 100
-    assert histogram.quantile(buckets, 0.5) == pytest.approx(1000.0, rel=0.022)
+    assert histogram.quantile(buckets, 0.5) == pytest.approx(1000.0, rel=0.011)
 
 
 def test_merge_adds_counts_and_empty_has_no_percentile():
