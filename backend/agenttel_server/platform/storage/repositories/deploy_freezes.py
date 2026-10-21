@@ -60,6 +60,16 @@ class DeployFreezeRepository:
             row = await cur.fetchone()
         return None if row is None else _freeze(row)
 
+    async def list_since(self, db: Any, tenant_id: str, since: Any) -> list[DeployFreeze]:
+        """Freezes active at any time since ``since`` (still active, or lifted after it), oldest first."""
+        async with db.execute(
+            f"SELECT {_COLUMNS} FROM deploy_freezes WHERE tenant_id = ? "
+            "AND (lifted_at IS NULL OR lifted_at >= ?) ORDER BY started_at",
+            (tenant_id, since),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [_freeze(r) for r in rows]
+
     async def list_active(self, db: Any, tenant_id: str) -> list[DeployFreeze]:
         async with db.execute(
             f"SELECT {_COLUMNS} FROM deploy_freezes WHERE tenant_id = ? AND lifted_at IS NULL ORDER BY started_at",

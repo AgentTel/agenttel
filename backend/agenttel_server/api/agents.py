@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from ulid import ULID
@@ -123,20 +123,19 @@ async def get_aggregated_insights(
         # Error budget agent: zone warnings
         elif agent_id == "error-budget-agent":
             if service:
-                zone_key = f"burn_rate_history_{service}"
-                zone_data = agent.memory.get(zone_key, [])
-                if isinstance(zone_data, list) and zone_data:
-                    latest = zone_data[-1] if isinstance(zone_data[-1], dict) else {}
-                    remaining = latest.get("budget_remaining", 1.0)
-                    if remaining < 0.25:
-                        all_insights.append({
-                            "agent": agent_id,
-                            "type": "budget_warning",
-                            "severity": "critical" if remaining < 0.10 else "high",
-                            "service": service,
-                            "summary": f"Error budget at {remaining:.0%} for {service}",
-                            "data": latest,
-                        })
+                from agenttel_server.agents.error_budget.service_budgets import load_service_budgets
+
+                sb = (await load_service_budgets()).get(service)
+                if sb is not None and sb.min_budget_remaining < 0.25:
+                    remaining = sb.min_budget_remaining
+                    all_insights.append({
+                        "agent": agent_id,
+                        "type": "budget_warning",
+                        "severity": "critical" if remaining < 0.10 else "high",
+                        "service": service,
+                        "summary": f"Error budget at {remaining:.0%} for {service}",
+                        "data": {"budget_remaining": remaining, "burn_rate": sb.max_burn_rate},
+                    })
 
     # Sort by severity
     all_insights.sort(key=lambda i: severity_order.get(i.get("severity", "info"), 5))
@@ -413,106 +412,95 @@ async def _error_budget_agent_insights(agent: object) -> dict:
         actions = agent.memory.get("actions", []) or []
         budget_snapshots = agent.memory.get("budget_snapshots", []) or []
 
-    # Compute per-service budget status from SLOs
+    # Per-service budgets from the measured SLO budgets. Budgets in this
+    # response are percentages (0-100), as the Error Budget pages read them
+    # (the SLO API's are fractions). Services whose SLOs saw no requests are
+    # left out: they have no budget, not a full one.
+    from agenttel_server.agents.error_budget.service_budgets import (
+        default_zone,
+        service_burn_history,
+        summarize,
+    )
+    from agenttel_server.platform.context import get_tenant_id
+    from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
+
     all_slos = await storage.list_slos()
-    all_budgets = await storage.get_all_slo_budgets()
-
-    # Collect unique service names for per-service memory queries
-    service_names: set[str] = set()
-    for slo in all_slos:
-        service_names.add(slo.service_name)
-
-    service_budgets: dict[str, dict] = {}
-    for slo in all_slos:
-        svc = slo.service_name
-        budget = all_budgets.get(slo.id)
-        remaining = budget.budget_remaining if budget else 1.0
-        burn = budget.burn_rate if budget else 0.0
-
-        if svc not in service_budgets:
-            service_budgets[svc] = {
-                "service": svc,
-                "slo_count": 0,
-                "min_budget_remaining": 1.0,
-                "avg_budget_remaining": 0.0,
-                "max_burn_rate": 0.0,
-                "zone": "green",
-                "is_frozen": False,
-            }
-        sb = service_budgets[svc]
-        sb["slo_count"] += 1
-        sb["min_budget_remaining"] = min(sb["min_budget_remaining"], remaining)
-        sb["avg_budget_remaining"] += remaining
-        sb["max_burn_rate"] = max(sb["max_burn_rate"], burn)
+    by_service = summarize(all_slos, await storage.get_all_slo_budgets())
 
     # Use the agent's _classify_zone method to ensure zone thresholds match
     # the agent's own classification logic (reads zone_green/yellow/orange_threshold params).
     classify_zone = getattr(agent, "_classify_zone", None)
 
-    def _fallback_classify_zone(budget_remaining: float) -> str:
-        """Fallback matching the agent's default thresholds."""
-        if budget_remaining > 0.50:
-            return "green"
-        if budget_remaining > 0.25:
-            return "yellow"
-        if budget_remaining > 0.10:
-            return "orange"
-        return "red"
+    def zone_fn(budget_remaining: float, service: str) -> str:
+        # The agent's own classifier, so a service's threshold overrides apply here too
+        return classify_zone(budget_remaining, service=service) if classify_zone else default_zone(budget_remaining)
 
-    zone_fn = classify_zone if classify_zone else _fallback_classify_zone
+    def _pct(fraction: float | None) -> float | None:
+        return None if fraction is None else round(fraction * 100, 2)
 
-    # Finalize averages and zones
     zone_counts = {"green": 0, "yellow": 0, "orange": 0, "red": 0}
     frozen_services = {f.service_name for f in await storage.list_active_deploy_freezes()}
-    for sb in service_budgets.values():
-        if sb["slo_count"] > 0:
-            sb["avg_budget_remaining"] = round(sb["avg_budget_remaining"] / sb["slo_count"], 4)
-        min_b = sb["min_budget_remaining"]
-
-        sb["zone"] = zone_fn(min_b)
-        zone_counts[sb["zone"]] = zone_counts.get(sb["zone"], 0) + 1
-
-        sb["is_frozen"] = sb["service"] in frozen_services
+    service_budgets: dict[str, dict] = {}
+    for svc, sb in by_service.items():
+        zone = zone_fn(sb.min_budget_remaining, svc)
+        zone_counts[zone] = zone_counts.get(zone, 0) + 1
+        service_budgets[svc] = {
+            "service": svc,
+            "slo_count": sb.slo_count,
+            "min_budget_remaining": _pct(sb.min_budget_remaining),
+            "avg_budget_remaining": _pct(sb.avg_budget_remaining),
+            "max_burn_rate": sb.max_burn_rate,
+            "zone": zone,
+            "is_frozen": svc in frozen_services,
+        }
 
     frozen_count = sum(1 for sb in service_budgets.values() if sb["is_frozen"])
     at_risk = zone_counts.get("orange", 0) + zone_counts.get("red", 0)
 
-    # Per-service memory data: burn rate trends, freeze history, zone transitions
+    # Burn rate trends: each service's 5-minute burn and the hour's budget, last day
+    measured = [slo for slo in all_slos if slo.service_name in by_service]
+    try:
+        history = await service_burn_history(get_tenant_id(), measured, datetime.now(timezone.utc))
+    except TelemetryStoreUnavailableError:
+        history = {}
+    for svc, points in history.items():
+        # The last 30 five-minute points, as the trend sparklines show
+        burn_rate_trends[svc] = [{**p, "budget_remaining": _pct(p["budget_remaining"])} for p in points[-30:]]  # type: ignore[arg-type]
+
+        # Zone transitions along the trend
+        prev_zone = None
+        for p in points:
+            if p["budget_remaining"] is None:
+                continue
+            cur_zone = zone_fn(float(p["budget_remaining"]), svc)  # type: ignore[arg-type]
+            if prev_zone is not None and cur_zone != prev_zone:
+                zone_transitions.append({
+                    "service": svc,
+                    "from_zone": prev_zone,
+                    "to_zone": cur_zone,
+                    "burn_rate": p["burn_rate"],
+                    "budget_remaining": _pct(p["budget_remaining"]),  # type: ignore[arg-type]
+                    "timestamp": p["timestamp"],
+                })
+            prev_zone = cur_zone
+
+    # Freeze history: every freeze active in the last 30 days, the agent's and
+    # people's (deploy_freezes), as freeze and lift events.
+    for freeze in await storage.list_deploy_freezes_since(datetime.now(timezone.utc) - timedelta(days=30)):
+        by_agent = freeze.started_by == "error-budget-agent"
+        events = freeze_history.setdefault(freeze.service_name, [])
+        events.append({
+            "action": "freeze", "event": "freeze_enforced" if by_agent else "manual_freeze",
+            "service": freeze.service_name, "reason": freeze.reason, "by": freeze.started_by,
+            "timestamp": freeze.started_at.isoformat(),
+        })
+        if freeze.lifted_at is not None:
+            events.append({
+                "action": "lift", "event": "freeze_lifted", "service": freeze.service_name,
+                "by": freeze.lifted_by, "timestamp": freeze.lifted_at.isoformat(),
+            })
+
     if hasattr(agent, "memory"):
-        for svc in service_names:
-            # Burn rate trends
-            raw_burn = agent.memory.get(f"burn_rate_history_{svc}", [])
-            if isinstance(raw_burn, list) and raw_burn:
-                burn_rate_trends[svc] = raw_burn[-30:]
-
-            # Freeze history
-            raw_freeze = agent.memory.get(f"freeze_history_{svc}", [])
-            if isinstance(raw_freeze, list) and raw_freeze:
-                freeze_history[svc] = raw_freeze  # all entries
-
-        # Zone transitions: compute from burn_rate_trends data
-        for svc, trend_data in burn_rate_trends.items():
-            prev_zone = None
-            for entry in trend_data:
-                if not isinstance(entry, dict):
-                    continue
-                br = entry.get("burn_rate", 0)
-                remaining = entry.get("budget_remaining", 1.0)
-                if isinstance(remaining, (int, float)):
-                    cur_zone = zone_fn(float(remaining))
-                else:
-                    cur_zone = "green"
-                if prev_zone is not None and cur_zone != prev_zone:
-                    zone_transitions.append({
-                        "service": svc,
-                        "from_zone": prev_zone,
-                        "to_zone": cur_zone,
-                        "burn_rate": br,
-                        "budget_remaining": remaining,
-                        "timestamp": entry.get("timestamp"),
-                    })
-                prev_zone = cur_zone
-
         # Deploy correlations -- prefer correlation results over raw deploy events (Issue #10)
         # The agent's reason() method computes correlate_burn_with_deploys() results
         # which have is_likely_cause, correlation_confidence, burn_rate_before/after fields.

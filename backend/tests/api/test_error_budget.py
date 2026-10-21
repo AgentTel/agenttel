@@ -40,21 +40,46 @@ async def test_unfreeze_returns_200_or_404(client: AsyncClient):
         assert "not found" in body.get("detail", "").lower()
 
 
+async def _measured(service: str = "checkout-service", remaining: float = 0.6, burn: float = 2.0) -> None:
+    """An availability SLO on ``service`` with a measured budget."""
+    import uuid
+
+    from agenttel_server.data.storage import storage
+    from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
+
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name=f"{service}-availability", service_name=service,
+        slo_type=SloType.AVAILABILITY, target=0.999,
+    )
+    await storage.save_slo(slo)
+    await storage.save_slo_budget(SloBudget(slo_id=slo.id, budget_remaining=remaining, burn_rate=burn))
+
+
 @pytest.mark.anyio
 async def test_what_if_returns_response(client: AsyncClient):
-    """POST what-if with valid body returns a forecast response."""
+    """POST what-if computes from the service's measured budget."""
+    await _measured()
     resp = await client.post(
         "/api/error-budget/what-if",
         json={"service": "checkout-service", "assumed_error_rate": 0.01},
     )
-    # what-if endpoint works even without agent running (uses defaults)
     assert resp.status_code == 200
     body = resp.json()
     assert body["error"] is None
     data = body["data"]
     assert data["service"] == "checkout-service"
     assert data["assumed_error_rate"] == 0.01
-    assert "current_budget_remaining" in data
+    assert data["current_budget_remaining"] == 0.6
+    assert data["current_burn_rate"] == 2.0
+    assert data["current_error_rate"] == pytest.approx(0.002)  # 2x the 0.1 % allowed
+
+
+@pytest.mark.anyio
+async def test_what_if_and_forecast_need_a_measured_budget(client: AsyncClient):
+    """No made-up 50 % budget: a service with no measured SLO is a 404."""
+    what_if = await client.post("/api/error-budget/what-if", json={"service": "nobody", "assumed_error_rate": 0.01})
+    forecast = await client.get("/api/error-budget/services/nobody/forecast")
+    assert what_if.status_code == 404 and forecast.status_code == 404
 
 
 @pytest.mark.anyio
@@ -68,16 +93,17 @@ async def test_what_if_invalid_body_returns_422(client: AsyncClient):
 
 
 @pytest.mark.anyio
-async def test_forecast_returns_response(client: AsyncClient):
-    """GET forecast for a service returns 200 or 404 depending on agent state."""
+async def test_forecast_returns_response(client: AsyncClient, memory_telemetry_store):
+    """GET forecast projects the tightest SLO's budget at its own burn rate."""
+    await _measured(remaining=0.5, burn=2.0)
     resp = await client.get("/api/error-budget/services/checkout-service/forecast")
-    assert resp.status_code in (200, 404)
+    assert resp.status_code == 200
     body = resp.json()
-    if resp.status_code == 200:
-        assert body["error"] is None
-        assert body["data"]["service"] == "checkout-service"
-    elif resp.status_code == 404:
-        assert "not found" in body.get("detail", "").lower()
+    assert body["error"] is None
+    assert body["data"]["service"] == "checkout-service"
+    assert body["data"]["burn_rate_current"] == 2.0
+    # Half a 30-day budget at 2x lasts 7.5 days
+    assert body["data"]["hours_to_exhaustion"] == pytest.approx(0.5 * 30 * 24 / 2.0, rel=0.01)
 
 
 @pytest.mark.anyio
@@ -121,6 +147,7 @@ async def test_what_if_negative_error_rate(client: AsyncClient):
     should return 200 with computed (possibly unusual) results, or 422
     if validation is added later.
     """
+    await _measured()
     resp = await client.post(
         "/api/error-budget/what-if",
         json={"service": "checkout-service", "assumed_error_rate": -0.05},
