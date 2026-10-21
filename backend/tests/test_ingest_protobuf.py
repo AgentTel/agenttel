@@ -56,7 +56,7 @@ async def test_traces_protobuf_reaches_ingestion_like_json(client: AsyncClient, 
 async def test_metrics_protobuf_stores_like_json(client: AsyncClient, monkeypatch):
     rows: list[list] = []
 
-    async def capture(tenant_id, points):
+    async def capture(tenant_id, points, *, dedup_token=None):
         rows.append(sorted(p.model_dump_json() for p in points))
 
     monkeypatch.setattr(ingest_metrics.telemetry_store.backend, "write_metric_points", capture)
