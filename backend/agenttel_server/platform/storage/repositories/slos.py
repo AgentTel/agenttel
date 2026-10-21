@@ -194,9 +194,9 @@ class SloRepository:
         where_clause = "WHERE " + " AND ".join(where_parts)
         sql = f"""
             SELECT
-              COUNT(*) FILTER (WHERE b.burn_rate > 1.0) AS burning,
-              COUNT(*) FILTER (WHERE b.burn_rate <= 1.0) AS healthy,
-              COUNT(*) FILTER (WHERE b.burn_rate IS NULL) AS no_data
+              COUNT(*) FILTER (WHERE b.has_data AND b.burn_rate > 1.0) AS burning,
+              COUNT(*) FILTER (WHERE b.has_data AND b.burn_rate <= 1.0) AS healthy,
+              COUNT(*) FILTER (WHERE NOT COALESCE(b.has_data, FALSE)) AS no_data
             FROM slos s
             LEFT JOIN slo_budgets b ON b.slo_id = s.id
             {where_clause}
@@ -227,8 +227,9 @@ class SloRepository:
         """Return SLOs with their current budget data via LEFT JOIN slo_budgets.
 
         Single query — replaces N+1 pattern of list_slos + per-SLO get_slo_budget.
-        SLOs without budgets get defaults (burn_rate=0.0, budget_remaining=1.0)
-        so a freshly-created SLO sorts as healthy until the agent computes its first cycle.
+        An SLO with no budget yet, or whose window had no requests, has null
+        budget columns and ``budget_has_data`` False ("No data", #143); it
+        sorts after measured SLOs whichever way the budget column is sorted.
 
         Filters: service_name, slo_type, search (matches name OR service_name).
         Sort: SLO columns (s.*) or budget columns (b.*) with NULLS LAST for budgets.
@@ -250,7 +251,8 @@ class SloRepository:
         direction = "ASC" if sort_order.lower() == "asc" else "DESC"
         if sort_by and sort_by in _SLO_BUDGET_SORT_COLUMNS:
             order = (
-                f"ORDER BY b.{sort_by} {direction} NULLS LAST, s.created_at DESC"
+                f"ORDER BY CASE WHEN b.has_data THEN b.{sort_by} END {direction} NULLS LAST, "
+                "s.created_at DESC"
             )
         elif sort_by and sort_by in _SLO_SORT_COLUMNS:
             order = f"ORDER BY s.{sort_by} {direction}, s.created_at DESC"
@@ -260,10 +262,11 @@ class SloRepository:
         sql = f"""
             SELECT s.id, s.name, s.service_name, s.operation_name, s.slo_type,
                    s.target, s.window_days, s.created_at, s.updated_at, s.created_by,
-                   COALESCE(b.burn_rate, 0.0) AS burn_rate,
-                   COALESCE(b.budget_remaining, 1.0) AS budget_remaining,
-                   COALESCE(b.budget_minutes_remaining, 0.0) AS budget_minutes_remaining,
-                   b.computed_at AS budget_computed_at
+                   CASE WHEN b.has_data THEN b.burn_rate END AS burn_rate,
+                   CASE WHEN b.has_data THEN b.budget_remaining END AS budget_remaining,
+                   CASE WHEN b.has_data THEN b.budget_minutes_remaining END AS budget_minutes_remaining,
+                   b.computed_at AS budget_computed_at,
+                   COALESCE(b.has_data, FALSE) AS budget_has_data
             FROM slos s
             LEFT JOIN slo_budgets b ON b.slo_id = s.id
             {where_clause}
@@ -291,6 +294,7 @@ class SloRepository:
                 "budget_remaining": r["budget_remaining"],
                 "budget_minutes_remaining": r["budget_minutes_remaining"],
                 "budget_computed_at": r["budget_computed_at"],
+                "budget_has_data": r["budget_has_data"],
             }
             for r in rows
         ]
@@ -320,19 +324,21 @@ class SloRepository:
     ) -> None:
         await db.execute(
             """INSERT INTO slo_budgets
-                 (slo_id, budget_remaining, burn_rate, budget_minutes_remaining, computed_at)
-               VALUES (?, ?, ?, ?, ?)
+                 (slo_id, budget_remaining, burn_rate, budget_minutes_remaining, computed_at, has_data)
+               VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT(slo_id) DO UPDATE SET
                  budget_remaining=excluded.budget_remaining,
                  burn_rate=excluded.burn_rate,
                  budget_minutes_remaining=excluded.budget_minutes_remaining,
-                 computed_at=excluded.computed_at""",
+                 computed_at=excluded.computed_at,
+                 has_data=excluded.has_data""",
             (
                 budget.slo_id,
                 budget.budget_remaining,
                 budget.burn_rate,
                 budget.budget_minutes_remaining,
                 budget.computed_at.isoformat(),
+                budget.has_data,
             ),
         )
         await db.commit()
@@ -355,6 +361,7 @@ class SloRepository:
             burn_rate=row["burn_rate"],
             budget_minutes_remaining=row["budget_minutes_remaining"],
             computed_at=datetime.fromisoformat(row["computed_at"]),
+            has_data=row["has_data"],
         )
 
     async def get_all_slo_budgets(
@@ -378,6 +385,7 @@ class SloRepository:
                 burn_rate=row["burn_rate"],
                 budget_minutes_remaining=row["budget_minutes_remaining"],
                 computed_at=datetime.fromisoformat(row["computed_at"]),
+                has_data=row["has_data"],
             )
             for row in rows
         }

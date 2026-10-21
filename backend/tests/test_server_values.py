@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta, timezone
-
 import pytest
 
 from agenttel_server.agents.slo.agent import SloAgent
-from agenttel_server.agents.slo.budget import compute_budget
 from agenttel_server.data.storage import storage
-from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.platform.telemetry.query import query_engine
 from agenttel_server.platform.telemetry.server_values import prefer_server, with_server_values
 
@@ -57,27 +53,6 @@ def test_with_server_values_overlays_plain_names_only():
 
 
 # --- budgets -------------------------------------------------------------------
-
-
-def _slo(slo_type: SloType, target: float) -> SloDefinition:
-    return SloDefinition(
-        id=f"slo-{slo_type.value}", name="t", service_name="svc", operation_name="op",
-        slo_type=slo_type, target=target, window_days=30,
-        created_at=datetime.now(timezone.utc) - timedelta(days=3),
-    )
-
-
-def test_sdk_only_budget_is_unchanged():
-    """No server data: the SDK value drives the budget exactly as on main."""
-    budget = compute_budget(_slo(SloType.AVAILABILITY, 0.999), SDK_METRICS)
-    assert budget.burn_rate == pytest.approx(0.002 / 0.001)
-
-
-def test_plain_otel_budget_uses_the_computed_error_rate():
-    budget = compute_budget(_slo(SloType.AVAILABILITY, 0.999), SERVER_METRICS)
-    assert budget.burn_rate == pytest.approx(0.02 / 0.001)
-    latency = compute_budget(_slo(SloType.LATENCY, 300.0), SERVER_METRICS)
-    assert latency.burn_rate == pytest.approx(420.0 / 300.0)
 
 
 # --- what the SLO agent sees -----------------------------------------------------

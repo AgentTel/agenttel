@@ -37,6 +37,9 @@ class SloBudget(BaseModel):
     burn_rate: float  # 1.0 = nominal, >1 = burning fast
     budget_minutes_remaining: float = 0.0
     computed_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
+    # False when the SLO window had no requests: then there is no budget to
+    # report (budget_remaining stays 1.0, burn_rate 0.0) and nothing may alert.
+    has_data: bool = True
 
 
 class SloProposal(BaseModel):

@@ -523,7 +523,7 @@ function SloRowWithInsight({
               </div>
             </div>
           ) : (
-            <span className="text-xs text-surface-400">&mdash;</span>
+            <span className="text-xs text-surface-400">No data</span>
           )}
         </td>
         <td className="px-4 py-3 text-right">

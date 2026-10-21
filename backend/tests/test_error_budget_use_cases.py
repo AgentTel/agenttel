@@ -26,6 +26,7 @@ from agenttel_server.models.approval import ApprovalDecision
 from agenttel_server.models.events import EventType
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
 from agenttel_server.platform.approval import approval_workflow
+from tests.sli_traffic import write_traffic
 
 
 @pytest.fixture
@@ -89,22 +90,31 @@ async def _pending_freezes(service: str) -> list:
 # --- EB-UC-01 Per-SLO budget tracking ----------------------------------------------------
 
 
-def test_uc01_budget_remaining_for_a_steady_error_rate():
-    """Errors at half the allowed rate for a whole window leave half the budget."""
-    slo = SloDefinition(
-        id="s", name="s", service_name="checkout", slo_type=SloType.AVAILABILITY, target=0.999,
-        created_at=datetime.now(timezone.utc) - timedelta(days=30),
-    )
-    budget = ErrorBudgetAgent()._compute_budget(slo, {"error_rate": 0.0005})
-    assert budget.budget_remaining == pytest.approx(0.5, abs=0.001)
+async def test_uc01_budget_remaining_for_a_steady_error_rate(memory_telemetry_store):
+    """Errors at half the allowed rate for a whole window leave half the budget,
+    measured from the spans served over the 30 days."""
+    slo = await _slo()
+    now = datetime.now(timezone.utc)
+    for day in range(30):  # one weighted batch a day, the newest an hour ago
+        await write_traffic(memory_telemetry_store, "checkout", "", requests=10_000, errors=5,
+                            at=now - timedelta(days=day, hours=1))
+
+    budget = (await ErrorBudgetAgent().observe())["budgets"][0]
+
+    assert budget["slo_id"] == slo.id
+    assert budget["budget_remaining"] == pytest.approx(0.5, abs=0.001)
 
 
 # --- EB-UC-02 Burn rate computation --------------------------------------------------------
 
 
-def test_uc02_burn_rate_is_error_rate_over_allowed_error_rate():
-    slo = SloDefinition(id="s", name="s", service_name="checkout", slo_type=SloType.AVAILABILITY, target=0.999)
-    assert ErrorBudgetAgent()._compute_budget(slo, {"error_rate": 0.002}).burn_rate == pytest.approx(2.0)
+async def test_uc02_burn_rate_is_error_rate_over_allowed_error_rate(memory_telemetry_store):
+    await _slo()
+    await write_traffic(memory_telemetry_store, "checkout", "", requests=10_000, errors=20)  # 0.2% in the last hour
+
+    budget = (await ErrorBudgetAgent().observe())["budgets"][0]
+
+    assert budget["burn_rate"] == pytest.approx(2.0)  # 0.2% against 0.1% allowed
 
 
 # --- EB-UC-03 Zone change events ------------------------------------------------------------

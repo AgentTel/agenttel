@@ -1,0 +1,101 @@
+"""SLO maths over the SLI series (agents/slo/windows.py), checked against hand-computed values."""
+
+from __future__ import annotations
+
+from datetime import timedelta
+
+import pytest
+
+from agenttel_server.core.benchmarks import BURN_RATE_ALERT_WINDOWS
+from agenttel_server.platform.slo.windows import (
+    BurnAlertWindow,
+    Counts,
+    alert_windows,
+    availability_status,
+    budget_minutes_remaining,
+    budget_remaining,
+    burn_alerts,
+    burn_rate,
+    error_ratio,
+    hours_until_exhausted,
+    needed_windows,
+    without,
+)
+
+TARGET = 0.999  # 0.1 % of requests may fail
+
+
+def test_burn_rate_is_the_error_ratio_over_the_allowed_ratio():
+    assert burn_rate(Counts(total=10_000, errors=20), TARGET) == pytest.approx(2.0)
+    assert burn_rate(Counts(total=10_000, errors=10), TARGET) == pytest.approx(1.0)
+
+
+def test_burn_rate_is_request_weighted_with_float_sampling_weights():
+    # 1-in-10 head sampling: each kept span weighs 10.
+    assert burn_rate(Counts(total=2_500.0, errors=12.5), TARGET) == pytest.approx(5.0)
+
+
+@pytest.mark.parametrize("counts", [Counts(0.0, 0.0), Counts(0.0, 3.0)])
+def test_no_requests_is_no_data_not_zero(counts):
+    assert error_ratio(counts) is None
+    assert burn_rate(counts, TARGET) is None
+    assert budget_remaining(counts, TARGET) is None
+    assert availability_status(counts, TARGET) == "no_data"
+
+
+def test_budget_remaining_over_the_slo_window():
+    # Half the allowed errors over the window: half the budget left.
+    assert budget_remaining(Counts(total=1_000_000, errors=500), TARGET) == pytest.approx(0.5)
+    assert budget_remaining(Counts(total=1_000_000, errors=3_000), TARGET) == 0.0  # spent, not negative
+
+
+def test_budget_minutes_remaining():
+    # 50 % of a 0.1 % budget over 30 days = 21.6 minutes of full outage.
+    assert budget_minutes_remaining(0.5, TARGET, 30) == pytest.approx(21.6)
+    assert budget_minutes_remaining(None, TARGET, 30) is None
+
+
+def test_correction_windows_count_as_neither_requests_nor_errors():
+    month = Counts(total=1_000_000, errors=1_400)
+    outage_during_maintenance = Counts(total=50_000, errors=1_000)
+    remaining = budget_remaining(without(month, [outage_during_maintenance]), TARGET)
+    assert remaining == pytest.approx(1 - (400 / 950_000) / 0.001)
+
+
+def test_without_never_goes_negative():
+    assert without(Counts(10.0, 1.0), [Counts(10.000001, 1.0)]) == Counts(0.0, 0.0)
+
+
+def test_alert_fires_only_when_long_and_short_windows_both_burn():
+    windows = [BurnAlertWindow("critical", timedelta(hours=1), timedelta(minutes=5), 14.4)]
+    hour, five_min = timedelta(hours=1), timedelta(minutes=5)
+
+    fast_burn = {hour: Counts(10_000, 150), five_min: Counts(1_000, 20)}  # 15× and 20×
+    (alert,) = burn_alerts(fast_burn, TARGET, windows)
+    assert alert["severity"] == "critical"
+    assert alert["long_burn_rate"] == pytest.approx(15.0)
+
+    recovered = {hour: Counts(10_000, 150), five_min: Counts(1_000, 0)}  # long still high, short calm
+    assert burn_alerts(recovered, TARGET, windows) == []
+
+    quiet = {hour: Counts(10_000, 150), five_min: Counts(0, 0)}  # no traffic in the short window
+    assert burn_alerts(quiet, TARGET, windows) == []
+
+
+def test_the_benchmark_table_converts_and_lists_every_window():
+    windows = alert_windows(BURN_RATE_ALERT_WINDOWS)
+    assert [w.severity for w in windows] == [row["severity"] for row in BURN_RATE_ALERT_WINDOWS]
+    assert timedelta(hours=72) in needed_windows(windows)
+    assert timedelta(minutes=5) in needed_windows(windows)
+
+
+def test_hours_until_exhausted():
+    # Half the budget left, burning at 2× over a 30-day window: 7.5 days.
+    assert hours_until_exhausted(0.5, 2.0, 30) == pytest.approx(180.0)
+    assert hours_until_exhausted(0.5, 0.0, 30) is None
+    assert hours_until_exhausted(None, 2.0, 30) is None
+
+
+@pytest.mark.parametrize(("errors", "status"), [(5, "healthy"), (10, "healthy"), (50, "warning"), (200, "critical")])
+def test_status_from_the_burn_rate(errors, status):
+    assert availability_status(Counts(10_000, errors), TARGET) == status

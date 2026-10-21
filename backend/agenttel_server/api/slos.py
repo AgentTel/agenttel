@@ -10,7 +10,6 @@ from pydantic import BaseModel, Field
 from ulid import ULID
 
 from agenttel_server.agents.slo.budget import (
-    compute_budget,
     compute_composite_budget,
     compute_status_history,
     forecast_target_impact,
@@ -35,8 +34,27 @@ from agenttel_server.models.slo import (
     SloTargetUpdate,
     SloType,
 )
+from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.slo.measure import measure_slos
+from agenttel_server.platform.slo.reads import burn_series, hourly_sli
+from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
 
 logger = logging.getLogger(__name__)
+
+
+async def _measure_and_save(slo: SloDefinition) -> SloBudget:
+    """Measure one SLO's budget from the telemetry store and save it.
+
+    When the store can't answer, the budget is saved as "No data" rather
+    than a made-up full budget; the SLO agent's next run measures it.
+    """
+    try:
+        budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
+    except TelemetryStoreUnavailableError:
+        logger.warning("Telemetry store unavailable: budget for SLO %s not measured", slo.id)
+        budget = SloBudget(slo_id=slo.id, budget_remaining=1.0, burn_rate=0.0, has_data=False)
+    await storage.save_slo_budget(budget)
+    return budget
 
 
 class RejectProposalBody(BaseModel):
@@ -176,7 +194,8 @@ async def get_budget(slo_id: str) -> dict:
     return {
         "data": {
             "slo": slo.model_dump(),
-            "budget": budget.model_dump() if budget else None,
+            # None until measured, or while the window has no requests ("No data")
+            "budget": budget.model_dump() if budget and budget.has_data else None,
         },
         "error": None,
     }
@@ -210,12 +229,7 @@ async def accept_proposal(proposal_id: str) -> dict:
     )
     await storage.save_slo(slo)
 
-    budget = SloBudget(
-        slo_id=slo_id,
-        budget_remaining=1.0,
-        burn_rate=0.0,
-    )
-    await storage.save_slo_budget(budget)
+    await _measure_and_save(slo)
 
     proposal.status = "approved"
     await storage.save_slo_proposal(proposal)
@@ -315,12 +329,7 @@ async def accept_all_proposals() -> dict:
         )
         await storage.save_slo(slo)
 
-        budget = SloBudget(
-            slo_id=slo_id,
-            budget_remaining=1.0,
-            burn_rate=0.0,
-        )
-        await storage.save_slo_budget(budget)
+        await _measure_and_save(slo)
 
         proposal.status = "approved"
         await storage.save_slo_proposal(proposal)
@@ -382,13 +391,12 @@ async def get_status_history(
         raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
 
     period_days = VALID_PERIODS[period]
-    # Fetch historical SLI data points from memory
-    from agenttel_server.agents.memory import memory_for
-    memory = await memory_for("slo-agent")
-    history_key = f"baseline_history_{slo.service_name}||{slo.operation_name or ''}"
-    sli_data = memory.get(history_key, [])
-    if not isinstance(sli_data, list):
-        sli_data = []
+    # Hourly SLI from the telemetry store; hours without requests count as no data.
+    now = datetime.now(timezone.utc)
+    try:
+        sli_data = await hourly_sli(get_tenant_id(), slo, now - timedelta(days=period_days), now)
+    except TelemetryStoreUnavailableError:
+        raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
 
     result = compute_status_history(slo, sli_data, period_days)
     return {"data": result.model_dump(), "error": None, "meta": {"timestamp": datetime.now(timezone.utc).isoformat()}}
@@ -423,11 +431,13 @@ async def patch_slo_target(
 
     previous_target = slo.target
 
-    # Get burn history for impact forecast
-    from agenttel_server.agents.memory import memory_for
-    memory = await memory_for("slo-agent")
-    burn_history = memory.get(f"burn_history_{slo.id}", [])
-    if not isinstance(burn_history, list):
+    # Impact forecast: replay the SLO window's hourly burn against the new target
+    now = datetime.now(timezone.utc)
+    try:
+        burn_history = (await burn_series(
+            get_tenant_id(), [slo], now - timedelta(days=slo.window_days), now, timedelta(hours=1),
+        ))[slo.id]
+    except TelemetryStoreUnavailableError:
         burn_history = []
 
     impact = forecast_target_impact(slo, body.target, burn_history)
@@ -438,11 +448,8 @@ async def patch_slo_target(
         slo.window_days = body.window_days
     await storage.save_slo(slo)
 
-    # Recalculate budget
-    metrics = await storage.get_metrics(slo.service_name, slo.operation_name or "")
-    if metrics:
-        budget = compute_budget(slo, metrics, burn_history=burn_history)
-        await storage.save_slo_budget(budget)
+    # Recalculate budget against the new target
+    await _measure_and_save(slo)
 
     # Audit
     await audit_logger.log_action(
@@ -454,6 +461,8 @@ async def patch_slo_target(
     )
 
     # Update memory
+    from agenttel_server.agents.memory import memory_for
+    memory = await memory_for("slo-agent")
     await memory.set(f"target_history_{slo_id}", {
         "previous": previous_target,
         "new": body.target,
@@ -537,19 +546,8 @@ async def create_correction_window(
     )
     await storage.create_correction_window(window)
 
-    # Recalculate budget excluding correction windows
-    metrics = await storage.get_metrics(slo.service_name, slo.operation_name or "")
-    if metrics:
-        from agenttel_server.agents.memory import memory_for
-        memory = await memory_for("slo-agent")
-        burn_history = memory.get(f"burn_history_{slo.id}", [])
-        if not isinstance(burn_history, list):
-            burn_history = []
-        budget = compute_budget(
-            slo, metrics, burn_history=burn_history,
-            correction_windows=await storage.list_correction_windows(slo_id),
-        )
-        await storage.save_slo_budget(budget)
+    # Recalculate budget with the new correction window excluded
+    await _measure_and_save(slo)
 
     # Audit
     await audit_logger.log_action(
@@ -652,7 +650,7 @@ async def create_composite_slo(body: CompositeCreateBody) -> dict:
     child_budgets: dict[str, SloBudget] = {}
     for child in children:
         budget = await storage.get_slo_budget(child.slo_id)
-        if budget:
+        if budget and budget.has_data:  # a child with no traffic has no budget to weigh in
             child_budgets[child.slo_id] = budget
 
     comp_budget = compute_composite_budget(composite, child_budgets)

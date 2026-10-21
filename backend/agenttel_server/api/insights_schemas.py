@@ -65,7 +65,7 @@ class BurnSparklinePoint(_Base):
     """A single data point in a burn-rate sparkline."""
 
     burn_rate: float | None = 0.0
-    budget_remaining: float | None = 0.0
+    budget_remaining: float | None = None  # None: no requests in the window ending here
     timestamp: str | None = ""
 
 
@@ -81,6 +81,7 @@ class BudgetHealthEntry(_Base):
     budget_remaining: float = 1.0
     burn_rate: float = 0.0
     budget_minutes_remaining: float = 0.0
+    has_data: bool = True  # False: nothing served in the SLO window ("No data")
 
 
 class ServiceCoverageEntry(_Base):

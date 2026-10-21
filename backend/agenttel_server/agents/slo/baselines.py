@@ -3,9 +3,8 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
-
-from agenttel_server.agents.memory import AgentMemory
 
 
 def compute_percentile_baselines(history: list[dict]) -> dict:
@@ -316,27 +315,24 @@ def exclude_incident_windows(
 # ---------------------------------------------------------------------------
 
 
-def analyze_baseline_shifts(memory: AgentMemory) -> list[dict]:
-    """Analyze baseline trends for all tracked service/operation pairs.
+def analyze_baseline_shifts(
+    histories: Mapping[tuple[str, str | None], list[dict]],
+    now: datetime | None = None,
+) -> list[dict]:
+    """Analyze baseline trends for every (service, operation) history.
 
-    Compares the most recent 7 days of readings against the previous 7 days
-    to detect improvements (tighten) or degradations (loosen).
+    ``histories`` are hourly readings from the SLI series
+    (``sli_reads.baseline_histories``). Compares the most recent 7 days
+    against the previous 7 days to detect improvements (tighten) or
+    degradations (loosen).
     """
     shifts: list[dict] = []
-    now = datetime.now(timezone.utc)
+    now = now or datetime.now(timezone.utc)
     current_start = now - timedelta(days=7)
     previous_start = now - timedelta(days=14)
 
-    for key in memory.all_keys:
-        if not key.startswith("baseline_history_"):
-            continue
-
-        suffix = key[len("baseline_history_"):]
-        if "||" not in suffix:
-            continue
-        service, operation = suffix.split("||", 1)
-
-        history = memory.get(key, [])
+    for (service, op), history in histories.items():
+        operation = op or ""
         if not isinstance(history, list):
             continue
 
