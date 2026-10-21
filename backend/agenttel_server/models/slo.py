@@ -197,7 +197,9 @@ class SloInsightsResponse(BaseModel):
 
 
 class SloTargetUpdate(BaseModel):
-    target: float = Field(..., gt=0, lt=1)
+    # A fraction for availability (0.9 to 0.99999), milliseconds for latency:
+    # the range depends on the SLO's type, so PATCH /api/slos/{id} checks it.
+    target: float = Field(..., gt=0)
     reason: str = Field(..., min_length=5, max_length=500)
     window_days: int | None = Field(None)
 
