@@ -22,7 +22,7 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.approval import ApprovalDecision, ApprovalRequest, ApprovalStatus
 from agenttel_server.platform.audit import audit_logger
-from agenttel_server.platform.notifications import notification_service
+from agenttel_server.platform.notifications import inbox_severity, notification_service
 from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
@@ -102,6 +102,9 @@ class ApprovalWorkflow:
                 f"Agent {agent_id} requests approval for '{action_type}': "
                 f"{description}. Risk level: {risk_level}."
             ),
+            event_type="approval",
+            severity=inbox_severity(risk_level),
+            link="/approvals",
         )
 
         return request

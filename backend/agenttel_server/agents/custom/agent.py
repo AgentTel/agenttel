@@ -25,6 +25,7 @@ from agenttel_server.core.policy import PolicyDecision, policy_engine
 from agenttel_server.data.query import query_engine
 from agenttel_server.llm.base import get_provider_for_scope
 from agenttel_server.models.agent import AgentAction
+from agenttel_server.platform.notifications import inbox_severity
 from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
@@ -498,6 +499,9 @@ class CustomAgent(BaseAgent):
                     recipient="ops-team",
                     subject=subject,
                     body=body,
+                    event_type="agent_action",
+                    severity=inbox_severity(severity),
+                    link=f"/agents/{self.id}",
                 )
             except Exception:
                 logger.warning(

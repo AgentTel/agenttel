@@ -13,9 +13,16 @@ from agenttel_server.core.notifications import notification_service
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.slo import SloProposal, SloType
+from agenttel_server.platform.notifications import inbox_severity
 from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
+
+
+def _slo_link(action: AgentAction) -> str:
+    """Where an SLO notification leads: the SLO's page, else the SLO agent."""
+    slo_id = action.params.get("slo_id")
+    return f"/slos/{slo_id}" if slo_id else "/agents/slo-agent"
 
 
 async def execute_slo_proposal(
@@ -115,6 +122,9 @@ async def execute_burn_rate_alert(
                 f"Service: {action.params.get('service', '')}, "
                 f"operation: {action.params.get('operation', '')}."
             ),
+            event_type="slo_alert",
+            severity=inbox_severity(severity),
+            link=_slo_link(action),
         )
     except Exception:
         logger.warning("Failed to send burn rate alert notification for %s", slo_name)
@@ -184,6 +194,9 @@ async def execute_target_recommendation(
                 f"on {action.params.get('service', '')}"
             ),
             body=str(action.params.get("reasoning", action.description)),
+            event_type="agent_action",
+            severity="info",
+            link=_slo_link(action),
         )
     except Exception:
         logger.warning(
@@ -250,6 +263,9 @@ async def execute_risk_warning(
                 f"on {action.params.get('service', '')}"
             ),
             body=str(action.params.get("reasoning", action.description)),
+            event_type="slo_alert",
+            severity="medium",
+            link=_slo_link(action),
         )
     except Exception:
         logger.warning(

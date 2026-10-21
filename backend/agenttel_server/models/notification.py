@@ -43,6 +43,11 @@ class CreateNotificationRoutingRequest(BaseModel):
     escalation_minutes: int | None = None
 
 
+# The inbox's kinds and severities (frontend NotificationInboxItem mirrors these).
+InboxEventType = Literal["incident", "approval", "slo_alert", "agent_action", "agent_error", "system"]
+InboxSeverity = Literal["critical", "high", "medium", "low", "info"]
+
+
 class NotificationRecord(BaseModel):
     """A persisted notification delivery record."""
 
@@ -61,6 +66,10 @@ class NotificationRecord(BaseModel):
     payload: dict = Field(default_factory=dict)
     timestamp: str = ""
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    # For the in-app inbox: what it's about, how urgent, and where it leads.
+    event_type: InboxEventType = "system"
+    severity: InboxSeverity = "info"
+    link: str = ""  # an app path, e.g. /slos/{id}
 
 
 class SlackChannelConfig(BaseModel):
