@@ -57,7 +57,10 @@ class SloProposal(BaseModel):
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     # DB-driven on every save_slo_proposal (NOW() in the upsert). None until persisted.
     updated_at: datetime | None = None
-    status: str = "pending"  # "pending", "approved", "rejected"
+    # "pending", "approved", "rejected" (never re-proposed) or "snoozed"
+    # (re-proposed after snoozed_until, "Not now" in the Proposals tab).
+    status: str = "pending"
+    snoozed_until: datetime | None = None
 
 
 # ── T1: Composite SLO Models ──

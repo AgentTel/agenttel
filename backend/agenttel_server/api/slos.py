@@ -57,6 +57,11 @@ async def _measure_and_save(slo: SloDefinition) -> SloBudget:
     return budget
 
 
+# The Proposals tab's "Not now" button sends this reason; "Never" sends "permanent_skip".
+SNOOZE_REASON = "snoozed_7d"
+SNOOZE_FOR = timedelta(days=7)
+
+
 class RejectProposalBody(BaseModel):
     """Optional reason for rejecting a proposal."""
 
@@ -252,11 +257,18 @@ async def reject_proposal(
     if proposal.status != "pending":
         raise HTTPException(status_code=400, detail=f"Proposal is {proposal.status}")
 
-    proposal.status = "rejected"
-    if body and body.reason:
-        proposal.reasoning = f"{proposal.reasoning}\n\n[REJECTED] {body.reason}"
+    # "Not now" snoozes: the agent may propose it again after a week. Any other
+    # rejection ("Never", or a reason typed by someone) is final for that SLO.
+    reason = body.reason if body else ""
+    if reason == SNOOZE_REASON:
+        proposal.status = "snoozed"
+        proposal.snoozed_until = datetime.now(timezone.utc) + SNOOZE_FOR
+    else:
+        proposal.status = "rejected"
+    if reason:
+        proposal.reasoning = f"{proposal.reasoning}\n\n[REJECTED] {reason}"
     await storage.save_slo_proposal(proposal)
-    return {"data": {"status": "rejected", "proposal_id": proposal_id}, "error": None}
+    return {"data": {"status": proposal.status, "proposal_id": proposal_id}, "error": None}
 
 
 @router.patch(
