@@ -56,14 +56,11 @@ async def test_traces_protobuf_reaches_ingestion_like_json(client: AsyncClient, 
 async def test_metrics_protobuf_stores_like_json(client: AsyncClient, monkeypatch):
     rows: list[list] = []
 
-    async def capture(batch):
-        rows.append(sorted(batch))
+    async def capture(tenant_id, points):
+        rows.append(sorted(p.model_dump_json() for p in points))
 
-    async def ignore(batch):
-        return None
-
-    monkeypatch.setattr(ingest_metrics.storage, "record_metrics_batch", capture)
-    monkeypatch.setattr(ingest_metrics.storage, "record_timeseries_batch", ignore)
+    monkeypatch.setattr(ingest_metrics.telemetry_store, "write_metric_points", capture)
+    monkeypatch.setattr(ingest_metrics.settings, "retention_raw_days", 36500)  # the fixtures' points are old
     pb, js = await _send_both(client, "/v1/metrics", "metrics_min", await _key(client))
 
     assert pb.status_code == 200 and js.status_code == 200
@@ -72,19 +69,19 @@ async def test_metrics_protobuf_stores_like_json(client: AsyncClient, monkeypatc
 
 
 async def test_logs_protobuf_stores_like_json(client: AsyncClient, monkeypatch):
-    events: list[dict] = []
+    batches: list[list] = []
 
-    async def capture(**kwargs):
-        kwargs.pop("event_id")  # random per event
-        events.append(kwargs)
+    async def capture(tenant_id, records, *, dedup_token=None):
+        batches.append([r.model_dump() for r in records])
 
-    monkeypatch.setattr(ingest_logs.storage, "save_telemetry_event", capture)
+    monkeypatch.setattr(ingest_logs.telemetry_store, "write_logs", capture)
+    monkeypatch.setattr(ingest_logs.settings, "retention_event_days", 36500)  # the fixtures' records are old
     pb, js = await _send_both(client, "/v1/logs", "logs_min", await _key(client))
 
     assert pb.status_code == 200 and js.status_code == 200
-    assert len(events) == 2
-    assert events[0] == events[1]
-    assert events[0]["trace_id"] == "5b8efff798038103d269b633813fc60c"
+    assert len(batches) == 2 and batches[0]
+    assert batches[0] == batches[1]
+    assert batches[0][0]["trace_id"] == "5b8efff798038103d269b633813fc60c"
 
 
 async def test_unsupported_content_type_is_415(client: AsyncClient):

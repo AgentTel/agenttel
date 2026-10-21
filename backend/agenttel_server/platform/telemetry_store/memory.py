@@ -275,6 +275,21 @@ class MemoryTelemetryStore(TelemetryStore):
                     activity[key].latest[attr] = converted
         return activity
 
+    async def latest_metric_values(
+        self, tenant_id: str, since: datetime,
+    ) -> dict[OperationKey, dict[str, float]]:
+        self._check()
+        since = to_utc(since)
+        newest: dict[OperationKey, dict[str, tuple[datetime, float]]] = {}
+        for point in self._points.get(tenant_id, []):
+            when = to_utc(point.timestamp)
+            if when < since:
+                continue
+            values = newest.setdefault(OperationKey(point.service_name, point.operation_name), {})
+            if point.metric_name not in values or values[point.metric_name][0] <= when:
+                values[point.metric_name] = (when, float(point.value))
+        return {key: {name: value for name, (_, value) in values.items()} for key, values in newest.items()}
+
     # -- ops -----------------------------------------------------------------------
 
     async def apply_retention(self, retention: RetentionSettings) -> None:
