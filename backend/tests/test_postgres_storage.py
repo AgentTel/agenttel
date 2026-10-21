@@ -265,13 +265,14 @@ class TestIngestUsagePersistence:
         assert by_key[("2026-04-11", "spans")] == 4
 
     @pytest.mark.asyncio
-    async def test_ingest_stats_persists_via_record(self, setup_storage):
+    async def test_ingest_stats_persists_on_flush(self, setup_storage):
         from agenttel_server.data.storage import storage
         from agenttel_server.platform.ingest_stats import IngestStats
         stats = IngestStats()
         await stats.record_spans(12, tenant_id="tenant-persist")
         await stats.record_metrics(4, tenant_id="tenant-persist")
         await stats.record_logs(9, tenant_id="tenant-persist")
+        await stats.flush_usage()  # batched, not one write per request
 
         totals = await storage.get_ingest_usage_totals("tenant-persist")
         assert totals["spans"] == 12
