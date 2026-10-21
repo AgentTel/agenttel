@@ -60,4 +60,10 @@ describe('SLO page: Modify Target', () => {
       body: { target: 300, reason: 'Changed on the SLO page' },
     });
   });
+
+  it('says "No data" when there is no budget to report, not "Loading..."', () => {
+    render(<SloDetail />);  // the budget query returned budget: null (no requests in the window)
+    expect(screen.getAllByText('No data')).toHaveLength(3);
+    expect(screen.queryByText('Loading...')).not.toBeInTheDocument();
+  });
 });
