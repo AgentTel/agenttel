@@ -22,7 +22,7 @@ from agenttel_server.agents.slo.tools import BurnRateHistoryInput, _tool_get_bur
 from agenttel_server.data.storage import storage
 from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.service import Service
-from agenttel_server.models.slo import SloDefinition, SloProposal, SloType
+from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal, SloType
 from agenttel_server.models.telemetry_store import RetentionSettings
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.measure import measure_slos
@@ -249,3 +249,19 @@ async def test_a_budget_over_a_shorter_history_says_where_it_starts(memory_telem
 
     assert status.covered_from is not None
     assert status.covered_from > _ago(days=8)
+
+
+async def test_a_composite_slo_leaves_out_a_child_with_no_data(client):
+    measured, silent = await _slo(), await _slo(SloType.LATENCY, target=300.0)
+    await storage.save_slo_budget(SloBudget(slo_id=measured.id, budget_remaining=0.4, burn_rate=1.2))
+    await storage.save_slo_budget(SloBudget(slo_id=silent.id, budget_remaining=1.0, burn_rate=0.0, has_data=False))
+
+    resp = await client.post("/api/slos/composite", json={
+        "name": "checkout journey", "service_name": SERVICE,
+        "child_slis": [{"slo_id": measured.id, "weight": 0.5}, {"slo_id": silent.id, "weight": 0.5}],
+    })
+
+    assert resp.status_code in (200, 201), resp.text
+    budget = resp.json()["data"]["budget"]
+    assert [c["slo_id"] for c in budget["child_budgets"]] == [measured.id]  # not a made-up 100 %
+    assert budget["worst_child_budget"] == 0.4

@@ -650,7 +650,7 @@ async def create_composite_slo(body: CompositeCreateBody) -> dict:
     child_budgets: dict[str, SloBudget] = {}
     for child in children:
         budget = await storage.get_slo_budget(child.slo_id)
-        if budget:
+        if budget and budget.has_data:  # a child with no traffic has no budget to weigh in
             child_budgets[child.slo_id] = budget
 
     comp_budget = compute_composite_budget(composite, child_budgets)
