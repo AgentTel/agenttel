@@ -73,3 +73,19 @@ def span_is_error(span: Mapping[str, object]) -> bool:
     if span.get("span_kind") in _CLIENT_KINDS:
         return http >= 400
     return http >= 500
+
+
+def otel_status_code(value: object) -> int:
+    """The OTel status code to store: 0 unset, 1 ok, 2 error.
+
+    Accepts the enum (number or name) and the legacy flat spans' HTTP codes,
+    which become ok or error by the same >= 400 rule as ``span_is_error``.
+    """
+    code = _as_int(value)
+    if code is None and isinstance(value, str):
+        code = _STATUS_NAMES.get(value.strip().upper())
+    if code is None:
+        return STATUS_UNSET
+    if code >= 100:
+        return STATUS_ERROR if code >= 400 else STATUS_OK
+    return code if code in (STATUS_UNSET, STATUS_OK, STATUS_ERROR) else STATUS_UNSET

@@ -2,10 +2,20 @@
 
 from __future__ import annotations
 
+import time
+from datetime import datetime, timedelta, timezone
+
 import pytest
 from httpx import AsyncClient
 
 from agenttel_server.data.storage import storage
+from agenttel_server.models.telemetry_store import OperationKey
+from agenttel_server.platform.telemetry.derive import derive_pass
+from agenttel_server.platform.telemetry_store import telemetry_store
+
+# Spans are stored by their own time and rejected past raw retention, so
+# OTLP fixtures use a recent start (one minute ago).
+START_NS = time.time_ns() - 60_000_000_000
 
 # ---------------------------------------------------------------------------
 # POST /api/ingest/spans — simple span ingestion
@@ -48,7 +58,8 @@ async def test_ingest_spans_creates_service(client: AsyncClient):
     assert ops[0].name == "POST /api/orders"
 
 
-async def test_ingest_spans_records_metrics(client: AsyncClient):
+async def test_ingest_spans_records_metrics(client: AsyncClient, isolated_test_tenant):
+    """The SDK's baselines reach the snapshot through the worker's derive pass."""
     await client.post(
         "/api/ingest/spans",
         json={
@@ -68,6 +79,10 @@ async def test_ingest_spans_records_metrics(client: AsyncClient):
         },
     )
 
+    assert await storage.get_metrics("user-service", "GET /api/users") is None  # ingest writes telemetry only
+
+    await derive_pass.derive_tenant(isolated_test_tenant)
+
     metrics = await storage.get_metrics("user-service", "GET /api/users")
     assert metrics is not None
     assert metrics["latency_p99_ms"] == pytest.approx(80.0)
@@ -76,7 +91,6 @@ async def test_ingest_spans_records_metrics(client: AsyncClient):
     assert metrics["baseline_error_rate"] == pytest.approx(0.005)
     assert metrics["throughput_rpm"] == pytest.approx(500.0)
     assert metrics["baseline_throughput_rpm"] == pytest.approx(500.0)
-    assert metrics["current_latency_ms"] == pytest.approx(45.0)
 
 
 async def test_ingest_multiple_spans(client: AsyncClient):
@@ -133,7 +147,7 @@ async def test_ingest_spans_skips_empty_names(client: AsyncClient):
     assert response.json()["data"]["processed"] == 0
 
 
-async def test_ingest_spans_error_status_code(client: AsyncClient):
+async def test_ingest_spans_error_status_code(client: AsyncClient, isolated_test_tenant):
     await client.post(
         "/api/ingest/spans",
         json={
@@ -149,9 +163,13 @@ async def test_ingest_spans_error_status_code(client: AsyncClient):
         },
     )
 
-    metrics = await storage.get_metrics("err-svc", "POST /fail")
-    assert metrics is not None
-    assert metrics["is_error"] == 1.0
+    now = datetime.now(timezone.utc)
+    window = await telemetry_store.sli_window(
+        isolated_test_tenant, [OperationKey("err-svc", "POST /fail")], now - timedelta(minutes=5), now,
+    )
+    bucket = window[OperationKey("err-svc", "POST /fail")]
+    assert bucket.total == pytest.approx(1.0)
+    assert bucket.errors == pytest.approx(1.0)
 
 
 # ---------------------------------------------------------------------------
@@ -177,8 +195,8 @@ async def test_otlp_traces_basic(client: AsyncClient):
                                     "name": "POST /api/payments",
                                     "traceId": "abc123",
                                     "spanId": "def456",
-                                    "startTimeUnixNano": 1000000000000,
-                                    "endTimeUnixNano": 1000150000000,
+                                    "startTimeUnixNano": START_NS,
+                                    "endTimeUnixNano": START_NS + 150_000_000,
                                     "status": {"code": 200},
                                     "attributes": [
                                         {"key": "agenttel.baseline.error_rate", "value": {"doubleValue": 0.01}},
@@ -204,7 +222,7 @@ async def test_otlp_traces_basic(client: AsyncClient):
     assert ops[0].name == "POST /api/payments"
 
 
-async def test_otlp_traces_kv_list_format(client: AsyncClient):
+async def test_otlp_traces_kv_list_format(client: AsyncClient, isolated_test_tenant):
     """OTLP key-value list format for resource attributes."""
     response = await client.post(
         "/v1/traces",
@@ -251,15 +269,16 @@ async def test_otlp_traces_kv_list_format(client: AsyncClient):
     svc = await storage.get_service("inventory-service")
     assert svc is not None
 
+    await derive_pass.derive_tenant(isolated_test_tenant)
     metrics = await storage.get_metrics("inventory-service", "GET /api/inventory")
     assert metrics is not None
     assert metrics["error_rate"] == pytest.approx(0.005)
     assert metrics["latency_p99_ms"] == pytest.approx(60.0)
 
 
-async def test_otlp_traces_duration_calculation(client: AsyncClient):
+async def test_otlp_traces_duration_calculation(client: AsyncClient, isolated_test_tenant):
     """Duration is calculated from startTimeUnixNano/endTimeUnixNano."""
-    start_ns = 1_700_000_000_000_000_000  # some timestamp in nanoseconds
+    start_ns = START_NS
     end_ns = start_ns + 250_000_000  # 250ms later
 
     response = await client.post(
@@ -277,8 +296,8 @@ async def test_otlp_traces_duration_calculation(client: AsyncClient):
                             "spans": [
                                 {
                                     "name": "GET /slow",
-                                    "traceId": "t1",
-                                    "spanId": "s1",
+                                    "traceId": "trace-duration-001",
+                                    "spanId": "span-duration-001",
                                     "startTimeUnixNano": start_ns,
                                     "endTimeUnixNano": end_ns,
                                     "attributes": [],
@@ -293,9 +312,9 @@ async def test_otlp_traces_duration_calculation(client: AsyncClient):
 
     assert response.status_code == 200
 
-    metrics = await storage.get_metrics("latency-test-svc", "GET /slow")
-    assert metrics is not None
-    assert metrics["current_latency_ms"] == pytest.approx(250.0, abs=0.1)
+    spans = await telemetry_store.get_trace(isolated_test_tenant, "trace-duration-001")
+    assert len(spans) == 1
+    assert spans[0].duration_ms == pytest.approx(250.0, abs=0.1)
 
 
 async def test_otlp_traces_multiple_resource_spans(client: AsyncClient):
@@ -347,9 +366,9 @@ async def test_otlp_traces_multiple_resource_spans(client: AsyncClient):
 # ---------------------------------------------------------------------------
 
 
-async def test_otlp_traces_parent_span_id(client: AsyncClient):
+async def test_otlp_traces_parent_span_id(client: AsyncClient, isolated_test_tenant):
     """parentSpanId from OTLP payload is persisted to spans table."""
-    start_ns = 1_700_000_000_000_000_000
+    start_ns = START_NS
     end_ns = start_ns + 100_000_000  # 100ms
 
     response = await client.post(
@@ -400,22 +419,22 @@ async def test_otlp_traces_parent_span_id(client: AsyncClient):
     assert data["processed"] == 2
 
     # Verify parent_span_id was persisted
-    trace_spans = await storage.get_trace("trace-parent-test-001")
+    trace_spans = await telemetry_store.get_trace(isolated_test_tenant, "trace-parent-test-001")
     assert len(trace_spans) == 2
 
-    by_id = {s["id"]: s for s in trace_spans}
+    by_id = {s.span_id: s for s in trace_spans}
     root = by_id["root-span-001"]
     child = by_id["child-span-002"]
 
     # Root span has no parent
-    assert root["parent_span_id"] is None
+    assert root.parent_span_id == ""
     # Child span references the root
-    assert child["parent_span_id"] == "root-span-001"
+    assert child.parent_span_id == "root-span-001"
 
 
-async def test_otlp_traces_span_kind_and_timestamps(client: AsyncClient):
+async def test_otlp_traces_span_kind_and_timestamps(client: AsyncClient, isolated_test_tenant):
     """Span kind and timestamps from OTLP payload are correctly mapped."""
-    start_ns = 1_700_000_000_000_000_000
+    start_ns = START_NS
     end_ns = start_ns + 200_000_000  # 200ms
 
     response = await client.post(
@@ -451,9 +470,10 @@ async def test_otlp_traces_span_kind_and_timestamps(client: AsyncClient):
 
     assert response.status_code == 200
 
-    trace_spans = await storage.get_trace("trace-kind-test-001")
+    trace_spans = await telemetry_store.get_trace(isolated_test_tenant, "trace-kind-test-001")
     assert len(trace_spans) == 1
     span = trace_spans[0]
-    assert span["span_kind"] == "SERVER"
-    assert span["start_time"] != ""
-    assert span["end_time"] != ""
+    assert span.span_kind == "SERVER"
+    expected_start = datetime.fromtimestamp(start_ns / 1e9, timezone.utc)
+    assert abs((span.start_time - expected_start).total_seconds()) < 0.001
+    assert span.duration_ms == pytest.approx(200.0)

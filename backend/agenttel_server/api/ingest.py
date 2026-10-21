@@ -21,8 +21,9 @@ from pydantic import BaseModel, Field
 from agenttel_server.api.otlp_codec import PROTOBUF_BODY_DOC, OtlpRoute
 from agenttel_server.data.ingestion import telemetry_ingestion
 from agenttel_server.middleware.ingest_auth import IngestionContext, verify_ingest_api_key
-from agenttel_server.models.otlp import ExportTraceServiceRequest, OtlpKeyValue
+from agenttel_server.models.otlp import ExportTraceServiceRequest, OtlpAnyValue, OtlpKeyValue
 from agenttel_server.platform.ingest_stats import ingest_stats
+from agenttel_server.platform.telemetry.ingestion import IngestOutcome
 
 logger = logging.getLogger(__name__)
 
@@ -66,27 +67,28 @@ def _service_name_from_kv(attributes: list[OtlpKeyValue]) -> str:
     return ""
 
 
+def _any_value(v: OtlpAnyValue) -> object:
+    """An OTLP AnyValue as a plain value. Falsy values (0, false, "") are kept (#153)."""
+    if v.string_value is not None:
+        return v.string_value
+    if v.bool_value is not None:
+        return v.bool_value
+    if v.int_value is not None:
+        return v.int_value
+    if v.double_value is not None:
+        return v.double_value
+    if v.bytes_value is not None:
+        return v.bytes_value  # already base64 text in OTLP/JSON
+    if v.array_value is not None:
+        return [_any_value(item) for item in v.array_value.values]
+    if v.kvlist_value is not None:
+        return {kv.key: _any_value(kv.value) for kv in v.kvlist_value.values}
+    return None
+
+
 def _attrs_to_flat(attributes: list[OtlpKeyValue]) -> dict[str, object]:
     """Convert typed OTLP key-value list to a flat dict for TelemetryIngestion."""
-    flat: dict[str, object] = {}
-    for kv in attributes:
-        v = kv.value
-        if v.string_value is not None:
-            flat[kv.key] = v.string_value
-        elif v.int_value is not None:
-            flat[kv.key] = v.int_value
-        elif v.double_value is not None:
-            flat[kv.key] = v.double_value
-        elif v.bool_value is not None:
-            flat[kv.key] = v.bool_value
-        elif v.array_value is not None:
-            flat[kv.key] = [
-                av.string_value or av.int_value or av.double_value or av.bool_value
-                for av in v.array_value.values
-            ]
-        else:
-            flat[kv.key] = None
-    return flat
+    return {kv.key: _any_value(kv.value) for kv in attributes}
 
 
 _OTLP_SPAN_KIND_MAP = {
@@ -106,6 +108,25 @@ def _nano_to_iso(nano: int) -> str:
     return datetime.fromtimestamp(nano / 1_000_000_000, tz=timezone.utc).isoformat()
 
 
+def _response(outcome: IngestOutcome, total: int) -> dict:
+    """Our envelope, plus OTLP's partialSuccess when some spans weren't stored."""
+    body: dict = {
+        "data": {
+            "processed": outcome.accepted,
+            "total": total,
+            "rejected": outcome.rejected,
+            "truncated": outcome.truncated,
+        },
+        "error": None,
+    }
+    if outcome.rejected:
+        body["partialSuccess"] = {
+            "rejectedSpans": outcome.rejected,
+            "errorMessage": "spans older than the raw retention were dropped",
+        }
+    return body
+
+
 # --- Endpoints ---
 
 
@@ -116,12 +137,9 @@ async def ingest_spans(
 ) -> dict:
     """Simple span ingestion for testing -- accepts a flat list of spans."""
     span_dicts = [s.model_dump() for s in request.spans]
-    processed = await telemetry_ingestion.ingest_spans(span_dicts)
-    await ingest_stats.record_spans(count=processed, tenant_id=_ctx.tenant_id)
-    return {
-        "data": {"processed": processed, "total": len(request.spans)},
-        "error": None,
-    }
+    outcome = await telemetry_ingestion.ingest(span_dicts)
+    await ingest_stats.record_spans(count=outcome.accepted, tenant_id=_ctx.tenant_id)
+    return _response(outcome, len(request.spans))
 
 
 @router.post("/v1/traces", tags=["otlp"], openapi_extra=PROTOBUF_BODY_DOC)
@@ -139,6 +157,11 @@ async def otlp_traces(
 
     for rs in request.resource_spans:
         service_name = _service_name_from_kv(rs.resource.attributes)
+        resource_attributes = {
+            kv.key: str(value)
+            for kv in rs.resource.attributes
+            if (value := _any_value(kv.value)) is not None and kv.key != "service.name"
+        }
 
         for scope_span in rs.scope_spans:
             for span in scope_span.spans:
@@ -174,17 +197,31 @@ async def otlp_traces(
 
                 # Flatten span attributes to dict
                 flat["attributes"] = _attrs_to_flat(span.attributes)
+                # Kept since the telemetry store (#153): the resource (service.version,
+                # deployment.environment), exceptions and other events, the status
+                # message, and the tracestate that carries the sampling threshold.
+                flat["resource_attributes"] = resource_attributes
+                flat["events"] = [
+                    {
+                        "name": event.name,
+                        "time": _nano_to_iso(event.time_unix_nano),
+                        "attributes": _attrs_to_flat(event.attributes),
+                    }
+                    for event in span.events
+                ]
+                if span.status.message:
+                    flat["status_message"] = span.status.message
+                if span.trace_state:
+                    flat["trace_state"] = span.trace_state
                 flat_spans.append(flat)
 
-    processed = await telemetry_ingestion.ingest_spans(flat_spans)
-    await ingest_stats.record_spans(count=processed, tenant_id=_ctx.tenant_id)
+    outcome = await telemetry_ingestion.ingest(flat_spans)
+    await ingest_stats.record_spans(count=outcome.accepted, tenant_id=_ctx.tenant_id)
     logger.info(
-        "OTLP /v1/traces: received %d resource_spans, %d spans, processed %d",
+        "OTLP /v1/traces: received %d resource_spans, %d spans, stored %d, rejected %d",
         len(request.resource_spans),
         len(flat_spans),
-        processed,
+        outcome.accepted,
+        outcome.rejected,
     )
-    return {
-        "data": {"processed": processed, "total": len(flat_spans)},
-        "error": None,
-    }
+    return _response(outcome, len(flat_spans))

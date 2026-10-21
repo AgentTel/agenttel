@@ -4,7 +4,15 @@ from __future__ import annotations
 
 from httpx import AsyncClient
 
-from agenttel_server.data.storage import storage
+from agenttel_server.models.telemetry_store import LogQuery
+from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.telemetry_store import telemetry_store
+
+
+async def _logs(service_name: str) -> list[dict]:
+    """Stored log records for a service, newest first, as dicts (``severity`` is the text)."""
+    records = await telemetry_store.search_logs(get_tenant_id(), LogQuery(service_name=service_name))
+    return [{"severity": r.severity_text, **r.model_dump()} for r in records]
 
 
 async def _create_key(client: AsyncClient) -> str:
@@ -66,7 +74,7 @@ async def test_otlp_logs_basic(client: AsyncClient):
     assert data["processed"] == 1
 
     # Verify persistence in telemetry_events table
-    events = await storage.list_telemetry_events(service_name="log-svc")
+    events = await _logs("log-svc")
     assert len(events) >= 1
     assert events[0]["severity"] == "ERROR"
     assert events[0]["body"] == "something broke"
@@ -118,8 +126,8 @@ async def test_otlp_logs_multiple_services(client: AsyncClient):
     assert resp.status_code == 200
     assert resp.json()["data"]["processed"] == 3
 
-    events_x = await storage.list_telemetry_events(service_name="svc-x")
-    events_y = await storage.list_telemetry_events(service_name="svc-y")
+    events_x = await _logs("svc-x")
+    events_y = await _logs("svc-y")
     assert len(events_x) == 2
     assert len(events_y) == 1
 
@@ -140,7 +148,7 @@ async def test_otlp_logs_with_trace_context(client: AsyncClient):
     )
 
     assert resp.status_code == 200
-    events = await storage.list_telemetry_events(service_name="trace-log-svc")
+    events = await _logs("trace-log-svc")
     assert len(events) == 1
     assert events[0]["trace_id"] == "abc123"
     assert events[0]["span_id"] == "def456"

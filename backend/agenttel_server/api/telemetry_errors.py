@@ -10,13 +10,13 @@ from __future__ import annotations
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
+from agenttel_server.middleware.load_shedding import INGEST_PATH_PREFIXES
 from agenttel_server.platform.telemetry_store.base import (
     TelemetryQueryLimitError,
     TelemetryRequestError,
     TelemetryStoreUnavailableError,
 )
 
-INGEST_PATH_PREFIXES = ("/v1/", "/api/ingest/")
 RETRY_AFTER_SECONDS = "5"
 
 

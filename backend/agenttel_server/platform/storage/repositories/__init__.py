@@ -17,7 +17,6 @@ from agenttel_server.platform.storage.repositories.metrics import MetricsReposit
 from agenttel_server.platform.storage.repositories.notifications import NotificationRepository
 from agenttel_server.platform.storage.repositories.services import ServiceRepository
 from agenttel_server.platform.storage.repositories.slos import SloRepository
-from agenttel_server.platform.storage.repositories.spans import SpanRepository
 
 __all__ = [
     "AgentMemoryRepository",
@@ -35,5 +34,4 @@ __all__ = [
     "NotificationRepository",
     "ServiceRepository",
     "SloRepository",
-    "SpanRepository",
 ]

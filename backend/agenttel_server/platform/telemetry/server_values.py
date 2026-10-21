@@ -21,6 +21,7 @@ from collections.abc import Mapping
 SERVER_METRICS: dict[str, str] = {
     "error_rate": "computed_error_rate",
     "latency_p99_ms": "computed_latency_p99_ms",
+    "throughput_rpm": "computed_throughput_rpm",
     "baseline_error_rate": "computed_baseline_error_rate",
     "baseline_latency_p99_ms": "computed_baseline_latency_p99_ms",
 }

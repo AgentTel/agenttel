@@ -2,19 +2,31 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
+from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 
 from agenttel_server.api.response_models import (
     SpanDetailResponse,
     TraceDetailResponse,
     TraceListResponse,
 )
-from agenttel_server.data.storage import storage
+from agenttel_server.models.telemetry_store import TraceQuery, TraceSummary
+from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.telemetry_store import telemetry_store
+from agenttel_server.platform.telemetry_store.base import MAX_TRACES
+from agenttel_server.platform.telemetry_store.traces import span_as_dict
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/traces", tags=["traces"])
+
+# Raw spans are kept 7 days, so a trace an old incident or proposal links to may be gone.
+TRACE_NOT_FOUND = "Trace not found or expired"
+# Without a start, lists look back this far, widening until they have enough traces.
+RECENT_LOOKBACKS = (timedelta(hours=1), timedelta(days=1), timedelta(days=7))
+TRACE_FETCH_CONCURRENCY = 8
 
 
 def _build_call_chain(spans: list[dict]) -> list[str]:
@@ -91,7 +103,7 @@ def _find_root_cause_service(spans: list[dict]) -> str | None:
     max_depth = -1
 
     for s in spans:
-        if s.get("status_code") != 2:
+        if not (s.get("is_error") or s.get("status_code") == 2):
             continue
         sid = s.get("span_id") or s.get("id", "")
         d = depth(sid)
@@ -102,50 +114,83 @@ def _find_root_cause_service(spans: list[dict]) -> str | None:
     return deepest_svc
 
 
+async def _trace_spans(trace_id: str) -> list[dict]:
+    spans = await telemetry_store.get_trace(get_tenant_id(), trace_id)
+    return [span_as_dict(s) for s in spans]
+
+
+async def _spans_of(traces: list[TraceSummary]) -> list[list[dict]]:
+    """Each trace's spans, fetched a few at a time instead of one after another."""
+    gate = asyncio.Semaphore(TRACE_FETCH_CONCURRENCY)
+
+    async def one(trace_id: str) -> list[dict]:
+        async with gate:
+            return await _trace_spans(trace_id)
+
+    return list(await asyncio.gather(*(one(t.trace_id) for t in traces)))
+
+
+async def _recent_traces(query: TraceQuery) -> list[TraceSummary]:
+    """``query``'s traces; without a start, the newest ones from the last hour, day or week.
+
+    The store looks at the last hour by default, which left the Traces page
+    empty after an hour without traffic. Widening only when too few came
+    back keeps a busy install's query to the last hour.
+    """
+    if query.start is not None:
+        return await telemetry_store.find_traces(get_tenant_id(), query)
+    end = datetime.now(timezone.utc)
+    traces: list[TraceSummary] = []
+    for lookback in RECENT_LOOKBACKS:
+        traces = await telemetry_store.find_traces(
+            get_tenant_id(), query.model_copy(update={"start": end - lookback, "end": end}),
+        )
+        if len(traces) >= query.limit:
+            break
+    return traces
+
+
+def _since(since: str | None) -> datetime | None:
+    if not since:
+        return None
+    try:
+        return datetime.fromisoformat(since.replace("Z", "+00:00"))
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid since timestamp: {exc}") from exc
+
+
 @router.get("", response_model=TraceListResponse)
 async def list_traces(
     service_name: str | None = Query(None),
     since: str | None = Query(None),
+    min_duration_ms: float | None = Query(None, ge=0),
     limit: int = Query(50, ge=1, le=500),
 ):
-    """List recent traces with optional filters.
+    """List recent traces, newest first, with optional filters.
 
     Returns call_chain (ordered service list) and root_cause_service for error
-    traces. Computing these requires fetching individual trace spans, which we
-    do in a bounded batch for the returned traces.
+    traces, computed from each returned trace's spans. At most 100 traces per
+    call (the telemetry store's limit), whatever ``limit`` asks for.
     """
-    traces = await storage.list_traces(
-        service_name=service_name, since=since, limit=limit,
-    )
-
-    # Enrich each trace summary with call_chain and root_cause_service
+    traces = await _recent_traces(TraceQuery(
+        service_name=service_name, start=_since(since),
+        min_duration_ms=min_duration_ms, limit=min(limit, MAX_TRACES),
+    ))
     enriched = []
-    for trace in traces:
-        trace_id = trace.get("trace_id", "")
-        services_raw = trace.get("services", "")
-        has_error = trace.get("has_error", 0)
-
-        # Fetch spans for this trace to compute call chain
-        spans = await storage.get_trace(trace_id)
-        if spans:
-            call_chain = _build_call_chain(spans)
-            root_cause = _find_root_cause_service(spans) if has_error else None
-        else:
-            # Fallback: use the comma-separated services list
-            if isinstance(services_raw, str):
-                call_chain = [s.strip() for s in services_raw.split(",") if s.strip()]
-            elif isinstance(services_raw, list):
-                call_chain = services_raw
-            else:
-                call_chain = []
-            root_cause = None
-
+    for trace, spans in zip(traces, await _spans_of(traces)):
         enriched.append({
-            **trace,
-            "call_chain": call_chain,
-            "root_cause_service": root_cause,
+            "trace_id": trace.trace_id,
+            "start_time": trace.start_time.isoformat(),
+            "end_time": trace.end_time.isoformat(),
+            "span_count": trace.span_count,
+            "root_duration_ms": trace.duration_ms,
+            "services": ",".join(trace.services),
+            "has_error": int(trace.has_error),
+            "root_service": trace.root_service,
+            "root_operation": trace.root_operation,
+            "call_chain": _build_call_chain(spans) if spans else list(trace.services),
+            "root_cause_service": _find_root_cause_service(spans) if trace.has_error else None,
         })
-
     return {"data": enriched, "error": None}
 
 
@@ -155,11 +200,17 @@ async def list_slow_traces(
     min_duration_ms: float = Query(1000.0, ge=0),
     limit: int = Query(20, ge=1, le=100),
 ):
-    """List slow traces exceeding duration threshold."""
-    traces = await storage.get_slow_traces(
+    """Spans at or over the duration threshold, slowest first, from the slowest recent traces."""
+    traces = await _recent_traces(TraceQuery(
         service_name=service_name, min_duration_ms=min_duration_ms, limit=limit,
-    )
-    return {"data": traces, "error": None}
+    ))
+    spans = [
+        span for trace_spans in await _spans_of(traces) for span in trace_spans
+        if span["duration_ms"] >= min_duration_ms
+        and (service_name is None or span["service_name"] == service_name)
+    ]
+    spans.sort(key=lambda s: s["duration_ms"], reverse=True)
+    return {"data": spans[:limit], "error": None}
 
 
 @router.get("/errors", response_model=TraceListResponse)
@@ -167,11 +218,16 @@ async def list_error_traces(
     service_name: str | None = Query(None),
     limit: int = Query(20, ge=1, le=100),
 ):
-    """List traces with error spans."""
-    traces = await storage.get_error_traces(
-        service_name=service_name, limit=limit,
-    )
-    return {"data": traces, "error": None}
+    """Error spans from recent failed traces, newest first."""
+    traces = await _recent_traces(TraceQuery(
+        service_name=service_name, errors_only=True, limit=limit,
+    ))
+    spans = [
+        span for trace_spans in await _spans_of(traces) for span in trace_spans
+        if span["is_error"] and (service_name is None or span["service_name"] == service_name)
+    ]
+    spans.sort(key=lambda s: s["end_time"], reverse=True)
+    return {"data": spans[:limit], "error": None}
 
 
 @router.get("/{trace_id}/spans/{span_id}", response_model=SpanDetailResponse)
@@ -181,45 +237,24 @@ async def get_span_detail(trace_id: str, span_id: str):
     Returns the span with computed self_time_ms, child_time_ms, and
     structured attributes, events, resource_attributes, and links.
     """
-    spans = await storage.get_trace(trace_id)
+    spans = await _trace_spans(trace_id)
     if not spans:
-        return {"data": None, "error": "Trace not found"}
+        return {"data": None, "error": TRACE_NOT_FOUND}
 
-    target = None
-    for s in spans:
-        sid = s.get("span_id") or s.get("id", "")
-        if sid == span_id:
-            target = s
-            break
-
+    target = next((s for s in spans if s["span_id"] == span_id), None)
     if not target:
         return {"data": None, "error": "Span not found"}
 
-    # Compute self_time vs child_time
     total_ms = float(target.get("duration_ms", 0))
-    child_time_ms = 0.0
-    target_sid = target.get("span_id") or target.get("id", "")
-    for s in spans:
-        pid = s.get("parent_span_id")
-        if pid == target_sid:
-            child_time_ms += float(s.get("duration_ms", 0))
+    child_time_ms = sum(float(s.get("duration_ms", 0)) for s in spans if s.get("parent_span_id") == span_id)
     self_time_ms = max(total_ms - child_time_ms, 0)
-
-    # Extract structured data
-    attributes = target.get("attributes", {}) or {}
-    events = target.get("events", []) or []
-    resource_attributes = target.get("resource_attributes", {}) or {}
-    links = target.get("links", []) or []
 
     return {
         "data": {
             **target,
             "self_time_ms": round(self_time_ms, 3),
             "child_time_ms": round(child_time_ms, 3),
-            "attributes": attributes,
-            "events": events,
-            "resource_attributes": resource_attributes,
-            "links": links,
+            "links": target.get("links", []) or [],
         },
         "error": None,
     }
@@ -228,16 +263,14 @@ async def get_span_detail(trace_id: str, span_id: str):
 @router.get("/{trace_id}", response_model=TraceDetailResponse)
 async def get_trace(trace_id: str):
     """Get all spans for a trace (waterfall data)."""
-    spans = await storage.get_trace(trace_id)
+    spans = await _trace_spans(trace_id)
     if not spans:
-        return {"data": None, "error": "Trace not found"}
+        return {"data": None, "error": TRACE_NOT_FOUND}
 
-    # Compute trace-level summary
     total_duration = max((s.get("duration_ms", 0) for s in spans), default=0)
     services = list({s["service_name"] for s in spans})
-    has_errors = any(s.get("status_code") == 2 for s in spans)
+    has_errors = any(s["is_error"] for s in spans)
 
-    # Compute call chain and root cause
     call_chain = _build_call_chain(spans)
     root_cause_service = _find_root_cause_service(spans) if has_errors else None
 

@@ -6,6 +6,7 @@ import logging
 from datetime import datetime
 
 from fastapi import APIRouter, HTTPException, Query
+from fastapi.responses import JSONResponse
 
 from agenttel_server.api.response_models import (
     MetricsCurrentResponse,
@@ -27,21 +28,17 @@ router = APIRouter()
 @router.post(
     "/rollup",
     response_model=MetricsRollupResponse,
-    summary="Trigger metrics rollup",
-    description="Admin endpoint to manually trigger a rollup aggregation "
-    "for the specified time resolution.",
+    summary="Trigger metrics rollup (gone)",
+    description="Rollups are computed by the telemetry store as data arrives; "
+    "there is nothing to trigger. Kept so old clients get a clear answer.",
+    status_code=410,
 )
-async def trigger_rollup(
-    resolution: str = Query("1m", description="Rollup resolution: 1m, 5m, 1h, 1d"),
-) -> dict:
-    """Admin endpoint — manually trigger a rollup for the given resolution."""
-    if resolution not in RESOLUTION_SECONDS:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Invalid resolution '{resolution}'. Choose from: {list(RESOLUTION_SECONDS)}",
-        )
-    buckets = await metrics_aggregator.rollup(resolution)
-    return {"data": {"resolution": resolution, "buckets_written": buckets}, "error": None}
+async def trigger_rollup() -> JSONResponse:
+    """Gone: the telemetry store keeps its own rollups."""
+    return JSONResponse(
+        status_code=410,
+        content={"data": None, "error": "Rollups are computed by the telemetry store; nothing to trigger"},
+    )
 
 
 @router.get(

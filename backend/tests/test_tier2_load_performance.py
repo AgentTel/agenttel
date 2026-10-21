@@ -19,6 +19,7 @@ import pytest
 from httpx import AsyncClient
 
 from agenttel_server.agents.memory import AgentMemory
+from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
 from agenttel_server.models.incident import Incident, Severity
 from agenttel_server.models.service import Operation, Service
@@ -419,8 +420,9 @@ async def test_memory_concurrent_set_get():
 # ---------------------------------------------------------------------------
 
 
-async def test_ingest_burst_metrics(client: AsyncClient):
-    """50 OTLP metric payloads sent concurrently; all processed."""
+async def test_ingest_burst_metrics(client: AsyncClient, monkeypatch):
+    """50 OTLP metric payloads sent concurrently; all processed (with an in-flight cap above the burst)."""
+    monkeypatch.setattr(settings, "ingest_max_inflight", 64)
     raw_key = await _create_ingest_key(client)
     headers = {"X-AgentTel-API-Key": raw_key}
 
@@ -449,8 +451,9 @@ async def test_ingest_burst_metrics(client: AsyncClient):
     assert successes == 50, f"Expected 50 successes, got {successes}"
 
 
-async def test_ingest_burst_logs(client: AsyncClient):
+async def test_ingest_burst_logs(client: AsyncClient, monkeypatch):
     """50 OTLP log payloads sent concurrently; all processed."""
+    monkeypatch.setattr(settings, "ingest_max_inflight", 64)  # above the burst: shedding has its own tests
     raw_key = await _create_ingest_key(client)
     headers = {"X-AgentTel-API-Key": raw_key}
 
