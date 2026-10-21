@@ -21,6 +21,7 @@ from agenttel_server.api.response_models import (
     DataSourceUsageResponse,
 )
 from agenttel_server.data.storage import storage
+from agenttel_server.middleware.ingest_auth import ingest_key_cache
 from agenttel_server.models.ingest_key import IngestKeyCreate, IngestKeyResponse
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.ingest_keys import new_ingest_key
@@ -133,6 +134,7 @@ async def revoke_ingest_key(key_id: str) -> dict:
     success = await storage.revoke_ingest_key(key_id)
     if not success:
         raise HTTPException(status_code=404, detail="Key not found")
+    ingest_key_cache.clear()  # this process at once; other ingest processes within KEY_CACHE_TTL_SEC
     return {"data": {"revoked": True}, "error": None}
 
 
