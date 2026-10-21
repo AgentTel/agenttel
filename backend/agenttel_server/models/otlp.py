@@ -19,6 +19,7 @@ class OtlpAnyValue(BaseModel):
     int_value: int | None = Field(None, alias="intValue")
     double_value: float | None = Field(None, alias="doubleValue")
     bool_value: bool | None = Field(None, alias="boolValue")
+    bytes_value: str | None = Field(None, alias="bytesValue")  # base64 in OTLP/JSON
     array_value: OtlpArrayValue | None = Field(None, alias="arrayValue")
     kvlist_value: OtlpKvlistValue | None = Field(None, alias="kvlistValue")
 
@@ -93,6 +94,7 @@ class OtlpSpan(BaseModel):
     trace_id: str = Field("", alias="traceId")
     span_id: str = Field("", alias="spanId")
     parent_span_id: str = Field("", alias="parentSpanId")
+    trace_state: str = Field("", alias="traceState")  # W3C tracestate; carries the OTel sampling threshold
     name: str = ""
     kind: int = 0
     start_time_unix_nano: int = Field(0, alias="startTimeUnixNano")

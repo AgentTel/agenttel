@@ -12,6 +12,7 @@ from httpx import AsyncClient
 from opentelemetry.proto.collector.trace.v1.trace_service_pb2 import ExportTraceServiceResponse
 
 from agenttel_server.api import ingest, ingest_logs, ingest_metrics
+from agenttel_server.platform.telemetry.ingestion import IngestOutcome
 
 FIXTURES = Path(__file__).parent / "fixtures" / "otlp"
 PROTOBUF = {"Content-Type": "application/x-protobuf"}
@@ -37,9 +38,9 @@ async def test_traces_protobuf_reaches_ingestion_like_json(client: AsyncClient, 
 
     async def capture(spans):
         seen.append(spans)
-        return len(spans)
+        return IngestOutcome(accepted=len(spans))
 
-    monkeypatch.setattr(ingest.telemetry_ingestion, "ingest_spans", capture)
+    monkeypatch.setattr(ingest.telemetry_ingestion, "ingest", capture)
     pb, js = await _send_both(client, "/v1/traces", "traces_min", await _key(client))
 
     assert pb.status_code == 200 and js.status_code == 200

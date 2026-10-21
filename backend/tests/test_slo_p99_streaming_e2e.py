@@ -19,6 +19,7 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.redis_client import redis_client
+from agenttel_server.platform.telemetry.derive import derive_pass
 from agenttel_server.platform.telemetry.ingestion import telemetry_ingestion
 from agenttel_server.platform.telemetry.sketch_aggregator import sketch_aggregator
 from agenttel_server.platform.telemetry.sketches import sketch_store
@@ -97,6 +98,8 @@ async def test_sustained_latency_injection_fires_critical_alert(_redis_ready) ->
     # Inject the latency spike — 100 spans @ 4000ms with stale SDK baseline.
     spans = [_spike_span(4000.0, now.isoformat()) for _ in range(100)]
     await telemetry_ingestion.ingest_spans(spans)
+    # The worker's derive pass writes the SDK baselines to the snapshot.
+    await derive_pass.derive_tenant(get_tenant_id())
 
     # In production, flush moves the closed bucket to Redis and aggregate
     # produces the metric. Locally the current bucket is still open, so the
