@@ -7,7 +7,12 @@ import logging
 from ulid import ULID
 
 from agenttel_server.data.storage import storage
-from agenttel_server.models.notification import NotificationChannel, NotificationRecord
+from agenttel_server.models.notification import (
+    InboxEventType,
+    InboxSeverity,
+    NotificationChannel,
+    NotificationRecord,
+)
 from agenttel_server.platform.dispatchers.email import EmailDispatcher
 from agenttel_server.platform.dispatchers.slack import SlackDispatcher
 from agenttel_server.platform.dispatchers.webhook import WebhookDispatcher
@@ -38,11 +43,19 @@ class NotificationService:
         recipient: str,
         subject: str,
         body: str,
+        *,
+        event_type: InboxEventType = "system",
+        severity: InboxSeverity = "info",
+        link: str = "",
     ) -> NotificationRecord:
         """Send a notification and persist the delivery record.
 
         If there are enabled channels of the given type, dispatch through each.
-        Otherwise fall back to in_app storage.
+        Otherwise it is delivered in the app: recorded as ``in_app``, so it
+        shows in the inbox (the bell) instead of being recorded as sent to a
+        channel that doesn't exist.
+
+        ``event_type``, ``severity`` and ``link`` are what the inbox shows.
         """
         channels = await storage.list_channels()
         matched = [
@@ -62,12 +75,9 @@ class NotificationService:
                     all_ok = False
             if not all_ok:
                 status = "failed"
-        else:
-            # No matching enabled channel — store as notification record
-            logger.info(
-                "No enabled '%s' channel configured; storing as notification record",
-                channel_type,
-            )
+        elif channel_type != "in_app":
+            logger.info("No enabled '%s' channel configured; delivering in the app", channel_type)
+            channel_type = "in_app"
 
         record = NotificationRecord(
             id=str(ULID()),
@@ -76,6 +86,9 @@ class NotificationService:
             subject=subject,
             body=body,
             status=status,
+            event_type=event_type,
+            severity=severity,
+            link=link,
         )
         await storage.save_notification(record)
 
@@ -88,6 +101,13 @@ class NotificationService:
             record.status,
         )
         return record
+
+    async def test_channel(self, channel: NotificationChannel) -> bool:
+        """Send a test message through one channel; True if it was delivered."""
+        return await self._dispatch(
+            channel, "test", "AgentTel test notification",
+            "This is a test notification from AgentTel. If you can read it, the channel works.",
+        )
 
     async def _dispatch(
         self,
@@ -110,6 +130,16 @@ class NotificationService:
             return False
 
         return await dispatcher.dispatch_with_retry(channel, recipient, subject, body)
+
+
+_SEVERITY_ALIASES = {"warning": "medium", "warn": "medium", "error": "high", "page": "critical", "ticket": "medium"}
+
+
+def inbox_severity(value: object) -> InboxSeverity:
+    """An agent's severity or risk level as one the inbox shows (unknown values are info)."""
+    text = str(value or "").lower()
+    text = _SEVERITY_ALIASES.get(text, text)
+    return text if text in ("critical", "high", "medium", "low", "info") else "info"  # type: ignore[return-value]
 
 
 # Singleton

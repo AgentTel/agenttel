@@ -146,8 +146,9 @@ class NotificationRepository:
     ) -> None:
         await db.execute(
             """INSERT INTO notification_history
-                 (id, tenant_id, channel_type, recipient, subject, body, status, created_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                 (id, tenant_id, channel_type, recipient, subject, body, status, created_at,
+                  event_type, severity, link)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 record.id,
                 tenant_id,
@@ -157,6 +158,9 @@ class NotificationRepository:
                 record.body,
                 record.status,
                 record.created_at,
+                record.event_type,
+                record.severity,
+                record.link,
             ),
         )
         await db.commit()
@@ -224,4 +228,77 @@ class NotificationRepository:
             body=r["body"],
             status=r["status"],
             created_at=r["created_at"],
+            event_type=r["event_type"],
+            severity=r["severity"],
+            link=r["link"],
         )
+
+    # -- In-app inbox (the bell) -------------------------------------------------------
+    #
+    #   notification_history (channel_type 'in_app')  ◀── LEFT JOIN ──  notification_reads
+    #   one row per notification                                         (tenant, user, notification)
+
+    async def list_inbox(
+        self, db: Any, tenant_id: str, user_id: str, *,
+        unread_only: bool = False, limit: int = 50, offset: int = 0,
+    ) -> list[tuple[NotificationRecord, bool]]:
+        sql = """
+            SELECT h.*, (r.notification_id IS NOT NULL) AS is_read
+            FROM notification_history h
+            LEFT JOIN notification_reads r
+              ON r.tenant_id = h.tenant_id AND r.user_id = ? AND r.notification_id = h.id
+            WHERE h.tenant_id = ? AND h.channel_type = 'in_app'
+        """
+        params: list[object] = [user_id, tenant_id]
+        if unread_only:
+            sql += " AND r.notification_id IS NULL"
+        sql += " ORDER BY h.created_at DESC LIMIT ? OFFSET ?"
+        params.extend([limit, offset])
+        async with db.execute(sql, params) as cur:
+            rows = await cur.fetchall()
+        return [(self._row_to_notification(r), bool(r["is_read"])) for r in rows]
+
+    async def count_unread_inbox(self, db: Any, tenant_id: str, user_id: str) -> int:
+        async with db.execute(
+            """SELECT COUNT(*) FROM notification_history h
+               WHERE h.tenant_id = ? AND h.channel_type = 'in_app'
+                 AND NOT EXISTS (
+                   SELECT 1 FROM notification_reads r
+                   WHERE r.tenant_id = h.tenant_id AND r.user_id = ? AND r.notification_id = h.id)""",
+            (tenant_id, user_id),
+        ) as cur:
+            row = await cur.fetchone()
+        return int(row[0]) if row else 0
+
+    async def mark_inbox_read(self, db: Any, tenant_id: str, user_id: str, notification_id: str) -> bool:
+        async with db.execute(
+            """INSERT INTO notification_reads (tenant_id, user_id, notification_id)
+               SELECT h.tenant_id, ?, h.id FROM notification_history h
+               WHERE h.tenant_id = ? AND h.id = ? AND h.channel_type = 'in_app'
+               ON CONFLICT DO NOTHING
+               RETURNING notification_id""",
+            (user_id, tenant_id, notification_id),
+        ) as cur:
+            inserted = await cur.fetchone()
+        await db.commit()
+        if inserted:
+            return True
+        # Already read, or no such notification in this tenant's inbox.
+        async with db.execute(
+            "SELECT 1 FROM notification_history WHERE tenant_id = ? AND id = ? AND channel_type = 'in_app'",
+            (tenant_id, notification_id),
+        ) as cur:
+            return await cur.fetchone() is not None
+
+    async def mark_all_inbox_read(self, db: Any, tenant_id: str, user_id: str) -> int:
+        async with db.execute(
+            """INSERT INTO notification_reads (tenant_id, user_id, notification_id)
+               SELECT h.tenant_id, ?, h.id FROM notification_history h
+               WHERE h.tenant_id = ? AND h.channel_type = 'in_app'
+               ON CONFLICT DO NOTHING
+               RETURNING notification_id""",
+            (user_id, tenant_id),
+        ) as cur:
+            rows = await cur.fetchall()
+        await db.commit()
+        return len(rows)

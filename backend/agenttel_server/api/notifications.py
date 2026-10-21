@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel, Field
 from ulid import ULID
 
@@ -13,6 +13,8 @@ from agenttel_server.api.schemas import (
     NotificationChannelListResponse,
     NotificationListResponse,
 )
+from agenttel_server.auth.dependencies import get_current_user
+from agenttel_server.auth.models import UserResponse
 from agenttel_server.data.storage import storage
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
@@ -118,17 +120,19 @@ async def test_channel(channel_id: str) -> dict:
     if target is None:
         raise HTTPException(status_code=404, detail=f"Channel {channel_id} not found")
 
-    try:
-        from app.notifications.service import notification_service
+    from agenttel_server.platform.notifications import notification_service
 
-        await notification_service.send(
-            channel=target,
-            subject="AgentTel Test Notification",
-            message="This is a test notification from AgentTel Platform.",
-        )
-        return {"data": {"success": True, "channel_id": channel_id}, "error": None}
+    try:
+        delivered = await notification_service.test_channel(target)
     except Exception as exc:
-        return {"data": {"success": False, "error": str(exc)}, "error": None}
+        logger.warning("Test notification through channel %s failed", channel_id, exc_info=True)
+        return {"data": {"success": False, "channel_id": channel_id, "error": str(exc)}, "error": None}
+    if not delivered:
+        return {
+            "data": {"success": False, "channel_id": channel_id, "error": "The channel didn't accept the message"},
+            "error": None,
+        }
+    return {"data": {"success": True, "channel_id": channel_id}, "error": None}
 
 
 # ------------------------------------------------------------------
@@ -178,81 +182,53 @@ async def list_notifications(
 @router.get(
     "/inbox",
     summary="List inbox notifications",
-    description="Return in-app notifications for the current tenant. "
-    "Supports pagination and unread count.",
+    description="In-app notifications for the current tenant, newest first, each with "
+    "whether the signed-in user has read it. ``meta.unread`` is the user's unread count.",
     response_model=dict,
 )
 async def list_inbox(
     unread_only: bool = False,
-    limit: int = 50,
-    offset: int = 0,
+    limit: int = Query(50, ge=1, le=200),
+    offset: int = Query(0, ge=0),
+    user: UserResponse = Depends(get_current_user),
 ) -> dict:
-    # Storage layer not yet implemented — return empty array
-    # Frontend expects data to be NotificationInboxItem[]
+    rows = await storage.list_inbox(user.id, unread_only=unread_only, limit=limit, offset=offset)
     return {
-        "data": [],
+        "data": [
+            {
+                "id": record.id,
+                "type": record.event_type,
+                "title": record.subject,
+                "body": record.body,
+                "severity": record.severity,
+                "link": record.link,
+                "read": read,
+                "created_at": record.created_at,
+            }
+            for record, read in rows
+        ],
         "error": None,
+        "meta": {"unread": await storage.count_unread_inbox(user.id)},
     }
 
 
 @router.post(
     "/{notification_id}/read",
     summary="Mark notification as read",
-    description="Mark a single notification as read.",
+    description="Mark one in-app notification as read for the signed-in user.",
     response_model=dict,
 )
-async def mark_read(notification_id: str) -> dict:
-    # Storage layer not yet implemented
+async def mark_read(notification_id: str, user: UserResponse = Depends(get_current_user)) -> dict:
+    if not await storage.mark_inbox_read(user.id, notification_id):
+        raise HTTPException(status_code=404, detail=f"Notification {notification_id} not found")
     return {"data": {"read": True}, "error": None}
 
 
 @router.post(
     "/mark-all-read",
     summary="Mark all notifications as read",
-    description="Mark all unread notifications as read for the current tenant.",
+    description="Mark every in-app notification as read for the signed-in user.",
     response_model=dict,
 )
-async def mark_all_read() -> dict:
-    # Storage layer not yet implemented
-    return {"data": {"marked_read": 0}, "error": None}
-
-
-# ------------------------------------------------------------------
-# Event routing configuration
-# ------------------------------------------------------------------
-
-
-class EventRoutingConfig(BaseModel):
-    """Maps event types to notification channels with quiet hours."""
-
-    routing: dict = Field(
-        default_factory=dict,
-        description="Map of event_type to list of channel IDs",
-    )
-    quiet_hours: dict = Field(
-        default_factory=dict,
-        description="Quiet hours config: enabled, start_hour, end_hour, timezone",
-    )
-
-
-@router.get(
-    "/routing",
-    summary="Get event routing configuration",
-    description="Returns the event-to-channel routing config and quiet hours.",
-    response_model=dict,
-)
-async def get_routing() -> dict:
-    # Storage layer not yet implemented
-    return {"data": {"routing": {}, "quiet_hours": {}}, "error": None}
-
-
-@router.post(
-    "/routing",
-    summary="Update event routing configuration",
-    description="Set which notification channels receive which event types. "
-    "Also configures quiet hours.",
-    response_model=dict,
-)
-async def update_routing(body: EventRoutingConfig) -> dict:
-    # Storage layer not yet implemented
-    return {"data": body.model_dump(), "error": None}
+async def mark_all_read(user: UserResponse = Depends(get_current_user)) -> dict:
+    return {"data": {"marked_read": await storage.mark_all_inbox_read(user.id)}, "error": None}
