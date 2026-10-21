@@ -19,6 +19,7 @@ from datetime import datetime, timedelta, timezone
 
 from agenttel_server.data.ingestion import telemetry_ingestion
 from agenttel_server.data.storage import storage
+from agenttel_server.platform.context import get_tenant_id
 
 logger = logging.getLogger(__name__)
 
@@ -533,9 +534,9 @@ async def _inject_with_ramp(
                 if dep_target in svc_config.get("dependencies", {}):
                     await storage.db.execute(
                         "UPDATE dependencies SET avg_latency_ms = ?, error_rate = ? "
-                        "WHERE source = ? AND target = ?",
+                        "WHERE tenant_id = ? AND source = ? AND target = ?",
                         (dep_metrics["latency_ms"], dep_metrics["error_rate"],
-                         svc_name, dep_target),
+                         get_tenant_id(), svc_name, dep_target),
                     )
             await storage.db.commit()
 
@@ -613,9 +614,9 @@ async def clear_failure() -> dict[str, object]:
         for dep_target, dep_metrics in svc_config.get("dependencies", {}).items():
             await storage.db.execute(
                 "UPDATE dependencies SET avg_latency_ms = ?, error_rate = ? "
-                "WHERE source = ? AND target = ?",
+                "WHERE tenant_id = ? AND source = ? AND target = ?",
                 (dep_metrics["latency_ms"], dep_metrics["error_rate"],
-                 svc_name, dep_target),
+                 get_tenant_id(), svc_name, dep_target),
             )
     await storage.db.commit()
 
@@ -630,8 +631,6 @@ async def reset_demo() -> dict[str, object]:
     Tables without a tenant_id column (e.g. slo_budgets) are cleared
     via FK cascade or by joining on the parent table's tenant scope.
     """
-    from agenttel_server.platform.context import get_tenant_id
-
     tid = get_tenant_id()
 
     # Tables with tenant_id — delete only rows belonging to this tenant.
