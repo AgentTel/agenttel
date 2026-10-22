@@ -91,6 +91,7 @@ class SloAgent(BaseAgent):
     """Analyzes traffic to propose data-driven SLOs and tracks error budgets."""
 
     display_order = 10
+    audits_own_actions = True  # act() and every execute path log (#198)
 
     def __init__(self, runtime=None) -> None:
         super().__init__(
