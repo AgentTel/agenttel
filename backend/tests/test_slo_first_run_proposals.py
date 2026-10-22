@@ -3,6 +3,7 @@
     span kind 2 / "SPAN_KIND_SERVER" / "server" ──▶ span_records.span_kind() ──▶ "SERVER"
     discovery ──▶ operations.span_kind ──▶ the SLO agent proposes, and coverage
                   counts, only operations where requests come in
+    p99 under 1 ms ──▶ latency_target_ms() rounds up in 0.01 ms steps, never to 0
 
 Found by the web session on a FastAPI app with no SDK: half the proposals were
 for its INTERNAL "http send" / "http receive" spans, and a 0.3 ms p99 got a 0 ms target.
@@ -14,7 +15,10 @@ import uuid
 from datetime import datetime, timezone
 from unittest.mock import patch
 
+import pytest
+
 from agenttel_server.agents.slo import SloAgent
+from agenttel_server.agents.slo.benchmarks import heuristic_latency_target, latency_target_ms
 from agenttel_server.data.discovery import service_discovery
 from agenttel_server.data.storage import storage
 from agenttel_server.models.service import Operation, Service
@@ -111,3 +115,32 @@ async def test_coverage_counts_only_entry_operations_or_ones_with_an_slo():
     rows = {r["operation_name"] for r in await storage.get_slo_coverage_map() if r["service_name"] == service}
 
     assert rows == {"POST /api/checkout", "GET inventory"}
+
+
+# --- #186: sub-millisecond latency targets -----------------------------------------------------
+
+
+@pytest.mark.parametrize(("value", "target"), [
+    (0.0004, 0.01), (0.361, 0.37), (0.36, 0.36), (1.23, 1.3), (9.99, 10.0), (12.2, 13.0), (250.0, 250.0),
+])
+def test_latency_targets_round_up_at_a_precision_that_fits(value, target):
+    assert latency_target_ms(value) == target
+
+
+def test_a_sub_millisecond_p99_gets_a_target_above_it():
+    target, normal = heuristic_latency_target(0.3, 0.3, 0.0, "standard")
+
+    assert normal == 0.3
+    assert 0.3 < target < 1.0
+
+
+async def test_a_sub_millisecond_operation_is_proposed_a_real_target():
+    service = await _service(
+        {"GET /healthz": "SERVER"},
+        {**METRICS, "latency_p99_ms": 0.3, "baseline_latency_p99_ms": 0.3, "latency_p50_ms": 0.1},
+    )
+
+    proposal = (await _proposals(service))[("GET /healthz", "latency")]
+
+    assert proposal["target"] > 0.3
+    assert proposal["headroom_pct"] > 0
