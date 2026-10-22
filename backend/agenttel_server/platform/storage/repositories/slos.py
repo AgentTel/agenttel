@@ -5,6 +5,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any
 
+from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal, SloType
 
 # Allowed sort columns -- used to prevent SQL injection
@@ -509,9 +510,13 @@ class SloRepository:
         """Return per-operation SLO coverage with metrics.
 
         LEFT JOINs operations -> services -> slos to show which operations
-        have availability and/or latency SLOs.
+        have availability and/or latency SLOs. Operations that aren't entry
+        points (INTERNAL work, calls out) aren't gaps, so they're left out
+        unless they already have an SLO (#187).
         """
-        sql = """
+        non_entry = sorted(NON_ENTRY_SPAN_KINDS)
+        placeholders = ", ".join("?" for _ in non_entry)
+        sql = f"""
             SELECT
                 o.service_name,
                 s.tier,
@@ -531,6 +536,7 @@ class SloRepository:
                 AND sl.operation_name = o.name
                 AND sl.tenant_id = ?
             WHERE o.tenant_id = ?
+              AND (o.span_kind NOT IN ({placeholders}) OR sl.id IS NOT NULL)
             GROUP BY o.service_name, s.tier, o.name,
                      o.latency_p50_ms, o.latency_p99_ms,
                      o.error_rate, o.throughput_rpm
@@ -540,7 +546,7 @@ class SloRepository:
                             ELSE 3 END,
                 o.service_name, o.name
         """
-        async with db.execute(sql, (tenant_id, tenant_id, tenant_id)) as cur:
+        async with db.execute(sql, (tenant_id, tenant_id, tenant_id, *non_entry)) as cur:
             rows = await cur.fetchall()
         return [
             {
