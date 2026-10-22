@@ -201,6 +201,7 @@ class TelemetryIngestion:
             span = {
                 "attributes": record.attributes,
                 "resource_attributes": record.resource_attributes,
+                "span_kind": record.span_kind,
             }
             service_key = (tenant_id, record.service_name)
             operation_key = (tenant_id, record.service_name, record.operation_name)

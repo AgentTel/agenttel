@@ -56,6 +56,7 @@ from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import get_provider_for_scope
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.events import AgentEvent, EventType
+from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS
 from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.models.telemetry_store import OperationKey
 from agenttel_server.platform.actions import has_action_handler
@@ -260,6 +261,8 @@ class SloAgent(BaseAgent):
             and (entry["service"], entry["operation"]) not in proposed
             and float(entry.get("throughput_rpm", 0)) >= 1
             and ready_for_proposal(entry)  # enough spans, or a baseline (sample.py)
+            # Only where requests come in: not INTERNAL work or calls out (#187)
+            and entry.get("span_kind", "") not in NON_ENTRY_SPAN_KINDS
         ]
         provisional = {(e["service"], e["operation"]) for e in uncovered if e["provisional"]}
 
