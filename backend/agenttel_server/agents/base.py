@@ -34,6 +34,10 @@ class BaseAgent(ABC):
 
     # Position in agent lists (GET /api/agents); lower comes first.
     display_order: ClassVar[int] = 100
+    # True when act()/execute() write the audit entry for every action they return
+    # (executed, denied, pending, failed). The scheduler then doesn't write a second
+    # one (#198); for other agents it writes the only one.
+    audits_own_actions: ClassVar[bool] = False
 
     def __init__(
         self,
@@ -402,6 +406,13 @@ class BaseAgent(ABC):
             return await run_action(action)
         action.status = "failed"
         action.result = f"{self.name} can't carry out {action.action_type} after approval yet"
+        if self.audits_own_actions:
+            from agenttel_server.platform.audit import audit_logger
+
+            await audit_logger.log_action(
+                agent_id=self.id, action_type=action.action_type, description=action.description,
+                input_data=action.params, output_data={"result": action.result}, status="failed",
+            )
         return action
 
     async def learn(self, actions: list[AgentAction]) -> None:
