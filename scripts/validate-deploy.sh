@@ -114,11 +114,13 @@ if [ "$WAIT_MODE" = true ]; then
     fi
     ATTEMPT=$((ATTEMPT + 1))
     HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$API_URL/health/ready" 2>/dev/null || echo "000")
-    if [ "$HTTP_CODE" = "200" ]; then
+    # The ingest service starts separately; wait for it too.
+    INGEST_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$INGEST_URL/health" 2>/dev/null || echo "000")
+    if [ "$HTTP_CODE" = "200" ] && [ "$INGEST_CODE" = "200" ]; then
       echo "Services ready after ${ELAPSED}s (attempt $ATTEMPT)"
       break
     fi
-    echo "  Attempt $ATTEMPT: not ready (HTTP $HTTP_CODE), retrying in ${RETRY_DELAY}s..."
+    echo "  Attempt $ATTEMPT: not ready (API HTTP $HTTP_CODE, ingest HTTP $INGEST_CODE), retrying in ${RETRY_DELAY}s..."
     sleep "$RETRY_DELAY"
   done
 fi
