@@ -27,6 +27,23 @@ class HealthRepository:
         )
         await db.commit()
 
+    async def get_health_snapshots(
+        self, db: Any, tenant_id: str, since: str, until: str,
+    ) -> list[dict]:
+        """Every service's health snapshots in [since, until), oldest first (the report's trend)."""
+        async with db.execute(
+            """SELECT service_name, overall_score, computed_at
+               FROM health_scores
+               WHERE tenant_id = ? AND computed_at >= ? AND computed_at < ?
+               ORDER BY computed_at ASC""",
+            (tenant_id, since, until),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [
+            {"service_name": r["service_name"], "overall_score": r["overall_score"], "computed_at": r["computed_at"]}
+            for r in rows
+        ]
+
     async def get_health_trend(
         self, db: Any, tenant_id: str, service_name: str, since: str
     ) -> list[dict]:
