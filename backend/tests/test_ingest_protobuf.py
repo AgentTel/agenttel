@@ -56,10 +56,10 @@ async def test_traces_protobuf_reaches_ingestion_like_json(client: AsyncClient, 
 async def test_metrics_protobuf_stores_like_json(client: AsyncClient, monkeypatch):
     rows: list[list] = []
 
-    async def capture(tenant_id, points):
+    async def capture(tenant_id, points, *, dedup_token=None):
         rows.append(sorted(p.model_dump_json() for p in points))
 
-    monkeypatch.setattr(ingest_metrics.telemetry_store, "write_metric_points", capture)
+    monkeypatch.setattr(ingest_metrics.telemetry_store.backend, "write_metric_points", capture)
     monkeypatch.setattr(ingest_metrics.settings, "retention_raw_days", 36500)  # the fixtures' points are old
     pb, js = await _send_both(client, "/v1/metrics", "metrics_min", await _key(client))
 
@@ -74,7 +74,7 @@ async def test_logs_protobuf_stores_like_json(client: AsyncClient, monkeypatch):
     async def capture(tenant_id, records, *, dedup_token=None):
         batches.append([r.model_dump() for r in records])
 
-    monkeypatch.setattr(ingest_logs.telemetry_store, "write_logs", capture)
+    monkeypatch.setattr(ingest_logs.telemetry_store.backend, "write_logs", capture)
     monkeypatch.setattr(ingest_logs.settings, "retention_event_days", 36500)  # the fixtures' records are old
     pb, js = await _send_both(client, "/v1/logs", "logs_min", await _key(client))
 

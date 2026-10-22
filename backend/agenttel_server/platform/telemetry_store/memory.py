@@ -101,8 +101,12 @@ class MemoryTelemetryStore(TelemetryStore):
             return
         self._logs.setdefault(tenant_id, []).extend(r.model_copy(deep=True) for r in logs)
 
-    async def write_metric_points(self, tenant_id: str, points: Sequence[MetricPoint]) -> None:
+    async def write_metric_points(
+        self, tenant_id: str, points: Sequence[MetricPoint], *, dedup_token: str | None = None,
+    ) -> None:
         self._check()
+        if self._seen(tenant_id, "metric_points", dedup_token):
+            return
         self._points.setdefault(tenant_id, []).extend(p.model_copy() for p in points)
 
     # -- reads ---------------------------------------------------------------------

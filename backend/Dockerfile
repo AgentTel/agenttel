@@ -37,12 +37,16 @@ RUN apt-get update && apt-get install -y --no-install-recommends curl && rm -rf 
 USER agenttel
 
 # Health check
+# PORT: 8000 for the backend (api, worker), 4318 for the ingest role (OTLP/HTTP's default).
+ENV PORT=8000
+
 HEALTHCHECK --interval=15s --timeout=5s --start-period=10s --retries=3 \
-    CMD curl -f http://localhost:8000/health || exit 1
+    CMD curl -f http://localhost:${PORT}/health || exit 1
 
-EXPOSE 8000
+EXPOSE 8000 4318
 
-# One worker: each worker runs every agent until agent runs are queued.
+# One worker: each worker runs every agent until agent runs are queued. The
+# ingest role scales freely (compose runs it with 2).
 ENV UVICORN_WORKERS=1
 
-CMD ["sh", "-c", "python3 -m uvicorn agenttel_server.main:app --host 0.0.0.0 --port 8000 --workers ${UVICORN_WORKERS} --timeout-keep-alive 30"]
+CMD ["sh", "-c", "python3 -m uvicorn agenttel_server.main:app --host 0.0.0.0 --port ${PORT} --workers ${UVICORN_WORKERS} --timeout-keep-alive 30"]
