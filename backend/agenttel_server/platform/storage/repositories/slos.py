@@ -16,6 +16,19 @@ _PROPOSAL_SORT_COLUMNS = {
 }
 
 
+def _budget(row: Any) -> SloBudget:
+    """An ``slo_budgets`` row as an SloBudget."""
+    return SloBudget(
+        slo_id=row["slo_id"],
+        budget_remaining=row["budget_remaining"],
+        burn_rate=row["burn_rate"],
+        budget_minutes_remaining=row["budget_minutes_remaining"],
+        computed_at=datetime.fromisoformat(row["computed_at"]),
+        has_data=row["has_data"],
+        covered_from=datetime.fromisoformat(row["covered_from"]) if row["covered_from"] else None,
+    )
+
+
 def _order_clause(
     allowed: set[str],
     sort_by: str | None,
@@ -266,7 +279,8 @@ class SloRepository:
                    CASE WHEN b.has_data THEN b.budget_remaining END AS budget_remaining,
                    CASE WHEN b.has_data THEN b.budget_minutes_remaining END AS budget_minutes_remaining,
                    b.computed_at AS budget_computed_at,
-                   COALESCE(b.has_data, FALSE) AS budget_has_data
+                   COALESCE(b.has_data, FALSE) AS budget_has_data,
+                   CASE WHEN b.has_data THEN b.covered_from END AS budget_covered_from
             FROM slos s
             LEFT JOIN slo_budgets b ON b.slo_id = s.id
             {where_clause}
@@ -295,6 +309,7 @@ class SloRepository:
                 "budget_minutes_remaining": r["budget_minutes_remaining"],
                 "budget_computed_at": r["budget_computed_at"],
                 "budget_has_data": r["budget_has_data"],
+                "budget_covered_from": r["budget_covered_from"],
             }
             for r in rows
         ]
@@ -324,14 +339,16 @@ class SloRepository:
     ) -> None:
         await db.execute(
             """INSERT INTO slo_budgets
-                 (slo_id, budget_remaining, burn_rate, budget_minutes_remaining, computed_at, has_data)
-               VALUES (?, ?, ?, ?, ?, ?)
+                 (slo_id, budget_remaining, burn_rate, budget_minutes_remaining, computed_at, has_data,
+                  covered_from)
+               VALUES (?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(slo_id) DO UPDATE SET
                  budget_remaining=excluded.budget_remaining,
                  burn_rate=excluded.burn_rate,
                  budget_minutes_remaining=excluded.budget_minutes_remaining,
                  computed_at=excluded.computed_at,
-                 has_data=excluded.has_data""",
+                 has_data=excluded.has_data,
+                 covered_from=excluded.covered_from""",
             (
                 budget.slo_id,
                 budget.budget_remaining,
@@ -339,6 +356,7 @@ class SloRepository:
                 budget.budget_minutes_remaining,
                 budget.computed_at.isoformat(),
                 budget.has_data,
+                budget.covered_from.isoformat() if budget.covered_from else None,
             ),
         )
         await db.commit()
@@ -353,16 +371,7 @@ class SloRepository:
             (tenant_id, slo_id),
         ) as cur:
             row = await cur.fetchone()
-        if row is None:
-            return None
-        return SloBudget(
-            slo_id=row["slo_id"],
-            budget_remaining=row["budget_remaining"],
-            burn_rate=row["burn_rate"],
-            budget_minutes_remaining=row["budget_minutes_remaining"],
-            computed_at=datetime.fromisoformat(row["computed_at"]),
-            has_data=row["has_data"],
-        )
+        return None if row is None else _budget(row)
 
     async def get_all_slo_budgets(
         self, db: Any, tenant_id: str
@@ -378,17 +387,7 @@ class SloRepository:
             (tenant_id,),
         ) as cur:
             rows = await cur.fetchall()
-        return {
-            row["slo_id"]: SloBudget(
-                slo_id=row["slo_id"],
-                budget_remaining=row["budget_remaining"],
-                burn_rate=row["burn_rate"],
-                budget_minutes_remaining=row["budget_minutes_remaining"],
-                computed_at=datetime.fromisoformat(row["computed_at"]),
-                has_data=row["has_data"],
-            )
-            for row in rows
-        }
+        return {row["slo_id"]: _budget(row) for row in rows}
 
     # ------------------------------------------------------------------
     # SLO Proposals

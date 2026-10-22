@@ -335,6 +335,9 @@ async def _slo_agent_insights(agent: object) -> dict:
             "budget_minutes_remaining": budget.budget_minutes_remaining if budget else 0.0,
             # No saved budget yet, or nothing served in the window: "No data", not a full budget.
             "has_data": bool(budget and budget.has_data),
+            "covered_from": (
+                budget.covered_from.isoformat() if budget and budget.has_data and budget.covered_from else None
+            ),
         }
         budget_list.append(entry)
         if budget and budget.has_data and budget.budget_remaining < 0.2:
@@ -452,6 +455,7 @@ async def _error_budget_agent_insights(agent: object) -> dict:
             "max_burn_rate": sb.max_burn_rate,
             "zone": zone,
             "is_frozen": svc in frozen_services,
+            "covered_from": sb.covered_from.isoformat() if sb.covered_from else None,
         }
 
     frozen_count = sum(1 for sb in service_budgets.values() if sb["is_frozen"])

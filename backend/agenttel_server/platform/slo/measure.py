@@ -2,7 +2,9 @@
 
     measure_slos(tenant, slos, now)
         read_slos ──▶ SloReading per SLO (reads.py)
-        window_budget ──▶ SloBudget (has_data False when nothing was served)
+        window_budget ──▶ SloBudget (has_data False when nothing was served;
+                          covered_from set when the store's history is shorter
+                          than the window)
         window_alerts ──▶ multiwindow burn alerts, most severe first
 
 Shared by the SLO agent (which saves the budgets each run), the Error Budget
@@ -50,6 +52,7 @@ def window_budget(slo: SloDefinition, reading: SloReading) -> SloBudget:
             budget_remaining=round(remaining, 4),
             burn_rate=round(current or 0.0, 4),
             budget_minutes_remaining=round(minutes, 2),
+            covered_from=reading.covered_from,
         )
 
     p99 = reading.p99_by_window.get(CURRENT)
@@ -95,8 +98,12 @@ class SloStatus:
 
     budget: SloBudget
     alerts: list[dict]
-    covered_from: datetime | None = None  # see SloReading.covered_from
     corrections_removed: int = 0
+
+    @property
+    def covered_from(self) -> datetime | None:
+        """See ``SloBudget.covered_from``."""
+        return self.budget.covered_from
 
 
 async def measure_slos(
@@ -116,7 +123,6 @@ async def measure_slos(
         statuses[slo.id] = SloStatus(
             budget=budget,
             alerts=window_alerts(slo, reading, budget),
-            covered_from=reading.covered_from,
             corrections_removed=reading.corrections_removed,
         )
     return statuses
