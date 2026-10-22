@@ -12,6 +12,7 @@ requests are accepted without a key and scoped to the ``"default"`` tenant.
 
 from __future__ import annotations
 
+import json
 import logging
 from datetime import datetime, timezone
 
@@ -86,6 +87,14 @@ def _any_value(v: OtlpAnyValue) -> object:
     return None
 
 
+def _resource_text(value: object) -> str:
+    """A resource value as text: arrays and maps as JSON, as the stores keep them. str()
+    gave Python's repr (['a', 'b']), which nothing could parse back (#188)."""
+    if isinstance(value, (list, dict)):
+        return json.dumps(value, default=str)
+    return str(value)
+
+
 def _attrs_to_flat(attributes: list[OtlpKeyValue]) -> dict[str, object]:
     """Convert typed OTLP key-value list to a flat dict for TelemetryIngestion."""
     return {kv.key: _any_value(kv.value) for kv in attributes}
@@ -158,7 +167,7 @@ async def otlp_traces(
     for rs in request.resource_spans:
         service_name = _service_name_from_kv(rs.resource.attributes)
         resource_attributes = {
-            kv.key: str(value)
+            kv.key: _resource_text(value)
             for kv in rs.resource.attributes
             if (value := _any_value(kv.value)) is not None and kv.key != "service.name"
         }
