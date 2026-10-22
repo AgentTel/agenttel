@@ -4,11 +4,13 @@
 #
 # Env vars:
 #   API_URL       — Backend URL (default: http://localhost:8000)
+#   INGEST_URL    — OTLP ingest service URL (default: http://localhost:4318)
 #   FRONTEND_URL  — Frontend URL (default: http://localhost:5173)
 
 set -euo pipefail
 
 API_URL="${API_URL:-http://localhost:8000}"
+INGEST_URL="${INGEST_URL:-http://localhost:4318}"
 FRONTEND_URL="${FRONTEND_URL:-http://localhost:5173}"
 TIMEOUT="${TIMEOUT:-60}"
 WAIT_MODE=false
@@ -31,6 +33,7 @@ while [[ $# -gt 0 ]]; do
       echo ""
       echo "Environment variables:"
       echo "  API_URL       Backend URL (default: http://localhost:8000)"
+      echo "  INGEST_URL    OTLP ingest service URL (default: http://localhost:4318)"
       echo "  FRONTEND_URL  Frontend URL (default: http://localhost:5173)"
       exit 0
       ;;
@@ -80,9 +83,10 @@ run_checks() {
   HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$API_URL/api/services" 2>/dev/null || echo "000")
   check "GET /api/services responds" "$([ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "401" ]; echo $?)"
 
-  # 5. Ingestion endpoint responds (200 when auth disabled, 401 when auth enabled, 422 on bad body)
-  HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$API_URL/v1/traces" -H "Content-Type: application/json" -d '{}' 2>/dev/null || echo "000")
-  check "POST /v1/traces responds (200, 401, or 422)" "$([ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "401" ] || [ "$HTTP_CODE" = "422" ]; echo $?)"
+  # 5. The ingest service answers OTLP on its own port (401 without an ingest key,
+  #    200 or 400 with one; OTLP/HTTP answers a bad body with 400, not 422)
+  HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" -X POST "$INGEST_URL/v1/traces" -H "Content-Type: application/json" -d '{}' 2>/dev/null || echo "000")
+  check "POST $INGEST_URL/v1/traces responds (200, 400, or 401)" "$([ "$HTTP_CODE" = "200" ] || [ "$HTTP_CODE" = "400" ] || [ "$HTTP_CODE" = "401" ]; echo $?)"
 
   # 6. Frontend reachable
   HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$FRONTEND_URL" 2>/dev/null || echo "000")
@@ -110,11 +114,13 @@ if [ "$WAIT_MODE" = true ]; then
     fi
     ATTEMPT=$((ATTEMPT + 1))
     HTTP_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$API_URL/health/ready" 2>/dev/null || echo "000")
-    if [ "$HTTP_CODE" = "200" ]; then
+    # The ingest service starts separately; wait for it too.
+    INGEST_CODE=$(curl -s -o /dev/null -w "%{http_code}" "$INGEST_URL/health" 2>/dev/null || echo "000")
+    if [ "$HTTP_CODE" = "200" ] && [ "$INGEST_CODE" = "200" ]; then
       echo "Services ready after ${ELAPSED}s (attempt $ATTEMPT)"
       break
     fi
-    echo "  Attempt $ATTEMPT: not ready (HTTP $HTTP_CODE), retrying in ${RETRY_DELAY}s..."
+    echo "  Attempt $ATTEMPT: not ready (API HTTP $HTTP_CODE, ingest HTTP $INGEST_CODE), retrying in ${RETRY_DELAY}s..."
     sleep "$RETRY_DELAY"
   done
 fi
