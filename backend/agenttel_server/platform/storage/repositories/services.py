@@ -229,8 +229,8 @@ class ServiceRepository:
                  (service_name, tenant_id, name, latency_p50_ms, latency_p99_ms,
                   error_rate, throughput_rpm, last_seen,
                   retryable, idempotent, fallback_available,
-                  escalation_level, runbook_url)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  escalation_level, runbook_url, span_kind)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(tenant_id, service_name, name) DO UPDATE SET
                  latency_p50_ms=excluded.latency_p50_ms,
                  latency_p99_ms=excluded.latency_p99_ms,
@@ -241,7 +241,10 @@ class ServiceRepository:
                  idempotent=excluded.idempotent,
                  fallback_available=excluded.fallback_available,
                  escalation_level=excluded.escalation_level,
-                 runbook_url=excluded.runbook_url""",
+                 runbook_url=excluded.runbook_url,
+                 -- a save that doesn't know the kind (the derive pass) keeps the one discovery recorded
+                 span_kind=CASE WHEN excluded.span_kind = '' THEN operations.span_kind
+                                ELSE excluded.span_kind END""",
             (
                 operation.service_name,
                 tenant_id,
@@ -256,6 +259,7 @@ class ServiceRepository:
                 int(operation.fallback_available),
                 operation.escalation_level,
                 operation.runbook_url,
+                operation.span_kind,
             ),
         )
         await db.commit()
@@ -329,6 +333,7 @@ class ServiceRepository:
                     fallback_available=bool(rd.get("fallback_available", 0)),
                     escalation_level=rd.get("escalation_level", "standard"),
                     runbook_url=rd.get("runbook_url"),
+                    span_kind=rd.get("span_kind") or "",
                 )
             )
         return result

@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import math
+
 from agenttel_server.platform.benchmarks import (
     AVAILABILITY_BENCHMARKS,
     LATENCY_BENCHMARKS,
@@ -166,7 +168,17 @@ def heuristic_latency_target(
     """
     normal_p99 = baseline_p99_ms if baseline_p99_ms and baseline_p99_ms > 0 else p99_ms
     headroom = compute_dynamic_headroom(normal_p99, latency_stddev, tier)
-    return round(normal_p99 * (1.0 + headroom), 0), normal_p99
+    return latency_target_ms(normal_p99 * (1.0 + headroom)), normal_p99
+
+
+def latency_target_ms(value: float) -> float:
+    """``value`` rounded up: to 1 ms from 10 ms, 0.1 ms from 1 ms, 0.01 ms below.
+
+    Rounding to whole ms gave a sub-millisecond operation a 0 ms target (#186);
+    rounding up keeps the target above the p99 it's built from.
+    """
+    step = 1.0 if value >= 10 else 0.1 if value >= 1 else 0.01
+    return round(math.ceil(value / step - 1e-9) * step, 2)
 
 
 def nines_label(target: float) -> str:

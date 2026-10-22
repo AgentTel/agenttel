@@ -6,6 +6,11 @@ from datetime import datetime
 
 from pydantic import BaseModel, Field
 
+# Span kinds that are never a request into the service: work inside it (INTERNAL)
+# and calls out of it (CLIENT, PRODUCER). SERVER, CONSUMER and an unknown kind
+# (UNSPECIFIED, or an operation discovered before kinds were recorded) can be.
+NON_ENTRY_SPAN_KINDS = frozenset({"INTERNAL", "CLIENT", "PRODUCER"})
+
 
 class Operation(BaseModel):
     """A single API operation discovered from telemetry."""
@@ -24,6 +29,15 @@ class Operation(BaseModel):
     fallback_available: bool = False
     escalation_level: str = "standard"
     runbook_url: str | None = None
+
+    # The span kind it was discovered from (OTel names: SERVER, CLIENT, ...);
+    # "" for operations discovered before kinds were recorded.
+    span_kind: str = ""
+
+    @property
+    def is_entry(self) -> bool:
+        """Whether requests come into the service here, so it can have an SLO (#187)."""
+        return self.span_kind not in NON_ENTRY_SPAN_KINDS
 
 
 class Dependency(BaseModel):

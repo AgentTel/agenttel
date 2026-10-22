@@ -6,7 +6,7 @@ import logging
 from datetime import datetime, timezone
 
 from agenttel_server.data.storage import storage
-from agenttel_server.models.service import Dependency, Operation, Service
+from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS, Dependency, Operation, Service
 from agenttel_server.platform.telemetry.server_values import with_server_values
 
 logger = logging.getLogger(__name__)
@@ -59,9 +59,14 @@ class ServiceDiscovery:
         """Create or update an operation from span data."""
         ops = await storage.get_operations(service_name)
         existing = next((o for o in ops if o.name == operation_name), None)
+        kind = str(span.get("span_kind") or "")
 
         if existing:
             existing.last_seen = datetime.now(timezone.utc)
+            # Record a kind it didn't have; an entry kind replaces a non-entry one
+            # (a request reached the service under this name after all).
+            if kind and (not existing.span_kind or (not existing.is_entry and kind not in NON_ENTRY_SPAN_KINDS)):
+                existing.span_kind = kind
             # Sync latest metrics from the metrics table into operation columns
             # so that queries against the operations table reflect real values.
             metrics = with_server_values(await storage.get_metrics(service_name, operation_name))
@@ -105,6 +110,7 @@ class ServiceDiscovery:
             fallback_available=fallback_available,
             escalation_level=escalation_level,
             runbook_url=runbook_url,
+            span_kind=kind,
         )
         await storage.save_operation(operation)
         logger.info("Discovered operation: %s/%s", service_name, operation_name)
