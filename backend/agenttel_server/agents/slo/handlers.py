@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from ulid import ULID
 
 from agenttel_server.agents.memory import AgentMemory
+from agenttel_server.agents.slo.formatting import format_slo_target
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.notifications import notification_service
 from agenttel_server.data.storage import storage
@@ -17,6 +18,15 @@ from agenttel_server.platform.notifications import inbox_severity
 from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
+
+
+def _format_target(action: AgentAction, key: str) -> str:
+    """A target from the action's params in its unit, or as given if it isn't a number."""
+    value = action.params.get(key)
+    try:
+        return format_slo_target(str(action.params.get("slo_type", "")), float(value))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return str(value)
 
 
 def _slo_link(action: AgentAction) -> str:
@@ -80,7 +90,7 @@ async def execute_burn_rate_alert(
     action.result = (
         f"Burn rate alert [{severity.upper()}] fired for SLO "
         f"{action.params.get('slo_name', 'unknown')}: "
-        f"{action.params.get('burn_rate', 0)}x burn rate, "
+        f"{float(action.params.get('burn_rate', 0)):.1f}x burn rate, "
         f"{float(action.params.get('budget_remaining', 0)) * 100:.1f}% "
         f"budget remaining"
     )
@@ -162,7 +172,7 @@ async def execute_target_recommendation(
     action.executed_at = datetime.now(timezone.utc)
     action.result = (
         f"Target adjustment recommendation for SLO {action.params.get('slo_id', '')}: "
-        f"{action.params.get('old_target')} -> {action.params.get('new_target')}"
+        f"{_format_target(action, 'old_target')} -> {_format_target(action, 'new_target')}"
     )
     await audit_logger.log_action(
         agent_id=agent_id,

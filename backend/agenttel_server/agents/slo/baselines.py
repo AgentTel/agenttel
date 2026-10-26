@@ -6,6 +6,8 @@ import math
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 
+from agenttel_server.agents.slo.formatting import format_ms, format_pct
+
 
 def compute_percentile_baselines(history: list[dict]) -> dict:
     """Compute P50/P90/P95/P99 baselines from metric history.
@@ -380,7 +382,8 @@ def analyze_baseline_shifts(
                     "change_pct": change_pct,
                     "reasoning": (
                         f"{metric} improved {abs(change_pct)}% "
-                        f"(from {previous_avg:.6f} to {current_avg:.6f}). "
+                        f"(from {_format_metric(metric, previous_avg)} to "
+                        f"{_format_metric(metric, current_avg)}). "
                         f"Consider tightening SLO target."
                     ),
                 })
@@ -396,7 +399,8 @@ def analyze_baseline_shifts(
                     "change_pct": change_pct,
                     "reasoning": (
                         f"{metric} degraded {change_pct}% "
-                        f"(from {previous_avg:.6f} to {current_avg:.6f}). "
+                        f"(from {_format_metric(metric, previous_avg)} to "
+                        f"{_format_metric(metric, current_avg)}). "
                         f"Current SLO target may become unachievable."
                     ),
                 })
@@ -407,6 +411,11 @@ def analyze_baseline_shifts(
 # ---------------------------------------------------------------------------
 # Private helpers
 # ---------------------------------------------------------------------------
+
+
+def _format_metric(metric: str, value: float) -> str:
+    """A baseline reading in its unit: "0.12%" for error rate, "250ms" for p99."""
+    return format_ms(value) if metric == "latency_p99_ms" else format_pct(value)
 
 
 def _percentile(sorted_values: list[float], pct: int) -> float:
