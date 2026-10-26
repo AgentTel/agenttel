@@ -17,7 +17,7 @@ from agenttel_server.agents.slo.baselines import analyze_baseline_shifts
 from agenttel_server.agents.slo.formatting import format_ms, format_pct, format_slo_target
 
 TOO_PRECISE = re.compile(r"\d+\.\d{4,}")  # more than 3 decimal places
-ZERO_MS = re.compile(r"(?<![\d.])0ms")
+ZERO_MS = re.compile(r"(?<![\d.])0 ?ms")
 
 OPERATIONS = [
     pytest.param({"error_rate": 0.0012345678, "latency_p99_ms": 658.6329136143916}, id="ordinary"),
@@ -73,16 +73,16 @@ def test_baseline_shift_reasoning_is_in_units():
         assert not TOO_PRECISE.search(shift["reasoning"]), shift["reasoning"]
     by_metric = {s["metric"]: s["reasoning"] for s in shifts}
     assert "(from 1.23% to 0.46%)" in by_metric["error_rate"]
-    assert "(from 412ms to 211ms)" in by_metric["latency_p99_ms"]
+    assert "(from 412 ms to 211 ms)" in by_metric["latency_p99_ms"]
 
 
 @pytest.mark.parametrize(("value", "expected"), [
-    (658.6329136143916, "659ms"),
-    (12.4, "12ms"),
-    (1.27, "1.3ms"),
-    (0.33, "0.33ms"),
-    (0.001, "<0.01ms"),
-    (0, "0ms"),
+    (658.6329136143916, "659 ms"),
+    (12.4, "12 ms"),
+    (1.27, "1.3 ms"),
+    (0.33, "0.33 ms"),
+    (0.001, "<0.01 ms"),
+    (0, "0 ms"),
 ])
 def test_format_ms(value, expected):
     assert format_ms(value) == expected
@@ -102,4 +102,4 @@ def test_format_pct(value, expected):
 
 def test_format_slo_target_uses_the_slo_unit():
     assert format_slo_target("availability", 0.999) == "99.90%"
-    assert format_slo_target("latency", 250.0) == "250ms"
+    assert format_slo_target("latency", 250.0) == "250 ms"

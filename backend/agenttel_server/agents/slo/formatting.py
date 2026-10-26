@@ -12,18 +12,19 @@ def format_ms(value: float) -> str:
     """A latency: whole ms from 10 ms, 0.1 ms from 1 ms, 0.01 ms below.
 
     The same steps as ``latency_target_ms``, rounded to nearest rather than up,
-    so 658.63 reads "659ms", 1.27 reads "1.3ms" and 0.33 reads "0.33ms".
+    so 658.63 reads "659 ms", 1.27 reads "1.3 ms" and 0.33 reads "0.33 ms". The
+    space matches the UI's ``formatMs``, so the agent's text and the screens agree.
     """
     ms = float(value)
     if ms >= 10:
-        return f"{ms:.0f}ms"
+        return f"{ms:.0f} ms"
     if ms >= 1:
-        return f"{ms:.1f}ms"
+        return f"{ms:.1f} ms"
     if ms == 0:
-        return "0ms"
+        return "0 ms"
     if ms < 0.005:
-        return "<0.01ms"
-    return f"{ms:.2f}ms"
+        return "<0.01 ms"
+    return f"{ms:.2f} ms"
 
 
 def format_pct(fraction: float) -> str:
@@ -42,7 +43,7 @@ def format_pct(fraction: float) -> str:
 
 
 def format_slo_target(slo_type: str, target: float) -> str:
-    """An SLO target or baseline in its unit: "99.90%" or "250ms"."""
+    """An SLO target or baseline in its unit: "99.90%" or "250 ms"."""
     if slo_type == "availability":
         return format_pct(target)
     return format_ms(target)
