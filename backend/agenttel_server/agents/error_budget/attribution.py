@@ -147,6 +147,33 @@ def build_attribution_treemap(
     return nodes
 
 
+def _parse_time(val: object) -> datetime | None:
+    """An ISO-8601 string or datetime as an aware UTC datetime; None when missing or unreadable.
+
+    Never ``datetime.min``: subtracting a window from it overflows, which stopped
+    the Error Budget agent every cycle once an incident event without a time
+    was in its memory.
+    """
+    if isinstance(val, datetime):
+        dt = val
+    else:
+        try:
+            dt = datetime.fromisoformat(str(val))
+        except (ValueError, TypeError):
+            return None
+    return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
+
+
+def _timed_burns(burn_rate_history: list[dict[str, object]]) -> list[tuple[datetime, float]]:
+    """``(time, burn_rate)`` per sample, oldest first; samples without a time are left out."""
+    timed = [
+        (ts, float(b.get("burn_rate", 0.0)))
+        for b in burn_rate_history
+        if (ts := _parse_time(b.get("timestamp"))) is not None
+    ]
+    return sorted(timed, key=lambda tb: tb[0])
+
+
 def correlate_burn_with_deploys(
     burn_rate_history: list[dict[str, object]],
     deploy_events: list[dict[str, object]],
@@ -175,39 +202,21 @@ def correlate_burn_with_deploys(
     if not burn_rate_history or not deploy_events:
         return []
 
-    def _parse_ts(val: object) -> datetime:
-        if isinstance(val, datetime):
-            return val
-        try:
-            return datetime.fromisoformat(str(val))
-        except (ValueError, TypeError):
-            return datetime.min.replace(tzinfo=timezone.utc)
-
-    # Pre-sort burn history by time
-    sorted_burns = sorted(
-        burn_rate_history,
-        key=lambda e: _parse_ts(e.get("timestamp", "")),
-    )
+    burns = _timed_burns(burn_rate_history)
 
     results: list[dict[str, object]] = []
 
     for deploy in deploy_events:
-        deploy_ts = _parse_ts(deploy.get("timestamp", deploy.get("deployed_at", "")))
+        deploy_ts = _parse_time(deploy.get("timestamp") or deploy.get("deployed_at"))
+        if deploy_ts is None:
+            continue  # no time to compare before and after
         window = timedelta(minutes=window_minutes)
 
         # Burns before the deploy
-        before_rates = [
-            float(b.get("burn_rate", 0.0))
-            for b in sorted_burns
-            if deploy_ts - window <= _parse_ts(b.get("timestamp", "")) < deploy_ts
-        ]
+        before_rates = [rate for ts, rate in burns if deploy_ts - window <= ts < deploy_ts]
 
         # Burns after the deploy
-        after_rates = [
-            float(b.get("burn_rate", 0.0))
-            for b in sorted_burns
-            if deploy_ts <= _parse_ts(b.get("timestamp", "")) <= deploy_ts + window
-        ]
+        after_rates = [rate for ts, rate in burns if deploy_ts <= ts <= deploy_ts + window]
 
         rate_before = (
             sum(before_rates) / len(before_rates) if before_rates else 0.0
@@ -276,49 +285,28 @@ def correlate_burn_with_incidents(
         return []
 
     now = datetime.now(timezone.utc)
-
-    def _parse_ts(val: object) -> datetime:
-        if isinstance(val, datetime):
-            return val
-        if val is None:
-            return now
-        try:
-            return datetime.fromisoformat(str(val))
-        except (ValueError, TypeError):
-            return datetime.min.replace(tzinfo=timezone.utc)
-
-    sorted_burns = sorted(
-        burn_rate_history,
-        key=lambda e: _parse_ts(e.get("timestamp", "")),
-    )
+    burns = _timed_burns(burn_rate_history)
 
     results: list[dict[str, object]] = []
 
     for incident in incidents:
-        inc_start = _parse_ts(
+        inc_start = _parse_time(
             incident.get("detected_at")
             or incident.get("timestamp")
             or incident.get("created_at")
-            or ""
         )
-        inc_end = _parse_ts(incident.get("resolved_at", None))
+        if inc_start is None:
+            continue  # no start time to measure from
+        inc_end = _parse_time(incident.get("resolved_at")) or now  # still open: until now
         if inc_end <= inc_start:
             inc_end = now
 
         # Burn rates during the incident
-        during_rates = [
-            float(b.get("burn_rate", 0.0))
-            for b in sorted_burns
-            if inc_start <= _parse_ts(b.get("timestamp", "")) <= inc_end
-        ]
+        during_rates = [rate for ts, rate in burns if inc_start <= ts <= inc_end]
 
         # Burn rates in the hour before the incident
         pre_window = timedelta(hours=1)
-        before_rates = [
-            float(b.get("burn_rate", 0.0))
-            for b in sorted_burns
-            if inc_start - pre_window <= _parse_ts(b.get("timestamp", "")) < inc_start
-        ]
+        before_rates = [rate for ts, rate in burns if inc_start - pre_window <= ts < inc_start]
 
         rate_during = (
             sum(during_rates) / len(during_rates) if during_rates else 0.0
