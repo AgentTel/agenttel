@@ -338,6 +338,7 @@ async def _slo_agent_insights(agent: object) -> dict:
             "covered_from": (
                 budget.covered_from.isoformat() if budget and budget.has_data and budget.covered_from else None
             ),
+            "warming_up": bool(budget and budget.has_data and budget.warming_up),
         }
         budget_list.append(entry)
         if budget and budget.has_data and budget.budget_remaining < 0.2:
@@ -418,17 +419,21 @@ async def _error_budget_agent_insights(agent: object) -> dict:
     # Per-service budgets from the measured SLO budgets. Budgets in this
     # response are percentages (0-100), as the Error Budget pages read them
     # (the SLO API's are fractions). Services whose SLOs saw no requests are
-    # left out: they have no budget, not a full one.
+    # left out: they have no budget, not a full one. Services still warming up
+    # (under 24 h of history, #199) have no zone yet: they're listed apart.
     from agenttel_server.agents.error_budget.service_budgets import (
         default_zone,
         service_burn_history,
         summarize,
+        warming_up_services,
     )
     from agenttel_server.platform.context import get_tenant_id
     from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
 
     all_slos = await storage.list_slos()
-    by_service = summarize(all_slos, await storage.get_all_slo_budgets())
+    all_budgets = await storage.get_all_slo_budgets()
+    by_service = summarize(all_slos, all_budgets)
+    warming = sorted(warming_up_services(all_slos, all_budgets))
 
     # Use the agent's _classify_zone method to ensure zone thresholds match
     # the agent's own classification logic (reads zone_green/yellow/orange_threshold params).
@@ -544,6 +549,7 @@ async def _error_budget_agent_insights(agent: object) -> dict:
             "total_actions": len(audit_entries),
         },
         "service_budgets": list(service_budgets.values()),
+        "warming_up_services": warming,
         "recent_actions": actions[-20:] if isinstance(actions, list) else [],
         "budget_snapshots": budget_snapshots[-10:] if isinstance(budget_snapshots, list) else [],
         "burn_rate_trends": burn_rate_trends,

@@ -83,6 +83,7 @@ class BudgetHealthEntry(_Base):
     budget_minutes_remaining: float = 0.0
     has_data: bool = True  # False: nothing served in the SLO window ("No data")
     covered_from: str | None = None  # the store's history starts inside the window: measured from here
+    warming_up: bool = False  # under 24 h of history: shown, but no zones, warnings or freezes (#199)
 
 
 class ServiceCoverageEntry(_Base):
@@ -156,6 +157,7 @@ class ErrorBudgetAgentInsights(_Base):
     agent: dict = {}
     summary: ErrorBudgetSummary = ErrorBudgetSummary()
     service_budgets: list[ServiceBudgetEntry] = []
+    warming_up_services: list[str] = []  # under 24 h of history: no zone yet (#199)
     recent_actions: list[dict] = []
     budget_snapshots: list[dict] = []
     burn_rate_trends: dict[str, list] = {}
