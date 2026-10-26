@@ -23,7 +23,7 @@ from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.notifications import notification_service
 from agenttel_server.core.policy import PolicyDecision, policy_engine
 from agenttel_server.data.query import query_engine
-from agenttel_server.llm.base import get_provider_for_scope
+from agenttel_server.llm.base import get_provider_for_scope, log_llm_fallback
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.platform.notifications import inbox_severity
 from agenttel_server.ws.events import event_bus
@@ -328,11 +328,8 @@ class CustomAgent(BaseAgent):
             if isinstance(parsed, dict):
                 return parsed
             return {"raw": response.content}
-        except Exception:
-            logger.warning(
-                "Agent %s: LLM analysis failed, continuing without", self.id,
-                exc_info=True,
-            )
+        except Exception as e:
+            log_llm_fallback(logger, f"Agent {self.id}: LLM analysis failed, continuing without", e)
             return None
 
     # ------------------------------------------------------------------

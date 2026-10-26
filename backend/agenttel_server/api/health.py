@@ -74,12 +74,13 @@ async def health_detail() -> dict:
     except Exception as exc:
         telemetry = {"status": "unavailable", "backend": settings.telemetry_store, "detail": str(exc)}
 
+    from agenttel_server.platform.llm.base import llm_configured
     from agenttel_server.platform.llm.killswitch import get_killswitch
 
     # status() has no side effects; is_disabled would consume the cooldown probe.
     killswitch = get_killswitch().status()
-    llm_configured = bool(settings.llm_api_key)
-    llm_down = llm_configured and killswitch["disabled"]
+    configured = llm_configured()
+    llm_down = configured and killswitch["disabled"]
     llm_model = settings.llm_model
     llm_effort = settings.llm_reasoning_effort or None
     if settings.llm_provider == "anthropic":
@@ -106,8 +107,8 @@ async def health_detail() -> dict:
             "provider": settings.llm_provider,
             "model": llm_model or None,
             "effort": llm_effort,
-            "configured": llm_configured,
-            "mode": "llm" if llm_configured and not llm_down else "heuristic-fallback",
+            "configured": configured,
+            "mode": "llm" if configured and not llm_down else "heuristic-fallback",
             "killswitch": killswitch,
         },
         "scheduler": {"running": agent_scheduler.is_running},
