@@ -17,7 +17,7 @@ from agenttel_server.api.response_models import (
 from agenttel_server.auth.dependencies import require_role
 from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.config import settings
-from agenttel_server.llm.base import reset_provider
+from agenttel_server.llm.base import llm_configured, reset_provider
 
 logger = logging.getLogger(__name__)
 
@@ -201,7 +201,7 @@ async def update_llm_config(
     response_model=LLMTestResponse,
 )
 async def test_llm_connection() -> dict:
-    if not settings.llm_api_key:
+    if not llm_configured():
         return {
             "data": {"success": False, "error": "No LLM API key configured"},
             "error": None,

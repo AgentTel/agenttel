@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import logging
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
 from agenttel_server.config import settings
+from agenttel_server.platform.llm.killswitch import LLMDisabledError
 
 
 class LLMRefusalError(Exception):
@@ -20,6 +22,36 @@ class LLMRefusalError(Exception):
         self.category = category
         self.explanation = explanation
         super().__init__(f"LLM declined the request (category: {category or 'unspecified'})")
+
+
+class LLMNotConfiguredError(LLMDisabledError):
+    """No LLM API key is set, so there is no model to call (#209).
+
+    Raised by ``get_provider()`` before any provider is built: no network
+    call, no retries, and the killswitch is left alone (it is for keys that
+    stop working, not for running without one). Agents fall back to rules.
+    """
+
+    def __init__(self) -> None:
+        super().__init__("no LLM API key configured (LLM_API_KEY or Settings → LLM)")
+
+
+def llm_configured() -> bool:
+    """True when an LLM API key is set (servers that don't check keys take any value)."""
+    return bool(settings.llm_api_key)
+
+
+def log_llm_fallback(log: logging.Logger, message: str, exc: BaseException) -> None:
+    """Log an agent falling back to heuristics after an LLM call raised ``exc``.
+
+    An LLM that is off (no key, the background scope switched off, or the
+    killswitch, which logs once when it trips) is the agents' normal rules-only
+    mode, so it logs at debug. Anything else is a real failure: a warning.
+    """
+    if isinstance(exc, LLMDisabledError):
+        log.debug("%s: %s", message, exc, stacklevel=2)
+    else:
+        log.warning("%s: %s", message, exc, exc_info=exc, stacklevel=2)
 
 
 @dataclass
@@ -88,8 +120,12 @@ def get_provider() -> LLMProvider:
     All agents share one provider instance so they reuse the same HTTP client,
     circuit breaker state, and retry logic.  Configured via LLM_API_KEY,
     LLM_PROVIDER, and LLM_FALLBACK_PROVIDER env vars / settings.
+
+    Raises ``LLMNotConfiguredError`` when no key is set.
     """
     global _provider
+    if not llm_configured():
+        raise LLMNotConfiguredError()
     if _provider is not None:
         return _provider
 
@@ -145,7 +181,6 @@ def get_provider_for_scope(scope: str) -> LLMProvider:
     a scope-specific provider; callers stay identical.
     """
     from agenttel_server.config import settings
-    from agenttel_server.platform.llm.killswitch import LLMDisabledError
 
     if scope == "background" and not settings.llm_background_agents_enabled:
         raise LLMDisabledError(

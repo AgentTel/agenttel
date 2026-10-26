@@ -53,7 +53,7 @@ from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.policy import PolicyDecision, policy_engine
 from agenttel_server.data.query import query_engine
 from agenttel_server.data.storage import storage
-from agenttel_server.llm.base import get_provider_for_scope
+from agenttel_server.llm.base import get_provider_for_scope, log_llm_fallback
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.events import AgentEvent, EventType
 from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS
@@ -305,9 +305,7 @@ class SloAgent(BaseAgent):
                     else:
                         proposals = self._heuristic_proposals(uncovered)
             except Exception as e:
-                logger.warning(
-                    "LLM analysis failed, falling back to heuristics: %s", e, exc_info=True
-                )
+                log_llm_fallback(logger, "LLM analysis failed, falling back to heuristics", e)
                 proposals = self._heuristic_proposals(uncovered)
             proposals = cap_provisional(proposals, provisional)
             proposals = [
@@ -509,9 +507,7 @@ class SloAgent(BaseAgent):
                 if validated:
                     submit_indexes = set(validated.submit_proposals)
             except Exception as e:
-                logger.warning(
-                    "LLM decision failed, submitting all proposals: %s", e, exc_info=True
-                )
+                log_llm_fallback(logger, "LLM decision failed, submitting all proposals", e)
 
         actions: list[AgentAction] = []
         actions.extend(self._decide_proposals(proposals, submit_indexes))
