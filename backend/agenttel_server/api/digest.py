@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
+from html import escape
 
 from fastapi import APIRouter
 from pydantic import BaseModel, Field
@@ -125,7 +126,8 @@ async def _build_digest_content() -> dict:
         svc_slos = [s for s in all_slos if s.service_name == svc.name]
         svc_incidents = [i for i in active_incidents if i.service_name == svc.name]
         html_lines.append(
-            f"<li><strong>{svc.name}</strong>: {len(svc_slos)} SLOs, "
+            # Service names come from telemetry (OTLP service.name): escape them.
+            f"<li><strong>{escape(svc.name)}</strong>: {len(svc_slos)} SLOs, "
             f"{len(svc_incidents)} active incidents</li>"
         )
 
