@@ -11,7 +11,9 @@
 
 The Error Budget agent, its insights and the forecast and what-if endpoints all
 read service budgets through here, so they agree. SLOs with no data are left
-out: a service whose SLOs saw no requests has no budget, not a full one.
+out: a service whose SLOs saw no requests has no budget, not a full one. So are
+budgets still warming up (under 24 h of history, #199): they swing too much to
+set a zone, a warning or a freeze.
 """
 
 from __future__ import annotations
@@ -48,11 +50,11 @@ class ServiceBudget:
 def summarize(
     slos: Iterable[SloDefinition], budgets: Mapping[str, SloBudget],
 ) -> dict[str, ServiceBudget]:
-    """Per-service budgets from SLO budgets; SLOs without data don't count."""
+    """Per-service budgets from SLO budgets; SLOs without data, or warming up, don't count."""
     by_service: dict[str, list[tuple[SloDefinition, SloBudget]]] = {}
     for slo in slos:
         budget = budgets.get(slo.id)
-        if budget is not None and budget.has_data:
+        if budget is not None and budget.has_data and not budget.warming_up:
             by_service.setdefault(slo.service_name, []).append((slo, budget))
 
     result: dict[str, ServiceBudget] = {}
@@ -72,6 +74,14 @@ def summarize(
             covered_from=max((b.covered_from for _, b in pairs if b.covered_from), default=None),
         )
     return result
+
+
+def warming_up_services(
+    slos: Iterable[SloDefinition], budgets: Mapping[str, SloBudget],
+) -> set[str]:
+    """Services with a measured budget that are all still warming up: no zone yet."""
+    warming = {s.service_name for s in slos if (b := budgets.get(s.id)) and b.has_data and b.warming_up}
+    return warming - set(summarize(slos, budgets))
 
 
 def default_zone(budget_remaining: float) -> str:

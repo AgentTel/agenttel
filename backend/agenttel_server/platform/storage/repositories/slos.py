@@ -27,6 +27,7 @@ def _budget(row: Any) -> SloBudget:
         computed_at=datetime.fromisoformat(row["computed_at"]),
         has_data=row["has_data"],
         covered_from=datetime.fromisoformat(row["covered_from"]) if row["covered_from"] else None,
+        warming_up=bool(row["warming_up"]),
     )
 
 
@@ -281,7 +282,8 @@ class SloRepository:
                    CASE WHEN b.has_data THEN b.budget_minutes_remaining END AS budget_minutes_remaining,
                    b.computed_at AS budget_computed_at,
                    COALESCE(b.has_data, FALSE) AS budget_has_data,
-                   CASE WHEN b.has_data THEN b.covered_from END AS budget_covered_from
+                   CASE WHEN b.has_data THEN b.covered_from END AS budget_covered_from,
+                   COALESCE(b.has_data AND b.warming_up, FALSE) AS budget_warming_up
             FROM slos s
             LEFT JOIN slo_budgets b ON b.slo_id = s.id
             {where_clause}
@@ -311,6 +313,7 @@ class SloRepository:
                 "budget_computed_at": r["budget_computed_at"],
                 "budget_has_data": r["budget_has_data"],
                 "budget_covered_from": r["budget_covered_from"],
+                "budget_warming_up": r["budget_warming_up"],
             }
             for r in rows
         ]
@@ -341,15 +344,16 @@ class SloRepository:
         await db.execute(
             """INSERT INTO slo_budgets
                  (slo_id, budget_remaining, burn_rate, budget_minutes_remaining, computed_at, has_data,
-                  covered_from)
-               VALUES (?, ?, ?, ?, ?, ?, ?)
+                  covered_from, warming_up)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(slo_id) DO UPDATE SET
                  budget_remaining=excluded.budget_remaining,
                  burn_rate=excluded.burn_rate,
                  budget_minutes_remaining=excluded.budget_minutes_remaining,
                  computed_at=excluded.computed_at,
                  has_data=excluded.has_data,
-                 covered_from=excluded.covered_from""",
+                 covered_from=excluded.covered_from,
+                 warming_up=excluded.warming_up""",
             (
                 budget.slo_id,
                 budget.budget_remaining,
@@ -358,6 +362,7 @@ class SloRepository:
                 budget.computed_at.isoformat(),
                 budget.has_data,
                 budget.covered_from.isoformat() if budget.covered_from else None,
+                budget.warming_up,
             ),
         )
         await db.commit()

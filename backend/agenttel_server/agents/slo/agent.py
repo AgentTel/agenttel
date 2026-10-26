@@ -200,6 +200,7 @@ class SloAgent(BaseAgent):
                 "burn_rate": budget.burn_rate,
                 "budget_minutes_remaining": budget.budget_minutes_remaining,
                 "burn_alerts": status.alerts,
+                "warming_up": budget.warming_up,
                 **({"covered_from": status.covered_from.isoformat()} if status.covered_from else {}),
             })
 
@@ -633,6 +634,7 @@ class SloAgent(BaseAgent):
                         "short_avg_burn_rate": round(float(alert["short_burn_rate"]), 4),
                     },
                     "projected_exhaustion_hours": alert.get("projected_exhaustion_hours"),
+                    "warming_up": bool(budget.get("warming_up", False)),
                 },
             )
             actions.append(action)
@@ -961,7 +963,8 @@ class SloAgent(BaseAgent):
                 )
 
             # Track SLO breaches for learning
-            if action.action_type == "burn_rate_alert":
+            # A budget under 24 h of history isn't a breach to learn from (#199)
+            if action.action_type == "burn_rate_alert" and not action.params.get("warming_up"):
                 budget_remaining = float(action.params.get("budget_remaining", 1.0))
                 if budget_remaining <= 0:
                     track_slo_breach(

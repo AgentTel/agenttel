@@ -62,9 +62,12 @@ async def write_traffic(
 
 
 async def seed_operation(service: str = SERVICE, operation: str = OPERATION) -> None:
-    """A discovered service and operation, so the SLO agent's observe() has work."""
+    """A discovered service and operation, so the SLO agent's observe() has work.
+
+    The service was first seen a month ago, so its budgets are past warming up (#199).
+    """
     now = datetime.now(timezone.utc)
-    await storage.save_service(Service(name=service, tier="critical", first_seen=now, last_seen=now))
+    await storage.save_service(Service(name=service, tier="critical", first_seen=now - timedelta(days=30), last_seen=now))
     await storage.save_operation(Operation(name=operation, service_name=service, last_seen=now))
     await storage.record_metrics(service, operation, {"error_rate": 0.001, "latency_p99_ms": 100.0, "throughput_rpm": 600.0})
 

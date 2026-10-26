@@ -98,7 +98,7 @@ class WhatIfRequest(BaseModel):
 
 async def _measured_budgets(service: str, *, availability_only: bool = False):
     """The service's budget from its measured SLOs, or 404 when it has none
-    (no SLOs, or none saw requests): no made-up budget to compute from."""
+    (no SLOs, none saw requests, or all are still warming up): no made-up budget to compute from."""
     from agenttel_server.agents.error_budget.service_budgets import summarize
     from agenttel_server.models.slo import SloType
 
@@ -108,7 +108,9 @@ async def _measured_budgets(service: str, *, availability_only: bool = False):
     sb = summarize(slos, await storage.get_all_slo_budgets()).get(service)
     if sb is None:
         kind = "availability SLO" if availability_only else "SLO"
-        raise HTTPException(404, f"{service} has no measured {kind} budget yet")
+        raise HTTPException(
+            404, f"{service} has no measured {kind} budget yet (or it's warming up: under 24 h of history)",
+        )
     return slos, sb
 
 
