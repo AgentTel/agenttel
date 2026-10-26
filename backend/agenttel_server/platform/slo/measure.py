@@ -4,7 +4,7 @@
         read_slos ──▶ SloReading per SLO (reads.py)
         window_budget ──▶ SloBudget (has_data False when nothing was served;
                           covered_from set when the store's history is shorter
-                          than the window)
+                          than the window; warming_up under 24 h of history)
         window_alerts ──▶ multiwindow burn alerts, most severe first
 
 Shared by the SLO agent (which saves the budgets each run), the Error Budget
@@ -14,7 +14,7 @@ agent and the SLO API, so all three agree on one budget.
 from __future__ import annotations
 
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
 from agenttel_server.platform.benchmarks import BURN_RATE_ALERT_WINDOWS
@@ -30,6 +30,9 @@ from agenttel_server.platform.slo.windows import (
 )
 
 ALERT_WINDOWS = alert_windows(BURN_RATE_ALERT_WINDOWS)
+# Under this much history a budget is "warming up" (#199): over minutes of data it
+# swings, so it's shown but drives no zones, warnings or freezes.
+WARMUP = timedelta(hours=24)
 
 
 def window_budget(slo: SloDefinition, reading: SloReading) -> SloBudget:
@@ -61,6 +64,16 @@ def window_budget(slo: SloDefinition, reading: SloReading) -> SloBudget:
     rate = p99 / slo.target
     remaining = 1.0 if rate <= 1.0 else max(0.0, 1.0 - (rate - 1.0))
     return SloBudget(slo_id=slo.id, budget_remaining=round(remaining, 4), burn_rate=round(rate, 4))
+
+
+def _history_start(slo: SloDefinition, reading: SloReading, first_seen: datetime | None, now: datetime) -> datetime:
+    """When the SLO's history begins: the later of the store's coverage and the
+    service's first sighting (a new service on an old install warms up too)."""
+    start = reading.covered_from or now - timedelta(days=slo.window_days)
+    if first_seen is not None:
+        seen = first_seen if first_seen.tzinfo else first_seen.replace(tzinfo=timezone.utc)
+        start = max(start, seen)
+    return start
 
 
 def window_alerts(slo: SloDefinition, reading: SloReading, budget: SloBudget) -> list[dict]:
@@ -114,12 +127,17 @@ async def measure_slos(
     Raises ``TelemetryStoreUnavailableError`` when the store can't answer:
     callers keep the last saved budgets rather than report zero traffic.
     """
+    from agenttel_server.platform.storage import storage
+
     now = now or datetime.now(timezone.utc)
     readings = await read_slos(tenant_id, slos, now, needed_windows(ALERT_WINDOWS))
+    first_seen = {s.name: s.first_seen for s in await storage.list_services()}
     statuses: dict[str, SloStatus] = {}
     for slo in slos:
         reading = readings[slo.id]
         budget = window_budget(slo, reading)
+        if budget.has_data and _history_start(slo, reading, first_seen.get(slo.service_name), now) > now - WARMUP:
+            budget = budget.model_copy(update={"warming_up": True})
         statuses[slo.id] = SloStatus(
             budget=budget,
             alerts=window_alerts(slo, reading, budget),
