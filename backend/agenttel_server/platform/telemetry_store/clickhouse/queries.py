@@ -8,6 +8,7 @@ filled in once here, so the templates are fixed strings.
 
 from __future__ import annotations
 
+from agenttel_server.platform.telemetry_store.edges import LEAF_NAME_KEYS
 from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE
 
 SPAN_COLUMNS = (
@@ -149,6 +150,49 @@ DELETE_TENANT = {
 }
 
 
+# Service edges (#188, the rule in edges.py) without a join: client spans keyed by their
+# span id and server spans by their parent id meet in one GROUP BY per (trace, link), which
+# spills to disk like any big GROUP BY for the reader. Then one row per edge and kind; the
+# store adds a target's kinds together. The leaf name is edges.leaf() in SQL.
+_LEAF_NAME = "multiIf(" + ", ".join(
+    f"attributes_string['{key}'] != '', attributes_string['{key}']" for key in LEAF_NAME_KEYS
+) + ", '')"
+_LEAF_KIND = (
+    "multiIf(attributes_string['db.system'] != '', 'database', "
+    "attributes_string['messaging.system'] != '', 'messaging', 'external')"
+)
+SERVICE_EDGES = f"""
+    SELECT source, if(callee != '', callee, leaf) AS target, if(callee != '', 'service', leaf_kind) AS kind,
+           sum(weight) AS calls, sumIf(weight, failed = 1) AS errors,
+           sumMap(map(agenttel_latency_bucket(duration), weight)) AS latency
+    FROM (
+        SELECT anyIf(service_name, side = 1) AS source, anyIf(service_name, side = 2) AS callee,
+               anyIf(sample_weight, side = 1) AS weight, anyIf(duration_ms, side = 1) AS duration,
+               max(is_error) AS failed, anyIf(leaf, side = 1) AS leaf, anyIf(leaf_kind, side = 1) AS leaf_kind
+        FROM (
+            SELECT trace_id, span_id AS link, toUInt8(1) AS side, service_name, sample_weight, duration_ms,
+                   is_error, {_LEAF_NAME} AS leaf, {_LEAF_KIND} AS leaf_kind
+            FROM spans
+            WHERE tenant_id = {{tenant_id:String}}
+              AND timestamp >= {{start:DateTime64(6, 'UTC')}} AND timestamp < {{end:DateTime64(6, 'UTC')}}
+              AND span_kind IN ('CLIENT', 'PRODUCER')
+            UNION ALL
+            SELECT trace_id, parent_span_id AS link, toUInt8(2) AS side, service_name,
+                   toFloat64(0) AS sample_weight, toFloat64(0) AS duration_ms, is_error, '' AS leaf, '' AS leaf_kind
+            FROM spans
+            WHERE tenant_id = {{tenant_id:String}}
+              AND timestamp >= {{child_start:DateTime64(6, 'UTC')}} AND timestamp < {{end:DateTime64(6, 'UTC')}}
+              AND span_kind IN ('SERVER', 'CONSUMER') AND parent_span_id != ''
+        )
+        GROUP BY trace_id, link
+        HAVING countIf(side = 1) > 0
+    )
+    WHERE callee != source AND (callee != '' OR leaf != '')
+    GROUP BY source, target, kind
+    ORDER BY calls DESC
+    LIMIT {{limit:UInt32}}"""
+
+
 def all_templates() -> dict[str, str]:
     """Every template by name, for the static checks."""
     templates = {
@@ -159,6 +203,7 @@ def all_templates() -> dict[str, str]:
         "OPERATION_TOTALS": OPERATION_TOTALS,
         "OPERATION_LATEST": OPERATION_LATEST,
         "LATEST_METRIC_VALUES": LATEST_METRIC_VALUES,
+        "SERVICE_EDGES": SERVICE_EDGES,
     }
     for resolution, sql in SLI_SERIES.items():
         templates[f"SLI_SERIES[{resolution}]"] = sql

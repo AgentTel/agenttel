@@ -19,6 +19,7 @@ from agenttel_server.models.telemetry_store import (
     OperationActivity,
     OperationKey,
     RetentionSettings,
+    ServiceEdge,
     SliBucket,
     SliSeries,
     SpanRecord,
@@ -38,6 +39,15 @@ from agenttel_server.platform.telemetry_store.base import (
     check_keys,
     check_limit,
     lookup_window,
+)
+from agenttel_server.platform.telemetry_store.edges import (
+    CHILD_SLACK,
+    CLIENT_KINDS,
+    SERVER_KINDS,
+    EdgeCells,
+    add_call,
+    assemble_edges,
+    edge_window,
 )
 from agenttel_server.platform.telemetry_store.series import (
     MINUTE,
@@ -297,6 +307,28 @@ class MemoryTelemetryStore(TelemetryStore):
         return {key: {name: value for name, (_, value) in values.items()} for key, values in newest.items()}
 
     # -- ops -----------------------------------------------------------------------
+
+    async def service_edges(self, tenant_id: str, start: datetime, end: datetime) -> list[ServiceEdge]:
+        self._check()
+        start, end = edge_window(start, end)
+        spans = self._spans.get(tenant_id, [])
+        children = {
+            (span.trace_id, span.parent_span_id): span
+            for span in spans
+            if span.span_kind in SERVER_KINDS and span.parent_span_id
+            and start - CHILD_SLACK <= span.end_time < end
+        }
+        cells: EdgeCells = {}
+        for span in spans:
+            if span.span_kind not in CLIENT_KINDS or not start <= span.end_time < end:
+                continue
+            child = children.get((span.trace_id, span.span_id))
+            add_call(
+                cells, span.service_name, child.service_name if child else None, span.attributes,
+                weight=span.sample_weight, failed=span.is_error or bool(child and child.is_error),
+                duration_ms=span.duration_ms,
+            )
+        return assemble_edges(cells)
 
     async def apply_retention(self, retention: RetentionSettings) -> None:
         self._check()
