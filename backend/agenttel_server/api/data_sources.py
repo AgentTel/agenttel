@@ -24,11 +24,14 @@ from agenttel_server.data.storage import storage
 from agenttel_server.middleware.ingest_auth import ingest_key_cache
 from agenttel_server.models.ingest_key import IngestKeyCreate, IngestKeyResponse
 from agenttel_server.platform.context import get_tenant_id
-from agenttel_server.platform.ingest_keys import new_ingest_key
+from agenttel_server.platform.ingest_keys import key_is_revoked, new_ingest_key
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# A rotated key keeps working this long, so apps can switch to the new one.
+ROTATION_GRACE_HOURS = 24
 
 
 @router.post("/api/data-sources/keys", tags=["data-sources"], response_model=DataSourceCreateResponse)
@@ -69,9 +72,13 @@ async def create_ingest_key(body: IngestKeyCreate) -> dict:
 
 @router.get("/api/data-sources", tags=["data-sources"], response_model=DataSourceListResponse)
 async def list_data_sources() -> dict:
-    """List all ingestion keys (without hashes)."""
+    """List all ingestion keys (without hashes).
+
+    ``is_active`` is False once ``revoked_at`` has passed; a rotated key in its
+    grace period is still active, with ``revoked_at`` in the future.
+    """
     keys = await storage.list_ingest_keys()
-    return {"data": keys, "error": None}
+    return {"data": [{**k, "is_active": not key_is_revoked(k)} for k in keys], "error": None}
 
 
 @router.get("/api/data-sources/keys/{key_id}/usage", tags=["data-sources"], response_model=DataSourceUsageResponse)
@@ -95,6 +102,8 @@ async def rotate_ingest_key(key_id: str) -> dict:
     )
     if not existing:
         raise HTTPException(status_code=404, detail="Key not found")
+    if existing.get("revoked_at"):
+        raise HTTPException(status_code=409, detail="Key is already revoked or being retired")
 
     # Generate new key
     new_raw, new_hash = new_ingest_key()
@@ -113,8 +122,9 @@ async def rotate_ingest_key(key_id: str) -> dict:
         tenant_id=get_tenant_id(),
     )
 
-    # Mark old key as deprecated (soft delete with grace period)
-    await storage.deprecate_ingest_key(key_id, grace_hours=24)
+    # The old key keeps working until the grace period ends.
+    await storage.deprecate_ingest_key(key_id, grace_hours=ROTATION_GRACE_HOURS)
+    ingest_key_cache.clear()
 
     return {
         "data": {
@@ -122,7 +132,7 @@ async def rotate_ingest_key(key_id: str) -> dict:
             "raw_key": new_raw,
             "old_key_id": key_id,
             "old_key_deprecated": True,
-            "grace_period_hours": 24,
+            "grace_period_hours": ROTATION_GRACE_HOURS,
         },
         "error": None,
     }

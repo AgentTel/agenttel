@@ -158,3 +158,25 @@ async def test_what_if_negative_error_rate(client: AsyncClient):
         body = resp.json()
         assert body["error"] is None
         assert body["data"]["assumed_error_rate"] == -0.05
+
+
+@pytest.mark.anyio
+async def test_what_if_without_a_rate_models_the_current_one(client: AsyncClient):
+    """The Forecasting tab starts its slider at the service's current error rate."""
+    await _measured()
+    resp = await client.post("/api/error-budget/what-if", json={"service": "checkout-service"})
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["assumed_error_rate"] == pytest.approx(0.002)
+    assert data["projected_burn_rate"] == pytest.approx(2.0)
+
+
+@pytest.mark.anyio
+async def test_what_if_at_zero_errors_never_runs_out(client: AsyncClient):
+    """No burn means no exhaustion: null, not an infinity JSON can't carry (it was a 500)."""
+    await _measured()
+    resp = await client.post("/api/error-budget/what-if", json={"service": "checkout-service", "assumed_error_rate": 0})
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["projected_exhaustion_hours"] is None
+    assert data["projected_exhaustion_days"] is None

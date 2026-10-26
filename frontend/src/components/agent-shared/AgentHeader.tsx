@@ -57,7 +57,7 @@ export function AgentHeader({
         <nav aria-label="Breadcrumb">
           <ol className="flex items-center gap-1.5 text-sm">
             <li>
-              <Link to="/agents" className="text-primary-600 hover:text-primary-700 font-medium">
+              <Link to="/" className="text-primary-600 hover:text-primary-700 font-medium">
                 Agents
               </Link>
             </li>

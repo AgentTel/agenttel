@@ -89,8 +89,11 @@ async def health_detail() -> dict:
         llm_model = llm_model or DEFAULT_MODEL
         llm_effort = llm_effort or DEFAULT_EFFORT
 
+    from agenttel_server import __version__
+
     return {
         "status": "ok" if db_ok and not llm_down and telemetry["status"] == "connected" else "degraded",
+        "version": __version__,
         "telemetry_store": telemetry,
         "database": {
             "status": "connected" if db_ok else "unavailable",

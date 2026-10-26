@@ -1,6 +1,7 @@
 export { SidebarProvider, useSidebar } from './SidebarContext'
 export { Sidebar } from './Sidebar'
 export { TopBar } from './TopBar'
+export { PageTitleProvider, useSetPageLabel } from './PageTitleContext'
 export { SidebarItem } from './SidebarItem'
 export { SidebarGroup } from './SidebarGroup'
 export { SidebarAgentList } from './SidebarAgentList'
