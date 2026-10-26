@@ -1,0 +1,25 @@
+"""The digest preview is HTML built from telemetry, so service names are escaped.
+
+A service name is whatever a span's ``service.name`` says, so anyone holding an
+ingest key chooses it. The Settings → Digest preview renders the HTML for an admin.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timezone
+
+from agenttel_server.data.storage import storage
+from agenttel_server.models.service import Service
+
+HOSTILE = '<img src=x onerror="alert(document.cookie)">'
+
+
+async def test_a_service_name_cant_inject_html(client):
+    now = datetime.now(timezone.utc)
+    await storage.save_service(Service(name=HOSTILE, first_seen=now, last_seen=now))
+
+    preview = (await client.get("/api/digest/preview")).json()["data"]
+
+    assert HOSTILE not in preview["body_html"]
+    assert "&lt;img src=x onerror=&quot;alert(document.cookie)&quot;&gt;" in preview["body_html"]
+    assert HOSTILE in preview["body_text"]  # plain text stays as sent
