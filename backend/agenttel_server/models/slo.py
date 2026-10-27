@@ -48,6 +48,23 @@ class SloBudget(BaseModel):
     # store's start and the service's first sighting): the budget is measured
     # and shown, but drives no zone changes, budget warnings or freezes (#199).
     warming_up: bool = False
+    # When warming up ends (history start + 24 h), for "warnings start at 14:20 tomorrow".
+    warming_up_until: datetime | None = None
+    # One status for every screen (platform/slo/status.py): healthy, at_risk, breached,
+    # warming_up or no_data, with why (within_target, alert_firing, low_budget,
+    # budget_spent, warming_up, no_requests). status_since is when it last changed:
+    # the saved row keeps it while the status holds. None until measured.
+    status: str | None = None
+    status_reason: str | None = None
+    status_since: datetime | None = None
+    # The most severe firing multiwindow burn alert, or None.
+    firing_alert: dict[str, object] | None = None
+    # Availability over the measured window (availability SLOs), the last hour's p99
+    # (latency SLOs), and hours until the budget runs out at the last hour's burn.
+    # None, never 0, when there's nothing to measure.
+    sli: float | None = None
+    p99_ms: float | None = None
+    exhaustion_hours: float | None = None
 
 
 class SloProposal(BaseModel):
@@ -132,15 +149,18 @@ class CorrectionWindowCreate(BaseModel):
 class StatusSegment(BaseModel):
     start: datetime
     end: datetime
-    status: str  # "healthy", "warning", "critical", "no_data"
+    status: str  # "healthy", "at_risk", "breached", "no_data" (platform/slo/status.py)
     avg_sli: float | None = None
 
 
 class StatusHistorySummary(BaseModel):
     healthy_pct: float
-    warning_pct: float
-    critical_pct: float
+    at_risk_pct: float = 0.0
+    breached_pct: float = 0.0
     no_data_pct: float
+    # Old names for at_risk_pct and breached_pct, kept for one release.
+    warning_pct: float = 0.0
+    critical_pct: float = 0.0
 
 
 class StatusHistoryResponse(BaseModel):

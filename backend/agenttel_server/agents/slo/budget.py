@@ -19,6 +19,8 @@ from agenttel_server.models.slo import (
     StatusHistorySummary,
     StatusSegment,
 )
+from agenttel_server.platform.slo.status import latency_slice_status, slice_status
+from agenttel_server.platform.slo.windows import Counts
 
 # ---------------------------------------------------------------------------
 # Budget forecasting
@@ -268,9 +270,7 @@ def compute_status_history(
             period_start=period_start,
             period_end=period_end,
             segments=[segment],
-            summary=StatusHistorySummary(
-                healthy_pct=0, warning_pct=0, critical_pct=0, no_data_pct=100,
-            ),
+            summary=StatusHistorySummary(healthy_pct=0, no_data_pct=100),
         )
 
     segments: list[StatusSegment] = []
@@ -282,23 +282,15 @@ def compute_status_history(
         if ts < period_start:
             continue
 
+        # The shared slice rule (platform/slo/status.py): by burn rate for availability,
+        # by p99 against the target for latency.
         sli_value = float(dp.get("sli", dp.get("error_rate", 0)))
         if slo.slo_type == SloType.AVAILABILITY:
             actual = 1.0 - sli_value  # availability = 1 - error_rate
-            if actual >= slo.target:
-                status = "healthy"
-            elif actual >= slo.target * 0.9:
-                status = "warning"
-            else:
-                status = "critical"
+            status = slice_status(Counts(total=1.0, errors=sli_value), slo.target)
         else:
             actual = sli_value
-            if actual <= slo.target:
-                status = "healthy"
-            elif actual <= slo.target * 1.1:
-                status = "warning"
-            else:
-                status = "critical"
+            status = latency_slice_status(actual, slo.target)
 
         segments.append(StatusSegment(
             start=ts, end=ts + timedelta(hours=1), status=status, avg_sli=round(actual, 4),
@@ -325,7 +317,7 @@ def compute_status_history(
     # Compute summary percentages
     total_duration = (period_end - period_start).total_seconds()
     status_durations: dict[str, float] = {
-        "healthy": 0, "warning": 0, "critical": 0, "no_data": 0,
+        "healthy": 0, "at_risk": 0, "breached": 0, "no_data": 0,
     }
     for seg in merged:
         dur = (seg.end - seg.start).total_seconds()
@@ -336,11 +328,10 @@ def compute_status_history(
         status_durations["no_data"] += total_duration - covered
 
     total = sum(status_durations.values()) or 1
+    pct = {status: round(duration / total * 100, 1) for status, duration in status_durations.items()}
     summary = StatusHistorySummary(
-        healthy_pct=round(status_durations["healthy"] / total * 100, 1),
-        warning_pct=round(status_durations["warning"] / total * 100, 1),
-        critical_pct=round(status_durations["critical"] / total * 100, 1),
-        no_data_pct=round(status_durations["no_data"] / total * 100, 1),
+        healthy_pct=pct["healthy"], at_risk_pct=pct["at_risk"], breached_pct=pct["breached"],
+        no_data_pct=pct["no_data"], warning_pct=pct["at_risk"], critical_pct=pct["breached"],
     )
 
     return StatusHistoryResponse(
