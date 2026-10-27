@@ -2,6 +2,7 @@ import { useState } from 'react'
 import { X, Copy, ChevronDown, ChevronRight } from 'lucide-react'
 import { StatusBadge } from './StatusBadge'
 import { formatTimestampFull } from '../lib/format'
+import { spanIsError } from '../lib/spans'
 import { toast } from 'sonner'
 
 // --- Types ---
@@ -29,6 +30,8 @@ export interface SpanDetail {
   end_time: string
   duration_ms: number
   status_code: number
+  /** Server-side error flag; see spanIsError. */
+  is_error?: boolean
   status_message: string
   attributes: Record<string, string | number | boolean>
   events: SpanEvent[]
@@ -57,7 +60,7 @@ export function SpanDetailPanel({
 
   if (!span) return null
 
-  const isError = span.status_code === 2
+  const isError = spanIsError(span)
   const selfTime = Math.max(0, span.duration_ms - childDurationMs)
   const selfPct = span.duration_ms > 0 ? (selfTime / span.duration_ms) * 100 : 100
 

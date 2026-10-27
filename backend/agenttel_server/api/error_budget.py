@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -93,7 +94,8 @@ async def override_freeze(service: str) -> dict:
 
 class WhatIfRequest(BaseModel):
     service: str
-    assumed_error_rate: float = 0.01
+    # A fraction (0.01 = 1 %). Leave it out to model the service's current error rate.
+    assumed_error_rate: float | None = None
 
 
 async def _measured_budgets(service: str, *, availability_only: bool = False):
@@ -126,18 +128,24 @@ async def what_if_scenario(body: WhatIfRequest) -> dict:
         agent._classify_zone(sb.min_budget_remaining, service=body.service)
         if agent else default_zone(sb.min_budget_remaining)
     )
+    current_error_rate = round((1.0 - sb.target) * sb.tightest_burn_rate, 6)
+    assumed = current_error_rate if body.assumed_error_rate is None else body.assumed_error_rate
     result = compute_what_if_scenario(
         current_budget_remaining=sb.min_budget_remaining,
         current_burn_rate=sb.tightest_burn_rate,
-        assumed_error_rate=body.assumed_error_rate,
+        assumed_error_rate=assumed,
         target=sb.target,
     )
+    # No burn means the budget never runs out: null, since JSON has no infinity.
+    for key in ("projected_exhaustion_hours", "projected_exhaustion_days"):
+        if not math.isfinite(result[key]):  # type: ignore[arg-type]
+            result[key] = None
     return {
         "data": {
             "service": body.service,
-            "current_error_rate": round((1.0 - sb.target) * sb.tightest_burn_rate, 6),
+            "current_error_rate": current_error_rate,
             "current_burn_rate": sb.tightest_burn_rate,
-            "assumed_error_rate": body.assumed_error_rate,
+            "assumed_error_rate": assumed,
             "current_budget_remaining": sb.min_budget_remaining,
             "current_zone": current_zone,
             **result,

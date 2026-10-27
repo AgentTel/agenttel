@@ -8,6 +8,7 @@ import { WaterfallChart } from '../components/WaterfallChart'
 import { SpanDetailPanel } from '../components/SpanDetailPanel'
 import type { SpanDetail } from '../components/SpanDetailPanel'
 import type { SpanInfo } from '../api/client'
+import { spanIsError } from '../lib/spans'
 import { ChevronLeft, ArrowRight, Link as LinkIcon } from 'lucide-react'
 
 export function TraceDetail() {
@@ -101,6 +102,7 @@ export function TraceDetail() {
       end_time: span.end_time ?? '',
       duration_ms: span.duration_ms ?? 0,
       status_code: span.status_code ?? 0,
+      is_error: span.is_error,
       status_message: (raw.status_message as string) ?? '',
       attributes: (span.attributes as Record<string, string | number | boolean>) ?? {},
       events: (span.events as SpanDetail['events']) ?? [],
@@ -228,7 +230,7 @@ export function TraceDetail() {
             </thead>
             <tbody>
               {spans.map(span => {
-                const isError = span.status_code === 2
+                const isError = spanIsError(span)
                 const isFE = isFrontendService(span.service_name)
                 return (
                   <tr
@@ -308,7 +310,7 @@ function CallChainFlow({
   )
   // Determine which services have errors
   const errorServices = useMemo(
-    () => new Set(spans.filter(s => s.status_code === 2).map(s => s.service_name)),
+    () => new Set(spans.filter(spanIsError).map(s => s.service_name)),
     [spans],
   )
 
