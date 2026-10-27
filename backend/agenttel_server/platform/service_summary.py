@@ -1,0 +1,300 @@
+"""One summary per service, the same on every page (UX audit, 27 Oct).
+
+The Services list, a service's page, Topology and the Report all read a service
+through here, so they agree on its status and its numbers. Before, each computed
+them its own way: three readings for one service, and a 5-minute snapshot labelled
+as nothing.
+
+    status ─────────▶ the worst of its SLOs' statuses (slo/status.py), "no_slo" without
+                      SLOs; from the saved budgets, never measured on a request
+    status_since ───▶ when the status last changed: recorded by the worker after the SLO
+                      agent saves budgets (record_service_statuses), never on a read
+    numbers ────────▶ one batched sli_window over [from, to) on each service's whole series:
+                      requests ÷ seconds covered, errors ÷ requests (request-weighted, not a
+                      mean of the operations' rates), p50 and p99 from the merged histogram
+    health ─────────▶ the health scorer's score and its weighted components
+    history ────────▶ per slice, the worst of the SLOs' statuses in it (status_history)
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import Counter
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timezone
+
+from agenttel_server.models.service import (
+    SERVICE_STATUSES,
+    HealthComponent,
+    Service,
+    ServiceStatusHistory,
+    ServiceSummary,
+    StatusSlice,
+)
+from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
+from agenttel_server.models.telemetry_store import OperationKey, SliBucket
+from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.health import HealthScore, health_scorer
+from agenttel_server.platform.slo.measure import WARMUP
+from agenttel_server.platform.slo.reads import sli_window, slo_series
+from agenttel_server.platform.slo.status import (
+    latency_slice_status,
+    slice_status,
+    slo_status,
+    worst,
+)
+from agenttel_server.platform.slo.windows import error_ratio
+from agenttel_server.platform.storage import storage
+from agenttel_server.platform.telemetry_store.base import (
+    TelemetryQueryLimitError,
+    TelemetryRequestError,
+    TelemetryStoreUnavailableError,
+)
+from agenttel_server.platform.telemetry_store.series import plan_series, to_utc
+from agenttel_server.platform.time_range import TimeRange
+
+logger = logging.getLogger(__name__)
+
+NO_SLO = "no_slo"
+
+
+# --- status ----------------------------------------------------------------------------------
+
+
+def service_status(slos: Sequence[SloDefinition], budgets: Mapping[str, SloBudget]) -> tuple[str, dict[str, int]]:
+    """A service's status now and its SLOs' counts by status (zeros left out).
+
+    The status is the worst SLO status, or "no_slo" without SLOs. An SLO the SLO agent
+    hasn't measured yet (no saved budget) has no data.
+    """
+    statuses = [slo_status(budgets[slo.id]) if slo.id in budgets else "no_data" for slo in slos]
+    return worst(statuses) or NO_SLO, dict(Counter(statuses))
+
+
+async def service_statuses(names: Iterable[str]) -> dict[str, tuple[str, dict[str, int]]]:
+    """``service_status`` for each named service, from the saved SLOs and budgets (two reads)."""
+    by_service: dict[str, list[SloDefinition]] = {}
+    for slo in await storage.list_slos():
+        by_service.setdefault(slo.service_name, []).append(slo)
+    budgets = await storage.get_all_slo_budgets()
+    return {name: service_status(by_service.get(name, []), budgets) for name in names}
+
+
+async def record_service_statuses(now: datetime | None = None) -> list[str]:
+    """Record every service's status for the current tenant; returns those that changed.
+
+    The worker's step after the SLO agent saves budgets. ``status_since`` moves only when
+    a service's status changes. API reads never call this.
+    """
+    services = await storage.list_services()
+    statuses = await service_statuses(s.name for s in services)
+    return await storage.record_service_statuses(
+        {name: status for name, (status, _) in statuses.items()}, now or datetime.now(timezone.utc),
+    )
+
+
+# --- numbers -----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Traffic:
+    """A service's requests, errors and latency over a range."""
+
+    requests_per_second: float | None
+    error_rate: float | None
+    p50_ms: float | None
+    p99_ms: float | None
+
+
+QUIET = Traffic(requests_per_second=0.0, error_rate=None, p50_ms=None, p99_ms=None)
+UNKNOWN = Traffic(requests_per_second=None, error_rate=None, p50_ms=None, p99_ms=None)
+
+
+def traffic(bucket: SliBucket | None, end: datetime) -> Traffic:
+    """The numbers from a service's window bucket.
+
+    The bucket covers [bucket.start, end): the range's start floored to the store's
+    resolution, or later when the store's history starts inside the range, so the
+    request rate is over the time it actually covers. No requests: a rate of 0 and
+    no error rate or percentiles (never 0).
+    """
+    if bucket is None or bucket.total <= 0:
+        return QUIET
+    seconds = (end - bucket.start).total_seconds()
+    return Traffic(
+        # Not rounded: a request a day is a tiny rate, not none.
+        requests_per_second=bucket.total / seconds if seconds > 0 else 0.0,
+        error_rate=error_ratio(bucket),
+        p50_ms=round(bucket.latency_p50_ms, 2) if bucket.latency_p50_ms is not None else None,
+        p99_ms=round(bucket.latency_p99_ms, 2) if bucket.latency_p99_ms is not None else None,
+    )
+
+
+async def services_traffic(tenant_id: str, names: Sequence[str], start: datetime, end: datetime) -> dict[str, Traffic]:
+    """Each service's numbers over [start, end), in one batched read of whole-service series.
+
+    When the store can't answer, every number is None (unknown), never 0.
+    """
+    if not names:
+        return {}
+    if end <= start:
+        return dict.fromkeys(names, QUIET)
+    keys = [OperationKey(name, None) for name in names]
+    try:
+        window = await sli_window(tenant_id, keys, start, end, with_p50=True)
+    except (TelemetryStoreUnavailableError, TelemetryQueryLimitError, TelemetryRequestError):
+        logger.warning("Telemetry store can't answer: service numbers unknown for this read", exc_info=True)
+        return dict.fromkeys(names, UNKNOWN)
+    return {key.service_name: traffic(window.get(key), end) for key in keys}
+
+
+# --- the summary -------------------------------------------------------------------------------
+
+
+def health_components(score: HealthScore) -> dict[str, HealthComponent]:
+    return {name: HealthComponent(score=c.score, weight=c.weight) for name, c in score.components.items()}
+
+
+async def summarize_services(
+    services: Sequence[Service],
+    time_range: TimeRange,
+    *,
+    scores: Mapping[str, HealthScore] | None = None,
+    now: datetime | None = None,
+) -> dict[str, ServiceSummary]:
+    """Every given service's summary over the range, keyed by name.
+
+    ``scores``: health scores already computed for these services (the scorer runs per
+    service otherwise). A range ending after ``now`` is read up to now.
+    """
+    if not services:
+        return {}
+    now = now or datetime.now(timezone.utc)
+    names = [s.name for s in services]
+    end = min(time_range.end, now)
+    statuses = await service_statuses(names)
+    pending = Counter(p.service_name for p in await storage.list_slo_proposals("pending"))
+    numbers = await services_traffic(get_tenant_id(), names, time_range.start, end)
+
+    summaries: dict[str, ServiceSummary] = {}
+    for svc in services:
+        status, counts = statuses[svc.name]
+        score = scores.get(svc.name) if scores is not None else None
+        if score is None:
+            score = await health_scorer.compute_score(svc.name)
+        found = numbers[svc.name]
+        summaries[svc.name] = ServiceSummary(
+            name=svc.name,
+            status=status,
+            # Recorded by the worker; until it records this status, when it began is unknown.
+            status_since=svc.status_since if svc.status == status else None,
+            from_=time_range.start,
+            to=end,
+            window=time_range.window,
+            requests_per_second=found.requests_per_second,
+            error_rate=found.error_rate,
+            p50_ms=found.p50_ms,
+            p99_ms=found.p99_ms,
+            health_score=score.overall_score,
+            health_components=health_components(score),
+            slo_counts=counts,
+            pending_proposals=pending.get(svc.name, 0),
+            last_seen=svc.last_seen,
+        )
+    return summaries
+
+
+# --- status history ----------------------------------------------------------------------------
+
+
+def _history_start(service: Service, budget: SloBudget | None) -> datetime | None:
+    """When an SLO's history begins: the later of the service's first sighting and the
+    store's coverage (as measure.py has it), or None when neither is known."""
+    starts = [to_utc(t) for t in (service.first_seen, budget.covered_from if budget else None) if t is not None]
+    return max(starts) if starts else None
+
+
+def slo_slice_status(
+    slo: SloDefinition, bucket: SliBucket, start: datetime, end: datetime, warm_until: datetime | None,
+) -> str | None:
+    """One SLO's status over the slice [start, end), or None when the SLO didn't exist yet."""
+    if to_utc(slo.created_at) >= end:
+        return None
+    if slo.slo_type == SloType.LATENCY:
+        status = latency_slice_status(bucket.latency_p99_ms, slo.target)
+    else:
+        status = slice_status(bucket, slo.target)
+    if status != "no_data" and warm_until is not None and start < warm_until:
+        return "warming_up"
+    return status
+
+
+def _summary(segments: Sequence[StatusSlice], seconds: float) -> dict[str, float]:
+    spent = dict.fromkeys(SERVICE_STATUSES, 0.0)
+    for seg in segments:
+        spent[seg.status] += (seg.end - seg.start).total_seconds()
+    return {f"{status}_pct": round(100.0 * spent[status] / seconds, 1) if seconds > 0 else 0.0
+            for status in SERVICE_STATUSES}
+
+
+async def status_history(service: Service, time_range: TimeRange, slices: int) -> ServiceStatusHistory:
+    """A service's status over the range in about ``slices`` slices, and the time in each status.
+
+    Slices are the store's SLI buckets: the range ÷ ``slices``, rounded up to whole minutes
+    (whole hours for a range starting over 7 days ago) and aligned to multiples of itself,
+    so there are ``slices`` or ``slices`` + 1 of them, the first and last clipped to the
+    range; a range too short for that many minutes gets one slice per minute.
+
+        per SLO and slice ──▶ its burn (availability) or p99 against the target (latency)
+                              ──▶ slice_status / latency_slice_status
+                              warming_up in its first 24 h, skipped before it was created
+        per slice ─────────▶ the worst of them, or no_slo before the first SLO existed
+
+    One batched SLI read for all the service's SLOs. Raises TelemetryStoreUnavailableError
+    (or TelemetryQueryLimitError) when the store can't answer.
+    """
+    start, end = time_range.start, time_range.end
+    step = (end - start) / slices
+    slos = await storage.list_slos(service.name)
+    if slos:
+        series = await slo_series(get_tenant_id(), slos, start, end, step)
+        budgets = await storage.get_all_slo_budgets()
+    else:
+        series, budgets = {}, {}
+    any_series = next(iter(series.values()), None)
+    if any_series is not None:
+        bucket_starts = [b.start for b in any_series.buckets]
+        step = any_series.step
+    else:
+        plan = plan_series(start, end, step)
+        bucket_starts, step = plan.bucket_starts(), plan.step
+
+    warm_until: dict[str, datetime | None] = {}
+    for slo in slos:
+        begin = _history_start(service, budgets.get(slo.id))
+        warm_until[slo.id] = begin + WARMUP if begin is not None else None
+    buckets = {slo_id: {b.start: b for b in found.buckets} for slo_id, found in series.items()}
+    segments: list[StatusSlice] = []
+    for bucket_start in bucket_starts:
+        seg_start, seg_end = max(bucket_start, start), min(bucket_start + step, end)
+        if seg_end <= seg_start:
+            continue
+        statuses = []
+        for slo in slos:
+            bucket = buckets.get(slo.id, {}).get(bucket_start)
+            if bucket is None:
+                continue
+            status = slo_slice_status(slo, bucket, seg_start, seg_end, warm_until[slo.id])
+            if status is not None:
+                statuses.append(status)
+        segments.append(StatusSlice(start=seg_start, end=seg_end, status=worst(statuses) or NO_SLO))
+
+    return ServiceStatusHistory(
+        service_name=service.name,
+        from_=start,
+        to=end,
+        segments=segments,
+        summary=_summary(segments, (end - start).total_seconds()),
+    )
+
