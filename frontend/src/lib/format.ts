@@ -22,8 +22,37 @@ export function localInputToIso(value: string): string | null {
 /** An SLO target as people read it: "99.90%" for availability, "300 ms" for latency. */
 export function formatSloTarget(sloType: string, target: number): string {
   if (sloType === 'availability') return `${(target * 100).toFixed(2)}%`
-  // Latency thresholds read better as whole milliseconds.
-  return `${target % 1 === 0 ? target.toFixed(0) : target.toFixed(1)} ms`
+  // A target is shown as set (a user may pick 12.5 ms); at most 2 decimals.
+  return `${Number(target.toFixed(2))} ms`
+}
+
+/** A measured SLI value (a baseline, the current SLI) in its SLO's unit: "99.93%", "0.3 ms". */
+export function formatSloValue(sloType: string, value: number): string {
+  if (sloType === 'availability') return `${(value * 100).toFixed(2)}%`
+  return formatMs(value)
+}
+
+/**
+ * A latency as people read it: "0.33 ms", "2.4 ms", "633 ms", "1.7 s"; a dash
+ * when there's no value. The steps match the SLO agent's targets (whole ms from
+ * 10 ms, 0.1 ms from 1 ms, 0.01 ms below), so a target and its baseline agree.
+ */
+export function formatMs(ms: number | null | undefined): string {
+  if (ms == null || !Number.isFinite(ms) || ms < 0) return '—'
+  if (ms === 0) return '0 ms'
+  if (ms < 0.01) return '<0.01 ms'
+  if (ms >= 999.5) return `${Number((ms / 1000).toFixed(ms >= 9_950 ? 0 : 1))} s`
+  const digits = ms >= 10 ? 0 : ms >= 1 ? 1 : 2
+  return `${Number(ms.toFixed(digits))} ms`
+}
+
+/** A span of hours as people read it: "45 min", "18 h", "7 d 12 h". */
+export function formatHours(hours: number): string {
+  if (hours < 1) return `${Math.max(1, Math.round(hours * 60))} min`
+  if (hours < 48) return `${Math.round(hours)} h`
+  const days = Math.floor(hours / 24)
+  const rest = Math.round(hours - days * 24)
+  return rest > 0 ? `${days} d ${rest} h` : `${days} d`
 }
 
 /** Absolute timestamp: "Mar 24, 2:15 PM" */

@@ -1,6 +1,7 @@
 import { useMemo } from 'react'
 import { Target, Check } from 'lucide-react'
 import { AgentCard } from './AgentCard'
+import type { HomeBudget } from '../../extensions/types'
 import { cn } from '../../lib/utils'
 import type { AgentInfo, SloInfo, ServiceInfo } from '../../api/client'
 
@@ -8,7 +9,7 @@ export interface SloAgentCardProps {
   agent: AgentInfo
   slos: SloInfo[]
   services: ServiceInfo[]
-  budgets?: Array<{ slo_id: string; remaining_pct: number; burn_rate: number }>
+  budgets?: HomeBudget[]
   pendingProposals?: number
   sparklineData?: number[]
 }
@@ -23,13 +24,15 @@ export function SloAgentCard({ agent, slos, services, budgets = [], pendingPropo
   const fullCoverage = coveragePct === 100 && totalServices > 0
 
   // Derive card state from budget burn rates
+  // Warming-up budgets have no zone yet, so they never raise the card's state.
+  const zoned = useMemo(() => budgets.filter(b => !b.warming_up), [budgets])
   const dangerCount = useMemo(
-    () => budgets.filter(b => b.remaining_pct < 15 || b.burn_rate > 1.5).length,
-    [budgets],
+    () => zoned.filter(b => b.remaining_pct < 15 || b.burn_rate > 1.5).length,
+    [zoned],
   )
   const tightCount = useMemo(
-    () => budgets.filter(b => b.remaining_pct >= 15 && b.remaining_pct < 50 && b.burn_rate <= 1.5).length,
-    [budgets],
+    () => zoned.filter(b => b.remaining_pct >= 15 && b.remaining_pct < 50 && b.burn_rate <= 1.5).length,
+    [zoned],
   )
 
   let cardState: 'normal' | 'alert' | 'combat' = 'normal'
