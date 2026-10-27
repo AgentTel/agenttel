@@ -10,9 +10,11 @@ import asyncio
 import enum
 import logging
 import random
+import re
 import time
 from dataclasses import dataclass
 
+from agenttel_server.models.llm_status import FAILURE_MESSAGES, LlmFailureReason
 from agenttel_server.platform.llm.base import LLMProvider, LLMRefusalError, LLMResponse
 
 logger = logging.getLogger(__name__)
@@ -275,6 +277,7 @@ class ResilientLLMProvider(LLMProvider):
                 self._metrics.total_latency_ms += elapsed_ms
                 self._metrics.total_input_tokens += response.usage.get("input_tokens", 0)
                 self._metrics.total_output_tokens += response.usage.get("output_tokens", 0)
+                _note_success(ks)
 
                 # Record usage to DB (fire-and-forget)
                 try:
@@ -360,6 +363,7 @@ class ResilientLLMProvider(LLMProvider):
                 self._metrics.total_latency_ms += elapsed_ms
                 self._metrics.total_input_tokens += response.usage.get("input_tokens", 0)
                 self._metrics.total_output_tokens += response.usage.get("output_tokens", 0)
+                _note_success(ks)
                 return response
             except Exception as fallback_exc:
                 logger.error("Fallback LLM provider also failed: %s", fallback_exc)
@@ -371,8 +375,10 @@ class ResilientLLMProvider(LLMProvider):
         self._metrics.failed_calls += 1
         self._metrics.total_latency_ms += elapsed_ms
 
+        # The provider's own error text goes to the log only; the killswitch,
+        # the API and the raised error carry a reason code and a plain sentence.
         exc_detail = f"{type(last_exception).__name__}: {last_exception}" if last_exception else "unknown"
-        reason = f"All LLM providers exhausted: {exc_detail}"
+        reason_code, message = classify_llm_error(last_exception)
 
         # Only trip the killswitch if this provider is still current.
         # A stale provider (from before a config update) must NOT re-disable
@@ -383,22 +389,141 @@ class ResilientLLMProvider(LLMProvider):
             try:
                 # Set the flag synchronously so subsequent calls fail instantly,
                 # then persist to DB and broadcast WS event asynchronously.
-                ks._disabled = True
-                ks._reason = reason
-                from datetime import datetime, timezone
-                ks._disabled_at = datetime.now(timezone.utc)
+                ks.trip(reason_code, message)
                 logger.error(
-                    "LLM killswitch ACTIVATED — agents are running on heuristics only: %s",
-                    reason,
+                    "LLM killswitch ACTIVATED (%s) — agents are running on heuristics only: %s",
+                    reason_code,
+                    exc_detail,
                 )
-                asyncio.get_event_loop().create_task(ks._persist_and_broadcast(reason))
+                asyncio.get_event_loop().create_task(ks._persist_and_broadcast(message))
             except Exception:
                 pass  # best-effort killswitch activation
         else:
             logger.info("Stale provider (gen %d != %d) — NOT tripping killswitch",
                         self._generation, get_provider_generation())
 
-        raise RuntimeError(reason) from last_exception
+        raise RuntimeError(f"All LLM providers exhausted: {message}") from last_exception
+
+
+def _note_success(ks) -> None:
+    """A provider answered: record when (in memory) and end any outage. Never raises."""
+    try:
+        from agenttel_server.platform.llm.usage_tracker import note_llm_success
+
+        note_llm_success()
+        ks.note_success()
+    except Exception:
+        logger.debug("Could not record the LLM success", exc_info=True)
+
+
+# ---------------------------------------------------------------------------
+# Failure classification
+# ---------------------------------------------------------------------------
+
+_QUOTA_HINTS = (
+    "insufficient_quota", "quota", "billing", "credit balance", "payment required", "out of credits",
+)
+_INVALID_KEY_HINTS = (
+    "invalid api key", "invalid x-api-key", "invalid_api_key", "incorrect api key",
+    "api key not valid", "api_key_invalid", "authentication", "unauthorized", "unauthenticated",
+)
+_RATE_LIMIT_HINTS = ("rate limit", "rate_limit", "ratelimit", "too many requests")
+_TIMEOUT_HINTS = ("timed out", "timeout")
+_UNREACHABLE_HINTS = (
+    "connection error", "connection refused", "connecterror", "name or service not known",
+    "nodename nor servname", "network is unreachable", "failed to establish", "no route to host",
+)
+# "Error code: 401", "status 429", "status_code=402": SDKs that wrap a response put it in the text.
+_STATUS_IN_TEXT = re.compile(r"(?:error code|status(?:[ _]code)?)\W{0,3}([1-5]\d\d)\b")
+
+
+def classify_llm_error(exc: BaseException | None) -> tuple[str, str]:
+    """Map a provider failure to ``(reason code, plain sentence)``.
+
+    Reason codes are the ``LlmFailureReason`` values: ``invalid_key`` (401/403),
+    ``quota`` (402, or quota/billing in the error), ``rate_limited`` (429),
+    ``unreachable`` (connection errors), ``timeout``, and ``other``. The
+    sentence is what users see; the exception's own text never leaves the log.
+    Works on any SDK's errors without importing one: it reads the status code
+    the way ``_is_auth_error`` does, and follows wrapped causes.
+    """
+    reason = LlmFailureReason.OTHER
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen and len(seen) < 6:
+        seen.add(id(current))
+        reason = _classify_one(current)
+        if reason is not LlmFailureReason.OTHER:
+            break
+        current = current.__cause__ or current.__context__
+    return reason.value, FAILURE_MESSAGES[reason]
+
+
+def _classify_one(exc: BaseException) -> LlmFailureReason:
+    text = _error_text(exc)
+    status = _status_code(exc, text)
+    if status in (401, 403):
+        return LlmFailureReason.INVALID_KEY
+    if status == 402 or _mentions(text, _QUOTA_HINTS):
+        return LlmFailureReason.QUOTA
+    if status == 429:
+        return LlmFailureReason.RATE_LIMITED
+    if _is_timeout(exc):
+        return LlmFailureReason.TIMEOUT
+    if _is_connection_error(exc):
+        return LlmFailureReason.UNREACHABLE
+    # Some providers answer a bad key with 400 (Gemini: "API key not valid").
+    if status in (None, 400) and _mentions(text, _INVALID_KEY_HINTS):
+        return LlmFailureReason.INVALID_KEY
+    if status is None:
+        if _mentions(text, _RATE_LIMIT_HINTS):
+            return LlmFailureReason.RATE_LIMITED
+        if _mentions(text, _TIMEOUT_HINTS):
+            return LlmFailureReason.TIMEOUT
+        if _mentions(text, _UNREACHABLE_HINTS):
+            return LlmFailureReason.UNREACHABLE
+    return LlmFailureReason.OTHER
+
+
+def _status_code(exc: BaseException, text: str) -> int | None:
+    """The HTTP status an SDK error carries (``status_code``, Gemini's ``code``, ``response``)."""
+    candidates = [getattr(exc, name, None) for name in ("status_code", "code", "status", "http_status")]
+    candidates.append(getattr(getattr(exc, "response", None), "status_code", None))
+    for value in candidates:
+        if isinstance(value, int) and not isinstance(value, bool) and 100 <= value <= 599:
+            return value
+    match = _STATUS_IN_TEXT.search(text)
+    return int(match.group(1)) if match else None
+
+
+def _error_text(exc: BaseException) -> str:
+    parts = [type(exc).__name__, str(exc)]
+    for name in ("code", "status", "type"):  # e.g. OpenAI's code "insufficient_quota"
+        value = getattr(exc, name, None)
+        if isinstance(value, str):
+            parts.append(value)
+    return " ".join(parts).lower()
+
+
+def _mentions(text: str, hints: tuple[str, ...]) -> bool:
+    return any(hint in text for hint in hints)
+
+
+def _class_names(exc: BaseException) -> list[str]:
+    return [cls.__name__ for cls in type(exc).__mro__]
+
+
+def _is_timeout(exc: BaseException) -> bool:
+    # asyncio.wait_for raises TimeoutError; SDKs raise APITimeoutError, httpx ReadTimeout.
+    return isinstance(exc, TimeoutError) or any("Timeout" in name for name in _class_names(exc))
+
+
+def _is_connection_error(exc: BaseException) -> bool:
+    if isinstance(exc, ConnectionError):
+        return True
+    return any(
+        "Connect" in name or name in ("NetworkError", "gaierror") for name in _class_names(exc)
+    )
 
 
 def _is_auth_error(exc: Exception) -> bool:

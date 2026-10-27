@@ -18,6 +18,7 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.platform.context import set_tenant_id
+from agenttel_server.platform.dispatchers.base import DeliveryOutcome
 from agenttel_server.platform.notifications import inbox_severity, notification_service
 
 
@@ -133,21 +134,21 @@ async def _webhook_channel() -> NotificationChannel:
 async def test_the_channel_test_reports_delivery(client):
     channel = await _webhook_channel()
     with patch.object(
-        notification_service._dispatchers["webhook"], "dispatch_with_retry",
-        new_callable=AsyncMock, return_value=True,
-    ) as dispatch:
+        notification_service._dispatchers["webhook"], "deliver",
+        new_callable=AsyncMock, return_value=DeliveryOutcome(delivered=True, status_code=200),
+    ) as deliver:
         data = (await client.post(f"/api/notifications/channels/{channel.id}/test")).json()["data"]
 
-    assert data == {"success": True, "channel_id": channel.id}
-    dispatch.assert_awaited_once()
+    assert data == {"delivered": True, "message": "Delivered to example.com", "channel_id": channel.id}
+    deliver.assert_awaited_once()
 
 
 async def test_the_channel_test_reports_a_failed_delivery(client):
     channel = await _webhook_channel()
     with patch.object(
-        notification_service._dispatchers["webhook"], "dispatch_with_retry",
-        new_callable=AsyncMock, return_value=False,
+        notification_service._dispatchers["webhook"], "deliver",
+        new_callable=AsyncMock, return_value=DeliveryOutcome(delivered=False, problem="error"),
     ):
         data = (await client.post(f"/api/notifications/channels/{channel.id}/test")).json()["data"]
 
-    assert data["success"] is False and data["error"]
+    assert data["delivered"] is False and data["message"] == "The test message didn't reach example.com"

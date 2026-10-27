@@ -18,6 +18,7 @@ from agenttel_server.auth.models import UserResponse
 from agenttel_server.data.storage import storage
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
+from agenttel_server.platform.channel_secrets import mask_config, merge_config_update
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +34,22 @@ class CreateChannelBody(BaseModel):
     channel_type: str  # "slack", "email", "webhook", "in_app"
     enabled: bool = True
     config: dict = Field(default_factory=dict)
+
+
+class UpdateChannelBody(BaseModel):
+    """Fields to change. Omitted config fields, and secrets sent back masked, keep their stored values."""
+
+    enabled: bool | None = None
+    config: dict | None = None
+
+
+def channel_view(channel: NotificationChannel) -> dict:
+    """A channel as the API returns it: secrets masked, never the stored values."""
+    data = channel.model_dump(exclude={"config"})
+    masked = mask_config(channel.config)
+    data["config_display"] = masked
+    data["config"] = masked  # deprecated alias: older clients read config
+    return data
 
 
 # ------------------------------------------------------------------
@@ -62,7 +79,7 @@ async def list_channels(
         sort_order=pagination.sort_order,
     )
     return PaginatedResponse(
-        data=[ch.model_dump() for ch in channels],
+        data=[channel_view(ch) for ch in channels],
         meta=PaginationMeta(
             total=total,
             limit=pagination.limit,
@@ -86,7 +103,42 @@ async def create_channel(body: CreateChannelBody) -> dict:
         config=body.config,
     )
     await storage.save_channel(channel)
-    return {"data": channel.model_dump()}
+    return {"data": channel_view(channel)}
+
+
+@router.get(
+    "/channels/{channel_id}",
+    response_model=NotificationChannelEnvelope,
+    summary="Get a notification channel",
+    description="One channel, with secrets masked in config_display.",
+)
+async def get_channel(channel_id: str) -> dict:
+    channel = await storage.get_channel(channel_id)
+    if channel is None:
+        raise HTTPException(status_code=404, detail=f"Channel {channel_id} not found")
+    return {"data": channel_view(channel)}
+
+
+@router.patch(
+    "/channels/{channel_id}",
+    response_model=NotificationChannelEnvelope,
+    summary="Update a notification channel",
+    description="Turn a channel on or off, or change its config. Config fields left out, "
+    "and secrets sent back exactly as config_display shows them, keep their stored values.",
+)
+async def update_channel(channel_id: str, body: UpdateChannelBody) -> dict:
+    channel = await storage.get_channel(channel_id)
+    if channel is None:
+        raise HTTPException(status_code=404, detail=f"Channel {channel_id} not found")
+    changes: dict = {}
+    if body.enabled is not None:
+        changes["enabled"] = body.enabled
+    if body.config is not None:
+        changes["config"] = merge_config_update(channel.config, body.config)
+    if changes:
+        channel = channel.model_copy(update=changes)
+        await storage.save_channel(channel)
+    return {"data": channel_view(channel)}
 
 
 @router.delete(
@@ -110,29 +162,27 @@ async def delete_channel(channel_id: str) -> dict:
 @router.post(
     "/channels/{channel_id}/test",
     summary="Send a test notification",
-    description="Send a test message through the specified notification channel "
-    "to verify configuration.",
+    description="Send one test message through the channel. Answers "
+    "``{delivered, message}``: whether it arrived and, in plain words, what happened "
+    "(\"Delivered to #reliability\", \"Slack said the webhook is gone (404)\"). "
+    "Never the receiver's response body or the channel's URL.",
     response_model=dict,
 )
 async def test_channel(channel_id: str) -> dict:
-    channels = await storage.list_channels(limit=1000, offset=0)
-    target = next((ch for ch in channels if ch.id == channel_id), None)
+    target = await storage.get_channel(channel_id)
     if target is None:
         raise HTTPException(status_code=404, detail=f"Channel {channel_id} not found")
 
     from agenttel_server.platform.notifications import notification_service
 
     try:
-        delivered = await notification_service.test_channel(target)
-    except Exception as exc:
+        result = await notification_service.test_channel(target)
+    except Exception:
         logger.warning("Test notification through channel %s failed", channel_id, exc_info=True)
-        return {"data": {"success": False, "channel_id": channel_id, "error": str(exc)}, "error": None}
-    if not delivered:
-        return {
-            "data": {"success": False, "channel_id": channel_id, "error": "The channel didn't accept the message"},
-            "error": None,
-        }
-    return {"data": {"success": True, "channel_id": channel_id}, "error": None}
+        data = {"delivered": False, "message": "The test message wasn't sent: AgentTel hit an error"}
+    else:
+        data = {"delivered": result.delivered, "message": result.message}
+    return {"data": {**data, "channel_id": channel_id}, "error": None}
 
 
 # ------------------------------------------------------------------

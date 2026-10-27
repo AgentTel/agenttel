@@ -42,6 +42,11 @@ export interface LlmUsageSummary {
   avg_latency_ms: number
   successful_calls: number
   failed_calls: number
+  /** Percent (0-100) of the calls that succeeded; null with no calls. */
+  success_rate?: number | null
+  /** Calls and cost from the 1st of this month, UTC. */
+  month_to_date_calls?: number
+  month_to_date_cost_usd?: number
 }
 
 export interface LlmUsageByAgent {

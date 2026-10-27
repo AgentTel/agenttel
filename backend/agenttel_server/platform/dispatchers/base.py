@@ -5,10 +5,23 @@ from __future__ import annotations
 import asyncio
 import logging
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
+from typing import Literal
 
 from agenttel_server.models.notification import NotificationChannel
 
 logger = logging.getLogger(__name__)
+
+DeliveryProblem = Literal["no_target", "http", "timeout", "unreachable", "error"]
+
+
+@dataclass(frozen=True)
+class DeliveryOutcome:
+    """What one delivery attempt did, without the response body or the target URL."""
+
+    delivered: bool
+    status_code: int | None = None  # the receiver's HTTP status, when it answered
+    problem: DeliveryProblem | None = None  # why it wasn't delivered
 
 
 class BaseDispatcher(ABC):
@@ -23,6 +36,18 @@ class BaseDispatcher(ABC):
         body: str,
     ) -> bool:
         """Send a notification. Returns True on success, False on failure."""
+
+    async def deliver(
+        self,
+        channel: NotificationChannel,
+        recipient: str,
+        subject: str,
+        body: str,
+    ) -> DeliveryOutcome:
+        """One attempt, saying what happened. HTTP dispatchers report the status they got."""
+        if await self.dispatch(channel, recipient, subject, body):
+            return DeliveryOutcome(delivered=True)
+        return DeliveryOutcome(delivered=False, problem="error")
 
     async def dispatch_with_retry(
         self,

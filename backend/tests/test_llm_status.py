@@ -1,0 +1,369 @@
+"""The LLM status in Settings: on, rules only, or paused with a reason (UX audit E9, E10).
+
+    provider error ──▶ classify_llm_error ──▶ (reason code, plain sentence)
+                                                   │
+                       killswitch.trip(code, sentence) ──▶ llm_killswitch row
+                                                   │
+    GET /api/settings/llm ── status() (no probe) ──┴──▶ {status: {mode, reason, message, ...}}
+
+The provider's own error text is logged, never returned.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from unittest.mock import AsyncMock
+
+import httpx
+import pytest
+
+from agenttel_server.config import settings
+from agenttel_server.data.storage import storage
+from agenttel_server.models.llm_status import FAILURE_MESSAGES, LlmFailureReason
+from agenttel_server.platform.llm import base as llm_base
+from agenttel_server.platform.llm import usage_tracker
+from agenttel_server.platform.llm.base import LLMResponse
+from agenttel_server.platform.llm.killswitch import LLMKillswitch, get_killswitch
+from agenttel_server.platform.llm.resilience import (
+    ResilienceConfig,
+    ResilientLLMProvider,
+    classify_llm_error,
+)
+
+# What a provider might put in its error: it must never reach an API response.
+RAW_PROVIDER_TEXT = "invalid x-api-key sk-ant-raw-leak-7f3e request_id=req_011CRAWTEXT"
+
+
+class _ProviderError(Exception):
+    """An SDK error carrying an HTTP status, the way anthropic/openai errors do."""
+
+    def __init__(self, message: str = RAW_PROVIDER_TEXT, status_code: int | None = None, code: object = None):
+        super().__init__(message)
+        self.status_code = status_code
+        if code is not None:
+            self.code = code
+
+
+def _fast_config() -> ResilienceConfig:
+    return ResilienceConfig(
+        max_retries=1, base_delay=0.001, max_delay=0.01, timeout_seconds=5.0,
+        circuit_breaker_threshold=3, circuit_breaker_reset_seconds=0.05,
+    )
+
+
+def _failing_provider(exc: Exception) -> AsyncMock:
+    provider = AsyncMock()
+    provider.complete = AsyncMock(side_effect=exc)
+    provider.analyze = AsyncMock(side_effect=exc)
+    return provider
+
+
+@pytest.fixture
+def llm_key(monkeypatch):
+    """An LLM key is configured (a placeholder: nothing here calls a real provider)."""
+    monkeypatch.setattr(settings, "llm_api_key", "test-placeholder-key")
+    monkeypatch.setattr(settings, "llm_provider", "anthropic")
+    monkeypatch.setattr(settings, "llm_model", "")
+    monkeypatch.setattr(llm_base, "_provider", None)
+    monkeypatch.setattr(llm_base, "_provider_generation", llm_base._provider_generation)
+
+
+async def _trip_with_raw_error(status_code: int = 401) -> None:
+    resilient = ResilientLLMProvider(
+        _failing_provider(_ProviderError(status_code=status_code)), config=_fast_config(),
+        generation=llm_base.get_provider_generation(),
+    )
+    with pytest.raises(RuntimeError) as raised:
+        await resilient.complete("sys", "hello")
+    assert RAW_PROVIDER_TEXT not in str(raised.value)
+    await asyncio.sleep(0)  # let the persist task start
+
+
+def _when(value: str | None) -> datetime | None:
+    return datetime.fromisoformat(value.replace("Z", "+00:00")) if value else None
+
+
+# ---------------------------------------------------------------------------
+# classify_llm_error
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("exc", "reason"), [
+    (_ProviderError("Unauthorized", status_code=401), "invalid_key"),
+    (_ProviderError("Forbidden", status_code=403), "invalid_key"),
+    (_ProviderError("Bad key", code=401), "invalid_key"),  # Google GenAI puts the status in .code
+    (_ProviderError("API key not valid. Please pass a valid API key.", code=400), "invalid_key"),
+    (_ProviderError("Payment required", status_code=402), "quota"),
+    (_ProviderError("You exceeded your current quota, check your plan and billing details",
+                    status_code=429, code="insufficient_quota"), "quota"),
+    (_ProviderError("Your credit balance is too low to access the API", status_code=400), "quota"),
+    (_ProviderError("Too many requests", status_code=429), "rate_limited"),
+    (httpx.ConnectError("[Errno 61] Connection refused"), "unreachable"),
+    (ConnectionRefusedError(), "unreachable"),
+    (asyncio.TimeoutError(), "timeout"),
+    (httpx.ReadTimeout("read timed out"), "timeout"),
+    (_ProviderError("Internal server error", status_code=500), "other"),
+    (ValueError("unexpected response shape"), "other"),
+    (None, "other"),
+])
+def test_classify_llm_error(exc, reason):
+    code, message = classify_llm_error(exc)
+    assert code == reason
+    assert message == FAILURE_MESSAGES[LlmFailureReason(reason)]
+
+
+def test_classify_reads_the_status_through_a_wrapped_error():
+    try:
+        try:
+            raise _ProviderError("Rate limited", status_code=429)
+        except _ProviderError as inner:
+            raise RuntimeError("provider call failed") from inner
+    except RuntimeError as outer:
+        assert classify_llm_error(outer)[0] == "rate_limited"
+
+
+def test_classify_reads_a_status_from_the_text_of_an_old_reason():
+    old = "All LLM providers exhausted: AuthenticationError: Error code: 401 - {'type': 'authentication_error'}"
+    assert classify_llm_error(RuntimeError(old))[0] == "invalid_key"
+
+
+def test_every_message_is_one_plain_sentence():
+    assert set(FAILURE_MESSAGES) == set(LlmFailureReason)
+    for message in FAILURE_MESSAGES.values():
+        assert message and "\n" not in message and not message.endswith(".")
+
+
+# ---------------------------------------------------------------------------
+# The killswitch keeps a code and a sentence, never the raw text
+# ---------------------------------------------------------------------------
+
+
+async def test_a_trip_stores_the_reason_code_and_the_plain_message(llm_key):
+    await _trip_with_raw_error(status_code=429)
+
+    ks = get_killswitch()
+    state = ks.status()
+    assert state["disabled"] is True
+    assert state["reason_code"] == "rate_limited"
+    assert state["reason"] == "Too many requests: the provider is rate limiting"
+    assert _when(state["next_try_at"]) - _when(state["last_try_at"]) == timedelta(seconds=ks.COOLDOWN_SECONDS)
+    assert RAW_PROVIDER_TEXT not in str(state)
+
+
+def test_a_failed_probe_keeps_when_the_outage_started():
+    ks = LLMKillswitch()
+    ks.trip("quota", FAILURE_MESSAGES[LlmFailureReason.QUOTA])
+    started = ks.first_failed_at
+    ks._disabled_at = datetime.now(timezone.utc) - timedelta(seconds=ks.COOLDOWN_SECONDS + 1)
+
+    assert ks.is_disabled is False  # the cooldown hands out one probe
+    ks.trip("quota", FAILURE_MESSAGES[LlmFailureReason.QUOTA])  # the probe failed too
+
+    assert ks.first_failed_at == started
+    assert ks.last_try_at > started
+
+
+def test_a_successful_call_ends_the_outage():
+    ks = LLMKillswitch()
+    ks.trip("timeout", FAILURE_MESSAGES[LlmFailureReason.TIMEOUT])
+    ks._disabled_at = datetime.now(timezone.utc) - timedelta(seconds=ks.COOLDOWN_SECONDS + 1)
+    assert ks.is_disabled is False
+
+    ks.note_success()  # no running loop here, so nothing is persisted
+    ks.trip("timeout", FAILURE_MESSAGES[LlmFailureReason.TIMEOUT])
+
+    assert ks.first_failed_at == ks.last_try_at  # a new outage
+
+
+async def test_the_reason_code_and_outage_start_survive_a_restart():
+    ks = LLMKillswitch()
+    ks.trip("invalid_key", FAILURE_MESSAGES[LlmFailureReason.INVALID_KEY])
+    await ks._persist_to_db()
+    try:
+        restored = LLMKillswitch()
+        await restored.load_from_db(storage.db)
+        assert restored.status()["disabled"] is True
+        assert restored.reason_code == "invalid_key"
+        assert restored.reason == "The provider rejected the API key"
+        assert restored.first_failed_at == ks.first_failed_at
+        assert restored.last_try_at == ks.last_try_at
+    finally:
+        await LLMKillswitch()._persist_to_db()  # writes the cleared state back
+
+
+async def test_a_reason_saved_before_reason_codes_is_shown_as_a_plain_sentence():
+    old = f"All LLM providers exhausted: AuthenticationError: Error code: 401 - {RAW_PROVIDER_TEXT}"
+    await storage.db.execute(
+        "UPDATE llm_killswitch SET disabled = true, reason = $1, disabled_at = $2, "
+        "reason_code = NULL, first_failed_at = NULL WHERE id = 1",
+        (old, datetime.now(timezone.utc)),
+    )
+    await storage.db.commit()
+    try:
+        restored = LLMKillswitch()
+        await restored.load_from_db(storage.db)
+        assert restored.reason_code == "invalid_key"
+        assert restored.reason == "The provider rejected the API key"
+        assert restored.first_failed_at == restored.last_try_at
+    finally:
+        await LLMKillswitch()._persist_to_db()
+
+
+# ---------------------------------------------------------------------------
+# GET /api/settings/llm → status
+# ---------------------------------------------------------------------------
+
+
+async def test_status_is_rules_without_a_key(client, monkeypatch):
+    monkeypatch.setattr(settings, "llm_api_key", "")
+    monkeypatch.setattr(settings, "llm_provider", "anthropic")
+    monkeypatch.setattr(settings, "llm_model", "")
+    from agenttel_server.platform.llm.anthropic import DEFAULT_MODEL
+
+    status = (await client.get("/api/settings/llm")).json()["data"]["status"]
+
+    assert status["mode"] == "rules"
+    assert status["reason"] is None and status["message"] is None
+    assert status["first_failed_at"] is None and status["last_try_at"] is None and status["next_try_at"] is None
+    assert (status["provider"], status["model"]) == ("anthropic", DEFAULT_MODEL)
+
+
+async def test_status_is_on_with_a_working_key(client, llm_key, monkeypatch):
+    last_call = datetime(2026, 10, 27, 9, 30, tzinfo=timezone.utc)
+    monkeypatch.setattr(usage_tracker, "_last_success_at", last_call)
+
+    data = (await client.get("/api/settings/llm")).json()["data"]
+
+    assert data["status"]["mode"] == "on"
+    assert data["status"]["reason"] is None and data["status"]["next_try_at"] is None
+    assert _when(data["status"]["last_call_at"]) == last_call
+    assert data["llm_disabled"] is False and data["llm_disabled_reason"] == ""
+
+
+async def test_status_is_paused_with_the_reason_after_the_killswitch_trips(client, llm_key):
+    await _trip_with_raw_error(status_code=401)
+
+    data = (await client.get("/api/settings/llm")).json()["data"]
+    status = data["status"]
+
+    assert status["mode"] == "paused"
+    assert status["reason"] == "invalid_key"
+    assert status["message"] == "The provider rejected the API key"
+    assert _when(status["next_try_at"]) == _when(status["last_try_at"]) + timedelta(
+        seconds=get_killswitch().COOLDOWN_SECONDS,
+    )
+    assert _when(status["first_failed_at"]) == _when(status["last_try_at"])
+    # The fields kept for older clients carry the plain sentence too.
+    assert data["llm_disabled"] is True
+    assert data["llm_disabled_reason"] == "The provider rejected the API key"
+
+
+async def test_a_successful_call_sets_last_call_at(llm_key, monkeypatch):
+    monkeypatch.setattr(usage_tracker, "_last_success_at", None)
+    provider = AsyncMock()
+    provider.complete = AsyncMock(return_value=LLMResponse(content="ok", model="m", usage={}))
+    resilient = ResilientLLMProvider(provider, config=_fast_config())
+
+    await resilient.complete("sys", "hello")
+
+    assert usage_tracker.last_llm_success_at() is not None
+
+
+async def test_reading_the_status_does_not_use_up_the_cooldown_probe(client, llm_key):
+    ks = get_killswitch()
+    ks.trip("quota", FAILURE_MESSAGES[LlmFailureReason.QUOTA])
+    ks._disabled_at = datetime.now(timezone.utc) - timedelta(seconds=ks.COOLDOWN_SECONDS + 5)
+
+    for path in ("/api/settings/llm", "/health", "/api/health/detail"):
+        await client.get(path)
+    status = (await client.get("/api/settings/llm")).json()["data"]["status"]
+
+    assert status["mode"] == "paused"  # due for a try, but nothing tried yet
+    assert ks.status()["disabled"] is True
+    assert ks.is_disabled is False  # the probe is still there for the next real call
+
+
+async def test_no_raw_provider_text_in_settings_or_health(client, llm_key):
+    await _trip_with_raw_error(status_code=401)
+
+    for path in ("/api/settings/llm", "/health", "/api/health/detail"):
+        resp = await client.get(path)
+        assert resp.status_code == 200, path
+        assert RAW_PROVIDER_TEXT not in resp.text, path
+        assert "sk-ant-raw-leak" not in resp.text, path
+
+
+# ---------------------------------------------------------------------------
+# Test Connection and saving a key answer with plain words
+# ---------------------------------------------------------------------------
+
+
+def _provider_factory(exc: Exception | None):
+    def create(_name: str):
+        provider = AsyncMock()
+        if exc is None:
+            provider.complete = AsyncMock(return_value=LLMResponse(content="OK", model="m", usage={}))
+        else:
+            provider.complete = AsyncMock(side_effect=exc)
+        return provider
+    return create
+
+
+async def test_test_connection_failure_is_a_plain_message(client, llm_key, monkeypatch):
+    monkeypatch.setattr(llm_base, "_create_provider", _provider_factory(_ProviderError(status_code=429)))
+
+    resp = await client.post("/api/settings/llm/test")
+    data = resp.json()["data"]
+
+    assert data["success"] is False
+    assert data["reason"] == "rate_limited"
+    assert data["message"] == "Too many requests: the provider is rate limiting"
+    assert data["error"] == data["message"]
+    assert RAW_PROVIDER_TEXT not in resp.text
+
+
+async def test_a_passing_test_connection_clears_the_pause(client, llm_key, monkeypatch):
+    monkeypatch.setattr(llm_base, "_create_provider", _provider_factory(None))
+    monkeypatch.setattr(usage_tracker, "_last_success_at", None)
+    get_killswitch().trip("invalid_key", FAILURE_MESSAGES[LlmFailureReason.INVALID_KEY])
+
+    assert (await client.post("/api/settings/llm/test")).json()["data"]["success"] is True
+    status = (await client.get("/api/settings/llm")).json()["data"]["status"]
+
+    assert status["mode"] == "on"
+    assert status["last_call_at"] is not None
+
+
+_LLM_FIELDS = ("llm_provider", "llm_model", "llm_api_key", "llm_base_url",
+               "llm_fallback_provider", "llm_background_agents_enabled")
+_ROW_COLUMNS = "provider, model, api_key_encrypted, fallback_provider, background_agents_enabled, base_url"
+
+
+@pytest.fixture
+async def llm_settings_restored(monkeypatch):
+    """Put the in-memory LLM settings and the llm_settings row back after the test."""
+    for name in _LLM_FIELDS:
+        monkeypatch.setattr(settings, name, getattr(settings, name))
+    monkeypatch.setattr(llm_base, "_provider", llm_base._provider)
+    monkeypatch.setattr(llm_base, "_provider_generation", llm_base._provider_generation)
+    async with storage.db.execute(f"SELECT {_ROW_COLUMNS} FROM llm_settings WHERE id = 1") as cur:
+        row = await cur.fetchone()
+    yield
+    await storage.db.execute(
+        "UPDATE llm_settings SET provider = $1, model = $2, api_key_encrypted = $3, "
+        "fallback_provider = $4, background_agents_enabled = $5, base_url = $6 WHERE id = 1",
+        tuple(row),
+    )
+    await storage.db.commit()
+
+
+async def test_saving_a_key_that_fails_reports_a_plain_message(client, llm_settings_restored, monkeypatch):
+    monkeypatch.setattr(llm_base, "_create_provider", _provider_factory(_ProviderError(status_code=401)))
+
+    resp = await client.put("/api/settings/llm", json={"api_key": "test-placeholder-key-2"})
+    data = resp.json()["data"]
+
+    assert data["reenable_error"] == "The provider rejected the API key"
+    assert data["status"]["mode"] == "on"  # the save test doesn't trip the killswitch
+    assert RAW_PROVIDER_TEXT not in resp.text

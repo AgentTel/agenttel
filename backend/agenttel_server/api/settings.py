@@ -18,6 +18,10 @@ from agenttel_server.auth.dependencies import require_role
 from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.config import settings
 from agenttel_server.llm.base import llm_configured, reset_provider
+from agenttel_server.platform.llm.killswitch import get_killswitch
+from agenttel_server.platform.llm.resilience import classify_llm_error
+from agenttel_server.platform.llm.status import llm_status
+from agenttel_server.platform.llm.usage_tracker import note_llm_success
 
 logger = logging.getLogger(__name__)
 
@@ -62,13 +66,17 @@ class LLMConfigUpdate(BaseModel):
     "/llm",
     summary="Get LLM configuration",
     description="Returns current LLM provider, model, whether an API key is configured, "
-    "and killswitch status.",
+    "killswitch status, and `status`: whether agents use the model (`on`), run on rules "
+    "(`rules`, no key) or are paused after a provider failure (`paused`, with a reason "
+    "code, a plain message and when the next try is). Read from memory: no provider call.",
     response_model=LLMConfigResponse,
 )
 async def get_llm_config() -> dict:
-    from agenttel_server.platform.llm.killswitch import get_killswitch
+    return {"data": _llm_config_data(), "error": None}
 
-    ks = get_killswitch()
+
+def _llm_config_data() -> dict:
+    """The LLM settings plus the killswitch and the status. Memory only: no provider call."""
     data = LLMConfig(
         provider=settings.llm_provider,
         model=settings.llm_model,
@@ -77,10 +85,13 @@ async def get_llm_config() -> dict:
         fallback_provider=settings.llm_fallback_provider,
         background_agents_enabled=settings.llm_background_agents_enabled,
     ).model_dump()
-    data["llm_disabled"] = ks.is_disabled
-    data["llm_disabled_reason"] = ks.reason
-    data["llm_disabled_at"] = ks.disabled_at.isoformat() if ks.disabled_at else None
-    return {"data": data, "error": None}
+    # status() has no side effects; is_disabled would consume the cooldown probe.
+    killswitch = get_killswitch().status()
+    data["llm_disabled"] = killswitch["disabled"]
+    data["llm_disabled_reason"] = killswitch["reason"]  # the plain sentence, never the provider's text
+    data["llm_disabled_at"] = killswitch["disabled_at"]
+    data["status"] = llm_status().model_dump(mode="json")
+    return data
 
 
 @router.put(
@@ -96,8 +107,6 @@ async def update_llm_config(
     # Admins only: base_url decides where the API key is sent.
     _user: UserResponse = Depends(require_role(Role.ADMIN)),
 ) -> dict:
-    from agenttel_server.platform.llm.killswitch import get_killswitch
-
     # Track what changed so we can (a) decide whether to run the connection
     # test (only needed when provider/model/key changed) and (b) persist to
     # DB regardless. The background-agents toggle is cheap and must take
@@ -152,15 +161,18 @@ async def update_llm_config(
 
             raw_provider = _create_provider(settings.llm_provider)
             if raw_provider is None:
-                raise ValueError(f"Unknown provider: {settings.llm_provider}")
-            await raw_provider.complete("You are a test assistant.", "Respond with exactly: OK", max_tokens=10)
-            # Test passed — clear killswitch (if active) and reset provider
-            if ks.is_disabled:
-                await ks.enable()
-                logger.info("LLM killswitch re-enabled after config update")
-            reset_provider()
+                reenable_error = f"Unknown provider: {settings.llm_provider}"
+            else:
+                await raw_provider.complete("You are a test assistant.", "Respond with exactly: OK", max_tokens=10)
+                note_llm_success()
+                # Test passed — clear killswitch (if active) and reset provider
+                if ks.status()["disabled"]:
+                    logger.info("LLM killswitch re-enabled after config update")
+                await ks.enable()  # a no-op when nothing failed
+                reset_provider()
         except Exception as exc:
-            reenable_error = str(exc)
+            # The provider's text goes to the log; the response gets a plain sentence.
+            _, reenable_error = classify_llm_error(exc)
             logger.warning("LLM config test failed after update: %s", exc)
 
     # Persist on any change (toggle-only updates included). save_to_db is
@@ -172,17 +184,7 @@ async def update_llm_config(
         except Exception as persist_exc:
             logger.warning("Failed to persist LLM settings to DB: %s", persist_exc)
 
-    data = LLMConfig(
-        provider=settings.llm_provider,
-        model=settings.llm_model,
-        base_url=settings.llm_base_url,
-        api_key_set=bool(settings.llm_api_key),
-        fallback_provider=settings.llm_fallback_provider,
-        background_agents_enabled=settings.llm_background_agents_enabled,
-    ).model_dump()
-    data["llm_disabled"] = ks.is_disabled
-    data["llm_disabled_reason"] = ks.reason
-    data["llm_disabled_at"] = ks.disabled_at.isoformat() if ks.disabled_at else None
+    data = _llm_config_data()
     if reenable_error:
         data["reenable_error"] = reenable_error
     return {"data": data, "error": None}
@@ -202,8 +204,9 @@ async def update_llm_config(
 )
 async def test_llm_connection() -> dict:
     if not llm_configured():
+        message = "No LLM API key configured"
         return {
-            "data": {"success": False, "error": "No LLM API key configured"},
+            "data": {"success": False, "error": message, "message": message, "reason": None},
             "error": None,
         }
     try:
@@ -213,7 +216,12 @@ async def test_llm_connection() -> dict:
 
         raw_provider = _create_provider(settings.llm_provider)
         if raw_provider is None:
-            raise ValueError(f"Unknown provider: {settings.llm_provider}")
+            message = f"Unknown provider: {settings.llm_provider}"
+            return {
+                "data": {"success": False, "error": message, "message": message, "reason": None,
+                         "provider": settings.llm_provider, "model": settings.llm_model},
+                "error": None,
+            }
 
         start = time.monotonic()
         response = await raw_provider.complete(
@@ -222,13 +230,14 @@ async def test_llm_connection() -> dict:
             max_tokens=10,
         )
         elapsed_ms = round((time.monotonic() - start) * 1000, 1)
+        note_llm_success()
 
-        # If killswitch was active and test passed, re-enable LLM
-        from agenttel_server.platform.llm.killswitch import get_killswitch
-
+        # The test passed: clear the killswitch (also a cooldown probe still in
+        # flight; a no-op when nothing failed) and rebuild the provider if it was off.
         ks = get_killswitch()
-        if ks.is_disabled:
-            await ks.enable()
+        was_disabled = ks.status()["disabled"]
+        await ks.enable()
+        if was_disabled:
             reset_provider()
             logger.info("LLM killswitch re-enabled after successful connection test")
 
@@ -243,10 +252,16 @@ async def test_llm_connection() -> dict:
             "error": None,
         }
     except Exception as exc:
+        # The provider's own text goes to the log only: it can echo request
+        # details, and the UI shows this answer as it is.
+        logger.warning("LLM connection test failed: %s", exc)
+        reason, message = classify_llm_error(exc)
         return {
             "data": {
                 "success": False,
-                "error": str(exc),
+                "error": message,  # kept for older clients; the same plain sentence
+                "message": message,
+                "reason": reason,
                 "provider": settings.llm_provider,
                 "model": settings.llm_model,
             },

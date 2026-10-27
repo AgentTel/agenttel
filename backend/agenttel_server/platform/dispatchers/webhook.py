@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 import httpx
 
 from agenttel_server.models.notification import NotificationChannel
-from agenttel_server.platform.dispatchers.base import BaseDispatcher
+from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOutcome
 
 logger = logging.getLogger(__name__)
 
@@ -26,13 +26,22 @@ class WebhookDispatcher(BaseDispatcher):
         subject: str,
         body: str,
     ) -> bool:
+        return (await self.deliver(channel, recipient, subject, body)).delivered
+
+    async def deliver(
+        self,
+        channel: NotificationChannel,
+        recipient: str,
+        subject: str,
+        body: str,
+    ) -> DeliveryOutcome:
         config = channel.config
         url = config.get("url")
         if not url:
             logger.error(
                 "Webhook channel %s missing 'url' in config", channel.id
             )
-            return False
+            return DeliveryOutcome(delivered=False, problem="no_target")
 
         payload = {
             "event": "notification",
@@ -60,17 +69,20 @@ class WebhookDispatcher(BaseDispatcher):
 
             if resp.is_success:
                 logger.info("Webhook dispatch succeeded for channel %s", channel.id)
-                return True
+                return DeliveryOutcome(delivered=True, status_code=resp.status_code)
 
             logger.warning(
                 "Webhook returned %d for channel %s",
                 resp.status_code,
                 channel.id,
             )
-            return False
+            return DeliveryOutcome(delivered=False, status_code=resp.status_code, problem="http")
         except httpx.TimeoutException:
             logger.error("Webhook dispatch timed out for channel %s", channel.id)
-            return False
+            return DeliveryOutcome(delivered=False, problem="timeout")
+        except httpx.TransportError as e:
+            logger.error("Webhook dispatch couldn't connect for channel %s: %s", channel.id, e)
+            return DeliveryOutcome(delivered=False, problem="unreachable")
         except Exception as e:
             logger.exception("Webhook dispatch failed for channel %s: %s", channel.id, e)
-            return False
+            return DeliveryOutcome(delivered=False, problem="error")

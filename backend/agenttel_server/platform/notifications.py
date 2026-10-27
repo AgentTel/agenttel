@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import dataclass
 
 from ulid import ULID
 
@@ -13,6 +14,8 @@ from agenttel_server.models.notification import (
     NotificationChannel,
     NotificationRecord,
 )
+from agenttel_server.platform.channel_secrets import url_host
+from agenttel_server.platform.dispatchers.base import DeliveryOutcome
 from agenttel_server.platform.dispatchers.email import EmailDispatcher
 from agenttel_server.platform.dispatchers.slack import SlackDispatcher
 from agenttel_server.platform.dispatchers.webhook import WebhookDispatcher
@@ -102,12 +105,24 @@ class NotificationService:
         )
         return record
 
-    async def test_channel(self, channel: NotificationChannel) -> bool:
-        """Send a test message through one channel; True if it was delivered."""
-        return await self._dispatch(
-            channel, "test", "AgentTel test notification",
+    async def test_channel(self, channel: NotificationChannel) -> ChannelTestResult:
+        """Send one test message through a channel and say, in plain words, what happened.
+
+        One attempt, no retries: someone is waiting on the answer. The message
+        names the Slack channel or the host, never the URL or the response body.
+        """
+        if channel.channel_type == "in_app":
+            return ChannelTestResult(delivered=True, message="Delivered to the in-app inbox")
+        dispatcher = self._dispatchers.get(channel.channel_type)
+        if dispatcher is None:
+            return ChannelTestResult(
+                delivered=False, message=f"AgentTel can't send to {channel.channel_type} channels",
+            )
+        outcome = await dispatcher.deliver(
+            channel, _test_recipient(channel), "AgentTel test notification",
             "This is a test notification from AgentTel. If you can read it, the channel works.",
         )
+        return ChannelTestResult(delivered=outcome.delivered, message=describe_test(channel, outcome))
 
     async def _dispatch(
         self,
@@ -130,6 +145,69 @@ class NotificationService:
             return False
 
         return await dispatcher.dispatch_with_retry(channel, recipient, subject, body)
+
+
+@dataclass(frozen=True)
+class ChannelTestResult:
+    delivered: bool
+    message: str  # plain words for the person who pressed Test
+
+
+def _test_recipient(channel: NotificationChannel) -> str:
+    """Who a test goes to: the channel's Slack channel or first email recipient."""
+    config = channel.config
+    if channel.channel_type == "slack":
+        return str(config.get("channel_name") or config.get("channel") or "")
+    if channel.channel_type == "email":
+        recipients = config.get("recipients") or config.get("to") or []
+        if isinstance(recipients, str):
+            return recipients
+        return str(recipients[0]) if recipients else ""
+    return "test"
+
+
+def _target_name(channel: NotificationChannel) -> str:
+    """Where a channel sends, safe to show: the Slack channel, else the URL's host."""
+    config = channel.config
+    if channel.channel_type == "slack":
+        slack_channel = config.get("channel_name") or config.get("channel")
+        if slack_channel:
+            return str(slack_channel)
+        return url_host(str(config.get("webhook_url") or "")) or "Slack"
+    if channel.channel_type == "email":
+        return _test_recipient(channel) or "the mail server"
+    return url_host(str(config.get("url") or "")) or "the webhook"
+
+
+def describe_test(channel: NotificationChannel, outcome: DeliveryOutcome) -> str:
+    """One sentence on a test delivery, e.g. "Delivered to #reliability"."""
+    target = _target_name(channel)
+    if outcome.delivered:
+        return f"Delivered to {target}"
+
+    is_slack = channel.channel_type == "slack"
+    who = "Slack" if is_slack else target
+    code = outcome.status_code
+    if outcome.problem == "no_target":
+        what = "webhook URL" if channel.channel_type in ("slack", "webhook") else "address"
+        return f"This channel has no {what} saved"
+    if outcome.problem == "timeout":
+        return f"{who} didn't answer in time"
+    if outcome.problem == "unreachable":
+        return f"Couldn't reach {who}"
+    if outcome.problem == "http" and code is not None:
+        if code in (404, 410):
+            return f"{who} said the webhook is gone ({code})"
+        if code in (401, 403):
+            return f"{who} refused the webhook ({code})"
+        if code == 429:
+            return f"{who} is rate limiting: try again in a minute ({code})"
+        if code >= 500:
+            return f"{who} had a server error ({code})"
+        return f"{who} didn't accept the message ({code})"
+    if channel.channel_type == "email":
+        return "The mail server didn't accept the message"
+    return f"The test message didn't reach {target}"
 
 
 _SEVERITY_ALIASES = {"warning": "medium", "warn": "medium", "error": "high", "page": "critical", "ticket": "medium"}
