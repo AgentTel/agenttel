@@ -1,0 +1,177 @@
+"""Deploys: reported through the API, or noticed at ingest (#219).
+
+    POST /api/deployments ─────────────────────────────▶ record_deployment()     source "api"
+    ingest: a span's resource service.version ─────────▶ deploy_tracker.observe() source "detected"
+    ingest: an AgentTel deploy log (agenttel.deployment.info) ─▶ observe()        source "log"
+        │ each deploy recorded in the deployments table
+        ▼
+    deploy.detected {service, version, previous_version, environment, timestamp}
+        ──▶ ingest_events ──▶ the agents (the Error Budget agent's deploy correlation)
+
+What ingest counts as a deploy:
+- A service's first version is not one: there's nothing it changed from.
+- After that, a version the service hasn't run before is one, recorded once. Old
+  and new replicas both serve during a rolling deploy, so spans alternate versions
+  until it finishes; a rollback to a version the service already ran isn't
+  recorded again (a pipeline can post it).
+- The versions each service has run are cached per process and seeded from the
+  table, so a restart doesn't record a deploy again; the table settles several
+  ingest processes noticing the same change.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections import OrderedDict
+from collections.abc import Mapping
+from datetime import datetime
+
+from ulid import ULID
+
+from agenttel_server.models.deployment import Deployment, DeploymentSource
+from agenttel_server.models.events import AgentEvent, EventType
+from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.storage import storage
+from agenttel_server.platform.telemetry.ingest_events import ingest_events
+
+logger = logging.getLogger(__name__)
+
+# Services whose versions one process remembers (least recently seen forgotten first),
+# and versions remembered per service.
+TRACKED_SERVICES = 50_000
+VERSIONS_PER_SERVICE = 256
+
+# OTel resource attributes naming the environment: the current name, then the older one.
+ENVIRONMENT_KEYS = ("deployment.environment.name", "deployment.environment")
+
+
+def environment_of(resource: Mapping[str, object]) -> str | None:
+    """The deployment environment an OTel resource names, if any."""
+    for key in ENVIRONMENT_KEYS:
+        value = resource.get(key)
+        if value not in (None, ""):
+            return str(value)
+    return None
+
+
+async def announce(deployment: Deployment, tenant_id: str) -> None:
+    """Tell the agents about a recorded deploy (best effort, like every ingest event)."""
+    await ingest_events.publish(AgentEvent(
+        event_type=EventType.DEPLOY_DETECTED,
+        source_agent="deployments",
+        data={
+            # service, version and timestamp are what the agents correlate on.
+            "service": deployment.service,
+            "version": deployment.version,
+            "timestamp": deployment.deployed_at.isoformat(),
+            "previous_version": deployment.previous_version,
+            "environment": deployment.environment or "",
+            "deployment_id": deployment.id,
+            "source": deployment.source.value,
+        },
+        tenant_id=tenant_id,
+    ))
+
+
+async def record_deployment(
+    service: str,
+    version: str,
+    deployed_at: datetime,
+    *,
+    environment: str | None = None,
+) -> Deployment:
+    """Record a deploy someone reported (source "api") for the current tenant, and announce it.
+
+    Recorded every time, even for the version already running: a pipeline that
+    redeploys a version says so. Raises when Postgres can't take it.
+    """
+    tenant_id = get_tenant_id()
+    deployment = await storage.record_deployment(Deployment(
+        id=str(ULID()), service=service, version=version, environment=environment,
+        deployed_at=deployed_at, source=DeploymentSource.API,
+    ))
+    deploy_tracker.deployed(tenant_id, deployment)
+    await announce(deployment, tenant_id)
+    return deployment
+
+
+class _Versions:
+    """The version a service runs now and the versions it has run."""
+
+    def __init__(self, current: str, known: set[str]) -> None:
+        self.current = current
+        self.known: OrderedDict[str, None] = OrderedDict((v, None) for v in known)
+        self.known[current] = None
+
+    def moved_to(self, version: str) -> None:
+        self.current = version
+        self.known[version] = None
+        self.known.move_to_end(version)
+        while len(self.known) > VERSIONS_PER_SERVICE:
+            self.known.popitem(last=False)
+
+
+class DeployTracker:
+    """Notices a service running a version it hasn't run before."""
+
+    def __init__(self) -> None:
+        self._services: OrderedDict[tuple[str, str], _Versions] = OrderedDict()
+
+    def _remember(self, key: tuple[str, str], versions: _Versions) -> _Versions:
+        self._services[key] = versions
+        self._services.move_to_end(key)
+        while len(self._services) > TRACKED_SERVICES:
+            self._services.popitem(last=False)
+        return versions
+
+    async def observe(
+        self,
+        service: str,
+        version: str,
+        *,
+        at: datetime,
+        environment: str | None,
+        source: DeploymentSource,
+    ) -> Deployment | None:
+        """Ingest saw ``service`` running ``version`` at ``at`` (current tenant).
+
+        Returns the deploy this recorded, if it did. Raises when Postgres can't
+        answer; nothing is remembered then, so the next span tries again.
+        """
+        tenant_id = get_tenant_id()
+        key = (tenant_id, service)
+        versions = self._services.get(key)
+        if versions is None:
+            latest, known = await storage.deployment_versions(service)
+            if latest is None:
+                # No deploy recorded: the first version seen is where the service starts.
+                self._remember(key, _Versions(version, set()))
+                return None
+            versions = self._remember(key, _Versions(latest, known))
+        else:
+            self._services.move_to_end(key)
+        if version in versions.known:
+            return None
+        deployment = await storage.record_new_version_deployment(Deployment(
+            id=str(ULID()), service=service, version=version, previous_version=versions.current,
+            environment=environment, deployed_at=at, source=source,
+        ))
+        versions.moved_to(version)
+        if deployment is None:
+            return None  # another process, or a pipeline, recorded this version already
+        logger.info("Deploy of %s %s -> %s noticed (%s)", service, deployment.previous_version, version, source.value)
+        await announce(deployment, tenant_id)
+        return deployment
+
+    def deployed(self, tenant_id: str, deployment: Deployment) -> None:
+        """A deploy was recorded here (the API): its version is not news to ingest."""
+        versions = self._services.get((tenant_id, deployment.service))
+        if versions is not None:
+            versions.moved_to(deployment.version)
+
+    def forget(self) -> None:
+        """Drop the cache, as after a restart (tests)."""
+        self._services.clear()
+
+
+deploy_tracker = DeployTracker()
