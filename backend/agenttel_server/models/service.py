@@ -62,6 +62,19 @@ class Dependency(BaseModel):
     measured_at: datetime | None = None
 
 
+class ServiceSightings(BaseModel):
+    """When a tenant's services were first and last seen sending telemetry.
+
+    Ingest records a service the first time a span names it, so ``first_seen``
+    is when the tenant's first span arrived; ``last_seen`` follows the latest
+    span to within about a minute.
+    """
+
+    first_service: str | None = None
+    first_seen: datetime | None = None
+    last_seen: datetime | None = None
+
+
 class Service(BaseModel):
     """A discovered service with its operations and dependencies."""
 

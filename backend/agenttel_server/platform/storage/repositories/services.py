@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import json
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any
 
-from agenttel_server.models.service import Dependency, Operation, Service
+from agenttel_server.models.service import Dependency, Operation, Service, ServiceSightings
 from agenttel_server.models.telemetry_store import ServiceEdge
 from agenttel_server.platform.telemetry.server_values import with_server_values
 
@@ -16,6 +16,13 @@ def _dt(val: str | None) -> datetime | None:
     if val is None:
         return None
     return datetime.fromisoformat(val)
+
+
+def _utc(val: datetime | None) -> datetime | None:
+    """A stored time with no offset is UTC."""
+    if val is None or val.tzinfo is not None:
+        return val
+    return val.replace(tzinfo=timezone.utc)
 
 
 def _dt_str(val: datetime | None) -> str | None:
@@ -187,6 +194,27 @@ class ServiceRepository:
         async with db.execute(sql, params) as cur:
             row = await cur.fetchone()
         return row[0] if row else 0
+
+    async def service_sightings(self, db: Any, tenant_id: str) -> ServiceSightings:
+        """The earliest first_seen (and its service) and the latest last_seen, in one query.
+
+        Both columns are UTC isoformat text, so min and max order them in time.
+        """
+        async with db.execute(
+            """SELECT (SELECT name FROM services WHERE tenant_id = ? AND first_seen IS NOT NULL
+                       ORDER BY first_seen, name LIMIT 1) AS first_service,
+                      min(first_seen) AS first_seen, max(last_seen) AS last_seen
+               FROM services WHERE tenant_id = ?""",
+            (tenant_id, tenant_id),
+        ) as cur:
+            row = await cur.fetchone()
+        if row is None:
+            return ServiceSightings()
+        return ServiceSightings(
+            first_service=row["first_service"],
+            first_seen=_utc(_dt(row["first_seen"])),
+            last_seen=_utc(_dt(row["last_seen"])),
+        )
 
     async def save_measured_dependencies(
         self,

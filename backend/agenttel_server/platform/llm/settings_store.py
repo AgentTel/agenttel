@@ -1,19 +1,17 @@
 """LLM Settings Store — persists LLM configuration to PostgreSQL.
 
-API key is encrypted at rest using Fernet derived from JWT_SECRET_KEY via HKDF.
-Follows the singleton pattern established by LLMKillswitch.
+API key is encrypted at rest using Fernet derived from JWT_SECRET_KEY via HKDF
+(``platform/secret_box.py``, purpose ``LLM_API_KEY``). Follows the singleton pattern established by LLMKillswitch.
 """
 
 from __future__ import annotations
 
-import base64
 import logging
 
 from cryptography.fernet import Fernet, InvalidToken
-from cryptography.hazmat.primitives.hashes import SHA256
-from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 
 from agenttel_server.config import PLACEHOLDER_SECRETS, settings
+from agenttel_server.platform import secret_box
 
 logger = logging.getLogger(__name__)
 
@@ -145,15 +143,7 @@ class LLMSettingsStore:
     @staticmethod
     def _get_fernet(secret: str | None = None) -> Fernet:
         """Derive Fernet key from JWT_SECRET_KEY (or ``secret``) using HKDF."""
-        key_material = (settings.jwt_secret_key if secret is None else secret).encode("utf-8")
-        derived = HKDF(
-            algorithm=SHA256(),
-            length=32,
-            salt=b"agenttel-llm-settings",
-            info=b"llm-api-key-encryption",
-        ).derive(key_material)
-        fernet_key = base64.urlsafe_b64encode(derived)
-        return Fernet(fernet_key)
+        return secret_box.fernet(secret_box.LLM_API_KEY, settings.jwt_secret_key if secret is None else secret)
 
     @classmethod
     def _encrypt(cls, plaintext: str) -> str:
