@@ -41,6 +41,7 @@ async def manual_freeze(service: str, by: str, note: str | None = None) -> dict:
         await audit_logger.log_action(
             agent_id="error-budget-agent", action_type="enforce_deployment_freeze",
             description=f"Manual freeze: {service} by {by}", input_data={"note": note}, status="executed",
+            person=by, service=service,
         )
     return {"data": {
         "service": service, "frozen": True, "already_frozen": not started,
@@ -55,6 +56,7 @@ async def manual_unfreeze(service: str, by: str, note: str | None = None) -> dic
         await audit_logger.log_action(
             agent_id="error-budget-agent", action_type="lift_deployment_freeze",
             description=f"Manual unfreeze: {service} by {by}", input_data={"note": note}, status="executed",
+            person=by, service=service,
         )
     return {"data": {"service": service, "frozen": False, "was_frozen": lifted is not None}, "error": None}
 
