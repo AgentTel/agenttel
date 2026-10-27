@@ -7,6 +7,8 @@ export function useAgentReasoning(agentId: string, actionId: string, enabled: bo
     queryKey: ['agent-reasoning', agentId, actionId],
     queryFn: () => api.fetchAgentReasoning(agentId, actionId),
     staleTime: Infinity,
+    // A 404 means the action has no recorded reasoning; asking again won't change that.
+    retry: false,
     enabled,
   })
 }

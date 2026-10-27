@@ -578,6 +578,21 @@ class TestHealthAPI:
         assert "overall_score" in items[0]
 
     @pytest.mark.asyncio
+    async def test_topology_uses_the_same_health_as_the_services_list(self, client):
+        """The map called a 250 ms service degraded while the list called it healthy (D1)."""
+        await _create_service("svc-a")
+        await _create_operation("svc-a", "op1", latency_p99_ms=250.0)
+        health = {
+            hs["service_name"]: hs
+            for hs in (await client.get("/api/health/services")).json()["data"]
+        }
+        nodes = {
+            n["id"]: n for n in (await client.get("/api/topology")).json()["data"]["nodes"]
+        }
+        assert nodes["svc-a"]["status"] == health["svc-a"]["status"]
+        assert nodes["svc-a"]["health_score"] == pytest.approx(health["svc-a"]["overall_score"])
+
+    @pytest.mark.asyncio
     async def test_get_single_service(self, client):
         await _create_service("svc-a")
         await _create_operation("svc-a", "op1")
