@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import time
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
 from agenttel_server.api.response_models import (
@@ -271,23 +271,23 @@ class BusinessValueConfig(BaseModel):
 @router.get(
     "/business-value",
     summary="Get business value configuration",
-    description="Returns per-service business value settings used for impact calculations.",
+    description="Not built yet: answers 501. Will return per-service business value settings used for impact calculations.",
     response_model=BusinessValueResponse,
 )
 async def get_business_value() -> dict:
-    # Storage layer not yet implemented
-    return {"data": {"services": {}}, "error": None}
+    """Nothing stores these yet (#228), so say so rather than answer with empty settings."""
+    raise HTTPException(status_code=501, detail="Business value settings aren't stored yet")
 
 
 @router.post(
     "/business-value",
     summary="Update business value configuration",
-    description="Set per-service business value config (revenue per transaction, cost per minute downtime).",
+    description="Not built yet: answers 501. Will set per-service business value config (revenue per transaction, cost per minute downtime).",
     response_model=BusinessValueResponse,
 )
 async def update_business_value(body: BusinessValueConfig) -> dict:
-    # Storage layer not yet implemented
-    return {"data": body.model_dump(), "error": None}
+    """It echoed the body back and stored nothing, so the UI said "saved" (#228)."""
+    raise HTTPException(status_code=501, detail="Business value settings aren't stored yet")
 
 
 # ------------------------------------------------------------------
@@ -307,20 +307,20 @@ class DisplayPreferences(BaseModel):
 @router.get(
     "/preferences",
     summary="Get display preferences",
-    description="Returns tenant display preferences (theme, density, timezone, date format).",
+    description="Not built yet: answers 501. Will return tenant display preferences (theme, density, timezone, date format).",
     response_model=PreferencesResponse,
 )
 async def get_preferences() -> dict:
-    # Storage layer not yet implemented — return defaults
-    return {"data": DisplayPreferences().model_dump(), "error": None}
+    """Nothing stores these yet (#233); the UI keeps theme in the browser."""
+    raise HTTPException(status_code=501, detail="Display preferences aren't stored yet")
 
 
 @router.patch(
     "/preferences",
     summary="Update display preferences",
-    description="Partially update display preferences. Only provided fields are changed.",
+    description="Not built yet: answers 501. Will partially update display preferences.",
     response_model=PreferencesResponse,
 )
 async def update_preferences(body: DisplayPreferences) -> dict:
-    # Storage layer not yet implemented
-    return {"data": body.model_dump(), "error": None}
+    """It echoed the body back and stored nothing (#233)."""
+    raise HTTPException(status_code=501, detail="Display preferences aren't stored yet")
