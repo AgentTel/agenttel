@@ -25,9 +25,11 @@ from agenttel_server.agents.slo.benchmarks import (
     compare_target_to_industry,
     heuristic_availability_target,
     heuristic_latency_target,
+    latency_target_ms,
     nines_label,
 )
 from agenttel_server.agents.slo.correlation import correlate_incidents_with_budgets
+from agenttel_server.agents.slo.formatting import format_ms, format_pct, format_slo_target
 from agenttel_server.agents.slo.handlers import (
     execute_burn_rate_alert,
     execute_incident_budget_impact,
@@ -74,7 +76,7 @@ def _target_for_baseline(slo_type: str, baseline: float) -> float:
     1.35x the baseline p99."""
     if slo_type == "availability":
         return round(min(max(1.0 - baseline * 3, 0.9), 0.99999), 4)
-    return round(baseline * 1.35, 0)
+    return latency_target_ms(baseline * 1.35)
 
 
 def _optional_float(value: object) -> float | None:
@@ -423,7 +425,7 @@ class SloAgent(BaseAgent):
                 comparison = compare_target_to_industry(avail_target, "availability", tier)
                 label = nines_label(avail_target)
                 degraded_note = (
-                    f" Current error rate {error_rate:.4%} is above normal; the "
+                    f" Current error rate {format_pct(error_rate)} is above normal; the "
                     f"target is based on normal behaviour, not the current incident."
                     if error_rate > normal_error_rate * 1.5 and error_rate - normal_error_rate > 0.001
                     else ""
@@ -438,7 +440,7 @@ class SloAgent(BaseAgent):
                     "headroom_pct": headroom_pct,
                     "reasoning": (
                         f"Availability SLO based on normal error rate "
-                        f"{normal_error_rate:.4%} with dynamic {headroom_pct}% headroom "
+                        f"{format_pct(normal_error_rate)} with dynamic {headroom_pct}% headroom "
                         f"(variance-adjusted, capped at the {tier} tier maximum). "
                         f"{label}.{degraded_note} "
                         f"{comparison['recommendation']}"
@@ -464,7 +466,7 @@ class SloAgent(BaseAgent):
                     "baseline": normal_p99,
                     "headroom_pct": headroom_pct,
                     "reasoning": (
-                        f"Latency SLO based on normal P99={normal_p99}ms with dynamic "
+                        f"Latency SLO based on normal P99 {format_ms(normal_p99)} with dynamic "
                         f"{headroom_pct}% headroom (variance-adjusted). "
                         f"{comparison['recommendation']}"
                     ),
@@ -543,10 +545,12 @@ class SloAgent(BaseAgent):
                 slo_type = SloType(p.get("type", "availability"))
             except ValueError:
                 slo_type = SloType.AVAILABILITY
-            target_display = (
-                f"{float(p.get('target', 0)) * 100:.2f}%"
-                if slo_type == SloType.AVAILABILITY
-                else f"{p.get('target', 0)}ms P99"
+            target_display = format_slo_target(slo_type.value, float(p.get("target", 0)))
+            if slo_type != SloType.AVAILABILITY:
+                target_display += " P99"
+            baseline = _optional_float(p.get("baseline"))
+            baseline_display = (
+                format_slo_target(slo_type.value, baseline) if baseline is not None else "N/A"
             )
 
             action = AgentAction(
@@ -556,7 +560,7 @@ class SloAgent(BaseAgent):
                 description=(
                     f"Propose {slo_type.value} SLO for {p.get('operation', '')} on {p.get('service', '')}: "
                     f"target {target_display} "
-                    f"(baseline: {p.get('baseline', 'N/A')}, "
+                    f"(baseline: {baseline_display}, "
                     f"headroom: {p.get('headroom_pct', 'N/A')}%)"
                 ),
                 params={
@@ -699,7 +703,8 @@ class SloAgent(BaseAgent):
                         f"Recommend tightening {slo_type} SLO for "
                         f"{shift['operation']} on {shift['service']}: "
                         f"baseline improved {abs(shift['change_pct'])}%. "
-                        f"Old target {existing.target}, suggested {new_target}"
+                        f"Old target {format_slo_target(slo_type, existing.target)}, "
+                        f"suggested {format_slo_target(slo_type, new_target)}"
                     ),
                     params={
                         "slo_id": existing.id,
@@ -728,7 +733,8 @@ class SloAgent(BaseAgent):
                         f"WARNING: {slo_type} baseline for "
                         f"{shift['operation']} on {shift['service']} "
                         f"degraded {shift['change_pct']}%. "
-                        f"Target {existing.target} no longer fits; {suggested} would."
+                        f"Target {format_slo_target(slo_type, existing.target)} no longer fits; "
+                        f"{format_slo_target(slo_type, suggested)} would."
                     ),
                     params={
                         "slo_id": existing.id,

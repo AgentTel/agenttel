@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 
+from agenttel_server.agents.slo.formatting import format_ms, format_pct
 from agenttel_server.platform.benchmarks import (
     AVAILABILITY_BENCHMARKS,
     LATENCY_BENCHMARKS,
@@ -204,11 +205,10 @@ def nines_label(target: float) -> str:
             closest = entry
 
     if closest is not None:
-        pct = target * 100
         downtime = _downtime_for_target(target)
-        return f"~{pct:.3g}% ({downtime} downtime/month)"
+        return f"~{format_pct(target)} ({downtime} downtime/month)"
 
-    return f"{target * 100:.3g}%"
+    return format_pct(target)
 
 
 # ---------------------------------------------------------------------------
@@ -248,22 +248,22 @@ def _compare_availability(target: float, tier: str) -> dict:
     if target > typical + (range_max - typical) * 0.5:
         vs = "above"
         recommendation = (
-            f"Target {target * 100:.3g}% is above industry typical "
-            f"({typical * 100:.3g}%) for {tier} tier. This is aspirational "
+            f"Target {format_pct(target)} is above industry typical "
+            f"({format_pct(typical)}) for {tier} tier. This is aspirational "
             f"and may be hard to sustain. Ensure your error budget process "
             f"accounts for the reduced margin."
         )
     elif target >= typical - (typical - range_min) * 0.3:
         vs = "at"
         recommendation = (
-            f"Target {target * 100:.3g}% is in line with industry typical "
-            f"({typical * 100:.3g}%) for {tier} tier. This is a well-calibrated target."
+            f"Target {format_pct(target)} is in line with industry typical "
+            f"({format_pct(typical)}) for {tier} tier. This is a well-calibrated target."
         )
     else:
         vs = "below"
         recommendation = (
-            f"Target {target * 100:.3g}% is below industry typical "
-            f"({typical * 100:.3g}%) for {tier} tier. Consider whether this "
+            f"Target {format_pct(target)} is below industry typical "
+            f"({format_pct(typical)}) for {tier} tier. Consider whether this "
             f"is appropriate for the service's user impact."
         )
 
@@ -300,21 +300,21 @@ def _compare_latency(target: float, tier: str) -> dict:
     if target <= good_threshold:
         vs = "above"
         recommendation = (
-            f"Latency target {target:.0f}ms is better than industry 'good' "
-            f"({good_threshold:.0f}ms) for {tier} tier. This is tight but achievable "
+            f"Latency target {format_ms(target)} is better than industry 'good' "
+            f"({format_ms(good_threshold)}) for {tier} tier. This is tight but achievable "
             f"if current baselines support it."
         )
     elif target <= acceptable_threshold:
         vs = "at"
         recommendation = (
-            f"Latency target {target:.0f}ms is within the 'acceptable' range "
+            f"Latency target {format_ms(target)} is within the 'acceptable' range "
             f"for {tier} tier. This is a balanced target."
         )
     else:
         vs = "below"
         recommendation = (
-            f"Latency target {target:.0f}ms exceeds the 'acceptable' threshold "
-            f"({acceptable_threshold:.0f}ms) for {tier} tier. Consider whether "
+            f"Latency target {format_ms(target)} exceeds the 'acceptable' threshold "
+            f"({format_ms(acceptable_threshold)}) for {tier} tier. Consider whether "
             f"users will tolerate this latency."
         )
 

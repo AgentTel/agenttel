@@ -1,13 +1,14 @@
 import { useMemo } from 'react'
 import { BarChart3 } from 'lucide-react'
 import { AgentCard } from './AgentCard'
+import type { HomeBudget } from '../../extensions/types'
 import { cn } from '../../lib/utils'
 import type { AgentInfo, SloInfo } from '../../api/client'
 
 export interface ErrorBudgetAgentCardProps {
   agent: AgentInfo
   slos: SloInfo[]
-  budgets: Array<{ slo_id: string; remaining_pct: number; burn_rate: number }> | undefined
+  budgets: HomeBudget[] | undefined
   sparklineData?: number[]
 }
 
@@ -15,37 +16,30 @@ interface BudgetZone {
   comfortable: number
   tight: number
   danger: number
+  /** Under 24 h of history: measured, but no zone yet. */
+  warmingUp: number
+  /** No budget measured yet (no requests in the window). */
+  noData: number
 }
 
 function classifyBudgets(
   slos: SloInfo[],
   budgets: ErrorBudgetAgentCardProps['budgets'],
 ): BudgetZone {
-  if (!budgets || budgets.length === 0) {
-    return { comfortable: slos.length, tight: 0, danger: 0 }
-  }
-
-  const budgetMap = new Map(budgets.map(b => [b.slo_id, b]))
-  let comfortable = 0
-  let tight = 0
-  let danger = 0
+  const budgetMap = new Map((budgets ?? []).map(b => [b.slo_id, b]))
+  const zones: BudgetZone = { comfortable: 0, tight: 0, danger: 0, warmingUp: 0, noData: 0 }
 
   for (const slo of slos) {
     const budget = budgetMap.get(slo.id)
-    if (!budget) {
-      comfortable++
-      continue
-    }
-    if (budget.remaining_pct < 15 || budget.burn_rate > 1.5) {
-      danger++
-    } else if (budget.remaining_pct < 50 || budget.burn_rate >= 1.0) {
-      tight++
-    } else {
-      comfortable++
-    }
+    // Only measured budgets get a zone: no data is never "comfortable".
+    if (!budget) zones.noData++
+    else if (budget.warming_up) zones.warmingUp++
+    else if (budget.remaining_pct < 15 || budget.burn_rate > 1.5) zones.danger++
+    else if (budget.remaining_pct < 50 || budget.burn_rate >= 1.0) zones.tight++
+    else zones.comfortable++
   }
 
-  return { comfortable, tight, danger }
+  return zones
 }
 
 function renderMiniBars(count: number, color: string, maxBars: number = 15) {
@@ -62,13 +56,17 @@ function renderMiniBars(count: number, color: string, maxBars: number = 15) {
 
 export function ErrorBudgetAgentCard({ agent, slos, budgets, sparklineData }: ErrorBudgetAgentCardProps) {
   const zones = useMemo(() => classifyBudgets(slos, budgets), [slos, budgets])
-  const { comfortable, tight, danger } = zones
+  const { comfortable, tight, danger, warmingUp, noData } = zones
 
-  const deployRisk = danger > 0 ? 'high' : tight > 2 ? 'medium' : 'low'
+  // Deploy risk is only said from measured budgets; with none, there's nothing to say.
+  const measuredCount = comfortable + tight + danger
+  const deployRisk = measuredCount === 0 ? null : danger > 0 ? 'high' : tight > 2 ? 'medium' : 'low'
 
+  // Warming-up budgets never trigger a freeze (they have no zone yet).
+  const zonedBudgets = useMemo(() => (budgets ?? []).filter(b => !b.warming_up), [budgets])
   const hasCritical = useMemo(
-    () => budgets?.some(b => b.remaining_pct < 5) ?? false,
-    [budgets],
+    () => zonedBudgets.some(b => b.remaining_pct < 5),
+    [zonedBudgets],
   )
 
   let cardState: 'normal' | 'alert' | 'combat' = 'normal'
@@ -100,7 +98,9 @@ export function ErrorBudgetAgentCard({ agent, slos, budgets, sparklineData }: Er
     >
       {/* Scope line — above key visual */}
       <p className="text-xs text-[var(--color-text-tertiary)] mt-1">
-        Tracking budgets for {slos.length} SLO{slos.length !== 1 ? 's' : ''}
+        {slos.length === 0
+          ? 'No budgets yet. Accept an SLO proposal to start one.'
+          : `Tracking budgets for ${slos.length} SLO${slos.length !== 1 ? 's' : ''}`}
       </p>
 
       {/* Key Visual — Budget health distribution */}
@@ -125,10 +125,22 @@ export function ErrorBudgetAgentCard({ agent, slos, budgets, sparklineData }: Er
             <span className="text-xs text-[var(--color-severity-critical)]">{danger} danger &#x26A0;</span>
           </div>
         )}
+        {warmingUp > 0 && (
+          <div className="flex items-center gap-2">
+            {renderMiniBars(warmingUp, 'bg-surface-400')}
+            <span className="text-xs text-[var(--color-text-tertiary)]">{warmingUp} warming up</span>
+          </div>
+        )}
+        {noData > 0 && (
+          <div className="flex items-center gap-2">
+            {renderMiniBars(noData, 'bg-surface-300')}
+            <span className="text-xs text-[var(--color-text-tertiary)]">{noData} no data</span>
+          </div>
+        )}
       </div>
 
-      {/* Deploy risk indicator */}
-      <p className={cn(
+      {/* Deploy risk indicator: only from measured budgets */}
+      {deployRisk && <p className={cn(
         'mt-2 text-xs font-medium',
         deployRisk === 'low' && 'text-[var(--color-severity-ok)]',
         deployRisk === 'medium' && 'text-[var(--color-severity-warning)]',
@@ -137,11 +149,11 @@ export function ErrorBudgetAgentCard({ agent, slos, budgets, sparklineData }: Er
         {deployRisk === 'low' && 'Deploy risk: LOW (most budgets healthy)'}
         {deployRisk === 'medium' && 'Deploy risk: MEDIUM (some budgets tight)'}
         {deployRisk === 'high' && 'Deploy risk: HIGH \u2014 consider freeze'}
-      </p>
+      </p>}
 
       {/* Freeze mode — when any budget is critically low */}
       {(() => {
-        const freezeBudget = budgets?.find(b => b.remaining_pct < 5)
+        const freezeBudget = zonedBudgets.find(b => b.remaining_pct < 5)
         if (!freezeBudget) return null
         const freezeSlo = slos.find(s => s.id === freezeBudget.slo_id)
         return (

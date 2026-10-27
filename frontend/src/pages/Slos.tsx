@@ -13,6 +13,8 @@ import { SmallSpinner, TablePageSkeleton } from '../components/Spinner'
 import { Modal } from '../components/Modal'
 import { SloImpactCalculator } from '../components/SloImpactCalculator'
 import { burnRateColor } from '../lib/design-tokens'
+import { hoursUntilExhausted } from '../lib/budget'
+import { formatHours } from '../lib/format'
 import { useTableKeyboardNav } from '../hooks/useTableKeyboardNav'
 import { toast } from 'sonner'
 import { api } from '../api/client'
@@ -337,8 +339,9 @@ export function Slos() {
                           ? { burn_rate: burnRate, budget_remaining: budgetRem }
                           : undefined
                         const isBurning = burnRate > 1.0
+                        // Same calculation as the SLO page and the agent: remaining × window / burn.
                         const exhaustionHours = isBurning && budgetRem > 0
-                          ? (budgetRem * 100) / burnRate
+                          ? hoursUntilExhausted(budgetRem, burnRate, slo.window_days) ?? 0
                           : 0
                         return (
                           <SloRowWithInsight
@@ -403,11 +406,7 @@ function buildInsightDetails(
 ): { projectedBreach: string; recommendation: string; suggestedAction: string } {
   const projectedBreach = exhaustionHours <= 0
     ? 'Budget exhausted'
-    : exhaustionHours < 1
-      ? `~${Math.round(exhaustionHours * 60)}m at current burn rate`
-      : exhaustionHours < 48
-        ? `~${Math.round(exhaustionHours)}h at current burn rate`
-        : `~${Math.round(exhaustionHours / 24)}d at current burn rate`
+    : `Budget runs out in ~${formatHours(exhaustionHours)} at the current burn rate`
 
   // Build recommendation based on severity of burn
   let recommendation: string
@@ -549,8 +548,7 @@ function SloRowWithInsight({
               >
                 <AlertTriangle className="w-3.5 h-3.5 text-amber-600 shrink-0" />
                 <span className="text-xs text-amber-800">
-                  <span className="font-semibold">SLO Agent:</span>
-                  {' '}Projected breach {insightDetails.projectedBreach}
+                  {insightDetails.projectedBreach}
                 </span>
                 <ChevronDown className={`w-3.5 h-3.5 text-amber-500 ml-auto shrink-0 transition-transform ${insightExpanded ? 'rotate-180' : ''}`} />
               </button>

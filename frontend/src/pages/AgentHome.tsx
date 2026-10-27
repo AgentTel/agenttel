@@ -16,6 +16,7 @@ import { AgentFleetColumn } from '../components/home/AgentFleetColumn'
 import { AttentionColumn } from '../components/home/AttentionColumn'
 import type { ActivityItem } from '../components/home/LiveActivityStream'
 import type { FeedCardData } from '../hooks/useFeedData'
+import type { HomeBudget } from '../extensions/types'
 
 export function AgentHome() {
   const agents = useAgents()
@@ -35,13 +36,14 @@ export function AgentHome() {
   // Fetch SLO budgets for ErrorBudgetAgentCard
   const sloBudgetQueries = useSloBudgets(sloList.map(s => s.id))
   const sloBudgets = useMemo(() => {
-    const result: Array<{ slo_id: string; remaining_pct: number; burn_rate: number }> = []
+    const result: HomeBudget[] = []
     for (const q of sloBudgetQueries) {
       if (q.data?.budget) {
         result.push({
           slo_id: q.data.slo.id,
           remaining_pct: q.data.budget.budget_remaining * 100,
           burn_rate: q.data.budget.burn_rate,
+          warming_up: q.data.budget.warming_up,
         })
       }
     }
