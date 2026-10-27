@@ -7,7 +7,7 @@ import { CommandPalette } from './components/CommandPalette'
 import { ChatPanelWrapper } from './components/ChatPanelWrapper'
 import { AuthProvider } from './auth/AuthContext'
 import { useAuth } from './auth/useAuth'
-import { SidebarProvider, Sidebar, TopBar, useSidebar } from './components/layout'
+import { SidebarProvider, Sidebar, TopBar, useSidebar, PageTitleProvider } from './components/layout'
 // LLMDisabledBanner removed — LLM status now shown as toast (bottom-right)
 import { ThemeProvider } from './contexts/ThemeContext'
 import { TimeRangeProvider } from './contexts/TimeRangeContext'
@@ -35,6 +35,7 @@ const ServiceDetail = lazy(() => import('./pages/ServiceDetail').then(m => ({ de
 const SloDetail = lazy(() => import('./pages/SloDetail').then(m => ({ default: m.SloDetail })))
 const ReliabilityReport = lazy(() => import('./pages/ReliabilityReport').then(m => ({ default: m.ReliabilityReport })))
 const Topology = lazy(() => import('./pages/Topology').then(m => ({ default: m.Topology })))
+const Notifications = lazy(() => import('./pages/Notifications').then(m => ({ default: m.Notifications })))
 
 function PageLoader() {
   return (
@@ -103,45 +104,48 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
   return (
     <LLMStatusProvider>
       <SidebarProvider>
-        <FeedProvider>
-          <div className="min-h-screen bg-[var(--color-bg-primary)]">
-            <CommandPalette />
-            <ChatPanelWrapper />
-            <TopBar />
-            <Sidebar showLogout={showLogout} username={username} />
+        <PageTitleProvider>
+          <FeedProvider>
+            <div className="min-h-screen bg-[var(--color-bg-primary)]">
+              <CommandPalette />
+              <ChatPanelWrapper />
+              <TopBar />
+              <Sidebar showLogout={showLogout} username={username} />
 
-            <ContentArea>
-            <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-              <ErrorBoundary>
-                <Suspense fallback={<PageLoader />}>
-                  <Routes>
-                    <Route path="/" element={<AgentHome />} />
-                    <Route path="/dashboard" element={<Navigate to="/" replace />} />
-                    <Route path="/feed" element={<Navigate to="/" replace />} />
-                    <Route path="/report" element={<ReliabilityReport />} />
-                    <Route path="/services" element={<Services />} />
-                    <Route path="/services/:serviceName" element={<ServiceDetail />} />
-                    <Route path="/slos" element={<Slos />} />
-                    <Route path="/slos/:sloId" element={<SloDetail />} />
-                    <Route path="/approvals" element={<Approvals />} />
-                    <Route path="/topology" element={<Topology />} />
-                    <Route path="/settings" element={<SettingsPage />} />
-                    <Route path="/agents/:agentId" element={<AgentDetail />} />
-                    <Route path="/traces" element={<Traces />} />
-                    <Route path="/traces/:traceId" element={<TraceDetail />} />
-                    <Route path="/data-sources" element={<DataSources />} />
-                    <Route path="/llm-usage" element={<LlmUsage />} />
-                    {extensions.routes.map(route => (
-                      <Route key={route.path} path={route.path} element={route.element} />
-                    ))}
-                    <Route path="*" element={<NotFound />} />
-                  </Routes>
-                </Suspense>
-              </ErrorBoundary>
-            </main>
-          </ContentArea>
-          </div>
-        </FeedProvider>
+              <ContentArea>
+              <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+                <ErrorBoundary>
+                  <Suspense fallback={<PageLoader />}>
+                    <Routes>
+                      <Route path="/" element={<AgentHome />} />
+                      <Route path="/dashboard" element={<Navigate to="/" replace />} />
+                      <Route path="/feed" element={<Navigate to="/" replace />} />
+                      <Route path="/report" element={<ReliabilityReport />} />
+                      <Route path="/services" element={<Services />} />
+                      <Route path="/services/:serviceName" element={<ServiceDetail />} />
+                      <Route path="/slos" element={<Slos />} />
+                      <Route path="/slos/:sloId" element={<SloDetail />} />
+                      <Route path="/approvals" element={<Approvals />} />
+                      <Route path="/topology" element={<Topology />} />
+                      <Route path="/settings" element={<SettingsPage />} />
+                      <Route path="/agents/:agentId" element={<AgentDetail />} />
+                      <Route path="/traces" element={<Traces />} />
+                      <Route path="/traces/:traceId" element={<TraceDetail />} />
+                      <Route path="/data-sources" element={<DataSources />} />
+                      <Route path="/llm-usage" element={<LlmUsage />} />
+                      <Route path="/notifications" element={<Notifications />} />
+                      {extensions.routes.map(route => (
+                        <Route key={route.path} path={route.path} element={route.element} />
+                      ))}
+                      <Route path="*" element={<NotFound />} />
+                    </Routes>
+                  </Suspense>
+                </ErrorBoundary>
+              </main>
+            </ContentArea>
+            </div>
+          </FeedProvider>
+        </PageTitleProvider>
       </SidebarProvider>
     </LLMStatusProvider>
   )

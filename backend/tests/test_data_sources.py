@@ -98,3 +98,38 @@ async def test_per_key_ingest_usage_says_it_is_not_tracked(client):
         resp = await client.get(path)
         assert resp.status_code == 501
         assert "isn't tracked" in resp.json()["detail"]
+
+
+async def test_list_says_which_keys_are_active(client: AsyncClient):
+    """The UI showed every key as "Revoked": the list had no ``is_active``."""
+    live = (await client.post("/api/data-sources/keys", json={"name": "live"})).json()["data"]["key"]["id"]
+    gone = (await client.post("/api/data-sources/keys", json={"name": "gone"})).json()["data"]["key"]["id"]
+    await client.delete(f"/api/data-sources/keys/{gone}")
+
+    keys = {k["id"]: k for k in (await client.get("/api/data-sources")).json()["data"]}
+    assert keys[live]["is_active"] is True
+    assert keys[gone]["is_active"] is False
+
+
+async def test_rotate_returns_a_new_key_and_keeps_the_old_one_for_the_grace_period(client: AsyncClient):
+    """Rotate used to fail: it called a storage method that didn't exist."""
+    old_id = (await client.post("/api/data-sources/keys", json={"name": "rotating"})).json()["data"]["key"]["id"]
+
+    resp = await client.post(f"/api/data-sources/{old_id}/rotate")
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["raw_key"].startswith("at_")
+    assert data["grace_period_hours"] == 24
+
+    keys = {k["id"]: k for k in (await client.get("/api/data-sources")).json()["data"]}
+    assert keys[data["new_key_id"]]["is_active"] is True
+    assert keys[old_id]["is_active"] is True  # still working during the grace period
+    assert keys[old_id]["revoked_at"] is not None  # ...with a retirement time
+
+    again = await client.post(f"/api/data-sources/keys/{old_id}/rotate")
+    assert again.status_code == 409
+
+    # Revoking a key in its grace period ends it now.
+    assert (await client.delete(f"/api/data-sources/keys/{old_id}")).status_code == 200
+    keys = {k["id"]: k for k in (await client.get("/api/data-sources")).json()["data"]}
+    assert keys[old_id]["is_active"] is False

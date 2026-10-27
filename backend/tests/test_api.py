@@ -18,6 +18,23 @@ async def test_health(client: AsyncClient):
 
 
 @pytest.mark.asyncio
+async def test_health_detail_reports_the_release_version(client: AsyncClient):
+    """Settings showed a hard-coded "1.0.0" while the package is 0.1.0."""
+    import re
+    from pathlib import Path
+
+    from agenttel_server import __version__
+
+    pyproject = (Path(__file__).parents[1] / "pyproject.toml").read_text()
+    assert __version__ == re.search(r'^version = "([^"]+)"', pyproject, re.MULTILINE).group(1)
+
+    data = (await client.get("/api/health/detail")).json()
+    assert data["version"] == __version__
+    assert data["database"]["backend"]
+    assert data["telemetry_store"]["backend"]
+
+
+@pytest.mark.asyncio
 async def test_list_agents(client: AsyncClient):
     response = await client.get("/api/agents")
     assert response.status_code == 200

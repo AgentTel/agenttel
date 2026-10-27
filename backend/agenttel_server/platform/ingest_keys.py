@@ -42,6 +42,24 @@ def new_ingest_key() -> tuple[str, str]:
     return raw_key, hash_ingest_key(raw_key)
 
 
+def key_is_revoked(row: dict, now: datetime | None = None) -> bool:
+    """True once a key's ``revoked_at`` has passed.
+
+    Revoking sets it to now. Rotating sets it to the end of the grace period,
+    so the old key keeps working until then. An unreadable value counts as revoked.
+    """
+    revoked_at = row.get("revoked_at")
+    if not revoked_at:
+        return False
+    try:
+        when = datetime.fromisoformat(str(revoked_at))
+    except ValueError:
+        return True
+    if when.tzinfo is None:
+        when = when.replace(tzinfo=timezone.utc)
+    return when <= (now or datetime.now(timezone.utc))
+
+
 async def ensure_quickstart_ingest_key(path: str) -> None:
     """Make ``path`` hold a live ingest key for the default tenant."""
     from agenttel_server.data.storage import storage
@@ -56,7 +74,7 @@ async def ensure_quickstart_ingest_key(path: str) -> None:
             # File first: if it can't be written, the database is left as it was.
             _write_key_file(Path(path), raw_key)
             for key in await storage.list_ingest_keys():
-                if key["name"] == QUICKSTART_KEY_NAME and not key.get("revoked_at"):
+                if key["name"] == QUICKSTART_KEY_NAME and not key_is_revoked(key):
                     await storage.revoke_ingest_key(key["id"])
             await storage.save_ingest_key(
                 key_id=str(ULID()), name=QUICKSTART_KEY_NAME, key_hash=key_hash,
@@ -79,7 +97,7 @@ async def _file_holds_live_key(storage: object, path: Path) -> bool:
     if not raw_key:
         return False
     row = await storage.get_ingest_key_by_hash(hash_ingest_key(raw_key))  # type: ignore[attr-defined]
-    return bool(row) and not row.get("revoked_at") and row.get("tenant_id") == QUICKSTART_TENANT
+    return bool(row) and not key_is_revoked(row) and row.get("tenant_id") == QUICKSTART_TENANT
 
 
 def _write_key_file(path: Path, raw_key: str) -> None:

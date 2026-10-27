@@ -1,5 +1,6 @@
 import { useState, useMemo, useCallback } from 'react'
 import type { SpanInfo } from '../api/client'
+import { spanIsError } from '../lib/spans'
 
 export interface WaterfallChartProps {
   spans: SpanInfo[]
@@ -155,7 +156,7 @@ export function WaterfallChart({ spans }: WaterfallChartProps) {
     const leftPct = ((startMs - minTime) / totalDuration) * 100
     const widthPct = Math.max((durationMs / totalDuration) * 100, 0.5) // minimum 0.5% so bars are visible
 
-    const isError = span.status_code === 2
+    const isError = spanIsError(span)
     const color = isError ? ERROR_COLOR : (serviceColorMap.get(span.service_name) ?? SERVICE_COLORS[0])
 
     return { left: `${leftPct}%`, width: `${widthPct}%`, backgroundColor: color }
@@ -194,7 +195,7 @@ export function WaterfallChart({ spans }: WaterfallChartProps) {
             </span>
           </div>
         ))}
-        {spans.some(s => s.status_code === 2) && (
+        {spans.some(spanIsError) && (
           <div className="flex items-center gap-1.5">
             <span className="w-3 h-3 rounded-sm" style={{ backgroundColor: ERROR_COLOR }} />
             <span className="text-xs text-red-700">Error</span>
@@ -217,7 +218,7 @@ export function WaterfallChart({ spans }: WaterfallChartProps) {
           const { span } = node
           const spanId = span.span_id ?? span.id
           const isHovered = hoveredSpan === spanId
-          const isError = span.status_code === 2
+          const isError = spanIsError(span)
           const barStyle = getBarStyle(span)
           const isBoundary = isServiceBoundary(node, flatNodes)
           const isFE = isFrontendService(span.service_name)
