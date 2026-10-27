@@ -12,6 +12,7 @@ from agenttel_server.agents.coordinator import AgentMessage, coordinator
 from agenttel_server.agents.llm_helpers import parse_and_validate, strip_code_fences
 from agenttel_server.agents.memory import AgentMemory
 from agenttel_server.agents.parallel import gather_operation_metrics
+from agenttel_server.agents.report_cadence import mark_reported, report_due
 from agenttel_server.agents.schemas import SloDecideResponse, SloReasonResponse
 from agenttel_server.agents.slo.baselines import (
     analyze_baseline_shifts,
@@ -22,6 +23,7 @@ from agenttel_server.agents.slo.baselines import (
     exclude_incident_windows,
 )
 from agenttel_server.agents.slo.benchmarks import (
+    LOW_AVAILABILITY,
     compare_target_to_industry,
     heuristic_availability_target,
     heuristic_latency_target,
@@ -29,10 +31,16 @@ from agenttel_server.agents.slo.benchmarks import (
     nines_label,
 )
 from agenttel_server.agents.slo.correlation import correlate_incidents_with_budgets
-from agenttel_server.agents.slo.formatting import format_ms, format_pct, format_slo_target
+from agenttel_server.agents.slo.formatting import (
+    format_ms,
+    format_pct,
+    format_slo_target,
+    tidy_numbers,
+)
 from agenttel_server.agents.slo.handlers import (
     execute_burn_rate_alert,
     execute_incident_budget_impact,
+    execute_proposal_rechecks,
     execute_risk_warning,
     execute_slo_proposal,
     execute_slo_report,
@@ -48,8 +56,9 @@ from agenttel_server.agents.slo.prompts import (
     SLO_BUDGET_ANALYSIS_PROMPT,
     SLO_DECISION_PROMPT,
 )
+from agenttel_server.agents.slo.recheck import RECHECK_EVERY, recheck_due, recheck_update
 from agenttel_server.agents.slo.reports import generate_compliance_report
-from agenttel_server.agents.slo.sample import cap_provisional, has_history, ready_for_proposal
+from agenttel_server.agents.slo.sample import cap_provisional, is_provisional, ready_for_proposal
 from agenttel_server.core.approval import approval_workflow
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.policy import PolicyDecision, policy_engine
@@ -64,6 +73,7 @@ from agenttel_server.models.telemetry_store import OperationKey
 from agenttel_server.platform.actions import has_action_handler
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.measure import measure_slos
+from agenttel_server.platform.slo.proposals import data_hours, history_start, met_pct, proposal_risk
 from agenttel_server.platform.slo.reads import baseline_histories
 from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
 
@@ -89,6 +99,33 @@ def _optional_float(value: object) -> float | None:
         return None
 
 
+def _slo_type(value: object) -> SloType:
+    try:
+        return SloType(str(value))
+    except ValueError:
+        return SloType.AVAILABILITY
+
+
+def _entry_hours(entry: dict[str, object], now: datetime) -> float:
+    """Hours of data behind an operation's numbers (observe() sets history_start)."""
+    start = entry.get("history_start")
+    try:
+        return data_hours(datetime.fromisoformat(str(start)), now) if start else 0.0
+    except ValueError:
+        return 0.0
+
+
+def _normal_value(entry: dict[str, object], slo_type: SloType) -> float | None:
+    """The operation's normal availability or p99: its baseline when known."""
+    if slo_type == SloType.AVAILABILITY:
+        error_rate = _optional_float(entry.get("baseline_error_rate"))
+        if error_rate is None:
+            error_rate = _optional_float(entry.get("error_rate"))
+        return None if error_rate is None else 1.0 - error_rate
+    p99 = _optional_float(entry.get("baseline_latency_p99_ms")) or _optional_float(entry.get("latency_p99_ms"))
+    return p99 if p99 and p99 > 0 else None
+
+
 class SloAgent(BaseAgent):
     """Analyzes traffic to propose data-driven SLOs and tracks error budgets."""
 
@@ -105,9 +142,10 @@ class SloAgent(BaseAgent):
         self.memory = AgentMemory("slo-agent")
         coordinator.register_handler(self.id, self.handle_message)
         coordinator.subscribe(self.id, EventType.BUDGET_ZONE_CHANGED, self._on_budget_zone_changed)
-        self._cycle_count = 0
-        # Each tenant's hourly SLI readings from the last observe, for reason().
+        # Each tenant's hourly SLI readings from the last observe, for reason() and
+        # the proposal backtests; tenants whose last observe couldn't read them.
         self._histories_by_tenant: dict[str, dict[OperationKey, list[dict]]] = {}
+        self._no_history_tenants: set[str] = set()
 
     def stop(self) -> None:
         """Stop the agent and clean up event subscriptions."""
@@ -148,15 +186,22 @@ class SloAgent(BaseAgent):
             get_metrics=query_engine.get_operation_metrics,
         )
 
-        # Hourly readings per operation, for baselines, trends and seasonality.
+        # Hourly readings per operation, for baselines, trends, seasonality and
+        # the proposals' data hours and backtests.
+        history_read = True
         try:
             histories = await baseline_histories(
                 tenant_id, [OperationKey(e["service"], e["operation"] or None) for e in all_metrics], now,
             )
         except TelemetryStoreUnavailableError:
             logger.warning("Telemetry store unavailable: SLO baselines skipped this run")
-            histories = {}
+            histories, history_read = {}, False
         self._histories_by_tenant[tenant_id] = histories
+        if history_read:
+            self._no_history_tenants.discard(tenant_id)
+        else:
+            self._no_history_tenants.add(tenant_id)
+        first_seen = {s.name: s.first_seen for s in services}
 
         for entry in all_metrics:
             svc_name = entry["service"]
@@ -169,6 +214,10 @@ class SloAgent(BaseAgent):
                    if k not in ("service", "service_tier", "operation")},
             }
             history = histories.get(OperationKey(svc_name, op_name or None), [])
+            if history_read:
+                # A time, not hours: observations stay the same from run to run
+                # (their fingerprint lets the agent skip the LLM when nothing changed).
+                obs_entry["history_start"] = history_start(history, first_seen.get(svc_name), now).isoformat()
             if len(history) >= 10:
                 percentiles = compute_percentile_baselines(history)
                 if percentiles:
@@ -243,10 +292,13 @@ class SloAgent(BaseAgent):
         existing_slos = await storage.list_slos()
         covered = {(s.service_name, s.operation_name) for s in existing_slos}
 
-        # Also exclude operations that already have pending proposals
+        # Also exclude operations that already have pending proposals (the daily
+        # re-check in decide() keeps those up to date).
         pending_proposals = await storage.list_slo_proposals("pending")
         proposed = {(p.service_name, p.operation_name) for p in pending_proposals}
-        # And SLOs a person turned down: "Never" for good, "Not now" until the snooze ends (#57).
+        # And SLOs a person turned down: "Never" for good, "Not now" until the snooze
+        # ends (#57). A snooze that has ended isn't proposed afresh either: the
+        # re-check brings that proposal back.
         now = datetime.now(timezone.utc)
         declined = {
             (p.service_name, p.operation_name, p.slo_type.value)
@@ -254,12 +306,11 @@ class SloAgent(BaseAgent):
         } | {
             (p.service_name, p.operation_name, p.slo_type.value)
             for p in await storage.list_slo_proposals("snoozed")
-            if p.snoozed_until is None or p.snoozed_until > now
         }
 
         uncovered = [
             # The LLM sees the flag; cap_provisional enforces it either way.
-            {**entry, "provisional": not has_history(entry)}
+            {**entry, "provisional": is_provisional(entry, _entry_hours(entry, now))}
             for entry in services_data
             if (entry["service"], entry["operation"]) not in covered
             and (entry["service"], entry["operation"]) not in proposed
@@ -311,8 +362,11 @@ class SloAgent(BaseAgent):
                 log_llm_fallback(logger, "LLM analysis failed, falling back to heuristics", e)
                 proposals = self._heuristic_proposals(uncovered)
             proposals = cap_provisional(proposals, provisional)
+            entries = {(e["service"], e["operation"]): e for e in uncovered}
+            histories_now = self._histories_by_tenant.get(get_tenant_id(), {})
             proposals = [
-                p for p in proposals
+                self._with_evidence(p, entries.get((p.get("service"), p.get("operation"))) or {}, histories_now, now)
+                for p in proposals
                 if (p.get("service"), p.get("operation"), p.get("type")) not in declined
             ]
 
@@ -380,6 +434,34 @@ class SloAgent(BaseAgent):
             "growth_trends": growth_trends,
             "seasonal_patterns": seasonal_patterns,
             "suggested_correction_windows": suggested_correction_windows,
+            # Every operation, for decide()'s daily re-check of waiting proposals.
+            "services": services_data,
+        }
+
+    def _with_evidence(
+        self,
+        proposal: dict[str, object],
+        entry: dict[str, object],
+        histories: dict[OperationKey, list[dict]],
+        now: datetime,
+    ) -> dict[str, object]:
+        """A proposal with what it rests on: hours of data, provisional, the hourly
+        backtest of its target (met_pct) and its risk; reasoning numbers rounded."""
+        slo_type = _slo_type(proposal.get("type"))
+        target = float(proposal.get("target", 0) or 0)  # type: ignore[arg-type]
+        hours = _entry_hours(entry, now)
+        history = histories.get(OperationKey(str(proposal.get("service", "")), str(proposal.get("operation", "")) or None), [])
+        met = met_pct(history, slo_type, target)
+        observed = _optional_float(proposal.get("baseline"))
+        if not observed or observed <= 0:
+            observed = _normal_value(entry, slo_type)
+        return {
+            **proposal,
+            "reasoning": tidy_numbers(str(proposal.get("reasoning", ""))),
+            "data_hours": hours,
+            "provisional": is_provisional(entry, hours),
+            "met_pct": met,
+            "risk": proposal_risk(slo_type, target, observed, met, hours).value,
         }
 
     def _heuristic_proposals(
@@ -430,6 +512,12 @@ class SloAgent(BaseAgent):
                     if error_rate > normal_error_rate * 1.5 and error_rate - normal_error_rate > 0.001
                     else ""
                 )
+                shaping = (
+                    f"variance-adjusted, rounded down to a 0.5-point step below the normal "
+                    f"{format_pct(normal_avail)}"
+                    if normal_avail <= LOW_AVAILABILITY
+                    else f"variance-adjusted, capped at the {tier} tier maximum"
+                )
 
                 proposals.append({
                     "service": entry["service"],
@@ -441,7 +529,7 @@ class SloAgent(BaseAgent):
                     "reasoning": (
                         f"Availability SLO based on normal error rate "
                         f"{format_pct(normal_error_rate)} with dynamic {headroom_pct}% headroom "
-                        f"(variance-adjusted, capped at the {tier} tier maximum). "
+                        f"({shaping}). "
                         f"{label}.{degraded_note} "
                         f"{comparison['recommendation']}"
                     ),
@@ -514,6 +602,7 @@ class SloAgent(BaseAgent):
 
         actions: list[AgentAction] = []
         actions.extend(self._decide_proposals(proposals, submit_indexes))
+        actions.extend(await self._decide_rechecks(analysis.get("services", [])))
         actions.extend(await self._decide_burn_rate_alerts(budgets))
         actions.extend(
             await self._decide_target_adjustments(
@@ -552,6 +641,7 @@ class SloAgent(BaseAgent):
             baseline_display = (
                 format_slo_target(slo_type.value, baseline) if baseline is not None else "N/A"
             )
+            headroom = _optional_float(p.get("headroom_pct"))
 
             action = AgentAction(
                 id=str(ULID()),
@@ -561,7 +651,7 @@ class SloAgent(BaseAgent):
                     f"Propose {slo_type.value} SLO for {p.get('operation', '')} on {p.get('service', '')}: "
                     f"target {target_display} "
                     f"(baseline: {baseline_display}, "
-                    f"headroom: {p.get('headroom_pct', 'N/A')}%)"
+                    f"headroom: {f'{round(headroom, 2):g}' if headroom is not None else 'N/A'}%)"
                 ),
                 params={
                     "service": p.get("service", ""),
@@ -569,13 +659,75 @@ class SloAgent(BaseAgent):
                     "slo_type": p.get("type", "availability"),
                     "target": p.get("target", 0),
                     "baseline": p.get("baseline", 0),
-                    "headroom_pct": p.get("headroom_pct", 0),
+                    "headroom_pct": round(headroom, 2) if headroom is not None else 0,
                     "reasoning": p.get("reasoning", ""),
                     "confidence": p.get("confidence", 0.5),
+                    "provisional": p.get("provisional", True),
+                    "data_hours": p.get("data_hours", 0.0),
+                    "met_pct": p.get("met_pct"),
+                    "risk": p.get("risk", "risky"),
                 },
             )
             actions.append(action)
         return actions
+
+    async def _decide_rechecks(self, services: object) -> list[AgentAction]:
+        """One action re-checking every proposal that is due (agents/slo/recheck.py):
+        pending ones a day after their last check, snoozed ones whose snooze ended.
+
+        Skipped while the telemetry store can't be read (there would be no data
+        to re-check against), and for operations with no traffic right now.
+        """
+        tenant_id = get_tenant_id()
+        if not isinstance(services, list) or not services or tenant_id in self._no_history_tenants:
+            return []
+        now = datetime.now(timezone.utc)
+        every = timedelta(hours=self._param("proposal_recheck_hours", RECHECK_EVERY.total_seconds() / 3600))
+        due = [
+            p for status in ("pending", "snoozed")
+            for p in await storage.list_slo_proposals(status)
+            if recheck_due(p, now, every)
+        ]
+        if not due:
+            return []
+
+        entries = {(str(e.get("service")), str(e.get("operation"))): e for e in services if isinstance(e, dict)}
+        histories = self._histories_by_tenant.get(tenant_id, {})
+        rechecks: list[dict[str, object]] = []
+        for proposal in due:
+            entry = entries.get((proposal.service_name, proposal.operation_name))
+            if entry is None:
+                continue  # no traffic now: re-checked when it's back
+            fresh = [p for p in self._heuristic_proposals([entry]) if p["type"] == proposal.slo_type.value]
+            if not fresh:
+                continue  # today's data gives no target of this type (no p99, or ≥ 10 % errors)
+            hours = _entry_hours(entry, now)
+            history = histories.get(OperationKey(proposal.service_name, proposal.operation_name or None), [])
+            rechecks.append({
+                "proposal_id": proposal.id,
+                "service": proposal.service_name,
+                "operation": proposal.operation_name,
+                "slo_type": proposal.slo_type.value,
+                "from_target": proposal.proposed_target,
+                "update": recheck_update(proposal, fresh[0], history, hours, is_provisional(entry, hours), now),
+            })
+        if not rechecks:
+            return []
+
+        moved = sum(1 for r in rechecks if r["update"]["previous_target"] is not None)  # type: ignore[index]
+        revived = sum(1 for r in rechecks if r["update"].get("status") == "pending")  # type: ignore[union-attr]
+        details = [f"{moved} target(s) moved more than 5%"] if moved else []
+        details += [f"{revived} back from a snooze"] if revived else []
+        return [AgentAction(
+            id=str(ULID()),
+            agent_id=self.id,
+            action_type="recheck_slo_proposals",
+            description=(
+                f"Re-checked {len(rechecks)} SLO proposal(s) against the latest data"
+                + (f": {', '.join(details)}" if details else "")
+            ),
+            params={"rechecks": rechecks},
+        )]
 
     async def _decide_burn_rate_alerts(
         self,
@@ -796,15 +948,37 @@ class SloAgent(BaseAgent):
             actions.append(action)
         return actions
 
+    def _report_state(self, budgets: list[object]) -> dict[str, object]:
+        """What the compliance report is about: the SLOs, which are breached (budget
+        gone, past warming up), and the Error Budget agent's last zone change."""
+        entries = [b for b in budgets if isinstance(b, dict)]
+        zone_events = self.memory.get("event_budget_zones", [])
+        last_zone_change = (
+            str(zone_events[-1].get("timestamp", ""))
+            if isinstance(zone_events, list) and zone_events and isinstance(zone_events[-1], dict)
+            else ""
+        )
+        return {
+            "slos": sorted(str(b.get("slo_id", "")) for b in entries),
+            "breached": sorted(
+                str(b.get("slo_id", "")) for b in entries
+                if float(b.get("budget_remaining", 1.0) or 0.0) <= 0 and not b.get("warming_up")
+            ),
+            "zone_change": last_zone_change,
+        }
+
     async def _decide_compliance_report(
         self,
         budgets: list[object],
     ) -> list[AgentAction]:
-        """Generate periodic SLO compliance report actions."""
+        """The SLO compliance report: at most once an hour, or at once when the
+        SLOs, a breach or a budget zone changed (agents/report_cadence.py)."""
         actions: list[AgentAction] = []
-        self._cycle_count += 1
-        if self._cycle_count >= int(self._param("report_interval_cycles", 10)) and budgets:
-            self._cycle_count = 0
+        if not budgets:
+            return actions
+        state = self._report_state(budgets)
+        if report_due(self.memory, state, timedelta(hours=self._param("report_interval_hours", 1))):
+            await mark_reported(self.memory, state)
             report = await generate_compliance_report(self.memory, budgets)
             if report:
                 action = AgentAction(
@@ -893,6 +1067,8 @@ class SloAgent(BaseAgent):
                 return await execute_incident_budget_impact(self.id, self.memory, action)
             elif action.action_type == "generate_slo_report":
                 return await execute_slo_report(self.id, self.memory, action)
+            elif action.action_type == "recheck_slo_proposals":
+                return await execute_proposal_rechecks(self.id, self.memory, action)
             elif has_action_handler(action.action_type):
                 return await super().execute(action)
             else:

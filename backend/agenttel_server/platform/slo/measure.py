@@ -26,6 +26,7 @@ from agenttel_server.platform.slo.windows import (
     burn_alerts,
     burn_rate,
     hours_until_exhausted,
+    latency_budget_remaining,
     needed_windows,
 )
 
@@ -62,7 +63,7 @@ def window_budget(slo: SloDefinition, reading: SloReading) -> SloBudget:
     if p99 is None or slo.target <= 0:
         return SloBudget(slo_id=slo.id, budget_remaining=1.0, burn_rate=0.0, has_data=False)
     rate = p99 / slo.target
-    remaining = 1.0 if rate <= 1.0 else max(0.0, 1.0 - (rate - 1.0))
+    remaining = latency_budget_remaining(rate)
     return SloBudget(slo_id=slo.id, budget_remaining=round(remaining, 4), burn_rate=round(rate, 4))
 
 

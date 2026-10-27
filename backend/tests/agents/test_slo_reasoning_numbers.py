@@ -103,3 +103,67 @@ def test_format_pct(value, expected):
 def test_format_slo_target_uses_the_slo_unit():
     assert format_slo_target("availability", 0.999) == "99.90%"
     assert format_slo_target("latency", 250.0) == "250 ms"
+
+
+# --- every proposal reasoning, whoever wrote it ----------------------------------------------------
+
+
+class _RawFloatLLM:
+    """A model that pastes raw floats into its reasoning."""
+
+    async def analyze(self, system_prompt, data, question, max_tokens=2048):
+        import json
+
+        from agenttel_server.platform.llm.base import LLMResponse
+
+        return LLMResponse(content=json.dumps({"proposals": [{
+            "service": "svc", "operation": "GET /x", "type": "latency",
+            "target": 890.0, "baseline": 658.6329136143916, "headroom_pct": 35.12345678,
+            "reasoning": (
+                "P99=658.6329136143916ms against 0.29817034202517106 ms elsewhere; "
+                "error rate 2.1100000001% (ratio 0.0211000001). Target 890 ms."
+            ),
+            "confidence": 0.8,
+        }]}), model="fake", usage={})
+
+
+async def test_no_proposal_reasoning_has_more_than_three_decimals(monkeypatch):
+    """Through reason(), for the LLM's proposals and the heuristics' alike."""
+    from agenttel_server.agents.slo import agent as slo_agent_module
+
+    entries = [
+        {"service": "svc", "operation": "GET /x", "tier": tier, "computed_span_count": 600.0,
+         "throughput_rpm": 60.0, **metrics.values[0]}
+        for tier in ("critical", "standard", "background") for metrics in OPERATIONS
+    ]
+    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda scope: _RawFloatLLM())
+    llm_written = (await SloAgent().reason({"services": entries[:1], "budgets": []}))["proposals"]
+
+    def no_llm(scope):
+        raise RuntimeError("no LLM in this test")
+
+    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", no_llm)
+    heuristic = []
+    for entry in entries:
+        heuristic += (await SloAgent().reason({"services": [entry], "budgets": []}))["proposals"]
+
+    assert llm_written and heuristic
+    for proposal in llm_written + heuristic:
+        assert not TOO_PRECISE.search(proposal["reasoning"]), proposal["reasoning"]
+        assert not ZERO_MS.search(proposal["reasoning"]), proposal["reasoning"]
+    assert "P99=659 ms" in llm_written[0]["reasoning"]
+    assert "2.11%" in llm_written[0]["reasoning"]
+
+
+@pytest.mark.parametrize(("text", "expected"), [
+    ("P99=658.6329136143916ms", "P99=659 ms"),
+    ("p99 0.29817034202517106 ms", "p99 0.30 ms"),
+    ("availability 97.891234%", "availability 97.89%"),
+    ("ratio 0.0211000001", "ratio 0.021"),
+    ("burn 12.3456789x", "burn 12.35x"),
+    ("Target 99.95% and 250 ms, version 1.2.3456.", "Target 99.95% and 250 ms, version 1.2.3456."),
+])
+def test_tidy_numbers(text, expected):
+    from agenttel_server.agents.slo.formatting import tidy_numbers
+
+    assert tidy_numbers(text) == expected
