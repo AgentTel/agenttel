@@ -10,6 +10,7 @@ import { EmptyState } from '../components/EmptyState'
 import { TablePageSkeleton } from '../components/Spinner'
 import { healthColor } from '../lib/design-tokens'
 import { exportTableToCsv } from '../lib/export'
+import { formatMs } from '../lib/format'
 import { useTableKeyboardNav } from '../hooks/useTableKeyboardNav'
 import { Search, ChevronUp, ChevronDown, ChevronRight, Download } from 'lucide-react'
 import { useQueries } from '@tanstack/react-query'
@@ -510,7 +511,7 @@ function ServiceRow({ row, isExpanded, onToggle, onNavigate, kbRowProps }: {
           </span>
         </td>
         <td className="px-4 py-3 text-right font-mono text-xs text-surface-700">
-          {row.p99.toFixed(0)}ms
+          {row.p99 > 0 ? formatMs(row.p99) : '--'}
         </td>
       </tr>
       {isExpanded && row.operations.length > 0 && (
@@ -531,8 +532,8 @@ function ServiceRow({ row, isExpanded, onToggle, onNavigate, kbRowProps }: {
                   {row.operations.map(op => (
                     <tr key={op.name} className="border-t border-surface-200">
                       <td className="py-1.5 text-surface-700">{op.name}</td>
-                      <td className="py-1.5 text-right font-mono text-surface-600">{op.latency_p50_ms.toFixed(0)}ms</td>
-                      <td className="py-1.5 text-right font-mono text-surface-600">{op.latency_p99_ms.toFixed(0)}ms</td>
+                      <td className="py-1.5 text-right font-mono text-surface-600">{op.latency_p50_ms > 0 ? formatMs(op.latency_p50_ms) : '--'}</td>
+                      <td className="py-1.5 text-right font-mono text-surface-600">{op.latency_p99_ms > 0 ? formatMs(op.latency_p99_ms) : '--'}</td>
                       <td className={`py-1.5 text-right ${op.error_rate > 0.01 ? 'text-red-700' : 'text-surface-600'}`}>
                         {(op.error_rate * 100).toFixed(2)}%
                       </td>

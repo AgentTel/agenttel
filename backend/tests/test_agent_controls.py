@@ -252,3 +252,14 @@ async def test_override_creates_an_approval_request(client, monkeypatch):
     assert resp.json()["data"]["approval_status"] == "pending_approval"
     pending = await approval_workflow.list_pending()
     assert [r.action_type for r in pending] == ["override_deployment_freeze"]
+
+
+# --- reasoning traces ----------------------------------------------------------------
+
+
+async def test_a_missing_reasoning_trace_is_404_not_a_made_up_one(client, stub_agent):
+    """The route used to answer with a fake trace (provider "stub") for any action id."""
+    resp = await client.get(f"/api/agents/{stub_agent.id}/reasoning/01NOTRACE")
+    assert resp.status_code == 404
+    assert "No reasoning recorded" in resp.json()["detail"]
+    assert "stub" not in resp.text.replace(stub_agent.id, "")

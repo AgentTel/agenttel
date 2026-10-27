@@ -9,6 +9,7 @@ import { TablePageSkeleton } from '../components/Spinner'
 import { useTableKeyboardNav } from '../hooks/useTableKeyboardNav'
 import { timeAgo } from '../utils'
 import type { TraceSummary, SpanInfo } from '../api/client'
+import { spanIsError } from '../lib/spans'
 import { ArrowRight, AlertTriangle, Search } from 'lucide-react'
 
 type TabKey = 'all' | 'slow' | 'errors'
@@ -458,7 +459,7 @@ function SpanTable({ spans, traceIdSearch, page, onPageChange, onSelect }: {
             </thead>
             <tbody>
               {paginated.map((span, idx) => {
-                const isError = span.status_code === 2
+                const isError = spanIsError(span)
                 const rowProps = kbGetRowProps(idx)
                 return (
                   <tr

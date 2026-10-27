@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
+
 import pytest
 
 from agenttel_server.agents.slo.agent import SloAgent
 from agenttel_server.data.storage import storage
+from agenttel_server.models.service import Operation
 from agenttel_server.platform.telemetry.query import query_engine
 from agenttel_server.platform.telemetry.server_values import prefer_server, with_server_values
 
@@ -34,6 +37,8 @@ SERVER_METRICS = {  # what the streaming pipeline writes for a plain OTel app
     ({"computed_error_rate": 0.0, "error_rate": 0.05}, "error_rate", 0.0),  # zero errors is real
     ({"computed_latency_p99_ms": 0.0, "latency_p99_ms": 90.0}, "latency_p99_ms", 90.0),  # 0 = no data
     ({"computed_latency_p99_ms": 400.0, "latency_p99_ms": 90.0}, "latency_p99_ms", 400.0),
+    ({"computed_latency_p50_ms": 35.0, "latency_p50_ms": 0.0}, "latency_p50_ms", 35.0),
+    ({"computed_latency_p50_ms": 0.0, "latency_p50_ms": 12.0}, "latency_p50_ms", 12.0),  # 0 = no data
     ({"computed_baseline_error_rate": 0.003, "baseline_error_rate": 0.01}, "baseline_error_rate", 0.003),
     ({"throughput_rpm": 5.0}, "throughput_rpm", 5.0),  # no server version: plain lookup
     ({}, "error_rate", 0.0),
@@ -64,6 +69,19 @@ async def test_query_engine_hands_agents_server_values():
     assert metrics["error_rate"] == pytest.approx(0.02)
     assert metrics["baseline_error_rate"] == pytest.approx(0.004)
     assert metrics["latency_p99_ms"] == pytest.approx(420.0)
+
+
+async def test_operations_show_the_computed_p50():
+    """Plain OTel apps never send an SDK p50, so the page read 0 ms for every operation."""
+    now = datetime.now(timezone.utc)
+    await storage.save_operation(Operation(name="op-p50", service_name="svc-p50", last_seen=now))
+    await storage.record_metrics("svc-p50", "op-p50", {
+        "computed_latency_p50_ms": 35.0,
+        "computed_latency_p99_ms": 420.0,
+    })
+    [operation] = await storage.get_operations("svc-p50")
+    assert operation.latency_p50_ms == pytest.approx(35.0)
+    assert operation.latency_p99_ms == pytest.approx(420.0)
 
 
 def _proposals(metrics: dict) -> list[dict]:

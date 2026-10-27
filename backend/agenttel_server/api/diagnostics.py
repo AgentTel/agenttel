@@ -13,6 +13,7 @@ from fastapi import APIRouter, Query
 
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
+from agenttel_server.platform.ingest_keys import key_is_revoked
 from agenttel_server.platform.ingest_stats import ingest_stats
 from agenttel_server.platform.retention import retention_policy
 
@@ -57,7 +58,7 @@ async def ingestion_diagnostics(
                 "name": k.get("name", ""),
                 "client_name": k.get("client_name", ""),
                 "environment": k.get("environment", ""),
-                "is_active": k.get("revoked_at") is None,
+                "is_active": not key_is_revoked(k),
             })
     except Exception:
         logger.exception("Failed to list ingest keys for diagnostics")

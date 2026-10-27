@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import math
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, HTTPException
@@ -11,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from agenttel_server.agents.custom.agent import CustomAgent
 from agenttel_server.agents.registry import agent_registry
+from agenttel_server.core.health import health_scorer
 from agenttel_server.data.query import query_engine
 from agenttel_server.data.storage import storage
 from agenttel_server.models.service import Dependency
@@ -139,38 +139,6 @@ def _edge_values(dep: Dependency, now: datetime) -> dict:
     }
 
 
-def _health_status(score: float | None) -> str:
-    """Derive a status label from a 0-100 health score."""
-    if score is None:
-        return "unknown"
-    if score >= 90:
-        return "healthy"
-    if score >= 70:
-        return "warning"
-    if score >= 40:
-        return "degraded"
-    return "critical"
-
-
-def _compute_health_score(error_rate: float, p99_latency_ms: float) -> float:
-    """Compute a 0-100 health score from error rate and latency.
-
-    Formula:
-      - Start at 100
-      - Subtract up to 50 points for error rate (linear: 5% error -> 50 pts)
-      - Subtract up to 50 points for p99 latency (log curve, 5000ms -> 50 pts)
-    """
-    error_penalty = min(50.0, error_rate * 1000.0)  # 0.05 -> 50
-
-    if p99_latency_ms <= 0:
-        latency_penalty = 0.0
-    else:
-        # Log scale: 100ms -> ~10, 1000ms -> ~33, 5000ms -> ~50
-        latency_penalty = min(50.0, math.log10(max(1.0, p99_latency_ms)) * 14.7)
-
-    return round(max(0.0, 100.0 - error_penalty - latency_penalty), 1)
-
-
 async def _get_agent_coverage() -> dict[str, list[str]]:
     """Determine which agent types are relevant for each service.
 
@@ -247,7 +215,9 @@ async def get_topology() -> dict:
     agent_coverage = await _get_agent_coverage()
     global_coverage = agent_coverage.get("_global", [])
 
-    # 7. Build nodes
+    # 7. Build nodes. Health comes from the shared scorer, as on the Services
+    # page and the Report, so the map and the list never disagree.
+    scores = await health_scorer.compute_all_scores()
     nodes: list[TopologyNodeResponse] = []
     health_scores: list[float] = []
 
@@ -268,10 +238,11 @@ async def get_topology() -> dict:
         avg_error_rate = total_error_rate / len(ops) if ops else 0.0
         operations_count = health.get("operations", len(ops))
 
-        # Compute health score
-        score = _compute_health_score(avg_error_rate, max_p99)
-        status = _health_status(score)
-        health_scores.append(score)
+        health_score = scores.get(svc.name)
+        score = health_score.overall_score if health_score else None
+        status = health_score.status if health_score else "unknown"
+        if score is not None:
+            health_scores.append(score)
 
         has_incident = svc.name in incidents_by_service
         incident_id = incidents_by_service.get(svc.name)

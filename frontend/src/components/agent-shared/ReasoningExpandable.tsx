@@ -49,7 +49,11 @@ export function ReasoningExpandable({ agentId, actionId }: ReasoningExpandablePr
                 {data.llm_model} | {data.prompt_tokens + data.response_tokens} tokens | {data.latency_ms.toFixed(0)}ms
               </div>
             </div>
-          ) : null}
+          ) : (
+            <div className="mt-2 text-xs text-[var(--color-text-tertiary)]">
+              No reasoning recorded for this action.
+            </div>
+          )}
         </motion.div>
       )}
     </div>

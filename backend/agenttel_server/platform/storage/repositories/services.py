@@ -310,6 +310,8 @@ class ServiceRepository:
                           MAX(CASE WHEN metric_name = 'latency_p50_ms' THEN value END) AS latency_p50_ms,
                           MAX(CASE WHEN metric_name = 'throughput_rpm' THEN value END) AS throughput_rpm,
                           MAX(CASE WHEN metric_name = 'error_rate' THEN value END) AS error_rate,
+                          MAX(CASE WHEN metric_name = 'computed_latency_p50_ms' THEN value END)
+                            AS computed_latency_p50_ms,
                           MAX(CASE WHEN metric_name = 'computed_latency_p99_ms' THEN value END)
                             AS computed_latency_p99_ms,
                           MAX(CASE WHEN metric_name = 'computed_error_rate' THEN value END)

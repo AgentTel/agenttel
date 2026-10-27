@@ -2,12 +2,12 @@
 
 The streaming pipeline writes ``computed_*`` metrics from the spans themselves;
 the AgentTel SDK reports its own values as span attributes. Readers ask for the
-plain name (``error_rate``, ``latency_p99_ms`` and their baselines) and get the
+plain name (``error_rate``, ``latency_p50_ms``, ``latency_p99_ms`` and their baselines) and get the
 server's value when it has one, else the SDK's. Plain OpenTelemetry apps have
 only server values; SDK users see no change until the server has data.
 
-The p99 pipeline writes 0 to mean "no spans in the window", so a zero computed
-p99 counts as absent. A zero error rate is a real measurement.
+The latency pipeline writes 0 to mean "no spans in the window", so a zero computed
+p50 or p99 counts as absent. A zero error rate is a real measurement.
 
 Pure functions, no imports from the rest of the platform: storage repositories
 and agents can both use them.
@@ -20,12 +20,13 @@ from collections.abc import Mapping
 # plain name -> server-computed metric
 SERVER_METRICS: dict[str, str] = {
     "error_rate": "computed_error_rate",
+    "latency_p50_ms": "computed_latency_p50_ms",
     "latency_p99_ms": "computed_latency_p99_ms",
     "throughput_rpm": "computed_throughput_rpm",
     "baseline_error_rate": "computed_baseline_error_rate",
     "baseline_latency_p99_ms": "computed_baseline_latency_p99_ms",
 }
-_ZERO_MEANS_ABSENT = frozenset({"computed_latency_p99_ms"})
+_ZERO_MEANS_ABSENT = frozenset({"computed_latency_p50_ms", "computed_latency_p99_ms"})
 
 
 def _server_value(metrics: Mapping[str, float], name: str) -> float | None:

@@ -28,7 +28,6 @@ from agenttel_server.models.agent import (
     AgentConfig,
     AgentConfigUpdate,
     AgentExecutionStats,
-    AgentReasoningTrace,
 )
 from agenttel_server.models.slo import AnalyzeServiceRequest
 
@@ -796,23 +795,10 @@ async def get_agent_reasoning(agent_id: str, action_id: str) -> dict:
             trace = traces.get(action_id)
 
     if trace is None:
-        # Return a stub trace
-        trace = AgentReasoningTrace(
-            action_id=action_id,
-            agent_id=agent_id,
-            timestamp=datetime.now(timezone.utc).isoformat(),
-            llm_provider="stub",
-            llm_model="stub-model",
-            prompt_messages=[],
-            prompt_tokens=0,
-            response_text="No reasoning trace available",
-            response_tokens=0,
-            latency_ms=0,
-            observations_summary="No observations recorded",
-            analysis_summary="No analysis recorded",
-            decision_rationale="No rationale recorded",
+        # No made-up trace: say there is none.
+        raise HTTPException(
+            status_code=404, detail=f"No reasoning recorded for action {action_id}"
         )
-        return {"data": trace.model_dump(), "error": None}
 
     return {"data": trace if isinstance(trace, dict) else trace, "error": None}
 
