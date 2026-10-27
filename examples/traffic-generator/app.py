@@ -6,6 +6,15 @@ ERROR, and an HTTP 5xx on a server span. Every 20 minutes, starting 15 minutes
 in, POST /payments fails a quarter of its requests for 3 minutes, so error
 budgets and burn rates have something to show.
 
+Requests make calls, as real apps do, so the demo has multi-span traces and a
+topology (#188). A call to another service is a CLIENT span whose SERVER child
+the callee's own tracer provider exports, as a separate app would; a call to
+something that sends no spans is a CLIENT span named by its attributes:
+
+    storefront ──▶ accounts            storefront ──▶ catalog (postgresql)
+    checkout ───▶ accounts             checkout ───▶ payment-provider (external)
+                                       checkout, accounts ──▶ postgresql, redis
+
     minute   0 ────────── 15 ── 18 ─────────────── 35 ── 38 ──── …
              steady       burst                    burst
 
@@ -25,6 +34,7 @@ import time
 from dataclasses import dataclass
 from pathlib import Path
 
+from opentelemetry import trace
 from opentelemetry.exporter.otlp.proto.http.trace_exporter import OTLPSpanExporter
 from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
@@ -41,6 +51,25 @@ BURST_MINUTES = 3
 BURST_ERROR_RATE = 0.25
 
 
+@dataclass(frozen=True)
+class Call:
+    """A call a request makes: to another service's operation, or to a leaf that sends no spans."""
+
+    name: str  # the CLIENT span's name; for a service, the callee's operation
+    service: str | None = None  # a service in SERVICES, whose SERVER span is the child
+    attributes: tuple[tuple[str, str], ...] = ()  # what names a leaf: db.*, peer.service, server.address
+    error_rate: float = 0.001  # a leaf call's own failures
+
+
+DB_CATALOG = Call("SELECT catalog", attributes=(("db.system", "postgresql"), ("db.namespace", "catalog")))
+DB_ORDERS = Call("SELECT orders", attributes=(("db.system", "postgresql"), ("db.namespace", "orders")))
+DB_USERS = Call("SELECT users", attributes=(("db.system", "postgresql"), ("db.namespace", "users")))
+CACHE = Call("GET session", attributes=(("db.system", "redis"),))
+PAYMENT_PROVIDER = Call("POST /v1/charges", attributes=(
+    ("peer.service", "payment-provider"), ("server.address", "api.payments.example"),
+), error_rate=0.002)
+
+
 @dataclass
 class Operation:
     method: str
@@ -50,6 +79,7 @@ class Operation:
     error_rate: float
     error_style: str  # "status": span status ERROR; "http": HTTP 5xx, status unset
     bursts: bool = False
+    calls: tuple[Call, ...] = ()
     _due: float = 0.0  # fractional requests carried to the next tick
 
     @property
@@ -59,20 +89,22 @@ class Operation:
 
 SERVICES: dict[str, list[Operation]] = {
     "storefront": [
-        Operation("GET", "/products", 3.0, 40, 0.002, "http"),
-        Operation("GET", "/products/{id}", 2.0, 25, 0.001, "http"),
-        Operation("POST", "/cart", 1.0, 60, 0.005, "status"),
+        Operation("GET", "/products", 3.0, 40, 0.002, "http", calls=(DB_CATALOG,)),
+        Operation("GET", "/products/{id}", 2.0, 25, 0.001, "http", calls=(DB_CATALOG,)),
+        Operation("POST", "/cart", 1.0, 60, 0.005, "status", calls=(Call("GET /me", "accounts"),)),
     ],
     "checkout": [
-        Operation("POST", "/checkout", 0.8, 180, 0.005, "status"),
-        Operation("POST", "/payments", 0.8, 250, 0.003, "http", bursts=True),
-        Operation("GET", "/orders/{id}", 1.0, 35, 0.001, "http"),
+        Operation("POST", "/checkout", 0.8, 180, 0.005, "status",
+                  calls=(Call("GET /me", "accounts"), DB_ORDERS)),
+        Operation("POST", "/payments", 0.8, 250, 0.003, "http", bursts=True, calls=(PAYMENT_PROVIDER,)),
+        Operation("GET", "/orders/{id}", 1.0, 35, 0.001, "http", calls=(DB_ORDERS,)),
     ],
     "accounts": [
-        Operation("POST", "/login", 1.0, 90, 0.01, "http"),
-        Operation("GET", "/me", 2.0, 15, 0.0005, "status"),
+        Operation("POST", "/login", 1.0, 90, 0.01, "http", calls=(DB_USERS, CACHE)),
+        Operation("GET", "/me", 2.0, 15, 0.0005, "status", calls=(CACHE,)),
     ],
 }
+OPERATIONS = {(service, op.name): op for service, ops in SERVICES.items() for op in ops}
 
 
 def read_ingest_key() -> str:
@@ -94,15 +126,22 @@ def in_burst(started: float, now: float) -> bool:
     return (minutes - BURST_FIRST_MINUTE) % BURST_EVERY_MINUTES < BURST_MINUTES
 
 
-def emit(tracer, op: Operation, burst: bool) -> None:
-    """One server span for one request, ending now."""
-    duration_ms = random.lognormvariate(0, 0.5) * op.median_ms
-    end_ns = time.time_ns()
-    start_ns = end_ns - int(duration_ms * 1_000_000)
-    error_rate = BURST_ERROR_RATE if burst else op.error_rate
+def emit(tracers, service: str, op: Operation, burst: bool, *, parent=None, window=None) -> bool:
+    """One server span for one request, with its calls; returns whether it failed.
+
+    A request comes in now, or, as a callee, within its caller's CLIENT span (``window``).
+    """
+    if window is None:
+        duration_ms = random.lognormvariate(0, 0.5) * op.median_ms
+        end_ns = time.time_ns()
+        start_ns = end_ns - int(duration_ms * 1_000_000)
+    else:
+        start_ns, end_ns = window
+    error_rate = BURST_ERROR_RATE if burst and op.bursts else op.error_rate
     failed = random.random() < error_rate
 
-    span = tracer.start_span(op.name, kind=SpanKind.SERVER, start_time=start_ns)
+    span = tracers[service].start_span(op.name, kind=SpanKind.SERVER, start_time=start_ns, context=parent)
+    make_calls(tracers, service, op, burst, span, start_ns, end_ns)
     span.set_attribute("http.request.method", op.method)
     span.set_attribute("http.route", op.route)
     span.set_attribute("url.path", op.route.replace("{id}", str(random.randint(1, 5000))))
@@ -115,6 +154,31 @@ def emit(tracer, op: Operation, burst: bool) -> None:
     else:
         span.set_attribute("http.response.status_code", 200)
     span.end(end_time=end_ns)
+    return failed
+
+
+def make_calls(tracers, service: str, op: Operation, burst: bool, span, start_ns: int, end_ns: int) -> None:
+    """The request's calls, one after another inside its span, each a CLIENT span."""
+    context = trace.set_span_in_context(span)
+    slot = (end_ns - start_ns) * 0.8 / max(len(op.calls), 1)
+    at = start_ns + (end_ns - start_ns) // 10
+    for call in op.calls:
+        call_ns = int(slot * random.uniform(0.5, 0.95))
+        client = tracers[service].start_span(call.name, kind=SpanKind.CLIENT, start_time=at, context=context)
+        for key, value in call.attributes:
+            client.set_attribute(key, value)
+        if call.service is not None:
+            client.set_attribute("server.address", call.service)
+            callee = OPERATIONS[(call.service, call.name)]
+            margin = max(call_ns // 20, 1)
+            failed = emit(tracers, call.service, callee, burst, parent=trace.set_span_in_context(client),
+                          window=(at + margin, at + call_ns - margin))
+        else:
+            failed = random.random() < call.error_rate
+        if failed:
+            client.set_status(Status(StatusCode.ERROR, f"{call.name} failed"))
+        client.end(end_time=at + call_ns)
+        at += int(slot)
 
 
 def main() -> None:
@@ -152,10 +216,10 @@ def main() -> None:
                 op._due += op.per_second * TICK_SECONDS * random.uniform(0.8, 1.2)
                 while op._due >= 1:
                     op._due -= 1
-                    emit(tracers[service], op, burst and op.bursts)
+                    emit(tracers, service, op, burst)
                     sent += 1
         if now - last_report >= 60:
-            log.info("%d spans sent%s", sent, " (POST /payments error burst)" if burst else "")
+            log.info("%d requests sent%s", sent, " (POST /payments error burst)" if burst else "")
             last_report = now
         time.sleep(TICK_SECONDS)
 

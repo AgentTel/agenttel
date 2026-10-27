@@ -46,8 +46,20 @@ class Dependency(BaseModel):
     source: str  # calling service
     target: str  # called service
     operation: str | None = None  # specific operation if known
-    avg_latency_ms: float = 0.0
-    error_rate: float = 0.0
+    avg_latency_ms: float = 0.0  # declared by the SDK (agenttel.dependency.*)
+    error_rate: float = 0.0  # declared by the SDK
+    # The SDK or discovery declared this edge. False: only ever measured from traces,
+    # so it leaves the topology a day after its last call (api/topology.py).
+    declared: bool = True
+    # Measured from traces by the worker's derive pass (#188): calls over the last
+    # window_seconds, as of measured_at. None until a trace showed this edge.
+    kind: str | None = None  # "service", or a leaf's "database", "messaging" or "external"
+    calls: float | None = None
+    errors: float | None = None
+    p50_ms: float | None = None
+    p99_ms: float | None = None
+    window_seconds: float | None = None
+    measured_at: datetime | None = None
 
 
 class Service(BaseModel):

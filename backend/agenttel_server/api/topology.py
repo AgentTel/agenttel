@@ -13,6 +13,7 @@ from agenttel_server.agents.registry import agent_registry
 from agenttel_server.core.health import health_scorer
 from agenttel_server.data.query import query_engine
 from agenttel_server.data.storage import storage
+from agenttel_server.models.service import Dependency
 from agenttel_server.models.telemetry_store import OperationKey
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.telemetry_store import telemetry_store
@@ -51,6 +52,8 @@ class TopologyNodeResponse(BaseModel):
     active_incident_id: str | None = None
     slo_count: int = 0
     agent_coverage: list[str] = Field(default_factory=list)
+    # "service", or for something that sends no spans: "database", "messaging", "external"
+    kind: str = "service"
 
 
 class TopologyEdgeResponse(BaseModel):
@@ -96,6 +99,44 @@ class TopologyEdgeDetailResponse(TopologyEdgeResponse):
 # ------------------------------------------------------------------ #
 # Helpers
 # ------------------------------------------------------------------ #
+
+
+# A measured edge counts while its last window is this recent (the derive pass measures
+# edges from traces once a minute, #188).
+MEASURED_FRESH = timedelta(minutes=10)
+# An edge only ever measured (the SDK never declared it) leaves the map this long after its
+# last call; a declared one stays.
+MEASURED_EXPIRY = timedelta(hours=24)
+
+
+def _shown(dep: Dependency, now: datetime) -> bool:
+    """Whether an edge belongs on the map: declared, or measured within MEASURED_EXPIRY."""
+    return dep.declared or (dep.measured_at is not None and now - dep.measured_at <= MEASURED_EXPIRY)
+
+
+def _edge_values(dep: Dependency, now: datetime) -> dict:
+    """An edge's numbers: measured from traces when recent, else what the SDK declared."""
+    measured = (
+        dep.measured_at is not None and dep.calls and dep.window_seconds
+        and now - dep.measured_at <= MEASURED_FRESH
+    )
+    if measured:
+        error_rate = (dep.errors or 0.0) / dep.calls
+        return {
+            "requests_per_second": round(dep.calls / dep.window_seconds, 2),
+            "error_rate": round(error_rate, 4),
+            "p99_latency_ms": round(dep.p99_ms or 0.0, 1),
+            "p50_latency_ms": round(dep.p50_ms or 0.0, 1),
+            "has_regression": error_rate > 0.05,
+        }
+    # Declared by the SDK only: no request rate; p50 is still estimated (UX pass, audit D15).
+    return {
+        "requests_per_second": 0.0,
+        "error_rate": round(dep.error_rate, 4),
+        "p99_latency_ms": round(dep.avg_latency_ms, 1),
+        "p50_latency_ms": round(dep.avg_latency_ms * 0.6, 1),
+        "has_regression": dep.error_rate > 0.05,
+    }
 
 
 async def _get_agent_coverage() -> dict[str, list[str]]:
@@ -224,15 +265,16 @@ async def get_topology() -> dict:
             )
         )
 
-    # 8. Build edges from service dependencies
+    # 8. Build edges from service dependencies (measured from traces, or declared by the SDK)
     edges: list[TopologyEdgeResponse] = []
     seen_edges: set = set()
     node_ids = {n.id for n in nodes}
+    now = datetime.now(timezone.utc)
 
     for svc in services:
         for dep in svc.dependencies:
             edge_key = (dep.source, dep.target)
-            if edge_key in seen_edges:
+            if edge_key in seen_edges or not _shown(dep, now):
                 continue
             seen_edges.add(edge_key)
 
@@ -254,20 +296,11 @@ async def get_topology() -> dict:
                         active_incident_id=None,
                         slo_count=0,
                         agent_coverage=[],
+                        kind=dep.kind if dep.kind and dep.kind != "service" else "external",
                     )
                 )
 
-            edges.append(
-                TopologyEdgeResponse(
-                    source=dep.source,
-                    target=dep.target,
-                    requests_per_second=0.0,  # Not stored on dependency model
-                    error_rate=round(dep.error_rate, 4),
-                    p99_latency_ms=round(dep.avg_latency_ms, 1),
-                    p50_latency_ms=round(dep.avg_latency_ms * 0.6, 1),  # Estimate p50 from avg
-                    has_regression=dep.error_rate > 0.05,  # Flag if error rate > 5%
-                )
-            )
+            edges.append(TopologyEdgeResponse(source=dep.source, target=dep.target, **_edge_values(dep, now)))
 
     # 9. Compute summary
     critical_count = sum(1 for n in nodes if n.status == "critical")
@@ -320,7 +353,7 @@ async def get_edge_detail(source: str, target: str) -> dict:
 
     dep = None
     for d in source_service.dependencies:
-        if d.target == target:
+        if d.target == target and _shown(d, datetime.now(timezone.utc)):
             dep = d
             break
 
@@ -376,16 +409,14 @@ async def get_edge_detail(source: str, target: str) -> dict:
         )
         error_trend = [round(avg_error, 4)] * 24
 
+    values = _edge_values(dep, now)
+    if not values["requests_per_second"] and operations:
+        # Not measured from traces: the source's throughput, as before.
+        values["requests_per_second"] = round(sum(op.throughput_rpm for op in operations) / 60.0, 2)
     detail = TopologyEdgeDetailResponse(
         source=dep.source,
         target=dep.target,
-        requests_per_second=round(
-            sum(op.throughput_rpm for op in operations) / 60.0, 2
-        ) if operations else 0.0,
-        error_rate=round(dep.error_rate, 4),
-        p99_latency_ms=round(dep.avg_latency_ms, 1),
-        p50_latency_ms=round(dep.avg_latency_ms * 0.6, 1),
-        has_regression=dep.error_rate > 0.05,
+        **values,
         top_operations=top_ops,
         volume_trend=volume_trend,
         error_trend=error_trend,

@@ -13,7 +13,15 @@ error budgets and burn rates.
 
 Each operation gets about 1 to 3 requests per second with a small error rate.
 Some errors are HTTP 5xx responses, some are spans with an `ERROR` status, the
-two ways real apps report them. Starting 15 minutes in, and every 20 minutes
+two ways real apps report them.
+
+Requests make calls, so the traces have several spans and the Topology page has
+edges: `storefront` and `checkout` call `accounts` (a `CLIENT` span whose
+`SERVER` child `accounts` exports, as a separate app would), and the services
+call PostgreSQL (`catalog`, `orders`, `users`), Redis and an external payment
+provider (`CLIENT` spans with `db.*` and `peer.service` attributes). A called
+`accounts` request counts toward its own operation, so `GET /me` gets more
+traffic than its own rate. Starting 15 minutes in, and every 20 minutes
 after that, `POST /payments` fails a quarter of its requests for 3 minutes.
 
 ## Run it with Docker Compose

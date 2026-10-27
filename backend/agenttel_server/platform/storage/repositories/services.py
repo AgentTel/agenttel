@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
 from agenttel_server.models.service import Dependency, Operation, Service
+from agenttel_server.models.telemetry_store import ServiceEdge
 from agenttel_server.platform.telemetry.server_values import with_server_values
 
 
@@ -20,6 +22,17 @@ def _dt_str(val: datetime | None) -> str | None:
     if val is None:
         return None
     return val.isoformat()
+
+
+def _dependency(row: Any) -> Dependency:
+    """A ``dependencies`` row: the SDK's declared values and, once traces showed it, measured calls."""
+    return Dependency(
+        source=row["source"], target=row["target"], operation=row["operation"],
+        avg_latency_ms=row["avg_latency_ms"], error_rate=row["error_rate"],
+        kind=row["kind"], calls=row["calls"], errors=row["errors"], p50_ms=row["p50_ms"],
+        p99_ms=row["p99_ms"], window_seconds=row["window_seconds"], measured_at=_dt(row["measured_at"]),
+        declared=row["declared"],
+    )
 
 
 def _escape_like(value: str) -> str:
@@ -76,13 +89,14 @@ class ServiceRepository:
         # Upsert dependencies
         for dep in service.dependencies:
             await db.execute(
-                """INSERT INTO dependencies (source, tenant_id, target, operation, avg_latency_ms, error_rate)
-                   VALUES (?, ?, ?, ?, ?, ?)
+                """INSERT INTO dependencies (source, tenant_id, target, operation, avg_latency_ms, error_rate, declared)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(tenant_id, source, target) DO UPDATE SET
                      operation=excluded.operation,
                      avg_latency_ms=excluded.avg_latency_ms,
-                     error_rate=excluded.error_rate""",
-                (dep.source, tenant_id, dep.target, dep.operation, dep.avg_latency_ms, dep.error_rate),
+                     error_rate=excluded.error_rate,
+                     declared=dependencies.declared OR excluded.declared""",
+                (dep.source, tenant_id, dep.target, dep.operation, dep.avg_latency_ms, dep.error_rate, dep.declared),
             )
 
     async def get_service(self, db: Any, tenant_id: str, name: str) -> Service | None:
@@ -174,6 +188,35 @@ class ServiceRepository:
             row = await cur.fetchone()
         return row[0] if row else 0
 
+    async def save_measured_dependencies(
+        self,
+        db: Any,
+        tenant_id: str,
+        edges: Sequence[ServiceEdge],
+        *,
+        measured_at: datetime,
+        window_seconds: float,
+    ) -> None:
+        """Upsert each edge's measured calls; the declared columns are left alone."""
+        if not edges:
+            return
+        async with db.transaction() as tx:
+            for edge in edges:
+                await tx.execute(
+                    """INSERT INTO dependencies
+                         (source, tenant_id, target, kind, calls, errors, p50_ms, p99_ms, window_seconds, measured_at,
+                          declared)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE)
+                       ON CONFLICT(tenant_id, source, target) DO UPDATE SET
+                         kind=excluded.kind, calls=excluded.calls, errors=excluded.errors,
+                         p50_ms=excluded.p50_ms, p99_ms=excluded.p99_ms,
+                         window_seconds=excluded.window_seconds, measured_at=excluded.measured_at""",
+                    (
+                        edge.source, tenant_id, edge.target, edge.kind, edge.calls, edge.errors,
+                        edge.latency_p50_ms, edge.latency_p99_ms, window_seconds, measured_at.isoformat(),
+                    ),
+                )
+
     async def _get_dependencies(
         self, db: Any, tenant_id: str, service_name: str
     ) -> list[Dependency]:
@@ -182,16 +225,7 @@ class ServiceRepository:
             (tenant_id, service_name, service_name),
         ) as cur:
             rows = await cur.fetchall()
-        return [
-            Dependency(
-                source=r["source"],
-                target=r["target"],
-                operation=r["operation"],
-                avg_latency_ms=r["avg_latency_ms"],
-                error_rate=r["error_rate"],
-            )
-            for r in rows
-        ]
+        return [_dependency(r) for r in rows]
 
     async def _get_all_dependencies(
         self, db: Any, tenant_id: str, service_names: list[str]
@@ -207,14 +241,7 @@ class ServiceRepository:
             rows = await cur.fetchall()
         result: dict[str, list[Dependency]] = {}
         for r in rows:
-            dep = Dependency(
-                source=r["source"],
-                target=r["target"],
-                operation=r["operation"],
-                avg_latency_ms=r["avg_latency_ms"],
-                error_rate=r["error_rate"],
-            )
-            result.setdefault(r["source"], []).append(dep)
+            result.setdefault(r["source"], []).append(_dependency(r))
         return result
 
     # ------------------------------------------------------------------
