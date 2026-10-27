@@ -107,3 +107,41 @@ async def test_an_edge_not_measured_lately_shows_the_declared_values(client: Asy
 
     edge = next(e for e in data["edges"] if (e["source"], e["target"]) == (caller, callee))
     assert (edge["requests_per_second"], edge["error_rate"], edge["p99_latency_ms"]) == (0.0, 0.01, 12.0)
+
+
+async def _measured_only(caller: str, target: str, ago: timedelta) -> None:
+    await storage.save_measured_dependencies(
+        [ServiceEdge(source=caller, target=target, kind="database", calls=10.0, errors=0.0,
+                     latency_p50_ms=5.0, latency_p99_ms=9.0)],
+        measured_at=datetime.now(timezone.utc) - ago, window_seconds=300.0,
+    )
+
+
+async def test_an_edge_only_measured_leaves_the_map_a_day_after_its_last_call(client: AsyncClient, isolated_test_tenant):
+    caller = _service()
+    await storage.save_service(Service(name=caller))
+    await _measured_only(caller, "old-db", timedelta(hours=25))
+    await _measured_only(caller, "new-db", timedelta(minutes=5))
+
+    data = (await client.get("/api/topology")).json()["data"]
+
+    targets = {e["target"] for e in data["edges"] if e["source"] == caller}
+    assert targets == {"new-db"}
+    assert "old-db" not in {n["id"] for n in data["nodes"]}
+    assert (await client.get(f"/api/topology/edge/{caller}/old-db")).status_code == 404
+    assert (await client.get(f"/api/topology/edge/{caller}/new-db")).status_code == 200
+
+
+async def test_an_edge_the_sdk_declares_stays_declared_and_a_measured_one_doesnt_become_so(isolated_test_tenant):
+    caller = _service()
+    await storage.save_service(Service(name=caller))
+    await _measured_only(caller, "measured-db", timedelta(minutes=5))
+    await _measured_only(caller, "declared-later", timedelta(minutes=5))
+
+    service = await storage.get_service(caller)  # loads the measured-only edges too
+    await storage.save_service(service)  # a save that doesn't declare them keeps them undeclared
+    service.dependencies.append(Dependency(source=caller, target="declared-later"))  # the SDK names it
+    await storage.save_service(service)
+
+    deps = {d.target: d.declared for d in (await storage.get_service(caller)).dependencies}
+    assert deps == {"measured-db": False, "declared-later": True}

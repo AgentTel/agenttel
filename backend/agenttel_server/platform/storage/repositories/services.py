@@ -31,6 +31,7 @@ def _dependency(row: Any) -> Dependency:
         avg_latency_ms=row["avg_latency_ms"], error_rate=row["error_rate"],
         kind=row["kind"], calls=row["calls"], errors=row["errors"], p50_ms=row["p50_ms"],
         p99_ms=row["p99_ms"], window_seconds=row["window_seconds"], measured_at=_dt(row["measured_at"]),
+        declared=row["declared"],
     )
 
 
@@ -88,13 +89,14 @@ class ServiceRepository:
         # Upsert dependencies
         for dep in service.dependencies:
             await db.execute(
-                """INSERT INTO dependencies (source, tenant_id, target, operation, avg_latency_ms, error_rate)
-                   VALUES (?, ?, ?, ?, ?, ?)
+                """INSERT INTO dependencies (source, tenant_id, target, operation, avg_latency_ms, error_rate, declared)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)
                    ON CONFLICT(tenant_id, source, target) DO UPDATE SET
                      operation=excluded.operation,
                      avg_latency_ms=excluded.avg_latency_ms,
-                     error_rate=excluded.error_rate""",
-                (dep.source, tenant_id, dep.target, dep.operation, dep.avg_latency_ms, dep.error_rate),
+                     error_rate=excluded.error_rate,
+                     declared=dependencies.declared OR excluded.declared""",
+                (dep.source, tenant_id, dep.target, dep.operation, dep.avg_latency_ms, dep.error_rate, dep.declared),
             )
 
     async def get_service(self, db: Any, tenant_id: str, name: str) -> Service | None:
@@ -202,8 +204,9 @@ class ServiceRepository:
             for edge in edges:
                 await tx.execute(
                     """INSERT INTO dependencies
-                         (source, tenant_id, target, kind, calls, errors, p50_ms, p99_ms, window_seconds, measured_at)
-                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                         (source, tenant_id, target, kind, calls, errors, p50_ms, p99_ms, window_seconds, measured_at,
+                          declared)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE)
                        ON CONFLICT(tenant_id, source, target) DO UPDATE SET
                          kind=excluded.kind, calls=excluded.calls, errors=excluded.errors,
                          p50_ms=excluded.p50_ms, p99_ms=excluded.p99_ms,

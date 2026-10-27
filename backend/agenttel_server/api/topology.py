@@ -104,6 +104,14 @@ class TopologyEdgeDetailResponse(TopologyEdgeResponse):
 # A measured edge counts while its last window is this recent (the derive pass measures
 # edges from traces once a minute, #188).
 MEASURED_FRESH = timedelta(minutes=10)
+# An edge only ever measured (the SDK never declared it) leaves the map this long after its
+# last call; a declared one stays.
+MEASURED_EXPIRY = timedelta(hours=24)
+
+
+def _shown(dep: Dependency, now: datetime) -> bool:
+    """Whether an edge belongs on the map: declared, or measured within MEASURED_EXPIRY."""
+    return dep.declared or (dep.measured_at is not None and now - dep.measured_at <= MEASURED_EXPIRY)
 
 
 def _edge_values(dep: Dependency, now: datetime) -> dict:
@@ -295,7 +303,7 @@ async def get_topology() -> dict:
     for svc in services:
         for dep in svc.dependencies:
             edge_key = (dep.source, dep.target)
-            if edge_key in seen_edges:
+            if edge_key in seen_edges or not _shown(dep, now):
                 continue
             seen_edges.add(edge_key)
 
@@ -374,7 +382,7 @@ async def get_edge_detail(source: str, target: str) -> dict:
 
     dep = None
     for d in source_service.dependencies:
-        if d.target == target:
+        if d.target == target and _shown(d, datetime.now(timezone.utc)):
             dep = d
             break
 
