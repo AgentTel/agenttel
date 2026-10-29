@@ -462,6 +462,68 @@ async def test_a_post_after_ingest_noticed_the_version_takes_that_deploy_over(cl
     assert [e.data["source"] for e in deploy_events] == ["detected"]  # the agents heard once
 
 
+async def test_a_post_stamped_before_ingest_noticed_the_version_is_that_deploy(client, deploy_events):
+    """The pipeline stamps when its rollout began, a little before the new version's first span."""
+    await _post(client, version="1.0", deployed_at=_iso(_ago(hours=1)))
+    noticed = await storage.record_new_version_deployment(Deployment(
+        id=str(ULID()), service=SERVICE, version="1.1", previous_version="1.0",
+        deployed_at=_ago(minutes=20), source=DeploymentSource.DETECTED,
+    ))
+    started = _ago(minutes=25)
+
+    posted = (await _post(client, version="1.1", deployed_at=_iso(started))).json()["data"]
+
+    assert (posted["id"], posted["source"]) == (noticed.id, "api")
+    assert datetime.fromisoformat(posted["deployed_at"]) == started
+    assert [d.version for d in await _list()] == ["1.1", "1.0"]
+    assert [e.data["version"] for e in deploy_events] == ["1.0"]
+
+
+async def test_a_posted_rollback_to_a_version_ingest_noticed_is_a_deploy_of_its_own(client, clock, deploy_events):
+    """Ingest noticed 0.9 -> 1.0 five hours ago and 1.0 -> 1.1 two hours ago; the pipeline
+    posts the rollback to 1.0. The 1.0 ingest noticed isn't what ran before the post (1.1
+    came between), so the post is a new deploy, the agents hear of it, and 1.0 runs now."""
+    await telemetry_ingestion.ingest([_span("0.9", _ago(hours=6))])
+    clock.advance()
+    await telemetry_ingestion.ingest([_span("1.0", _ago(hours=5))])
+    await telemetry_ingestion.ingest([_span("1.1", _ago(hours=2))])
+
+    response = await _post(client, version="1.0")  # after the rollback
+    await telemetry_ingestion.ingest([_span("1.0", _ago())])
+    await telemetry_ingestion.ingest([_span("1.2", _ago())])
+
+    assert response.status_code == 201
+    rollback = response.json()["data"]
+    assert (rollback["version"], rollback["previous_version"], rollback["source"]) == ("1.0", "1.1", "api")
+    assert [(d.version, d.previous_version, d.source.value) for d in await _list()] == [
+        ("1.2", "1.0", "detected"),  # replaced the rolled-back version
+        ("1.0", "1.1", "api"),
+        ("1.1", "1.0", "detected"),
+        ("1.0", "0.9", "detected"),
+    ]
+    assert [(e.data["version"], e.data["source"]) for e in deploy_events] == [
+        ("1.0", "detected"), ("1.1", "detected"), ("1.0", "api"), ("1.2", "detected"),
+    ]
+
+
+async def test_a_post_stamped_before_another_versions_deploy_is_not_the_one_noticed_after(client, deploy_events):
+    """A pipeline backfilling: 1.1 five hours ago, 2.0 four hours ago. The 1.1 ingest noticed
+    three hours ago (a rollback) came after 2.0, so it's not the deploy posted before it."""
+    noticed = await storage.record_new_version_deployment(Deployment(
+        id=str(ULID()), service=SERVICE, version="1.1", previous_version="2.0",
+        deployed_at=_ago(hours=3), source=DeploymentSource.DETECTED,
+    ))
+    await _post(client, version="2.0", deployed_at=_iso(_ago(hours=4)))
+
+    posted = (await _post(client, version="1.1", deployed_at=_iso(_ago(hours=5)))).json()["data"]
+
+    assert posted["id"] != noticed.id
+    assert [(d.version, d.source.value) for d in await _list()] == [
+        ("1.1", "detected"), ("2.0", "api"), ("1.1", "api"),
+    ]
+    assert [e.data["version"] for e in deploy_events] == ["2.0", "1.1"]
+
+
 async def test_a_post_before_ingest_notices_the_version_is_the_only_deploy(client, clock, deploy_events):
     """Another ingest process (split roles) hasn't heard of the post: the table settles it."""
     other_process = DeployTracker()

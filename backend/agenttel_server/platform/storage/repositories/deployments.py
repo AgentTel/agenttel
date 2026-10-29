@@ -83,19 +83,33 @@ class DeploymentRepository:
         ``d.deployed_at`` the one ``d`` posts: source 'api', the earlier deployed_at,
         ``d``'s environment if it had none. None when ingest noticed no such deploy.
 
+        Only while no deploy of another version (any source) lies between the two
+        times: then the noticed deploy is still the one in effect when ``d`` was
+        posted. A rollback to a version ingest noticed before the deploy it undoes is
+        a deploy of its own.
+
         The partial unique index keeps one noticed deploy per version.
         """
         async with db.execute(
-            f"""UPDATE deployments
-                   SET source = ?, deployed_at = LEAST(deployed_at, ?::timestamptz),
-                       environment = COALESCE(environment, ?)
-                WHERE tenant_id = ? AND service = ? AND version = ? AND source IN (?, ?)
-                  AND deployed_at >= ?::timestamptz AND deployed_at <= ?::timestamptz
+            f"""UPDATE deployments AS noticed
+                   SET source = ?, deployed_at = LEAST(noticed.deployed_at, ?::timestamptz),
+                       environment = COALESCE(noticed.environment, ?)
+                WHERE noticed.tenant_id = ? AND noticed.service = ? AND noticed.version = ?
+                  AND noticed.source IN (?, ?)
+                  AND noticed.deployed_at >= ?::timestamptz AND noticed.deployed_at <= ?::timestamptz
+                  AND NOT EXISTS (
+                      SELECT 1 FROM deployments other
+                      WHERE other.tenant_id = noticed.tenant_id AND other.service = noticed.service
+                        AND other.version <> noticed.version
+                        AND other.deployed_at > LEAST(noticed.deployed_at, ?::timestamptz)
+                        AND other.deployed_at <= GREATEST(noticed.deployed_at, ?::timestamptz)
+                  )
                 RETURNING {_COLUMNS}""",
             (
                 DeploymentSource.API.value, d.deployed_at, d.environment,
                 tenant_id, d.service, d.version, DeploymentSource.DETECTED.value, DeploymentSource.LOG.value,
                 d.deployed_at - within, d.deployed_at + within,
+                d.deployed_at, d.deployed_at,
             ),
         ) as cur:
             row = await cur.fetchone()

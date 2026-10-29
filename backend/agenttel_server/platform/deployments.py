@@ -1,7 +1,8 @@
 """Deploys: reported through the API, or noticed at ingest (#219).
 
     POST /api/deployments ─────────────────────────────▶ record_deployment()     source "api"
-        (a version ingest noticed within ATTACH_WINDOW: that deploy becomes the posted one)
+        (a version ingest noticed within ATTACH_WINDOW, no other version deployed between:
+         that deploy becomes the posted one)
     ingest: a span's resource service.version ─────────▶ deploy_tracker.observe() source "detected"
     ingest: an AgentTel deploy log (agenttel.deployment.info) ─▶ observe()        source "log"
         │ each deploy recorded in the deployments table
@@ -100,11 +101,13 @@ async def record_deployment(
     """Record a deploy someone reported (source "api") for the current tenant, and announce it.
 
     A pipeline often posts after ingest noticed the new version: a deploy of it
-    noticed within ATTACH_WINDOW of ``deployed_at`` is this one. The post takes it
-    over (source "api", the earlier time, ``environment`` if it had none), and the
-    agents, already told, aren't told again. Otherwise it's recorded every time,
-    even for the version already running: a pipeline that redeploys a version says
-    so. Raises when Postgres can't take it.
+    noticed within ATTACH_WINDOW of ``deployed_at``, with no deploy of another
+    version between the two, is this one. The post takes it over (source "api", the
+    earlier time, ``environment`` if it had none), and the agents, already told,
+    aren't told again. Otherwise it's recorded every time, even for the version
+    already running: a pipeline that redeploys a version says so, and a rollback to
+    a version noticed before the deploy it undoes is a new deploy from the version in
+    effect. Raises when Postgres can't take it.
     """
     tenant_id = get_tenant_id()
     posted = Deployment(
