@@ -217,6 +217,12 @@ async def verify_telemetry(request: Request, user: UserResponse = Depends(get_cu
     if user.role == Role.ADMIN and user.tenant_id == PLATFORM_TENANT:
         rejected_recent = await rejected_keys.recent()
 
+    # When the last SLO budget stops warming up (#199): zones and warnings start then.
+    warming = [
+        b.warming_up_until for b in (await storage.get_all_slo_budgets()).values()
+        if b.has_data and b.warming_up and b.warming_up_until
+    ]
+
     all_steps_complete = all([
         api_key_created,
         telemetry_received,
@@ -250,9 +256,7 @@ async def verify_telemetry(request: Request, user: UserResponse = Depends(get_cu
             "services_found": services_count,
             "pending_proposals": pending_proposals,
             "slo_count": slo_count,
-            # The latest warming_up_until across the tenant's SLO budgets, once budgets
-            # store it; until then, null.
-            "budgets_warming_until": None,
+            "budgets_warming_until": _iso(max(warming)) if warming else None,
             "rejected_recent": rejected_recent,
         },
         "error": None,

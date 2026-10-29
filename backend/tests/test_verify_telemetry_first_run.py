@@ -10,7 +10,7 @@ from ulid import ULID
 
 from agenttel_server.data.storage import storage
 from agenttel_server.models.service import Service
-from agenttel_server.models.slo import SloProposal, SloType
+from agenttel_server.models.slo import SloBudget, SloProposal, SloType
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.ingest_keys import (
     QUICKSTART_CLIENT_NAME,
@@ -54,6 +54,20 @@ async def test_a_new_tenant_has_nothing_arriving_yet(client: AsyncClient):
     assert data["rejected_recent"] is None  # this tenant's admin isn't the platform admin
     # Kept as they were.
     assert set(data) >= {"checklist", "services_count", "service_names", "ingestion", "all_steps_complete", "tenant_id"}
+
+
+async def test_budgets_warming_until_is_the_last_budget_to_finish_warming_up(client: AsyncClient):
+    early, late = await save_slo(SloType.AVAILABILITY, 0.999), await save_slo(SloType.LATENCY, 300.0)
+    soon = datetime.now(timezone.utc) + timedelta(hours=3)
+    later = datetime.now(timezone.utc) + timedelta(hours=20)
+    for slo, until in ((early, soon), (late, later)):
+        await storage.save_slo_budget(SloBudget(
+            slo_id=slo.id, budget_remaining=0.9, burn_rate=0.2, warming_up=True, warming_up_until=until,
+        ))
+
+    data = await _verify(client)
+
+    assert datetime.fromisoformat(data["budgets_warming_until"].replace("Z", "+00:00")) == later
 
 
 async def test_the_quickstart_key_and_revoked_keys_do_not_count(client: AsyncClient):
