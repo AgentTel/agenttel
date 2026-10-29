@@ -1,5 +1,15 @@
-import { forwardRef, type ButtonHTMLAttributes, type ReactNode } from 'react'
+import {
+  Children,
+  forwardRef,
+  isValidElement,
+  useEffect,
+  useState,
+  type ButtonHTMLAttributes,
+  type ReactNode,
+} from 'react'
+import * as Popover from '@radix-ui/react-popover'
 import { cn } from '@/lib/utils'
+import { READ_ONLY_TEXT, useWriteAccess, type ReadOnlyReason, type WriteLevel } from './WriteAccess'
 
 export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger'
 export type ButtonSize = 'md' | 'sm'
@@ -28,9 +38,24 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   size?: ButtonSize
   /** An icon before the label. */
   icon?: ReactNode
+  /**
+   * The button changes something. Where this person can't (the live demo, a viewer),
+   * it stays clickable and a click explains instead of acting. `'admin'` for an action
+   * only an admin may take.
+   */
+  write?: boolean | WriteLevel
 }
 
-export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button(
+export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button({ write, ...props }, ref) {
+  const access = useWriteAccess()
+  const verdict = write ? access.check(write === true ? 'operator' : write) : null
+  if (verdict && !verdict.allowed) {
+    return <ReadOnlyButton ref={ref} reason={verdict.reason} quickstartUrl={access.quickstartUrl} {...props} />
+  }
+  return <PlainButton ref={ref} {...props} />
+})
+
+const PlainButton = forwardRef<HTMLButtonElement, Omit<ButtonProps, 'write'>>(function PlainButton(
   { variant = 'secondary', size = 'md', icon, type = 'button', className, children, ...rest },
   ref,
 ) {
@@ -41,6 +66,80 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
     </button>
   )
 })
+
+/** How long the explanation stays: long enough to read it and reach the link. */
+const NOTE_MS = 6000
+
+interface ReadOnlyButtonProps extends Omit<ButtonProps, 'write'> {
+  reason: ReadOnlyReason
+  quickstartUrl: string
+}
+
+const ReadOnlyButton = forwardRef<HTMLButtonElement, ReadOnlyButtonProps>(function ReadOnlyButton(
+  {
+    reason,
+    quickstartUrl,
+    // What the button would have done, and a menu trigger's open handlers: none of it runs
+    onClick: _onClick,
+    onPointerDown: _onPointerDown,
+    onKeyDown: _onKeyDown,
+    'aria-haspopup': _hasPopup,
+    'aria-expanded': _expanded,
+    ...rest
+  },
+  ref,
+) {
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    if (!open) return
+    const timer = setTimeout(() => setOpen(false), NOTE_MS)
+    return () => clearTimeout(timer)
+  }, [open])
+
+  const label = rest['aria-label'] ?? (textOf(rest.children).trim() || 'This action')
+
+  return (
+    <Popover.Root open={open} onOpenChange={setOpen}>
+      <Popover.Anchor asChild>
+        <PlainButton ref={ref} {...rest} data-read-only={reason} onClick={() => setOpen(true)} />
+      </Popover.Anchor>
+      <Popover.Portal>
+        <Popover.Content
+          role="status"
+          aria-live="polite"
+          side="bottom"
+          align="start"
+          sideOffset={6}
+          collisionPadding={12}
+          // The note explains; focus stays on the button
+          onOpenAutoFocus={e => e.preventDefault()}
+          className="z-50 max-w-[320px] rounded-lg border border-line bg-surface px-3 py-2 text-[13px] text-text-2 shadow-pop"
+        >
+          <b className="font-medium text-text">{label}</b> isn&apos;t available. {READ_ONLY_TEXT[reason]}
+          {reason === 'demo' && (
+            <>
+              {' '}
+              <a href={quickstartUrl} target="_blank" rel="noreferrer" className="font-medium text-accent-text hover:underline">
+                Run it yourself in 5 minutes →
+              </a>
+            </>
+          )}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  )
+})
+
+/** The words in a button's children, for "<Accept 2 SLOs> isn't available." */
+function textOf(node: ReactNode): string {
+  return Children.toArray(node)
+    .map(child => {
+      if (typeof child === 'string' || typeof child === 'number') return String(child)
+      if (isValidElement<{ children?: ReactNode }>(child)) return textOf(child.props.children)
+      return ''
+    })
+    .join('')
+}
 
 export interface IconButtonProps extends Omit<ButtonHTMLAttributes<HTMLButtonElement>, 'children'> {
   /** Read by screen readers and shown on hover: an icon alone says nothing. */

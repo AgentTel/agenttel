@@ -39,6 +39,8 @@ export interface DecisionCardProps {
  * What an agent wants decided: the proposal, the evidence and one primary action.
  * The same card on Home's Decide tab and the Decisions page (Q4). A decided card
  * leaves the queue with an Undo toast; that's the list's job, not the card's.
+ * Its actions explain instead of acting where this person can't decide (the live
+ * demo, a viewer); the evidence stays open to everyone.
  */
 export function DecisionCard({ agent, meta, title, lines, evidence, accept, change, notNow, className }: DecisionCardProps) {
   const [showEvidence, setShowEvidence] = useState(false)
@@ -77,18 +79,18 @@ export function DecisionCard({ agent, meta, title, lines, evidence, accept, chan
       )}
 
       <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-        <Button variant="primary" onClick={accept.onClick} disabled={accept.disabled}>
+        <Button variant="primary" write onClick={accept.onClick} disabled={accept.disabled}>
           {accept.label}
         </Button>
         {change && (
-          <Button onClick={change.onClick} disabled={change.disabled}>
+          <Button write onClick={change.onClick} disabled={change.disabled}>
             {change.label}
           </Button>
         )}
         {notNow && notNow.length > 0 && (
           <DropdownMenu.Root>
             <DropdownMenu.Trigger asChild>
-              <Button variant="ghost">
+              <Button variant="ghost" write>
                 Not now
                 <ChevronDown size={14} aria-hidden="true" />
               </Button>
