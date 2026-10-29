@@ -77,13 +77,15 @@ export function App() {
 }
 
 function AppRoutes() {
-  const { isAuthenticated, authEnabled, needsOnboarding, user } = useAuth()
+  const { isAuthenticated, authEnabled, needsOnboarding, user, readOnlyDemo } = useAuth()
 
   if (authEnabled === null) {
     return <PageLoader />
   }
 
-  if (!authEnabled) {
+  // No sign-in at all, or a visitor to the public read-only demo (#242), who reads
+  // everything as a viewer: the app itself, without the account controls
+  if (!authEnabled || (readOnlyDemo && !isAuthenticated)) {
     return <AuthenticatedLayout showLogout={false} />
   }
 
