@@ -31,6 +31,7 @@ from agenttel_server.models.slo import (
     CorrectionWindowCreate,
     SloBudget,
     SloDefinition,
+    SloProposal,
     SloTargetUpdate,
     SloType,
 )
@@ -213,7 +214,7 @@ async def get_budget(slo_id: str) -> dict:
     description="Convert a pending SLO proposal into an active SLO definition "
     "with an initial healthy error budget.",
 )
-async def accept_proposal(proposal_id: str) -> dict:
+async def accept_proposal(proposal_id: str, user: UserResponse = Depends(get_current_user)) -> dict:
     proposal = await storage.get_slo_proposal(proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
@@ -238,6 +239,9 @@ async def accept_proposal(proposal_id: str) -> dict:
 
     proposal.status = "approved"
     await storage.save_slo_proposal(proposal)
+    await _audit_proposal_decision(
+        proposal, user.username, action_type="accept_slo_proposal", slo_id=slo.id,
+    )
 
     return {"data": slo.model_dump(), "error": None}
 
@@ -249,7 +253,9 @@ async def accept_proposal(proposal_id: str) -> dict:
     description="Reject a pending SLO proposal with an optional reason.",
 )
 async def reject_proposal(
-    proposal_id: str, body: RejectProposalBody | None = None
+    proposal_id: str,
+    body: RejectProposalBody | None = None,
+    user: UserResponse = Depends(get_current_user),
 ) -> dict:
     proposal = await storage.get_slo_proposal(proposal_id)
     if proposal is None:
@@ -268,7 +274,42 @@ async def reject_proposal(
     if reason:
         proposal.reasoning = f"{proposal.reasoning}\n\n[REJECTED] {reason}"
     await storage.save_slo_proposal(proposal)
+    await _audit_proposal_decision(
+        proposal,
+        user.username,
+        action_type="snooze_slo_proposal" if proposal.status == "snoozed" else "dismiss_slo_proposal",
+        reason=reason,
+    )
     return {"data": {"status": proposal.status, "proposal_id": proposal_id}, "error": None}
+
+
+async def _audit_proposal_decision(
+    proposal: SloProposal, username: str, *, action_type: str, **details: object,
+) -> None:
+    """Record a person's decision on an SLO proposal in the audit log, as theirs,
+    about the agent that proposed it."""
+    verb = {
+        "accept_slo_proposal": "Accepted",
+        "snooze_slo_proposal": "Snoozed",
+        "dismiss_slo_proposal": "Dismissed",
+    }[action_type]
+    await audit_logger.log_action(
+        agent_id=proposal.agent_id,
+        action_type=action_type,
+        description=(
+            f"{verb} the proposed {proposal.slo_type.value} SLO for "
+            f"{proposal.service_name} {proposal.operation_name}"
+        ),
+        input_data={
+            "proposal_id": proposal.id,
+            "service": proposal.service_name,
+            "operation": proposal.operation_name,
+            "slo_type": proposal.slo_type.value,
+            "target": proposal.proposed_target,
+            **{key: value for key, value in details.items() if value},
+        },
+        person=username,
+    )
 
 
 @router.patch(
@@ -312,7 +353,7 @@ async def update_proposal(proposal_id: str, body: UpdateProposalBody) -> dict:
     description="Bulk-accept all pending SLO proposals, creating active SLOs "
     "with initial budgets. Skips duplicate (service, operation, type) combinations.",
 )
-async def accept_all_proposals() -> dict:
+async def accept_all_proposals(user: UserResponse = Depends(get_current_user)) -> dict:
     proposals = await storage.list_slo_proposals("pending")
     created = 0
     skipped = 0
@@ -345,6 +386,9 @@ async def accept_all_proposals() -> dict:
 
         proposal.status = "approved"
         await storage.save_slo_proposal(proposal)
+        await _audit_proposal_decision(
+            proposal, user.username, action_type="accept_slo_proposal", slo_id=slo.id,
+        )
         created += 1
 
     return {"data": {"created": created, "skipped_duplicates": skipped}, "error": None}
@@ -425,6 +469,7 @@ async def get_status_history(
 async def patch_slo_target(
     slo_id: str,
     body: SloTargetUpdate,
+    user: UserResponse = Depends(get_current_user),
 ) -> dict:
     slo = await storage.get_slo(slo_id)
     if slo is None:
@@ -470,6 +515,9 @@ async def patch_slo_target(
         description=f"SLO {slo.name} target changed from {previous_target} to {body.target}: {body.reason}",
         input_data={"slo_id": slo_id, "previous_target": previous_target, "new_target": body.target, "reason": body.reason},
         status="executed",
+        person=user.username,
+        service=slo.service_name,
+        operation=slo.operation_name,
     )
 
     # Update memory
@@ -568,6 +616,9 @@ async def create_correction_window(
         description=f"Correction window for SLO {slo.name}: {body.reason}",
         input_data={"slo_id": slo_id, "start": body.start.isoformat(), "end": body.end.isoformat(), "reason": body.reason},
         status="executed",
+        person=user.username,
+        service=slo.service_name,
+        operation=slo.operation_name,
     )
 
     return {"data": window.model_dump(), "error": None}
