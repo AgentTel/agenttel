@@ -37,6 +37,8 @@ export interface MapLayout {
    * edge crosses, then the target's centre.
    */
   routes: Map<string, Point[]>
+  /** Nodes with no edges, in the compact grid under the graph, in reading order. */
+  isolated: string[]
   width: number
   height: number
   vertical: boolean
@@ -54,6 +56,11 @@ const PAD_X = 70
 const PAD_TOP = 34
 /** The name and the status word sit under the node. */
 const PAD_BOTTOM = 64
+/** The grid of nodes with no edges: a name's width apart, a row per node height. */
+const GRID_GAP_X = 140
+const GRID_GAP_Y = 92
+/** How far a two-way call's curves sit to either side, so each keeps its own line. */
+export const TWO_WAY_BOW = 9
 
 const isInfra = (n: LayoutNode) => !!n.kind && n.kind !== 'service'
 const DUMMY = '\u0000'
@@ -147,6 +154,8 @@ export function orderLayers(nodes: LayoutNode[], edges: LayoutEdge[], layer: Map
       rows[l]!.forEach((id, i) => position.set(id, i))
     }
   }
+  // One layer or none: nothing to order against
+  if (count < 2) return rows
   for (let i = 0; i < 4; i++) {
     sweep(1, count, 1)
     sweep(count - 2, -1, -1)
@@ -183,20 +192,30 @@ function withDummies(nodes: LayoutNode[], edges: LayoutEdge[], layer: Map<string
   return { nodes: allNodes, edges: allEdges, layer: allLayers, chains }
 }
 
-/** Node positions and edge routes for a container `width` px wide. */
-export function layoutMap(nodes: LayoutNode[], edges: LayoutEdge[], width: number): MapLayout {
-  const vertical = width < VERTICAL_UNDER_PX
-  const aug = withDummies(nodes, edges, assignLayers(nodes, edges))
+/**
+ * Node positions and edge routes for a container `width` px wide. Nodes with no edges
+ * go in a compact grid under the graph. Top to bottom under 560 px unless `vertical`
+ * says otherwise (the map decides it from its full width, so the side panel opening
+ * doesn't turn it).
+ */
+export function layoutMap(nodes: LayoutNode[], edges: LayoutEdge[], width: number, vertical = width < VERTICAL_UNDER_PX): MapLayout {
+  const ids = new Set(nodes.map(n => n.id))
+  const valid = edges.filter(e => e.source !== e.target && ids.has(e.source) && ids.has(e.target))
+  const linked = new Set(valid.flatMap(e => [e.source, e.target]))
+  const graph = nodes.filter(n => linked.has(n.id))
+  const isolated = nodes.filter(n => !linked.has(n.id)).map(n => n.id)
+
+  const aug = withDummies(graph, valid, assignLayers(graph, valid))
   const rows = orderLayers(aug.nodes, aug.edges, aug.layer)
   const layers = rows.length
   const widest = Math.max(1, ...rows.map(r => r.length))
   const all = new Map<string, Point>()
-  let w: number
-  let h: number
+  let w = Math.max(width, 2 * PAD_X)
+  let h = 0
 
-  if (!vertical) {
+  if (layers && !vertical) {
     const colGap = layers > 1 ? Math.max(MIN_COL_GAP, (width - 2 * PAD_X) / (layers - 1)) : 0
-    w = layers > 1 ? Math.max(width, 2 * PAD_X + colGap * (layers - 1)) : Math.max(width, 2 * PAD_X)
+    w = layers > 1 ? Math.max(width, 2 * PAD_X + colGap * (layers - 1)) : w
     h = PAD_TOP + (widest - 1) * ROW_GAP + PAD_BOTTOM
     rows.forEach((row, l) => {
       // Each layer centred on the tallest one
@@ -204,9 +223,9 @@ export function layoutMap(nodes: LayoutNode[], edges: LayoutEdge[], width: numbe
       const x = layers > 1 ? PAD_X + l * colGap : w / 2
       row.forEach((id, i) => all.set(id, { x, y: top + i * ROW_GAP }))
     })
-  } else {
+  } else if (layers) {
     const gap = widest > 1 ? Math.max(MIN_ROW_GAP_VERTICAL, (width - 2 * PAD_X) / (widest - 1)) : 0
-    w = widest > 1 ? Math.max(width, 2 * PAD_X + gap * (widest - 1)) : Math.max(width, 2 * PAD_X)
+    w = widest > 1 ? Math.max(width, 2 * PAD_X + gap * (widest - 1)) : w
     h = PAD_TOP + (layers - 1) * LAYER_GAP_VERTICAL + PAD_BOTTOM
     rows.forEach((row, l) => {
       const left = (w - (row.length - 1) * gap) / 2
@@ -214,14 +233,46 @@ export function layoutMap(nodes: LayoutNode[], edges: LayoutEdge[], width: numbe
     })
   }
 
+  // The rest in rows across the width, not one tall column
+  if (isolated.length) {
+    const perRow = Math.max(1, Math.min(isolated.length, Math.floor((w - 2 * PAD_X) / GRID_GAP_X) + 1))
+    const gap = perRow > 1 ? (w - 2 * PAD_X) / (perRow - 1) : 0
+    const top = h + PAD_TOP
+    isolated.forEach((id, i) => {
+      const col = i % perRow
+      all.set(id, { x: perRow > 1 ? PAD_X + col * gap : w / 2, y: top + Math.floor(i / perRow) * GRID_GAP_Y })
+    })
+    h = top + (Math.ceil(isolated.length / perRow) - 1) * GRID_GAP_Y + PAD_BOTTOM
+  }
+
   const positions = new Map(nodes.map(n => [n.id, all.get(n.id)!]))
   const routes = new Map<string, Point[]>()
-  for (const e of edges) {
+  for (const e of valid) {
     const chain = aug.chains.get(edgeKey(e))
     if (!chain) continue
     routes.set(edgeKey(e), [e.source, ...chain, e.target].map(id => all.get(id)!))
   }
-  return { positions, routes, width: w, height: h, vertical, layers }
+  return { positions, routes, isolated, width: w, height: h, vertical, layers }
+}
+
+/**
+ * How far each edge's route is moved to one side: A → B and B → A get opposite sides,
+ * so the two calls stay two lines with their own hover and dashes.
+ */
+export function twoWayOffsets(edges: LayoutEdge[]): Map<string, number> {
+  const keys = new Set(edges.map(edgeKey))
+  const out = new Map<string, number>()
+  for (const e of edges) {
+    if (e.source === e.target || !keys.has(edgeKey({ source: e.target, target: e.source }))) continue
+    out.set(edgeKey(e), e.source < e.target ? TWO_WAY_BOW : -TWO_WAY_BOW)
+  }
+  return out
+}
+
+/** A route moved `offset` px across the direction it runs. */
+export function offsetRoute(route: Point[], vertical: boolean, offset: number): Point[] {
+  if (!offset) return route
+  return route.map(p => (vertical ? { x: p.x + offset, y: p.y } : { x: p.x, y: p.y + offset }))
 }
 
 /** One cubic Bézier piece: from `a` to `b` with control points `c1` and `c2`. */

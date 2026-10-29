@@ -1,6 +1,6 @@
 import type { ServiceInfo, SloInfo } from '@/api/client'
 import { formatBudgetLeft, formatHours, formatMs, formatPercent, formatRate, formatWhen } from '@/lib/format'
-import { STATUS_RANK } from '@/ui'
+import { STATUS_LABEL, STATUS_RANK } from '@/ui'
 import { statusOf } from '../slo/sloColumns'
 import { sloKind, sloTargetText, sloTitle } from '../slo/sloText'
 
@@ -45,10 +45,20 @@ export function windowPhrase(rangeLabel: string): string {
   return rangeLabel.startsWith('Last') ? `the ${rangeLabel.replace(/^Last/, 'last')}` : rangeLabel
 }
 
+/** How many SLOs the service has, from its summary: served even while the SLO list loads. */
+export function sloCount(service: Pick<ServiceInfo, 'slo_counts'>): number {
+  return Object.values(service.slo_counts ?? {}).reduce<number>((n, c) => n + (c ?? 0), 0)
+}
+
+/**
+ * The sentence under a service's status. `slos` is null while the SLO list loads or
+ * after it failed: the sentence then rests on the summary's own counts, never on an
+ * empty list (which would read "No SLO yet" beside a Breached pill).
+ */
 export function serviceVerdict(
   service: ServiceInfo,
-  slos: SloInfo[],
-  pendingProposals: number,
+  slos: SloInfo[] | null,
+  pendingProposals: number | null,
   rangeLabel: string,
   now: Date = new Date(),
 ): string {
@@ -56,16 +66,25 @@ export function serviceVerdict(
   const status = service.status ?? 'no_data'
   const traffic = `it served ${formatRate(service.requests_per_second)} with ${formatPercent(service.error_rate)} errors and a p99 of ${formatMs(service.p99_ms)}`
 
+  const count = slos ? slos.length : sloCount(service)
+
   if (service.requests_per_second === 0) {
     const last = service.last_seen ? ` Its last span arrived ${formatWhen(service.last_seen, now)}.` : ''
-    const idle = slos.length ? ' Its SLOs measure nothing while it is idle, so they can\'t alert.' : ''
+    const idle = count ? ' Its SLOs measure nothing while it is idle, so they can\'t alert.' : ''
     return `No requests in ${window}.${last}${idle}`
   }
-  if (status === 'no_slo' || slos.length === 0) {
+  if (status === 'no_slo' || count === 0) {
     const proposals = pendingProposals
       ? ` The SLO agent has ${pendingProposals} ${pendingProposals === 1 ? 'proposal' : 'proposals'} for it waiting in Decisions.`
       : ''
     return `No SLO yet, so nothing here can be at risk. Over ${window} ${traffic}.${proposals}`
+  }
+  if (!slos) {
+    const counts = service.slo_counts ?? {}
+    const parts = (['breached', 'at_risk', 'warming_up', 'healthy', 'no_data'] as const)
+      .filter(k => counts[k])
+      .map(k => `${counts[k]} ${STATUS_LABEL[k].toLowerCase()}`)
+    return `Its ${count === 1 ? 'SLO' : `${count} SLOs`}: ${parts.join(' · ')}. Over ${window} ${traffic}.`
   }
 
   const worst = worstSlo(slos)!

@@ -12,13 +12,3 @@ export function useTopology() {
     staleTime: 10_000,
   })
 }
-
-/** The edge endpoint has no range: its trends are always the last 24 hours. */
-export function useTopologyEdge(source: string, target: string, enabled: boolean) {
-  return useQuery({
-    queryKey: ['topology', 'edge', source, target],
-    queryFn: () => api.getTopologyEdge(source, target),
-    enabled,
-    staleTime: 10_000,
-  })
-}

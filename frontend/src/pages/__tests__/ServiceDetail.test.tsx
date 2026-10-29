@@ -64,9 +64,12 @@ vi.mock('@/hooks/useServices', () => ({
   useService: () => serviceResult,
   useServiceStatusHistory: () => ({ data: { segments: [] }, isLoading: false, isError: false }),
 }))
+let slosResult: { data?: SloInfo[]; isLoading: boolean; isError: boolean; refetch: () => void }
+let proposalsResult: { data?: { id: string; status: string; service_name: string }[]; isLoading: boolean; isError: boolean }
+
 vi.mock('@/hooks/useSlos', () => ({
-  useSlos: () => ({ data: SLOS }),
-  useSloProposals: () => ({ data: [{ id: 'p', status: 'pending', service_name: 'checkout' }] }),
+  useSlos: () => slosResult,
+  useSloProposals: () => proposalsResult,
 }))
 vi.mock('@/hooks/useTopology', () => ({ useTopology: () => ({ data: topology, isLoading: false, isError: false, refetch: vi.fn() }) }))
 vi.mock('@/hooks/useDeployments', () => ({ useDeployments: () => ({ data: [{ id: 'd', service: 'checkout', version: 'v2.3.1', deployed_at: new Date(NOW - H).toISOString() }] }) }))
@@ -114,6 +117,8 @@ function renderAt(url = '/services/checkout') {
 
 beforeEach(() => {
   serviceResult = { data: checkout, isLoading: false, isError: false, refetch: vi.fn() }
+  slosResult = { data: SLOS, isLoading: false, isError: false, refetch: vi.fn() }
+  proposalsResult = { data: [{ id: 'p', status: 'pending', service_name: 'checkout' }], isLoading: false, isError: false }
   topology = { nodes: [], edges: [], summary: {} as TopologyData['summary'] }
 })
 
@@ -179,12 +184,13 @@ describe('Service page', () => {
   it('lists failed requests first in Traces', async () => {
     renderAt('/services/checkout?tab=traces')
     const row = (await screen.findByText('POST /payments')).closest('tr')!
-    expect(within(row).getByText('Error')).toBeInTheDocument()
+    // Red means SLO state only (DS1): an error here is weighted, not red
+    expect(within(row).getByText('Error')).not.toHaveClass('text-bad-text')
     expect(within(row).getByText('HTTP 502')).toBeInTheDocument()
     expect(within(row).getByText('1.2 s')).toBeInTheDocument()
   })
 
-  it('says why there are no dependencies, and marks declared calls not seen', () => {
+  it('says why there are no dependencies, and marks declared calls not seen', async () => {
     const { unmount } = renderAt('/services/checkout?tab=dependencies')
     expect(screen.getByText('No calls to or from other services seen yet')).toBeInTheDocument()
     unmount()
@@ -193,16 +199,22 @@ describe('Service page', () => {
       edges: [
         { source: 'checkout', target: 'postgres', requests_per_second: 5.8, error_rate: 0.0002, p50_latency_ms: 3.1, p99_latency_ms: 18, has_regression: false, seen: true, declared: false, last_seen: null },
         { source: 'checkout', target: 'orders-queue', requests_per_second: 0, error_rate: 0, p50_latency_ms: 0, p99_latency_ms: 0, has_regression: false, seen: false, declared: true, last_seen: null },
+        { source: 'storefront', target: 'checkout', requests_per_second: 0, error_rate: 0, p50_latency_ms: 0, p99_latency_ms: 0, has_regression: false, seen: false, declared: false, last_seen: new Date(NOW - 3 * H).toISOString() },
       ],
       summary: {} as TopologyData['summary'],
     }
-    renderAt('/services/checkout?tab=dependencies')
+    renderAt('/services/checkout?tab=dependencies&from=now-6h&to=now')
     const table = screen.getByRole('table', { name: 'Services checkout calls' })
     const pg = within(table).getByText('postgres').closest('tr')!
     expect(within(pg).getByText('Database')).toBeInTheDocument()
     expect(within(pg).getByText('5.8/s')).toBeInTheDocument()
     const queue = within(table).getByText('orders-queue').closest('tr')!
-    expect(within(queue).getByText('Declared, not seen')).toBeInTheDocument()
+    expect(within(queue).getByText('Declared, not seen in the last 10 min')).toBeInTheDocument()
+    // Seen within the day but not lately, and never declared: not called "declared"
+    const caller = within(screen.getByRole('table', { name: 'Services that call checkout' })).getByText('storefront').closest('tr')!
+    expect(within(caller).getByText(/^Not seen in the last 10 min · last seen /)).toBeInTheDocument()
+    await userEvent.click(within(pg).getByText('postgres'))
+    expect(screen.getByTestId('where')).toHaveTextContent('/services?view=map&node=postgres&from=now-6h&to=now')
   })
 
   it('says when a service is idle instead of drawing empty charts', () => {
@@ -213,6 +225,50 @@ describe('Service page', () => {
     renderAt()
     expect(screen.getByText('No requests in the last 1 hour')).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Show last 7 days' })).toBeInTheDocument()
+  })
+
+  it('rests the verdict and the SLO count on the summary while the SLOs load, never "No SLO"', () => {
+    slosResult = { isLoading: true, isError: false, refetch: vi.fn() }
+    proposalsResult = { isLoading: true, isError: false }
+    renderAt()
+    const status = within(screen.getByLabelText('Status'))
+    expect(status.getByText(/^Its 2 SLOs: 1 at risk · 1 healthy\./)).toBeInTheDocument()
+    expect(screen.queryByText(/No SLO yet/)).not.toBeInTheDocument()
+    expect(screen.getByRole('tab', { name: /SLOs/ })).toHaveTextContent('SLOs2')
+    expect(screen.getByText('1 at risk · 1 healthy')).toBeInTheDocument()
+    expect(screen.getByText('Checking for decisions…')).toBeInTheDocument()
+  })
+
+  it('says when the SLOs or decisions failed to load, instead of "none"', async () => {
+    slosResult = { isLoading: false, isError: true, refetch: vi.fn() }
+    proposalsResult = { isLoading: false, isError: true }
+    renderAt('/services/checkout?tab=slos')
+    expect(screen.getByText("Couldn't load SLOs")).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('tab', { name: /Overview/ }))
+    expect(screen.getByText("Couldn't load the decisions waiting for this service.")).toBeInTheDocument()
+  })
+
+  it('shows an idle operation as —, not 0 ms, and says when each was measured', async () => {
+    serviceResult = {
+      data: { ...checkout, operations: [{ ...checkout.operations[0]!, throughput_rpm: 0, latency_p99_ms: 0, last_seen: new Date(NOW - 2 * H).toISOString() }] },
+      isLoading: false, isError: false, refetch: vi.fn(),
+    }
+    renderAt('/services/checkout?tab=operations')
+    const row = within(screen.getByRole('table', { name: 'checkout operations' })).getByText('POST /payments').closest('tr')!
+    expect(within(row).queryByText('0 ms')).not.toBeInTheDocument()
+    expect(within(row).getAllByText('—').length).toBeGreaterThanOrEqual(3)
+    expect(within(row).getByText(/2 h ago/)).toBeInTheDocument()
+  })
+
+  it('keeps the range on See on the map', () => {
+    renderAt('/services/checkout?from=now-6h&to=now')
+    expect(screen.getByRole('link', { name: 'See on the map' })).toHaveAttribute('href', '/services?view=map&node=checkout&from=now-6h&to=now')
+  })
+
+  it('opens a service whose name has a %', () => {
+    serviceResult = { data: { ...checkout, name: 'a%b' }, isLoading: false, isError: false, refetch: vi.fn() }
+    renderAt('/services/a%25b')
+    expect(screen.getByRole('heading', { level: 1, name: /a%b/ })).toBeInTheDocument()
   })
 
   it('says when a service is not found', () => {

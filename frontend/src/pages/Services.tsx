@@ -161,3 +161,13 @@ export function keepRange(params: URLSearchParams): string {
   const qs = keep.toString()
   return qs ? `?${qs}` : ''
 }
+
+/** A node selected on the map, in the same time range. */
+export function mapLink(node: string, params: URLSearchParams): string {
+  const query = new URLSearchParams({ view: 'map', node })
+  for (const key of ['from', 'to']) {
+    const value = params.get(key)
+    if (value) query.set(key, value)
+  }
+  return `/services?${query}`
+}

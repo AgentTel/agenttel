@@ -62,9 +62,24 @@ export function ServicesViews() {
   )
   const open = (name: string) => navigate(`/services/${encodeURIComponent(name)}${keepRange(params)}`)
 
-  const loading = view === 'list' ? services.isLoading : topology.isLoading
-  const failed = view === 'list' ? services.isError : topology.isError
-  const retry = () => (view === 'list' ? services.refetch() : topology.refetch())
+  // The map needs both: the summary for the header and filters, the topology for the drawing
+  const loading = services.isLoading || (view === 'map' && topology.isLoading)
+  const failed = services.isError || (view === 'map' && topology.isError)
+  const retry = () => {
+    if (services.isError) void services.refetch()
+    if (view === 'map' && topology.isError) void topology.refetch()
+  }
+  const filtering = !!filter.trim() || attention
+  const matching = useMemo(() => all.filter(visible), [all, visible])
+  const clearFilters = () =>
+    setParams(
+      p => {
+        p.delete('q')
+        p.delete('attention')
+        return p
+      },
+      { replace: true },
+    )
 
   return (
     <div className="space-y-4">
@@ -122,7 +137,7 @@ export function ServicesViews() {
       {loading ? (
         <div aria-busy="true" aria-label="Loading services" className="h-64 animate-pulse rounded-token bg-surface-2" />
       ) : failed ? (
-        <EmptyState title="Couldn't load services" action={<Button onClick={() => void retry()}>Try again</Button>} />
+        <EmptyState title="Couldn't load services" action={<Button onClick={retry}>Try again</Button>} />
       ) : all.length === 0 ? (
         <EmptyState
           title="No services yet"
@@ -134,8 +149,12 @@ export function ServicesViews() {
         >
           Services appear here seconds after the first span arrives. Point any OpenTelemetry SDK at this server.
         </EmptyState>
+      ) : filtering && matching.length === 0 ? (
+        <EmptyState title="No services match these filters" action={<Button onClick={clearFilters}>Clear filters</Button>}>
+          {attention ? 'Nothing is breached or at risk.' : null}
+        </EmptyState>
       ) : view === 'list' ? (
-        <ServicesList services={all.filter(visible)} label="Services" />
+        <ServicesList services={matching} label="Services" />
       ) : (
         <ServiceMap
           nodes={mapNodes}
@@ -143,6 +162,7 @@ export function ServicesViews() {
           selected={params.get('node')}
           onSelect={id => set('node', id)}
           onOpen={open}
+          onClearFilters={filtering ? clearFilters : undefined}
           rangeLabel={label}
         />
       )}

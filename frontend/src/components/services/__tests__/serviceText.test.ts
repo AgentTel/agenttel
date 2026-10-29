@@ -56,6 +56,14 @@ describe('service verdict', () => {
     expect(serviceVerdict(service(), slos, 0, 'Last 1 hour', NOW)).toMatch(/^1 of its 2 SLOs is on target; 1 saw no requests in its window\./)
   })
 
+  it('rests on the summary counts while the SLO list is loading or failed', () => {
+    const s = service({ status: 'breached', slo_counts: { breached: 1, healthy: 2 } })
+    expect(serviceVerdict(s, null, null, 'Last 1 hour', NOW)).toBe(
+      'Its 3 SLOs: 1 breached · 2 healthy. Over the last 1 hour it served 38.2/s with 0.13% errors and a p99 of 520 ms.',
+    )
+    expect(serviceVerdict(service({ status: 'no_slo' }), null, null, 'Last 1 hour', NOW)).toMatch(/^No SLO yet, .* p99 of 520 ms\.$/)
+  })
+
   it('says when an idle service last sent a span', () => {
     const idle = service({ status: 'no_data', requests_per_second: 0, last_seen: '2026-10-24T18:02:00Z' })
     expect(serviceVerdict(idle, [slo({ budget_status: 'no_data' })], 0, 'Last 1 hour', NOW)).toBe(

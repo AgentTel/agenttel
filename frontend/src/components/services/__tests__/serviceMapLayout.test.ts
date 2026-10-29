@@ -4,8 +4,11 @@ import {
   edgeKey,
   layoutMap,
   NODE_BOX,
+  offsetRoute,
   orderLayers,
   routeCurve,
+  twoWayOffsets,
+  TWO_WAY_BOW,
   VERTICAL_UNDER_PX,
   type LayoutEdge,
   type LayoutNode,
@@ -141,5 +144,72 @@ describe('service map layout', () => {
         }
       })
     }
+  })
+
+  describe('odd inputs and size', () => {
+    it('lays out nothing for no nodes', () => {
+      const layout = layoutMap([], [], 900)
+      expect(layout.positions.size).toBe(0)
+      expect(layout.routes.size).toBe(0)
+      expect(layout.layers).toBe(0)
+      expect(layout.height).toBe(0)
+      expect(orderLayers([], [], new Map())).toEqual([])
+    })
+
+    it('drops a self-loop and a call to a node it was not given', () => {
+      const layout = layoutMap(
+        [{ id: 'a' }, { id: 'b' }],
+        [
+          { source: 'a', target: 'a' },
+          { source: 'a', target: 'nowhere' },
+          { source: 'a', target: 'b' },
+        ],
+        900,
+      )
+      expect([...layout.routes.keys()]).toEqual(['a->b'])
+      expect(layout.positions.has('nowhere')).toBe(false)
+    })
+
+    it('puts two-way calls on opposite sides', () => {
+      const calls = [
+        { source: 'a', target: 'b' },
+        { source: 'b', target: 'a' },
+        { source: 'a', target: 'c' },
+      ]
+      const off = twoWayOffsets(calls)
+      expect(off.get('a->b')).toBe(TWO_WAY_BOW)
+      expect(off.get('b->a')).toBe(-TWO_WAY_BOW)
+      expect(off.has('a->c')).toBe(false)
+      const layout = layoutMap([{ id: 'a' }, { id: 'b' }, { id: 'c' }], calls, 900)
+      const there = offsetRoute(layout.routes.get('a->b')!, false, off.get('a->b')!)
+      const back = offsetRoute(layout.routes.get('b->a')!, false, off.get('b->a')!)
+      expect(Math.abs(there[0]!.y - back[back.length - 1]!.y)).toBe(2 * TWO_WAY_BOW)
+    })
+
+    it('puts nodes with no calls in a grid under the graph', () => {
+      const lone = Array.from({ length: 9 }, (_, i) => ({ id: `lone-${i}` }))
+      const layout = layoutMap([{ id: 'a' }, { id: 'b' }, ...lone], [{ source: 'a', target: 'b' }], 900)
+      expect(layout.isolated).toEqual(lone.map(n => n.id))
+      const graphBottom = Math.max(layout.positions.get('a')!.y, layout.positions.get('b')!.y)
+      const ys = new Set(lone.map(n => layout.positions.get(n.id)!.y))
+      expect(Math.min(...ys)).toBeGreaterThan(graphBottom)
+      // Rows across the width, not a column
+      expect(ys.size).toBeLessThan(lone.length / 2)
+    })
+
+    it('keeps 32 services with one call near the card width', () => {
+      const many = Array.from({ length: 32 }, (_, i) => ({ id: `service-${i}` }))
+      const layout = layoutMap(many, [{ source: 'service-0', target: 'service-1' }], 1200)
+      expect(layout.width).toBe(1200)
+      expect(layout.height).toBeLessThan(800)
+    })
+
+    it('copes with 50 services and 150 calls', () => {
+      const many = Array.from({ length: 50 }, (_, i) => ({ id: `s${i}`, kind: i % 10 === 9 ? 'database' : 'service' }))
+      const calls = Array.from({ length: 150 }, (_, i) => ({ source: `s${(i * 7) % 50}`, target: `s${(i * 13 + 1) % 50}` }))
+      const layout = layoutMap(many, calls, 1200)
+      expect(layout.positions.size).toBe(50)
+      for (const n of many) expect(Number.isFinite(layout.positions.get(n.id)!.x)).toBe(true)
+    })
   })
 })

@@ -33,9 +33,9 @@ const topology: TopologyData = { nodes: [], edges: [], summary: {} as TopologyDa
 vi.mock('@/hooks/useServices', () => ({ useServices: () => servicesResult }))
 vi.mock('@/hooks/useTopology', () => ({ useTopology: () => ({ data: topology, isLoading: false, isError: false, refetch: vi.fn() }) }))
 vi.mock('@/components/services/ServiceMap', () => ({
-  ServiceMap: ({ nodes, selected }: { nodes: unknown[]; selected: string | null }) => (
+  ServiceMap: ({ nodes, selected, onClearFilters }: { nodes: unknown[]; selected: string | null; onClearFilters?: () => void }) => (
     <div>
-      service map, {nodes.length} nodes, selected {String(selected)}
+      service map, {nodes.length} nodes, selected {String(selected)}, {onClearFilters ? 'can clear' : 'no filters'}
     </div>
   ),
 }))
@@ -48,7 +48,7 @@ function Where() {
 }
 
 function renderAt(url: string) {
-  render(
+  return render(
     <MemoryRouter initialEntries={[url]}>
       <Routes>
         <Route path="*" element={<><ServicesViews /><Where /></>} />
@@ -120,10 +120,51 @@ describe('Services', () => {
 
   it('shows the map for ?view=map with its selection, and the list drops it', async () => {
     renderAt('/services?view=map&node=checkout&from=now-6h&to=now')
-    expect(screen.getByText(/service map, 0 nodes, selected checkout/)).toBeInTheDocument()
+    expect(screen.getByText(/service map, 0 nodes, selected checkout, no filters/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'map' })).toHaveAttribute('aria-pressed', 'true')
     await userEvent.click(screen.getByRole('button', { name: 'list' }))
     expect(where()).toBe('/services?from=now-6h&to=now')
+  })
+
+  it('says no services match the filters, and clears them, in both views', async () => {
+    for (const view of ['', '&view=map']) {
+      const { unmount } = render(
+        <MemoryRouter initialEntries={[`/services?q=nothing-like-this${view}`]}>
+          <Routes>
+            <Route path="*" element={<><ServicesViews /><Where /></>} />
+          </Routes>
+        </MemoryRouter>,
+      )
+      expect(screen.getByText('No services match these filters')).toBeInTheDocument()
+      expect(screen.queryByText(/service map/)).not.toBeInTheDocument()
+      await userEvent.click(screen.getByRole('button', { name: 'Clear filters' }))
+      expect(where()).not.toContain('q=')
+      unmount()
+    }
+  })
+
+  it('says nothing needs attention rather than showing an empty map', () => {
+    servicesResult = { data: SERVICES.filter(s => !['search', 'checkout'].includes(s.name)), isLoading: false, isError: false, refetch: vi.fn() }
+    renderAt('/services?view=map&attention=1')
+    expect(screen.getByText('No services match these filters')).toBeInTheDocument()
+    expect(screen.getByText('Nothing is breached or at risk.')).toBeInTheDocument()
+  })
+
+  it('passes Clear filters to the map when filters are on', () => {
+    renderAt('/services?view=map&q=check')
+    expect(screen.getByText(/can clear/)).toBeInTheDocument()
+  })
+
+  it("doesn't say there are no services while they load or failed, on the map either", () => {
+    servicesResult = { isLoading: true, isError: false, refetch: vi.fn() }
+    const { unmount } = renderAt('/services?view=map')
+    expect(screen.getByLabelText('Loading services')).toBeInTheDocument()
+    expect(screen.queryByText('No services yet')).not.toBeInTheDocument()
+    unmount()
+    servicesResult = { isLoading: false, isError: true, refetch: vi.fn() }
+    renderAt('/services?view=map')
+    expect(screen.getByText("Couldn't load services")).toBeInTheDocument()
+    expect(screen.queryByText('No services yet')).not.toBeInTheDocument()
   })
 
   it('asks for data when there are no services, and says when it failed', () => {
