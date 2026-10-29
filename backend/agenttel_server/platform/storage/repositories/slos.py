@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any
 
 from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS
 from agenttel_server.models.slo import ProposalRisk, SloBudget, SloDefinition, SloProposal, SloType
+from agenttel_server.platform.slo.status import slo_status
 
 # Allowed sort columns -- used to prevent SQL injection
 _SLO_SORT_COLUMNS = {"id", "name", "service_name", "slo_type", "target", "created_at"}
@@ -15,6 +17,10 @@ _SLO_BUDGET_SORT_COLUMNS = {"burn_rate", "budget_remaining", "budget_minutes_rem
 _PROPOSAL_SORT_COLUMNS = {
     "id", "service_name", "slo_type", "proposed_target", "created_at", "status",
 }
+
+
+def _dt(value: Any) -> datetime | None:
+    return datetime.fromisoformat(value) if value else None
 
 
 def _budget(row: Any) -> SloBudget:
@@ -26,8 +32,16 @@ def _budget(row: Any) -> SloBudget:
         budget_minutes_remaining=row["budget_minutes_remaining"],
         computed_at=datetime.fromisoformat(row["computed_at"]),
         has_data=row["has_data"],
-        covered_from=datetime.fromisoformat(row["covered_from"]) if row["covered_from"] else None,
+        covered_from=_dt(row["covered_from"]),
         warming_up=bool(row["warming_up"]),
+        warming_up_until=_dt(row["warming_up_until"]),
+        status=row["status"],
+        status_reason=row["status_reason"],
+        status_since=_dt(row["status_since"]),
+        firing_alert=json.loads(row["firing_alert"]) if row["firing_alert"] else None,
+        sli=row["sli"],
+        p99_ms=row["p99_ms"],
+        exhaustion_hours=row["exhaustion_hours"],
     )
 
 
@@ -210,21 +224,19 @@ class SloRepository:
         sql = f"""
             SELECT
               COUNT(*) FILTER (WHERE b.has_data AND b.burn_rate > 1.0) AS burning,
-              COUNT(*) FILTER (WHERE b.has_data AND b.burn_rate <= 1.0) AS healthy,
-              COUNT(*) FILTER (WHERE NOT COALESCE(b.has_data, FALSE)) AS no_data
+              COUNT(*) FILTER (WHERE b.status = 'healthy') AS healthy,
+              COUNT(*) FILTER (WHERE b.status = 'at_risk') AS at_risk,
+              COUNT(*) FILTER (WHERE b.status = 'breached') AS breached,
+              COUNT(*) FILTER (WHERE b.status = 'warming_up') AS warming_up,
+              COUNT(*) FILTER (WHERE b.slo_id IS NULL OR b.status = 'no_data') AS no_data
             FROM slos s
             LEFT JOIN slo_budgets b ON b.slo_id = s.id
             {where_clause}
         """
         async with db.execute(sql, params) as cur:
             row = await cur.fetchone()
-        if row is None:
-            return {"burning": 0, "healthy": 0, "no_data": 0}
-        return {
-            "burning": int(row["burning"] or 0),
-            "healthy": int(row["healthy"] or 0),
-            "no_data": int(row["no_data"] or 0),
-        }
+        keys = ("burning", "healthy", "at_risk", "breached", "warming_up", "no_data")
+        return {key: int((row[key] if row else 0) or 0) for key in keys}
 
     async def list_slos_with_budgets(
         self,
@@ -283,7 +295,13 @@ class SloRepository:
                    b.computed_at AS budget_computed_at,
                    COALESCE(b.has_data, FALSE) AS budget_has_data,
                    CASE WHEN b.has_data THEN b.covered_from END AS budget_covered_from,
-                   COALESCE(b.has_data AND b.warming_up, FALSE) AS budget_warming_up
+                   COALESCE(b.has_data AND b.warming_up, FALSE) AS budget_warming_up,
+                   CASE WHEN b.has_data AND b.warming_up THEN b.warming_up_until END AS budget_warming_up_until,
+                   CASE WHEN b.slo_id IS NULL THEN 'no_data' ELSE b.status END AS budget_status,
+                   CASE WHEN b.slo_id IS NULL THEN 'no_requests' ELSE b.status_reason END AS budget_status_reason,
+                   b.status_since AS budget_status_since,
+                   CASE WHEN b.has_data THEN b.sli END AS budget_sli,
+                   CASE WHEN b.has_data THEN b.exhaustion_hours END AS budget_exhaustion_hours
             FROM slos s
             LEFT JOIN slo_budgets b ON b.slo_id = s.id
             {where_clause}
@@ -314,6 +332,12 @@ class SloRepository:
                 "budget_has_data": r["budget_has_data"],
                 "budget_covered_from": r["budget_covered_from"],
                 "budget_warming_up": r["budget_warming_up"],
+                "budget_warming_up_until": r["budget_warming_up_until"],
+                "budget_status": r["budget_status"],
+                "budget_status_reason": r["budget_status_reason"],
+                "budget_status_since": r["budget_status_since"],
+                "budget_sli": r["budget_sli"],
+                "budget_exhaustion_hours": r["budget_exhaustion_hours"],
             }
             for r in rows
         ]
@@ -341,11 +365,17 @@ class SloRepository:
     async def save_slo_budget(
         self, db: Any, tenant_id: str, budget: SloBudget
     ) -> None:
+        """Upsert a budget. While its status holds, the saved status_since is kept.
+
+        A budget saved without a status (measured elsewhere) gets ``slo_status`` of it.
+        """
+        status = budget.status or slo_status(budget)
         await db.execute(
             """INSERT INTO slo_budgets
                  (slo_id, budget_remaining, burn_rate, budget_minutes_remaining, computed_at, has_data,
-                  covered_from, warming_up)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                  covered_from, warming_up, warming_up_until, status, status_reason, status_since,
+                  firing_alert, sli, p99_ms, exhaustion_hours)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(slo_id) DO UPDATE SET
                  budget_remaining=excluded.budget_remaining,
                  burn_rate=excluded.burn_rate,
@@ -353,7 +383,18 @@ class SloRepository:
                  computed_at=excluded.computed_at,
                  has_data=excluded.has_data,
                  covered_from=excluded.covered_from,
-                 warming_up=excluded.warming_up""",
+                 warming_up=excluded.warming_up,
+                 warming_up_until=excluded.warming_up_until,
+                 status_since=CASE
+                   WHEN slo_budgets.status IS NOT DISTINCT FROM excluded.status
+                        AND slo_budgets.status_since IS NOT NULL THEN slo_budgets.status_since
+                   ELSE excluded.status_since END,
+                 status=excluded.status,
+                 status_reason=excluded.status_reason,
+                 firing_alert=excluded.firing_alert,
+                 sli=excluded.sli,
+                 p99_ms=excluded.p99_ms,
+                 exhaustion_hours=excluded.exhaustion_hours""",
             (
                 budget.slo_id,
                 budget.budget_remaining,
@@ -363,6 +404,14 @@ class SloRepository:
                 budget.has_data,
                 budget.covered_from.isoformat() if budget.covered_from else None,
                 budget.warming_up,
+                budget.warming_up_until.isoformat() if budget.warming_up_until else None,
+                status,
+                budget.status_reason,
+                (budget.status_since or budget.computed_at).isoformat(),
+                json.dumps(budget.firing_alert) if budget.firing_alert else None,
+                budget.sli,
+                budget.p99_ms,
+                budget.exhaustion_hours,
             ),
         )
         await db.commit()
