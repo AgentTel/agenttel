@@ -1,7 +1,7 @@
 import { useMemo, useRef, useState, type ReactNode } from 'react'
 import type { SloProposalRisk } from '../../api/client'
 import { useAgents } from '../../hooks/useAgents'
-import { formatRelativeTime } from '../../lib/format'
+import { formatRelativeTime, formatWhen } from '../../lib/format'
 import { Banner } from '@/ui/Banner'
 import { Button } from '@/ui/Button'
 import { EmptyState } from '@/ui/EmptyState'
@@ -31,15 +31,20 @@ export function DecisionQueue({ service, agentId, tools = false, empty }: Decisi
   const [svc, setSvc] = useState('all')
   const [risk, setRisk] = useState<RiskFilter>('all')
   const [bulk, setBulk] = useState(false)
+  const root = useRef<HTMLDivElement>(null)
   const list = useRef<HTMLUListElement>(null)
 
-  // A decided card leaves; keyboard focus moves to the next card (or the one before), not to the page
+  // A decided card leaves; focus moves to the next card (or the one before), and to the
+  // queue itself after the last. The card, not its button: a held Enter stops there.
   const focusAfter = (key: string) => {
     const cards = [...(list.current?.children ?? [])] as HTMLElement[]
     const at = cards.findIndex(li => li.dataset.key === key)
     const next = cards[at + 1] ?? cards[at - 1]
-    requestAnimationFrame(() => next?.querySelector<HTMLElement>('button')?.focus())
+    requestAnimationFrame(() => (next?.isConnected ? next : root.current)?.focus())
   }
+  // Undo put it back: focus goes to it
+  const focusOn = (key: string) =>
+    list.current?.querySelector<HTMLElement>(`:scope > li[data-key="${CSS.escape(key)}"]`)?.focus()
 
   const services = useMemo(() => [...new Set(queue.items.map(itemService).filter((s): s is string => !!s))].sort(), [queue.items])
   // A service filter outlives its last card: fall back to all
@@ -55,94 +60,106 @@ export function DecisionQueue({ service, agentId, tools = false, empty }: Decisi
   const allProposals = queue.items.reduce((n, i) => n + (i.kind === 'proposals' ? i.proposals.length : 0), 0)
   // Risk words arrive with the agent's first re-check; until then there's nothing to filter by
   const hasRisk = queue.items.some(i => i.kind === 'proposals' && i.risk)
+  const filtered = [svcFilter !== 'all' && svcFilter, risk !== 'all' && `${risk} only`].filter(Boolean).join(', ')
+  const retry = <Button size="sm" onClick={() => void queue.refetch()}>Try again</Button>
 
-  if (queue.isLoading) return <QueueSkeleton />
-
-  if (queue.isError) {
-    return (
-      <Banner tone="warn" title="Couldn't load the decisions." action={<Button size="sm" onClick={() => void queue.refetch()}>Try again</Button>}>
+  let body: ReactNode
+  if (queue.isLoading) body = <QueueSkeleton />
+  else if (queue.isError) {
+    body = (
+      <Banner tone="warn" title="Couldn't load the decisions." action={retry}>
         Nothing was decided. The agents keep waiting until you can see their proposals.
       </Banner>
     )
-  }
-
-  const partial = queue.failed.length > 0 && (
-    <Banner tone="warn" title={`Couldn't load ${queue.failed.join(' or ')}.`} action={<Button size="sm" onClick={() => void queue.refetch()}>Try again</Button>}>
-      The rest of the queue is below.
-    </Banner>
-  )
-
-  if (queue.items.length === 0) {
-    return (
-      <div className="grid gap-3">
-        {partial}
-        {empty ?? <p className="m-0 text-[13px] text-text-2">Nothing waiting for you.</p>}
-      </div>
+  } else {
+    body = (
+      <>
+        {queue.failed.length > 0 && (
+          <Banner tone="warn" title={`Couldn't load ${queue.failed.join(' or ')}.`} action={retry}>
+            The rest of the queue is below.
+          </Banner>
+        )}
+        {queue.staleSince && (
+          <Banner title="Couldn't refresh the queue." action={retry}>
+            This is the queue as of {formatWhen(queue.staleSince)}.
+          </Banner>
+        )}
+        {queue.items.length === 0 ? (
+          (empty ?? <p className="m-0 text-[13px] text-text-2">Nothing waiting for you.</p>)
+        ) : (
+          <>
+            {tools && (
+              <div className="grid gap-2">
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
+                  {services.length > 1 && (
+                    <FilterChips
+                      label="Service"
+                      value={svcFilter}
+                      onChange={setSvc}
+                      options={[{ value: 'all', label: 'All services' }, ...services.map(s => ({ value: s, label: s }))]}
+                    />
+                  )}
+                  {hasRisk && (
+                    <FilterChips<RiskFilter>
+                      label="Risk"
+                      value={risk}
+                      onChange={setRisk}
+                      options={[
+                        { value: 'all', label: 'Any risk' },
+                        { value: 'risky', label: 'Risky' },
+                        { value: 'tight', label: 'Tight' },
+                        { value: 'roomy', label: 'Roomy' },
+                      ]}
+                    />
+                  )}
+                  {bulkCount > 0 && (
+                    <Button write className="ml-auto" onClick={() => setBulk(true)}>
+                      Accept {bulkCount}…
+                    </Button>
+                  )}
+                </div>
+                <p className="m-0 text-xs text-text-3">{caption(inView, inViewCount)}</p>
+              </div>
+            )}
+            {inView.length === 0 ? (
+              <p className="m-0 text-[13px] text-text-2">Nothing matches these filters.</p>
+            ) : (
+              <ul ref={list} aria-label="Waiting decisions" className="m-0 grid list-none gap-3 p-0">
+                {inView.map(item => (
+                  <li
+                    key={item.key}
+                    data-key={item.key}
+                    tabIndex={-1}
+                    className="rounded-token focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+                  >
+                    {item.kind === 'proposals' ? (
+                      <ProposalDecision item={item} onDecided={() => focusAfter(item.key)} onRestored={() => focusOn(item.key)} />
+                    ) : (
+                      <ApprovalDecision item={item} onDecided={() => focusAfter(item.key)} onRestored={() => focusOn(item.key)} />
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {bulk && (
+              <AcceptDialog
+                open
+                onOpenChange={setBulk}
+                items={proposalsInView}
+                filtered={filtered || undefined}
+                leftOut={allProposals - bulkCount}
+              />
+            )}
+          </>
+        )}
+      </>
     )
   }
 
-  const filtered = [svcFilter !== 'all' && svcFilter, risk !== 'all' && `${risk} only`].filter(Boolean).join(', ')
-
   return (
-    <div className="grid gap-3">
-      {partial}
-      {tools && (
-        <div className="grid gap-2">
-          <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
-            {services.length > 1 && (
-              <FilterChips
-                label="Service"
-                value={svcFilter}
-                onChange={setSvc}
-                options={[{ value: 'all', label: 'All services' }, ...services.map(s => ({ value: s, label: s }))]}
-              />
-            )}
-            {hasRisk && (
-              <FilterChips<RiskFilter>
-                label="Risk"
-                value={risk}
-                onChange={setRisk}
-                options={[
-                  { value: 'all', label: 'Any risk' },
-                  { value: 'risky', label: 'Risky' },
-                  { value: 'tight', label: 'Tight' },
-                  { value: 'roomy', label: 'Roomy' },
-                ]}
-              />
-            )}
-            {bulkCount > 0 && (
-              <Button write className="ml-auto" onClick={() => setBulk(true)}>
-                Accept {bulkCount}…
-              </Button>
-            )}
-          </div>
-          <p className="m-0 text-xs text-text-3">{caption(inView, inViewCount)}</p>
-        </div>
-      )}
-      {inView.length === 0 ? (
-        <p className="m-0 text-[13px] text-text-2">Nothing matches these filters.</p>
-      ) : (
-        <ul ref={list} aria-label="Waiting decisions" className="m-0 grid list-none gap-3 p-0">
-          {inView.map(item => (
-            <li key={item.key} data-key={item.key}>
-              {item.kind === 'proposals' ? (
-                <ProposalDecision item={item} onDecided={() => focusAfter(item.key)} />
-              ) : (
-                <ApprovalDecision item={item} onDecided={() => focusAfter(item.key)} />
-              )}
-            </li>
-          ))}
-        </ul>
-      )}
-      {bulk && (
-        <AcceptDialog
-          open
-          onOpenChange={setBulk}
-          items={proposalsInView}
-          filtered={filtered || undefined}
-          leftOut={allProposals - bulkCount}
-        />
-      )}
+    // Focus lands here once the last card is decided
+    <div ref={root} tabIndex={-1} role="group" aria-label="Decision queue" className="grid gap-3 outline-none">
+      {body}
     </div>
   )
 }

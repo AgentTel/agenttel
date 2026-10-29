@@ -2,6 +2,7 @@ import type { ReactNode } from 'react'
 import { formatRelativeTime, formatWhen } from '../../lib/format'
 import { AgentMarkdown } from '../AgentMarkdown'
 import { DecisionCard } from '@/ui/DecisionCard'
+import type { DecisionItemProps } from './ProposalDecision'
 import { useDecisionActions } from './useDecisionActions'
 import { approvalService, useAgentNames, type ApprovalItem } from './useDecisionQueue'
 
@@ -18,11 +19,15 @@ function paramValue(value: unknown): string {
 }
 
 /** An agent asking to act. Approve runs the action once; Reject means it won't. */
-export function ApprovalDecision({ item, onDecided }: { item: ApprovalItem; onDecided?: () => void }) {
+export function ApprovalDecision({ item, onDecided, onRestored }: { item: ApprovalItem } & DecisionItemProps) {
   const raw = useDecisionActions()
+  const hooks = { onUndo: onRestored }
+  const then = (taken: boolean) => {
+    if (taken) onDecided?.()
+  }
   const actions = {
-    approve: (i: ApprovalItem) => (raw.approve(i), onDecided?.()),
-    reject: (i: ApprovalItem) => (raw.reject(i), onDecided?.()),
+    approve: (i: ApprovalItem) => then(raw.approve(i, hooks)),
+    reject: (i: ApprovalItem) => then(raw.reject(i, hooks)),
   }
   const agentName = useAgentNames()
   const { approval } = item
@@ -55,7 +60,9 @@ export function ApprovalDecision({ item, onDecided }: { item: ApprovalItem; onDe
       title={approval.description}
       evidence={evidence}
       accept={{ label: 'Approve', onClick: () => actions.approve(item) }}
-      notNow={[{ label: "Reject: don't do this", onSelect: () => actions.reject(item) }]}
+      // Reject is final, so it's a button of its own, not under "Not now". Requests have no
+      // snooze in the API yet, so there's no "Not now" for them.
+      secondary={{ label: 'Reject', onClick: () => actions.reject(item) }}
     />
   )
 }

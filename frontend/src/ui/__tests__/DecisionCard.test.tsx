@@ -14,7 +14,7 @@ function card(overrides: Partial<Parameters<typeof DecisionCard>[0]> = {}) {
       lines={[{ content: '99.9% of requests succeed' }]}
       evidence={[{ term: 'Baseline', detail: '99.95%' }]}
       accept={{ label: 'Accept 2 SLOs', onClick: handlers.accept }}
-      change={{ label: 'Change target', onClick: handlers.change }}
+      secondary={{ label: 'Change target', onClick: handlers.change }}
       notNow={[
         { label: 'Ask again in 7 days', onSelect: handlers.snooze },
         { label: "Don't propose this again", onSelect: handlers.never },
@@ -62,7 +62,7 @@ describe('DecisionCard', () => {
   })
 
   it('leaves out what it has no use for', () => {
-    card({ change: undefined, notNow: undefined, evidence: undefined })
+    card({ secondary: undefined, notNow: undefined, evidence: undefined })
     expect(screen.queryByRole('button', { name: 'Change target' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Not now' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Evidence' })).not.toBeInTheDocument()

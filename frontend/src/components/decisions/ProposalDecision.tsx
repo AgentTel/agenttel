@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
+import { useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
 import type { SloProposalInfo, SloProposalRisk } from '../../api/client'
 import { formatHours, formatMs, formatPercent, formatRelativeTime, formatTarget, formatWhen } from '../../lib/format'
 import { cn } from '@/lib/utils'
@@ -103,13 +103,30 @@ function evidence(item: ProposalItem) {
   return rows
 }
 
-export function ProposalDecision({ item, onDecided }: { item: ProposalItem; onDecided?: () => void }) {
+export interface DecisionItemProps {
+  /** Called when a verb took the card out of the queue: the list moves focus on. */
+  onDecided?: () => void
+  /** Called after Undo has put the card back: the list puts focus on it. */
+  onRestored?: () => void
+}
+
+export function ProposalDecision({ item, onDecided, onRestored }: { item: ProposalItem } & DecisionItemProps) {
   const raw = useDecisionActions()
-  // Each verb takes the card out of the queue; the list moves focus on
+  const hooks = { onUndo: onRestored }
+  // A repeat (a double click, a held key) is ignored, and doesn't move focus either
+  const then = (taken: boolean) => {
+    if (taken) onDecided?.()
+  }
   const actions = {
-    accept: (i: ProposalItem, changes?: TargetChanges) => (raw.accept(i, changes), onDecided?.()),
-    snooze: (i: ProposalItem) => (raw.snooze(i), onDecided?.()),
-    dismiss: (i: ProposalItem) => (raw.dismiss(i), onDecided?.()),
+    accept: (i: ProposalItem, changes?: TargetChanges) => then(raw.accept(i, changes, hooks)),
+    snooze: (i: ProposalItem) => then(raw.snooze(i, hooks)),
+    dismiss: (i: ProposalItem) => then(raw.dismiss(i, hooks)),
+  }
+  const card = useRef<HTMLDivElement>(null)
+  const closeEditor = () => {
+    setEditing(false)
+    // Back to the button that opened it
+    requestAnimationFrame(() => card.current?.querySelector<HTMLElement>('[data-decision-action="secondary"]')?.focus())
   }
   const agentName = useAgentNames()
   const [editing, setEditing] = useState(false)
@@ -130,6 +147,7 @@ export function ProposalDecision({ item, onDecided }: { item: ProposalItem; onDe
   )
 
   return (
+    <div ref={card}>
     <DecisionCard
       agent={agentName(item.agentId)}
       meta={meta}
@@ -137,7 +155,7 @@ export function ProposalDecision({ item, onDecided }: { item: ProposalItem; onDe
       lines={item.proposals.map(p => ({ content: targetLine(p), aside: p.risk ? <RiskPill risk={p.risk} /> : undefined }))}
       evidence={evidence(item)}
       accept={{ label: 'Accept', onClick: () => actions.accept(item) }}
-      change={{ label: 'Change target', onClick: () => setEditing(true) }}
+      secondary={{ label: 'Change target', onClick: () => setEditing(true) }}
       notNow={[
         { label: 'Ask again in 7 days', onSelect: () => actions.snooze(item) },
         { label: "Don't propose this again", onSelect: () => actions.dismiss(item) },
@@ -146,7 +164,7 @@ export function ProposalDecision({ item, onDecided }: { item: ProposalItem; onDe
         editing ? (
           <ChangeTargets
             item={item}
-            onCancel={() => setEditing(false)}
+            onCancel={closeEditor}
             onAccept={changes => {
               setEditing(false)
               actions.accept(item, changes)
@@ -155,6 +173,7 @@ export function ProposalDecision({ item, onDecided }: { item: ProposalItem; onDe
         ) : undefined
       }
     />
+    </div>
   )
 }
 
@@ -165,9 +184,15 @@ function editValue(p: SloProposalInfo) {
   return isAvailability(p) ? String(Number((p.proposed_target * 100).toFixed(3))) : String(Number(p.proposed_target.toFixed(2)))
 }
 
-/** "99,9 %" or "725ms" reads as a number; anything else is NaN. */
+/**
+ * What was typed, as a number: "99.9", "99,9 %" (a decimal comma), "725ms", and
+ * "1,500" or "60,000 ms" with grouping commas. Anything else is NaN.
+ */
 export function parseTarget(text: string) {
-  const s = text.trim().replace(',', '.').replace(/\s*(%|ms)\s*$/i, '')
+  let s = text.trim().replace(/\s*(%|ms)\s*$/i, '')
+  // Grouping commas: 1-3 digits, then groups of exactly three ("1,500", "12,345.6"), not "0,995"
+  if (/^[1-9]\d{0,2}(,\d{3})+(\.\d+)?$/.test(s)) s = s.replace(/,/g, '')
+  else s = s.replace(',', '.')
   return /^(\d+(\.\d+)?|\.\d+)$/.test(s) ? Number(s) : NaN
 }
 
@@ -207,7 +232,7 @@ export function checkTarget(p: SloProposalInfo, text: string): Check {
     }
   }
   if (Number.isNaN(v)) return { error: 'Enter a time in ms, such as 725.' }
-  if (v < 0.1 || v > 60_000) return { error: 'Enter a time between 0.1 ms and 60,000 ms.' }
+  if (v < 0.1 || v > 60_000) return { error: 'Enter a time between 0.1 ms and 60 s (60000 ms).' }
   const b = p.observed_baseline
   return {
     value: v,

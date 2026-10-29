@@ -109,9 +109,20 @@ export function useDecisionQueue(filter: DecisionFilter = {}) {
     items,
     count: items.reduce((n, item) => n + decisionCount(item), 0),
     isLoading: proposals.isLoading || approvals.isLoading,
-    /** Both sources failed: there's nothing to show. One failing shows the other with a note. */
-    isError: proposals.isError && approvals.isError,
-    failed: [proposals.isError && 'SLO proposals', approvals.isError && 'agent requests'].filter(Boolean) as string[],
+    /** Neither source has loaded: there's nothing to show. One failing shows the other with a note. */
+    isError: proposals.isError && approvals.isError && !proposals.data && !approvals.data,
+    /** Sources that never loaded. */
+    failed: [!proposals.data && proposals.isError && 'SLO proposals', !approvals.data && approvals.isError && 'agent requests'].filter(
+      Boolean,
+    ) as string[],
+    /**
+     * A refresh failed but what loaded before is still shown, cards and open edits
+     * included: when it was last up to date.
+     */
+    staleSince:
+      (proposals.data && proposals.isError) || (approvals.data && approvals.isError)
+        ? new Date(Math.min(...[proposals, approvals].filter(q => q.data && q.isError).map(q => q.dataUpdatedAt))).toISOString()
+        : null,
     refetch: () => Promise.all([proposals.refetch(), approvals.refetch()]),
   }
 }

@@ -29,7 +29,8 @@ export interface DecisionCardProps {
   evidence?: { term: string; detail: ReactNode }[]
   /** The one primary action. */
   accept: DecisionAction
-  change?: DecisionAction
+  /** One secondary action beside it: Change target, or Reject. */
+  secondary?: DecisionAction
   /** "Not now" choices, such as "Ask again in 7 days" and "Don't propose this again". */
   notNow?: { label: string; onSelect: () => void }[]
   /**
@@ -47,7 +48,7 @@ export interface DecisionCardProps {
  * Its actions explain instead of acting where this person can't decide (the live
  * demo, a viewer); the evidence stays open to everyone.
  */
-export function DecisionCard({ agent, meta, title, lines, evidence, accept, change, notNow, editor, className }: DecisionCardProps) {
+export function DecisionCard({ agent, meta, title, lines, evidence, accept, secondary, notNow, editor, className }: DecisionCardProps) {
   const [showEvidence, setShowEvidence] = useState(false)
   const evidenceId = useId()
   const titleId = useId()
@@ -80,8 +81,8 @@ export function DecisionCard({ agent, meta, title, lines, evidence, accept, chan
           {evidence && showEvidence && (
             <div id={evidenceId} className="mx-4 mt-2.5 rounded-lg bg-surface-2 px-3 py-2.5 text-[12.5px] text-text-2">
               <dl className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1">
-                {evidence.map(e => (
-                  <div key={e.term} className="contents">
+                {evidence.map((e, i) => (
+                  <div key={`${i}-${e.term}`} className="contents">
                     <dt className="text-text-3">{e.term}</dt>
                     <dd className="m-0 tabular-nums">{e.detail}</dd>
                   </div>
@@ -94,9 +95,10 @@ export function DecisionCard({ agent, meta, title, lines, evidence, accept, chan
             <Button variant="primary" write onClick={accept.onClick} disabled={accept.disabled}>
               {accept.label}
             </Button>
-            {change && (
-              <Button write onClick={change.onClick} disabled={change.disabled}>
-                {change.label}
+            {secondary && (
+              // Marked so an editor it opens can hand focus back to it
+              <Button write data-decision-action="secondary" onClick={secondary.onClick} disabled={secondary.disabled}>
+                {secondary.label}
               </Button>
             )}
             {notNow && notNow.length > 0 && (
