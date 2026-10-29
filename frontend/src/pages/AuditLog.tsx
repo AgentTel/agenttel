@@ -17,18 +17,23 @@ const ACTOR_OPTIONS: { value: ActorFilter; label: string }[] = [
   { value: 'person', label: 'People' },
 ]
 
-const OUTCOME_WORD: Record<NonNullable<AuditEntryInfo['outcome']>, string> = {
+/** Keyed by string: "skipped" arrives with the record-only policy ("Off: record only"). */
+const OUTCOME_WORD: Record<string, string> = {
   executed: 'Done',
   pending: 'Asked you',
   denied: 'Denied',
   failed: 'Failed',
+  skipped: 'Recorded only',
 }
+
+/** Outcomes that need a look stand out by weight: colour means SLO state only (DS1). */
+const NOTABLE = new Set(['pending', 'failed'])
 
 /** The outcome in words: the server's detail when it has one ("Rejected by sam"), else the outcome. */
 function outcomeText(entry: AuditEntryInfo): string {
   if (entry.routine) return 'Routine'
   if (entry.outcome_detail) return entry.outcome_detail
-  return entry.outcome ? OUTCOME_WORD[entry.outcome] : entry.status
+  return (entry.outcome && OUTCOME_WORD[entry.outcome]) || entry.status
 }
 
 const col = createColumnHelper<AuditEntryInfo>()
@@ -84,7 +89,7 @@ const COLUMNS = [
         <span
           className={cn(
             'block min-w-24 whitespace-normal py-1 text-xs leading-snug',
-            e.routine ? 'text-text-3' : e.outcome === 'pending' ? 'text-warn-text' : e.outcome === 'failed' ? 'text-bad-text' : 'text-text-3',
+            !e.routine && e.outcome && NOTABLE.has(e.outcome) ? 'font-medium text-text' : 'text-text-3',
           )}
         >
           {outcomeText(e)}
