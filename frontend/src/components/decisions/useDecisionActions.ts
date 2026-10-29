@@ -5,6 +5,12 @@ import { formatTarget, formatWhen } from '../../lib/format'
 import { decide, DecisionFailed } from './held'
 import { useAgentNames, type ApprovalItem, type ProposalItem } from './useDecisionQueue'
 
+/**
+ * Every decision goes out with keepalive: one sent as the tab closes (`pagehide`)
+ * still reaches the server instead of being cancelled with the page.
+ */
+export const SEND: RequestInit = { keepalive: true }
+
 /** "Not now" on a proposal (M2). */
 export const SNOOZE_DAYS = 7
 
@@ -39,8 +45,8 @@ async function acceptAll(proposals: SloProposalInfo[], changes: TargetChanges) {
   // One at a time per card, so a failure leaves the rest waiting rather than half-made
   for (const p of proposals) {
     const target = changes[p.id]
-    if (target != null && target !== p.proposed_target) await api.updateProposal(p.id, target)
-    await api.acceptProposal(p.id)
+    if (target != null && target !== p.proposed_target) await api.updateProposal(p.id, target, SEND)
+    await api.acceptProposal(p.id, SEND)
   }
 }
 
@@ -93,7 +99,7 @@ export function useDecisionActions() {
         decide({
           ids: item.proposals.map(p => p.id),
           run: () =>
-            Promise.all(item.proposals.map(p => api.snoozeProposal(p.id, SNOOZE_DAYS)))
+            Promise.all(item.proposals.map(p => api.snoozeProposal(p.id, SNOOZE_DAYS, SEND)))
               .then(() => undefined)
               .finally(proposalsDone),
           done: `Snoozed until ${formatWhen(until)}.`,
@@ -106,7 +112,7 @@ export function useDecisionActions() {
         decide({
           ids: item.proposals.map(p => p.id),
           run: () =>
-            Promise.all(item.proposals.map(p => api.dismissProposal(p.id)))
+            Promise.all(item.proposals.map(p => api.dismissProposal(p.id, SEND)))
               .then(() => undefined)
               .finally(proposalsDone),
           done: `The ${agentName(item.agentId)} won't propose these SLOs for ${opLabel(item)} again.`,
@@ -121,7 +127,7 @@ export function useDecisionActions() {
           ids: [approval.id],
           run: () =>
             api
-              .resolveApproval(approval.id, true)
+              .resolveApproval(approval.id, true, undefined, SEND)
               .then(result => {
                 // Approved, but the action didn't run: say so, with the reason
                 if (result.execution_status === 'failed') {
@@ -143,7 +149,7 @@ export function useDecisionActions() {
           ids: [approval.id],
           run: () =>
             api
-              .resolveApproval(approval.id, false)
+              .resolveApproval(approval.id, false, undefined, SEND)
               .then(() => undefined)
               .finally(approvalsDone),
           done: `Rejected: ${approval.description}`,

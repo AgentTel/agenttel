@@ -161,6 +161,25 @@ describe('DecisionQueue', () => {
     expect(calls.accept).not.toHaveBeenCalled()
   })
 
+  it('sends what is held at once, with keepalive, when the page is closed', async () => {
+    const calls = setup()
+    calls.accept.mockRestore()
+    const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(JSON.stringify({ data: {}, error: null })))
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: 'checkout · POST /payments' })
+    await user().click(within(pay).getByRole('button', { name: 'Accept' }))
+    expect(fetch).not.toHaveBeenCalledWith(expect.stringContaining('/accept'), expect.anything())
+    await act(async () => {
+      window.dispatchEvent(new Event('pagehide'))
+    })
+    const sent = fetch.mock.calls.filter(([url]) => String(url).includes('/accept'))
+    expect(sent.map(([url]) => String(url))).toEqual([
+      expect.stringContaining('/slos/proposals/pay-a/accept'),
+      expect.stringContaining('/slos/proposals/pay-l/accept'),
+    ])
+    for (const [, init] of sent) expect(init).toMatchObject({ method: 'POST', keepalive: true })
+  })
+
   it('snoozes for 7 days or dismisses from Not now', async () => {
     const calls = setup()
     renderQueue()
@@ -174,8 +193,8 @@ describe('DecisionQueue', () => {
     await user().click(await screen.findByRole('menuitem', { name: "Don't propose this again" }))
     await act(() => vi.advanceTimersByTimeAsync(UNDO_MS))
     expect(calls.snooze.mock.calls).toEqual([
-      ['pay-a', 7],
-      ['pay-l', 7],
+      ['pay-a', 7, { keepalive: true }],
+      ['pay-l', 7, { keepalive: true }],
     ])
     expect(calls.dismiss.mock.calls.map(c => c[0])).toEqual(['qa-a'])
   })
@@ -203,7 +222,7 @@ describe('DecisionQueue', () => {
     await u.keyboard('{Enter}')
     expect(await screen.findByText('Created 2 SLOs for checkout · POST /payments: 99.5% succeed, p99 under 725 ms.')).toBeInTheDocument()
     await act(() => vi.advanceTimersByTimeAsync(UNDO_MS))
-    expect(calls.update.mock.calls).toEqual([['pay-a', 0.995]])
+    expect(calls.update.mock.calls).toEqual([['pay-a', 0.995, { keepalive: true }]])
     expect(calls.accept.mock.calls.map(c => c[0])).toEqual(['pay-a', 'pay-l'])
   })
 
@@ -262,8 +281,8 @@ describe('DecisionQueue', () => {
     await u.click(await screen.findByRole('menuitem', { name: "Reject: don't do this" }))
     await act(() => vi.advanceTimersByTimeAsync(UNDO_MS))
     expect(calls.resolve.mock.calls).toEqual([
-      ['ap-1', true],
-      ['ap-2', false],
+      ['ap-1', true, undefined, { keepalive: true }],
+      ['ap-2', false, undefined, { keepalive: true }],
     ])
   })
 
