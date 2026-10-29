@@ -52,13 +52,16 @@ async def _seed(num: int, service: str = "test-svc") -> list[SloDefinition]:
     return slos
 
 
-async def _set_budget(slo_id: str, burn_rate: float, budget_remaining: float = 0.5) -> None:
+async def _set_budget(
+    slo_id: str, burn_rate: float, budget_remaining: float = 0.5, *, warming_up: bool = False,
+) -> None:
     await storage.save_slo_budget(
         SloBudget(
             slo_id=slo_id,
             budget_remaining=budget_remaining,
             burn_rate=burn_rate,
             budget_minutes_remaining=10.0,
+            warming_up=warming_up,
         )
     )
 
@@ -200,23 +203,23 @@ class TestSloListGlobalSummary:
             s = _slo(f"slo-{i}", "svc-x")
             await storage.save_slo(s)
             slos.append(s)
-        # 3 burning, 2 healthy, 2 with no budget at all
-        await _set_budget(slos[0].id, burn_rate=14.0)
-        await _set_budget(slos[1].id, burn_rate=2.5)
-        await _set_budget(slos[2].id, burn_rate=1.5)
+        # By status (platform/slo/status.py): breached, at risk, warming up, 2 healthy, 2 no budget
+        await _set_budget(slos[0].id, burn_rate=14.0, budget_remaining=0.0)
+        await _set_budget(slos[1].id, burn_rate=2.5, budget_remaining=0.1)
+        await _set_budget(slos[2].id, burn_rate=1.5, warming_up=True)
         await _set_budget(slos[3].id, burn_rate=0.5)
         await _set_budget(slos[4].id, burn_rate=0.1)
         # slos[5] and slos[6] have no budget
 
         # Even with limit=2 (only 2 rows on this page), summary should reflect global.
         resp = await client.get("/api/slos?limit=2")
-        body = resp.json()
-        assert body["summary"]["burning"] == 3
-        assert body["summary"]["healthy"] == 2
-        assert body["summary"]["no_data"] == 2
-        # Sanity check: summary totals == meta.total
-        s = body["summary"]
-        assert s["burning"] + s["healthy"] + s["no_data"] == body["meta"]["total"]
+        s = resp.json()["summary"]
+        assert {k: s[k] for k in ("healthy", "at_risk", "breached", "warming_up", "no_data")} == {
+            "healthy": 2, "at_risk": 1, "breached": 1, "warming_up": 1, "no_data": 2,
+        }
+        assert s["burning"] == 3  # the old count, kept for one release
+        # Sanity check: the statuses add up to meta.total
+        assert sum(s[k] for k in ("healthy", "at_risk", "breached", "warming_up", "no_data")) == resp.json()["meta"]["total"]
 
     async def test_summary_respects_filters(self, client: AsyncClient):
         await storage.save_service(_svc("alpha"))
@@ -224,16 +227,16 @@ class TestSloListGlobalSummary:
         for i in range(3):
             s = _slo(f"alpha-{i}", "alpha")
             await storage.save_slo(s)
-            await _set_budget(s.id, burn_rate=14.0)  # all burning
+            await _set_budget(s.id, burn_rate=14.0, budget_remaining=0.1)  # all at risk
         for i in range(2):
             s = _slo(f"beta-{i}", "beta")
             await storage.save_slo(s)
             await _set_budget(s.id, burn_rate=0.5)  # all healthy
 
-        # Filter to alpha only: summary should show 3 burning, 0 healthy
+        # Filter to alpha only: 3 at risk, none healthy
         resp = await client.get("/api/slos?service_name=alpha")
         body = resp.json()
-        assert body["summary"]["burning"] == 3
+        assert body["summary"]["at_risk"] == 3
         assert body["summary"]["healthy"] == 0
 
 
