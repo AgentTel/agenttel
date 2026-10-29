@@ -4,9 +4,10 @@ from __future__ import annotations
 
 import logging
 from datetime import datetime, timedelta, timezone
+from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from ulid import ULID
 
 from agenttel_server.agents.slo.budget import (
@@ -89,10 +90,27 @@ class SnoozeProposalBody(BaseModel):
     days: int = Field(SNOOZE_DAYS, ge=1, le=90, description="Days until the proposal comes back")
 
 
+# A person's target for a proposal: PATCH .../{id} and POST .../accept validate it alike.
+ProposalTarget = Annotated[float, Field(
+    description="New proposed target, in the proposal's unit: a fraction for availability "
+    "(0.999), milliseconds for latency (250)",
+)]
+
+
 class UpdateProposalBody(BaseModel):
     """Fields that can be tweaked on a pending proposal."""
 
-    proposed_target: float = Field(..., description="New proposed target value")
+    proposed_target: ProposalTarget
+
+
+class AcceptProposalBody(BaseModel):
+    """Optional: the target to accept the proposal at, set in the same request."""
+
+    # A misspelt field is a 422, not an accept at the agent's target.
+    model_config = ConfigDict(extra="forbid")
+
+    target: ProposalTarget | None = None
+
 
 router = APIRouter()
 
@@ -231,16 +249,27 @@ async def get_budget(slo_id: str) -> dict:
     "/proposals/{proposal_id}/accept",
     response_model=SloDetailEnvelope,
     summary="Accept an SLO proposal",
-    description="Convert a pending SLO proposal into an active SLO definition "
-    "with an initial healthy error budget.",
+    description="Convert a pending SLO proposal into an active SLO definition and measure its "
+    "budget. An optional body `{\"target\": number}` (a fraction for availability, "
+    "milliseconds for latency) sets the target first, as PATCH /api/slos/proposals/{id} "
+    "does: the edit and the accept are saved together, or not at all.",
 )
-async def accept_proposal(proposal_id: str, user: UserResponse = Depends(get_current_user)) -> dict:
+async def accept_proposal(
+    proposal_id: str,
+    body: AcceptProposalBody | None = None,
+    user: UserResponse = Depends(get_current_user),
+) -> dict:
     proposal = await storage.get_slo_proposal(proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     if proposal.status != "pending":
         raise HTTPException(status_code=400, detail=f"Proposal is {proposal.status}")
 
+    target = body.target if body else None
+    if target is not None and target != proposal.proposed_target:
+        # Only in memory: _accept saves it with the approval, so a failed accept
+        # leaves the proposal as it was.
+        await _set_target(proposal, target)
     slo = await _accept(proposal, user.username)
     return {"data": slo.model_dump(), "error": None}
 
@@ -445,15 +474,19 @@ async def update_proposal(proposal_id: str, body: UpdateProposalBody) -> dict:
             status_code=400, detail=f"Cannot edit {proposal.status} proposal"
         )
 
-    proposal.proposed_target = body.proposed_target
-    proposal.target_edited = True  # the agent's daily re-check keeps a person's target
-    if proposal.observed_baseline > 0:
-        proposal.headroom_pct = headroom_pct(
-            proposal.slo_type, proposal.observed_baseline, body.proposed_target,
-        )
-    await _reassess(proposal)
+    await _set_target(proposal, body.proposed_target)
     await storage.save_slo_proposal(proposal)
     return {"data": proposal.model_dump(), "error": None}
+
+
+async def _set_target(proposal: SloProposal, target: float) -> None:
+    """A person's target on a pending proposal (PATCH, or accept with a target), not
+    saved: the headroom and backtest follow it, and the agent's re-checks keep it."""
+    proposal.proposed_target = target
+    proposal.target_edited = True
+    if proposal.observed_baseline > 0:
+        proposal.headroom_pct = headroom_pct(proposal.slo_type, proposal.observed_baseline, target)
+    await _reassess(proposal)
 
 
 async def _reassess(proposal: SloProposal) -> None:

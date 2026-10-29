@@ -13,6 +13,10 @@
     slo_id: the SLO accept (or accept-all) created; null otherwise. Proposals accepted
         before it existed are linked once at start from their accept_slo_proposal audit
         entries (input_data.slo_id), within their own tenant
+
+    POST .../accept {"target"?: number}: the target is set as PATCH sets it (headroom,
+        target_edited, backtest) and saved with the accept, or not at all: an invalid
+        target is a 422 and a failed accept leaves the proposal as it was
 """
 
 from __future__ import annotations
@@ -30,6 +34,8 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.slo import SloProposal, SloType
 from agenttel_server.platform.audit import audit_logger
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
+from agenttel_server.platform.slo.proposals import headroom_pct
+from tests import sli_traffic
 from tests.test_slo_agent import _seed_service
 
 SERVICE, OPERATION = "payment-service", "POST /api/payments"
@@ -391,3 +397,123 @@ async def test_the_link_comes_from_the_proposals_own_tenant(_pg_storage):
     await _pg_storage._slos.backfill_proposal_slo_ids(_pg_storage.db)
 
     assert (await storage.get_slo_proposal(proposal.id)).slo_id is None
+
+
+# --- accept with a target ----------------------------------------------------------------------------
+
+EDIT_FIELDS = ("proposed_target", "target_edited", "headroom_pct", "met_pct", "risk")
+
+
+async def test_accept_with_an_availability_target_takes_a_fraction(client):
+    proposal = await _proposal(SloType.AVAILABILITY)
+
+    resp = await client.post(f"/api/slos/proposals/{proposal.id}/accept", json={"target": 0.995})
+
+    assert resp.status_code == 200
+    slo = resp.json()["data"]
+    assert slo["target"] == 0.995 and (await storage.get_slo(slo["id"])).target == 0.995
+    stored = await storage.get_slo_proposal(proposal.id)
+    assert stored.status == "approved" and stored.slo_id == slo["id"]
+    assert stored.proposed_target == 0.995 and stored.target_edited is True
+    assert stored.headroom_pct == headroom_pct(SloType.AVAILABILITY, 0.998, 0.995)
+    assert stored.decided_by == "admin"
+
+
+async def test_accept_with_a_target_edits_it_as_patch_does(client, memory_telemetry_store):
+    """Twin proposals: PATCH then accept, and accept with the target, end up alike."""
+    await sli_traffic.seed_operation()
+    for hour in range(48):  # ~100 ms p99 every hour: a 90 ms target misses each one
+        await sli_traffic.write_traffic(
+            memory_telemetry_store, sli_traffic.SERVICE, sli_traffic.OPERATION, requests=600,
+            latency_ms=100.0, at=datetime.now(timezone.utc) - timedelta(hours=hour, minutes=1),
+        )
+    twins = []
+    for _ in range(2):
+        twin = SloProposal(
+            id=str(ULID()), agent_id="slo-agent", service_name=sli_traffic.SERVICE,
+            operation_name=sli_traffic.OPERATION, slo_type=SloType.LATENCY, proposed_target=120.0,
+            reasoning="r", observed_baseline=100.0, headroom_pct=20.0, met_pct=100.0,
+        )
+        await storage.save_slo_proposal(twin)
+        twins.append(twin)
+    patched, accepted = twins
+
+    await client.patch(f"/api/slos/proposals/{patched.id}", json={"proposed_target": 90.0})
+    await client.post(f"/api/slos/proposals/{patched.id}/accept")
+    resp = await client.post(f"/api/slos/proposals/{accepted.id}/accept", json={"target": 90.0})
+
+    assert resp.json()["data"]["target"] == 90.0
+    via_patch, in_one = [await storage.get_slo_proposal(p.id) for p in twins]
+    assert in_one.met_pct == 0.0 and in_one.risk == "risky"  # backtested against 90 ms
+    for field in EDIT_FIELDS:
+        assert getattr(in_one, field) == getattr(via_patch, field), field
+
+
+async def test_an_invalid_target_changes_nothing(client):
+    proposal = await _proposal()
+
+    for body in ({"target": "tight"}, {"target": [250]}, {"proposed_target": 300.0}):
+        resp = await client.post(f"/api/slos/proposals/{proposal.id}/accept", json=body)
+        assert resp.status_code == 422, body
+
+    stored = await storage.get_slo_proposal(proposal.id)
+    assert stored.status == "pending" and stored.decided_by is None and stored.slo_id is None
+    assert stored.proposed_target == 250.0 and stored.target_edited is False
+    assert await storage.list_slos() == []
+    assert await storage.count_audit_entries() == 0
+
+
+async def test_a_failed_accept_doesnt_save_the_target(client, monkeypatch):
+    proposal = await _proposal()
+
+    async def store_down(slo):
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(storage, "save_slo", store_down)
+    with pytest.raises(RuntimeError):
+        await client.post(f"/api/slos/proposals/{proposal.id}/accept", json={"target": 300.0})
+    monkeypatch.undo()
+
+    stored = await storage.get_slo_proposal(proposal.id)
+    assert stored.status == "pending" and stored.proposed_target == 250.0
+    assert stored.target_edited is False and stored.headroom_pct == 20.0
+
+
+@pytest.mark.parametrize(("status", "code"), [("approved", 400), ("rejected", 400), ("snoozed", 400)])
+async def test_accept_with_a_target_keeps_the_status_rules(client, status, code):
+    proposal = await _proposal(status=status)
+
+    resp = await client.post(f"/api/slos/proposals/{proposal.id}/accept", json={"target": 300.0})
+
+    assert resp.status_code == code
+    stored = await storage.get_slo_proposal(proposal.id)
+    assert stored.proposed_target == 250.0 and stored.target_edited is False
+    unknown = await client.post(f"/api/slos/proposals/{ULID()}/accept", json={"target": 300.0})
+    assert unknown.status_code == 404
+
+
+@pytest.mark.parametrize("body", [None, {}, {"target": None}, {"target": 250.0}])
+async def test_accept_without_a_new_target_is_as_before(client, body):
+    proposal = await _proposal()
+
+    resp = await client.post(f"/api/slos/proposals/{proposal.id}/accept", **({} if body is None else {"json": body}))
+
+    assert resp.status_code == 200
+    assert resp.json()["data"]["target"] == 250.0
+    stored = await storage.get_slo_proposal(proposal.id)
+    assert stored.status == "approved" and stored.slo_id == resp.json()["data"]["id"]
+    assert stored.target_edited is False and stored.headroom_pct == 20.0
+
+
+async def test_accept_with_a_target_audits_the_accept_as_patch_would(client, monkeypatch):
+    monkeypatch.setitem(agent_registry._agents, "slo-agent", SloAgent())
+    edited, accepted = await _proposal(), await _proposal(SloType.AVAILABILITY)
+
+    # PATCH records no entry of its own; neither does the edit made with an accept.
+    await client.patch(f"/api/slos/proposals/{edited.id}", json={"proposed_target": 300.0})
+    assert (await client.get("/api/audit?actor=person")).json()["data"] == []
+    slo = (await client.post(f"/api/slos/proposals/{accepted.id}/accept", json={"target": 0.99})).json()["data"]
+
+    [entry] = (await client.get("/api/audit?actor=person")).json()["data"]
+    assert entry["action_type"] == "accept_slo_proposal" and entry["actor"] == "admin"
+    assert entry["input_data"]["target"] == 0.99 and entry["input_data"]["slo_id"] == slo["id"]
