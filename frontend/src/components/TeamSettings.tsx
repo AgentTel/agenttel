@@ -4,6 +4,7 @@ import { toast } from 'sonner'
 import { Check, Copy } from 'lucide-react'
 import { api, type TeamRole, type TeamUser } from '../api/client'
 import { useAuth } from '../auth/useAuth'
+import { copyText } from '../lib/clipboard'
 import { SmallSpinner } from './Spinner'
 
 const ROLES: { value: TeamRole; label: string; hint: string }[] = [
@@ -55,12 +56,8 @@ export function TeamSettings() {
 
   const copy = async () => {
     if (!added) return
-    try {
-      await navigator.clipboard.writeText(added.password)
-      setCopied(true)
-    } catch {
-      toast.error('Copy failed; select the password instead')
-    }
+    if (await copyText(added.password)) setCopied(true)
+    else toast.error('Copy failed; select the password instead')
   }
 
   const field = 'bg-surface-50 border border-surface-200 rounded-md px-3 py-2 text-sm text-surface-700 focus:outline-none focus:border-primary-600'

@@ -15,6 +15,8 @@ import { ChatPanelProvider } from './contexts/ChatPanelContext'
 import { LLMStatusProvider } from './contexts/LLMStatusContext'
 import { FeedProvider } from './contexts/FeedContext'
 import { extensions } from '@extensions'
+import { Banner } from '@/ui/Banner'
+import { DEFAULT_QUICKSTART_URL, WriteAccessProvider } from '@/ui/WriteAccess'
 
 const AgentHome = lazy(() => import('./pages/AgentHome').then(m => ({ default: m.AgentHome })))
 const Approvals = lazy(() => import('./pages/Approvals').then(m => ({ default: m.Approvals })))
@@ -106,7 +108,9 @@ function AppRoutes() {
 }
 
 function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boolean; username?: string }) {
+  const { readOnlyDemo, quickstartUrl, user } = useAuth()
   return (
+    <WriteAccessProvider readOnlyDemo={readOnlyDemo} role={user?.role ?? null} quickstartUrl={quickstartUrl}>
     <LLMStatusProvider>
       <SidebarProvider>
         <PageTitleProvider>
@@ -119,6 +123,7 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
 
               <ContentArea>
               <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+                {readOnlyDemo && <DemoBanner quickstartUrl={quickstartUrl ?? DEFAULT_QUICKSTART_URL} />}
                 <ErrorBoundary>
                   <Suspense fallback={<PageLoader />}>
                     <Routes>
@@ -157,6 +162,19 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
         </PageTitleProvider>
       </SidebarProvider>
     </LLMStatusProvider>
+    </WriteAccessProvider>
+  )
+}
+
+/** The live demo says what it is on every page (#242), with the way to run it yourself. */
+function DemoBanner({ quickstartUrl }: { quickstartUrl: string }) {
+  return (
+    <Banner tone="info" title="Live demo." className="mb-4">
+      Read-only, with sample traffic and no LLM key; the data resets every night.{' '}
+      <a href={quickstartUrl} target="_blank" rel="noreferrer" className="font-medium text-accent-text hover:underline">
+        Run it yourself in 5 minutes →
+      </a>
+    </Banner>
   )
 }
 

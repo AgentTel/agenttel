@@ -19,3 +19,14 @@ export function toastDone(message: string, options: { undo?: () => void; detail?
 export function toastFailed(message: string, detail?: string) {
   return toast.error(message, { description: detail })
 }
+
+/**
+ * A write the server refused for who's asking (#242). The buttons explain before
+ * this happens; this is for one that slipped through.
+ */
+export function toastRefused(code: 'read_only_demo' | 'forbidden_role', message: string) {
+  if (code === 'read_only_demo') {
+    return toastFailed("That isn't available in the live demo", 'This is a read-only demo. Run AgentTel yourself to try it.')
+  }
+  return toastFailed("You can't change this", message)
+}

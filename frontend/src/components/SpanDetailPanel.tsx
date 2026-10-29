@@ -3,7 +3,7 @@ import { X, Copy, ChevronDown, ChevronRight } from 'lucide-react'
 import { StatusBadge } from './StatusBadge'
 import { formatTimestampFull } from '../lib/format'
 import { spanIsError } from '../lib/spans'
-import { toast } from 'sonner'
+import { copyWithToast } from '../lib/clipboard'
 
 // --- Types ---
 
@@ -167,10 +167,7 @@ export function SpanDetailPanel({
       {/* Footer */}
       <div className="shrink-0 border-t border-surface-200 px-4 py-2 flex items-center gap-2">
         <button
-          onClick={() => {
-            navigator.clipboard.writeText(span.span_id)
-            toast.success('Span ID copied')
-          }}
+          onClick={() => void copyWithToast(span.span_id, 'span ID', { hint: 'Open View as JSON and select it there.' })}
           className="inline-flex items-center gap-1 text-xs text-surface-600 hover:text-surface-800 transition-colors"
         >
           <Copy className="w-3 h-3" /> Copy Span ID

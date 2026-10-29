@@ -28,11 +28,3 @@ export function exportTableToCsv(
   document.body.removeChild(link)
   URL.revokeObjectURL(url)
 }
-
-export function copyToClipboard(text: string): Promise<void> {
-  return navigator.clipboard.writeText(text)
-}
-
-export function copyShareLink(): Promise<void> {
-  return copyToClipboard(window.location.href)
-}

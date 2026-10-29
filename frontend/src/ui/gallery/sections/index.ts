@@ -5,6 +5,7 @@ import { ChartsSection } from './ChartsSection'
 import { DecisionSection } from './DecisionSection'
 import { FeedbackSection } from './FeedbackSection'
 import { FirstRunSection } from './FirstRunSection'
+import { ReadOnlySection } from './ReadOnlySection'
 import { TableSection } from './TableSection'
 import { TabsSection } from './TabsSection'
 import { TimeSection } from './TimeSection'
@@ -59,6 +60,12 @@ export const SECTIONS: GallerySection[] = [
     title: 'Decision card',
     lede: 'What the agent wants, the evidence, and one primary action. The same card on Home and the Decisions page.',
     Component: DecisionSection,
+  },
+  {
+    id: 'read-only',
+    title: 'Read-only: the live demo and viewers',
+    lede: 'Actions stay visible and clickable, and a click explains instead of failing. The live demo and a viewer differ only in the words. Reading stays open.',
+    Component: ReadOnlySection,
   },
   {
     id: 'first-run',
