@@ -146,4 +146,24 @@ describe('Settings → Agent policies', () => {
     fireEvent.click(await screen.findByRole('button', { name: 'Try again' }));
     await waitFor(() => expect(sloSelect()).toBeEnabled());
   });
+
+  it('keeps "Off: record only" hidden for launch until the API takes it (#270)', async () => {
+    renderPolicies();
+    await waitFor(() => expect(sloSelect()).toBeEnabled());
+    expect([...sloSelect().options].map(o => o.text)).not.toContain('Off: record only');
+  });
+
+  it('offers "Off: record only" on the dev server for review, saying what it does', async () => {
+    vi.stubEnv('VITE_SHOW_HIDDEN', 'true');
+    try {
+      renderPolicies();
+      await waitFor(() => expect(sloSelect()).toBeEnabled());
+      expect([...sloSelect().options].map(o => o.text)).toEqual(['Ask me first', 'Act on its own', 'Off: record only']);
+      fireEvent.change(sloSelect(), { target: { value: 'record-only' } });
+      await waitFor(() => expect(patchAgentConfig).toHaveBeenCalledWith('slo-agent', { policy: 'record-only' }));
+      expect(row('SLO agent').getByText(/never acts and never asks you/)).toBeInTheDocument();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });
