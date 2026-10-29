@@ -5,6 +5,7 @@ import { ChartsSection } from './ChartsSection'
 import { DecisionSection } from './DecisionSection'
 import { FeedbackSection } from './FeedbackSection'
 import { FirstRunSection } from './FirstRunSection'
+import { FormsSection } from './FormsSection'
 import { ReadOnlySection } from './ReadOnlySection'
 import { TableSection } from './TableSection'
 import { TabsSection } from './TabsSection'
@@ -72,6 +73,12 @@ export const SECTIONS: GallerySection[] = [
     title: 'Setup checklist and empty state',
     lede: 'An empty state asks for data instead of reassuring.',
     Component: FirstRunSection,
+  },
+  {
+    id: 'forms',
+    title: 'Filters and form controls',
+    lede: 'Filter chips for one filter with a few values, all in view; exactly one is pressed.',
+    Component: FormsSection,
   },
   {
     id: 'feedback',

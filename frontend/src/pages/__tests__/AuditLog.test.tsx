@@ -1,0 +1,181 @@
+import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { fireEvent, render, screen, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter, useLocation } from 'react-router-dom';
+import type { AuditEntryInfo, AuditListParams, AuditPage } from '../../api/client';
+
+// Settings → Audit log (mock 6): newest first, paged with the server's cursor,
+// plain-verb labels, filters in the URL, routine entries hidden unless asked for.
+
+const { listAuditPage } = vi.hoisted(() => ({ listAuditPage: vi.fn() }));
+
+vi.mock('../../api/client', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../api/client')>();
+  return { ...actual, api: { ...actual.api, listAuditPage } };
+});
+
+import { AuditLog } from '../AuditLog';
+
+function entry(over: Partial<AuditEntryInfo>): AuditEntryInfo {
+  return {
+    id: over.id ?? 'e1',
+    agent_id: 'slo-agent',
+    action_type: 'burn_rate_alert',
+    description: '',
+    status: 'executed',
+    timestamp: '2026-10-29T13:42:00Z',
+    actor_kind: 'agent',
+    actor: 'slo-agent',
+    actor_label: 'SLO agent',
+    action_label: 'Raised a burn-rate alert',
+    outcome: 'executed',
+    outcome_detail: null,
+    service: 'checkout',
+    operation: 'POST /payments',
+    routine: false,
+    ...over,
+  };
+}
+
+function page(data: AuditEntryInfo[], total: number, next: string | null = null): AuditPage {
+  return { data, meta: { total, limit: 50, offset: 0, has_more: next != null, next_cursor: next } };
+}
+
+function Probe() {
+  const { search } = useLocation();
+  return <output data-testid="search">{search}</output>;
+}
+
+function renderAt(search = '') {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  return render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[`/settings/audit${search}`]}>
+        <AuditLog />
+        <Probe />
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+}
+
+const lastParams = (): AuditListParams => listAuditPage.mock.calls.at(-1)![0];
+const search = () => screen.getByTestId('search').textContent;
+
+beforeEach(() => {
+  listAuditPage.mockReset();
+});
+
+describe('Audit log', () => {
+  it('lists what happened in plain words: who, what, where and the outcome', async () => {
+    listAuditPage.mockResolvedValue(page([
+      entry({ id: 'a' }),
+      entry({
+        id: 'b', actor_kind: 'person', actor: 'sam', actor_label: 'sam', action_label: 'Accepted an SLO proposal',
+        service: null, operation: null, outcome_detail: 'Approved by sam',
+      }),
+      entry({ id: 'c', action_label: 'Proposed an SLO', outcome: 'pending', service: 'fastapi-qa', operation: null }),
+    ], 3));
+    renderAt();
+
+    const table = await screen.findByRole('table', { name: 'Audit log' });
+    const rows = within(table).getAllByRole('row').slice(1);
+    expect(rows).toHaveLength(3);
+    expect(within(rows[0]!).getByText('SLO agent')).toBeInTheDocument();
+    expect(within(rows[0]!).getByText('Raised a burn-rate alert')).toBeInTheDocument();
+    expect(within(rows[0]!).getByText('checkout · POST /payments')).toBeInTheDocument();
+    expect(within(rows[0]!).getByText('Done')).toBeInTheDocument();
+    expect(within(rows[1]!).getByText('sam')).toBeInTheDocument();
+    expect(within(rows[1]!).getByText('Approved by sam')).toBeInTheDocument();
+    expect(within(rows[1]!).getByText('—')).toBeInTheDocument();
+    expect(within(rows[2]!).getByText('Asked you')).toBeInTheDocument();
+    expect(screen.getByText(/Showing 3 of 3, routine entries hidden/)).toBeInTheDocument();
+  });
+
+  it('never shows the raw action type when the server has a label', async () => {
+    listAuditPage.mockResolvedValue(page([entry({ action_type: 'generate_slo_report', action_label: 'Wrote the SLO report', routine: true })], 1));
+    renderAt('?routine=1');
+    expect(await screen.findByText('Wrote the SLO report')).toBeInTheDocument();
+    expect(screen.queryByText('generate_slo_report')).not.toBeInTheDocument();
+    expect(screen.getByText('Routine')).toBeInTheDocument();
+  });
+
+  it('asks for the newest page without routine entries by default', async () => {
+    listAuditPage.mockResolvedValue(page([], 0));
+    renderAt();
+    await screen.findByText('Nothing recorded yet');
+    expect(lastParams()).toEqual({ actor: undefined, include_routine: undefined, limit: 50, cursor: undefined });
+  });
+
+  it('filters by who acted, kept in the URL', async () => {
+    listAuditPage.mockResolvedValue(page([entry({})], 1));
+    renderAt();
+    await screen.findByRole('table', { name: 'Audit log' });
+    const group = screen.getByRole('group', { name: 'Who acted' });
+    expect(within(group).getByRole('button', { name: 'All' })).toHaveAttribute('aria-pressed', 'true');
+
+    fireEvent.click(within(group).getByRole('button', { name: 'People' }));
+    expect(within(group).getByRole('button', { name: 'People' })).toHaveAttribute('aria-pressed', 'true');
+    expect(search()).toBe('?actor=person');
+    await vi.waitFor(() => expect(lastParams().actor).toBe('person'));
+
+    fireEvent.click(within(group).getByRole('button', { name: 'All' }));
+    expect(search()).toBe('');
+  });
+
+  it('shows routine entries when ticked, kept in the URL', async () => {
+    listAuditPage.mockResolvedValue(page([entry({})], 1));
+    renderAt('?actor=agent');
+    await screen.findByRole('table', { name: 'Audit log' });
+    expect(lastParams().actor).toBe('agent');
+
+    const box = screen.getByRole('checkbox', { name: 'Show routine entries' });
+    expect(box).not.toBeChecked();
+    fireEvent.click(box);
+    expect(search()).toBe('?actor=agent&routine=1');
+    await vi.waitFor(() => expect(lastParams().include_routine).toBe(true));
+    expect(await screen.findByText('Showing 1 of 1')).toBeInTheDocument();
+  });
+
+  it('reads past the first page with the cursor the server returned', async () => {
+    listAuditPage.mockImplementation(async (params: AuditListParams) => params.cursor === 'next-1'
+      ? page([entry({ id: 'older', action_label: 'Proposed an SLO' })], 51)
+      : page(Array.from({ length: 50 }, (_, i) => entry({ id: `e${i}` })), 51, 'next-1'));
+    renderAt();
+
+    expect(await screen.findByText('Showing 50 of 51, routine entries hidden')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show 50 more' }));
+    expect(await screen.findByText('Proposed an SLO')).toBeInTheDocument();
+    expect(lastParams().cursor).toBe('next-1');
+    expect(screen.getByText('Showing 51 of 51, routine entries hidden')).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: /more/ })).not.toBeInTheDocument();
+  });
+
+  it('says so while loading', () => {
+    listAuditPage.mockReturnValue(new Promise(() => {}));
+    renderAt();
+    expect(screen.getByText('Loading the audit log…')).toHaveAttribute('role', 'status');
+  });
+
+  it('says when a filter matches nothing, rather than that nothing happened', async () => {
+    listAuditPage.mockResolvedValue(page([], 0));
+    renderAt('?actor=person');
+    expect(await screen.findByText('Nothing matches these filters')).toBeInTheDocument();
+  });
+
+  it('offers to try again when the log fails to load', async () => {
+    listAuditPage.mockRejectedValueOnce(new Error('API error: 500'));
+    renderAt();
+    expect(await screen.findByText("The audit log didn't load")).toBeInTheDocument();
+    listAuditPage.mockResolvedValue(page([entry({})], 1));
+    fireEvent.click(screen.getByRole('button', { name: 'Try again' }));
+    expect(await screen.findByRole('table', { name: 'Audit log' })).toBeInTheDocument();
+  });
+
+  it('has nothing to change: no write actions', async () => {
+    listAuditPage.mockResolvedValue(page([entry({})], 1));
+    renderAt();
+    await screen.findByRole('table', { name: 'Audit log' });
+    const buttons = screen.getAllByRole('button').map(b => b.textContent);
+    expect(buttons).toEqual(['All', 'Agents', 'People']);
+  });
+});
