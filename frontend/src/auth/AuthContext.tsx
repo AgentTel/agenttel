@@ -105,9 +105,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (authEnabled === null) return  // still loading
     if (!authEnabled) return  // auth disabled, skip
     if (isAuthenticated) return
+    // The public read-only demo (#242): a visitor without an account reads everything
+    // as a viewer, so there's no sign-in to send them to
+    if (readOnlyDemo) return
     if (PUBLIC_PATHS.includes(location.pathname)) return
     navigate('/login', { replace: true })
-  }, [authEnabled, isAuthenticated, location.pathname, navigate])
+  }, [authEnabled, isAuthenticated, readOnlyDemo, location.pathname, navigate])
 
   const login = useCallback(async (username: string, password: string) => {
     const res = await fetch('/api/auth/login', {
