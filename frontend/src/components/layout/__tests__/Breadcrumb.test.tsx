@@ -11,6 +11,7 @@ import { PageTitleProvider, useSetPageLabel } from '../PageTitleContext'
 import { TopBar } from '../TopBar'
 
 vi.mock('../../../hooks/useWebSocket', () => ({ useWebSocket: () => ({ connected: false, lastEvent: null }) }))
+vi.mock('../../../contexts/LLMStatusContext', () => ({ useLLMStatus: () => ({ mode: null }) }))
 vi.mock('../../../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../api/client')>()
   return { ...actual, api: { ...actual.api, getNotificationInbox: vi.fn().mockResolvedValue([]) } }
