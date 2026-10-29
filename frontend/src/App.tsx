@@ -36,6 +36,8 @@ const SloDetail = lazy(() => import('./pages/SloDetail').then(m => ({ default: m
 const ReliabilityReport = lazy(() => import('./pages/ReliabilityReport').then(m => ({ default: m.ReliabilityReport })))
 const Topology = lazy(() => import('./pages/Topology').then(m => ({ default: m.Topology })))
 const Notifications = lazy(() => import('./pages/Notifications').then(m => ({ default: m.Notifications })))
+// The component gallery is for development only: production builds drop it.
+const UiGallery = import.meta.env.DEV ? lazy(() => import('./ui/gallery/Gallery').then(m => ({ default: m.Gallery }))) : null
 
 function PageLoader() {
   return (
@@ -56,11 +58,18 @@ export function App() {
           <ChatPanelProvider>
             <TooltipProvider>
               <Toaster position="bottom-right" richColors closeButton />
-              <AuthProvider>
-                <Suspense fallback={<PageLoader />}>
-                  <AppRoutes />
-                </Suspense>
-              </AuthProvider>
+              <Routes>
+                {UiGallery && (
+                  <Route path="/dev/ui" element={<Suspense fallback={<PageLoader />}><UiGallery /></Suspense>} />
+                )}
+                <Route path="*" element={
+                  <AuthProvider>
+                    <Suspense fallback={<PageLoader />}>
+                      <AppRoutes />
+                    </Suspense>
+                  </AuthProvider>
+                } />
+              </Routes>
             </TooltipProvider>
           </ChatPanelProvider>
         </TimeRangeProvider>

@@ -93,3 +93,13 @@ export function formatValue(val: number, unit?: string): string {
   }
   return val.toFixed(2)
 }
+
+/**
+ * Error budget left, from the API's 0–1 fraction: "74.9%", "0%" once it's spent
+ * (an overspent budget is still 0% left), "—" when there's no value.
+ */
+export function formatBudgetLeft(fraction: number | null | undefined): string {
+  if (fraction == null || !Number.isFinite(fraction)) return '—'
+  if (fraction <= 0) return '0%'
+  return `${(Math.min(fraction, 1) * 100).toFixed(1)}%`
+}
