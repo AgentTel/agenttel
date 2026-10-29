@@ -157,7 +157,10 @@ describe('SLO page', () => {
     expect(screen.getByText('659 ms')).toBeInTheDocument()
     expect(screen.getByText('Within target · 66 ms to spare')).toBeInTheDocument()
     expect(screen.getByText('of 10 h')).toBeInTheDocument()
-    expect(screen.getByText('Not for latency yet')).toBeInTheDocument()
+    // Three real cells: no placeholder for what latency SLOs don't measure yet
+    expect(screen.queryByText(/not for latency/i)).not.toBeInTheDocument()
+    const row = screen.getByRole('region', { name: 'Answer' }).firstElementChild as HTMLElement
+    expect(row.style.getPropertyValue('--metric-cols')).toBe('3')
   })
 
   it('saves a new availability target as a fraction, with a default reason', async () => {
