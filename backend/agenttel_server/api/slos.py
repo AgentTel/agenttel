@@ -252,7 +252,7 @@ async def accept_proposal(proposal_id: str, user: UserResponse = Depends(get_cur
 
     await _measure_and_save(slo)
 
-    proposal.status = "approved"
+    _decide(proposal, "approved", user.username)
     await storage.save_slo_proposal(proposal)
     await _audit_proposal_decision(
         proposal, user.username, action_type="accept_slo_proposal", slo_id=slo.id,
@@ -283,7 +283,15 @@ async def reject_proposal(
         if reason:
             proposal.reasoning = f"{proposal.reasoning}\n\n[REJECTED] {reason}"
         await _dismiss(proposal, user.username, reason=reason)
-    return {"data": {"status": proposal.status, "proposal_id": proposal_id}, "error": None}
+    return {
+        "data": {
+            "status": proposal.status,
+            "proposal_id": proposal_id,
+            "decided_by": proposal.decided_by,
+            "decided_at": proposal.decided_at,
+        },
+        "error": None,
+    }
 
 
 async def _proposal_in(proposal_id: str, statuses: tuple[str, ...]) -> SloProposal:
@@ -296,11 +304,20 @@ async def _proposal_in(proposal_id: str, statuses: tuple[str, ...]) -> SloPropos
     return proposal
 
 
+def _decide(proposal: SloProposal, status: str, username: str) -> datetime:
+    """Move the proposal to ``status``, recording who did it and when (Decisions → History);
+    returns that time."""
+    now = datetime.now(timezone.utc)
+    proposal.status = status
+    proposal.decided_by = username
+    proposal.decided_at = now
+    return now
+
+
 async def _snooze(proposal: SloProposal, period: timedelta, username: str) -> None:
     """Hold the proposal back until now + ``period``; the SLO agent then brings
     it back as pending, re-checked against the data since."""
-    proposal.status = "snoozed"
-    proposal.snoozed_until = datetime.now(timezone.utc) + period
+    proposal.snoozed_until = _decide(proposal, "snoozed", username) + period
     await storage.save_slo_proposal(proposal)
     await _audit_proposal_decision(
         proposal, username, action_type="snooze_slo_proposal", days=period.days,
@@ -309,7 +326,7 @@ async def _snooze(proposal: SloProposal, period: timedelta, username: str) -> No
 
 async def _dismiss(proposal: SloProposal, username: str, reason: str = "") -> None:
     """Final: the SLO agent never proposes this SLO (service, operation, type) again."""
-    proposal.status = "rejected"
+    _decide(proposal, "rejected", username)
     proposal.snoozed_until = None
     await storage.save_slo_proposal(proposal)
     await _audit_proposal_decision(
@@ -436,7 +453,7 @@ async def accept_all_proposals(user: UserResponse = Depends(get_current_user)) -
     for proposal in proposals:
         key = f"{proposal.service_name}/{proposal.operation_name}/{proposal.slo_type.value}"
         if key in seen:
-            proposal.status = "approved"
+            _decide(proposal, "approved", user.username)
             await storage.save_slo_proposal(proposal)
             skipped += 1
             continue
@@ -458,7 +475,7 @@ async def accept_all_proposals(user: UserResponse = Depends(get_current_user)) -
 
         await _measure_and_save(slo)
 
-        proposal.status = "approved"
+        _decide(proposal, "approved", user.username)
         await storage.save_slo_proposal(proposal)
         await _audit_proposal_decision(
             proposal, user.username, action_type="accept_slo_proposal", slo_id=slo.id,

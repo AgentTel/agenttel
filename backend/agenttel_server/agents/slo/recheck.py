@@ -6,7 +6,7 @@
         ├─ data_hours, provisional (under 24 h), met_pct, risk
         ├─ rechecked_at = now, on every re-check
         ├─ previous_target = the old target when it moved more than 5 %, else cleared
-        └─ a snoozed proposal comes back as pending
+        └─ a snoozed proposal comes back as pending (decided_by "agent", decided_at = now)
     rejected ("Never") ──▶ never re-checked, never proposed again
     target a person edited (PATCH) ──▶ kept: only the evidence is refreshed
 
@@ -24,7 +24,7 @@ from datetime import datetime, timedelta
 
 from agenttel_server.agents.slo.formatting import tidy_numbers
 from agenttel_server.agents.slo.sample import strip_provisional
-from agenttel_server.models.slo import SloProposal
+from agenttel_server.models.slo import AGENT_DECIDER, SloProposal
 from agenttel_server.platform.slo.proposals import (
     headroom_pct,
     met_pct,
@@ -94,7 +94,11 @@ def recheck_update(
         "rechecked_at": now.isoformat(),
     })
     if proposal.status == "snoozed":
-        update.update({"status": "pending", "snoozed_until": None})
+        # The agent changed its status: History says so, and when.
+        update.update({
+            "status": "pending", "snoozed_until": None,
+            "decided_by": AGENT_DECIDER, "decided_at": now.isoformat(),
+        })
     return update
 
 

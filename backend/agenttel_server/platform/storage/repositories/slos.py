@@ -461,8 +461,8 @@ class SloRepository:
                   proposed_target, reasoning, observed_baseline, headroom_pct,
                   created_at, updated_at, status, snoozed_until,
                   provisional, data_hours, rechecked_at, previous_target, risk, met_pct,
-                  target_edited)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  target_edited, decided_by, decided_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  status=excluded.status,
                  snoozed_until=excluded.snoozed_until,
@@ -477,6 +477,8 @@ class SloRepository:
                  risk=excluded.risk,
                  met_pct=excluded.met_pct,
                  target_edited=excluded.target_edited,
+                 decided_by=excluded.decided_by,
+                 decided_at=excluded.decided_at,
                  updated_at=NOW()""",
             (
                 proposal.id,
@@ -499,6 +501,8 @@ class SloRepository:
                 ProposalRisk(proposal.risk).value,
                 proposal.met_pct,
                 proposal.target_edited,
+                proposal.decided_by,
+                proposal.decided_at,
             ),
         )
         await db.commit()
@@ -578,6 +582,8 @@ class SloRepository:
             risk=ProposalRisk(r.get("risk") or ProposalRisk.RISKY.value),
             met_pct=r.get("met_pct"),
             target_edited=bool(r.get("target_edited", False)),
+            decided_by=r.get("decided_by"),
+            decided_at=r.get("decided_at"),
         )
 
     # ------------------------------------------------------------------
