@@ -8,6 +8,7 @@ import {
   GridComponent,
   TooltipComponent,
   MarkLineComponent,
+  MarkAreaComponent,
   LegendComponent,
 } from 'echarts/components'
 import { CanvasRenderer } from 'echarts/renderers'
@@ -21,6 +22,7 @@ echarts.use([
   GridComponent,
   TooltipComponent,
   MarkLineComponent,
+  MarkAreaComponent,
   LegendComponent,
   CanvasRenderer,
 ])
