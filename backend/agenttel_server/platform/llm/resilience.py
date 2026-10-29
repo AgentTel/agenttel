@@ -420,9 +420,12 @@ def _note_success(ks) -> None:
 # Failure classification
 # ---------------------------------------------------------------------------
 
-_QUOTA_HINTS = (
-    "insufficient_quota", "quota", "billing", "credit balance", "payment required", "out of credits",
-)
+# An explicit quota signal, even on a 429: OpenAI's code and type "insufficient_quota".
+_QUOTA_CODES = ("insufficient_quota",)
+# Free text that means quota, read only without a status or on a 400/402: a 429's
+# text may mention them too (OpenAI's rate limit links to billing, Gemini's says
+# "exceeded your current quota" with a retryDelay) and is still a rate limit.
+_QUOTA_HINTS = ("quota", "billing", "credit balance", "payment required", "out of credits")
 _INVALID_KEY_HINTS = (
     "invalid api key", "invalid x-api-key", "invalid_api_key", "incorrect api key",
     "api key not valid", "api_key_invalid", "authentication", "unauthorized", "unauthenticated",
@@ -441,7 +444,8 @@ def classify_llm_error(exc: BaseException | None) -> tuple[str, str]:
     """Map a provider failure to ``(reason code, plain sentence)``.
 
     Reason codes are the ``LlmFailureReason`` values: ``invalid_key`` (401/403),
-    ``quota`` (402, or quota/billing in the error), ``rate_limited`` (429),
+    ``quota`` (402, ``insufficient_quota``, or quota/billing in an error with no
+    status or a 400), ``rate_limited`` (any other 429),
     ``unreachable`` (connection errors), ``timeout``, and ``other``. The
     sentence is what users see; the exception's own text never leaves the log.
     Works on any SDK's errors without importing one: it reads the status code
@@ -464,10 +468,12 @@ def _classify_one(exc: BaseException) -> LlmFailureReason:
     status = _status_code(exc, text)
     if status in (401, 403):
         return LlmFailureReason.INVALID_KEY
-    if status == 402 or _mentions(text, _QUOTA_HINTS):
+    if status == 402 or _mentions(text, _QUOTA_CODES):
         return LlmFailureReason.QUOTA
     if status == 429:
         return LlmFailureReason.RATE_LIMITED
+    if status in (None, 400) and _mentions(text, _QUOTA_HINTS):  # Anthropic: 400 "credit balance is too low"
+        return LlmFailureReason.QUOTA
     if _is_timeout(exc):
         return LlmFailureReason.TIMEOUT
     if _is_connection_error(exc):

@@ -113,6 +113,58 @@ def test_classify_llm_error(exc, reason):
     assert message == FAILURE_MESSAGES[LlmFailureReason(reason)]
 
 
+class _SdkError(Exception):
+    """An SDK error with the attributes its SDK sets (status_code, code, type, status, details)."""
+
+    def __init__(self, message: str, **attributes: object):
+        super().__init__(message)
+        for name, value in attributes.items():
+            setattr(self, name, value)
+
+
+# What openai and google-genai raise on a 429, trimmed. Both rate limits mention
+# billing or quota in their text, and both are worth waiting out.
+OPENAI_RATE_LIMIT = _SdkError(
+    "Error code: 429 - {'error': {'message': 'Rate limit reached for gpt-4o in organization org-fake on tokens "
+    "per min (TPM): Limit 30000, Used 29500, Requested 1200. Please try again in 1.4s. Visit "
+    "https://platform.openai.com/account/rate-limits to learn more. You can increase your rate limit by adding "
+    "a payment method to your account at https://platform.openai.com/account/billing.', 'type': 'tokens', "
+    "'param': None, 'code': 'rate_limit_exceeded'}}",
+    status_code=429, code="rate_limit_exceeded", type="tokens",
+)
+GEMINI_RATE_LIMIT = _SdkError(
+    "429 RESOURCE_EXHAUSTED. {'error': {'code': 429, 'message': 'You exceeded your current quota, please check "
+    "your plan and billing details.', 'status': 'RESOURCE_EXHAUSTED', 'details': [{'@type': "
+    "'type.googleapis.com/google.rpc.RetryInfo', 'retryDelay': '27s'}]}}",
+    code=429, status="RESOURCE_EXHAUSTED",
+    details=[{"@type": "type.googleapis.com/google.rpc.RetryInfo", "retryDelay": "27s"}],
+)
+OPENAI_OUT_OF_QUOTA = _SdkError(
+    "Error code: 429 - {'error': {'message': 'You exceeded your current quota, please check your plan and "
+    "billing details.', 'type': 'insufficient_quota', 'param': None, 'code': 'insufficient_quota'}}",
+    status_code=429, code="insufficient_quota", type="insufficient_quota",
+)
+
+
+@pytest.mark.parametrize(("exc", "reason"), [
+    (OPENAI_RATE_LIMIT, "rate_limited"),
+    (GEMINI_RATE_LIMIT, "rate_limited"),
+    (RuntimeError(str(OPENAI_RATE_LIMIT)), "rate_limited"),  # the status read from the text
+    (OPENAI_OUT_OF_QUOTA, "quota"),
+    (_SdkError("You exceeded your current quota", status_code=429, type="insufficient_quota"), "quota"),
+    (RuntimeError(str(OPENAI_OUT_OF_QUOTA)), "quota"),
+    (_ProviderError("Payment required", status_code=402), "quota"),
+    (_ProviderError("Monthly quota exceeded"), "quota"),  # no status: the text is all there is
+    (_ProviderError("Quota exceeded for this project", status_code=500), "other"),
+], ids=[
+    "openai-429-rate-limit-mentions-billing", "gemini-429-resource-exhausted", "429-in-the-text",
+    "openai-insufficient-quota", "insufficient-quota-type", "insufficient-quota-in-the-text", "402",
+    "quota-text-without-status", "quota-text-on-a-500",
+])
+def test_a_429_is_a_rate_limit_unless_the_provider_says_quota(exc, reason):
+    assert classify_llm_error(exc)[0] == reason
+
+
 def test_classify_reads_the_status_through_a_wrapped_error():
     try:
         try:
