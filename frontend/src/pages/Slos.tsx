@@ -125,7 +125,7 @@ export function Slos() {
           const slo = row.original
           if (isLatency(slo)) {
             return (
-              <span className="text-text-3" title="Not for latency yet: a latency SLO is the last hour's p99 against its target">
+              <span className="text-text-3" title="Latency SLOs read in hours over target until request-based budgets land.">
                 —
               </span>
             )

@@ -1,22 +1,34 @@
-import type { ReactNode } from 'react'
+import { Children, Fragment, isValidElement, type CSSProperties, type ReactNode } from 'react'
 import { cn } from '@/lib/utils'
 
 /**
- * The answer row (mock 3): status first, then up to three numbers, each naming
- * its window. Four across, two across on a phone.
+ * The answer row (mock 3): status first, then the numbers that apply, each naming
+ * its window. One column per cell, two across on a phone; an odd last cell there
+ * takes the whole row. The rules between cells are the 1px gaps over the line colour.
  */
 export function MetricRow({ children, className }: { children: ReactNode; className?: string }) {
+  const cells = countCells(children)
   return (
     <div
+      style={{ '--metric-cols': Math.max(cells, 1) } as CSSProperties}
       className={cn(
-        'grid grid-cols-2 overflow-hidden rounded-token border border-line bg-surface sm:grid-cols-4',
-        // Inner rules between cells, whichever way the grid wraps
-        '[&>*]:border-line max-sm:[&>*:nth-child(odd)]:border-r max-sm:[&>*:nth-child(-n+2)]:border-b sm:[&>*:not(:last-child)]:border-r',
+        'grid grid-cols-2 gap-px overflow-hidden rounded-token border border-line bg-line [&>*]:bg-surface',
+        'sm:grid-cols-[repeat(var(--metric-cols),minmax(0,1fr))]',
+        'max-sm:[&>*:last-child:nth-child(odd)]:col-span-2',
         className,
       )}
     >
       {children}
     </div>
+  )
+}
+
+/** The cells the grid lays out: a fragment's children are cells of the row, not one cell. */
+function countCells(children: ReactNode): number {
+  return Children.toArray(children).reduce<number>(
+    (n, child) =>
+      n + (isValidElement<{ children?: ReactNode }>(child) && child.type === Fragment ? countCells(child.props.children) : 1),
+    0,
   )
 }
 

@@ -96,7 +96,7 @@ describe('SLO list', () => {
     const [lat, , , idle] = bodyRows()
     expect(within(idle!).getByText('no requests in the window')).toBeInTheDocument()
     expect(within(idle!).queryByText('100.0%')).not.toBeInTheDocument()
-    expect(within(lat!).getByTitle(/Not for latency yet/)).toBeInTheDocument()
+    expect(within(lat!).getByTitle('Latency SLOs read in hours over target until request-based budgets land.')).toBeInTheDocument()
   })
 
   it('opens an SLO with the keyboard: j moves, Enter opens', async () => {

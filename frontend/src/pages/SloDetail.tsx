@@ -248,11 +248,6 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
           compare={hours && hours.measured > 0 ? `of ${hours.measured} h` : undefined}
           detail={coverageLine}
         />
-        <Metric
-          label="Budget, burn, runs out"
-          value={<Muted>Not for latency yet</Muted>}
-          detail="Request-based latency budgets come later"
-        />
       </>
     )
   } else if (status === 'no_data' || !budget) {

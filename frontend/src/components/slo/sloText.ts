@@ -116,7 +116,7 @@ export function statusSentence(
   if (sloKind(slo) === 'latency') {
     const p99 = formatMs(budget?.p99_ms)
     if (status === 'healthy') {
-      return `Healthy: the last hour's p99 is ${p99}, under the ${target} target. A latency SLO is measured as the last hour's p99 against its target, so budget left, burn and runs out don't apply yet.`
+      return `Healthy: the last hour's p99 is ${p99}, under the ${target} target. A latency SLO is measured as the last hour's p99 against its target.`
     }
     return `${statusWord(status)}: the last hour's p99 is ${p99}, over the ${target} target.`
   }
