@@ -15,7 +15,8 @@ Before, a pending proposal was never looked at again: one made from 3 hours of
 data still said "under 24 hours of data" five days later.
 
 ``recheck_update`` is pure: decide() computes the update from this run's data,
-and the handler applies it if the proposal is still waiting.
+and the handler applies it if the proposal is still waiting (``apply_update``: a
+snooze a person ended meanwhile stays their decision).
 """
 
 from __future__ import annotations
@@ -108,6 +109,20 @@ def recheck_update(
     return update
 
 
-def apply_update(proposal: SloProposal, update: Mapping[str, object]) -> SloProposal:
-    """``proposal`` with a re-check's ``update`` applied (validated, so ISO times parse)."""
+# What a re-check of a snoozed proposal changes besides the evidence: its status, and who
+# decided that and when.
+STATUS_FIELDS = ("status", "snoozed_until", "decided_by", "decided_at")
+
+
+def apply_update(proposal: SloProposal, update: Mapping[str, object], now: datetime) -> SloProposal:
+    """``proposal`` (as stored now) with a re-check's ``update`` applied (validated, so
+    ISO times parse).
+
+    The update was computed from the proposal as decide() read it. It brings the
+    proposal back from a snooze only if the stored one is still snoozed and that
+    snooze has ended; if a person brought it back since (POST .../restore), the status
+    and who decided it stay theirs, and only the evidence is refreshed.
+    """
+    if not (proposal.status == "snoozed" and proposal.snoozed_until is not None and proposal.snoozed_until <= now):
+        update = {key: value for key, value in update.items() if key not in STATUS_FIELDS}
     return SloProposal.model_validate({**proposal.model_dump(), **update})

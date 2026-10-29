@@ -34,10 +34,12 @@ from ulid import ULID
 
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.agents.slo import SloAgent
-from agenttel_server.agents.slo.recheck import recheck_due
+from agenttel_server.agents.slo.handlers import execute_proposal_rechecks
+from agenttel_server.agents.slo.recheck import recheck_due, recheck_update
 from agenttel_server.api import slos as slos_api
 from agenttel_server.auth.models import Role
 from agenttel_server.data.storage import storage
+from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.slo import SloProposal, SloType
 from agenttel_server.platform.audit import audit_logger
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
@@ -279,6 +281,36 @@ async def test_restore_is_audited_as_the_persons(client, monkeypatch):
     assert restore["input_data"]["proposal_id"] == proposal.id
     assert restore["input_data"]["previous_status"] == "rejected"
     assert restore["description"] == f"Brought back the proposed latency SLO for {SERVICE} {OPERATION}"
+
+
+# --- a re-check computed before a restore -----------------------------------------------------------
+
+
+async def test_a_stale_recheck_leaves_a_persons_restore_alone(client):
+    """decide() reads a proposal whose snooze ended and plans to bring it back; a person
+    brings it back first. Applying the plan refreshes the evidence, and the decision
+    stays the person's."""
+    proposal = await _proposal(status="snoozed", snoozed_until=datetime.now(timezone.utc) - timedelta(minutes=1))
+    planned_at = datetime.now(timezone.utc)
+    fresh = {"target": 260.0, "baseline": 210.0, "headroom_pct": 23.8, "reasoning": "today's p99 + headroom"}
+    action = AgentAction(
+        id=str(ULID()), agent_id="slo-agent", action_type="recheck_slo_proposals",
+        description="Re-checked 1 SLO proposal(s) against the latest data",
+        params={"rechecks": [{
+            "proposal_id": proposal.id, "from_target": proposal.proposed_target,
+            "update": recheck_update(proposal, fresh, [], 48.0, False, planned_at),
+        }]},
+    )
+    assert action.params["rechecks"][0]["update"]["decided_by"] == "agent"  # the plan, as decide() made it
+    restored = (await client.post(f"/api/slos/proposals/{proposal.id}/restore")).json()["data"]
+
+    await execute_proposal_rechecks("slo-agent", None, action)
+
+    stored = await storage.get_slo_proposal(proposal.id)
+    assert stored.status == "pending" and stored.snoozed_until is None
+    assert stored.decided_by == "admin"
+    assert stored.decided_at == datetime.fromisoformat(restored["decided_at"])
+    assert stored.rechecked_at == planned_at and stored.proposed_target == 260.0  # the evidence is refreshed
 
 
 async def test_a_restored_proposal_is_rechecked_on_the_agents_next_run(client, heuristic_slo_agent):
