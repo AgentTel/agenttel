@@ -63,6 +63,7 @@ from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.models.telemetry_store import OperationKey
 from agenttel_server.platform.actions import has_action_handler
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.service_summary import record_service_statuses
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.reads import baseline_histories
 from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
@@ -131,6 +132,7 @@ class SloAgent(BaseAgent):
 
             operations ──▶ services[] (+ percentile baselines from 14 days of hourly SLI)
             SLOs ──▶ measure_slos ──▶ budgets[] (+ burn_alerts), saved for the API
+                 ──▶ each service's status from the saved budgets (status_since on a change)
             telemetry store down ──▶ budgets left as last saved, no alerts this run
         """
         services = await query_engine.list_services()
@@ -205,6 +207,13 @@ class SloAgent(BaseAgent):
                 "warming_up": budget.warming_up,
                 **({"covered_from": status.covered_from.isoformat()} if status.covered_from else {}),
             })
+
+        # Every service's status from the budgets just saved; its status_since moves only
+        # when the status changes. The API reads these, never writes them.
+        try:
+            await record_service_statuses(now)
+        except Exception:
+            logger.warning("Service statuses not recorded this run", exc_info=True)
 
         # Capability 3: Collect active incidents for correlation
         active_incidents = await storage.list_incidents(status="active")

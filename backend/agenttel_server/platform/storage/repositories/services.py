@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
 
@@ -117,6 +117,8 @@ class ServiceRepository:
             dependencies=deps,
             team=row_dict.get("team"),
             domain=row_dict.get("domain"),
+            status=row_dict.get("status"),
+            status_since=row_dict.get("status_since"),
         )
 
     async def list_services(
@@ -162,6 +164,8 @@ class ServiceRepository:
                     dependencies=all_deps.get(row["name"], []),
                     team=row_dict.get("team"),
                     domain=row_dict.get("domain"),
+                    status=row_dict.get("status"),
+                    status_since=row_dict.get("status_since"),
                 )
             )
         return services
@@ -187,6 +191,26 @@ class ServiceRepository:
         async with db.execute(sql, params) as cur:
             row = await cur.fetchone()
         return row[0] if row else 0
+
+    async def record_service_statuses(
+        self, db: Any, tenant_id: str, statuses: Mapping[str, str], at: datetime,
+    ) -> list[str]:
+        """Set each service's status in one statement; only a changed row is written, and
+        its status_since becomes ``at``. Concurrent writers can't both move status_since:
+        the second sees the status already set and skips the row."""
+        if not statuses:
+            return []
+        names = list(statuses)
+        async with db.execute(
+            """UPDATE services AS s
+               SET status = v.status, status_since = ?::timestamptz
+               FROM unnest(?::text[], ?::text[]) AS v(name, status)
+               WHERE s.tenant_id = ? AND s.name = v.name AND s.status IS DISTINCT FROM v.status
+               RETURNING s.name""",
+            (at, names, [statuses[n] for n in names], tenant_id),
+        ) as cur:
+            rows = await cur.fetchall()
+        return sorted(row["name"] for row in rows)
 
     async def save_measured_dependencies(
         self,
