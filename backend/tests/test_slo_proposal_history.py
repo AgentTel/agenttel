@@ -27,6 +27,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -706,3 +707,46 @@ async def test_accept_all_and_an_accept_at_once_create_one_slo(client):
     [slo] = await storage.list_slos()
     assert accept_all.json()["data"]["created"] + (accept.status_code == 200) == 1
     assert (await storage.get_slo_proposal(proposal.id)).slo_id == slo.id
+
+
+# --- the target's range -----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("slo_type", "target"), [
+    (SloType.AVAILABILITY, 0.0),
+    (SloType.AVAILABILITY, 1.0),
+    (SloType.AVAILABILITY, 99.9),  # a percentage, not a fraction
+    (SloType.AVAILABILITY, -0.5),
+    (SloType.AVAILABILITY, float("nan")),
+    (SloType.LATENCY, 0.0),
+    (SloType.LATENCY, -250.0),
+    (SloType.LATENCY, float("inf")),
+    (SloType.LATENCY, float("nan")),
+])
+async def test_a_target_out_of_range_is_a_422_on_patch_and_accept(client, slo_type, target):
+    proposal = await _proposal(slo_type)
+    original = proposal.proposed_target
+
+    def post(method: str, url: str, body: dict):
+        # json.dumps writes NaN and Infinity, which Python's JSON parser accepts.
+        return client.request(method, url, content=json.dumps(body), headers={"content-type": "application/json"})
+
+    patched = await post("PATCH", f"/api/slos/proposals/{proposal.id}", {"proposed_target": target})
+    accepted = await post("POST", f"/api/slos/proposals/{proposal.id}/accept", {"target": target})
+
+    for resp in (patched, accepted):
+        assert resp.status_code == 422, resp.text
+        assert isinstance(resp.json()["detail"], str) and resp.json()["detail"]  # one plain sentence
+    stored = await storage.get_slo_proposal(proposal.id)
+    assert stored.status == "pending" and stored.proposed_target == original and stored.target_edited is False
+    assert await storage.list_slos() == []
+
+
+@pytest.mark.parametrize(("slo_type", "target"), [(SloType.AVAILABILITY, 0.5), (SloType.LATENCY, 0.5)])
+async def test_a_target_in_range_is_taken(client, slo_type, target):
+    proposal = await _proposal(slo_type)
+
+    assert (await client.patch(f"/api/slos/proposals/{proposal.id}", json={"proposed_target": target})).status_code == 200
+    resp = await client.post(f"/api/slos/proposals/{proposal.id}/accept", json={"target": target})
+
+    assert resp.status_code == 200 and resp.json()["data"]["target"] == target

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import math
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
@@ -114,11 +115,29 @@ class SnoozeProposalBody(BaseModel):
     days: int = Field(SNOOZE_DAYS, ge=1, le=90, description="Days until the proposal comes back")
 
 
-# A person's target for a proposal: PATCH .../{id} and POST .../accept validate it alike.
+# A person's target for a proposal: PATCH .../{id} and POST .../accept validate it alike
+# (the type's range is checked against the proposal: _check_target).
 ProposalTarget = Annotated[float, Field(
-    description="New proposed target, in the proposal's unit: a fraction for availability "
-    "(0.999), milliseconds for latency (250)",
+    description="New proposed target, in the proposal's unit: a fraction between 0 and 1 for "
+    "availability (0.999), a positive number of milliseconds for latency (250)",
 )]
+
+
+def _check_target(slo_type: SloType, target: float) -> None:
+    """422 unless ``target`` is a finite number in range for ``slo_type``: a fraction
+    strictly between 0 and 1 for availability, more than 0 ms for latency."""
+    if not math.isfinite(target):
+        raise HTTPException(status_code=422, detail="The target must be a finite number")
+    if slo_type == SloType.AVAILABILITY and not 0 < target < 1:
+        raise HTTPException(
+            status_code=422,
+            detail="An availability target is a fraction between 0 and 1, such as 0.999",
+        )
+    if slo_type == SloType.LATENCY and target <= 0:
+        raise HTTPException(
+            status_code=422,
+            detail="A latency target is a number of milliseconds above 0, such as 250",
+        )
 
 
 class UpdateProposalBody(BaseModel):
@@ -274,9 +293,9 @@ async def get_budget(slo_id: str) -> dict:
     response_model=SloDetailEnvelope,
     summary="Accept an SLO proposal",
     description="Convert a pending SLO proposal into an active SLO definition and measure its "
-    "budget. An optional body `{\"target\": number}` (a fraction for availability, "
-    "milliseconds for latency) sets the target first, as PATCH /api/slos/proposals/{id} "
-    "does. The approval, the target, the SLO and the audit "
+    "budget. An optional body `{\"target\": number}` (a fraction between 0 and 1 for "
+    "availability, milliseconds above 0 for latency; else 422) sets the target first, as "
+    "PATCH /api/slos/proposals/{id} does. The approval, the target, the SLO and the audit "
     "entry are saved in one transaction, or not at all; of two accepts at once, one wins and "
     "the other is a 400. The budget is measured after: if that fails it starts as \"No "
     "data\" and the SLO agent's next run measures it.",
@@ -289,10 +308,12 @@ async def accept_proposal(
     proposal = await storage.get_slo_proposal(proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
+    target = body.target if body else None
+    if target is not None:
+        _check_target(proposal.slo_type, target)
     if proposal.status != "pending":
         raise HTTPException(status_code=400, detail=f"Proposal is {proposal.status}")
 
-    target = body.target if body else None
     if target is not None and target != proposal.proposed_target:
         # Only in memory: _accept saves it with the approval, so a failed accept
         # leaves the proposal as it was.
@@ -508,12 +529,14 @@ async def restore_proposal(proposal_id: str, user: UserResponse = Depends(requir
     "/proposals/{proposal_id}",
     response_model=dict,
     summary="Update an SLO proposal",
-    description="Modify the proposed target of a pending SLO proposal before accepting.",
+    description="Modify the proposed target of a pending SLO proposal before accepting: a "
+    "fraction between 0 and 1 for availability, milliseconds above 0 for latency (else 422).",
 )
 async def update_proposal(proposal_id: str, body: UpdateProposalBody) -> dict:
     proposal = await storage.get_slo_proposal(proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
+    _check_target(proposal.slo_type, body.proposed_target)
     if proposal.status != "pending":
         raise HTTPException(
             status_code=400, detail=f"Cannot edit {proposal.status} proposal"
