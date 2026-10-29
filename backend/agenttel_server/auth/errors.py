@@ -1,6 +1,7 @@
 """Refusals with a code the UI can act on.
 
     403 forbidden_role ──▶ the user's role can't do this (require_role, require_platform_admin)
+    403 read_only_demo ──▶ READ_ONLY_DEMO refuses every change (middleware/read_only_demo.py)
 
 The body is the API envelope with ``error`` as ``{code, message}``, plus ``detail``
 repeating the message, so a client that shows ``detail`` (FastAPI's error key)
@@ -13,6 +14,7 @@ from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.responses import JSONResponse
 
 FORBIDDEN_ROLE = "forbidden_role"
+READ_ONLY_DEMO = "read_only_demo"
 
 
 def coded_error(code: str, message: str) -> dict:

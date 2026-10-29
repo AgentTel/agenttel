@@ -1,4 +1,9 @@
-"""WebSocket endpoints at /ws/events and /ws/notifications."""
+"""WebSocket endpoints at /ws/events and /ws/notifications.
+
+Both only send: what a client sends is read to notice a disconnect and then
+dropped, so there are no client actions to refuse in a read-only demo, whose
+visitors connect without a token and watch the install's own tenant.
+"""
 
 from __future__ import annotations
 
@@ -7,6 +12,7 @@ import logging
 
 from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 
+from agenttel_server.auth.dependencies import PLATFORM_TENANT
 from agenttel_server.config import settings
 from agenttel_server.ws.events import event_bus
 
@@ -44,20 +50,33 @@ def _verify_ws_token(token: str) -> str | None:
         return None
 
 
+async def _ws_tenant(ws: WebSocket) -> str | None:
+    """The tenant whose events the socket gets, or None once it's closed for want of a login.
+
+        auth off ──────────────────────────────▶ "default"
+        a valid token ─────────────────────────▶ its tenant
+        no token, in a read-only demo ─────────▶ the install's own tenant
+        no token, or an invalid one ───────────▶ closed with 4001
+    """
+    if not settings.auth_enabled:
+        return PLATFORM_TENANT
+    token = ws.query_params.get("token")
+    if not token:
+        if settings.read_only_demo:
+            return PLATFORM_TENANT
+        await ws.close(code=4001, reason="Authentication required")
+        return None
+    tid = _verify_ws_token(token)
+    if tid is None:
+        await ws.close(code=4001, reason="Invalid or expired token")
+    return tid
+
+
 @router.websocket("/ws/events")
 async def ws_events(ws: WebSocket) -> None:
-    tenant_id = "default"
-
-    if settings.auth_enabled:
-        token = ws.query_params.get("token")
-        if not token:
-            await ws.close(code=4001, reason="Authentication required")
-            return
-        tid = _verify_ws_token(token)
-        if tid is None:
-            await ws.close(code=4001, reason="Invalid or expired token")
-            return
-        tenant_id = tid
+    tenant_id = await _ws_tenant(ws)
+    if tenant_id is None:
+        return
 
     await ws.accept()
     event_bus.connect(ws, tenant_id=tenant_id)
@@ -89,18 +108,8 @@ async def ws_notifications(ws: WebSocket) -> None:
     Clients connect here to receive push notifications (inbox alerts,
     agent action summaries, incident updates) without polling.
     """
-    tenant_id = "default"
-
-    if settings.auth_enabled:
-        token = ws.query_params.get("token")
-        if not token:
-            await ws.close(code=4001, reason="Authentication required")
-            return
-        tid = _verify_ws_token(token)
-        if tid is None:
-            await ws.close(code=4001, reason="Invalid or expired token")
-            return
-        tenant_id = tid  # noqa: F841
+    if await _ws_tenant(ws) is None:
+        return
 
     await ws.accept()
     _notification_clients.add(ws)
