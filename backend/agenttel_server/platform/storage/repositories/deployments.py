@@ -102,11 +102,11 @@ class DeploymentRepository:
         await db.commit()
         return None if row is None else _deployment(row)
 
-    async def versions(self, db: Any, tenant_id: str, service: str) -> tuple[str | None, set[str]]:
-        """The version of the service's latest deploy, and every version its recent
-        deploys name (deployed or replaced). (None, empty) when it has none."""
+    async def versions(self, db: Any, tenant_id: str, service: str) -> tuple[Deployment | None, set[str]]:
+        """The service's latest deploy, and every version its recent deploys name
+        (deployed or replaced). (None, empty) when it has none."""
         async with db.execute(
-            """SELECT version, previous_version FROM deployments
+            f"""SELECT {_COLUMNS} FROM deployments
                WHERE tenant_id = ? AND service = ?
                ORDER BY deployed_at DESC, id DESC LIMIT ?""",
             (tenant_id, service, VERSION_HISTORY_ROWS),
@@ -114,8 +114,8 @@ class DeploymentRepository:
             rows = await cur.fetchall()
         if not rows:
             return None, set()
-        known = {r[0] for r in rows} | {r[1] for r in rows if r[1]}
-        return rows[0][0], known
+        known = {r[2] for r in rows} | {r[3] for r in rows if r[3]}
+        return _deployment(rows[0]), known
 
     async def list(
         self,

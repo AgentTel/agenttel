@@ -124,22 +124,38 @@ async def record_deployment(
 class _Versions:
     """The version a service runs now and the versions it has run."""
 
-    def __init__(self, current: str, known: set[str], *, baseline_until: float | None = None) -> None:
+    def __init__(
+        self,
+        current: str,
+        known: set[str],
+        *,
+        deployed_at: datetime | None = None,
+        baseline_until: float | None = None,
+    ) -> None:
         self.current = current
         self.known: OrderedDict[str, None] = OrderedDict((v, None) for v in known)
         self.known[current] = None
+        # When the latest deploy this process knows of was (None before one is recorded).
+        self.deployed_at = deployed_at
         # Until then (the _monotonic clock), a version not seen before is part of the baseline.
         self.baseline_until = baseline_until
 
     def in_baseline(self) -> bool:
         return self.baseline_until is not None and _monotonic() < self.baseline_until
 
-    def moved_to(self, version: str) -> None:
-        self.current = version
+    def ran(self, version: str) -> None:
+        """``version`` is one the service has run."""
         self.known[version] = None
         self.known.move_to_end(version)
         while len(self.known) > VERSIONS_PER_SERVICE:
             self.known.popitem(last=False)
+
+    def moved_to(self, version: str, deployed_at: datetime | None = None) -> None:
+        """The service runs ``version`` now; deployed at ``deployed_at``, when it was a deploy."""
+        self.current = version
+        self.ran(version)
+        if deployed_at is not None and (self.deployed_at is None or deployed_at > self.deployed_at):
+            self.deployed_at = deployed_at
 
 
 class DeployTracker:
@@ -179,7 +195,7 @@ class DeployTracker:
                 baseline_until = _monotonic() + BASELINE_WINDOW.total_seconds()
                 self._remember(key, _Versions(version, set(), baseline_until=baseline_until))
                 return None
-            versions = self._remember(key, _Versions(latest, known))
+            versions = self._remember(key, _Versions(latest.version, known, deployed_at=latest.deployed_at))
         else:
             self._services.move_to_end(key)
         if version in versions.known:
@@ -191,7 +207,7 @@ class DeployTracker:
             id=str(ULID()), service=service, version=version, previous_version=versions.current,
             environment=environment, deployed_at=at, source=source,
         ))
-        versions.moved_to(version)
+        versions.moved_to(version, at)
         if deployment is None:
             return None  # another process, or a pipeline, recorded this version already
         logger.info("Deploy of %s %s -> %s noticed (%s)", service, deployment.previous_version, version, source.value)
@@ -199,10 +215,18 @@ class DeployTracker:
         return deployment
 
     def deployed(self, tenant_id: str, deployment: Deployment) -> None:
-        """A deploy was recorded here (the API): its version is not news to ingest."""
+        """A deploy was recorded here (the API): its version is not news to ingest.
+
+        It's what the service runs now unless a deploy this process knows of came
+        after it: a pipeline backfilling an old deploy doesn't move the service back.
+        """
         versions = self._services.get((tenant_id, deployment.service))
-        if versions is not None:
-            versions.moved_to(deployment.version)
+        if versions is None:
+            return
+        if versions.deployed_at is None or deployment.deployed_at >= versions.deployed_at:
+            versions.moved_to(deployment.version, deployment.deployed_at)
+        else:
+            versions.ran(deployment.version)
 
     def forget(self) -> None:
         """Drop the cache, as after a restart (tests)."""

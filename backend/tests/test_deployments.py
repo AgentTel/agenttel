@@ -465,6 +465,20 @@ async def test_a_post_before_ingest_notices_the_version_is_the_only_deploy(clien
     assert [e.data["source"] for e in deploy_events] == ["api"]
 
 
+async def test_a_backfilled_post_does_not_move_the_service_back(client, clock):
+    """A pipeline reporting an old deploy: the next detected deploy replaced what runs now."""
+    await telemetry_ingestion.ingest([_span("1.0", _ago(minutes=40))])
+    clock.advance()
+    await telemetry_ingestion.ingest([_span("3.0", _ago(minutes=30))])
+
+    backfilled = await _post(client, version="2.0", deployed_at=_iso(_ago(days=2)))
+    await telemetry_ingestion.ingest([_span("4.0", _ago(minutes=10))])
+
+    assert backfilled.status_code == 201
+    deploys = await storage.list_deployments(start=_ago(days=3), end=_ago(minutes=-10))
+    assert [(d.version, d.previous_version) for d in deploys] == [("4.0", "3.0"), ("3.0", "1.0"), ("2.0", None)]
+
+
 async def test_a_post_a_day_after_ingest_noticed_the_version_is_another_deploy(client, deploy_events):
     await storage.record_new_version_deployment(Deployment(
         id=str(ULID()), service=SERVICE, version="1.1", previous_version="1.0", environment="production",
