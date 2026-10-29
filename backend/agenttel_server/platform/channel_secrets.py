@@ -168,7 +168,7 @@ def restore_masked_secrets(stored: dict[str, Any], update: dict[str, Any]) -> di
 
     A field the update leaves out is removed, and a renamed one is renamed; only
     a secret sent back exactly as it was shown (its mask) keeps the stored secret,
-    under whatever name it is sent.
+    under whatever name it is sent, as long as that name masks it the same way.
     """
     return _restore(stored, update, _Where(), keep_omitted=False)
 
@@ -184,25 +184,51 @@ def _restore(current: Any, value: Any, where: _Where, *, keep_omitted: bool) -> 
     return value
 
 
+def _field_place(config: dict, name_field: str | None, name: str, where: _Where) -> _Where:
+    """Where ``config[name]`` sits: under its header in a header entry, otherwise under ``name``."""
+    return where.under(config[name_field]) if name_field is not None else where.child(name)
+
+
 def _restore_dict(current: dict, value: dict, where: _Where, *, keep_omitted: bool) -> dict:
     name_field = _header_entry_name(value, where)
     restored = dict(current) if keep_omitted else {}
-    # Secrets a rename may have carried off: stored under a name the update no longer sends.
-    renamed_from = {
-        name: item for name, item in current.items()
-        if name not in value and _mask(item, where.child(name)) != item
-    }
+    # Secrets a rename may have carried off: stored under a name the update no longer sends,
+    # each with the mask it was shown as.
+    stored_name_field = _header_entry_name(current, where)
+    renamed_from: dict[str, tuple[Any, Any]] = {}
+    for name, item in current.items():
+        if name not in value and name != stored_name_field:
+            shown = _mask(item, _field_place(current, stored_name_field, name, where))
+            if shown != item:
+                renamed_from[name] = (item, shown)
     for name, item in value.items():
         if name == name_field:
             restored[name] = item
-        elif name in current:
-            place = where.under(value[name_field]) if name_field is not None else where.child(name)
+            continue
+        place = _field_place(value, name_field, name, where)
+        if name in current:
             restored[name] = _restore(current[name], item, place, keep_omitted=keep_omitted)
         else:
-            # A renamed field sent back masked keeps its secret, if exactly one stored secret shows that mask.
-            shown = [old for old, secret in renamed_from.items() if _mask(secret, where.child(old)) == item]
-            restored[name] = renamed_from.pop(shown[0]) if len(shown) == 1 else item
+            restored[name] = _restore_renamed(renamed_from, item, place)
     return restored
+
+
+def _restore_renamed(renamed_from: dict[str, tuple[Any, Any]], item: Any, place: _Where) -> Any:
+    """A renamed field sent back masked keeps its secret, if exactly one stored secret was shown as that mask.
+
+    Only where the secret shows as that same mask at its new place too (a secret
+    key or header, or a URL, which is masked under any name): a rename never puts
+    a secret where it shows in clear (``routing_key`` to ``service_name``, or
+    ``X-Api-Key`` to ``Content-Type``). Otherwise the mask is saved as sent.
+    """
+    shown = [old for old, (_, mask) in renamed_from.items() if mask == item]
+    if len(shown) != 1:
+        return item
+    secret, _ = renamed_from[shown[0]]
+    if _mask(secret, place) != item:
+        return item
+    del renamed_from[shown[0]]
+    return secret
 
 
 def _restore_list(current: list | tuple, value: list, where: _Where, *, keep_omitted: bool) -> list:
