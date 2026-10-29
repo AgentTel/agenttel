@@ -4,6 +4,7 @@
     person approves ──► resolve: pending → approved in one UPDATE (only one wins)
                           └─► the owning agent's executor runs the action once
                               └─► execution_status / execution_result on the request
+                          └─► a decision row; run_logged says whether the run wrote its own
     person rejects  ──► resolve: pending → rejected; nothing runs
 
 Agents register their executor (``register_executor``) when they're added to
@@ -22,6 +23,7 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.approval import ApprovalDecision, ApprovalRequest, ApprovalStatus
 from agenttel_server.platform.audit import audit_logger
+from agenttel_server.platform.audit_facts import NOT_RUNNING_SUFFIX
 from agenttel_server.platform.notifications import inbox_severity, notification_service
 from agenttel_server.ws.events import event_bus
 
@@ -128,19 +130,19 @@ class ApprovalWorkflow:
             raise ApprovalAlreadyResolvedError(existing)
 
         logger.info("Approval %s %s by %s", request_id, request.status.value, decision.decided_by)
+        output: dict[str, object] = {"approval_id": request.id, "comment": decision.comment}
         if decision.approved:
-            request = await self._run(request)
+            request, run_logged = await self._run(request)
+            # False: the run wrote no row of its own, so this row is its only record
+            # (the activity counts read it as the run: audit_facts.stands_in_for_run).
+            output["run_logged"] = run_logged
+        output.update(execution_status=request.execution_status, execution_result=request.execution_result)
         await audit_logger.log_action(
             agent_id=request.agent_id,
             action_type=request.action_type,
             description=f"{'Approved' if decision.approved else 'Rejected'} by {decision.decided_by}: {request.description}",
             input_data=request.params,
-            output_data={
-                "approval_id": request.id,
-                "comment": decision.comment,
-                "execution_status": request.execution_status,
-                "execution_result": request.execution_result,
-            },
+            output_data=output,
             status=request.status.value,
             approved_by=decision.decided_by if decision.approved else None,
             outcome_detail=None if decision.approved else f"Rejected by {decision.decided_by}",
@@ -159,9 +161,14 @@ class ApprovalWorkflow:
         )
         return request
 
-    async def _run(self, request: ApprovalRequest) -> ApprovalRequest:
-        """Run an approved request's action through its agent and record the outcome."""
+    async def _run(self, request: ApprovalRequest) -> tuple[ApprovalRequest, bool]:
+        """Run an approved request's action through its agent and record the outcome.
+
+        Also returns whether the run wrote an audit row of its own: False when there's no
+        executor, or the executor wrote nothing (it raised, or returned without logging).
+        """
         executor = _EXECUTORS.get(request.agent_id)
+        run_logged = False
         action = AgentAction(
             id=request.action_id,
             agent_id=request.agent_id,
@@ -171,21 +178,23 @@ class ApprovalWorkflow:
             status="approved",
         )
         if executor is None:
-            outcome, result = "failed", f"{request.agent_id} isn't running, so the action wasn't carried out"
+            outcome, result = "failed", f"{request.agent_id}{NOT_RUNNING_SUFFIX}"
         else:
-            try:
-                done = await executor(action)
-                outcome = "executed" if done.status == "executed" else "failed"
-                result = done.result or ""
-            except Exception as exc:
-                logger.exception("Approved action %s (%s) failed", request.action_id, request.action_type)
-                outcome, result = "failed", f"Execution failed: {exc}"
+            with audit_logger.counting() as written:
+                try:
+                    done = await executor(action)
+                    outcome = "executed" if done.status == "executed" else "failed"
+                    result = done.result or ""
+                except Exception as exc:
+                    logger.exception("Approved action %s (%s) failed", request.action_id, request.action_type)
+                    outcome, result = "failed", f"Execution failed: {exc}"
+            run_logged = written.rows > 0
 
         executed_at = datetime.now(timezone.utc)
         await storage.record_approval_execution(request.id, outcome, result, executed_at)
         return request.model_copy(update={
             "execution_status": outcome, "execution_result": result, "executed_at": executed_at,
-        })
+        }), run_logged
 
     async def list_pending(self) -> list[ApprovalRequest]:
         return await storage.list_approvals(status="pending")
