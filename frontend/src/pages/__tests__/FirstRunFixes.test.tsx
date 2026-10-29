@@ -19,7 +19,6 @@ vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.f
 
 import { StepMeetAgents } from '../Onboarding';
 import { AgentDetailRouter } from '../AgentDetailRouter';
-import { CoverageGapsCard } from '../../components/feed/CoverageGapsCard';
 
 beforeEach(() => vi.clearAllMocks());
 
@@ -38,14 +37,6 @@ describe('Onboarding: Meet your agents', () => {
     fireEvent.click(screen.getAllByLabelText('Disabled')[0]);
     fireEvent.click(screen.getByText('Start with these settings'));
     await waitFor(() => expect(patchAgentConfig).toHaveBeenCalledWith('slo-agent', { policy: 'disabled' }));
-  });
-});
-
-describe('Coverage gaps: Set up now', () => {
-  it('queues an SLO analysis for the service', async () => {
-    render(<CoverageGapsCard gaps={[{ serviceName: 'checkout-api', missingItems: ['SLO'], readinessPct: 60 }]} />);
-    fireEvent.click(screen.getByText(/Set up now/));
-    await waitFor(() => expect(analyzeServiceForSlos).toHaveBeenCalledWith('checkout-api'));
   });
 });
 

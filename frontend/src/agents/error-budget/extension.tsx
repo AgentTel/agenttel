@@ -7,8 +7,8 @@ const ErrorBudgetAgentDetail = lazy(() =>
   import('../../pages/ErrorBudgetAgentDetail').then(m => ({ default: m.ErrorBudgetAgentDetail })),
 )
 
-function ErrorBudgetHomeCard({ agent, slos, budgets, sparklineData }: HomeAgentCardProps) {
-  return <ErrorBudgetAgentCard agent={agent} slos={slos} budgets={budgets} sparklineData={sparklineData} />
+function ErrorBudgetHomeCard({ agent, slos }: HomeAgentCardProps) {
+  return <ErrorBudgetAgentCard agent={agent} slos={slos} />
 }
 
 export const errorBudgetExtension: Partial<Extensions> = {
