@@ -197,6 +197,30 @@ export function formatWhen(iso: string | null | undefined, now: Date = new Date(
   return then.format('D MMM YYYY')
 }
 
+/**
+ * When a status began, for "since when" next to a status: "since 13:42 (47 min)",
+ * "since yesterday 09:15 (29 h)", "since 21 Oct, 14:02 (8 days)". A dash when there's
+ * no valid time.
+ */
+export function formatSince(iso: string | null | undefined, now: Date = new Date()): string {
+  if (!iso) return '—'
+  const then = dayjs(iso)
+  if (!then.isValid()) return '—'
+  const at = dayjs(now)
+  const clock = then.format('HH:mm')
+  const when = then.isSame(at, 'day')
+    ? clock
+    : then.isSame(at.subtract(1, 'day'), 'day')
+      ? `yesterday ${clock}`
+      : then.isSame(at, 'year')
+        ? `${then.format('D MMM')}, ${clock}`
+        : then.format('D MMM YYYY')
+  const minutes = Math.max(0, Math.round(at.diff(then) / 60_000))
+  const hours = Math.round(minutes / 60)
+  const ago = minutes < 60 ? `${minutes} min` : hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} days`
+  return `since ${when} (${ago})`
+}
+
 /** "4.5 days", "1 day", "18 hours", "40 minutes": how much history there is. */
 function historyAmount(ms: number): { amount: string; unit: string; days: number } {
   const hours = ms / 3_600_000

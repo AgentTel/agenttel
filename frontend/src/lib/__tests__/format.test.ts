@@ -214,6 +214,24 @@ describe('formatWhen', () => {
   })
 })
 
+describe('formatSince', () => {
+  const now = new Date(2026, 9, 29, 15, 30) // Thu 29 Oct 2026, 15:30 local
+
+  it('says when the status began, then for how long', async () => {
+    const { formatSince } = await import('../format')
+    expect(formatSince(local(2026, 10, 29, 14, 43), now)).toBe('since 14:43 (47 min)')
+    expect(formatSince(local(2026, 10, 28, 9, 15), now)).toBe('since yesterday 09:15 (30 h)')
+    expect(formatSince(local(2026, 10, 21, 14, 2), now)).toBe('since 21 Oct, 14:02 (8 days)')
+    expect(formatSince(local(2025, 10, 21, 14, 2), now)).toBe('since 21 Oct 2025 (373 days)')
+  })
+
+  it('shows a dash for no time', async () => {
+    const { formatSince } = await import('../format')
+    expect(formatSince(null, now)).toBe('—')
+    expect(formatSince('not a date', now)).toBe('—')
+  })
+})
+
 describe('formatCoverage', () => {
   const now = new Date('2026-10-29T12:00:00Z')
   const ago = (hours: number) => new Date(now.getTime() - hours * 3_600_000).toISOString()

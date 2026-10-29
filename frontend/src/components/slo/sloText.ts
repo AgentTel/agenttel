@@ -1,0 +1,168 @@
+import type { FiringBurnAlert, SloBudgetInfo, SloInfo, SloStatusCode, StatusSegment } from '@/api/client'
+import { formatBurn, formatHours, formatMs, formatPercent, formatSince, formatSloTarget, formatWhen } from '@/lib/format'
+
+/**
+ * The words on the SLO list and the SLO page (mock 3). Status comes from the API;
+ * these only name it and say why, so two screens can't disagree.
+ */
+
+export type SloKind = 'availability' | 'latency'
+
+export function sloKind(slo: Pick<SloInfo, 'slo_type'>): SloKind {
+  return slo.slo_type === 'latency' ? 'latency' : 'availability'
+}
+
+/** "POST /checkout availability": from the operation and type, never the id (audit C6). */
+export function sloTitle(slo: Pick<SloInfo, 'name' | 'operation_name' | 'service_name' | 'slo_type'>): string {
+  const op = slo.operation_name && slo.operation_name !== slo.service_name ? slo.operation_name : null
+  return op ? `${op} ${sloKind(slo)}` : slo.name
+}
+
+/** "99.90%" or "p99 under 725 ms". */
+export function sloTargetText(slo: Pick<SloInfo, 'slo_type' | 'target'>): string {
+  return sloKind(slo) === 'latency' ? `p99 under ${formatSloTarget('latency', slo.target)}` : formatSloTarget('availability', slo.target)
+}
+
+/** "99.90% availability · 30-day rolling" or "p99 under 725 ms · measured over the last hour". */
+export function sloDefinitionText(slo: Pick<SloInfo, 'slo_type' | 'target' | 'window_days'>): string {
+  return sloKind(slo) === 'latency'
+    ? `${sloTargetText(slo)} · measured over the last hour`
+    : `${sloTargetText(slo)} availability · ${slo.window_days}-day rolling`
+}
+
+/** "1 h", "30 min": an alert window's length. */
+export function windowText(hours: number): string {
+  return hours >= 1 ? `${Number(hours.toFixed(1))} h` : `${Math.round(hours * 60)} min`
+}
+
+/** "the 6 h / 30 min alert" */
+export function alertName(alert: Pick<FiringBurnAlert, 'long_window_hours' | 'short_window_minutes'>): string {
+  return `${windowText(alert.long_window_hours)} / ${windowText(alert.short_window_minutes / 60)} alert`
+}
+
+export type Budget = NonNullable<SloBudgetInfo['budget']>
+
+/** The status the API serves for this SLO, or No data while nothing is measured. */
+export function sloStatus(slo: SloInfo, budget: Budget | null | undefined): SloStatusCode {
+  return budget?.status ?? slo.budget_status ?? 'no_data'
+}
+
+/** Whole hours of history while warming up: 24 less the time left until it ends. */
+export function warmupHours(warmingUpUntil: string | null | undefined, now: Date): number | null {
+  if (!warmingUpUntil) return null
+  const left = (Date.parse(warmingUpUntil) - now.getTime()) / 3_600_000
+  if (!Number.isFinite(left)) return null
+  return Math.max(0, Math.min(24, Math.floor(24 - left)))
+}
+
+/** One line under the status pill: why it has that status. */
+export function statusDetail(
+  slo: Pick<SloInfo, 'slo_type' | 'window_days'>,
+  status: SloStatusCode,
+  budget: Budget | null | undefined,
+  now: Date,
+): string {
+  const windowDays = slo.window_days
+  if (sloKind(slo) === 'latency') {
+    if (status === 'healthy') return 'Within target'
+    if (status === 'at_risk' || status === 'breached') return 'Over target'
+    if (status === 'no_data') return 'No requests in the last hour'
+  }
+  switch (status) {
+    case 'healthy':
+      return 'No burn alerts firing'
+    case 'at_risk':
+      return budget?.firing_alert ? `${capitalise(alertName(budget.firing_alert))} firing` : 'Under 20% of the budget left'
+    case 'breached':
+      return 'Budget spent'
+    case 'warming_up': {
+      const hours = warmupHours(budget?.warming_up_until, now)
+      return hours == null ? 'Numbers shown, no warnings yet' : `${hours} of 24 h of history · no warnings yet`
+    }
+    case 'no_data':
+      return `No requests in ${windowDays} days`
+  }
+}
+
+/** "Runs out in 16 h at this rate", from the API's exhaustion_hours. */
+export function runsOutText(status: SloStatusCode, budget: Budget | null | undefined, windowDays: number): string {
+  if (!budget) return 'Runs out: nothing to project'
+  if (status === 'warming_up') return 'Runs out: too early to say'
+  if (status === 'breached' || budget.budget_remaining <= 0) return 'Runs out: already spent'
+  const hours = budget.exhaustion_hours
+  if (hours == null) return 'Runs out: not at this rate'
+  if (hours > windowDays * 24) return `Runs out: not at this rate (about ${Math.round(hours / 24)} days)`
+  return `Runs out in ${formatHours(hours)} at this rate`
+}
+
+/** The sentence under the answer row: what the status means for this SLO, in plain words. */
+export function statusSentence(
+  slo: SloInfo,
+  status: SloStatusCode,
+  budget: Budget | null | undefined,
+  now: Date,
+): string {
+  const target = formatSloTarget(sloKind(slo), slo.target)
+  const op = slo.operation_name || slo.service_name
+  if (status === 'no_data') {
+    return sloKind(slo) === 'latency'
+      ? `No data: nothing called ${op} in the last hour, so there is no p99 to measure and nothing can alert.`
+      : `No data: nothing called ${op} in the last ${slo.window_days} days, so there is nothing to measure and nothing can alert.`
+  }
+  if (status === 'warming_up') {
+    const until = budget?.warming_up_until ? ` Warnings and freezes start ${formatWhen(budget.warming_up_until, now)}.` : ''
+    return `Warming up: budgets swing on a few hours of data, so this SLO shows its numbers but raises no warnings or freezes until it has 24 h of history.${until}`
+  }
+  if (sloKind(slo) === 'latency') {
+    const p99 = formatMs(budget?.p99_ms)
+    if (status === 'healthy') {
+      return `Healthy: the last hour's p99 is ${p99}, under the ${target} target. A latency SLO is measured as the last hour's p99 against its target, so budget left, burn and runs out don't apply yet.`
+    }
+    return `${statusWord(status)}: the last hour's p99 is ${p99}, over the ${target} target.`
+  }
+  if (status === 'healthy') return 'Healthy: the SLI is above target and no burn-rate alert is firing.'
+  if (status === 'breached') {
+    return `Breached: the SLI over the ${slo.window_days}-day window is ${formatPercent(budget?.sli)}, under the ${target} target, so the error budget is spent.`
+  }
+  const alert = budget?.firing_alert
+  if (!alert) return 'At risk: under 20% of the budget is left.'
+  const since = budget?.status_since ? ` ${formatSince(budget.status_since, now)}` : ''
+  return (
+    `At risk: the ${alertName(alert)} has been firing${since}. Errors ran at ${formatBurn(alert.long_burn_rate)} the sustainable rate ` +
+    `over the last ${windowText(alert.long_window_hours)} and ${formatBurn(alert.short_burn_rate)} over the last ` +
+    `${windowText(alert.short_window_minutes / 60)}. Both are over the ${formatBurn(alert.threshold)} line.`
+  )
+}
+
+function statusWord(status: SloStatusCode): string {
+  return { healthy: 'Healthy', at_risk: 'At risk', breached: 'Breached', warming_up: 'Warming up', no_data: 'No data' }[status]
+}
+
+function capitalise(text: string): string {
+  return text.charAt(0).toUpperCase() + text.slice(1)
+}
+
+/**
+ * Hours over target in a latency SLO's window, from its status history: the
+ * hourly slices the API rated At risk or Breached, of the hours with requests.
+ */
+export function hoursOverTarget(segments: readonly StatusSegment[]): { over: number; measured: number } {
+  let over = 0
+  let measured = 0
+  for (const s of segments) {
+    if (s.status === 'no_data') continue
+    const hours = Math.round((Date.parse(s.end) - Date.parse(s.start)) / 3_600_000)
+    if (!(hours > 0)) continue
+    measured += hours
+    if (s.status === 'at_risk' || s.status === 'breached') over += hours
+  }
+  return { over, measured }
+}
+
+/** The status-history period that covers a view starting at `start`: the API serves 7, 28, 30 and 90 days. */
+export function historyPeriod(start: Date, now: Date): '7d' | '30d' | '90d' {
+  const days = (now.getTime() - start.getTime()) / 86_400_000
+  if (days <= 7) return '7d'
+  if (days <= 30) return '30d'
+  return '90d'
+}
