@@ -27,9 +27,10 @@ const variants = {
   degraded: 'bg-red-50 text-red-700 border-red-200',
   unknown: 'bg-surface-100 text-surface-600 border-surface-200',
 
-  // One status for SLOs and services, served by the API (platform/slo/status.py)
-  at_risk: 'bg-amber-50 text-amber-700 border-amber-200',
-  breached: 'bg-red-50 text-red-700 border-red-200',
+  // One status for SLOs and services, served by the API (platform/slo/status.py),
+  // in the design tokens (tokens.css) so dark mode follows
+  at_risk: 'bg-warn-soft text-warn-text border-warn-soft',
+  breached: 'bg-bad-soft text-bad-text border-bad-soft',
   warming_up: 'bg-surface-100 text-surface-600 border-surface-200',
   no_data: 'bg-surface-100 text-surface-600 border-surface-200',
   no_slo: 'bg-surface-100 text-surface-600 border-surface-200',
