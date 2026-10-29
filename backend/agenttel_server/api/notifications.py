@@ -67,9 +67,9 @@ def channel_view(channel: NotificationChannel) -> dict:
 def channel_config_error(exc: ChannelConfigError) -> JSONResponse:
     """The 422 for a channel config that can't be saved, on both channel APIs.
 
-    ``error.code`` is ``masked_secret``, ``destination_changed`` or
-    ``invalid_headers``; ``error.field`` the dotted path; ``error.message`` and
-    ``detail`` the same plain sentence.
+    ``error.code`` is ``masked_secret``, ``destination_changed``,
+    ``invalid_headers`` or ``invalid_config``; ``error.field`` the dotted path;
+    ``error.message`` and ``detail`` the same plain sentence.
     """
     message = str(exc)
     return JSONResponse(status_code=422, content={
@@ -160,9 +160,11 @@ async def get_channel(channel_id: str) -> dict:
     "exactly as config_display shows it, at the same place, keeps its stored value. Any other "
     "mask (moved, out of date, or one the edit would show) is a 422 ``masked_secret``, and "
     "keeping a stored secret while changing where the channel's dispatcher sends (a webhook's "
-    "url, Slack's webhook_url, email's smtp_host or smtp_port) is a 422 "
-    "``destination_changed``: send the full values. The 422 body is ``{data: null, error: "
-    "{code, message, field}, detail}``.",
+    "url, Slack's webhook_url, email's smtp_host or smtp_port, where a missing or null one "
+    "means localhost:587) is a 422 ``destination_changed``: send the full values. A Host or "
+    "other routing header is a 422 ``invalid_headers``; a key that isn't a plain field name, "
+    "or a config over 64 KB, 1000 values or 16 levels, a 422 ``invalid_config``. The 422 "
+    "body is ``{data: null, error: {code, message, field}, detail}``.",
 )
 async def update_channel(channel_id: str, body: UpdateChannelBody) -> dict:
     channel = await storage.get_channel(channel_id)

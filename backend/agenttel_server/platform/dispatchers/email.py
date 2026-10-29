@@ -46,9 +46,10 @@ class EmailDispatcher(BaseDispatcher):
         msg["To"] = recipient
 
         try:
+            # A missing, null or empty mail server is localhost:587, as the channel edit check assumes.
             with smtplib.SMTP(
-                config.get("smtp_host", "localhost"),
-                config.get("smtp_port", 587),
+                config.get("smtp_host") or "localhost",
+                config.get("smtp_port") or 587,
             ) as server:
                 if config.get("use_tls", True):
                     server.starttls()

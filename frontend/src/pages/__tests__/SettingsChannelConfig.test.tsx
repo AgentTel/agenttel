@@ -5,6 +5,7 @@ import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 // Settings → Notifications shows each channel's config_display: the config with
 // secrets masked (headers included), as GET /api/notifications/channels serves it.
+// A URL shows the registrable part of its host plus its last 4 characters.
 
 const { listChannels } = vi.hoisted(() => ({ listChannels: vi.fn() }));
 
@@ -61,21 +62,21 @@ describe('Settings: notification channel config', () => {
       // Different from config_display only to show which one is read.
       config: { url: 'https://alerts.example.com/hooks/not-a-real-token-9z8y' },
       config_display: {
-        url: 'alerts.example.com/…9z8y',
+        url: 'example.com/…9z8y',
         headers: { 'X-Honeycomb-Team': '…h7k2', 'Content-Type': 'application/json' },
       },
     })]);
     openNotifications();
 
-    expect(await screen.findByText('alerts.example.com/…9z8y')).toBeInTheDocument();
+    expect(await screen.findByText('example.com/…9z8y')).toBeInTheDocument();
     expect(screen.getByText('{"X-Honeycomb-Team":"…h7k2","Content-Type":"application/json"}')).toBeInTheDocument();
     expect(screen.queryByText(/not-a-real-token/)).not.toBeInTheDocument();
   });
 
   it('falls back to config from a server without config_display', async () => {
-    listChannels.mockResolvedValue([webhook({ config: { url: 'alerts.example.com/…9z8y' } })]);
+    listChannels.mockResolvedValue([webhook({ config: { url: 'example.com/…9z8y' } })]);
     openNotifications();
 
-    expect(await screen.findByText('alerts.example.com/…9z8y')).toBeInTheDocument();
+    expect(await screen.findByText('example.com/…9z8y')).toBeInTheDocument();
   });
 });

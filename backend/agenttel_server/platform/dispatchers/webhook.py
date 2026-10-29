@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 import httpx
 
 from agenttel_server.models.notification import NotificationChannel
-from agenttel_server.platform.channel_secrets import InvalidHeadersError, normalize_headers
+from agenttel_server.platform.channel_secrets import InvalidHeadersError, sendable_headers
 from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOutcome
 
 logger = logging.getLogger(__name__)
@@ -45,7 +45,8 @@ class WebhookDispatcher(BaseDispatcher):
             return DeliveryOutcome(delivered=False, problem="no_target")
 
         try:
-            headers = normalize_headers(config.get("headers"))
+            # Never a Host or other routing header from config: httpx sets Host from the url.
+            headers = sendable_headers(config.get("headers"))
         except InvalidHeadersError:
             logger.error("Webhook channel %s has headers that can't be read; not sending", channel.id)
             return DeliveryOutcome(delivered=False, problem="bad_config")

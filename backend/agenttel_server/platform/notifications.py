@@ -15,7 +15,7 @@ from agenttel_server.models.notification import (
     NotificationChannel,
     NotificationRecord,
 )
-from agenttel_server.platform.channel_secrets import display_host, mask_config, url_host
+from agenttel_server.platform.channel_secrets import mask_config, shown_host
 from agenttel_server.platform.dispatchers.base import DeliveryOutcome
 from agenttel_server.platform.dispatchers.email import EmailDispatcher
 from agenttel_server.platform.dispatchers.slack import SlackDispatcher
@@ -189,9 +189,8 @@ def _shown_recipient(channel: NotificationChannel) -> str | None:
 
 
 def _shown_host(url: Any) -> str | None:
-    """The part of a URL's host config_display shows (``hooks.slack.com``, ``example.com``)."""
-    host = url_host(url) if isinstance(url, str) else None
-    return display_host(host) if host else None
+    """The part of a URL's host config_display shows (``hooks.slack.com``, ``example.com``), or None."""
+    return shown_host(url)
 
 
 def _target_name(channel: NotificationChannel) -> str:

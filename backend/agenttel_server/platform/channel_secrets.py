@@ -7,10 +7,17 @@ recipients, the SMTP host, ...) and the values of a few headers
 URLs as the registrable part of their host plus the last 4 characters
 (``example.com/…a1b2``; a few well-known shared hosts such as
 ``hooks.slack.com`` whole), other text as its last 4 (``…a1b2``) or just ``…``.
+A mask never holds whitespace, so a form that trims text sends it back as shown.
+An object key is saved and shown only as a plain field name (``is_field_name``);
+one saved before that rule is shown masked. Header names are always shown.
 
 Headers are kept in one form. A top-level key whose name ends with ``headers``
 is saved, shown, edited and sent as a map ``{header_name: text}``; a list of
 ``[name, value]`` pairs or of ``{name, value}`` entries is turned into that map.
+A header that picks where the request lands (``Host``, ``X-Forwarded-Host``,
+``:authority``, ...) can't be saved, and the webhook drops any saved before.
+
+A config holds at most 64 KB, 1000 values and 16 levels.
 
 An edit (``apply_config_edit``) can send a mask back exactly as it was shown,
 at the same place, to keep the stored secret: the form never had the real
@@ -24,6 +31,7 @@ from __future__ import annotations
 
 import contextlib
 import ipaddress
+import json
 import re
 from collections.abc import Iterator
 from typing import Any
@@ -58,7 +66,7 @@ DISPATCHER_DESTINATIONS: dict[str, frozenset[str]] = {
     "slack": frozenset({"webhook_url"}),
     "email": frozenset({"smtp_host", "smtp_port"}),
 }
-# Where a dispatcher sends when the key is missing or null: email goes to localhost:587.
+# Where a dispatcher sends when the key is missing, null or empty: email goes to localhost:587.
 DISPATCHER_DEFAULTS: dict[str, dict[str, Any]] = {
     "email": {"smtp_host": "localhost", "smtp_port": 587},
 }
@@ -79,8 +87,28 @@ _TWO_LABEL_SUFFIXES = frozenset({
     "com.br", "com.cn", "com.hk", "com.mx", "com.sg", "com.tw", "com.tr", "com.ar",
 })
 
-# What a mask looks like: "…", "…a1b2", or "example.com/…a1b2".
-_MASK_SHAPE = re.compile(r"(?:[^\s/]+/)?…\S{0,4}")
+# Headers that pick where a request lands: the host a shared ingress, PaaS
+# router or CDN routes by, or the path a proxy rewrites to. AgentTel sends to
+# the channel's URL, so a config can't set them, nor an HTTP/2 pseudo-header
+# (``:authority``, any name starting with ``:``).
+ROUTING_HEADERS = frozenset({
+    "host", "x-forwarded-host", "x-forwarded-server", "x-original-host", "x-host", "forwarded",
+    "x-original-url", "x-rewrite-url",
+})
+
+# The largest config a channel can save, on create and edit.
+MAX_CONFIG_BYTES = 64 * 1024  # serialized as JSON
+MAX_CONFIG_VALUES = 1000  # every value at any depth: text, numbers, flags, objects and lists
+MAX_CONFIG_DEPTH = 16
+
+# What a mask looks like: "…", "…a1b2", or "example.com/…a1b2". Wider than what
+# mask_secret makes (never whitespace), so a mask an earlier build showed (a
+# tail or host with whitespace, an empty host) is still known for one.
+_MASK_SHAPE = re.compile(r"(?:[^/]*/)?….{0,4}", re.DOTALL)
+
+# A plain field name: letters, digits, _ and -, starting with a letter or _.
+_FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,31}")
+_FIELD_NAME_SEPARATORS = re.compile(r"[_-]")
 
 _SCALARS = (str, int, float, bool)
 Path = tuple[str | int, ...]
@@ -147,6 +175,31 @@ def url_host(value: str) -> str | None:
     return parts.hostname
 
 
+def is_field_name(key: object) -> bool:
+    """A key saved and shown in clear: a short plain name (``service_name``, ``checkout-api``, ``routingKey``).
+
+    Up to 32 letters, digits, ``_`` and ``-``, starting with a letter or ``_``,
+    and not shaped like a key or token: at most 4 digits, and each part between
+    ``_`` or ``-`` at most 16 characters, with at most 3 capitals when it mixes
+    them with lower case (``X-API-Key`` and ``XmlHttpRequest`` are plain names).
+    """
+    if not isinstance(key, str) or _FIELD_NAME.fullmatch(key) is None:
+        return False
+    if sum(c.isdigit() for c in key) > 4:
+        return False
+    for part in _FIELD_NAME_SEPARATORS.split(key):
+        mixed_case = not (part.islower() or part.isupper())
+        if len(part) > 16 or (mixed_case and sum(c.isupper() for c in part) > 3):
+            return False
+    return True
+
+
+def is_routing_header(name: str) -> bool:
+    """``Host``, ``X-Forwarded-Host``, ``:authority``, ...: a header that changes where a request lands."""
+    name = name.strip().lower()
+    return name in ROUTING_HEADERS or name.startswith(":")
+
+
 def display_host(host: str) -> str:
     """The part of a URL's host safe to show: ``eo1a2b3c.m.pipedream.net`` -> ``pipedream.net``.
 
@@ -181,28 +234,56 @@ def _url_with_credentials(value: str) -> bool:
     ))
 
 
+def _has_space(text: str) -> bool:
+    return any(c.isspace() for c in text)
+
+
+def shown_host(value: object) -> str | None:
+    """The part of an http(s) URL's host config_display shows, or None when it shows none.
+
+    None for text that isn't such a URL, and for a host with nothing safe to
+    show: empty, or with whitespace in it.
+    """
+    host = url_host(value) if isinstance(value, str) else None
+    shown = display_host(host) if host else ""
+    return shown if shown and not _has_space(shown) else None
+
+
+def _tail(text: str) -> str:
+    """The last 4 characters of ``text`` without trailing whitespace; none when whitespace is still among them."""
+    tail = text.rstrip()[-4:]
+    return "" if _has_space(tail) else tail
+
+
 def mask_secret(value: str) -> str:
     """``https://hooks.slack.com/services/T0/B0/xyza1b2`` -> ``hooks.slack.com/…a1b2``.
 
     A URL keeps the part of its host ``display_host`` shows; any value keeps its
     last 4 characters when it is long enough that they give little away, so a
-    person can tell two secrets apart.
+    person can tell two secrets apart. A mask never holds whitespace: a URL
+    whose host shows nothing is just ``…``, and a tail with whitespace in it is
+    left out.
     """
-    host = url_host(value)
-    if host is not None:
-        text = value.strip()
+    text = value.strip()
+    if url_host(text) is not None:
+        host = shown_host(text)
+        if host is None:
+            return MASK
         netloc = urlsplit(text).netloc
         at = text.find(netloc, text.find("//") + 2)
         rest = text[at + len(netloc):] if at >= 0 else ""  # the path, query and fragment
-        tail = rest[-4:] if len(rest.strip("/")) > 8 else ""
-        return f"{display_host(host)}/{MASK}{tail}"
-    tail = value[-4:] if len(value) >= 12 else ""
-    return f"{MASK}{tail}"
+        tail = _tail(rest) if len(rest.strip("/")) > 8 else ""
+        return f"{host}/{MASK}{tail}"
+    return f"{MASK}{_tail(text)}" if len(text) >= 12 else MASK
 
 
 def looks_like_mask(value: object) -> bool:
-    """``…``, ``…a1b2`` or ``example.com/…a1b2``: text shaped like a mask, never a real value."""
-    return isinstance(value, str) and _MASK_SHAPE.fullmatch(value) is not None
+    """``…``, ``…a1b2`` or ``example.com/…a1b2``: text shaped like a mask, never a real value.
+
+    Whitespace around the text doesn't count, and a mask an earlier build
+    showed with whitespace in it (``…---\\n``) still looks like one.
+    """
+    return isinstance(value, str) and _MASK_SHAPE.fullmatch(value.strip()) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -215,7 +296,7 @@ _HEADER_FORMS = (
 )
 
 
-def normalize_headers(value: Any, field: str = "headers") -> dict[str, str]:
+def normalize_headers(value: Any, field: str = "headers", *, saved: bool = False) -> dict[str, str]:
     """Headers as a map ``{name: text}``, from any of the forms a config may hold.
 
     A map of names to values, a list of ``[name, value]`` pairs, or a list of
@@ -223,6 +304,10 @@ def normalize_headers(value: Any, field: str = "headers") -> dict[str, str]:
     case). Numbers and flags become text. Anything else, a missing or repeated
     name (names ignore case), or a value that is a list or an object, raises
     ``InvalidHeadersError``. ``None`` is no headers.
+
+    A header that picks where the request lands (``is_routing_header``) is
+    refused too, unless ``saved``: reading headers saved before that rule, which
+    are shown masked and never sent (``sendable_headers``).
     """
     if value is None:
         return {}
@@ -242,9 +327,25 @@ def normalize_headers(value: Any, field: str = "headers") -> dict[str, str]:
             raise InvalidHeadersError(where, f"{where} needs a header name")
         if name.lower() in seen:
             raise InvalidHeadersError(where, f"{field}: {name} is given twice (header names ignore case)")
+        if not saved and is_routing_header(name):
+            reason = (
+                "AgentTel sets Host from the URL" if name.strip().lower() == "host"
+                else "this header changes where the request goes; AgentTel sends to the URL"
+            )
+            raise InvalidHeadersError(where, f"{where}: {reason}")
         seen.add(name.lower())
         headers[name] = _header_text(item, f"{field}.{name}")
     return headers
+
+
+def sendable_headers(value: Any) -> dict[str, str]:
+    """The saved headers a webhook sends: every one but those that pick where the request lands.
+
+    httpx sets Host from the URL. Raises ``InvalidHeadersError`` for headers
+    that can't be read.
+    """
+    headers = normalize_headers(value, saved=True)
+    return {name: text for name, text in headers.items() if not is_routing_header(name)}
 
 
 def _header_pair(item: Any, where: str) -> tuple[Any, Any, str]:
@@ -278,8 +379,59 @@ def _header_text(value: Any, where: str) -> str:
     raise InvalidHeadersError(where, f"{where}: a header value must be text or a number")
 
 
+_TOO_LARGE = f"config is too large: at most {MAX_CONFIG_VALUES} values and {MAX_CONFIG_BYTES // 1024} KB"
+_TOO_DEEP = f"config is nested too deeply: at most {MAX_CONFIG_DEPTH} levels"
+
+
+def check_config_size(config: Any) -> None:
+    """Raises ``ChannelConfigError`` (``invalid_config``) for a config over 1000 values, 16 levels or 64 KB.
+
+    Every value at any depth counts, objects and lists too. Checked before any
+    other work on what is sent, so a huge config is refused at once.
+    """
+    # Objects and lists to walk, each with its depth (the config itself is 1).
+    stack: list[tuple[Any, int]] = [(config, 1)] if isinstance(config, (dict, list, tuple)) else []
+    values = 0
+    while stack:
+        value, depth = stack.pop()
+        for item in value.values() if isinstance(value, dict) else value:
+            values += 1
+            if values > MAX_CONFIG_VALUES:
+                raise ChannelConfigError("config", _TOO_LARGE)
+            if isinstance(item, (dict, list, tuple)):
+                if depth + 1 > MAX_CONFIG_DEPTH:
+                    raise ChannelConfigError("config", _TOO_DEEP)
+                stack.append((item, depth + 1))
+    size = len(json.dumps(config, ensure_ascii=False, separators=(",", ":"), default=str).encode())
+    if size > MAX_CONFIG_BYTES:
+        raise ChannelConfigError("config", _TOO_LARGE)
+
+
+def _check_field_names(value: Any, path: Path) -> None:
+    """Every object key at any depth outside a headers map is a plain field name (``is_field_name``)."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if not is_field_name(key):
+                where = _field((*path, key), hide_keys=False)  # the key as sent, to the one who sent it
+                raise ChannelConfigError(
+                    where,
+                    f"{where}: a field name must be a plain name (up to 32 letters, digits, _ or -), "
+                    "not a URL, key or token",
+                )
+            if not (len(path) == 0 and is_headers_key(key)):  # header names are checked as headers
+                _check_field_names(item, (*path, key))
+    elif isinstance(value, (list, tuple)):
+        for i, item in enumerate(value):
+            _check_field_names(item, (*path, i))
+
+
 def normalize_config(config: dict[str, Any]) -> dict[str, Any]:
-    """``config`` with every headers key as a map; raises ``InvalidHeadersError``. Used on every write."""
+    """``config`` with every headers key as a map, and only plain field names. Used on every write.
+
+    Raises ``InvalidHeadersError`` for headers that can't be read or that pick
+    where the request lands, and ``ChannelConfigError`` for another key.
+    """
+    _check_field_names(config, ())
     return {
         key: normalize_headers(value, key) if is_headers_key(key) else value
         for key, value in config.items()
@@ -290,9 +442,12 @@ def new_config(config: dict[str, Any]) -> dict[str, Any]:
     """A new channel's config to save: headers as maps, and no mask in place of a value.
 
     A config copied from another channel's ``config_display`` holds masks, not
-    secrets: raises ``MaskedSecretError`` for the first one, and
-    ``InvalidHeadersError`` for headers that can't be read.
+    secrets: raises ``MaskedSecretError`` for the first one,
+    ``InvalidHeadersError`` for headers that can't be read, and
+    ``ChannelConfigError`` for a config too large or a key that isn't a plain
+    field name.
     """
+    check_config_size(config)
     config = normalize_config(config)
     for path, leaf in _leaves(config, ()):
         if looks_like_mask(leaf):
@@ -311,7 +466,7 @@ def _readable(config: dict[str, Any]) -> dict[str, Any]:
         readable[key] = value
         if is_headers_key(key):
             with contextlib.suppress(InvalidHeadersError):
-                readable[key] = normalize_headers(value, key)
+                readable[key] = normalize_headers(value, key, saved=True)
     return readable
 
 
@@ -324,7 +479,43 @@ def mask_config(config: dict[str, Any], channel_type: str | None = None) -> dict
     """A copy of a channel config safe to show: only known non-secret values in clear.
 
     ``channel_type`` decides whether ``username`` is a name (Slack) or a login.
+    An object key that isn't a plain field name (saved before only those could
+    be) is shown masked too; header names are shown.
     """
+    return _hide_keys(_mask_values(config, channel_type), ())
+
+
+def _key_shown(parent: Path, key: Any) -> bool:
+    """A plain field name, or a header name (a key straight under a top-level headers key)."""
+    if is_field_name(key):
+        return True
+    return len(parent) == 1 and isinstance(parent[0], str) and is_headers_key(parent[0])
+
+
+def _hide_keys(value: Any, path: Path) -> Any:
+    """``value`` with every key ``_key_shown`` refuses masked; a mask shown twice in one object is numbered."""
+    if isinstance(value, dict):
+        shown: dict[str, Any] = {}
+        last_number: dict[str, int] = {}  # per mask, so numbering many keys stays linear
+        for key, item in value.items():
+            name = key if _key_shown(path, key) else mask_secret(str(key))
+            if name in shown:
+                n = last_number.get(name, 1)
+                numbered = name
+                while numbered in shown:
+                    n += 1
+                    numbered = f"{name} ({n})"
+                last_number[name] = n
+                name = numbered
+            shown[name] = _hide_keys(item, (*path, key))
+        return shown
+    if isinstance(value, (list, tuple)):
+        return [_hide_keys(item, (*path, i)) for i, item in enumerate(value)]
+    return value
+
+
+def _mask_values(config: dict[str, Any], channel_type: str | None = None) -> dict[str, Any]:
+    """``mask_config`` with the stored keys kept: what an edit's masks are matched against, place by place."""
     shown: dict[str, Any] = {}
     for key, value in _readable(config).items():
         if is_headers_key(key) and isinstance(value, dict) and _is_header_map(value):
@@ -403,12 +594,15 @@ def apply_config_edit(
     ``DestinationChangedError`` when the place ``channel_type``'s dispatcher
     sends to changes and a stored secret would go with it (``None``: every
     destination name counts); ``InvalidHeadersError`` for headers that can't be
-    read.
+    read or that pick where the request lands; ``ChannelConfigError`` for a
+    config too large (what is sent, or the result) or a key that isn't a plain
+    field name.
     """
+    check_config_size(update)
     sent = {key: value for key, value in update.items() if not (partial and value is None)}
     sent = normalize_config(sent)
     current = _readable(stored)
-    shown = mask_config(current, channel_type)
+    shown = _mask_values(current, channel_type)
 
     restored_at: list[Path] = []
     sent = {key: _restore(value, (key,), current, shown, restored_at) for key, value in sent.items()}
@@ -421,7 +615,8 @@ def apply_config_edit(
         result = sent
 
     _refuse_secrets_for_new_destination(current, shown, result, set(sent), restored_at, channel_type)
-    _refuse_restored_secrets_shown(result, current, restored_at, channel_type)
+    _refuse_restored_secrets_shown(result, shown, restored_at, channel_type)
+    check_config_size(result)
     return result
 
 
@@ -509,18 +704,20 @@ def _refuse_secrets_for_new_destination(
     """When a destination changes, no stored secret is carried over: it has to be typed again.
 
     The destinations are the keys ``channel_type``'s dispatcher sends to. Null
-    and a missing key are the same: the dispatcher's default (email's
-    localhost:587), or none. A destination removed is no new destination; one
-    set again later is. Every stored secret kept, by leaving its key out or
-    sending its mask back, is carried, whatever it holds (a URL too); only the
-    new destination's own value isn't.
+    and a missing key are the same: the dispatcher's default, or none. Email's
+    dispatcher sends to localhost:587 when smtp_host or smtp_port is missing,
+    null or empty, so removing a mail server other than that is a new
+    destination. Any other destination removed is no new destination; one set
+    again later is. Every stored secret kept, by leaving its key out or sending
+    its mask back, is carried, whatever it holds (a URL too); only the new
+    destination's own value isn't. Linear in the size of the config.
     """
     destinations = DISPATCHER_DESTINATIONS.get(channel_type or "", DESTINATION_KEYS)
     defaults = DISPATCHER_DEFAULTS.get(channel_type or "", {})
 
     def where(config: dict, key: str) -> Any:
         value = config.get(key)
-        return defaults.get(key) if value is None else value
+        return (value or defaults[key]) if key in defaults else value  # as the dispatcher reads it
 
     changed = {
         key for key in (*current, *result)
@@ -529,40 +726,48 @@ def _refuse_secrets_for_new_destination(
     }
     if not changed:
         return
+    restored_under: dict[str | int, Path] = {}  # the first restored path under each top-level key
+    for path in restored_at:
+        restored_under.setdefault(path[0], path)
     for key, value in result.items():
         if key in changed and not isinstance(value, (dict, list, tuple)):
             continue  # the new destination itself, not a secret sent to it
         if key in sent_keys:  # sent: only what was restored from a mask is carried over
-            carried = [path for path in restored_at if path[0] == key]
+            carried = restored_under.get(key)
         else:  # left out: every stored secret under it is carried over
-            carried = [path for path, _ in _masked_leaves(current, shown, (key,))]
-        if carried:
-            raise DestinationChangedError(_field(carried[0]))
+            carried = next((path for path, _ in _masked_leaves(current, shown, (key,))), None)
+        if carried is not None:
+            raise DestinationChangedError(_field(carried))
 
 
 def _refuse_restored_secrets_shown(
-    result: dict, current: dict, restored_at: list[Path], channel_type: str | None,
+    result: dict, shown: dict, restored_at: list[Path], channel_type: str | None,
 ) -> None:
-    """A secret kept from its mask must still be masked after the edit.
+    """A secret kept from its mask must be shown after the edit exactly as the mask that was sent back.
 
-    Whether a value is shown can depend on what is around it (a list under a
-    known key, a headers map that can now be read): the person never saw it.
+    Whether and how a value is shown can depend on what is around it (a list
+    under a known key, a headers map that can now be read, a number read as a
+    header's text): the person never saw more than that mask.
     """
     if not restored_at:
         return
-    view = mask_config(result, channel_type)
+    view = _mask_values(result, channel_type)
     for path in restored_at:
         found, shown_now = _at(view, path)
-        if not found or shown_now == _at(current, path)[1]:
+        if not found or shown_now != _at(shown, path)[1]:
             raise MaskedSecretError(_field(path), MaskedSecretError.SHOWN)
 
 
-def _field(path: Path) -> str:
-    """``("headers", "Authorization")`` -> ``headers.Authorization``; positions as ``[0]``."""
+def _field(path: Path, *, hide_keys: bool = True) -> str:
+    """``("headers", "Authorization")`` -> ``headers.Authorization``; positions as ``[0]``.
+
+    A key config_display shows masked is named by that mask, unless ``hide_keys`` is False.
+    """
     text = ""
-    for part in path:
+    for i, part in enumerate(path):
         if isinstance(part, int):
             text += f"[{part}]"
-        else:
-            text += f".{part}" if text else str(part)
+            continue
+        name = part if not hide_keys or _key_shown(path[:i], part) else mask_secret(str(part))
+        text += f".{name}" if text else str(name)
     return text
