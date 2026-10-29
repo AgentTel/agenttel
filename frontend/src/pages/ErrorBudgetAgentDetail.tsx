@@ -124,7 +124,7 @@ function howItDecides(agent: AgentInfo) {
   return [
     {
       term: 'Deploy advice',
-      detail: `From each service’s tightest budget: safe over ${t.green} left, with care down to ${t.yellow}, fixes only down to ${t.orange}. These are the agent’s thresholds; a service can be given its own.`,
+      detail: `From each service’s tightest budget: safe over ${t.green} left, with care down to ${t.yellow}, fixes only down to ${t.orange}.`,
     },
     {
       term: 'Freezes',
