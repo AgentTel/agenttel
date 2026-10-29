@@ -214,6 +214,17 @@ async def test_a_list_refuses_ranges_it_cant_answer(client, params):
     assert (await client.get("/api/deployments", params=params)).status_code == 422
 
 
+async def test_a_list_reaches_back_the_full_90_days(client):
+    """The default end, 5 minutes ahead for a fast pipeline clock, doesn't shorten it."""
+    await _post(client, version="old", deployed_at=_iso(_ago(days=89)))
+
+    response = await client.get("/api/deployments", params={"from": "now-90d"})
+
+    assert response.status_code == 200, response.text
+    assert [d["version"] for d in response.json()["data"]] == ["old"]
+    assert (await client.get("/api/deployments", params={"from": "now-91d"})).status_code == 422
+
+
 def test_times_are_iso_8601_or_relative_to_now():
     """The list's from/to read like every time range (platform/time_range.py)."""
     now = datetime(2026, 10, 27, 12, 0, tzinfo=timezone.utc)

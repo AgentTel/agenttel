@@ -47,7 +47,8 @@ def _range(from_: str | None, to: str | None, now: datetime) -> tuple[datetime, 
         raise HTTPException(status_code=422, detail=str(exc)) from None
     if start >= end:
         raise HTTPException(status_code=422, detail="from must be before to")
-    if end - start > MAX_RANGE:
+    # Measured up to now: the minutes a fast pipeline clock adds don't count.
+    if min(end, now) - start > MAX_RANGE:
         raise HTTPException(status_code=422, detail="a range covers at most 90 days")
     return start, end
 
