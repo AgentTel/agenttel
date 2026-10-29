@@ -26,6 +26,16 @@ export function formatSloTarget(sloType: string, target: number): string {
   return `${Number(target.toFixed(2))} ms`
 }
 
+/**
+ * A target exactly as set, and no longer than it needs to be: "99.9%", "98.31%",
+ * "99.999%" for availability (from the API's 0–1 fraction), "725 ms", "0.33 ms"
+ * for latency. Unlike formatSloTarget, 99.999% never reads "100.00%".
+ */
+export function formatTarget(sloType: string, target: number): string {
+  if (sloType === 'availability') return `${Number((target * 100).toFixed(3))}%`
+  return `${Number(target.toFixed(2))} ms`
+}
+
 /** A measured SLI value (a baseline, the current SLI) in its SLO's unit: "99.93%", "0.3 ms". */
 export function formatSloValue(sloType: string, value: number): string {
   if (sloType === 'availability') return `${(value * 100).toFixed(2)}%`
