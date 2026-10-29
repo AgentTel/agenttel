@@ -393,7 +393,7 @@ function ChartsSection({ slo, status, range }: { slo: SloInfo; status: SloStatus
       <ChartCard title="p99 latency" description={`${step} buckets · target ${target}`} loading={p99.isLoading}>
         <TimeChart
           {...common}
-          label={`${sloTitle(slo)} p99 latency, ${range.label}`}
+          label={`p99 of ${sloTitle(slo)}, ${range.label}`}
           series={[{ name: 'p99', points: series, tone: warm ? 'text-3' : 'accent' }]}
           target={{ value: slo.target, label: `Target ${target}` }}
           formatValue={formatMs}
@@ -405,7 +405,7 @@ function ChartsSection({ slo, status, range }: { slo: SloInfo; status: SloStatus
       <ChartCard title="Requests" description={`${step} buckets · ${formatCount(total)} in range`} loading={rpm.isLoading}>
         <TimeChart
           {...common}
-          label={`${sloTitle(slo)} requests, ${range.label}`}
+          label={`Requests to ${sloTitle(slo)}, ${range.label}`}
           series={[{ name: 'Requests', points: requests, tone: 'text-3' }]}
           formatValue={formatCount}
           yMin={0}
@@ -429,7 +429,7 @@ function ChartsSection({ slo, status, range }: { slo: SloInfo; status: SloStatus
       <ChartCard title="Availability (SLI)" description={`${step} buckets · target ${target}`} loading={rate.isLoading}>
         <TimeChart
           {...common}
-          label={`${sloTitle(slo)} availability, ${range.label}`}
+          label={`SLI of ${sloTitle(slo)}, ${range.label}`}
           series={[{ name: 'SLI', points: sli, tone: warm ? 'text-3' : 'accent' }]}
           target={{ value: slo.target, label: `Target ${target}` }}
           formatValue={v => formatPercent(v)}
@@ -450,7 +450,7 @@ function ChartsSection({ slo, status, range }: { slo: SloInfo; status: SloStatus
       >
         <TimeChart
           {...common}
-          label={`${sloTitle(slo)} errors, ${range.label}`}
+          label={`Errors of ${sloTitle(slo)}, ${range.label}`}
           series={[{ name: 'Errors', points: errors, tone: 'text-3' }]}
           formatValue={formatCount}
           yMin={0}
