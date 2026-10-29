@@ -42,6 +42,8 @@ function thresholds(agent: AgentInfo) {
     yellow: pct(param('zone_yellow_threshold', 0.25)),
     orange: pct(orange),
     lift: pct(param('freeze_lift_threshold', orange + 0.05)),
+    /** After Not now, the agent asks again this many hours later if a freeze is still needed. */
+    reaskHours: param('freeze_reask_hours', 6),
   }
 }
 
@@ -111,7 +113,7 @@ function howItDecides(agent: AgentInfo) {
 
 function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string | null }) {
   const agentId = agent.id
-  const lift = thresholds(agent).lift
+  const { lift, reaskHours } = thresholds(agent)
   const insights = useErrorBudgetAgentInsights(agentId)
   const slos = useSlos({ refetchInterval: 30_000 })
   const services = useServices()
@@ -139,7 +141,7 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
 
   return (
     <>
-      <DeployVerdict budgets={budgets} warming={warming} slos={allSlos} queue={queue.items} lift={lift} staleSince={staleSince}>
+      <DeployVerdict budgets={budgets} warming={warming} slos={allSlos} queue={queue.items} lift={lift} reaskHours={reaskHours} staleSince={staleSince}>
         {waitingProposals > 0 && (
           <NextStep
             action={
@@ -227,6 +229,7 @@ function DeployVerdict({
   slos,
   queue,
   lift,
+  reaskHours,
   staleSince,
   children,
 }: {
@@ -235,6 +238,7 @@ function DeployVerdict({
   slos: SloInfo[]
   queue: ReturnType<typeof useDecisionQueue>['items']
   lift: string
+  reaskHours: number
   staleSince: string | null
   children?: ReactNode
 }) {
@@ -291,14 +295,24 @@ function DeployVerdict({
 
   return (
     <Verdict question="Can I deploy?" tone={ADVICE[zone].tone} headline={headline} facts={facts} detail={detail} staleSince={staleSince}>
-      <FreezeActions budget={worst} ask={freezeAsks(queue, worst.service)} lift={lift} />
+      <FreezeActions budget={worst} ask={freezeAsks(queue, worst.service)} lift={lift} reaskHours={reaskHours} />
       {children}
     </Verdict>
   )
 }
 
 /** The freeze, honestly (B12): advice the agent asks you to record; it doesn't block a pipeline. */
-function FreezeActions({ budget, ask, lift: liftAt }: { budget: ErrorBudgetServiceStatus; ask?: ApprovalItem; lift: string }) {
+function FreezeActions({
+  budget,
+  ask,
+  lift: liftAt,
+  reaskHours,
+}: {
+  budget: ErrorBudgetServiceStatus
+  ask?: ApprovalItem
+  lift: string
+  reaskHours: number
+}) {
   const actions = useDecisionActions()
   const qc = useQueryClient()
   const lift = useMutation({
@@ -320,7 +334,8 @@ function FreezeActions({ budget, ask, lift: liftAt }: { budget: ErrorBudgetServi
           Not now
         </Button>
         <span className="text-xs text-text-3">
-          The agent asked {formatWhen(ask.approval.created_at)}. A freeze is advice; it doesn&apos;t block your pipeline.
+          The agent asked {formatWhen(ask.approval.created_at)}. A freeze is advice; it doesn&apos;t block your pipeline. After Not
+          now, it asks again in {formatHours(reaskHours)} if the budget is still low.
         </span>
       </div>
     )

@@ -295,6 +295,7 @@ describe('Error Budget agent page', () => {
     renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
     const verdict = await answer()
     expect(verdict).toHaveTextContent('Hold deploys to checkout')
+    expect(verdict).toHaveTextContent('After Not now, it asks again in 6 h if the budget is still low.')
     const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
     await user.click(await within(verdict).findByRole('button', { name: 'Record freeze' }))
     await act(() => vi.advanceTimersByTimeAsync(UNDO_MS))
