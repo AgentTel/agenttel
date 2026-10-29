@@ -57,7 +57,8 @@ export function ModeChip({ mode, onClick }: { mode: AgentMode | null; onClick?: 
   const { label, title, tone } = MODE[mode]
   return (
     <Chip tone={tone} title={title} onClick={onClick}>
-      {label}
+      {/* A phone's top bar keeps the dot; the words stay for screen readers and the tooltip */}
+      <span className="max-sm:sr-only">{label}</span>
     </Chip>
   )
 }
