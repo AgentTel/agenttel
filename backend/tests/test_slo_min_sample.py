@@ -1,8 +1,9 @@
 """SLO proposals need a minimum sample; without a baseline they are provisional.
 
 Rules in agents/slo/sample.py: under MIN_PROPOSAL_SPANS spans and no baseline →
-no proposal; no baseline → confidence ≤ 0.6 and a provisional note; a baseline
-(server or SDK) → unchanged.
+no proposal; under 24 hours of data and no baseline → confidence ≤ 0.6 and the
+``provisional`` flag (not a note in the reasoning); a baseline (server or SDK) →
+unchanged.
 """
 
 from __future__ import annotations
@@ -58,7 +59,8 @@ async def test_sixty_spans_and_no_baseline_is_provisional(heuristics_only):
     assert {p["type"] for p in proposals} == {"availability", "latency"}
     for p in proposals:
         assert p["confidence"] <= PROVISIONAL_MAX_CONFIDENCE
-        assert "Provisional: under 24 hours of data" in p["reasoning"]
+        assert p["provisional"] is True
+        assert "provisional" not in p["reasoning"].lower()  # a field now, not prose
 
 
 async def test_a_server_baseline_leaves_proposals_unchanged_even_on_low_volume(heuristics_only):
@@ -69,6 +71,7 @@ async def test_a_server_baseline_leaves_proposals_unchanged_even_on_low_volume(h
     assert {p["type"] for p in proposals} == {"availability", "latency"}
     for p in proposals:
         assert p["confidence"] == HEURISTIC_CONFIDENCE
+        assert p["provisional"] is False
         assert "provisional" not in p["reasoning"].lower()
 
 
@@ -114,7 +117,8 @@ async def test_llm_sees_the_flag_and_cannot_exceed_the_cap(monkeypatch):
     llm = _FakeLLM([{
         "service": "checkout", "operation": "GET /young", "type": "availability",
         "target": 0.995, "baseline": 0.998, "headroom_pct": 0.3,
-        "reasoning": "Stable so far.", "confidence": 0.9,
+        "reasoning": "Stable so far. This target is provisional; revisit it after a day of traffic.",
+        "confidence": 0.9,
     }])
     monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda scope: llm)
 
@@ -122,7 +126,8 @@ async def test_llm_sees_the_flag_and_cannot_exceed_the_cap(monkeypatch):
 
     assert llm.sent["operations"][0]["provisional"] is True
     assert proposal["confidence"] == PROVISIONAL_MAX_CONFIDENCE
-    assert proposal["reasoning"].startswith("Stable so far. Provisional:")
+    assert proposal["provisional"] is True
+    assert proposal["reasoning"] == "Stable so far."  # the model's note is dropped: the flag says it
 
 
 # --- helpers --------------------------------------------------------------------
@@ -137,11 +142,12 @@ def test_span_sample_prefers_the_server_count(monkeypatch):
     assert span_sample({"throughput_rpm": 10.0}) == MIN_PROPOSAL_SPANS
 
 
-def test_cap_provisional_keeps_an_existing_note_and_lower_confidence():
+def test_cap_provisional_keeps_a_lower_confidence_and_drops_the_note():
     proposals = [
-        {"service": "s", "operation": "a", "confidence": 0.4, "reasoning": "Provisional until tomorrow."},
+        {"service": "s", "operation": "a", "confidence": 0.4,
+         "reasoning": "Error rate 0.12% over 99.5% of hours. Provisional until tomorrow."},
         {"service": "s", "operation": "b", "confidence": 0.9, "reasoning": "Plenty of history."},
     ]
     capped = cap_provisional(proposals, {("s", "a")})
-    assert capped[0] == proposals[0]  # already below the cap and already says so
+    assert capped[0] == {**proposals[0], "reasoning": "Error rate 0.12% over 99.5% of hours."}
     assert capped[1] == proposals[1]  # not provisional

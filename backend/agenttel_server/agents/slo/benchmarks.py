@@ -143,17 +143,41 @@ def heuristic_availability_target(
     burn budget from day one) and never above the tier's ceiling (99.99%
     critical, 99.9% standard, 99% background). In particular an error-free
     operation never gets 100%: that leaves zero error budget.
+
+    At or below 99% normal availability the 99% floor would put the target at
+    the baseline itself, burning budget at 1x by design. There the target is
+    the baseline minus its headroom, rounded down to a readable 0.5-point step
+    (a 97.89% baseline proposes 97.5%), and never below 90%.
     """
     normal_error = baseline_error_rate if baseline_error_rate is not None else error_rate
     normal_error = max(0.0, normal_error)
     normal_avail = 1.0 - normal_error
 
     headroom = compute_dynamic_headroom(normal_error, error_stddev, tier)
-    target = max(0.99, normal_avail - normal_error * headroom)
+    with_headroom = normal_avail - normal_error * headroom
 
+    if normal_avail <= LOW_AVAILABILITY:
+        return _readable_step_below(with_headroom, normal_avail), round(normal_avail, 4)
+
+    target = max(LOW_AVAILABILITY, with_headroom)
     ceiling = get_benchmark_for_tier(tier)["availability_target"]
     target = min(target, normal_avail, ceiling)
     return round(target, 4), round(normal_avail, 4)
+
+
+# At or below this normal availability, targets are rounded down to readable steps.
+LOW_AVAILABILITY = 0.99
+AVAILABILITY_STEP = 0.005  # 0.5 percentage points: 97.5%, 98%, 98.5%
+AVAILABILITY_FLOOR = 0.90  # the lowest availability target an SLO accepts
+
+
+def _readable_step_below(value: float, baseline: float) -> float:
+    """``value`` rounded down to a 0.5-point step, strictly under ``baseline``."""
+    steps = math.floor(round(value, 6) / AVAILABILITY_STEP + 1e-9)
+    target = steps * AVAILABILITY_STEP
+    if target >= baseline:
+        target -= AVAILABILITY_STEP
+    return round(max(AVAILABILITY_FLOOR, target), 4)
 
 
 def heuristic_latency_target(

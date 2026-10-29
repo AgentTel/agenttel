@@ -137,6 +137,7 @@ async def test_plain_otel_app_gets_real_error_rates_and_sane_slos(client: AsyncC
         if every:
             assert availability["baseline"] == pytest.approx(1 - 1 / every, abs=0.005)
         assert (svc, op, "latency") in proposals
-        # Minutes of data, no baseline yet: provisional.
+        # Minutes of data, no baseline yet: provisional (a flag, not a note in the reasoning).
         assert availability["confidence"] <= 0.6
-        assert "Provisional" in availability["reasoning"]
+        assert availability["provisional"] is True
+        assert "provisional" not in availability["reasoning"].lower()

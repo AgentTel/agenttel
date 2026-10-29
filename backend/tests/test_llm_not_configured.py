@@ -119,5 +119,6 @@ async def test_agents_run_on_rules_without_a_key(built, memory_telemetry_store, 
     assert llm_warnings == []
     fell_back = {r.name for r in caplog.records if "no LLM API key configured" in r.getMessage()}
     assert fell_back == {"agenttel_server.agents.slo.agent", "agenttel_server.agents.error_budget.agent"}
-    assert [a.action_type for a in slo_actions] == ["burn_rate_alert"]  # rules still act
+    # Rules still act; the first compliance report goes out at once (none was sent before).
+    assert [a.action_type for a in slo_actions] == ["burn_rate_alert", "generate_slo_report"]
     assert (await client.get("/health")).json()["llm"] == "not_configured"

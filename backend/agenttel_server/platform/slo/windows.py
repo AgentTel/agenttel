@@ -77,6 +77,12 @@ def budget_remaining(slo_window: SliCounts, target: float) -> float | None:
     return max(0.0, 1.0 - rate)
 
 
+def latency_budget_remaining(burn: float) -> float:
+    """Budget left for a latency SLO at burn ``p99 ÷ target``: all of it while the
+    p99 is within the target, then less by the overshoot (empty at twice the target)."""
+    return 1.0 if burn <= 1.0 else max(0.0, 1.0 - (burn - 1.0))
+
+
 def budget_minutes_remaining(remaining: float | None, target: float, window_days: int) -> float | None:
     """The remaining budget expressed as minutes of full outage."""
     if remaining is None:

@@ -22,7 +22,13 @@ from datetime import datetime, timedelta
 
 from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSeries
-from agenttel_server.platform.slo.windows import Counts, budget_remaining, burn_rate, without
+from agenttel_server.platform.slo.windows import (
+    Counts,
+    budget_remaining,
+    burn_rate,
+    latency_budget_remaining,
+    without,
+)
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.base import MAX_KEYS_PER_CALL
 from agenttel_server.platform.telemetry_store.series import floor_to
@@ -163,7 +169,7 @@ async def budget_series(
                 if rate is None:
                     continue
                 if slo.slo_type == SloType.LATENCY:
-                    remaining: float | None = 1.0 if rate <= 1.0 else max(0.0, 1.0 - (rate - 1.0))
+                    remaining: float | None = latency_budget_remaining(rate)
                 else:
                     lo = max(0, i + 1 - window_hours)
                     remaining = budget_remaining(
