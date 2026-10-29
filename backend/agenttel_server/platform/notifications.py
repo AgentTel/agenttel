@@ -191,6 +191,8 @@ def describe_test(channel: NotificationChannel, outcome: DeliveryOutcome) -> str
     if outcome.problem == "no_target":
         what = "webhook URL" if channel.channel_type in ("slack", "webhook") else "address"
         return f"This channel has no {what} saved"
+    if outcome.problem == "bad_config":
+        return "This channel's headers can't be read: save them again as header names and values"
     if outcome.problem == "timeout":
         return f"{who} didn't answer in time"
     if outcome.problem == "unreachable":

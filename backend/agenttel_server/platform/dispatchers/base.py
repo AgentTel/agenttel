@@ -12,7 +12,7 @@ from agenttel_server.models.notification import NotificationChannel
 
 logger = logging.getLogger(__name__)
 
-DeliveryProblem = Literal["no_target", "http", "timeout", "unreachable", "error"]
+DeliveryProblem = Literal["no_target", "bad_config", "http", "timeout", "unreachable", "error"]
 
 
 @dataclass(frozen=True)

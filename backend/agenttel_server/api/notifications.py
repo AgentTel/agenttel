@@ -19,9 +19,10 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
 from agenttel_server.platform.channel_secrets import (
-    MaskedSecretError,
+    ChannelConfigError,
+    apply_config_edit,
     mask_config,
-    merge_config_update,
+    normalize_config,
 )
 
 logger = logging.getLogger(__name__)
@@ -41,7 +42,13 @@ class CreateChannelBody(BaseModel):
 
 
 class UpdateChannelBody(BaseModel):
-    """Fields to change. Omitted config fields, and secrets sent back masked, keep their stored values."""
+    """Fields to change. ``config`` is a JSON Merge Patch of the stored config's top-level keys.
+
+    A key sent as null is removed, a key left out keeps its stored value, and a
+    key sent replaces the stored value whole (a headers map too). A secret sent
+    back exactly as config_display shows it, at the same place, keeps its stored
+    value.
+    """
 
     enabled: bool | None = None
     config: dict | None = None
@@ -100,11 +107,15 @@ async def list_channels(
     description="Configure a new notification channel (slack, email, webhook, or in_app).",
 )
 async def create_channel(body: CreateChannelBody) -> dict:
+    try:
+        config = normalize_config(body.config)
+    except ChannelConfigError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
     channel = NotificationChannel(
         id=str(ULID()),
         channel_type=body.channel_type,
         enabled=body.enabled,
-        config=body.config,
+        config=config,
     )
     await storage.save_channel(channel)
     return {"data": channel_view(channel)}
@@ -127,9 +138,12 @@ async def get_channel(channel_id: str) -> dict:
     "/channels/{channel_id}",
     response_model=NotificationChannelEnvelope,
     summary="Update a notification channel",
-    description="Turn a channel on or off, or change its config. Config fields left out, "
-    "and secrets sent back exactly as config_display shows them, keep their stored values. "
-    "A secret's mask sent under another name (a renamed field) is a 422: send the full value.",
+    description="Turn a channel on or off, or change its config. ``config`` is a JSON Merge "
+    "Patch of the top-level keys: a key sent as null is removed, a key left out keeps its "
+    "stored value, a key sent replaces it whole (a headers map too). A secret sent back "
+    "exactly as config_display shows it, at the same place, keeps its stored value. A mask "
+    "sent anywhere else is a 422, and so is keeping a stored secret while changing where the "
+    "channel sends (its URL or mail server): send the full values.",
 )
 async def update_channel(channel_id: str, body: UpdateChannelBody) -> dict:
     channel = await storage.get_channel(channel_id)
@@ -140,8 +154,8 @@ async def update_channel(channel_id: str, body: UpdateChannelBody) -> dict:
         changes["enabled"] = body.enabled
     if body.config is not None:
         try:
-            changes["config"] = merge_config_update(channel.config, body.config)
-        except MaskedSecretError as exc:
+            changes["config"] = apply_config_edit(channel.config, body.config, partial=True)
+        except ChannelConfigError as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
     if changes:
         channel = channel.model_copy(update=changes)

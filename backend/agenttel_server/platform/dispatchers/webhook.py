@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import httpx
 
 from agenttel_server.models.notification import NotificationChannel
+from agenttel_server.platform.channel_secrets import InvalidHeadersError, normalize_headers
 from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOutcome
 
 logger = logging.getLogger(__name__)
@@ -43,6 +44,12 @@ class WebhookDispatcher(BaseDispatcher):
             )
             return DeliveryOutcome(delivered=False, problem="no_target")
 
+        try:
+            headers = normalize_headers(config.get("headers"))
+        except InvalidHeadersError:
+            logger.error("Webhook channel %s has headers that can't be read; not sending", channel.id)
+            return DeliveryOutcome(delivered=False, problem="bad_config")
+
         payload = {
             "event": "notification",
             "recipient": recipient,
@@ -51,8 +58,8 @@ class WebhookDispatcher(BaseDispatcher):
             "timestamp": datetime.now(timezone.utc).isoformat(),
         }
 
-        headers: dict[str, str] = dict(config.get("headers", {}))
-        headers.setdefault("Content-Type", "application/json")
+        if not any(name.lower() == "content-type" for name in headers):
+            headers["Content-Type"] = "application/json"
 
         # HMAC-SHA256 signature when a shared secret is configured
         secret = config.get("secret")
