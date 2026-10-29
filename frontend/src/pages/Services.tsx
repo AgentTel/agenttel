@@ -1,4 +1,4 @@
-import { useState, useMemo, useEffect, useCallback } from 'react'
+import { useState, useMemo, useEffect, useCallback, type ReactNode } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useServices, useServiceDetails } from '../hooks/useServices'
 import { useHealthScores } from '../hooks/useMetrics'
@@ -21,7 +21,8 @@ import { agentType as agentTypeOf, getAgentMeta } from '../agents/meta'
 type SortDir = 'asc' | 'desc'
 type SortKey = 'name' | 'tier' | 'health' | 'status' | 'ops' | 'error_rate' | 'p99' | 'slo_compliance'
 
-export function Services() {
+/** The List/Map switch, from ServicesViews; it sits with the header's actions. */
+export function Services({ viewSwitch }: { viewSwitch?: ReactNode } = {}) {
   const navigate = useNavigate()
   const services = useServices({ refetchInterval: 15000 })
   const serviceNames = useMemo(() => (services.data ?? []).map(s => s.name), [services.data])
@@ -200,7 +201,7 @@ export function Services() {
   if (services.isError) {
     return (
       <div className="space-y-6">
-        <PageHeader title="Services" subtitle="Auto-discovered from AgentTel telemetry" />
+        <PageHeader title="Services" subtitle="Auto-discovered from AgentTel telemetry" actions={viewSwitch} />
         <div className="bg-red-50 border border-red-200 rounded-lg p-6 text-center">
           <h3 className="text-lg font-medium text-red-800 mb-2">Failed to load services</h3>
           <p className="text-sm text-red-600 mb-4">
@@ -220,7 +221,7 @@ export function Services() {
   if (services.data?.length === 0) {
     return (
       <div className="space-y-6">
-        <PageHeader title="Services" subtitle="Auto-discovered from AgentTel telemetry" />
+        <PageHeader title="Services" subtitle="Auto-discovered from AgentTel telemetry" actions={viewSwitch} />
         <EmptyState
           icon="services"
           title="No services discovered yet"
@@ -243,6 +244,8 @@ export function Services() {
         title="Services"
         subtitle="Auto-discovered from AgentTel telemetry"
         actions={
+          <div className="flex items-center gap-2">
+          {viewSwitch}
           <button
             onClick={() => {
               const rows = paginated.map(s => [
@@ -257,6 +260,7 @@ export function Services() {
           >
             <Download className="w-4 h-4" /> Export
           </button>
+          </div>
         }
       />
 

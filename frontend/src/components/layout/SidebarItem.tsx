@@ -1,5 +1,6 @@
 import { NavLink } from 'react-router-dom'
 import { Tooltip } from '../Tooltip'
+import { Count } from '@/ui/Chip'
 import { useSidebar } from './SidebarContext'
 import type { ReactNode } from 'react'
 
@@ -42,9 +43,10 @@ export function SidebarItem({ to, icon, label, end, badge, badgeColor, statusDot
           <span className="truncate flex-1">{label}</span>
           {trailing}
           {badge !== undefined && badge > 0 && (
-            <span className={`text-[10px] font-medium text-white px-1.5 py-0.5 rounded-full ${badgeColor ?? 'bg-surface-500'}`}>
-              {badge}
-            </span>
+            // Counts are blue (design system): a queue isn't an emergency
+            badgeColor
+              ? <span className={`text-[10px] font-medium text-white px-1.5 py-0.5 rounded-full ${badgeColor}`}>{badge}</span>
+              : <Count value={badge} />
           )}
         </>
       )}

@@ -1,19 +1,26 @@
 import { useQuery, useQueries } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { ServiceDetail } from '../api/client'
+import { useTimeRange } from '../contexts/TimeRangeContext'
+
+// The summaries cover the app-wide range. Keys hold its params (now-1h), not instants,
+// so a live range doesn't make a new cache entry every tick. The object can't collide
+// with a service's name in ['services', name].
 
 export function useServices(options?: { refetchInterval?: number }) {
+  const { from, to } = useTimeRange()
   return useQuery({
-    queryKey: ['services'],
-    queryFn: api.listServices,
+    queryKey: ['services', { from, to }],
+    queryFn: () => api.listServices({ from, to }),
     refetchInterval: options?.refetchInterval,
   })
 }
 
 export function useService(name: string, options?: { refetchInterval?: number }) {
+  const { from, to } = useTimeRange()
   return useQuery({
-    queryKey: ['services', name],
-    queryFn: () => api.getService(name),
+    queryKey: ['services', name, { from, to }],
+    queryFn: () => api.getService(name, { from, to }),
     enabled: !!name,
     refetchInterval: options?.refetchInterval,
   })
@@ -21,17 +28,18 @@ export function useService(name: string, options?: { refetchInterval?: number })
 
 /**
  * Batch-fetch details for multiple services in parallel using useQueries.
- * Shares the same ['services', name] cache keys as useService,
+ * Shares the same ['services', name, range] cache keys as useService,
  * so data is shared between ServiceCards and the DependencyGraph.
  */
 export function useServiceDetails(
   names: string[],
   options?: { refetchInterval?: number }
 ): { data: ServiceDetail[]; isLoading: boolean; isError: boolean } {
+  const { from, to } = useTimeRange()
   const results = useQueries({
     queries: names.map(name => ({
-      queryKey: ['services', name],
-      queryFn: () => api.getService(name),
+      queryKey: ['services', name, { from, to }],
+      queryFn: () => api.getService(name, { from, to }),
       refetchInterval: options?.refetchInterval,
     })),
   })

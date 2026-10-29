@@ -1,14 +1,22 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
-import { toast } from 'sonner'
+import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { api } from '../api/client'
+import type { AgentMode } from '@/ui/Chip'
 
 export interface LLMStatus {
   llmDisabled: boolean
   reason: string
   disabledAt: string | null
+  /** False until the config is read; a key isn't needed for an OpenAI-compatible server. */
+  configured: boolean | null
 }
 
 export interface LLMStatusContextValue extends LLMStatus {
+  /**
+   * What the top bar's mode chip shows: "rules" without an LLM, "paused" while it's
+   * paused after errors, nothing while it's on. System state is this chip, never a
+   * toast (#206).
+   */
+  mode: AgentMode | null
   refresh: () => void
 }
 
@@ -19,10 +27,8 @@ export function LLMStatusProvider({ children }: { children: ReactNode }) {
     llmDisabled: false,
     reason: '',
     disabledAt: null,
+    configured: null,
   })
-
-  // Track previous state so we only toast on transitions, not initial load
-  const prevDisabled = useRef<boolean | null>(null)
 
   const refresh = useCallback(() => {
     api.getLLMConfig()
@@ -31,10 +37,11 @@ export function LLMStatusProvider({ children }: { children: ReactNode }) {
           llmDisabled: data.llm_disabled ?? false,
           reason: data.llm_disabled_reason ?? '',
           disabledAt: data.llm_disabled_at ?? null,
+          configured: data.api_key_set || !!data.base_url,
         })
       })
       .catch(() => {
-        // Silently ignore — killswitch status unknown
+        // Status unknown: show no chip rather than a wrong one
       })
   }, [])
 
@@ -43,35 +50,6 @@ export function LLMStatusProvider({ children }: { children: ReactNode }) {
     refresh()
   }, [refresh])
 
-  // Toast on state transitions (not initial load)
-  useEffect(() => {
-    if (prevDisabled.current === null) {
-      // First render — just record state, don't toast
-      prevDisabled.current = status.llmDisabled
-      return
-    }
-
-    if (status.llmDisabled && !prevDisabled.current) {
-      // Transitioned to disabled
-      toast.warning('LLM disabled — agents using heuristic fallback', {
-        description: 'Configure a valid API key in Settings to re-enable.',
-        duration: 8000,
-        action: {
-          label: 'Settings',
-          onClick: () => { window.location.href = '/settings' },
-        },
-      })
-    } else if (!status.llmDisabled && prevDisabled.current) {
-      // Transitioned to enabled
-      toast.success('LLM re-enabled', {
-        description: 'Agents will now use AI-powered analysis.',
-        duration: 4000,
-      })
-    }
-
-    prevDisabled.current = status.llmDisabled
-  }, [status.llmDisabled])
-
   // Listen for WebSocket killswitch events
   useEffect(() => {
     const handleWsMessage = (event: Event) => {
@@ -79,17 +57,14 @@ export function LLMStatusProvider({ children }: { children: ReactNode }) {
       if (!detail) return
 
       if (detail.type === 'llm_disabled') {
-        setStatus({
+        setStatus(prev => ({
+          ...prev,
           llmDisabled: true,
           reason: detail.data?.reason ?? 'Unknown error',
           disabledAt: detail.data?.disabled_at ?? new Date().toISOString(),
-        })
+        }))
       } else if (detail.type === 'llm_enabled') {
-        setStatus({
-          llmDisabled: false,
-          reason: '',
-          disabledAt: null,
-        })
+        setStatus(prev => ({ ...prev, llmDisabled: false, reason: '', disabledAt: null }))
       }
     }
 
@@ -97,10 +72,12 @@ export function LLMStatusProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener('agenttel:ws', handleWsMessage)
   }, [])
 
-  const value = useMemo<LLMStatusContextValue>(
-    () => ({ ...status, refresh }),
-    [status, refresh],
-  )
+  const value = useMemo<LLMStatusContextValue>(() => {
+    // Without a key the agents run on rules, whatever the server says about errors: "paused"
+    // is for an LLM that was working and stopped
+    const mode: AgentMode | null = status.configured === false ? 'rules' : status.llmDisabled ? 'paused' : null
+    return { ...status, mode, refresh }
+  }, [status, refresh])
 
   return (
     <LLMStatusContext.Provider value={value}>

@@ -7,6 +7,7 @@ import { FeedbackSection } from './FeedbackSection'
 import { FirstRunSection } from './FirstRunSection'
 import { TableSection } from './TableSection'
 import { TabsSection } from './TabsSection'
+import { TimeSection } from './TimeSection'
 
 export interface GallerySection {
   /** Anchor and `?section=` value; the screenshot tests use it too. */
@@ -40,6 +41,12 @@ export const SECTIONS: GallerySection[] = [
     title: 'Status bar and time chart',
     lede: 'Sixty cells for any range, each the worst status in its slice; click one to zoom. One chart for every time series: a real time axis, gaps drawn as gaps, the unfinished bucket dashed, the target labelled, deploys as markers.',
     Component: ChartsSection,
+  },
+  {
+    id: 'time',
+    title: 'Time control',
+    lede: 'One control in the top bar for every page that has time. Presets, typed ranges (3h, 2d, Oct 20 - Oct 22), live or paused, always in the URL.',
+    Component: TimeSection,
   },
   {
     id: 'tabs',
