@@ -207,6 +207,18 @@ export function formatWhen(iso: string | null | undefined, now: Date = new Date(
   return then.format('D MMM YYYY')
 }
 
+/** A day as the heading of a dated list: "Today · Thu 29 Oct", "Yesterday · Wed 28 Oct", "Mon 26 Oct". */
+export function formatDayHeading(iso: string | null | undefined, now: Date = new Date()): string {
+  if (!iso) return '—'
+  const day = dayjs(iso)
+  if (!day.isValid()) return '—'
+  const at = dayjs(now)
+  const base = day.format(day.isSame(at, 'year') ? 'ddd D MMM' : 'ddd D MMM YYYY')
+  if (day.isSame(at, 'day')) return `Today · ${base}`
+  if (day.isSame(at.subtract(1, 'day'), 'day')) return `Yesterday · ${base}`
+  return base
+}
+
 /** "4.5 days", "1 day", "18 hours", "40 minutes": how much history there is. */
 function historyAmount(ms: number): { amount: string; unit: string; days: number } {
   const hours = ms / 3_600_000

@@ -14,6 +14,18 @@ describe('localInputToIso', () => {
   })
 })
 
+describe('formatDayHeading', () => {
+  it('names today and yesterday, then the date', async () => {
+    const { formatDayHeading } = await import('../format')
+    const now = new Date(2026, 9, 29, 15, 0)
+    expect(formatDayHeading(new Date(2026, 9, 29, 9, 5).toISOString(), now)).toBe('Today · Thu 29 Oct')
+    expect(formatDayHeading(new Date(2026, 9, 28, 23, 0).toISOString(), now)).toBe('Yesterday · Wed 28 Oct')
+    expect(formatDayHeading(new Date(2026, 9, 26, 1, 0).toISOString(), now)).toBe('Mon 26 Oct')
+    expect(formatDayHeading(new Date(2025, 9, 26, 1, 0).toISOString(), now)).toBe('Sun 26 Oct 2025')
+    expect(formatDayHeading(null, now)).toBe('—')
+  })
+})
+
 describe('formatTarget', () => {
   it('shows a target exactly as set, without trailing zeros', async () => {
     const { formatTarget } = await import('../format')
