@@ -1,0 +1,130 @@
+import { useId, useState, type ReactNode } from 'react'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import { ChevronDown } from 'lucide-react'
+import { cn } from '@/lib/utils'
+import { Button } from './Button'
+import { Tag } from './Pill'
+
+export interface DecisionAction {
+  label: string
+  onClick: () => void
+  disabled?: boolean
+}
+
+export interface DecisionLine {
+  /** What the agent proposes, in its own units: "p99 under 725 ms (now 659 ms)". */
+  content: ReactNode
+  /** A zone or status on the right, such as a "Tight" pill. */
+  aside?: ReactNode
+}
+
+export interface DecisionCardProps {
+  /** The agent asking: "SLO agent". */
+  agent: string
+  /** When it asked and when it last checked: "proposed 4 days ago · re-checked today". */
+  meta?: ReactNode
+  title: ReactNode
+  lines?: DecisionLine[]
+  /** The numbers behind the proposal, one click away. */
+  evidence?: { term: string; detail: ReactNode }[]
+  /** The one primary action. */
+  accept: DecisionAction
+  change?: DecisionAction
+  /** "Not now" choices, such as "Ask again in 7 days" and "Don't propose this again". */
+  notNow?: { label: string; onSelect: () => void }[]
+  className?: string
+}
+
+/**
+ * What an agent wants decided: the proposal, the evidence and one primary action.
+ * The same card on Home's Decide tab and the Decisions page (Q4). A decided card
+ * leaves the queue with an Undo toast; that's the list's job, not the card's.
+ */
+export function DecisionCard({ agent, meta, title, lines, evidence, accept, change, notNow, className }: DecisionCardProps) {
+  const [showEvidence, setShowEvidence] = useState(false)
+  const evidenceId = useId()
+
+  return (
+    <article className={cn('rounded-token border border-line bg-surface', className)}>
+      <div className="flex flex-wrap items-center gap-1.5 px-4 pt-3 text-xs text-text-3">
+        <Tag>{agent}</Tag>
+        {meta && <span>{meta}</span>}
+      </div>
+      <h3 className="px-4 pt-1 text-[15px] font-semibold text-text">{title}</h3>
+
+      {lines && lines.length > 0 && (
+        <div className="px-4 pt-1.5 text-[13px] text-text-2 [&_b]:font-medium [&_b]:text-text">
+          {lines.map((line, i) => (
+            <div key={i} className="flex flex-wrap items-center justify-between gap-2 border-b border-line py-1.5 last:border-b-0">
+              <span>{line.content}</span>
+              {line.aside}
+            </div>
+          ))}
+        </div>
+      )}
+
+      {evidence && showEvidence && (
+        <div id={evidenceId} className="mx-4 mt-2.5 rounded-lg bg-surface-2 px-3 py-2.5 text-[12.5px] text-text-2">
+          <dl className="m-0 grid grid-cols-[max-content_minmax(0,1fr)] gap-x-3 gap-y-1">
+            {evidence.map(e => (
+              <div key={e.term} className="contents">
+                <dt className="text-text-3">{e.term}</dt>
+                <dd className="m-0 tabular-nums">{e.detail}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      )}
+
+      <div className="flex flex-wrap items-center gap-2 px-4 py-3">
+        <Button variant="primary" onClick={accept.onClick} disabled={accept.disabled}>
+          {accept.label}
+        </Button>
+        {change && (
+          <Button onClick={change.onClick} disabled={change.disabled}>
+            {change.label}
+          </Button>
+        )}
+        {notNow && notNow.length > 0 && (
+          <DropdownMenu.Root>
+            <DropdownMenu.Trigger asChild>
+              <Button variant="ghost">
+                Not now
+                <ChevronDown size={14} aria-hidden="true" />
+              </Button>
+            </DropdownMenu.Trigger>
+            <DropdownMenu.Portal>
+              <DropdownMenu.Content
+                align="start"
+                sideOffset={4}
+                className="z-50 min-w-[180px] rounded-lg border border-line bg-surface p-1 text-[13px] text-text shadow-pop"
+              >
+                {notNow.map(o => (
+                  <DropdownMenu.Item
+                    key={o.label}
+                    onSelect={o.onSelect}
+                    className="cursor-pointer rounded-md px-2.5 py-[7px] outline-none data-[highlighted]:bg-surface-2"
+                  >
+                    {o.label}
+                  </DropdownMenu.Item>
+                ))}
+              </DropdownMenu.Content>
+            </DropdownMenu.Portal>
+          </DropdownMenu.Root>
+        )}
+        {evidence && evidence.length > 0 && (
+          <Button
+            variant="ghost"
+            size="sm"
+            className="ml-auto"
+            aria-expanded={showEvidence}
+            aria-controls={showEvidence ? evidenceId : undefined}
+            onClick={() => setShowEvidence(v => !v)}
+          >
+            Evidence
+          </Button>
+        )}
+      </div>
+    </article>
+  )
+}

@@ -3,116 +3,76 @@
 @tailwind utilities;
 
 /* ─── Theme Color Tokens ─── */
+/*
+ * The old variables now point at the design tokens (tokens.css), so every screen,
+ * rebuilt or not, takes the design system's colours in both themes. `.dark` sits on
+ * <html> with :root, so these aliases resolve to the dark tokens there too.
+ * New code uses the tokens directly (bg-surface, text-text-2, …), not these names.
+ */
 
 :root {
-  /* Surface scale (used by Tailwind surface-* utilities) */
-  --color-surface-50: #f8f9fa;
-  --color-surface-100: #f1f3f4;
-  --color-surface-200: #e8eaed;
-  --color-surface-300: #dadce0;
-  --color-surface-400: #bdc1c6;
-  --color-surface-500: #9aa0a6;
-  --color-surface-600: #80868b;
-  --color-surface-700: #5f6368;
-  --color-surface-800: #3c4043;
-  --color-surface-900: #202124;
+  /* Surface scale (Tailwind surface-*): fills, lines, then text, light to dark */
+  --color-surface-50: var(--surface-2);
+  --color-surface-100: var(--surface-2);
+  --color-surface-200: var(--line);
+  --color-surface-300: var(--line-strong);
+  --color-surface-400: var(--faint);
+  --color-surface-500: var(--text-3);
+  --color-surface-600: var(--text-3);
+  --color-surface-700: var(--text-2);
+  --color-surface-800: var(--text);
+  --color-surface-900: var(--text);
 
-  /* Surface (backgrounds, borders) */
-  --color-bg-primary: #ffffff;
-  --color-bg-secondary: #f9fafb;
-  --color-bg-tertiary: #f3f4f6;
-  --color-bg-inset: #e5e7eb;
-  --color-border-primary: #e5e7eb;
-  --color-border-secondary: #d1d5db;
+  /* Backgrounds and borders */
+  --color-bg-primary: var(--bg);
+  --color-bg-secondary: var(--bg);
+  --color-bg-tertiary: var(--surface-2);
+  --color-bg-inset: var(--line);
+  --color-border-primary: var(--line);
+  --color-border-secondary: var(--line-strong);
 
   /* Text */
-  --color-text-primary: #111827;
-  --color-text-secondary: #4b5563;
-  --color-text-tertiary: #9ca3af;
+  --color-text-primary: var(--text);
+  --color-text-secondary: var(--text-2);
+  --color-text-tertiary: var(--text-3);
 
-  /* Cards & Surfaces */
-  --color-card-bg: #ffffff;
-  --color-card-border: #e5e7eb;
-  --color-card-hover: #f9fafb;
+  /* Cards */
+  --color-card-bg: var(--surface);
+  --color-card-border: var(--line);
+  --color-card-hover: var(--surface-2);
 
   /* Sidebar */
-  --color-sidebar-bg: #ffffff;
-  --color-sidebar-border: #e5e7eb;
-  --color-sidebar-item-hover: #f3f4f6;
-  --color-sidebar-item-active-bg: #eef2ff;
-  --color-sidebar-item-active-text: #4338ca;
+  --color-sidebar-bg: var(--surface);
+  --color-sidebar-border: var(--line);
+  --color-sidebar-item-hover: var(--surface-2);
+  --color-sidebar-item-active-bg: var(--accent-soft);
+  --color-sidebar-item-active-text: var(--accent-text);
 
-  /* Code/Terminal */
+  /* Code blocks stay dark in both themes */
   --color-code-bg: #1f2937;
   --color-code-text: #d1d5db;
 
-  /* Severity */
-  --color-severity-ok: #16a34a;
-  --color-severity-warning: #d97706;
-  --color-severity-critical: #dc2626;
-  --color-severity-info: #2563eb;
+  /* Severity: the status colours (DS6) */
+  --color-severity-ok: var(--ok);
+  --color-severity-warning: var(--warn);
+  --color-severity-critical: var(--bad);
+  --color-severity-info: var(--accent);
 
   /* Layout */
   --topbar-height: 40px;
   --pulsebar-height: 48px;
 
-  /* Shadows */
-  --shadow-card: 0 1px 2px 0 rgba(60,64,67,0.3), 0 1px 3px 1px rgba(60,64,67,0.15);
-  --shadow-card-hover: 0 1px 3px 0 rgba(60,64,67,0.3), 0 4px 8px 3px rgba(60,64,67,0.15);
-  --shadow-elevated: 0 4px 8px 3px rgba(60,64,67,0.15), 0 1px 3px rgba(60,64,67,0.3);
+  /* Elevation: flat cards with a hairline, a soft lift for popovers */
+  --shadow-card: 0 1px 2px rgba(20, 23, 28, 0.04);
+  --shadow-card-hover: 0 1px 3px rgba(20, 23, 28, 0.08), 0 2px 6px rgba(20, 23, 28, 0.05);
+  --shadow-elevated: var(--shadow-pop);
 }
 
 .dark {
-  /* Surface scale — dark equivalents */
-  --color-surface-50: #1a1b2e;
-  --color-surface-100: #1e2035;
-  --color-surface-200: #2a2d45;
-  --color-surface-300: #363a52;
-  --color-surface-400: #6b7280;
-  --color-surface-500: #9ca3af;
-  --color-surface-600: #d1d5db;
-  --color-surface-700: #e5e7eb;
-  --color-surface-800: #f3f4f6;
-  --color-surface-900: #f9fafb;
-
-  --color-bg-primary: #0f1117;
-  --color-bg-secondary: #161922;
-  --color-bg-tertiary: #1e2130;
-  --color-bg-inset: #262a3a;
-  --color-border-primary: #2a2e3e;
-  --color-border-secondary: #363b50;
-
-  --color-text-primary: #e5e7eb;
-  --color-text-secondary: #9ca3af;
-  --color-text-tertiary: #6b7280;
-
-  --color-card-bg: #161922;
-  --color-card-border: #2a2e3e;
-  --color-card-hover: #1e2130;
-
-  --color-sidebar-bg: #0f1117;
-  --color-sidebar-border: #2a2e3e;
-  --color-sidebar-item-hover: #1e2130;
-  --color-sidebar-item-active-bg: #1e1b4b;
-  --color-sidebar-item-active-text: #818cf8;
-
   --color-code-bg: #0d1117;
   --color-code-text: #c9d1d9;
-
-  /* Severity */
-  --color-severity-ok: #4ade80;
-  --color-severity-warning: #fbbf24;
-  --color-severity-critical: #f87171;
-  --color-severity-info: #60a5fa;
-
-  /* Layout */
-  --topbar-height: 40px;
-  --pulsebar-height: 48px;
-
-  /* Shadows — darker, more visible on dark backgrounds */
-  --shadow-card: 0 1px 2px 0 rgba(0,0,0,0.5), 0 1px 3px 1px rgba(0,0,0,0.3);
-  --shadow-card-hover: 0 1px 3px 0 rgba(0,0,0,0.5), 0 4px 8px 3px rgba(0,0,0,0.3);
-  --shadow-elevated: 0 4px 8px 3px rgba(0,0,0,0.3), 0 1px 3px rgba(0,0,0,0.5);
+  --shadow-card: none;
+  --shadow-card-hover: 0 1px 3px rgba(0, 0, 0, 0.4);
 }
 
 /* ─── Dark Mode Severity Variants ─── */
@@ -127,11 +87,14 @@
 
 body {
   margin: 0;
-  font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+  font-family: var(--font);
   -webkit-font-smoothing: antialiased;
-  background-color: var(--color-bg-primary);
-  color: var(--color-text-primary);
+  background-color: var(--bg);
+  color: var(--text);
 }
+
+/* Numbers that line up in columns (DS2) */
+.num, td, th { font-variant-numeric: tabular-nums; }
 
 /* Sidebar content offset — reset to zero on mobile where sidebar is an overlay */
 @media (max-width: 767px) {

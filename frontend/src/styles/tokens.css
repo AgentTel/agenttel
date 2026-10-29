@@ -1,0 +1,154 @@
+/*
+ * Design tokens, from the design system page (design-system.html, decisions DS1–DS6).
+ *
+ * Semantic names only. Screens use them through Tailwind (bg-surface, text-text-2,
+ * text-ok-text, border-line, bg-accent-soft, …), never a palette shade like
+ * text-red-600: a guard test keeps raw palette classes from growing
+ * (lib/__tests__/no-raw-palette.test.ts).
+ *
+ * Dark mode is the `.dark` class ThemeContext puts on <html>. The old --color-*
+ * variables and the surface-* and primary-* scales in index.css point here, so
+ * screens not yet rebuilt take the same colours.
+ */
+
+:root {
+  /* Surfaces and lines */
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #f1f3f6;
+  --line: #e3e6eb;
+  --line-strong: #cfd4dc;
+
+  /* Text: every one passes WCAG AA (4.5:1) on --bg, --surface and --surface-2 */
+  --text: #14171c;
+  --text-2: #4a5260;
+  --text-3: #626a77;
+  --faint: #9aa1ad; /* disabled and decorative only, never body text */
+
+  /* Accent (DS1): actions, links, counts. Green, amber and red mean SLO state only. */
+  --accent: #2f5bea;
+  --accent-hover: #2149cf;
+  --accent-soft: #e8eefd;
+  --accent-text: #2449c9;
+  --on-accent: #ffffff;
+  /* A fill that carries white text in both themes (old screens' primary buttons) */
+  --accent-solid: #2f5bea;
+
+  /* The five status words (DS6): fill, soft background, and text on either */
+  --ok: #1f9d55;
+  --ok-soft: #e3f4ea;
+  --ok-text: #157a41;
+  --warn: #c27c0e;
+  --warn-soft: #fbf0dc;
+  --warn-text: #8a5a08;
+  --bad: #d23c3c;
+  --bad-soft: #fbe5e5;
+  --bad-text: #b42c2c;
+  --wu: #7686a6;
+  --wu-soft: #eceff5;
+  --wu-text: #4f5d7a;
+  --nodata: #c9ced6;
+  --hatch: #eef0f3;
+
+  --tip: #14171c;
+  --tip-text: #ffffff;
+  --shadow-pop: 0 8px 24px rgba(20, 23, 28, 0.12), 0 1px 2px rgba(20, 23, 28, 0.06);
+
+  /* Type (DS2): the system font, with tabular figures where numbers line up */
+  --font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  /* Shape and density (DS5): one density, no toggle */
+  --r-sm: 6px;
+  --r: 10px;
+  --row-h: 38px;
+  --control-h: 32px;
+
+  /*
+   * The old primary-* scale, as RGB channels so Tailwind's opacity modifiers
+   * (bg-primary-500/10) keep working. Fills and text are separate ramps because
+   * dark mode needs dark fills under white text but light text on dark surfaces.
+   */
+  --p-fill-50: 238 242 254;
+  --p-fill-100: 225 232 252;
+  --p-fill-200: 198 211 250;
+  --p-fill-300: 159 180 246;
+  --p-fill-400: 109 139 240;
+  --p-fill-500: 74 111 236;
+  --p-fill-600: 47 91 234;
+  --p-fill-700: 36 73 201;
+  --p-fill-800: 30 60 163;
+  --p-fill-900: 26 50 128;
+  --p-text-50: 238 242 254;
+  --p-text-100: 225 232 252;
+  --p-text-200: 198 211 250;
+  --p-text-300: 159 180 246;
+  --p-text-400: 109 139 240;
+  --p-text-500: 74 111 236;
+  --p-text-600: 47 91 234;
+  --p-text-700: 36 73 201;
+  --p-text-800: 30 60 163;
+  --p-text-900: 26 50 128;
+}
+
+.dark {
+  --bg: #0f1115;
+  --surface: #171a20;
+  --surface-2: #1d2128;
+  --line: #2a2f38;
+  --line-strong: #3a404b;
+
+  --text: #e8eaee;
+  --text-2: #b4bac5;
+  --text-3: #959dab;
+  --faint: #5f6672;
+
+  --accent: #7c9bff;
+  --accent-hover: #9bb2ff;
+  --accent-soft: #1d2640;
+  --accent-text: #9bb2ff;
+  --on-accent: #0f1115;
+  --accent-solid: #3b5fdc;
+
+  --ok: #3cc47c;
+  --ok-soft: #12291d;
+  --ok-text: #5fd394;
+  --warn: #e9a83a;
+  --warn-soft: #2c2312;
+  --warn-text: #f0b95c;
+  --bad: #f06a6a;
+  --bad-soft: #301617;
+  --bad-text: #f58a8a;
+  --wu: #8d9bbb;
+  --wu-soft: #1e2330;
+  --wu-text: #a9b5d1;
+  --nodata: #3a404b;
+  --hatch: #1f232a;
+
+  --tip: #e8eaee;
+  --tip-text: #0f1115;
+  --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.4);
+
+  /* Dark tints for the light steps, solid blues under white text for 500–700 */
+  --p-fill-50: 22 29 51;
+  --p-fill-100: 29 38 64;
+  --p-fill-200: 38 52 92;
+  --p-fill-300: 52 71 138;
+  --p-fill-400: 74 100 196;
+  --p-fill-500: 63 99 227;
+  --p-fill-600: 59 95 220;
+  --p-fill-700: 51 84 199;
+  --p-fill-800: 34 48 90;
+  --p-fill-900: 26 35 64;
+  /* Light blues that read on dark surfaces */
+  --p-text-50: 232 238 255;
+  --p-text-100: 219 228 255;
+  --p-text-200: 194 209 255;
+  --p-text-300: 168 189 255;
+  --p-text-400: 138 165 255;
+  --p-text-500: 138 165 255;
+  --p-text-600: 155 178 255;
+  --p-text-700: 155 178 255;
+  --p-text-800: 180 198 255;
+  --p-text-900: 201 214 255;
+}
