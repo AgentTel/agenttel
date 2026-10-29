@@ -18,7 +18,11 @@ from agenttel_server.auth.models import UserResponse
 from agenttel_server.data.storage import storage
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
-from agenttel_server.platform.channel_secrets import mask_config, merge_config_update
+from agenttel_server.platform.channel_secrets import (
+    MaskedSecretError,
+    mask_config,
+    merge_config_update,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -124,7 +128,8 @@ async def get_channel(channel_id: str) -> dict:
     response_model=NotificationChannelEnvelope,
     summary="Update a notification channel",
     description="Turn a channel on or off, or change its config. Config fields left out, "
-    "and secrets sent back exactly as config_display shows them, keep their stored values.",
+    "and secrets sent back exactly as config_display shows them, keep their stored values. "
+    "A secret's mask sent under another name (a renamed field) is a 422: send the full value.",
 )
 async def update_channel(channel_id: str, body: UpdateChannelBody) -> dict:
     channel = await storage.get_channel(channel_id)
@@ -134,7 +139,10 @@ async def update_channel(channel_id: str, body: UpdateChannelBody) -> dict:
     if body.enabled is not None:
         changes["enabled"] = body.enabled
     if body.config is not None:
-        changes["config"] = merge_config_update(channel.config, body.config)
+        try:
+            changes["config"] = merge_config_update(channel.config, body.config)
+        except MaskedSecretError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
     if changes:
         channel = channel.model_copy(update=changes)
         await storage.save_channel(channel)

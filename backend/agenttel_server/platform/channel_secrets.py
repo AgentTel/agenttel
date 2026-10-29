@@ -14,6 +14,7 @@ visible, the values are masked.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from dataclasses import dataclass
 from typing import Any
 from urllib.parse import urlsplit
@@ -153,24 +154,71 @@ def _mask_item(item: Any, where: _Where) -> Any:
     return _mask(item, where)
 
 
+class MaskedSecretError(ValueError):
+    """An edit sent a secret's mask under a name the secret wasn't saved under.
+
+    A mask is kept only at its own place: moving it would put the secret wherever
+    the edit says, and some places show their value in clear. The person has to
+    type the full value under the new name.
+    """
+
+    def __init__(self, field: str) -> None:
+        super().__init__(f"Enter the full value for {field}: a saved secret stays under the name it was saved with")
+        self.field = field
+
+
 def merge_config_update(stored: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:
     """The config to save when an edit sends ``update`` over ``stored``.
 
     A field the update omits keeps its stored value, and a secret sent back
-    exactly as it was shown (its mask) keeps the stored secret: the form never
-    had the real value. Anything else replaces the stored value.
+    exactly as it was shown (its mask), at the same place, keeps the stored
+    secret: the form never had the real value. Anything else replaces the stored
+    value. A mask sent anywhere else raises ``MaskedSecretError``.
     """
-    return _restore(stored, update, _Where(), keep_omitted=True)
+    return _refuse_moved_masks(stored, _restore(stored, update, _Where(), keep_omitted=True))
 
 
 def restore_masked_secrets(stored: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:
     """The config to save when an edit sends the whole config: ``update`` replaces ``stored``.
 
-    A field the update leaves out is removed, and a renamed one is renamed; only
-    a secret sent back exactly as it was shown (its mask) keeps the stored secret,
-    under whatever name it is sent, as long as that name masks it the same way.
+    A field the update leaves out is removed; a secret sent back exactly as it
+    was shown (its mask), at the same place, keeps the stored secret. A mask sent
+    anywhere else (a renamed field) raises ``MaskedSecretError``.
     """
-    return _restore(stored, update, _Where(), keep_omitted=False)
+    return _refuse_moved_masks(stored, _restore(stored, update, _Where(), keep_omitted=False))
+
+
+def _refuse_moved_masks(stored: dict[str, Any], saved: dict[str, Any]) -> dict[str, Any]:
+    """``saved``, unless a mask of a stored secret is still in it (it wasn't sent back at its place)."""
+    masks = set(_shown_masks(stored, mask_config(stored)))
+    for field, value in _leaves(saved, ""):
+        if value in masks:
+            raise MaskedSecretError(field)
+    return saved
+
+
+def _shown_masks(stored: Any, shown: Any) -> Iterator[str]:
+    """Each mask a secret in ``stored`` is shown as (``shown`` is ``mask_config(stored)``)."""
+    if isinstance(stored, dict) and isinstance(shown, dict):
+        for name, item in stored.items():
+            yield from _shown_masks(item, shown.get(name))
+    elif isinstance(stored, (list, tuple)) and isinstance(shown, list):
+        for item, shown_item in zip(stored, shown):
+            yield from _shown_masks(item, shown_item)
+    elif isinstance(shown, str) and shown != stored:
+        yield shown
+
+
+def _leaves(value: Any, path: str) -> Iterator[tuple[str, Any]]:
+    """Every scalar in a config with its path (``headers.X-Api-Key``, ``extra_headers[0][1]``)."""
+    if isinstance(value, dict):
+        for name, item in value.items():
+            yield from _leaves(item, f"{path}.{name}" if path else str(name))
+    elif isinstance(value, (list, tuple)):
+        for i, item in enumerate(value):
+            yield from _leaves(item, f"{path}[{i}]")
+    else:
+        yield path, value
 
 
 def _restore(current: Any, value: Any, where: _Where, *, keep_omitted: bool) -> Any:
@@ -192,43 +240,13 @@ def _field_place(config: dict, name_field: str | None, name: str, where: _Where)
 def _restore_dict(current: dict, value: dict, where: _Where, *, keep_omitted: bool) -> dict:
     name_field = _header_entry_name(value, where)
     restored = dict(current) if keep_omitted else {}
-    # Secrets a rename may have carried off: stored under a name the update no longer sends,
-    # each with the mask it was shown as.
-    stored_name_field = _header_entry_name(current, where)
-    renamed_from: dict[str, tuple[Any, Any]] = {}
-    for name, item in current.items():
-        if name not in value and name != stored_name_field:
-            shown = _mask(item, _field_place(current, stored_name_field, name, where))
-            if shown != item:
-                renamed_from[name] = (item, shown)
     for name, item in value.items():
-        if name == name_field:
+        if name == name_field or name not in current:
             restored[name] = item
-            continue
-        place = _field_place(value, name_field, name, where)
-        if name in current:
-            restored[name] = _restore(current[name], item, place, keep_omitted=keep_omitted)
         else:
-            restored[name] = _restore_renamed(renamed_from, item, place)
+            place = _field_place(value, name_field, name, where)
+            restored[name] = _restore(current[name], item, place, keep_omitted=keep_omitted)
     return restored
-
-
-def _restore_renamed(renamed_from: dict[str, tuple[Any, Any]], item: Any, place: _Where) -> Any:
-    """A renamed field sent back masked keeps its secret, if exactly one stored secret was shown as that mask.
-
-    Only where the secret shows as that same mask at its new place too (a secret
-    key or header, or a URL, which is masked under any name): a rename never puts
-    a secret where it shows in clear (``routing_key`` to ``service_name``, or
-    ``X-Api-Key`` to ``Content-Type``). Otherwise the mask is saved as sent.
-    """
-    shown = [old for old, (_, mask) in renamed_from.items() if mask == item]
-    if len(shown) != 1:
-        return item
-    secret, _ = renamed_from[shown[0]]
-    if _mask(secret, place) != item:
-        return item
-    del renamed_from[shown[0]]
-    return secret
 
 
 def _restore_list(current: list | tuple, value: list, where: _Where, *, keep_omitted: bool) -> list:
