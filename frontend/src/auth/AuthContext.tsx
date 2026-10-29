@@ -17,6 +17,10 @@ export interface AuthContextValue {
   isAuthenticated: boolean
   authEnabled: boolean | null  // null = still loading
   signupEnabled: boolean  // public sign-up (off on self-hosted installs)
+  /** The public read-only demo (#242): every write is refused, and actions explain why. */
+  readOnlyDemo: boolean
+  /** Where "Run it yourself in 5 minutes" goes; null for the default. */
+  quickstartUrl: string | null
   login: (username: string, password: string) => Promise<void>
   signup: (name: string, email: string, password: string, company: string) => Promise<{ isNewSignup: boolean }>
   logout: () => void
@@ -70,6 +74,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   })
   const [authEnabled, setAuthEnabled] = useState<boolean | null>(null)
   const [signupEnabled, setSignupEnabled] = useState(false)
+  const [readOnlyDemo, setReadOnlyDemo] = useState(false)
+  const [quickstartUrl, setQuickstartUrl] = useState<string | null>(null)
   const [needsOnboarding, setNeedsOnboarding] = useState(false)
 
   const user = useMemo(() => (token ? decodeJwtPayload(token) : null), [token])
@@ -84,6 +90,8 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!cancelled) {
           setAuthEnabled(body.data?.auth_enabled ?? false)
           setSignupEnabled(body.data?.signup_enabled ?? false)
+          setReadOnlyDemo(body.data?.read_only_demo ?? false)
+          setQuickstartUrl(body.data?.quickstart_url ?? null)
         }
       })
       .catch(() => {
@@ -156,12 +164,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     isAuthenticated,
     authEnabled,
     signupEnabled,
+    readOnlyDemo,
+    quickstartUrl,
     login,
     signup,
     logout,
     needsOnboarding,
     completeOnboarding,
-  }), [user, token, isAuthenticated, authEnabled, signupEnabled, login, signup, logout, needsOnboarding, completeOnboarding])
+  }), [user, token, isAuthenticated, authEnabled, signupEnabled, readOnlyDemo, quickstartUrl, login, signup, logout, needsOnboarding, completeOnboarding])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

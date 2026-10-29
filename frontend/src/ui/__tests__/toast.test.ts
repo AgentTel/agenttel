@@ -6,7 +6,7 @@ const sonner = vi.hoisted(() => {
 })
 vi.mock('sonner', () => sonner)
 
-import { toastDone, toastFailed } from '../toast'
+import { toastDone, toastFailed, toastRefused } from '../toast'
 
 describe('toasts', () => {
   beforeEach(() => vi.clearAllMocks())
@@ -30,5 +30,14 @@ describe('toasts', () => {
   it('reports a failure with what to try', () => {
     toastFailed("Couldn't accept the SLOs", 'Try again.')
     expect(sonner.toast.error).toHaveBeenCalledWith("Couldn't accept the SLOs", { description: 'Try again.' })
+  })
+
+  it('explains a refused write in plain words', () => {
+    toastRefused('read_only_demo', 'This is a read-only demo')
+    expect(sonner.toast.error).toHaveBeenCalledWith("That isn't available in the live demo", {
+      description: 'This is a read-only demo. Run AgentTel yourself to try it.',
+    })
+    toastRefused('forbidden_role', 'Requires role: operator, admin')
+    expect(sonner.toast.error).toHaveBeenLastCalledWith("You can't change this", { description: 'Requires role: operator, admin' })
   })
 })

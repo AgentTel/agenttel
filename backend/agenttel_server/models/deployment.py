@@ -1,35 +1,45 @@
-"""Deployment event models for CI/CD correlation."""
+"""Deploys and deploy freezes."""
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime
+from enum import Enum
+from typing import Annotated
 
-from pydantic import BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, StringConstraints
+
+# A service name or version as a caller sends it: trimmed, not empty.
+_Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
+
+
+class DeploymentSource(str, Enum):
+    """How a deploy was recorded."""
+
+    API = "api"  # POST /api/deployments (a CI/CD pipeline or a person)
+    DETECTED = "detected"  # a span's service.version the service hadn't run before
+    LOG = "log"  # an AgentTel deploy log (agenttel.deployment.info) naming a new version
 
 
 class Deployment(BaseModel):
-    """A deployment event for correlating incidents with code changes."""
+    """A deploy of one version of a service: what the agents correlate burn with."""
 
-    id: str
-    service_name: str
+    id: str  # ULID
+    service: str
     version: str
-    deployed_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
-    deployed_by: str = "ci/cd"  # "ci/cd", username, or "agent"
-    commit_sha: str | None = None
-    description: str | None = None
-    rollback_of: str | None = None  # ID of deployment this rolled back
-    tenant_id: str = "default"
+    previous_version: str | None = None  # the version it replaced, when known
+    environment: str | None = None
+    deployed_at: datetime
+    source: DeploymentSource
 
 
 class DeploymentCreate(BaseModel):
-    """Request body for creating a deployment event."""
+    """Body of POST /api/deployments."""
 
-    service_name: str
-    version: str
-    deployed_by: str = "ci/cd"
-    commit_sha: str | None = None
-    description: str | None = None
-    rollback_of: str | None = None
+    service: _Name
+    version: _Name
+    environment: _Name | None = None
+    # With a timezone, like other times the API takes; defaults to now.
+    deployed_at: AwareDatetime | None = None
 
 
 class DeployFreeze(BaseModel):

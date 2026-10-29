@@ -8,7 +8,6 @@ import { ChatPanelWrapper } from './components/ChatPanelWrapper'
 import { AuthProvider } from './auth/AuthContext'
 import { useAuth } from './auth/useAuth'
 import { SidebarProvider, Sidebar, TopBar, useSidebar, PageTitleProvider } from './components/layout'
-// LLMDisabledBanner removed — LLM status now shown as toast (bottom-right)
 import { ThemeProvider } from './contexts/ThemeContext'
 import { TimeRangeProvider } from './contexts/TimeRangeContext'
 import { PreferencesProvider } from './contexts/PreferencesContext'
@@ -16,25 +15,24 @@ import { ChatPanelProvider } from './contexts/ChatPanelContext'
 import { LLMStatusProvider } from './contexts/LLMStatusContext'
 import { FeedProvider } from './contexts/FeedContext'
 import { extensions } from '@extensions'
+import { Banner } from '@/ui/Banner'
+import { DEFAULT_QUICKSTART_URL, WriteAccessProvider } from '@/ui/WriteAccess'
 
 const AgentHome = lazy(() => import('./pages/AgentHome').then(m => ({ default: m.AgentHome })))
 const Approvals = lazy(() => import('./pages/Approvals').then(m => ({ default: m.Approvals })))
 const Slos = lazy(() => import('./pages/Slos').then(m => ({ default: m.Slos })))
-const DataSources = lazy(() => import('./pages/DataSources').then(m => ({ default: m.DataSources })))
 const SettingsPage = lazy(() => import('./pages/Settings').then(m => ({ default: m.Settings })))
 const AgentDetail = lazy(() => import('./pages/AgentDetailRouter').then(m => ({ default: m.AgentDetailRouter })))
 const NotFound = lazy(() => import('./pages/NotFound').then(m => ({ default: m.NotFound })))
 const Login = lazy(() => import('./pages/Login').then(m => ({ default: m.Login })))
 const Signup = lazy(() => import('./pages/Signup').then(m => ({ default: m.Signup })))
 const Onboarding = lazy(() => import('./pages/Onboarding').then(m => ({ default: m.Onboarding })))
-const LlmUsage = lazy(() => import('./pages/LlmUsage').then(m => ({ default: m.LlmUsage })))
 const Traces = lazy(() => import('./pages/Traces').then(m => ({ default: m.Traces })))
 const TraceDetail = lazy(() => import('./pages/TraceDetail').then(m => ({ default: m.TraceDetail })))
-const Services = lazy(() => import('./pages/Services').then(m => ({ default: m.Services })))
+const ServicesViews = lazy(() => import('./pages/ServicesViews').then(m => ({ default: m.ServicesViews })))
 const ServiceDetail = lazy(() => import('./pages/ServiceDetail').then(m => ({ default: m.ServiceDetail })))
 const SloDetail = lazy(() => import('./pages/SloDetail').then(m => ({ default: m.SloDetail })))
 const ReliabilityReport = lazy(() => import('./pages/ReliabilityReport').then(m => ({ default: m.ReliabilityReport })))
-const Topology = lazy(() => import('./pages/Topology').then(m => ({ default: m.Topology })))
 const Notifications = lazy(() => import('./pages/Notifications').then(m => ({ default: m.Notifications })))
 // The component gallery is for development only: production builds drop it.
 const UiGallery = import.meta.env.DEV ? lazy(() => import('./ui/gallery/Gallery').then(m => ({ default: m.Gallery }))) : null
@@ -110,7 +108,9 @@ function AppRoutes() {
 }
 
 function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boolean; username?: string }) {
+  const { readOnlyDemo, quickstartUrl, user } = useAuth()
   return (
+    <WriteAccessProvider readOnlyDemo={readOnlyDemo} role={user?.role ?? null} quickstartUrl={quickstartUrl}>
     <LLMStatusProvider>
       <SidebarProvider>
         <PageTitleProvider>
@@ -123,6 +123,7 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
 
               <ContentArea>
               <main className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
+                {readOnlyDemo && <DemoBanner quickstartUrl={quickstartUrl ?? DEFAULT_QUICKSTART_URL} />}
                 <ErrorBoundary>
                   <Suspense fallback={<PageLoader />}>
                     <Routes>
@@ -130,19 +131,23 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
                       <Route path="/dashboard" element={<Navigate to="/" replace />} />
                       <Route path="/feed" element={<Navigate to="/" replace />} />
                       <Route path="/report" element={<ReliabilityReport />} />
-                      <Route path="/services" element={<Services />} />
+                      <Route path="/services" element={<ServicesViews />} />
                       <Route path="/services/:serviceName" element={<ServiceDetail />} />
                       <Route path="/slos" element={<Slos />} />
                       <Route path="/slos/:sloId" element={<SloDetail />} />
-                      <Route path="/approvals" element={<Approvals />} />
-                      <Route path="/topology" element={<Topology />} />
-                      <Route path="/settings" element={<SettingsPage />} />
+                      <Route path="/decisions" element={<Approvals />} />
+                      <Route path="/settings" element={<Navigate to="/settings/general" replace />} />
+                      <Route path="/settings/:section" element={<SettingsPage />} />
                       <Route path="/agents/:agentId" element={<AgentDetail />} />
                       <Route path="/traces" element={<Traces />} />
                       <Route path="/traces/:traceId" element={<TraceDetail />} />
-                      <Route path="/data-sources" element={<DataSources />} />
-                      <Route path="/llm-usage" element={<LlmUsage />} />
                       <Route path="/notifications" element={<Notifications />} />
+                      {/* Old places, kept for bookmarks: Approvals is Decisions (DS4), Topology is the
+                          Services map (DS3), and Settings has a URL per section (mock 6) */}
+                      <Route path="/approvals" element={<Navigate to="/decisions" replace />} />
+                      <Route path="/topology" element={<Navigate to="/services?view=map" replace />} />
+                      <Route path="/data-sources" element={<Navigate to="/settings/connect" replace />} />
+                      <Route path="/llm-usage" element={<Navigate to="/settings/usage" replace />} />
                       {extensions.routes.map(route => (
                         <Route key={route.path} path={route.path} element={route.element} />
                       ))}
@@ -157,6 +162,19 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
         </PageTitleProvider>
       </SidebarProvider>
     </LLMStatusProvider>
+    </WriteAccessProvider>
+  )
+}
+
+/** The live demo says what it is on every page (#242), with the way to run it yourself. */
+function DemoBanner({ quickstartUrl }: { quickstartUrl: string }) {
+  return (
+    <Banner tone="info" title="Live demo." className="mb-4">
+      Read-only, with sample traffic and no LLM key; the data resets every night.{' '}
+      <a href={quickstartUrl} target="_blank" rel="noreferrer" className="font-medium text-accent-text hover:underline">
+        Run it yourself in 5 minutes →
+      </a>
+    </Banner>
   )
 }
 

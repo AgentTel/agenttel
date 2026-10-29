@@ -9,6 +9,7 @@ from agenttel_server.platform.storage.repositories.correction_windows import (
     CorrectionWindowRepository,
 )
 from agenttel_server.platform.storage.repositories.deploy_freezes import DeployFreezeRepository
+from agenttel_server.platform.storage.repositories.deployments import DeploymentRepository
 from agenttel_server.platform.storage.repositories.health import HealthRepository
 from agenttel_server.platform.storage.repositories.incidents import IncidentRepository
 from agenttel_server.platform.storage.repositories.ingest_usage import IngestUsageRepository
@@ -26,6 +27,7 @@ __all__ = [
     "AuditRepository",
     "CorrectionWindowRepository",
     "DeployFreezeRepository",
+    "DeploymentRepository",
     "HealthRepository",
     "IncidentRepository",
     "IngestUsageRepository",
