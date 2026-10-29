@@ -4,8 +4,9 @@ Deny by default. A channel's config is shown in clear only where it is known to
 hold no secret: a few top-level keys (``CLEAR_KEYS``: the Slack channel, email
 recipients, the SMTP host, ...) and the values of a few headers
 (``SAFE_HEADERS``). Every other value, at any depth and of any type, is masked:
-URLs as host plus the last 4 characters (``hooks.slack.com/…a1b2``), other text
-as its last 4 (``…a1b2``) or just ``…``.
+URLs as the registrable part of their host plus the last 4 characters
+(``example.com/…a1b2``; a few well-known shared hosts such as
+``hooks.slack.com`` whole), other text as its last 4 (``…a1b2``) or just ``…``.
 
 Headers are kept in one form. A top-level key whose name ends with ``headers``
 is saved, shown, edited and sent as a map ``{header_name: text}``; a list of
@@ -13,14 +14,17 @@ is saved, shown, edited and sent as a map ``{header_name: text}``; a list of
 
 An edit (``apply_config_edit``) can send a mask back exactly as it was shown,
 at the same place, to keep the stored secret: the form never had the real
-value. A mask is never restored anywhere else, a copied mask is refused, and
-when a destination (a URL or the mail server) changes, every stored secret has
+value. A mask is never restored anywhere else, never where the edit would show
+it, and never saved as a value: a copied or out-of-date mask is refused. When
+the place the channel's dispatcher sends to changes, every stored secret has
 to be typed again so it can't be sent somewhere new.
 """
 
 from __future__ import annotations
 
 import contextlib
+import ipaddress
+import re
 from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlsplit
@@ -30,6 +34,9 @@ MASK = "…"
 # Top-level keys whose values hold no secret, from the dispatchers and the
 # channel forms. Shown in clear when the value is text, a number, a flag or a
 # list of those, unless it is a URL (a URL can carry a credential).
+# ``username`` is in clear only for Slack (the bot's name) or when it is an
+# email address: for email it is the SMTP login, which some providers make the
+# API token.
 CLEAR_KEYS = frozenset({
     # Slack
     "channel", "channel_name", "username", "icon_emoji",
@@ -44,16 +51,45 @@ CLEAR_KEYS = frozenset({
 # secret: a receiver can take its credential in any header it likes.
 SAFE_HEADERS = frozenset({"content-type", "accept", "user-agent"})
 
-# Top-level keys naming where a channel sends. Any top-level key holding an
-# http(s) URL is one too.
+# Where each channel type's dispatcher sends: the only keys whose change sends
+# the stored secrets somewhere new.
+DISPATCHER_DESTINATIONS: dict[str, frozenset[str]] = {
+    "webhook": frozenset({"url"}),
+    "slack": frozenset({"webhook_url"}),
+    "email": frozenset({"smtp_host", "smtp_port"}),
+}
+# Where a dispatcher sends when the key is missing or null: email goes to localhost:587.
+DISPATCHER_DEFAULTS: dict[str, dict[str, Any]] = {
+    "email": {"smtp_host": "localhost", "smtp_port": 587},
+}
+# For any other channel type: every name a destination goes by.
 DESTINATION_KEYS = frozenset({"url", "webhook_url", "endpoint", "host", "smtp_host", "smtp_port"})
+
+# Hosts many senders share, shown whole. Any other host may itself be the
+# capability (``eo1a2b3c4d5e6f.m.pipedream.net``), so only its registrable part
+# is shown.
+SHARED_HOSTS = frozenset({
+    "hooks.slack.com", "outlook.office.com", "discord.com", "api.pagerduty.com", "events.pagerduty.com",
+})
+# Public suffixes of two labels: the registrable part is the last three labels.
+_TWO_LABEL_SUFFIXES = frozenset({
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk", "net.uk", "ltd.uk", "plc.uk",
+    "com.au", "net.au", "org.au", "edu.au", "gov.au", "co.nz", "net.nz", "org.nz",
+    "co.jp", "ne.jp", "or.jp", "co.kr", "co.in", "net.in", "org.in", "co.za", "co.il",
+    "com.br", "com.cn", "com.hk", "com.mx", "com.sg", "com.tw", "com.tr", "com.ar",
+})
+
+# What a mask looks like: "…", "…a1b2", or "example.com/…a1b2".
+_MASK_SHAPE = re.compile(r"(?:[^\s/]+/)?…\S{0,4}")
 
 _SCALARS = (str, int, float, bool)
 Path = tuple[str | int, ...]
 
 
 class ChannelConfigError(ValueError):
-    """A channel config that can't be saved; ``field`` is where, in plain words."""
+    """A channel config that can't be saved; ``field`` is where, ``code`` what kind."""
+
+    code = "invalid_config"
 
     def __init__(self, field: str, message: str) -> None:
         super().__init__(message)
@@ -63,15 +99,31 @@ class ChannelConfigError(ValueError):
 class InvalidHeadersError(ChannelConfigError):
     """Headers that aren't a map of names to text, a list of pairs or a list of entries."""
 
+    code = "invalid_headers"
+
 
 class MaskedSecretError(ChannelConfigError):
-    """An edit would keep a saved secret somewhere it wasn't saved, or send it somewhere new."""
+    """A mask sent where it can't stand for the saved secret: the person types the full value."""
+
+    code = "masked_secret"
 
     MOVED = "a saved secret stays under the name it was saved with"
+    STALE = "the saved value changed since it was shown"
+    SHOWN = "this edit would show the saved value"
+    NOT_SAVED = "a masked value can't be saved"
     DESTINATION_CHANGED = "the destination changed"
 
     def __init__(self, field: str, reason: str = MOVED) -> None:
         super().__init__(field, f"Enter the full value for {field}: {reason}")
+
+
+class DestinationChangedError(MaskedSecretError):
+    """The channel would send a stored secret to a new destination."""
+
+    code = "destination_changed"
+
+    def __init__(self, field: str) -> None:
+        super().__init__(field, MaskedSecretError.DESTINATION_CHANGED)
 
 
 # ---------------------------------------------------------------------------
@@ -95,6 +147,25 @@ def url_host(value: str) -> str | None:
     return parts.hostname
 
 
+def display_host(host: str) -> str:
+    """The part of a URL's host safe to show: ``eo1a2b3c.m.pipedream.net`` -> ``pipedream.net``.
+
+    A shared host (``hooks.slack.com``) and an IP address are shown whole; any
+    other host only as its registrable part (the last two labels, three under a
+    two-label public suffix such as ``co.uk``), since a receiver can put its
+    credential in the host.
+    """
+    host = host.rstrip(".").lower()
+    if host in SHARED_HOSTS:
+        return host
+    with contextlib.suppress(ValueError):
+        ipaddress.ip_address(host)
+        return host
+    labels = host.split(".")
+    keep = 3 if ".".join(labels[-2:]) in _TWO_LABEL_SUFFIXES else 2
+    return ".".join(labels[-keep:])
+
+
 def _is_http_url(value: object) -> bool:
     return isinstance(value, str) and url_host(value) is not None
 
@@ -113,16 +184,25 @@ def _url_with_credentials(value: str) -> bool:
 def mask_secret(value: str) -> str:
     """``https://hooks.slack.com/services/T0/B0/xyza1b2`` -> ``hooks.slack.com/…a1b2``.
 
-    A URL keeps its host; any value keeps its last 4 characters when it is long
-    enough that they give little away, so a person can tell two secrets apart.
+    A URL keeps the part of its host ``display_host`` shows; any value keeps its
+    last 4 characters when it is long enough that they give little away, so a
+    person can tell two secrets apart.
     """
     host = url_host(value)
     if host is not None:
-        rest = value.strip().split(host, 1)[-1]
+        text = value.strip()
+        netloc = urlsplit(text).netloc
+        at = text.find(netloc, text.find("//") + 2)
+        rest = text[at + len(netloc):] if at >= 0 else ""  # the path, query and fragment
         tail = rest[-4:] if len(rest.strip("/")) > 8 else ""
-        return f"{host}/{MASK}{tail}"
+        return f"{display_host(host)}/{MASK}{tail}"
     tail = value[-4:] if len(value) >= 12 else ""
     return f"{MASK}{tail}"
+
+
+def looks_like_mask(value: object) -> bool:
+    """``…``, ``…a1b2`` or ``example.com/…a1b2``: text shaped like a mask, never a real value."""
+    return isinstance(value, str) and _MASK_SHAPE.fullmatch(value) is not None
 
 
 # ---------------------------------------------------------------------------
@@ -206,6 +286,20 @@ def normalize_config(config: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def new_config(config: dict[str, Any]) -> dict[str, Any]:
+    """A new channel's config to save: headers as maps, and no mask in place of a value.
+
+    A config copied from another channel's ``config_display`` holds masks, not
+    secrets: raises ``MaskedSecretError`` for the first one, and
+    ``InvalidHeadersError`` for headers that can't be read.
+    """
+    config = normalize_config(config)
+    for path, leaf in _leaves(config, ()):
+        if looks_like_mask(leaf):
+            raise MaskedSecretError(_field(path), MaskedSecretError.NOT_SAVED)
+    return config
+
+
 def _readable(config: dict[str, Any]) -> dict[str, Any]:
     """A stored config with its headers as maps where they can be read; other shapes stay as stored.
 
@@ -226,8 +320,11 @@ def _readable(config: dict[str, Any]) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def mask_config(config: dict[str, Any]) -> dict[str, Any]:
-    """A copy of a channel config safe to show: only known non-secret values in clear."""
+def mask_config(config: dict[str, Any], channel_type: str | None = None) -> dict[str, Any]:
+    """A copy of a channel config safe to show: only known non-secret values in clear.
+
+    ``channel_type`` decides whether ``username`` is a name (Slack) or a login.
+    """
     shown: dict[str, Any] = {}
     for key, value in _readable(config).items():
         if is_headers_key(key) and isinstance(value, dict) and _is_header_map(value):
@@ -235,7 +332,7 @@ def mask_config(config: dict[str, Any]) -> dict[str, Any]:
                 name: text if name.lower() in SAFE_HEADERS else mask_secret(text)
                 for name, text in value.items()
             }
-        elif key.lower() in CLEAR_KEYS and _is_clear_shape(value):
+        elif _is_clear(key, value, channel_type):
             shown[key] = _show_clear(value)
         else:
             shown[key] = _mask_all(value)
@@ -244,6 +341,15 @@ def mask_config(config: dict[str, Any]) -> dict[str, Any]:
 
 def _is_header_map(value: dict) -> bool:
     return all(isinstance(name, str) and isinstance(text, str) for name, text in value.items())
+
+
+def _is_clear(key: str, value: Any, channel_type: str | None) -> bool:
+    name = key.lower()
+    if name not in CLEAR_KEYS or not _is_clear_shape(value):
+        return False
+    if name == "username":  # Slack's bot name; else an SMTP login, which may be the API token
+        return channel_type == "slack" or (isinstance(value, str) and "@" in value)
+    return True
 
 
 def _is_clear_shape(value: Any) -> bool:
@@ -278,7 +384,9 @@ def _mask_all(value: Any) -> Any:
 # ---------------------------------------------------------------------------
 
 
-def apply_config_edit(stored: dict[str, Any], update: dict[str, Any], *, partial: bool) -> dict[str, Any]:
+def apply_config_edit(
+    stored: dict[str, Any], update: dict[str, Any], *, partial: bool, channel_type: str | None = None,
+) -> dict[str, Any]:
     """The config to save when an edit sends ``update`` over ``stored``.
 
     ``partial`` (``PATCH /api/notifications/channels/{id}``) is a JSON Merge
@@ -289,18 +397,22 @@ def apply_config_edit(stored: dict[str, Any], update: dict[str, Any], *, partial
 
     A value sent back exactly as it was shown, at the same place (same key,
     same header, same position), where it was shown masked, keeps the stored
-    value. Raises ``MaskedSecretError`` when a mask is sent anywhere else, or
-    when a destination changes and a stored secret would be carried over to it;
-    raises ``InvalidHeadersError`` for headers that can't be read.
+    value. Raises ``MaskedSecretError`` when any other text shaped like a mask
+    is sent (copied from another place, or out of date) unless it is the stored
+    text at that place, or when a kept secret would be shown after the edit;
+    ``DestinationChangedError`` when the place ``channel_type``'s dispatcher
+    sends to changes and a stored secret would go with it (``None``: every
+    destination name counts); ``InvalidHeadersError`` for headers that can't be
+    read.
     """
     sent = {key: value for key, value in update.items() if not (partial and value is None)}
     sent = normalize_config(sent)
     current = _readable(stored)
-    shown = mask_config(current)
+    shown = mask_config(current, channel_type)
 
     restored_at: list[Path] = []
     sent = {key: _restore(value, (key,), current, shown, restored_at) for key, value in sent.items()}
-    _refuse_copied_masks(sent, current, shown, restored_at)
+    _refuse_masks_left(sent, current, shown, restored_at)
 
     if partial:
         result = {key: value for key, value in current.items() if update.get(key, ...) is not None}
@@ -308,7 +420,8 @@ def apply_config_edit(stored: dict[str, Any], update: dict[str, Any], *, partial
     else:
         result = sent
 
-    _refuse_secrets_for_new_destination(current, shown, result, set(sent), restored_at)
+    _refuse_secrets_for_new_destination(current, shown, result, set(sent), restored_at, channel_type)
+    _refuse_restored_secrets_shown(result, current, restored_at, channel_type)
     return result
 
 
@@ -359,38 +472,89 @@ def _restore(value: Any, path: Path, current: dict, shown: dict, restored_at: li
     return value
 
 
-def _refuse_copied_masks(sent: dict, current: dict, shown: dict, restored_at: list[Path]) -> None:
-    """A mask left in what the edit sent is a secret's mask copied to another place: refuse it."""
+def _refuse_masks_left(sent: dict, current: dict, shown: dict, restored_at: list[Path]) -> None:
+    """A mask left in what the edit sent wasn't restored: it was copied from another place, or is out of date.
+
+    Text shaped like a mask, or equal to a stored secret's mask, is kept only
+    when it is the stored text at that same place.
+    """
     masks = {mask for _, mask in _masked_leaves(current, shown)}
     restored = set(restored_at)
     for path, leaf in _leaves(sent, ()):
-        if path in restored or not isinstance(leaf, str) or leaf not in masks:
+        if path in restored or not isinstance(leaf, str) or not (leaf in masks or looks_like_mask(leaf)):
             continue
         found, stored = _at(current, path)
         if found and stored == leaf:  # saved as this text at this place already: nothing moves
             continue
-        raise MaskedSecretError(_field(path))
+        reason = MaskedSecretError.MOVED if leaf in masks else MaskedSecretError.STALE
+        raise MaskedSecretError(_field(path), reason)
+
+
+def _same_destination(before: Any, after: Any) -> bool:
+    """Equal, or the same number or text either way (a form sends the port 587 back as "587")."""
+    if before == after:
+        return True
+    texts = (str, int, float)
+    return (
+        isinstance(before, texts) and isinstance(after, texts)
+        and not isinstance(before, bool) and not isinstance(after, bool)
+        and str(before) == str(after)
+    )
 
 
 def _refuse_secrets_for_new_destination(
     current: dict, shown: dict, result: dict, sent_keys: set[str], restored_at: list[Path],
+    channel_type: str | None,
 ) -> None:
-    """When a destination changes, no stored secret is carried over: it has to be typed again."""
-    destinations = {
+    """When a destination changes, no stored secret is carried over: it has to be typed again.
+
+    The destinations are the keys ``channel_type``'s dispatcher sends to. Null
+    and a missing key are the same: the dispatcher's default (email's
+    localhost:587), or none. A destination removed is no new destination; one
+    set again later is. Every stored secret kept, by leaving its key out or
+    sending its mask back, is carried, whatever it holds (a URL too); only the
+    new destination's own value isn't.
+    """
+    destinations = DISPATCHER_DESTINATIONS.get(channel_type or "", DESTINATION_KEYS)
+    defaults = DISPATCHER_DEFAULTS.get(channel_type or "", {})
+
+    def where(config: dict, key: str) -> Any:
+        value = config.get(key)
+        return defaults.get(key) if value is None else value
+
+    changed = {
         key for key in (*current, *result)
-        if key.lower() in DESTINATION_KEYS or _is_http_url(current.get(key)) or _is_http_url(result.get(key))
+        if key.lower() in destinations and where(result, key) is not None
+        and not _same_destination(where(current, key), where(result, key))
     }
-    if all(current.get(key, ...) == result.get(key, ...) for key in destinations):
+    if not changed:
         return
     for key, value in result.items():
-        if key in destinations and not isinstance(value, (dict, list, tuple)):
-            continue  # the destination itself, not a secret sent to it
+        if key in changed and not isinstance(value, (dict, list, tuple)):
+            continue  # the new destination itself, not a secret sent to it
         if key in sent_keys:  # sent: only what was restored from a mask is carried over
             carried = [path for path in restored_at if path[0] == key]
         else:  # left out: every stored secret under it is carried over
             carried = [path for path, _ in _masked_leaves(current, shown, (key,))]
         if carried:
-            raise MaskedSecretError(_field(carried[0]), MaskedSecretError.DESTINATION_CHANGED)
+            raise DestinationChangedError(_field(carried[0]))
+
+
+def _refuse_restored_secrets_shown(
+    result: dict, current: dict, restored_at: list[Path], channel_type: str | None,
+) -> None:
+    """A secret kept from its mask must still be masked after the edit.
+
+    Whether a value is shown can depend on what is around it (a list under a
+    known key, a headers map that can now be read): the person never saw it.
+    """
+    if not restored_at:
+        return
+    view = mask_config(result, channel_type)
+    for path in restored_at:
+        found, shown_now = _at(view, path)
+        if not found or shown_now == _at(current, path)[1]:
+            raise MaskedSecretError(_field(path), MaskedSecretError.SHOWN)
 
 
 def _field(path: Path) -> str:

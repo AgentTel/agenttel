@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 from ulid import ULID
 
@@ -22,7 +23,7 @@ from agenttel_server.platform.channel_secrets import (
     ChannelConfigError,
     apply_config_edit,
     mask_config,
-    normalize_config,
+    new_config,
 )
 
 logger = logging.getLogger(__name__)
@@ -57,10 +58,25 @@ class UpdateChannelBody(BaseModel):
 def channel_view(channel: NotificationChannel) -> dict:
     """A channel as the API returns it: secrets masked, never the stored values."""
     data = channel.model_dump(exclude={"config"})
-    masked = mask_config(channel.config)
+    masked = mask_config(channel.config, channel.channel_type)
     data["config_display"] = masked
     data["config"] = masked  # deprecated alias: older clients read config
     return data
+
+
+def channel_config_error(exc: ChannelConfigError) -> JSONResponse:
+    """The 422 for a channel config that can't be saved, on both channel APIs.
+
+    ``error.code`` is ``masked_secret``, ``destination_changed`` or
+    ``invalid_headers``; ``error.field`` the dotted path; ``error.message`` and
+    ``detail`` the same plain sentence.
+    """
+    message = str(exc)
+    return JSONResponse(status_code=422, content={
+        "data": None,
+        "error": {"code": exc.code, "message": message, "field": exc.field},
+        "detail": message,
+    })
 
 
 # ------------------------------------------------------------------
@@ -108,9 +124,9 @@ async def list_channels(
 )
 async def create_channel(body: CreateChannelBody) -> dict:
     try:
-        config = normalize_config(body.config)
+        config = new_config(body.config)
     except ChannelConfigError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+        return channel_config_error(exc)
     channel = NotificationChannel(
         id=str(ULID()),
         channel_type=body.channel_type,
@@ -141,9 +157,12 @@ async def get_channel(channel_id: str) -> dict:
     description="Turn a channel on or off, or change its config. ``config`` is a JSON Merge "
     "Patch of the top-level keys: a key sent as null is removed, a key left out keeps its "
     "stored value, a key sent replaces it whole (a headers map too). A secret sent back "
-    "exactly as config_display shows it, at the same place, keeps its stored value. A mask "
-    "sent anywhere else is a 422, and so is keeping a stored secret while changing where the "
-    "channel sends (its URL or mail server): send the full values.",
+    "exactly as config_display shows it, at the same place, keeps its stored value. Any other "
+    "mask (moved, out of date, or one the edit would show) is a 422 ``masked_secret``, and "
+    "keeping a stored secret while changing where the channel's dispatcher sends (a webhook's "
+    "url, Slack's webhook_url, email's smtp_host or smtp_port) is a 422 "
+    "``destination_changed``: send the full values. The 422 body is ``{data: null, error: "
+    "{code, message, field}, detail}``.",
 )
 async def update_channel(channel_id: str, body: UpdateChannelBody) -> dict:
     channel = await storage.get_channel(channel_id)
@@ -154,9 +173,11 @@ async def update_channel(channel_id: str, body: UpdateChannelBody) -> dict:
         changes["enabled"] = body.enabled
     if body.config is not None:
         try:
-            changes["config"] = apply_config_edit(channel.config, body.config, partial=True)
+            changes["config"] = apply_config_edit(
+                channel.config, body.config, partial=True, channel_type=channel.channel_type,
+            )
         except ChannelConfigError as exc:
-            raise HTTPException(status_code=422, detail=str(exc)) from exc
+            return channel_config_error(exc)
     if changes:
         channel = channel.model_copy(update=changes)
         await storage.save_channel(channel)

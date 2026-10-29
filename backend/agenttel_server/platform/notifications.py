@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
+from typing import Any
 
 from ulid import ULID
 
@@ -14,7 +15,7 @@ from agenttel_server.models.notification import (
     NotificationChannel,
     NotificationRecord,
 )
-from agenttel_server.platform.channel_secrets import url_host
+from agenttel_server.platform.channel_secrets import display_host, mask_config, url_host
 from agenttel_server.platform.dispatchers.base import DeliveryOutcome
 from agenttel_server.platform.dispatchers.email import EmailDispatcher
 from agenttel_server.platform.dispatchers.slack import SlackDispatcher
@@ -153,30 +154,54 @@ class ChannelTestResult:
     message: str  # plain words for the person who pressed Test
 
 
-def _test_recipient(channel: NotificationChannel) -> str:
-    """Who a test goes to: the channel's Slack channel or first email recipient."""
+def _recipient(channel: NotificationChannel) -> tuple[tuple[str | int, ...], Any]:
+    """Where a test's recipient is in the config, and its value: the Slack channel or first email recipient."""
     config = channel.config
     if channel.channel_type == "slack":
-        return str(config.get("channel_name") or config.get("channel") or "")
+        key = "channel_name" if config.get("channel_name") else "channel"
+        return (key,), config.get(key)
     if channel.channel_type == "email":
-        recipients = config.get("recipients") or config.get("to") or []
-        if isinstance(recipients, str):
-            return recipients
-        return str(recipients[0]) if recipients else ""
-    return "test"
+        key = "recipients" if config.get("recipients") else "to"
+        value = config.get(key)
+        if isinstance(value, (list, tuple)):
+            return ((key, 0), value[0]) if value else ((key,), None)
+        return (key,), value
+    return (), None
+
+
+def _test_recipient(channel: NotificationChannel) -> str:
+    """Who a test goes to: the channel's Slack channel or first email recipient."""
+    if channel.channel_type not in ("slack", "email"):
+        return "test"
+    value = _recipient(channel)[1]
+    return str(value) if value else ""
+
+
+def _shown_recipient(channel: NotificationChannel) -> str | None:
+    """The test's recipient when config_display shows it in clear, else None (a URL, an object, a login)."""
+    path, value = _recipient(channel)
+    if not path or not isinstance(value, str) or not value:
+        return None
+    shown: Any = mask_config(channel.config, channel.channel_type).get(path[0])
+    if len(path) == 2:
+        shown = shown[path[1]] if isinstance(shown, list) and len(shown) > path[1] else None
+    return value if shown == value else None
+
+
+def _shown_host(url: Any) -> str | None:
+    """The part of a URL's host config_display shows (``hooks.slack.com``, ``example.com``)."""
+    host = url_host(url) if isinstance(url, str) else None
+    return display_host(host) if host else None
 
 
 def _target_name(channel: NotificationChannel) -> str:
-    """Where a channel sends, safe to show: the Slack channel, else the URL's host."""
+    """Where a channel sends, as config_display shows it: the Slack channel or recipient in clear, else the host."""
     config = channel.config
     if channel.channel_type == "slack":
-        slack_channel = config.get("channel_name") or config.get("channel")
-        if slack_channel:
-            return str(slack_channel)
-        return url_host(str(config.get("webhook_url") or "")) or "Slack"
+        return _shown_recipient(channel) or _shown_host(config.get("webhook_url")) or "Slack"
     if channel.channel_type == "email":
-        return _test_recipient(channel) or "the mail server"
-    return url_host(str(config.get("url") or "")) or "the webhook"
+        return _shown_recipient(channel) or "the mail server"
+    return _shown_host(config.get("url")) or "the webhook"
 
 
 def describe_test(channel: NotificationChannel, outcome: DeliveryOutcome) -> str:
