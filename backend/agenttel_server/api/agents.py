@@ -568,6 +568,7 @@ async def _save_settings(agent_id: str, config: AgentConfig, user: UserResponse,
         action_type="update_agent_settings",
         description=f"{change} by {user.username}",
         input_data=config.model_dump(),
+        person=user.username,
     )
 
 

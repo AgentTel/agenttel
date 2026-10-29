@@ -96,7 +96,7 @@ scenarios:
     grading:
       qualitative:
         - "reasoning says the low volume / short history makes zero observed errors weak evidence, so confidence is low"
-        - "reasoning says the target is provisional because there is under a day of data"
+        - "reasoning says the short history makes the evidence thin, without calling the target provisional (a separate flag says that)"
 
   # ------------------------------------------------------------------
   # 4. Latency signal only, no error signal

@@ -27,6 +27,13 @@ const variants = {
   degraded: 'bg-red-50 text-red-700 border-red-200',
   unknown: 'bg-surface-100 text-surface-600 border-surface-200',
 
+  // One status for SLOs and services, served by the API (platform/slo/status.py)
+  at_risk: 'bg-amber-50 text-amber-700 border-amber-200',
+  breached: 'bg-red-50 text-red-700 border-red-200',
+  warming_up: 'bg-surface-100 text-surface-600 border-surface-200',
+  no_data: 'bg-surface-100 text-surface-600 border-surface-200',
+  no_slo: 'bg-surface-100 text-surface-600 border-surface-200',
+
   // Generic
   info: 'bg-blue-50 text-blue-700 border-blue-200',
   success: 'bg-green-50 text-green-700 border-green-200',
@@ -65,9 +72,17 @@ export interface StatusBadgeProps {
   size?: 'sm' | 'md'
 }
 
+const STATUS_LABELS: Record<string, string> = {
+  at_risk: 'At risk',
+  breached: 'Breached',
+  warming_up: 'Warming up',
+  no_data: 'No data',
+  no_slo: 'No SLO',
+}
+
 export function StatusBadge({ variant, label, dot = false, size = 'sm' }: StatusBadgeProps) {
   const classes = variants[variant as Variant] ?? variants.unknown
-  const text = label ?? variant
+  const text = label ?? STATUS_LABELS[variant] ?? variant
 
   if (dot) {
     const textClass = classes.split(' ').find(c => c.startsWith('text-')) ?? 'text-surface-600'

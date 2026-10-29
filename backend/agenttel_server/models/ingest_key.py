@@ -18,6 +18,7 @@ class IngestKey(BaseModel):
     rate_limit_rpm: int = 10000
     created_at: str
     revoked_at: str | None = None
+    last_used_at: str | None = None  # written by ingest at most once a minute
 
 
 class IngestKeyCreate(BaseModel):
@@ -41,3 +42,21 @@ class IngestKeyResponse(BaseModel):
     rate_limit_rpm: int
     created_at: str
     revoked_at: str | None = None
+    last_used_at: str | None = None
+
+
+class FirstAppKey(BaseModel):
+    """The ingest key a new install hands out on the first run (``/api/onboarding/first-app-key``).
+
+    ``raw_key`` is shown only to admins, and only until the key's first span arrives
+    or 24 hours after it was made, whichever comes first (``revealable_until``).
+    Never in a read-only demo.
+    """
+
+    id: str
+    name: str
+    key_prefix: str
+    raw_key: str | None = None
+    revealable_until: str | None = None
+    last_used_at: str | None = None
+    otlp_endpoint: str = ""

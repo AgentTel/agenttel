@@ -22,7 +22,13 @@ from datetime import datetime, timedelta
 
 from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSeries
-from agenttel_server.platform.slo.windows import Counts, budget_remaining, burn_rate, without
+from agenttel_server.platform.slo.windows import (
+    Counts,
+    budget_remaining,
+    burn_rate,
+    latency_budget_remaining,
+    without,
+)
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.base import MAX_KEYS_PER_CALL
 from agenttel_server.platform.telemetry_store.series import floor_to
@@ -49,7 +55,7 @@ async def _series(
 
 
 async def sli_window(
-    tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
+    tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, *, with_p50: bool = False,
 ) -> dict[OperationKey, SliBucket]:
     """One bucket per key over [start, end), in as few calls as the store allows.
 
@@ -58,8 +64,18 @@ async def sli_window(
     """
     result: dict[OperationKey, SliBucket] = {}
     for chunk in _chunks(keys):
-        result.update(await telemetry_store.sli_window(tenant_id, chunk, start, end))
+        result.update(await telemetry_store.sli_window(tenant_id, chunk, start, end, with_p50=with_p50))
     return result
+
+
+async def slo_series(
+    tenant_id: str, slos: Sequence[SloDefinition], start: datetime, end: datetime, step: timedelta,
+) -> dict[str, SliSeries]:
+    """Every SLO's SLI series over [start, end) in buckets of ``step`` (the store rounds the
+    step up to its resolution and aligns the buckets to it), batched into as few calls as
+    the store allows. Raises ``TelemetryStoreUnavailableError`` when the store can't answer."""
+    series = await _series(tenant_id, [slo_key(slo) for slo in slos], start, end, step)
+    return {slo.id: found for slo in slos if (found := series.get(slo_key(slo))) is not None}
 
 
 def _counts(bucket: SliBucket | None) -> Counts:
@@ -153,7 +169,7 @@ async def budget_series(
                 if rate is None:
                     continue
                 if slo.slo_type == SloType.LATENCY:
-                    remaining: float | None = 1.0 if rate <= 1.0 else max(0.0, 1.0 - (rate - 1.0))
+                    remaining: float | None = latency_budget_remaining(rate)
                 else:
                     lo = max(0, i + 1 - window_hours)
                     remaining = budget_remaining(

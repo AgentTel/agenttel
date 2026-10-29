@@ -23,6 +23,7 @@ from agenttel_server.api.otlp_codec import PROTOBUF_BODY_DOC, OtlpRoute
 from agenttel_server.data.ingestion import telemetry_ingestion
 from agenttel_server.middleware.ingest_auth import IngestionContext, verify_ingest_api_key
 from agenttel_server.models.otlp import ExportTraceServiceRequest, OtlpAnyValue, OtlpKeyValue
+from agenttel_server.platform.ingest_keys import note_first_span
 from agenttel_server.platform.ingest_stats import ingest_stats
 from agenttel_server.platform.telemetry.ingestion import IngestOutcome
 
@@ -136,6 +137,13 @@ def _response(outcome: IngestOutcome, total: int) -> dict:
     return body
 
 
+async def _spans_stored(ctx: IngestionContext, accepted: int) -> None:
+    """Count the spans; the first ones on a key with a kept copy (the first-app key) discard it."""
+    await ingest_stats.record_spans(count=accepted, tenant_id=ctx.tenant_id)
+    if accepted and ctx.reveal_pending:
+        await note_first_span(ctx.key_id)
+
+
 # --- Endpoints ---
 
 
@@ -147,7 +155,7 @@ async def ingest_spans(
     """Simple span ingestion for testing -- accepts a flat list of spans."""
     span_dicts = [s.model_dump() for s in request.spans]
     outcome = await telemetry_ingestion.ingest(span_dicts)
-    await ingest_stats.record_spans(count=outcome.accepted, tenant_id=_ctx.tenant_id)
+    await _spans_stored(_ctx, outcome.accepted)
     return _response(outcome, len(request.spans))
 
 
@@ -225,7 +233,7 @@ async def otlp_traces(
                 flat_spans.append(flat)
 
     outcome = await telemetry_ingestion.ingest(flat_spans)
-    await ingest_stats.record_spans(count=outcome.accepted, tenant_id=_ctx.tenant_id)
+    await _spans_stored(_ctx, outcome.accepted)
     logger.info(
         "OTLP /v1/traces: received %d resource_spans, %d spans, stored %d, rejected %d",
         len(request.resource_spans),
