@@ -154,17 +154,17 @@ async def all_service_health_alias() -> dict:
     response_model=HealthScoreDetailResponse,
     summary="Get service health score",
     description="Return the composite health score with component breakdown "
-    "for a single service. Persists a snapshot for trend tracking.",
+    "for a single service. Reading it records nothing: the trend comes from the "
+    "worker's hourly snapshots.",
 )
 async def service_health(service_name: str) -> dict:
-    """Return health score with component breakdown for a single service."""
+    """Health score with component breakdown for a single service. A read writes
+    nothing; the worker's hourly pass (``snapshot_all_tenants``) records the trend."""
     svc = await storage.get_service(service_name)
     if svc is None:
         raise HTTPException(status_code=404, detail=f"Service {service_name} not found")
 
     score = await health_scorer.compute_score(service_name)
-    # Persist a snapshot for trend tracking
-    await health_scorer.save_snapshot(score)
     return {"data": score.model_dump(), "error": None}
 
 
@@ -173,7 +173,8 @@ async def service_health(service_name: str) -> dict:
     response_model=HealthTrendResponse,
     summary="Get service health trend",
     description="Return the health score trend for a service over the specified "
-    "time window (default 24 hours, max 720 hours).",
+    "time window (default 24 hours, max 720 hours): the snapshots the worker "
+    "records every hour.",
 )
 async def service_health_trend(
     service_name: str,
