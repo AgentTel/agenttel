@@ -98,7 +98,7 @@ PROPOSAL_STATUSES = ("pending", "approved", "rejected", "snoozed")
 # POST .../restore brings these back to pending; a dismissed proposal is "rejected".
 RESTORABLE_STATUSES = ("snoozed", "rejected")
 # A rejection with a reason is noted at the end of the reasoning; a restore takes it off
-# (the reason stays in the audit log's dismiss entry).
+# and keeps it in its own audit entry (input_data.rejection_note).
 REJECTION_NOTE = "\n\n[REJECTED] "
 
 
@@ -493,10 +493,13 @@ async def restore_proposal(proposal_id: str, user: UserResponse = Depends(requir
     previous_status = proposal.status
     _decide(proposal, "pending", user.username)
     proposal.snoozed_until = None
-    proposal.reasoning = proposal.reasoning.partition(REJECTION_NOTE)[0]
+    # The reason someone typed when rejecting it moves to this entry: proposals
+    # rejected before rejections were audited have no other copy.
+    proposal.reasoning, _, rejection_note = proposal.reasoning.partition(REJECTION_NOTE)
     await storage.save_slo_proposal(proposal)
     await _audit_proposal_decision(
-        proposal, user.username, action_type="restore_slo_proposal", previous_status=previous_status,
+        proposal, user.username, action_type="restore_slo_proposal",
+        previous_status=previous_status, rejection_note=rejection_note,
     )
     return {"data": proposal.model_dump(), "error": None}
 

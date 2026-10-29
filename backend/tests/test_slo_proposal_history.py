@@ -280,7 +280,24 @@ async def test_restore_is_audited_as_the_persons(client, monkeypatch):
     assert (restore["actor"], restore["operation"]) == ("admin", OPERATION)
     assert restore["input_data"]["proposal_id"] == proposal.id
     assert restore["input_data"]["previous_status"] == "rejected"
+    assert "rejection_note" not in restore["input_data"]  # dismissed without a reason
     assert restore["description"] == f"Brought back the proposed latency SLO for {SERVICE} {OPERATION}"
+
+
+async def test_restore_keeps_the_rejection_reason_in_its_audit_entry(client, monkeypatch):
+    """A reason typed before rejections were audited lives only in the reasoning: the
+    restore that takes it off records it."""
+    monkeypatch.setitem(agent_registry._agents, "slo-agent", SloAgent())
+    proposal = await _proposal(status="rejected")
+    proposal.reasoning += f"{slos_api.REJECTION_NOTE}too noisy for checkout"
+    await storage.save_slo_proposal(proposal)
+
+    resp = await client.post(f"/api/slos/proposals/{proposal.id}/restore")
+
+    assert resp.json()["data"]["reasoning"] == "baseline + headroom"
+    [restore] = (await client.get(f"/api/audit?actor=person&service={SERVICE}")).json()["data"]
+    assert restore["action_type"] == "restore_slo_proposal"
+    assert restore["input_data"]["rejection_note"] == "too noisy for checkout"
 
 
 # --- a re-check computed before a restore -----------------------------------------------------------
