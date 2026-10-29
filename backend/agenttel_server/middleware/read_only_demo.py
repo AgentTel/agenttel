@@ -6,6 +6,7 @@
     ingest (/v1/*, /api/ingest/spans) ───────────▶ through: the route checks the ingest key,
                                                    so the demo's traffic generator keeps sending
     any other method on any path ────────────────▶ 403 read_only_demo, before the body is read
+    a notification channel, read ────────────────▶ config {} (webhook URLs, tokens): hide_channel_config
 
 Every path, not only /api: POST /mcp can create SLOs too. Sign-up, adding users and
 password changes are refused like everything else. A pure ASGI middleware, so a
@@ -33,6 +34,14 @@ _REFUSED_BODY = json.dumps(coded_error(READ_ONLY_DEMO, READ_ONLY_DEMO_MESSAGE)).
 
 def demo_allows(method: str, path: str) -> bool:
     return method in READ_METHODS or path in ALLOWED_PATHS or path.startswith(INGEST_PATH_PREFIXES)
+
+
+def hide_channel_config(channel: dict) -> dict:
+    """A notification channel as a read-only demo shows it: ``config`` is ``{}``, so no
+    webhook URL, token or address reaches a visitor. Unchanged outside a demo."""
+    if not settings.read_only_demo:
+        return channel
+    return {**channel, "config": {}}
 
 
 class ReadOnlyDemo:

@@ -16,6 +16,7 @@ from agenttel_server.api.schemas import (
 from agenttel_server.auth.dependencies import get_current_user
 from agenttel_server.auth.models import UserResponse
 from agenttel_server.data.storage import storage
+from agenttel_server.middleware.read_only_demo import hide_channel_config
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
 
@@ -62,7 +63,8 @@ async def list_channels(
         sort_order=pagination.sort_order,
     )
     return PaginatedResponse(
-        data=[ch.model_dump() for ch in channels],
+        # A read-only demo shows no channel config; masking it for everyone lands separately.
+        data=[hide_channel_config(ch.model_dump()) for ch in channels],
         meta=PaginationMeta(
             total=total,
             limit=pagination.limit,
