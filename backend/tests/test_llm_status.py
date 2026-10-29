@@ -244,6 +244,32 @@ async def test_the_reason_code_and_outage_start_survive_a_restart():
         await LLMKillswitch()._persist_to_db()  # writes the cleared state back
 
 
+async def test_a_successful_probe_clears_the_stored_killswitch(llm_key):
+    ks = get_killswitch()
+    ks.trip("quota", FAILURE_MESSAGES[LlmFailureReason.QUOTA])
+    await ks._persist_to_db()
+    try:
+        ks._disabled_at = datetime.now(timezone.utc) - timedelta(seconds=ks.COOLDOWN_SECONDS + 1)
+        provider = AsyncMock()
+        provider.complete = AsyncMock(return_value=LLMResponse(content="ok", model="m", usage={}))
+
+        await ResilientLLMProvider(provider, config=_fast_config()).complete("sys", "hello")  # the probe
+        cleared = [
+            task for task in asyncio.all_tasks()
+            if getattr(task.get_coro(), "__name__", "") == "_persist_and_broadcast_enabled"
+        ]
+        assert cleared, "the probe's success should write the cleared state"
+        await asyncio.gather(*cleared)
+
+        restored = LLMKillswitch()
+        await restored.load_from_db(storage.db)
+        assert restored.status()["disabled"] is False
+        assert restored.reason_code is None
+        assert restored.first_failed_at is None
+    finally:
+        await LLMKillswitch()._persist_to_db()  # writes the cleared state back
+
+
 async def test_a_reason_saved_before_reason_codes_is_shown_as_a_plain_sentence():
     old = f"All LLM providers exhausted: AuthenticationError: Error code: 401 - {RAW_PROVIDER_TEXT}"
     await storage.db.execute(
