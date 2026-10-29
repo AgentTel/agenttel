@@ -145,3 +145,29 @@ async def test_an_edge_the_sdk_declares_stays_declared_and_a_measured_one_doesnt
 
     deps = {d.target: d.declared for d in (await storage.get_service(caller)).dependencies}
     assert deps == {"measured-db": False, "declared-later": True}
+
+
+async def test_each_edge_says_whether_traces_show_it_and_whether_the_sdk_declared_it(
+    client: AsyncClient, isolated_test_tenant,
+):
+    caller = _service()
+    await storage.save_service(Service(name=caller, dependencies=[
+        Dependency(source=caller, target="declared-db"),  # never measured
+        Dependency(source=caller, target="quiet-db"),  # measured an hour ago
+    ]))
+    await _measured_only(caller, "quiet-db", timedelta(hours=1))
+    await _measured_only(caller, "busy-db", timedelta(minutes=5))
+
+    data = (await client.get("/api/topology")).json()["data"]
+
+    edges = {e["target"]: e for e in data["edges"] if e["source"] == caller}
+    flags = {t: (e["seen"], e["declared"], e["last_seen"] is not None) for t, e in edges.items()}
+    assert flags == {
+        "declared-db": (False, True, False),
+        "quiet-db": (False, True, True),
+        "busy-db": (True, False, True),
+    }
+    last_seen = datetime.fromisoformat(edges["busy-db"]["last_seen"].replace("Z", "+00:00"))
+    assert timedelta(minutes=4) < datetime.now(timezone.utc) - last_seen < timedelta(minutes=6)
+    detail = (await client.get(f"/api/topology/edge/{caller}/busy-db")).json()["data"]
+    assert (detail["seen"], detail["declared"], detail["last_seen"]) == (True, False, edges["busy-db"]["last_seen"])

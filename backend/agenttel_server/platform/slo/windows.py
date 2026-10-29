@@ -150,19 +150,3 @@ def hours_until_exhausted(remaining: float | None, burn: float | None, window_da
         return None
     # At burn rate b the whole budget lasts window/b; the remaining part lasts remaining × window/b.
     return remaining * window_days * 24 / burn
-
-
-def availability_status(counts: SliCounts, target: float) -> str:
-    """Status of a stretch of time: healthy, warning, critical, or no_data.
-
-    Healthy meets the target; warning burns up to 10× the allowed error ratio
-    (budget spent ten times too fast, but not an outage); critical is worse.
-    """
-    rate = burn_rate(counts, target)
-    if rate is None:
-        return "no_data"
-    if rate <= 1.0:
-        return "healthy"
-    if rate <= 10.0:
-        return "warning"
-    return "critical"
