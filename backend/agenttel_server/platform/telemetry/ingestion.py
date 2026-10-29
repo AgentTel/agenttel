@@ -8,7 +8,8 @@
       │ only after the write succeeds:
       ├─ sketches + error counters (live p99 and error rate, via Redis)
       ├─ first sight of a service / operation / dependency → Postgres (cached; best effort)
-      └─ anomaly events from the AgentTel SDK (at most one per operation a minute) → ingest_events
+      ├─ anomaly events from the AgentTel SDK (at most one per operation a minute) → ingest_events
+      └─ a service.version the service hadn't run before → a deploy (platform/deployments.py)
 
 Ingest no longer writes the ``metrics`` snapshot, per-span ``metrics_timeseries``
 rows or dependency metrics: the worker's derive pass builds those from the
@@ -28,11 +29,13 @@ from datetime import datetime, timezone
 from agenttel_server.config import settings
 from agenttel_server.data.discovery import service_discovery
 from agenttel_server.data.storage import storage
+from agenttel_server.models.deployment import DeploymentSource
 from agenttel_server.models.events import AgentEvent, EventType
 from agenttel_server.models.telemetry import AgentTelAttributes
 from agenttel_server.models.telemetry_store import SpanRecord
 from agenttel_server.platform import prometheus
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.deployments import deploy_tracker, environment_of
 from agenttel_server.platform.telemetry.error_counters import error_counter_store
 from agenttel_server.platform.telemetry.ingest_events import ingest_events
 from agenttel_server.platform.telemetry.sketches import (
@@ -160,6 +163,7 @@ class TelemetryIngestion:
         tels = [AgentTelAttributes.from_span_attributes(r.attributes) for r in built.records]
         await self._discover(tenant_id, built.records, tels)
         await self._publish_anomalies(tenant_id, built.records, tels)
+        await self._notice_deploys(built.records)
         return outcome
 
     async def ingest_spans(self, spans: Iterable[Mapping[str, object]]) -> int:
@@ -254,6 +258,36 @@ class TelemetryIngestion:
                 },
                 tenant_id=tenant_id,
             ))
+
+    async def _notice_deploys(self, records: list[SpanRecord]) -> None:
+        """Each service's versions in this request, earliest first, to the deploy tracker.
+
+        A version the service hadn't run before is a deploy, timed by its first span
+        here. Best effort: the spans are stored; a version that couldn't be checked
+        is checked again on its next span.
+        """
+        first: dict[tuple[str, str], SpanRecord] = {}
+        for record in records:
+            version = record.resource_attributes.get("service.version")
+            if not version:
+                continue
+            key = (record.service_name, version)
+            seen = first.get(key)
+            if seen is None or record.start_time < seen.start_time:
+                first[key] = record
+        failures = 0
+        for (service, version), record in sorted(first.items(), key=lambda item: item[1].start_time):
+            try:
+                await deploy_tracker.observe(
+                    service, version, at=record.start_time,
+                    environment=environment_of(record.resource_attributes),
+                    source=DeploymentSource.DETECTED,
+                )
+            except Exception:
+                failures += 1
+                if failures == 1:
+                    logger.warning("checking %s %s for a deploy failed; checked on its next span",
+                                   service, version, exc_info=True)
 
     def forget(self) -> None:
         """Drop the first-sight caches (tests, and after a tenant is deleted)."""
