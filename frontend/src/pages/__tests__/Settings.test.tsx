@@ -24,6 +24,7 @@ const { getLLMConfig, listChannels, listTeam, listIngestionKeys, getIngestionSta
 
 vi.mock('../../hooks/useAgents', () => ({ useAgents: () => ({ data: [] }) }));
 vi.mock('../../auth/useAuth', () => ({ useAuth: () => auth.value }));
+vi.mock('../../contexts/LLMStatusContext', () => ({ useLLMStatus: () => ({ configured: false, mode: 'rules', disabledAt: null }) }));
 vi.mock('../../contexts/ThemeContext', () => ({ useTheme: () => ({ theme: 'system', setTheme: vi.fn() }) }));
 vi.mock('../../contexts/PreferencesContext', () => ({
   usePreferences: () => ({
@@ -130,11 +131,11 @@ describe('Settings: sections', () => {
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
   });
 
-  it('Agent policies: the policy rows and agent status', () => {
+  it('Agent policies: a row per agent, in plain words', () => {
     renderAt('/settings/policies');
     expect(title()).toHaveTextContent('Agent policies');
-    expect(screen.getByRole('heading', { name: 'Agent Policies' })).toBeInTheDocument();
-    expect(screen.getByRole('heading', { name: 'Agent Status' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'SLO agent' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'Error Budget agent' })).toBeInTheDocument();
   });
 
   it('LLM: the provider config, and usage one link away in Settings', async () => {
@@ -170,7 +171,7 @@ describe('Settings: sections', () => {
     auth.value = { authEnabled: true, user: { role: 'admin' } };
     renderAt('/settings/team');
     expect(title()).toHaveTextContent('Team');
-    expect(screen.getByRole('form', { name: 'Add a teammate' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Add teammate' })).toBeInTheDocument();
   });
 
   it('Extension tabs: each one is a section of its own', () => {

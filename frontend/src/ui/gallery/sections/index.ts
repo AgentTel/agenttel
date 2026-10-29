@@ -77,7 +77,7 @@ export const SECTIONS: GallerySection[] = [
   {
     id: 'forms',
     title: 'Filters and form controls',
-    lede: 'Filter chips for one filter with a few values, all in view; exactly one is pressed.',
+    lede: 'Filter chips narrow a list: one filter, a few values, all in view. A segmented control sets one setting that applies at once.',
     Component: FormsSection,
   },
   {

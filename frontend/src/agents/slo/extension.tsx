@@ -16,7 +16,7 @@ export const sloExtension: Partial<Extensions> = {
     icon: Target, order: 10,
     description: 'Analyzes service performance and proposes SLOs',
     learningText: 'Analyzing traffic patterns and baselines...',
-    policy: { label: 'SLO Proposals', description: 'SLO Agent proposes new SLOs based on traffic analysis' },
+    policy: { label: 'SLO agent', description: 'Creates SLOs for your operations and changes their targets.' },
     coverageKey: 'slo',
   }],
   agentPages: { 'slo-agent': SloAgentDetail },
