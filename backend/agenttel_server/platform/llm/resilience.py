@@ -278,23 +278,7 @@ class ResilientLLMProvider(LLMProvider):
                 self._metrics.total_input_tokens += response.usage.get("input_tokens", 0)
                 self._metrics.total_output_tokens += response.usage.get("output_tokens", 0)
                 _note_success(ks)
-
-                # Record usage to DB (fire-and-forget)
-                try:
-                    from agenttel_server.platform.llm.usage_tracker import record_llm_usage
-                    asyncio.get_event_loop().create_task(record_llm_usage(
-                        model=response.model or "",
-                        provider=self._provider_name(self._primary),
-                        input_tokens=response.usage.get("input_tokens", 0),
-                        output_tokens=response.usage.get("output_tokens", 0),
-                        latency_ms=elapsed_ms,
-                        success=True,
-                        cache_creation_input_tokens=response.usage.get("cache_creation_input_tokens", 0),
-                        cache_read_input_tokens=response.usage.get("cache_read_input_tokens", 0),
-                    ))
-                except Exception:
-                    pass  # non-critical
-
+                self._record_usage(self._primary, elapsed_ms, response)
                 return response
 
             except LLMRefusalError:
@@ -364,6 +348,7 @@ class ResilientLLMProvider(LLMProvider):
                 self._metrics.total_input_tokens += response.usage.get("input_tokens", 0)
                 self._metrics.total_output_tokens += response.usage.get("output_tokens", 0)
                 _note_success(ks)
+                self._record_usage(self._fallback, elapsed_ms, response)
                 return response
             except Exception as fallback_exc:
                 logger.error("Fallback LLM provider also failed: %s", fallback_exc)
@@ -374,6 +359,7 @@ class ResilientLLMProvider(LLMProvider):
         elapsed_ms = (time.monotonic() - start) * 1000
         self._metrics.failed_calls += 1
         self._metrics.total_latency_ms += elapsed_ms
+        self._record_usage(self._primary, elapsed_ms)  # one row for the call, not one per retry
 
         # The provider's own error text goes to the log only; the killswitch,
         # the API and the raised error carry a reason code and a plain sentence.
@@ -403,6 +389,33 @@ class ResilientLLMProvider(LLMProvider):
                         self._generation, get_provider_generation())
 
         raise RuntimeError(f"All LLM providers exhausted: {message}") from last_exception
+
+    def _record_usage(self, provider: LLMProvider, elapsed_ms: float, response: LLMResponse | None = None) -> None:
+        """Record one call in llm_usage (fire-and-forget): the response's tokens, or a
+        failure with no tokens and no cost when ``response`` is None."""
+        try:
+            from agenttel_server.platform.llm.usage_tracker import record_llm_usage
+
+            usage = response.usage if response is not None else {}
+            model = response.model if response is not None else ""
+            asyncio.get_event_loop().create_task(record_llm_usage(
+                model=model or _model_name(provider),
+                provider=self._provider_name(provider),
+                input_tokens=usage.get("input_tokens", 0),
+                output_tokens=usage.get("output_tokens", 0),
+                latency_ms=elapsed_ms,
+                success=response is not None,
+                cache_creation_input_tokens=usage.get("cache_creation_input_tokens", 0),
+                cache_read_input_tokens=usage.get("cache_read_input_tokens", 0),
+            ))
+        except Exception:
+            pass  # non-critical
+
+
+def _model_name(provider: LLMProvider) -> str:
+    """The model a provider is configured with, for a call that got no response to name it."""
+    model = getattr(provider, "model", None) or getattr(provider, "_model", None)
+    return model if isinstance(model, str) else ""
 
 
 def _note_success(ks) -> None:
