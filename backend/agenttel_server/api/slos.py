@@ -241,9 +241,15 @@ async def accept_proposal(proposal_id: str, user: UserResponse = Depends(get_cur
     if proposal.status != "pending":
         raise HTTPException(status_code=400, detail=f"Proposal is {proposal.status}")
 
-    slo_id = str(ULID())
+    slo = await _accept(proposal, user.username)
+    return {"data": slo.model_dump(), "error": None}
+
+
+async def _accept(proposal: SloProposal, username: str) -> SloDefinition:
+    """Create the proposal's SLO and measure its budget, then save the proposal as
+    approved by ``username``, linked to that SLO (slo_id), and audit it."""
     slo = SloDefinition(
-        id=slo_id,
+        id=str(ULID()),
         name=f"{proposal.service_name}-{proposal.slo_type.value}-{proposal.operation_name}",
         service_name=proposal.service_name,
         operation_name=proposal.operation_name,
@@ -257,13 +263,13 @@ async def accept_proposal(proposal_id: str, user: UserResponse = Depends(get_cur
 
     await _measure_and_save(slo)
 
-    _decide(proposal, "approved", user.username)
+    _decide(proposal, "approved", username)
+    proposal.slo_id = slo.id
     await storage.save_slo_proposal(proposal)
     await _audit_proposal_decision(
-        proposal, user.username, action_type="accept_slo_proposal", slo_id=slo.id,
+        proposal, username, action_type="accept_slo_proposal", slo_id=slo.id,
     )
-
-    return {"data": slo.model_dump(), "error": None}
+    return slo
 
 
 @router.post(
@@ -478,38 +484,20 @@ async def accept_all_proposals(user: UserResponse = Depends(get_current_user)) -
     proposals = await storage.list_slo_proposals("pending")
     created = 0
     skipped = 0
-    seen: set[str] = set()
+    # The SLO created for each (service, operation, type): a duplicate proposal is
+    # approved without one of its own, linked to that SLO.
+    seen: dict[str, str] = {}
 
     for proposal in proposals:
         key = f"{proposal.service_name}/{proposal.operation_name}/{proposal.slo_type.value}"
         if key in seen:
             _decide(proposal, "approved", user.username)
+            proposal.slo_id = seen[key]
             await storage.save_slo_proposal(proposal)
             skipped += 1
             continue
-        seen.add(key)
 
-        slo_id = str(ULID())
-        slo = SloDefinition(
-            id=slo_id,
-            name=f"{proposal.service_name}-{proposal.slo_type.value}-{proposal.operation_name}",
-            service_name=proposal.service_name,
-            operation_name=proposal.operation_name,
-            slo_type=SloType(proposal.slo_type),
-            target=proposal.proposed_target,
-            window_days=30,
-            created_at=datetime.now(timezone.utc),
-            created_by=proposal.agent_id,
-        )
-        await storage.save_slo(slo)
-
-        await _measure_and_save(slo)
-
-        _decide(proposal, "approved", user.username)
-        await storage.save_slo_proposal(proposal)
-        await _audit_proposal_decision(
-            proposal, user.username, action_type="accept_slo_proposal", slo_id=slo.id,
-        )
+        seen[key] = (await _accept(proposal, user.username)).id
         created += 1
 
     return {"data": {"created": created, "skipped_duplicates": skipped}, "error": None}

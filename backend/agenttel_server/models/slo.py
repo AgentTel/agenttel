@@ -110,6 +110,8 @@ class SloProposal(BaseModel):
     # bringing a snoozed proposal back). None until its status first changes.
     decided_by: str | None = None
     decided_at: datetime | None = None
+    # The SLO its accept created (accept, accept-all); None otherwise.
+    slo_id: str | None = None
 
 
 # decided_by on a proposal whose status the agent changed itself.

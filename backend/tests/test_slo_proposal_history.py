@@ -9,6 +9,10 @@
     POST .../restore (operator or admin): snoozed or dismissed ──▶ pending, snooze cleared,
         re-checked on the agent's next run; audited as the person's "Brought back an SLO
         proposal"; 409 when pending or accepted, 404 when unknown, 403 for a viewer
+
+    slo_id: the SLO accept (or accept-all) created; null otherwise. Proposals accepted
+        before it existed are linked once at start from their accept_slo_proposal audit
+        entries (input_data.slo_id), within their own tenant
 """
 
 from __future__ import annotations
@@ -24,6 +28,8 @@ from agenttel_server.agents.slo.recheck import recheck_due
 from agenttel_server.auth.models import Role
 from agenttel_server.data.storage import storage
 from agenttel_server.models.slo import SloProposal, SloType
+from agenttel_server.platform.audit import audit_logger
+from agenttel_server.platform.context import get_tenant_id, set_tenant_id
 from tests.test_slo_agent import _seed_service
 
 SERVICE, OPERATION = "payment-service", "POST /api/payments"
@@ -300,3 +306,88 @@ def test_recheck_due_after_a_restore():
     assert recheck_due(pending(decided_by="alice", decided_at=checked + timedelta(minutes=5)), now)
     # The re-check that brought a snooze back set both at once: not due again.
     assert not recheck_due(pending(decided_by="agent", decided_at=checked), now)
+
+
+# --- slo_id ----------------------------------------------------------------------------------------
+
+
+async def test_accept_links_the_proposal_to_the_slo_it_created(client):
+    await _seed_service()
+    proposal = await _proposal()
+
+    slo = (await client.post(f"/api/slos/proposals/{proposal.id}/accept")).json()["data"]
+
+    assert (await storage.get_slo_proposal(proposal.id)).slo_id == slo["id"]
+    assert (await _listed(client, proposal.id))["slo_id"] == slo["id"]
+    assert (await storage.get_slo(slo["id"])).target == 250.0
+
+
+async def test_accept_all_links_each_proposal_to_its_slo(client):
+    await _seed_service()
+    latency = await _proposal()
+    duplicate = await _proposal()
+    availability = await _proposal(SloType.AVAILABILITY)
+
+    await client.post("/api/slos/proposals/accept-all")
+
+    slos = {slo.slo_type: slo.id for slo in await storage.list_slos()}
+    assert len(slos) == 2
+    linked = {p.id: (await storage.get_slo_proposal(p.id)).slo_id for p in (latency, duplicate, availability)}
+    assert linked[availability.id] == slos[SloType.AVAILABILITY]
+    # The duplicate created no SLO of its own: it links to the one made for the same SLO.
+    assert linked[latency.id] == linked[duplicate.id] == slos[SloType.LATENCY]
+
+
+@pytest.mark.parametrize("status", ["pending", "snoozed", "rejected"])
+async def test_a_proposal_that_wasnt_accepted_has_no_slo(client, status):
+    proposal = await _proposal(status=status)
+
+    assert (await _listed(client, proposal.id))["slo_id"] is None
+
+
+async def _older_accept(proposal_id: str, slo_id: object) -> None:
+    """The audit entry an accept wrote before proposals recorded slo_id."""
+    await audit_logger.log_action(
+        agent_id="slo-agent", action_type="accept_slo_proposal", description="Accepted the proposed SLO",
+        input_data={"proposal_id": proposal_id, "service": SERVICE, "slo_id": slo_id}, person="alice",
+    )
+
+
+async def test_older_accepted_proposals_are_linked_once_from_the_audit_log(_pg_storage):
+    long_ago = datetime.now(timezone.utc) - timedelta(days=10)
+    accepted = await _proposal(status="approved", created_at=long_ago)
+    unaudited = await _proposal(status="approved", created_at=long_ago)  # an accept-all duplicate
+    no_slo_id = await _proposal(status="approved", created_at=long_ago)
+    linked = await _proposal(status="approved", created_at=long_ago, slo_id="slo-already")
+    waiting = await _proposal(created_at=long_ago)
+    await _older_accept(accepted.id, "slo-1")
+    await _older_accept(no_slo_id.id, None)  # an entry without slo_id fills nothing
+    await _older_accept(linked.id, "slo-other")  # never overwrites a link
+    await _older_accept(waiting.id, "slo-2")  # only approved proposals are linked
+    before = await storage.count_audit_entries(), await storage.count_slo_proposals()
+
+    assert await _pg_storage._slos.backfill_proposal_slo_ids(_pg_storage.db) >= 1
+
+    after = {p.id: (await storage.get_slo_proposal(p.id)).slo_id for p in (accepted, unaudited, no_slo_id, linked, waiting)}
+    assert after == {
+        accepted.id: "slo-1", unaudited.id: None, no_slo_id.id: None, linked.id: "slo-already", waiting.id: None,
+    }
+    # Idempotent, and nothing is deleted.
+    assert await _pg_storage._slos.backfill_proposal_slo_ids(_pg_storage.db) == 0
+    await _pg_storage.backfill_proposal_slo_ids()  # as at start: logs, never raises
+    assert (await storage.get_slo_proposal(accepted.id)).slo_id == "slo-1"
+    assert (await storage.count_audit_entries(), await storage.count_slo_proposals()) == before
+
+
+async def test_the_link_comes_from_the_proposals_own_tenant(_pg_storage):
+    proposal = await _proposal(status="approved", created_at=datetime.now(timezone.utc) - timedelta(days=1))
+    tenant = get_tenant_id()
+    set_tenant_id(f"{tenant}_other")
+    try:
+        await _older_accept(proposal.id, "someone-elses-slo")
+    finally:
+        set_tenant_id(tenant)
+
+    await _pg_storage._slos.backfill_proposal_slo_ids(_pg_storage.db)
+
+    assert (await storage.get_slo_proposal(proposal.id)).slo_id is None

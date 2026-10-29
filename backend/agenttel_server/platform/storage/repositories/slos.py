@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from collections import defaultdict
+from datetime import datetime, timedelta
 from typing import Any
 
 from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS
 from agenttel_server.models.slo import ProposalRisk, SloBudget, SloDefinition, SloProposal, SloType
 from agenttel_server.platform.slo.status import slo_status
+from agenttel_server.platform.storage.repositories.audit import _json_object, _stored_time
 
 # Allowed sort columns -- used to prevent SQL injection
 _SLO_SORT_COLUMNS = {"id", "name", "service_name", "slo_type", "target", "created_at"}
@@ -461,8 +463,8 @@ class SloRepository:
                   proposed_target, reasoning, observed_baseline, headroom_pct,
                   created_at, updated_at, status, snoozed_until,
                   provisional, data_hours, rechecked_at, previous_target, risk, met_pct,
-                  target_edited, decided_by, decided_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  target_edited, decided_by, decided_at, slo_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  status=excluded.status,
                  snoozed_until=excluded.snoozed_until,
@@ -479,6 +481,7 @@ class SloRepository:
                  target_edited=excluded.target_edited,
                  decided_by=excluded.decided_by,
                  decided_at=excluded.decided_at,
+                 slo_id=excluded.slo_id,
                  updated_at=NOW()""",
             (
                 proposal.id,
@@ -503,6 +506,7 @@ class SloRepository:
                 proposal.target_edited,
                 proposal.decided_by,
                 proposal.decided_at,
+                proposal.slo_id,
             ),
         )
         await db.commit()
@@ -560,6 +564,51 @@ class SloRepository:
             return None
         return self._row_to_proposal(row)
 
+    async def backfill_proposal_slo_ids(self, db: Any) -> int:
+        """Set ``slo_id`` on approved proposals accepted before it was recorded, from
+        their ``accept_slo_proposal`` audit entries (``input_data.slo_id``), each within
+        its own tenant; returns how many.
+
+        Only fills NULLs and never deletes, so it is safe on every start and from two
+        workers at once. A proposal with no such entry (approved as an accept-all
+        duplicate before slo_id existed) stays NULL.
+        """
+        async with db.execute(
+            "SELECT tenant_id, id, created_at FROM slo_proposals WHERE status = 'approved' AND slo_id IS NULL"
+        ) as cur:
+            missing = await cur.fetchall()
+        waiting: dict[str, set[str]] = defaultdict(set)
+        since: dict[str, datetime] = {}
+        for r in missing:
+            waiting[r["tenant_id"]].add(r["id"])
+            since[r["tenant_id"]] = min(r["created_at"], since.get(r["tenant_id"], r["created_at"]))
+
+        filled = 0
+        for tenant_id, proposal_ids in waiting.items():
+            # Accepted after it was proposed (a day's slack for clock skew): the audit
+            # table's (tenant_id, timestamp) index bounds the read.
+            async with db.execute(
+                """SELECT input_data FROM audit_entries
+                   WHERE tenant_id = ? AND action_type = 'accept_slo_proposal' AND timestamp >= ?
+                   ORDER BY timestamp, id""",
+                (tenant_id, _stored_time(since[tenant_id] - timedelta(days=1))),
+            ) as cur:
+                rows = await cur.fetchall()
+            found: dict[str, str] = {}
+            for r in rows:
+                accepted = _json_object(r["input_data"])
+                proposal_id, slo_id = accepted.get("proposal_id"), accepted.get("slo_id")
+                if proposal_id in proposal_ids and isinstance(slo_id, str) and slo_id:
+                    found.setdefault(str(proposal_id), slo_id)  # the first accept
+            if found:
+                await db.executemany(
+                    """UPDATE slo_proposals SET slo_id = ?
+                       WHERE tenant_id = ? AND id = ? AND status = 'approved' AND slo_id IS NULL""",
+                    [(slo_id, tenant_id, proposal_id) for proposal_id, slo_id in found.items()],
+                )
+                filled += len(found)
+        return filled
+
     def _row_to_proposal(self, r: Any) -> SloProposal:
         return SloProposal(
             id=r["id"],
@@ -584,6 +633,7 @@ class SloRepository:
             target_edited=bool(r.get("target_edited", False)),
             decided_by=r.get("decided_by"),
             decided_at=r.get("decided_at"),
+            slo_id=r.get("slo_id"),
         )
 
     # ------------------------------------------------------------------
