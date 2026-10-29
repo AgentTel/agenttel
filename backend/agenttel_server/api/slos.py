@@ -18,6 +18,7 @@ from agenttel_server.api.schemas import (
     SloBudgetEnvelope,
     SloDetailEnvelope,
     SloListResponse,
+    SloProposalEnvelope,
     SloProposalListResponse,
 )
 from agenttel_server.auth.dependencies import get_current_user, require_operator
@@ -31,12 +32,15 @@ from agenttel_server.models.slo import (
     CorrectionWindowCreate,
     SloBudget,
     SloDefinition,
+    SloProposal,
     SloTargetUpdate,
     SloType,
 )
+from agenttel_server.models.telemetry_store import OperationKey
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.measure import measure_slos
-from agenttel_server.platform.slo.reads import burn_series, hourly_sli
+from agenttel_server.platform.slo.proposals import headroom_pct, met_pct, proposal_risk
+from agenttel_server.platform.slo.reads import baseline_histories, burn_series, hourly_sli
 from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -57,15 +61,27 @@ async def _measure_and_save(slo: SloDefinition) -> SloBudget:
     return budget
 
 
-# The Proposals tab's "Not now" button sends this reason; "Never" sends "permanent_skip".
+# "Not now" snoozes a proposal for a week by default (POST .../snooze, or the
+# older POST .../reject with this reason); "Never" (POST .../dismiss, or reject
+# with any other reason) is final: the agent never proposes that SLO again.
 SNOOZE_REASON = "snoozed_7d"
-SNOOZE_FOR = timedelta(days=7)
+SNOOZE_DAYS = 7
+SNOOZE_FOR = timedelta(days=SNOOZE_DAYS)
+
+# GET /api/slos/proposals?status=...; "all" (or none) lists every status.
+PROPOSAL_STATUSES = ("pending", "approved", "rejected", "snoozed")
 
 
 class RejectProposalBody(BaseModel):
     """Optional reason for rejecting a proposal."""
 
     reason: str = Field("", description="Reason for rejection")
+
+
+class SnoozeProposalBody(BaseModel):
+    """How long "Not now" holds a proposal back."""
+
+    days: int = Field(SNOOZE_DAYS, ge=1, le=90, description="Days until the proposal comes back")
 
 
 class UpdateProposalBody(BaseModel):
@@ -213,7 +229,7 @@ async def get_budget(slo_id: str) -> dict:
     description="Convert a pending SLO proposal into an active SLO definition "
     "with an initial healthy error budget.",
 )
-async def accept_proposal(proposal_id: str) -> dict:
+async def accept_proposal(proposal_id: str, user: UserResponse = Depends(get_current_user)) -> dict:
     proposal = await storage.get_slo_proposal(proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
@@ -238,6 +254,9 @@ async def accept_proposal(proposal_id: str) -> dict:
 
     proposal.status = "approved"
     await storage.save_slo_proposal(proposal)
+    await _audit_proposal_decision(
+        proposal, user.username, action_type="accept_slo_proposal", slo_id=slo.id,
+    )
 
     return {"data": slo.model_dump(), "error": None}
 
@@ -249,26 +268,113 @@ async def accept_proposal(proposal_id: str) -> dict:
     description="Reject a pending SLO proposal with an optional reason.",
 )
 async def reject_proposal(
-    proposal_id: str, body: RejectProposalBody | None = None
+    proposal_id: str,
+    body: RejectProposalBody | None = None,
+    user: UserResponse = Depends(get_current_user),
 ) -> dict:
-    proposal = await storage.get_slo_proposal(proposal_id)
-    if proposal is None:
-        raise HTTPException(status_code=404, detail="Proposal not found")
-    if proposal.status != "pending":
-        raise HTTPException(status_code=400, detail=f"Proposal is {proposal.status}")
+    proposal = await _proposal_in(proposal_id, ("pending",))
 
-    # "Not now" snoozes: the agent may propose it again after a week. Any other
+    # "Not now" snoozes: the agent proposes it again after a week. Any other
     # rejection ("Never", or a reason typed by someone) is final for that SLO.
     reason = body.reason if body else ""
     if reason == SNOOZE_REASON:
-        proposal.status = "snoozed"
-        proposal.snoozed_until = datetime.now(timezone.utc) + SNOOZE_FOR
+        await _snooze(proposal, SNOOZE_FOR, user.username)
     else:
-        proposal.status = "rejected"
-    if reason:
-        proposal.reasoning = f"{proposal.reasoning}\n\n[REJECTED] {reason}"
-    await storage.save_slo_proposal(proposal)
+        if reason:
+            proposal.reasoning = f"{proposal.reasoning}\n\n[REJECTED] {reason}"
+        await _dismiss(proposal, user.username, reason=reason)
     return {"data": {"status": proposal.status, "proposal_id": proposal_id}, "error": None}
+
+
+async def _proposal_in(proposal_id: str, statuses: tuple[str, ...]) -> SloProposal:
+    """The proposal, if it exists and is in one of ``statuses`` (else 404 / 400)."""
+    proposal = await storage.get_slo_proposal(proposal_id)
+    if proposal is None:
+        raise HTTPException(status_code=404, detail="Proposal not found")
+    if proposal.status not in statuses:
+        raise HTTPException(status_code=400, detail=f"Proposal is {proposal.status}")
+    return proposal
+
+
+async def _snooze(proposal: SloProposal, period: timedelta, username: str) -> None:
+    """Hold the proposal back until now + ``period``; the SLO agent then brings
+    it back as pending, re-checked against the data since."""
+    proposal.status = "snoozed"
+    proposal.snoozed_until = datetime.now(timezone.utc) + period
+    await storage.save_slo_proposal(proposal)
+    await _audit_proposal_decision(
+        proposal, username, action_type="snooze_slo_proposal", days=period.days,
+    )
+
+
+async def _dismiss(proposal: SloProposal, username: str, reason: str = "") -> None:
+    """Final: the SLO agent never proposes this SLO (service, operation, type) again."""
+    proposal.status = "rejected"
+    proposal.snoozed_until = None
+    await storage.save_slo_proposal(proposal)
+    await _audit_proposal_decision(
+        proposal, username, action_type="dismiss_slo_proposal", reason=reason,
+    )
+
+
+async def _audit_proposal_decision(
+    proposal: SloProposal, username: str, *, action_type: str, **details: object,
+) -> None:
+    """Record a person's decision on an SLO proposal in the audit log, as theirs,
+    about the agent that proposed it."""
+    verb = {
+        "accept_slo_proposal": "Accepted",
+        "snooze_slo_proposal": "Snoozed",
+        "dismiss_slo_proposal": "Dismissed",
+    }[action_type]
+    await audit_logger.log_action(
+        agent_id=proposal.agent_id,
+        action_type=action_type,
+        description=(
+            f"{verb} the proposed {proposal.slo_type.value} SLO for "
+            f"{proposal.service_name} {proposal.operation_name}"
+        ),
+        input_data={
+            "proposal_id": proposal.id,
+            "service": proposal.service_name,
+            "operation": proposal.operation_name,
+            "slo_type": proposal.slo_type.value,
+            "target": proposal.proposed_target,
+            **{key: value for key, value in details.items() if value},
+        },
+        person=username,
+    )
+
+
+@router.post(
+    "/proposals/{proposal_id}/snooze",
+    response_model=SloProposalEnvelope,
+    summary="Snooze an SLO proposal (\"Not now\")",
+    description="Hold a pending (or already snoozed) proposal back for `days` days (1 to 90, "
+    "default 7). When the snooze ends the SLO agent brings it back as pending, re-checked "
+    "against the data since.",
+)
+async def snooze_proposal(
+    proposal_id: str,
+    body: SnoozeProposalBody | None = None,
+    user: UserResponse = Depends(get_current_user),
+) -> dict:
+    proposal = await _proposal_in(proposal_id, ("pending", "snoozed"))
+    await _snooze(proposal, timedelta(days=(body or SnoozeProposalBody()).days), user.username)
+    return {"data": proposal.model_dump(), "error": None}
+
+
+@router.post(
+    "/proposals/{proposal_id}/dismiss",
+    response_model=SloProposalEnvelope,
+    summary="Dismiss an SLO proposal (\"Don't propose this again\")",
+    description="Turn down a pending or snoozed proposal for good: its status becomes "
+    "\"rejected\" and the SLO agent never proposes that SLO (service, operation, type) again.",
+)
+async def dismiss_proposal(proposal_id: str, user: UserResponse = Depends(get_current_user)) -> dict:
+    proposal = await _proposal_in(proposal_id, ("pending", "snoozed"))
+    await _dismiss(proposal, user.username)
+    return {"data": proposal.model_dump(), "error": None}
 
 
 @router.patch(
@@ -287,22 +393,31 @@ async def update_proposal(proposal_id: str, body: UpdateProposalBody) -> dict:
         )
 
     proposal.proposed_target = body.proposed_target
-    # Recalculate headroom
+    proposal.target_edited = True  # the agent's daily re-check keeps a person's target
     if proposal.observed_baseline > 0:
-        if proposal.slo_type == SloType.AVAILABILITY:
-            proposal.headroom_pct = round(
-                ((proposal.observed_baseline - body.proposed_target)
-                 / proposal.observed_baseline) * 100,
-                1,
-            )
-        else:
-            proposal.headroom_pct = round(
-                ((body.proposed_target - proposal.observed_baseline)
-                 / proposal.observed_baseline) * 100,
-                1,
-            )
+        proposal.headroom_pct = headroom_pct(
+            proposal.slo_type, proposal.observed_baseline, body.proposed_target,
+        )
+    await _reassess(proposal)
     await storage.save_slo_proposal(proposal)
     return {"data": proposal.model_dump(), "error": None}
+
+
+async def _reassess(proposal: SloProposal) -> None:
+    """The backtest and risk for the proposal's (new) target, from the same hourly
+    readings the SLO agent uses. Without the telemetry store there's no backtest:
+    met_pct is None and the risk says so (risky), rather than the old target's."""
+    key = OperationKey(proposal.service_name, proposal.operation_name or None)
+    try:
+        history = (await baseline_histories(get_tenant_id(), [key], datetime.now(timezone.utc))).get(key, [])
+    except TelemetryStoreUnavailableError:
+        logger.warning("Telemetry store unavailable: proposal %s not backtested", proposal.id)
+        history = []
+    proposal.met_pct = met_pct(history, proposal.slo_type, proposal.proposed_target)
+    proposal.risk = proposal_risk(
+        proposal.slo_type, proposal.proposed_target, proposal.observed_baseline,
+        proposal.met_pct, proposal.data_hours,
+    )
 
 
 @router.post(
@@ -312,7 +427,7 @@ async def update_proposal(proposal_id: str, body: UpdateProposalBody) -> dict:
     description="Bulk-accept all pending SLO proposals, creating active SLOs "
     "with initial budgets. Skips duplicate (service, operation, type) combinations.",
 )
-async def accept_all_proposals() -> dict:
+async def accept_all_proposals(user: UserResponse = Depends(get_current_user)) -> dict:
     proposals = await storage.list_slo_proposals("pending")
     created = 0
     skipped = 0
@@ -345,6 +460,9 @@ async def accept_all_proposals() -> dict:
 
         proposal.status = "approved"
         await storage.save_slo_proposal(proposal)
+        await _audit_proposal_decision(
+            proposal, user.username, action_type="accept_slo_proposal", slo_id=slo.id,
+        )
         created += 1
 
     return {"data": {"created": created, "skipped_duplicates": skipped}, "error": None}
@@ -355,12 +473,20 @@ async def accept_all_proposals() -> dict:
     response_model=SloProposalListResponse,
     summary="List SLO proposals",
     description="Return a paginated list of SLO proposals generated by agents, "
-    "optionally filtered by approval status.",
+    "optionally filtered by status: pending, approved, rejected (dismissed) or snoozed; "
+    "`all` or no status lists every one.",
 )
 async def list_proposals(
     status: str | None = None,
     pagination: PaginationParams = Depends(),
 ) -> dict:
+    if status == "all":
+        status = None
+    if status is not None and status not in PROPOSAL_STATUSES:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Invalid status: {status}. Valid: {[*PROPOSAL_STATUSES, 'all']}",
+        )
     total = await storage.count_slo_proposals(status=status)
     proposals = await storage.list_slo_proposals(
         status,
@@ -425,6 +551,7 @@ async def get_status_history(
 async def patch_slo_target(
     slo_id: str,
     body: SloTargetUpdate,
+    user: UserResponse = Depends(get_current_user),
 ) -> dict:
     slo = await storage.get_slo(slo_id)
     if slo is None:
@@ -470,6 +597,9 @@ async def patch_slo_target(
         description=f"SLO {slo.name} target changed from {previous_target} to {body.target}: {body.reason}",
         input_data={"slo_id": slo_id, "previous_target": previous_target, "new_target": body.target, "reason": body.reason},
         status="executed",
+        person=user.username,
+        service=slo.service_name,
+        operation=slo.operation_name,
     )
 
     # Update memory
@@ -568,6 +698,9 @@ async def create_correction_window(
         description=f"Correction window for SLO {slo.name}: {body.reason}",
         input_data={"slo_id": slo_id, "start": body.start.isoformat(), "end": body.end.isoformat(), "reason": body.reason},
         status="executed",
+        person=user.username,
+        service=slo.service_name,
+        operation=slo.operation_name,
     )
 
     return {"data": window.model_dump(), "error": None}

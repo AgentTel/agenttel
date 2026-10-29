@@ -8,8 +8,12 @@
        │
       yes
        ▼
-    propose, provisional: confidence ≤ PROVISIONAL_MAX_CONFIDENCE and the
-    reasoning says the target rests on under a day of data
+    propose; under 24 hours of data it is provisional: the proposal's
+    ``provisional`` flag is set and confidence ≤ PROVISIONAL_MAX_CONFIDENCE
+
+Provisional is a field, not a sentence in the reasoning: the agent re-checks
+pending proposals daily and clears it once a day of data is in, so the
+reasoning keeps only the evidence (``strip_provisional``).
 
 "The window" is the streaming aggregator's: the server counts spans over its last
 AGGREGATE_WINDOW_BUCKETS minutes (``computed_span_count``). Until its first count
@@ -21,6 +25,7 @@ throughput × the same window stand in for it.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Mapping
 
 from agenttel_server.config import settings
@@ -28,10 +33,7 @@ from agenttel_server.platform.telemetry.sketch_aggregator import AGGREGATE_WINDO
 
 MIN_PROPOSAL_SPANS = 50
 PROVISIONAL_MAX_CONFIDENCE = 0.6
-PROVISIONAL_NOTE = (
-    "Provisional: under 24 hours of data, so this target rests on a short sample. "
-    "Revisit it after a day of traffic."
-)
+PROVISIONAL_HOURS = 24.0  # under this much data a proposal is provisional
 
 
 def span_sample(entry: Mapping[str, object]) -> float:
@@ -53,26 +55,46 @@ def ready_for_proposal(entry: Mapping[str, object]) -> bool:
     return has_history(entry) or span_sample(entry) >= MIN_PROPOSAL_SPANS
 
 
+def is_provisional(entry: Mapping[str, object], data_hours: float) -> bool:
+    """Under a day of data, and no baseline (server or SDK) to anchor the target on.
+
+    An SDK baseline is history the server's store doesn't hold, so a target
+    anchored on it isn't resting on a short sample (its risk still says how
+    little of the store's own data backs it).
+    """
+    return data_hours < PROVISIONAL_HOURS and not has_history(entry)
+
+
+# Sentences end at . ! or ? followed by space (not at the point in "99.5").
+_SENTENCE_BREAK = re.compile(r"(?<=[.!?])(\s+)")
+_PROVISIONAL = re.compile(r"provisional|after a day of traffic|under 24 hours of data", re.IGNORECASE)
+
+
+def strip_provisional(reasoning: str) -> str:
+    """The reasoning without sentences saying the target is provisional: the
+    ``provisional`` field says that, and only while it is true."""
+    parts = _SENTENCE_BREAK.split(reasoning.strip())
+    kept: list[str] = []
+    for i in range(0, len(parts), 2):  # sentence, then the space after it
+        sentence = parts[i]
+        if sentence and not _PROVISIONAL.search(sentence):
+            kept.extend([sentence, parts[i + 1] if i + 1 < len(parts) else ""])
+    return "".join(kept).strip()
+
+
 def cap_provisional(
     proposals: list[dict[str, object]], provisional: set[tuple[str, str]],
 ) -> list[dict[str, object]]:
-    """Cap confidence and add the provisional note for operations without history.
+    """Cap confidence for provisional operations; keep the note out of every reasoning.
 
     Applied to every proposal, whether the LLM or the heuristics wrote it, so the
     rule holds even when a model ignores the prompt.
     """
     capped: list[dict[str, object]] = []
     for proposal in proposals:
-        if (proposal.get("service"), proposal.get("operation")) not in provisional:
-            capped.append(proposal)
-            continue
-        confidence = float(proposal.get("confidence", PROVISIONAL_MAX_CONFIDENCE))  # type: ignore[arg-type]
-        reasoning = str(proposal.get("reasoning", "")).strip()
-        if "provisional" not in reasoning.lower():
-            reasoning = f"{reasoning} {PROVISIONAL_NOTE}".strip()
-        capped.append({
-            **proposal,
-            "confidence": min(confidence, PROVISIONAL_MAX_CONFIDENCE),
-            "reasoning": reasoning,
-        })
+        updated = {**proposal, "reasoning": strip_provisional(str(proposal.get("reasoning", "")))}
+        if (proposal.get("service"), proposal.get("operation")) in provisional:
+            confidence = float(proposal.get("confidence", PROVISIONAL_MAX_CONFIDENCE))  # type: ignore[arg-type]
+            updated["confidence"] = min(confidence, PROVISIONAL_MAX_CONFIDENCE)
+        capped.append(updated)
     return capped

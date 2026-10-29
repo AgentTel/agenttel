@@ -1,0 +1,103 @@
+"""The SLO agent's daily re-check of the proposals waiting on a person.
+
+    pending, last checked (or made) ≥ 24 h ago ──┐
+    snoozed, and snoozed_until has passed ───────┴──▶ today's data, same heuristics as a new proposal
+        ├─ proposed_target, observed_baseline, headroom_pct, reasoning
+        ├─ data_hours, provisional (under 24 h), met_pct, risk
+        ├─ rechecked_at = now, on every re-check
+        ├─ previous_target = the old target when it moved more than 5 %, else cleared
+        └─ a snoozed proposal comes back as pending
+    rejected ("Never") ──▶ never re-checked, never proposed again
+    target a person edited (PATCH) ──▶ kept: only the evidence is refreshed
+
+Before, a pending proposal was never looked at again: one made from 3 hours of
+data still said "under 24 hours of data" five days later.
+
+``recheck_update`` is pure: decide() computes the update from this run's data,
+and the handler applies it if the proposal is still waiting.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from datetime import datetime, timedelta
+
+from agenttel_server.agents.slo.formatting import tidy_numbers
+from agenttel_server.agents.slo.sample import strip_provisional
+from agenttel_server.models.slo import SloProposal
+from agenttel_server.platform.slo.proposals import (
+    headroom_pct,
+    met_pct,
+    proposal_risk,
+    target_moved,
+)
+
+RECHECK_EVERY = timedelta(hours=24)
+
+
+def recheck_due(proposal: SloProposal, now: datetime, every: timedelta = RECHECK_EVERY) -> bool:
+    """Pending and unchecked for ``every``, or snoozed until a time that has passed."""
+    if proposal.status == "pending":
+        return (proposal.rechecked_at or proposal.created_at) <= now - every
+    if proposal.status == "snoozed":
+        return proposal.snoozed_until is not None and proposal.snoozed_until <= now
+    return False
+
+
+def still_waiting(proposal: SloProposal, now: datetime) -> bool:
+    """When the handler applies a re-check: nobody accepted or dismissed it meanwhile."""
+    return proposal.status == "pending" or (
+        proposal.status == "snoozed" and proposal.snoozed_until is not None and proposal.snoozed_until <= now
+    )
+
+
+def recheck_update(
+    proposal: SloProposal,
+    fresh: Mapping[str, object],
+    history: Iterable[Mapping[str, object]],
+    data_hours: float,
+    provisional: bool,
+    now: datetime,
+) -> dict[str, object]:
+    """The fields a re-check sets on ``proposal`` (JSON-shaped, for the action's params).
+
+    ``fresh`` is the proposal today's data gives for the same operation and
+    type (``target``, ``baseline``, ``headroom_pct``, ``reasoning``); ``history``
+    the operation's hourly readings for the backtest.
+    """
+    slo_type = proposal.slo_type
+    baseline = float(fresh["baseline"])  # type: ignore[arg-type]
+    if proposal.target_edited:
+        # A person chose this target: keep it, and say how it fares on today's data.
+        target = proposal.proposed_target
+        update: dict[str, object] = {
+            "headroom_pct": headroom_pct(slo_type, baseline, target),
+            "reasoning": tidy_numbers(strip_provisional(proposal.reasoning)),
+            "previous_target": None,
+        }
+    else:
+        target = float(fresh["target"])  # type: ignore[arg-type]
+        moved = target_moved(slo_type, proposal.proposed_target, target)
+        update = {
+            "proposed_target": target,
+            "headroom_pct": float(fresh.get("headroom_pct", 0.0)),  # type: ignore[arg-type]
+            "reasoning": tidy_numbers(strip_provisional(str(fresh.get("reasoning", "")))),
+            "previous_target": proposal.proposed_target if moved else None,
+        }
+    met = met_pct(history, slo_type, target)
+    update.update({
+        "observed_baseline": baseline,
+        "data_hours": data_hours,
+        "provisional": provisional,
+        "met_pct": met,
+        "risk": proposal_risk(slo_type, target, baseline, met, data_hours).value,
+        "rechecked_at": now.isoformat(),
+    })
+    if proposal.status == "snoozed":
+        update.update({"status": "pending", "snoozed_until": None})
+    return update
+
+
+def apply_update(proposal: SloProposal, update: Mapping[str, object]) -> SloProposal:
+    """``proposal`` with a re-check's ``update`` applied (validated, so ISO times parse)."""
+    return SloProposal.model_validate({**proposal.model_dump(), **update})

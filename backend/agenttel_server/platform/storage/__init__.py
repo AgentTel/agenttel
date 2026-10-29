@@ -51,6 +51,11 @@ class StorageProxy:
         else:
             setattr(object.__getattribute__(self, "_backend"), name, value)
 
+    def __delattr__(self, name: str) -> None:
+        # The other half of __setattr__: a value set through the proxy lives on the
+        # backend, so deleting it does too (pytest 9.2's monkeypatch undo deletes).
+        delattr(object.__getattribute__(self, "_backend"), name)
+
     def __repr__(self) -> str:
         backend = object.__getattribute__(self, "_backend")
         return f"StorageProxy(backend={type(backend).__name__})"

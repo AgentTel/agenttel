@@ -589,8 +589,11 @@ class TestHealthAPI:
         nodes = {
             n["id"]: n for n in (await client.get("/api/topology")).json()["data"]["nodes"]
         }
-        assert nodes["svc-a"]["status"] == health["svc-a"]["status"]
+        listed = {s["name"]: s for s in (await client.get("/api/services")).json()["data"]}
+        # The status is the service summary's (its SLOs'), the same on the map and the list.
+        assert nodes["svc-a"]["status"] == listed["svc-a"]["status"] == "no_slo"
         assert nodes["svc-a"]["health_score"] == pytest.approx(health["svc-a"]["overall_score"])
+        assert listed["svc-a"]["health_score"] == pytest.approx(health["svc-a"]["overall_score"])
 
     @pytest.mark.asyncio
     async def test_get_single_service(self, client):

@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS
-from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal, SloType
+from agenttel_server.models.slo import ProposalRisk, SloBudget, SloDefinition, SloProposal, SloType
 from agenttel_server.platform.slo.status import slo_status
 
 # Allowed sort columns -- used to prevent SQL injection
@@ -453,20 +453,30 @@ class SloRepository:
     ) -> None:
         # updated_at bumped on every save (insert OR upsert) — covers the
         # mutation paths (accept/reject/update_proposal) without needing
-        # per-endpoint plumbing. proposed_target / headroom_pct are also
-        # carried across in UPDATE so PATCH /proposals/{id} is reflected.
+        # per-endpoint plumbing. Everything the agent's daily re-check refreshes
+        # (target, baseline, headroom, data hours, risk...) is carried across too.
         await db.execute(
             """INSERT INTO slo_proposals
                  (id, tenant_id, agent_id, service_name, operation_name, slo_type,
                   proposed_target, reasoning, observed_baseline, headroom_pct,
-                  created_at, updated_at, status, snoozed_until)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?)
+                  created_at, updated_at, status, snoozed_until,
+                  provisional, data_hours, rechecked_at, previous_target, risk, met_pct,
+                  target_edited)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  status=excluded.status,
                  snoozed_until=excluded.snoozed_until,
                  reasoning=excluded.reasoning,
                  proposed_target=excluded.proposed_target,
+                 observed_baseline=excluded.observed_baseline,
                  headroom_pct=excluded.headroom_pct,
+                 provisional=excluded.provisional,
+                 data_hours=excluded.data_hours,
+                 rechecked_at=excluded.rechecked_at,
+                 previous_target=excluded.previous_target,
+                 risk=excluded.risk,
+                 met_pct=excluded.met_pct,
+                 target_edited=excluded.target_edited,
                  updated_at=NOW()""",
             (
                 proposal.id,
@@ -482,6 +492,13 @@ class SloRepository:
                 proposal.created_at,
                 proposal.status,
                 proposal.snoozed_until,
+                proposal.provisional,
+                proposal.data_hours,
+                proposal.rechecked_at,
+                proposal.previous_target,
+                ProposalRisk(proposal.risk).value,
+                proposal.met_pct,
+                proposal.target_edited,
             ),
         )
         await db.commit()
@@ -554,6 +571,13 @@ class SloRepository:
             updated_at=r.get("updated_at"),
             status=r["status"],
             snoozed_until=r.get("snoozed_until"),
+            provisional=bool(r.get("provisional", True)),
+            data_hours=float(r.get("data_hours") or 0.0),
+            rechecked_at=r.get("rechecked_at"),
+            previous_target=r.get("previous_target"),
+            risk=ProposalRisk(r.get("risk") or ProposalRisk.RISKY.value),
+            met_pct=r.get("met_pct"),
+            target_edited=bool(r.get("target_edited", False)),
         )
 
     # ------------------------------------------------------------------
