@@ -47,6 +47,11 @@ from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableEr
 logger = logging.getLogger(__name__)
 
 
+def _no_data_budget(slo: SloDefinition) -> SloBudget:
+    """A "No data" budget: not measured yet, never a made-up full budget."""
+    return SloBudget(slo_id=slo.id, budget_remaining=1.0, burn_rate=0.0, has_data=False)
+
+
 async def _measure_and_save(slo: SloDefinition) -> SloBudget:
     """Measure one SLO's budget from the telemetry store and save it.
 
@@ -57,9 +62,28 @@ async def _measure_and_save(slo: SloDefinition) -> SloBudget:
         budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
     except TelemetryStoreUnavailableError:
         logger.warning("Telemetry store unavailable: budget for SLO %s not measured", slo.id)
-        budget = SloBudget(slo_id=slo.id, budget_remaining=1.0, burn_rate=0.0, has_data=False)
+        budget = _no_data_budget(slo)
     await storage.save_slo_budget(budget)
     return budget
+
+
+async def _first_budget(slo: SloDefinition) -> None:
+    """The first budget of an SLO an accept just created. The accept is committed by
+    now, so nothing here fails the request: if measuring fails for any reason the
+    budget is saved as "No data", and if saving fails too it is only logged. The SLO
+    agent's next run measures it either way."""
+    try:
+        budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
+    except TelemetryStoreUnavailableError:
+        logger.warning("Telemetry store unavailable: budget for SLO %s not measured", slo.id)
+        budget = _no_data_budget(slo)
+    except Exception:
+        logger.warning("Budget for new SLO %s not measured; the SLO agent's next run will", slo.id, exc_info=True)
+        budget = _no_data_budget(slo)
+    try:
+        await storage.save_slo_budget(budget)
+    except Exception:
+        logger.warning("Budget for new SLO %s not saved; the SLO agent's next run will", slo.id, exc_info=True)
 
 
 # "Not now" snoozes a proposal for a week by default (POST .../snooze, or the
@@ -252,7 +276,10 @@ async def get_budget(slo_id: str) -> dict:
     description="Convert a pending SLO proposal into an active SLO definition and measure its "
     "budget. An optional body `{\"target\": number}` (a fraction for availability, "
     "milliseconds for latency) sets the target first, as PATCH /api/slos/proposals/{id} "
-    "does: the edit and the accept are saved together, or not at all.",
+    "does. The approval, the target, the SLO and the audit "
+    "entry are saved in one transaction, or not at all; of two accepts at once, one wins and "
+    "the other is a 400. The budget is measured after: if that fails it starts as \"No "
+    "data\" and the SLO agent's next run measures it.",
 )
 async def accept_proposal(
     proposal_id: str,
@@ -271,12 +298,22 @@ async def accept_proposal(
         # leaves the proposal as it was.
         await _set_target(proposal, target)
     slo = await _accept(proposal, user.username)
+    if slo is None:  # someone decided it since it was read: say what they decided
+        decided = await storage.get_slo_proposal(proposal_id)
+        if decided is None:
+            raise HTTPException(status_code=404, detail="Proposal not found")
+        raise HTTPException(status_code=400, detail=f"Proposal is {decided.status}")
     return {"data": slo.model_dump(), "error": None}
 
 
-async def _accept(proposal: SloProposal, username: str) -> SloDefinition:
-    """Create the proposal's SLO and measure its budget, then save the proposal as
-    approved by ``username``, linked to that SLO (slo_id), and audit it."""
+async def _accept(proposal: SloProposal, username: str) -> SloDefinition | None:
+    """Accept the proposal as ``username``, all or nothing: in one transaction, save it
+    as approved (only if it is still pending) and linked to the SLO it creates, that
+    SLO, and the accept's audit entry. Then measure the SLO's first budget.
+
+    None, with nothing saved, when the proposal was no longer pending: another
+    request decided it first.
+    """
     slo = SloDefinition(
         id=str(ULID()),
         name=f"{proposal.service_name}-{proposal.slo_type.value}-{proposal.operation_name}",
@@ -288,16 +325,14 @@ async def _accept(proposal: SloProposal, username: str) -> SloDefinition:
         created_at=datetime.now(timezone.utc),
         created_by=proposal.agent_id,
     )
-    await storage.save_slo(slo)
-
-    await _measure_and_save(slo)
-
     _decide(proposal, "approved", username)
     proposal.slo_id = slo.id
-    await storage.save_slo_proposal(proposal)
-    await _audit_proposal_decision(
-        proposal, username, action_type="accept_slo_proposal", slo_id=slo.id,
+    audit = audit_logger.entry(
+        **_decision_entry(proposal, username, action_type="accept_slo_proposal", slo_id=slo.id),
     )
+    if not await storage.accept_slo_proposal(proposal, slo, audit):
+        return None
+    await _first_budget(slo)
     return slo
 
 
@@ -380,22 +415,29 @@ async def _dismiss(proposal: SloProposal, username: str, reason: str = "") -> No
 async def _audit_proposal_decision(
     proposal: SloProposal, username: str, *, action_type: str, **details: object,
 ) -> None:
-    """Record a person's decision on an SLO proposal in the audit log, as theirs,
-    about the agent that proposed it."""
+    """Record a person's decision on an SLO proposal in the audit log."""
+    await audit_logger.log_action(**_decision_entry(proposal, username, action_type=action_type, **details))
+
+
+def _decision_entry(
+    proposal: SloProposal, username: str, *, action_type: str, **details: object,
+) -> dict:
+    """The audit entry of a person's decision on an SLO proposal (as log_action's
+    arguments): theirs, about the agent that proposed it. Empty ``details`` are left out."""
     verb = {
         "accept_slo_proposal": "Accepted",
         "snooze_slo_proposal": "Snoozed",
         "dismiss_slo_proposal": "Dismissed",
         "restore_slo_proposal": "Brought back",
     }[action_type]
-    await audit_logger.log_action(
-        agent_id=proposal.agent_id,
-        action_type=action_type,
-        description=(
+    return {
+        "agent_id": proposal.agent_id,
+        "action_type": action_type,
+        "description": (
             f"{verb} the proposed {proposal.slo_type.value} SLO for "
             f"{proposal.service_name} {proposal.operation_name}"
         ),
-        input_data={
+        "input_data": {
             "proposal_id": proposal.id,
             "service": proposal.service_name,
             "operation": proposal.operation_name,
@@ -403,8 +445,8 @@ async def _audit_proposal_decision(
             "target": proposal.proposed_target,
             **{key: value for key, value in details.items() if value},
         },
-        person=username,
-    )
+        "person": username,
+    }
 
 
 @router.post(
@@ -521,17 +563,21 @@ async def accept_all_proposals(user: UserResponse = Depends(get_current_user)) -
     # approved without one of its own, linked to that SLO.
     seen: dict[str, str] = {}
 
+    # Each proposal is claimed as _accept claims one: one decided meanwhile by another
+    # request is left as that request decided it, and counted in neither.
     for proposal in proposals:
         key = f"{proposal.service_name}/{proposal.operation_name}/{proposal.slo_type.value}"
         if key in seen:
             _decide(proposal, "approved", user.username)
             proposal.slo_id = seen[key]
-            await storage.save_slo_proposal(proposal)
-            skipped += 1
+            if await storage.accept_slo_proposal(proposal):
+                skipped += 1
             continue
 
-        seen[key] = (await _accept(proposal, user.username)).id
-        created += 1
+        slo = await _accept(proposal, user.username)
+        if slo is not None:
+            seen[key] = slo.id
+            created += 1
 
     return {"data": {"created": created, "skipped_duplicates": skipped}, "error": None}
 

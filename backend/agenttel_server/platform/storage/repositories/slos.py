@@ -564,6 +564,36 @@ class SloRepository:
             return None
         return self._row_to_proposal(row)
 
+    async def claim_slo_proposal(self, db: Any, tenant_id: str, proposal: SloProposal) -> bool:
+        """Save ``proposal`` as approved (decided_by, decided_at, slo_id, and its target
+        with the headroom, backtest and risk that follow it) only if it is still pending;
+        False, changing nothing, when it is not.
+
+        Run in the accept's transaction: a second accept of the same proposal waits on
+        this row's lock, then finds it approved.
+        """
+        async with db.execute(
+            """UPDATE slo_proposals SET
+                 status = 'approved', decided_by = ?, decided_at = ?, slo_id = ?,
+                 proposed_target = ?, target_edited = ?, headroom_pct = ?, met_pct = ?, risk = ?,
+                 updated_at = NOW()
+               WHERE tenant_id = ? AND id = ? AND status = 'pending'
+               RETURNING id""",
+            (
+                proposal.decided_by,
+                proposal.decided_at,
+                proposal.slo_id,
+                proposal.proposed_target,
+                proposal.target_edited,
+                proposal.headroom_pct,
+                proposal.met_pct,
+                ProposalRisk(proposal.risk).value,
+                tenant_id,
+                proposal.id,
+            ),
+        ) as cur:
+            return await cur.fetchone() is not None
+
     async def backfill_proposal_slo_ids(self, db: Any) -> int:
         """Set ``slo_id`` on approved proposals accepted before it was recorded, from
         their ``accept_slo_proposal`` audit entries (``input_data.slo_id``), each within

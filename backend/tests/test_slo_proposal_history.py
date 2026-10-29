@@ -17,10 +17,16 @@
     POST .../accept {"target"?: number}: the target is set as PATCH sets it (headroom,
         target_edited, backtest) and saved with the accept, or not at all: an invalid
         target is a 422 and a failed accept leaves the proposal as it was
+
+    accept is all or nothing: one transaction claims the proposal (only while pending),
+        saves the SLO and the audit entry; of two accepts at once one wins, the other
+        is a 400. The budget is measured after the commit, and a failure there is "No
+        data", never an error.
 """
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -29,6 +35,7 @@ from ulid import ULID
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.agents.slo import SloAgent
 from agenttel_server.agents.slo.recheck import recheck_due
+from agenttel_server.api import slos as slos_api
 from agenttel_server.auth.models import Role
 from agenttel_server.data.storage import storage
 from agenttel_server.models.slo import SloProposal, SloType
@@ -465,22 +472,6 @@ async def test_an_invalid_target_changes_nothing(client):
     assert await storage.count_audit_entries() == 0
 
 
-async def test_a_failed_accept_doesnt_save_the_target(client, monkeypatch):
-    proposal = await _proposal()
-
-    async def store_down(slo):
-        raise RuntimeError("database unavailable")
-
-    monkeypatch.setattr(storage, "save_slo", store_down)
-    with pytest.raises(RuntimeError):
-        await client.post(f"/api/slos/proposals/{proposal.id}/accept", json={"target": 300.0})
-    monkeypatch.undo()
-
-    stored = await storage.get_slo_proposal(proposal.id)
-    assert stored.status == "pending" and stored.proposed_target == 250.0
-    assert stored.target_edited is False and stored.headroom_pct == 20.0
-
-
 @pytest.mark.parametrize(("status", "code"), [("approved", 400), ("rejected", 400), ("snoozed", 400)])
 async def test_accept_with_a_target_keeps_the_status_rules(client, status, code):
     proposal = await _proposal(status=status)
@@ -519,3 +510,85 @@ async def test_accept_with_a_target_audits_the_accept_as_patch_would(client, mon
     [entry] = (await client.get("/api/audit?actor=person")).json()["data"]
     assert entry["action_type"] == "accept_slo_proposal" and entry["actor"] == "admin"
     assert entry["input_data"]["target"] == 0.99 and entry["input_data"]["slo_id"] == slo["id"]
+
+
+# --- accept: all or nothing -------------------------------------------------------------------------
+
+
+async def test_a_failure_inside_the_accept_saves_nothing(client, monkeypatch, _pg_storage):
+    """The SLO row is written, then the transaction fails: no SLO, no audit entry, and the
+    proposal is still pending at its own target."""
+    proposal = await _proposal()
+    save_slo = _pg_storage._slos.save_slo
+
+    async def saved_then_failed(db, tenant_id, slo):
+        await save_slo(db, tenant_id, slo)
+        raise RuntimeError("connection lost")
+
+    monkeypatch.setattr(_pg_storage._slos, "save_slo", saved_then_failed)
+    with pytest.raises(RuntimeError):
+        await client.post(f"/api/slos/proposals/{proposal.id}/accept", json={"target": 300.0})
+    monkeypatch.undo()
+
+    assert await storage.list_slos() == []
+    stored = await storage.get_slo_proposal(proposal.id)
+    assert stored.status == "pending" and stored.decided_by is None and stored.slo_id is None
+    assert stored.proposed_target == 250.0 and stored.target_edited is False and stored.headroom_pct == 20.0
+    assert await storage.count_audit_entries() == 0
+
+
+@pytest.mark.parametrize("failing", ["measure", "save"])
+async def test_a_budget_failure_after_the_accept_is_no_data_not_an_error(client, monkeypatch, failing):
+    proposal = await _proposal()
+
+    async def broken(*args, **kwargs):
+        raise RuntimeError("telemetry query failed")
+
+    monkeypatch.setattr(*((slos_api, "measure_slos") if failing == "measure" else (storage, "save_slo_budget")), broken)
+    resp = await client.post(f"/api/slos/proposals/{proposal.id}/accept", json={"target": 300.0})
+    monkeypatch.undo()
+
+    assert resp.status_code == 200
+    [slo] = await storage.list_slos()
+    assert slo.id == resp.json()["data"]["id"] and slo.target == 300.0
+    stored = await storage.get_slo_proposal(proposal.id)
+    assert stored.status == "approved" and stored.slo_id == slo.id
+    assert stored.proposed_target == 300.0 and stored.target_edited is True
+    budget = await storage.get_slo_budget(slo.id)
+    if failing == "measure":  # saved as "No data": the SLO agent's next run measures it
+        assert budget is not None and budget.has_data is False
+    else:
+        assert budget is None
+
+
+async def test_two_accepts_at_once_create_one_slo(client, monkeypatch):
+    monkeypatch.setitem(agent_registry._agents, "slo-agent", SloAgent())
+    proposal = await _proposal()
+
+    first, second = await asyncio.gather(
+        client.post(f"/api/slos/proposals/{proposal.id}/accept", json={"target": 300.0}),
+        client.post(f"/api/slos/proposals/{proposal.id}/accept", json={"target": 280.0}),
+    )
+
+    assert sorted([first.status_code, second.status_code]) == [200, 400]
+    won, lost = (first, second) if first.status_code == 200 else (second, first)
+    assert lost.json()["detail"] == "Proposal is approved"
+    [slo] = await storage.list_slos()
+    assert slo.id == won.json()["data"]["id"]
+    stored = await storage.get_slo_proposal(proposal.id)
+    assert stored.slo_id == slo.id and stored.proposed_target == slo.target
+    [entry] = (await client.get("/api/audit?actor=person")).json()["data"]
+    assert entry["action_type"] == "accept_slo_proposal" and entry["input_data"]["slo_id"] == slo.id
+
+
+async def test_accept_all_and_an_accept_at_once_create_one_slo(client):
+    proposal = await _proposal()
+
+    accept_all, accept = await asyncio.gather(
+        client.post("/api/slos/proposals/accept-all"),
+        client.post(f"/api/slos/proposals/{proposal.id}/accept"),
+    )
+
+    [slo] = await storage.list_slos()
+    assert accept_all.json()["data"]["created"] + (accept.status_code == 200) == 1
+    assert (await storage.get_slo_proposal(proposal.id)).slo_id == slo.id
