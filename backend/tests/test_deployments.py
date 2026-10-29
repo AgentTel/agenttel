@@ -541,6 +541,18 @@ async def test_a_deploy_log_without_a_version_falls_back_to_the_resource(client,
     assert (deploy.version, deploy.previous_version, deploy.environment) == ("3.1", "3.0", "production")
 
 
+async def test_a_deploy_log_whose_version_is_unknown_names_none(client, clock):
+    """"unknown" is what a sender writes without a version: the resource's counts, or none does."""
+    await client.post("/v1/logs", json=_deploy_log('{"version": "unknown"}', **{"service.version": "3.0"}))
+    clock.advance()
+    await client.post("/v1/logs", json=_deploy_log('{"version": "unknown"}', **{"service.version": "3.1"}))
+    await client.post("/v1/logs", json=_deploy_log('{"version": "Unknown"}'))
+    await client.post("/v1/logs", json=_deploy_log('{"version": ""}'))
+
+    [deploy] = await _list()
+    assert (deploy.version, deploy.previous_version) == ("3.1", "3.0")
+
+
 async def test_a_log_that_mentions_a_deploy_is_not_one(client, deploy_events):
     await client.post("/v1/logs", json=_deploy_log("deploy freeze checked", event_name=None))
     await client.post("/v1/logs", json=_deploy_log("deployed the cache", event_name=None, **{"service.version": "1"}))
