@@ -77,6 +77,12 @@ class TopologyEdgeResponse(BaseModel):
     p99_latency_ms: float = 0.0
     p50_latency_ms: float = 0.0
     has_regression: bool = False
+    # Measured from traces within MEASURED_FRESH (the numbers above are measured, not declared)
+    seen: bool = False
+    # Named by the SDK (agenttel.dependency.*); an edge only ever seen in traces is not
+    declared: bool = True
+    # When traces last showed a call on this edge; null if they never have
+    last_seen: datetime | None = None
 
 
 class TopologySummaryResponse(BaseModel):
@@ -131,12 +137,14 @@ def _shown(dep: Dependency, now: datetime) -> bool:
 
 
 def _edge_values(dep: Dependency, now: datetime) -> dict:
-    """An edge's numbers: measured from traces when recent, else what the SDK declared."""
-    measured = (
+    """An edge's numbers (measured from traces when recent, else what the SDK declared) and
+    where they came from."""
+    seen = bool(
         dep.measured_at is not None and dep.calls and dep.window_seconds
         and now - dep.measured_at <= MEASURED_FRESH
     )
-    if measured:
+    source = {"seen": seen, "declared": dep.declared, "last_seen": dep.measured_at}
+    if seen:
         error_rate = (dep.errors or 0.0) / dep.calls
         return {
             "requests_per_second": round(dep.calls / dep.window_seconds, 2),
@@ -144,6 +152,7 @@ def _edge_values(dep: Dependency, now: datetime) -> dict:
             "p99_latency_ms": round(dep.p99_ms or 0.0, 1),
             "p50_latency_ms": round(dep.p50_ms or 0.0, 1),
             "has_regression": error_rate > 0.05,
+            **source,
         }
     # Declared by the SDK only: no request rate; p50 is still estimated (UX pass, audit D15).
     return {
@@ -152,6 +161,7 @@ def _edge_values(dep: Dependency, now: datetime) -> dict:
         "p99_latency_ms": round(dep.avg_latency_ms, 1),
         "p50_latency_ms": round(dep.avg_latency_ms * 0.6, 1),
         "has_regression": dep.error_rate > 0.05,
+        **source,
     }
 
 
@@ -434,4 +444,4 @@ async def get_edge_detail(source: str, target: str) -> dict:
         error_trend=error_trend,
     )
 
-    return {"data": detail.model_dump(), "error": None}
+    return {"data": detail.model_dump(mode="json"), "error": None}
