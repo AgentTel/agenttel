@@ -17,7 +17,7 @@ _SLO_SORT_COLUMNS = {"id", "name", "service_name", "slo_type", "target", "create
 # Budget columns live in slo_budgets; sorted via the LEFT JOIN with NULLS LAST.
 _SLO_BUDGET_SORT_COLUMNS = {"burn_rate", "budget_remaining", "budget_minutes_remaining"}
 _PROPOSAL_SORT_COLUMNS = {
-    "id", "service_name", "slo_type", "proposed_target", "created_at", "status",
+    "id", "service_name", "slo_type", "proposed_target", "created_at", "status", "decided_at",
 }
 # slo_id of an approved proposal the start-up backfill checked and could not link to an
 # SLO: later starts skip it, and it reads as None (backfill_proposal_slo_ids).
@@ -534,6 +534,8 @@ class SloRepository:
         order = _order_clause(
             _PROPOSAL_SORT_COLUMNS, sort_by, sort_order, "created_at DESC"
         )
+        if sort_by == "decided_at":
+            order += " NULLS LAST"  # never decided: after every decision, either way
         sql = f"SELECT * FROM slo_proposals {where_clause} {order}"
         if limit is not None:
             sql += " LIMIT ? OFFSET ?"

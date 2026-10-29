@@ -750,3 +750,24 @@ async def test_a_target_in_range_is_taken(client, slo_type, target):
     resp = await client.post(f"/api/slos/proposals/{proposal.id}/accept", json={"target": target})
 
     assert resp.status_code == 200 and resp.json()["data"]["target"] == target
+
+
+# --- History's order --------------------------------------------------------------------------------
+
+
+async def test_proposals_sort_by_when_they_were_decided(client):
+    now = datetime.now(timezone.utc)
+    older = await _proposal(status="rejected", decided_by="alice", decided_at=now - timedelta(days=2),
+                            created_at=now - timedelta(hours=1))
+    newer = await _proposal(status="approved", decided_by="bob", decided_at=now - timedelta(hours=3),
+                            created_at=now - timedelta(days=5))
+    never = await _proposal(created_at=now - timedelta(days=1))
+
+    def ids(order: str):
+        return client.get(f"/api/slos/proposals?status=all&sort_by=decided_at&sort_order={order}")
+
+    newest_first = [p["id"] for p in (await ids("desc")).json()["data"]]
+    oldest_first = [p["id"] for p in (await ids("asc")).json()["data"]]
+
+    assert newest_first == [newer.id, older.id, never.id]  # never decided: last either way
+    assert oldest_first == [older.id, newer.id, never.id]
