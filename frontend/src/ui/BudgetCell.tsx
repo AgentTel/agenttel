@@ -1,0 +1,60 @@
+import type { SloStatusCode } from '@/api/client'
+import { formatBudgetLeft } from '@/lib/format'
+import { cn } from '@/lib/utils'
+
+export interface BudgetCellProps {
+  /** The SLO's status, from the API (budget_status). */
+  status: SloStatusCode
+  /** Budget left as the API serves it, 0–1. */
+  remaining: number | null | undefined
+  windowDays: number
+  /** While warming up: hours of history so far, of the 24 it takes. */
+  warmingUpHours?: number | null
+  className?: string
+}
+
+const TONE: Record<SloStatusCode, { fill: string; value: string }> = {
+  healthy: { fill: 'bg-ok', value: 'text-ok-text' },
+  at_risk: { fill: 'bg-warn', value: 'text-warn-text' },
+  breached: { fill: 'bg-bad', value: 'text-bad-text' },
+  warming_up: { fill: 'bg-wu', value: 'text-text' },
+  no_data: { fill: '', value: 'text-text-3' },
+}
+
+/**
+ * The same budget cell on every screen: a bar, the share left and its window.
+ * "No data" never shows a full budget: the bar is hatched instead.
+ */
+export function BudgetCell({ status, remaining, windowDays, warmingUpHours, className }: BudgetCellProps) {
+  const noData = status === 'no_data' || remaining == null
+  const tone = TONE[noData ? 'no_data' : status]
+  const width = noData ? 0 : Math.max(0, Math.min(1, remaining)) * 100
+
+  let window = `of ${windowDays} d`
+  if (noData) window = 'no requests in the window'
+  else if (status === 'warming_up') {
+    window = warmingUpHours != null ? `warming up · ${Math.floor(warmingUpHours)} of 24 h` : 'warming up'
+  } else if (status === 'at_risk') window += ' · at risk'
+  else if (status === 'breached') window += ' · breached'
+
+  return (
+    // In a narrow card the window drops to its own line rather than being cut: it says "at risk" in words
+    <span className={cn('inline-flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5', className)}>
+      <span
+        aria-hidden="true"
+        className="h-1.5 w-16 flex-none overflow-hidden rounded-[3px] bg-surface-2 shadow-[inset_0_0_0_1px_var(--line)]"
+        style={
+          noData
+            ? { background: 'repeating-linear-gradient(135deg, var(--hatch) 0 4px, var(--surface) 4px 8px)' }
+            : undefined
+        }
+      >
+        {!noData && <span className={cn('block h-full rounded-[3px]', tone.fill)} style={{ width: `${width}%` }} />}
+      </span>
+      <span className={cn('tabular-nums', noData ? 'font-medium' : 'font-semibold', tone.value)}>
+        {noData ? 'No data' : formatBudgetLeft(remaining)}
+      </span>
+      <span className="whitespace-nowrap text-xs text-text-3">{window}</span>
+    </span>
+  )
+}
