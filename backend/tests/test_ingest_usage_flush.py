@@ -35,14 +35,13 @@ async def test_requests_write_no_usage_until_the_flush(client: AsyncClient, isol
 async def test_a_failed_flush_keeps_the_counts(client: AsyncClient, isolated_test_tenant, memory_telemetry_store, monkeypatch):
     await ingest_stats.flush_usage()
     await _send_spans(client, 5)
-    real = storage.record_ingest_usage
 
     async def down(*args, **kwargs):
         raise ConnectionError("postgres down")
 
-    monkeypatch.setattr(storage, "record_ingest_usage", down)
-    await ingest_stats.flush_usage()
-    monkeypatch.setattr(storage, "record_ingest_usage", real)
+    with monkeypatch.context() as outage:  # Postgres is back when the block ends
+        outage.setattr(storage, "record_ingest_usage", down)
+        await ingest_stats.flush_usage()
     assert (await _usage(isolated_test_tenant)).get("spans", 0) == 0
 
     await ingest_stats.flush_usage()
@@ -58,9 +57,9 @@ async def test_counts_added_during_a_flush_wait_for_the_next(isolated_test_tenan
         await ingest_stats.record_spans(3, tenant_id=isolated_test_tenant)  # a request lands mid-flush
         await real(*args, **kwargs)
 
-    monkeypatch.setattr(storage, "record_ingest_usage", slow_write)
-    await ingest_stats.flush_usage()
-    monkeypatch.setattr(storage, "record_ingest_usage", real)
+    with monkeypatch.context() as mid_flush:
+        mid_flush.setattr(storage, "record_ingest_usage", slow_write)
+        await ingest_stats.flush_usage()
     assert (await _usage(isolated_test_tenant))["spans"] == 2
 
     await ingest_stats.flush_usage()
