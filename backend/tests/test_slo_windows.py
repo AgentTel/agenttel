@@ -7,11 +7,11 @@ from datetime import timedelta
 import pytest
 
 from agenttel_server.core.benchmarks import BURN_RATE_ALERT_WINDOWS
+from agenttel_server.platform.slo.status import slice_status
 from agenttel_server.platform.slo.windows import (
     BurnAlertWindow,
     Counts,
     alert_windows,
-    availability_status,
     budget_minutes_remaining,
     budget_remaining,
     burn_alerts,
@@ -40,7 +40,7 @@ def test_no_requests_is_no_data_not_zero(counts):
     assert error_ratio(counts) is None
     assert burn_rate(counts, TARGET) is None
     assert budget_remaining(counts, TARGET) is None
-    assert availability_status(counts, TARGET) == "no_data"
+    assert slice_status(counts, TARGET) == "no_data"
 
 
 def test_budget_remaining_over_the_slo_window():
@@ -96,6 +96,6 @@ def test_hours_until_exhausted():
     assert hours_until_exhausted(None, 2.0, 30) is None
 
 
-@pytest.mark.parametrize(("errors", "status"), [(5, "healthy"), (10, "healthy"), (50, "warning"), (200, "critical")])
+@pytest.mark.parametrize(("errors", "status"), [(5, "healthy"), (10, "healthy"), (50, "at_risk"), (200, "breached")])
 def test_status_from_the_burn_rate(errors, status):
-    assert availability_status(Counts(10_000, errors), TARGET) == status
+    assert slice_status(Counts(10_000, errors), TARGET) == status

@@ -167,7 +167,7 @@ async def test_status_history_comes_from_hourly_sli(client, memory_telemetry_sto
 
     data = (await client.get(f"/api/slos/{slo.id}/status-history?period=7d")).json()["data"]
 
-    assert [s["status"] for s in data["segments"]] == ["healthy", "critical"]
+    assert [s["status"] for s in data["segments"]] == ["healthy", "breached"]  # 50% errors: 500x burn
     assert data["summary"]["no_data_pct"] > 95  # two hours of seven days have traffic
 
 
