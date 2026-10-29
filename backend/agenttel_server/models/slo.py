@@ -48,10 +48,36 @@ class SloBudget(BaseModel):
     # store's start and the service's first sighting): the budget is measured
     # and shown, but drives no zone changes, budget warnings or freezes (#199).
     warming_up: bool = False
+    # When warming up ends (history start + 24 h), for "warnings start at 14:20 tomorrow".
+    warming_up_until: datetime | None = None
+    # One status for every screen (platform/slo/status.py): healthy, at_risk, breached,
+    # warming_up or no_data, with why (within_target, alert_firing, low_budget,
+    # budget_spent, warming_up, no_requests). status_since is when it last changed:
+    # the saved row keeps it while the status holds. None until measured.
+    status: str | None = None
+    status_reason: str | None = None
+    status_since: datetime | None = None
+    # The most severe firing multiwindow burn alert, or None.
+    firing_alert: dict[str, object] | None = None
+    # Availability over the measured window (availability SLOs), the last hour's p99
+    # (latency SLOs), and hours until the budget runs out at the last hour's burn.
+    # None, never 0, when there's nothing to measure.
+    sli: float | None = None
+    p99_ms: float | None = None
+    exhaustion_hours: float | None = None
+
+
+class ProposalRisk(str, Enum):
+    """How likely a proposed target is to hold (platform/slo/proposals.py)."""
+
+    ROOMY = "roomy"  # met in ≥ 99 % of past hours, half the budget left at the observed rate
+    TIGHT = "tight"  # met in ≥ 95 % of past hours
+    RISKY = "risky"  # otherwise, or under 24 hours of data
 
 
 class SloProposal(BaseModel):
-    """An SLO proposed by an agent, awaiting approval."""
+    """An SLO proposed by an agent, awaiting approval. One proposal is one target
+    (availability or latency) for one operation."""
 
     id: str
     agent_id: str
@@ -59,16 +85,26 @@ class SloProposal(BaseModel):
     operation_name: str
     slo_type: SloType
     proposed_target: float
-    reasoning: str  # agent's explanation
+    reasoning: str  # agent's explanation: the evidence, with rounded numbers
     observed_baseline: float  # what the agent measured
     headroom_pct: float  # buffer between baseline and target
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     # DB-driven on every save_slo_proposal (NOW() in the upsert). None until persisted.
     updated_at: datetime | None = None
     # "pending", "approved", "rejected" (never re-proposed) or "snoozed"
-    # (re-proposed after snoozed_until, "Not now" in the Proposals tab).
+    # (back to pending after snoozed_until, "Not now" in the Proposals tab).
     status: str = "pending"
     snoozed_until: datetime | None = None
+    # What the proposal rests on, refreshed by the agent's daily re-check.
+    provisional: bool = True  # under 24 hours of data (and no baseline from the SDK)
+    data_hours: float = 0.0  # hours of data behind the numbers
+    rechecked_at: datetime | None = None  # the last daily re-check
+    # The target before the last re-check, when it moved the target more than 5 %.
+    previous_target: float | None = None
+    risk: ProposalRisk = ProposalRisk.RISKY
+    met_pct: float | None = None  # share of past hours within the target; None without a full hour
+    # A person set the target (PATCH): re-checks refresh the evidence but keep it.
+    target_edited: bool = False
 
 
 # ── T1: Composite SLO Models ──
@@ -132,15 +168,18 @@ class CorrectionWindowCreate(BaseModel):
 class StatusSegment(BaseModel):
     start: datetime
     end: datetime
-    status: str  # "healthy", "warning", "critical", "no_data"
+    status: str  # "healthy", "at_risk", "breached", "no_data" (platform/slo/status.py)
     avg_sli: float | None = None
 
 
 class StatusHistorySummary(BaseModel):
     healthy_pct: float
-    warning_pct: float
-    critical_pct: float
+    at_risk_pct: float = 0.0
+    breached_pct: float = 0.0
     no_data_pct: float
+    # Old names for at_risk_pct and breached_pct, kept for one release.
+    warning_pct: float = 0.0
+    critical_pct: float = 0.0
 
 
 class StatusHistoryResponse(BaseModel):

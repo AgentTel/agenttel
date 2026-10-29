@@ -1,0 +1,147 @@
+"""How far an SLO proposal can be trusted: the data behind it, an hourly backtest, a risk.
+
+    hourly SLI readings (reads.baseline_histories, hours with requests, oldest first)
+        ├─▶ history_start ──▶ data_hours ──▶ provisional under 24 h (the SLO agent)
+        └─▶ met_pct(target)   share of those hours the target would have held in
+    met_pct + budget left at the observed rate + data_hours ──▶ proposal_risk
+        roomy   met_pct ≥ 99 and at least half the error budget left at the observed rate
+        tight   met_pct ≥ 95
+        risky   otherwise, or under 24 h of data
+    target_moved(old, new) ──▶ a re-check moved the target more than 5 %
+    headroom_pct(baseline, target) ──▶ the gap between them, in % of the baseline
+
+Pure functions over readings: no storage, no clock. Shared by the SLO agent
+(new proposals and the daily re-check) so both say the same thing.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Mapping
+from datetime import datetime, timedelta, timezone
+
+from agenttel_server.models.slo import ProposalRisk, SloType
+from agenttel_server.platform.slo.windows import Counts, budget_remaining, latency_budget_remaining
+from agenttel_server.platform.telemetry_store.series import floor_to
+
+FULL_DAY_HOURS = 24.0
+ROOMY_MET_PCT = 99.0
+TIGHT_MET_PCT = 95.0
+ROOMY_BUDGET_LEFT = 0.5
+MOVE_THRESHOLD = 0.05
+
+
+def _utc(value: datetime) -> datetime:
+    return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
+
+
+def history_start(
+    readings: Iterable[Mapping[str, object]], first_seen: datetime | None, now: datetime,
+) -> datetime:
+    """When the data behind an operation's numbers begins.
+
+    Its first hour with requests in the readings, or the current hour when it
+    has no full hour yet; never before its service was first seen (a store
+    older than the service holds nothing about it from before).
+    """
+    start = floor_to(now, timedelta(hours=1))
+    for reading in readings:  # oldest first: the first with a timestamp is the earliest
+        try:
+            start = min(start, _utc(datetime.fromisoformat(str(reading["timestamp"]))))
+            break
+        except (KeyError, ValueError):
+            continue
+    if first_seen is not None:
+        start = max(start, _utc(first_seen))
+    return start
+
+
+def data_hours(start: datetime | None, now: datetime) -> float:
+    """Hours of data from ``start`` to ``now``, to 0.1 h; 0 without a start."""
+    if start is None:
+        return 0.0
+    return round(max(0.0, (now - _utc(start)).total_seconds() / 3600), 1)
+
+
+def hour_met(slo_type: SloType | str, target: float, reading: Mapping[str, object]) -> bool | None:
+    """Whether one hour stayed within ``target``; None when the hour has no
+    reading for this SLI (a latency SLO and an hour without a p99)."""
+    if SloType(slo_type) == SloType.LATENCY:
+        p99 = float(reading.get("latency_p99_ms") or 0.0)  # type: ignore[arg-type]
+        return None if p99 <= 0 else p99 <= target + 1e-9
+    error_rate = reading.get("error_rate")
+    if error_rate is None:
+        return None
+    return float(error_rate) <= (1.0 - target) + 1e-12  # type: ignore[arg-type]
+
+
+def met_pct(
+    readings: Iterable[Mapping[str, object]], slo_type: SloType | str, target: float,
+) -> float | None:
+    """Share of past hours (percent, 2 decimals) the target would have held in.
+
+    None without a single hour to judge, which is not the same as 0 %.
+    """
+    met = judged = 0
+    for reading in readings:
+        ok = hour_met(slo_type, target, reading)
+        if ok is None:
+            continue
+        judged += 1
+        met += int(ok)
+    return round(met / judged * 100, 2) if judged else None
+
+
+def budget_left_at(slo_type: SloType | str, target: float, observed: float | None) -> float | None:
+    """Share of the error budget left if the operation keeps its observed rate:
+    an availability (0.998) or a p99 in ms. The same rule as the SLO's budget
+    (windows.py), so it matches what the SLO page would show."""
+    if observed is None:
+        return None
+    if SloType(slo_type) == SloType.LATENCY:
+        if target <= 0 or observed <= 0:
+            return None
+        return latency_budget_remaining(observed / target)
+    if not 0.0 <= observed <= 1.0:
+        return None
+    return budget_remaining(Counts(total=1.0, errors=1.0 - observed), target)
+
+
+def proposal_risk(
+    slo_type: SloType | str,
+    target: float,
+    observed: float | None,
+    met: float | None,
+    hours: float,
+) -> ProposalRisk:
+    """roomy, tight or risky (module docstring)."""
+    if hours < FULL_DAY_HOURS or met is None:
+        return ProposalRisk.RISKY
+    left = budget_left_at(slo_type, target, observed)
+    if met >= ROOMY_MET_PCT and left is not None and left >= ROOMY_BUDGET_LEFT:
+        return ProposalRisk.ROOMY
+    if met >= TIGHT_MET_PCT:
+        return ProposalRisk.TIGHT
+    return ProposalRisk.RISKY
+
+
+def headroom_pct(slo_type: SloType | str, baseline: float, target: float) -> float:
+    """How far the target sits from the observed baseline, in percent of the
+    baseline (to 0.1): below the observed availability, or above the observed p99."""
+    if baseline <= 0:
+        return 0.0
+    gap = baseline - target if SloType(slo_type) == SloType.AVAILABILITY else target - baseline
+    return round(gap / baseline * 100, 1)
+
+
+def target_moved(slo_type: SloType | str, old: float, new: float) -> bool:
+    """True when a re-check moved a target more than 5 % relative.
+
+    Latency compares the targets themselves (250 ms → 300 ms is 20 %).
+    Availability compares the error budgets they allow, 1 − target: 99.9 % →
+    99.5 % allows five times the errors, though the targets differ by 0.4 %.
+    """
+    if SloType(slo_type) == SloType.AVAILABILITY:
+        old, new = 1.0 - old, 1.0 - new
+    if old <= 0:
+        return new > 0
+    return abs(new - old) / old > MOVE_THRESHOLD

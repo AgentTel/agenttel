@@ -1,0 +1,281 @@
+"""SLO proposals that stay honest (UX audit B6, C13, C18, B4).
+
+    pending proposal, a day since its last check ──▶ re-checked against today's data:
+        target, baseline, headroom, reasoning, data_hours, provisional, met_pct, risk,
+        rechecked_at (every time), previous_target (only on a > 5 % move)
+    provisional: a field (under 24 h of data), never a sentence in the reasoning
+    risk: roomy (met ≥ 99 % of hours, half the budget left) / tight (≥ 95 %) / risky
+    normal availability ≤ 99 % ──▶ baseline minus headroom, rounded down to 0.5 points
+
+Before, a proposal made from 3 hours of data still said "Provisional: under 24
+hours of data" five days later, and a 97.89 % baseline was proposed as 97.89 %.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from ulid import ULID
+
+from agenttel_server.agents.slo.agent import SloAgent
+from agenttel_server.agents.slo.benchmarks import heuristic_availability_target
+from agenttel_server.agents.slo.recheck import recheck_due, recheck_update
+from agenttel_server.data.storage import storage
+from agenttel_server.models.slo import ProposalRisk, SloProposal, SloType
+from agenttel_server.platform.slo.proposals import (
+    budget_left_at,
+    data_hours,
+    history_start,
+    met_pct,
+    proposal_risk,
+    target_moved,
+)
+from tests.sli_traffic import OPERATION, SERVICE, seed_operation, write_traffic
+
+STALE_REASONING = (
+    "Availability SLO based on normal error rate 0.10%. "
+    "Provisional: under 24 hours of data, so this target rests on a short sample. "
+    "Revisit it after a day of traffic."
+)
+
+
+def _ago(**delta) -> datetime:
+    return datetime.now(timezone.utc) - timedelta(**delta)
+
+
+async def _hourly_traffic(store, hours: int, error_ratio: float = 0.001, latency_ms: float = 100.0) -> None:
+    """``hours`` hours of steady traffic up to now, one write an hour."""
+    for h in range(hours):
+        await write_traffic(
+            store, SERVICE, OPERATION, requests=600, errors=600 * error_ratio, latency_ms=latency_ms,
+            at=_ago(hours=h, minutes=1),
+        )
+
+
+async def _stale_proposal(slo_type: SloType, target: float, made: timedelta = timedelta(days=4)) -> SloProposal:
+    """A proposal made ``made`` ago (4 days) from 3 hours of data, never re-checked."""
+    proposal = SloProposal(
+        id=str(ULID()), agent_id="slo-agent", service_name=SERVICE, operation_name=OPERATION,
+        slo_type=slo_type, proposed_target=target, reasoning=STALE_REASONING,
+        observed_baseline=0.999 if slo_type == SloType.AVAILABILITY else 100.0, headroom_pct=0.1,
+        created_at=datetime.now(timezone.utc) - made, provisional=True, data_hours=3.0,
+    )
+    await storage.save_slo_proposal(proposal)
+    return proposal
+
+
+# --- the daily re-check ----------------------------------------------------------------------------
+
+
+async def test_a_stale_provisional_proposal_is_refreshed(heuristic_slo_agent, memory_telemetry_store):
+    await seed_operation()
+    await _hourly_traffic(memory_telemetry_store, hours=4 * 24 + 3)
+    proposal = await _stale_proposal(SloType.AVAILABILITY, 0.999)
+
+    await heuristic_slo_agent.run_cycle()
+
+    stored = await storage.get_slo_proposal(proposal.id)
+    assert stored.status == "pending"
+    assert stored.provisional is False
+    assert 97 < stored.data_hours < 101  # 4 days and 3 hours, give or take the current hour
+    assert stored.rechecked_at is not None
+    assert "provisional" not in stored.reasoning.lower()
+    assert "after a day of traffic" not in stored.reasoning
+    assert stored.met_pct == 100.0  # 0.1 % errors every hour, within the target
+    assert stored.risk == ProposalRisk.TIGHT  # met every hour, but 0.1 % of 0.11 % leaves under half
+    assert stored.observed_baseline == pytest.approx(0.999)
+    assert stored.proposed_target < stored.observed_baseline
+
+
+async def test_rechecked_at_is_set_every_time_previous_target_only_on_a_big_move(
+    heuristic_slo_agent, memory_telemetry_store,
+):
+    await seed_operation()
+    await _hourly_traffic(memory_telemetry_store, hours=48)
+    proposal = await _stale_proposal(SloType.LATENCY, 500.0)  # far from a ~100 ms p99
+
+    await heuristic_slo_agent.run_cycle()
+    first = await storage.get_slo_proposal(proposal.id)
+    assert first.previous_target == 500.0  # moved more than 5 %
+    assert first.proposed_target < 150
+
+    # A day later nothing has moved: re-checked again, and no previous target.
+    first.rechecked_at = _ago(hours=25)
+    await storage.save_slo_proposal(first)
+    await heuristic_slo_agent.run_cycle()
+    second = await storage.get_slo_proposal(proposal.id)
+    assert second.rechecked_at > first.rechecked_at
+    assert second.proposed_target == first.proposed_target
+    assert second.previous_target is None
+
+
+async def test_a_recent_proposal_isnt_rechecked_yet(heuristic_slo_agent, memory_telemetry_store):
+    await seed_operation()
+    await _hourly_traffic(memory_telemetry_store, hours=3)
+    proposal = await _stale_proposal(SloType.LATENCY, 500.0, made=timedelta(hours=5))
+
+    await heuristic_slo_agent.run_cycle()
+
+    stored = await storage.get_slo_proposal(proposal.id)
+    assert stored.rechecked_at is None and stored.proposed_target == 500.0
+
+
+async def test_a_target_a_person_set_is_kept(client, heuristic_slo_agent, memory_telemetry_store):
+    await seed_operation()
+    await _hourly_traffic(memory_telemetry_store, hours=48)
+    proposal = await _stale_proposal(SloType.LATENCY, 108.0)
+    resp = await client.patch(f"/api/slos/proposals/{proposal.id}", json={"proposed_target": 90.0})
+    assert resp.json()["data"]["target_edited"] is True
+    # The backtest follows the person's target: a 90 ms target misses a ~100 ms p99 every hour.
+    assert resp.json()["data"]["met_pct"] == 0.0
+    assert resp.json()["data"]["risk"] == "risky"
+
+    await heuristic_slo_agent.run_cycle()
+
+    stored = await storage.get_slo_proposal(proposal.id)
+    assert stored.rechecked_at is not None
+    assert stored.proposed_target == 90.0 and stored.previous_target is None
+    assert stored.provisional is False and stored.data_hours > 24
+    assert "provisional" not in stored.reasoning.lower()
+
+
+async def test_a_new_proposal_carries_its_evidence(heuristic_slo_agent, memory_telemetry_store):
+    await seed_operation()
+    await storage.record_metrics(SERVICE, OPERATION, {"computed_span_count": 600.0})  # enough to propose
+    await _hourly_traffic(memory_telemetry_store, hours=3)
+
+    await heuristic_slo_agent.run_cycle()
+
+    proposals = await storage.list_slo_proposals("pending")
+    assert {p.slo_type for p in proposals} == {SloType.AVAILABILITY, SloType.LATENCY}
+    for p in proposals:
+        assert p.provisional is True
+        assert 1 < p.data_hours < 4
+        assert p.met_pct == 100.0
+        assert p.risk == ProposalRisk.RISKY  # under a day of data
+        assert "provisional" not in p.reasoning.lower()
+
+
+# --- the rules, one by one --------------------------------------------------------------------------
+
+
+def _proposal(slo_type: SloType, target: float, **fields) -> SloProposal:
+    return SloProposal(
+        id="p", agent_id="slo-agent", service_name="s", operation_name="o", slo_type=slo_type,
+        proposed_target=target, reasoning="r", observed_baseline=0.0, headroom_pct=0.0, **fields,
+    )
+
+
+@pytest.mark.parametrize(("old", "new", "moved"), [
+    (100.0, 104.9, False),
+    (100.0, 105.1, True),
+    (100.0, 94.0, True),
+    (100.0, 100.0, False),
+])
+def test_previous_target_only_on_a_move_over_five_percent_latency(old, new, moved):
+    fresh = {"target": new, "baseline": 90.0, "headroom_pct": 10.0, "reasoning": "Evidence."}
+    update = recheck_update(_proposal(SloType.LATENCY, old), fresh, [], 48.0, False, datetime.now(timezone.utc))
+    assert update["previous_target"] == (old if moved else None)
+    assert update["rechecked_at"]  # every re-check
+
+
+@pytest.mark.parametrize(("old", "new", "moved"), [
+    (0.999, 0.99895, False),  # budget 0.100 % → 0.105 %: 5 %, not more
+    (0.999, 0.9989, True),  # 0.100 % → 0.110 %: 10 %
+    (0.995, 0.99, True),  # the budget doubles, though the targets differ by 0.5 %
+])
+def test_availability_moves_are_measured_on_the_error_budget(old, new, moved):
+    assert target_moved(SloType.AVAILABILITY, old, new) is moved
+
+
+def test_recheck_due():
+    now = datetime.now(timezone.utc)
+    assert recheck_due(_proposal(SloType.LATENCY, 1.0, created_at=now - timedelta(hours=25)), now)
+    assert not recheck_due(_proposal(SloType.LATENCY, 1.0, created_at=now - timedelta(hours=23)), now)
+    assert not recheck_due(_proposal(
+        SloType.LATENCY, 1.0, created_at=now - timedelta(days=9), rechecked_at=now - timedelta(hours=2),
+    ), now)
+    assert recheck_due(_proposal(SloType.LATENCY, 1.0, status="snoozed", snoozed_until=now - timedelta(minutes=1)), now)
+    assert not recheck_due(_proposal(SloType.LATENCY, 1.0, status="snoozed", snoozed_until=now + timedelta(days=1)), now)
+    assert not recheck_due(_proposal(SloType.LATENCY, 1.0, status="rejected", created_at=now - timedelta(days=9)), now)
+
+
+@pytest.mark.parametrize(("met", "observed", "hours", "risk"), [
+    (100.0, 0.9995, 48.0, ProposalRisk.ROOMY),  # 0.05 % errors of a 0.1 % budget: half left
+    (99.0, 0.9995, 48.0, ProposalRisk.ROOMY),  # met exactly 99 %
+    (100.0, 0.99949, 48.0, ProposalRisk.TIGHT),  # just under half the budget left
+    (98.99, 0.9999, 48.0, ProposalRisk.TIGHT),
+    (95.0, 0.9999, 48.0, ProposalRisk.TIGHT),
+    (94.99, 0.9999, 48.0, ProposalRisk.RISKY),
+    (100.0, 0.9999, 23.9, ProposalRisk.RISKY),  # under 24 h of data
+    (None, 0.9999, 48.0, ProposalRisk.RISKY),  # no hour to judge
+])
+def test_risk_boundaries_availability(met, observed, hours, risk):
+    assert proposal_risk(SloType.AVAILABILITY, 0.999, observed, met, hours) == risk
+
+
+@pytest.mark.parametrize(("observed", "risk"), [
+    (100.0, ProposalRisk.ROOMY),  # p99 within the target: the whole budget is left
+    (150.0, ProposalRisk.ROOMY),  # 1.5x the target leaves half (the SLO page's latency rule)
+    (151.0, ProposalRisk.TIGHT),
+])
+def test_risk_boundaries_latency(observed, risk):
+    assert proposal_risk(SloType.LATENCY, 100.0, observed, 99.5, 24.0) == risk
+
+
+def test_budget_left_at_the_observed_rate():
+    assert budget_left_at(SloType.AVAILABILITY, 0.999, 0.9995) == pytest.approx(0.5)
+    assert budget_left_at(SloType.AVAILABILITY, 0.999, 0.998) == 0.0
+    assert budget_left_at(SloType.LATENCY, 200.0, 180.0) == 1.0
+    assert budget_left_at(SloType.LATENCY, 200.0, None) is None
+
+
+def test_met_pct_backtests_each_hour():
+    hours = [
+        {"error_rate": 0.0005, "latency_p99_ms": 90.0},
+        {"error_rate": 0.001, "latency_p99_ms": 100.0},
+        {"error_rate": 0.002, "latency_p99_ms": 120.0},
+        {"error_rate": 0.0, "latency_p99_ms": 0.0},  # no latency reading this hour
+    ]
+    assert met_pct(hours, SloType.AVAILABILITY, 0.999) == 75.0  # 0.1 % allowed: 3 of 4 hours
+    assert met_pct(hours, SloType.LATENCY, 100.0) == pytest.approx(66.67)  # 2 of the 3 hours with a p99
+    assert met_pct([], SloType.LATENCY, 100.0) is None
+
+
+def test_data_hours_start_at_the_first_hour_with_requests_or_the_first_sighting():
+    now = datetime(2026, 10, 27, 12, 30, tzinfo=timezone.utc)
+    readings = [{"timestamp": "2026-10-23T09:00:00+00:00"}, {"timestamp": "2026-10-27T11:00:00+00:00"}]
+    assert history_start(readings, None, now) == datetime(2026, 10, 23, 9, tzinfo=timezone.utc)
+    assert data_hours(history_start(readings, None, now), now) == 99.5
+    later = datetime(2026, 10, 27, 9, tzinfo=timezone.utc)
+    assert history_start(readings, later, now) == later  # a service seen since: its data starts then
+    assert history_start([], None, now) == datetime(2026, 10, 27, 12, tzinfo=timezone.utc)  # this hour
+
+
+# --- below 99 % availability ------------------------------------------------------------------------
+
+
+def test_a_97_89_baseline_proposes_97_5():
+    target, normal = heuristic_availability_target(0.0211, None, 0.0, "standard")
+    assert normal == pytest.approx(0.9789)
+    assert target == 0.975
+
+
+@pytest.mark.parametrize("baseline", [0.9901, 0.99, 0.985, 0.98, 0.9789, 0.95, 0.91, 0.9001])
+@pytest.mark.parametrize("tier", ["critical", "standard", "background"])
+def test_low_availability_targets_sit_below_the_baseline_on_a_readable_step(baseline, tier):
+    target, normal = heuristic_availability_target(1 - baseline, None, 0.0, tier)
+    assert target < normal
+    assert target >= 0.9
+    if normal <= 0.99:
+        assert round(target * 1000) % 5 == 0, target  # 97.5 %, 98 %, 98.5 %
+
+
+def test_the_low_availability_proposal_says_so():
+    entry = {"service": "svc", "operation": "GET /x", "tier": "standard", "error_rate": 0.0211, "latency_p99_ms": 0}
+    [availability] = SloAgent()._heuristic_proposals([entry])
+    assert availability["target"] == 0.975
+    assert availability["baseline"] == pytest.approx(0.9789)
+    assert "97.50%" in availability["reasoning"]
+    assert "rounded down to a 0.5-point step below the normal 97.89%" in availability["reasoning"]

@@ -9,11 +9,12 @@ from ulid import ULID
 
 from agenttel_server.agents.memory import AgentMemory
 from agenttel_server.agents.slo.formatting import format_slo_target
+from agenttel_server.agents.slo.recheck import apply_update, still_waiting
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.notifications import notification_service
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
-from agenttel_server.models.slo import SloProposal, SloType
+from agenttel_server.models.slo import ProposalRisk, SloProposal, SloType
 from agenttel_server.platform.notifications import inbox_severity
 from agenttel_server.ws.events import event_bus
 
@@ -41,6 +42,7 @@ async def execute_slo_proposal(
     action: AgentAction,
 ) -> AgentAction:
     """Create and save an SLO proposal."""
+    met_pct = action.params.get("met_pct")
     proposal = SloProposal(
         id=str(ULID()),
         agent_id=agent_id,
@@ -51,6 +53,10 @@ async def execute_slo_proposal(
         reasoning=str(action.params.get("reasoning", action.description)),
         observed_baseline=float(action.params["baseline"]),  # type: ignore[arg-type]
         headroom_pct=float(action.params["headroom_pct"]),  # type: ignore[arg-type]
+        provisional=bool(action.params.get("provisional", True)),
+        data_hours=float(action.params.get("data_hours", 0.0)),  # type: ignore[arg-type]
+        risk=ProposalRisk(str(action.params.get("risk", ProposalRisk.RISKY.value))),
+        met_pct=float(met_pct) if met_pct is not None else None,  # type: ignore[arg-type]
     )
     await storage.save_slo_proposal(proposal)
     action.status = "executed"
@@ -75,6 +81,49 @@ async def execute_slo_proposal(
         },
         agent_id=agent_id,
     )
+    return action
+
+
+async def execute_proposal_rechecks(
+    agent_id: str,
+    memory: AgentMemory,
+    action: AgentAction,
+) -> AgentAction:
+    """Apply the daily re-checks decide() computed (agents/slo/recheck.py).
+
+    A proposal someone accepted, dismissed or edited since is left as it is.
+    """
+    now = datetime.now(timezone.utc)
+    applied: list[str] = []
+    revived: list[str] = []
+    for recheck in action.params.get("rechecks", []):  # type: ignore[union-attr]
+        proposal = await storage.get_slo_proposal(str(recheck["proposal_id"]))
+        if proposal is None or not still_waiting(proposal, now):
+            continue
+        if proposal.proposed_target != recheck.get("from_target"):
+            continue  # a person changed the target since this run read it
+        updated = apply_update(proposal, recheck["update"])
+        await storage.save_slo_proposal(updated)
+        applied.append(updated.id)
+        if proposal.status == "snoozed":
+            revived.append(updated.id)
+    action.status = "executed"
+    action.executed_at = now
+    action.result = f"Re-checked {len(applied)} SLO proposal(s)" + (
+        f", {len(revived)} back from a snooze" if revived else ""
+    )
+    await audit_logger.log_action(
+        agent_id=agent_id,
+        action_type=action.action_type,
+        description=action.description,
+        input_data=action.params,
+        output_data={"rechecked": applied, "back_from_snooze": revived},
+        status="executed",
+    )
+    if applied:
+        await event_bus.publish(
+            "slo_proposals_rechecked", {"proposal_ids": applied, "back_from_snooze": revived}, agent_id=agent_id,
+        )
     return action
 
 

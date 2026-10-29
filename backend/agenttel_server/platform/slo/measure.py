@@ -4,8 +4,12 @@
         read_slos ──▶ SloReading per SLO (reads.py)
         window_budget ──▶ SloBudget (has_data False when nothing was served;
                           covered_from set when the store's history is shorter
-                          than the window; warming_up under 24 h of history)
+                          than the window; warming_up under 24 h of history;
+                          sli, p99_ms, exhaustion_hours)
         window_alerts ──▶ multiwindow burn alerts, most severe first
+        slo_status ─────▶ budget.status + status_reason + firing_alert: one word
+                          for every screen (status.py); the saved row keeps
+                          status_since while the status holds
 
 Shared by the SLO agent (which saves the budgets each run), the Error Budget
 agent and the SLO API, so all three agree on one budget.
@@ -19,13 +23,16 @@ from datetime import datetime, timedelta, timezone
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
 from agenttel_server.platform.benchmarks import BURN_RATE_ALERT_WINDOWS
 from agenttel_server.platform.slo.reads import CURRENT, SloReading, read_slos
+from agenttel_server.platform.slo.status import slo_status
 from agenttel_server.platform.slo.windows import (
     alert_windows,
     budget_minutes_remaining,
     budget_remaining,
     burn_alerts,
     burn_rate,
+    error_ratio,
     hours_until_exhausted,
+    latency_budget_remaining,
     needed_windows,
 )
 
@@ -50,20 +57,26 @@ def window_budget(slo: SloDefinition, reading: SloReading) -> SloBudget:
             return SloBudget(slo_id=slo.id, budget_remaining=1.0, burn_rate=0.0, has_data=False)
         current = burn_rate(reading.current, slo.target)
         minutes = budget_minutes_remaining(remaining, slo.target, slo.window_days) or 0.0
+        errors = error_ratio(reading.slo_window)
+        exhaustion = hours_until_exhausted(remaining, current, slo.window_days)
         return SloBudget(
             slo_id=slo.id,
             budget_remaining=round(remaining, 4),
             burn_rate=round(current or 0.0, 4),
             budget_minutes_remaining=round(minutes, 2),
             covered_from=reading.covered_from,
+            sli=round(1.0 - errors, 6) if errors is not None else None,
+            exhaustion_hours=round(exhaustion, 1) if exhaustion is not None else None,
         )
 
     p99 = reading.p99_by_window.get(CURRENT)
     if p99 is None or slo.target <= 0:
         return SloBudget(slo_id=slo.id, budget_remaining=1.0, burn_rate=0.0, has_data=False)
     rate = p99 / slo.target
-    remaining = 1.0 if rate <= 1.0 else max(0.0, 1.0 - (rate - 1.0))
-    return SloBudget(slo_id=slo.id, budget_remaining=round(remaining, 4), burn_rate=round(rate, 4))
+    remaining = latency_budget_remaining(rate)
+    return SloBudget(
+        slo_id=slo.id, budget_remaining=round(remaining, 4), burn_rate=round(rate, 4), p99_ms=round(p99, 2),
+    )
 
 
 def _history_start(slo: SloDefinition, reading: SloReading, first_seen: datetime | None, now: datetime) -> datetime:
@@ -136,11 +149,26 @@ async def measure_slos(
     for slo in slos:
         reading = readings[slo.id]
         budget = window_budget(slo, reading)
-        if budget.has_data and _history_start(slo, reading, first_seen.get(slo.service_name), now) > now - WARMUP:
-            budget = budget.model_copy(update={"warming_up": True})
-        statuses[slo.id] = SloStatus(
-            budget=budget,
-            alerts=window_alerts(slo, reading, budget),
-            corrections_removed=reading.corrections_removed,
-        )
+        history_start = _history_start(slo, reading, first_seen.get(slo.service_name), now)
+        if budget.has_data and history_start > now - WARMUP:
+            budget = budget.model_copy(update={"warming_up": True, "warming_up_until": history_start + WARMUP})
+        alerts = window_alerts(slo, reading, budget)
+        status = slo_status(budget, alerts)
+        budget = budget.model_copy(update={
+            "status": status,
+            "status_reason": status_reason(status, budget, alerts),
+            "status_since": budget.computed_at,
+            "firing_alert": alerts[0] if alerts and status != "warming_up" else None,
+        })
+        statuses[slo.id] = SloStatus(budget=budget, alerts=alerts, corrections_removed=reading.corrections_removed)
     return statuses
+
+
+def status_reason(status: str, budget: SloBudget, alerts: list[dict]) -> str:
+    """Why an SLO has its status, for the answer row's sentence."""
+    return {
+        "no_data": "no_requests",
+        "warming_up": "warming_up",
+        "breached": "budget_spent",
+        "at_risk": "alert_firing" if alerts else "low_budget",
+    }.get(status, "within_target")

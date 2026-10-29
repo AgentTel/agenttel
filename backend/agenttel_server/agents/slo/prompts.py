@@ -58,8 +58,14 @@ Hard requirements:
 them by its operation name (e.g., "POST /api/login") when justifying targets for \
 any operation on the same service.
 - "provisional": true → the operation has under 24 hours of data and no \
-baseline yet. Set confidence ≤ 0.6 and say in the reasoning that the target is \
-provisional and should be revisited after a day of traffic.
+baseline yet. Set confidence ≤ 0.6. Don't write that the target is provisional: \
+the proposal carries that as a flag, and the agent re-checks it daily.
+- Normal availability at or below 99% → target the baseline minus headroom, \
+rounded DOWN to a 0.5-point step (97.89% → 97.5%), never the baseline itself: \
+a target at the baseline spends the whole error budget by design.
+- Write numbers as people read them: ms whole from 10 ms (659 ms), to 0.1 ms \
+from 1 ms (1.3 ms), to 0.01 ms below (0.33 ms); percentages with 2 decimals \
+(97.89%). Never paste raw floats such as 658.6329136143916.
 - throughput_rpm < 50 → cite the RPM value; statistical uncertainty caps \
 confidence ≤ 0.7. Latency target = baseline × 1.3-1.5 (e.g., 5ms → ~7ms), \
 NOT the tier benchmark.
@@ -149,16 +155,17 @@ Output:
     "service": "analytics-pipeline",
     "operation": "aggregate-daily",
     "type": "availability",
-    "target": 0.99,
+    "target": 0.985,
     "baseline": 0.99,
-    "headroom_pct": 0,
-    "reasoning": "Batch analytics with 1% error rate. Setting availability SLO \
-at 99% matches current baseline exactly — appropriate for background tier where \
-retries handle transient failures. Error budget: 7h 18m/month, which accommodates \
-typical batch job failures. No headroom because background services should \
+    "headroom_pct": 0.5,
+    "reasoning": "Batch analytics with 1% error rate (99.00% availability). \
+Setting availability SLO at 98.50%: a target at the baseline itself would spend \
+the whole error budget by design, so it sits below it, rounded down to a \
+0.5-point step. Error budget: 10h 48m/month, which accommodates typical batch \
+job failures; retries handle transient ones, and background services should \
 prioritize feature velocity over reliability.",
-    "industry_comparison": "At industry typical for batch/analytics (95-99%). \
-99% is the standard expectation for non-user-facing systems.",
+    "industry_comparison": "Within industry typical for batch/analytics (95-99%), \
+the expectation for non-user-facing systems.",
     "confidence": 0.75
 }}
 
@@ -198,7 +205,9 @@ Return a JSON array of proposals. Each proposal must have:
 (1 - error_rate), e.g. 0.999 when error_rate is 0.001; for type=latency, \
 the observed P99 latency, e.g. 175.0.)
 - headroom_pct (float — buffer percentage between baseline and target)
-- reasoning (string — detailed reasoning including industry comparison)
+- reasoning (string — detailed reasoning including industry comparison, with \
+numbers rounded: ms whole from 10 ms, 0.1 ms from 1 ms, 0.01 ms below; \
+percentages with 2 decimals)
 - confidence (float 0-1)
 
 Return ONLY the JSON array, no markdown fences or extra text.

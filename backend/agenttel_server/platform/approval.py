@@ -142,6 +142,8 @@ class ApprovalWorkflow:
                 "execution_result": request.execution_result,
             },
             status=request.status.value,
+            approved_by=decision.decided_by if decision.approved else None,
+            outcome_detail=None if decision.approved else f"Rejected by {decision.decided_by}",
         )
 
         await event_bus.publish(

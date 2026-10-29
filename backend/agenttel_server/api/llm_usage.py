@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, HTTPException, Query
 
 from agenttel_server.api.response_models import (
     LlmBudgetResponse,
@@ -112,32 +112,15 @@ async def get_daily_cost(
 
 @router.get("/usage/budget", response_model=LlmBudgetResponse)
 async def get_llm_budget():
-    """Get the configured LLM usage budget and current spend."""
-
-    budget = {
-        "monthly_budget_usd": 0,
-        "alert_threshold_pct": 80,
-        "hard_limit": False,
-    }
-
-    # This month's spend (from the 1st, UTC), not the all-time total
-    current_spend = (await _month_to_date())["month_to_date_cost_usd"]
-
-    return {
-        "data": {
-            **budget,
-            "current_month_spend_usd": round(current_spend, 4),
-        },
-        "error": None,
-    }
+    """Nothing stores a budget yet (#247). It answered a budget of 0 beside the
+    all-time spend labelled as this month's, so say so instead."""
+    raise HTTPException(status_code=501, detail="LLM budgets aren't stored yet")
 
 
 @router.post("/usage/budget", response_model=LlmBudgetResponse)
 async def set_llm_budget(body: dict):
-    """Set or update the LLM usage budget configuration."""
-
-    # Storage layer not yet implemented
-    return {"data": body, "error": None}
+    """It echoed the body back and stored nothing, so the UI said "saved" (#247)."""
+    raise HTTPException(status_code=501, detail="LLM budgets aren't stored yet")
 
 
 @router.get("/usage/by-service", response_model=LlmCostByServiceResponse)
