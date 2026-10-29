@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from 'react'
 import { X } from 'lucide-react'
 import type { TopologyEdge, TopologyNode } from '@/api/client'
 import { formatMs, formatPercent, formatRate, formatSince, formatWhen } from '@/lib/format'
@@ -93,10 +93,59 @@ export function ServiceMap({ nodes, edges, selected, onSelect, onOpen, rangeLabe
   const lit = hover ?? null
   const touches = (e: TopologyEdge) => !!lit && (e.source === lit || e.target === lit)
   const near = new Set(lit ? [lit, ...shown.filter(touches).flatMap(e => [e.source, e.target])] : [])
+
+  // One tab stop for the map: the arrow keys move between nodes in reading order, Enter
+  // opens a node's panel and moves focus into it, Escape there comes back to the node
+  const nodeRefs = useRef(new Map<string, SVGGElement>())
+  const panelRef = useRef<HTMLElement>(null)
+  const focusPanel = useRef(false)
+  const [active, setActive] = useState<string | null>(null)
+  const order = useMemo(() => {
+    const at = (id: string) => layout.positions.get(id) ?? { x: 0, y: 0 }
+    return [...nodes]
+      .map(n => n.id)
+      .sort((a, b) => (layout.vertical ? at(a).y - at(b).y || at(a).x - at(b).x : at(a).x - at(b).x || at(a).y - at(b).y))
+  }, [nodes, layout])
+  const tabStop = sel?.id ?? (active && ids.has(active) ? active : order[0])
+
+  useLayoutEffect(() => {
+    if (sel && focusPanel.current) {
+      focusPanel.current = false
+      panelRef.current?.focus()
+    }
+  }, [sel])
+
+  const close = () => {
+    const id = sel?.id
+    onSelect(null)
+    if (id) nodeRefs.current.get(id)?.focus()
+  }
   const keyOn = (e: KeyboardEvent, id: string) => {
+    const i = order.indexOf(id)
+    let next: string | undefined
     if (e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
-      onSelect(selected === id ? null : id)
+      if (selected === id) onSelect(null)
+      else {
+        focusPanel.current = true
+        onSelect(id)
+      }
+      return
+    }
+    if (e.key === 'Escape' && sel) next = undefined
+    else if (e.key === 'ArrowRight' || e.key === 'ArrowDown') next = order[Math.min(i + 1, order.length - 1)]
+    else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') next = order[Math.max(i - 1, 0)]
+    else if (e.key === 'Home') next = order[0]
+    else if (e.key === 'End') next = order[order.length - 1]
+    else return
+    e.preventDefault()
+    if (e.key === 'Escape') {
+      onSelect(null)
+      return
+    }
+    if (next) {
+      setActive(next)
+      nodeRefs.current.get(next)?.focus()
     }
   }
 
@@ -151,8 +200,12 @@ export function ServiceMap({ nodes, edges, selected, onSelect, onOpen, rangeLabe
               return (
                 <g
                   key={n.id}
+                  ref={el => {
+                    if (el) nodeRefs.current.set(n.id, el)
+                    else nodeRefs.current.delete(n.id)
+                  }}
                   role="button"
-                  tabIndex={0}
+                  tabIndex={n.id === tabStop ? 0 : -1}
                   aria-label={`${n.id}, ${caption}`}
                   aria-pressed={selected === n.id}
                   data-status={isService(n) ? n.status : n.kind}
@@ -163,7 +216,10 @@ export function ServiceMap({ nodes, edges, selected, onSelect, onOpen, rangeLabe
                   onKeyDown={e => keyOn(e, n.id)}
                   onMouseEnter={() => setHover(n.id)}
                   onMouseLeave={() => setHover(null)}
-                  onFocus={() => setHover(n.id)}
+                  onFocus={() => {
+                    setHover(n.id)
+                    setActive(n.id)
+                  }}
                   onBlur={() => setHover(null)}
                 >
                   <circle r={NODE_R + 1} fill="none" stroke="var(--accent)" strokeWidth={2} className={cn('opacity-0 group-focus-visible:opacity-100', selected === n.id && 'opacity-100')} />
@@ -192,7 +248,8 @@ export function ServiceMap({ nodes, edges, selected, onSelect, onOpen, rangeLabe
             nodes={nodes}
             beside={beside}
             rangeLabel={rangeLabel}
-            onClose={() => onSelect(null)}
+            panelRef={panelRef}
+            onClose={close}
             onSelect={onSelect}
             onOpen={onOpen}
           />
@@ -253,6 +310,7 @@ function Panel({
   edges,
   beside,
   rangeLabel,
+  panelRef,
   onClose,
   onSelect,
   onOpen,
@@ -262,6 +320,7 @@ function Panel({
   edges: TopologyEdge[]
   beside: boolean
   rangeLabel: string
+  panelRef: Ref<HTMLElement>
   onClose: () => void
   onSelect: (id: string | null) => void
   onOpen: (service: string) => void
@@ -294,8 +353,19 @@ function Panel({
 
   return (
     <section
+      ref={panelRef}
+      tabIndex={-1}
       aria-label={`${node.id} summary`}
-      className={cn('grid content-start gap-2 px-3.5 py-3 text-[13px]', beside ? 'border-l border-line' : 'border-t border-line')}
+      onKeyDown={e => {
+        if (e.key === 'Escape') {
+          e.preventDefault()
+          onClose()
+        }
+      }}
+      className={cn(
+        'grid content-start gap-2 px-3.5 py-3 text-[13px] focus:outline-none',
+        beside ? 'border-l border-line' : 'border-t border-line',
+      )}
     >
       <div className="flex items-center justify-between gap-2">
         <b className="truncate text-[15px] font-semibold text-text">{node.id}</b>

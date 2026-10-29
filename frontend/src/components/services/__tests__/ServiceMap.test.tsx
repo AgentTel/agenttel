@@ -80,6 +80,25 @@ describe('ServiceMap', () => {
     expect(screen.queryByRole('region', { name: 'checkout summary' })).not.toBeInTheDocument()
   })
 
+  it('is one tab stop: arrows move between nodes, Enter moves into the panel, Escape comes back', async () => {
+    render(<Harness />)
+    const nodes = NODES.map(n => screen.getByRole('button', { name: new RegExp(`^${n.id},`) }))
+    expect(nodes.filter(n => n.getAttribute('tabindex') === '0')).toHaveLength(1)
+    await userEvent.tab()
+    const first = document.activeElement as HTMLElement
+    expect(nodes).toContain(first)
+    await userEvent.keyboard('{ArrowRight}')
+    const second = document.activeElement as HTMLElement
+    expect(second).not.toBe(first)
+    expect(second.getAttribute('tabindex')).toBe('0')
+    await userEvent.keyboard('{Enter}')
+    const panel = screen.getByRole('region', { name: /summary$/ })
+    expect(panel).toHaveFocus()
+    await userEvent.keyboard('{Escape}')
+    expect(screen.queryByRole('region', { name: /summary$/ })).not.toBeInTheDocument()
+    expect(second).toHaveFocus()
+  })
+
   it('opens a service page from its panel', async () => {
     const onOpen = vi.fn()
     render(<Harness onOpen={onOpen} />)
