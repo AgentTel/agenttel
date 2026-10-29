@@ -40,7 +40,7 @@ from agenttel_server.api import slos as slos_api
 from agenttel_server.auth.models import Role
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
-from agenttel_server.models.slo import SloProposal, SloType
+from agenttel_server.models.slo import SloDefinition, SloProposal, SloType
 from agenttel_server.platform.audit import audit_logger
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
 from agenttel_server.platform.slo.proposals import headroom_pct
@@ -441,6 +441,71 @@ async def test_older_accepted_proposals_are_linked_once_from_the_audit_log(_pg_s
     await _pg_storage.backfill_proposal_slo_ids()  # as at start: logs, never raises
     assert (await storage.get_slo_proposal(accepted.id)).slo_id == "slo-1"
     assert (await storage.count_audit_entries(), await storage.count_slo_proposals()) == before
+
+
+def _agent_slo(slo_type: SloType = SloType.LATENCY, created_by: str = "slo-agent") -> SloDefinition:
+    return SloDefinition(
+        id=str(ULID()), name=f"{SERVICE}-{slo_type.value}", service_name=SERVICE, operation_name=OPERATION,
+        slo_type=slo_type, target=250.0 if slo_type == SloType.LATENCY else 0.999, created_by=created_by,
+    )
+
+
+async def test_an_unaudited_accept_is_linked_through_its_one_slo(_pg_storage):
+    """An accept-all duplicate, or an accept from before accepts were audited: linked to
+    the one SLO the agent's proposal could have become, and to none when there are two."""
+    long_ago = datetime.now(timezone.utc) - timedelta(days=10)
+    duplicate = await _proposal(status="approved", created_at=long_ago)
+    twice = await _proposal(SloType.AVAILABILITY, status="approved", created_at=long_ago)
+    made = _agent_slo()
+    for slo in (made, _agent_slo(created_by="alice"), _agent_slo(SloType.AVAILABILITY), _agent_slo(SloType.AVAILABILITY)):
+        await storage.save_slo(slo)  # alice's own SLO isn't one an accept made
+
+    assert await _pg_storage._slos.backfill_proposal_slo_ids(_pg_storage.db) >= 1
+
+    assert (await storage.get_slo_proposal(duplicate.id)).slo_id == made.id
+    assert (await storage.get_slo_proposal(twice.id)).slo_id is None
+
+
+class _SqlSpy:
+    """The storage connection, noting each statement it runs."""
+
+    def __init__(self, db) -> None:
+        self._db = db
+        self.sql: list[str] = []
+
+    def execute(self, sql, params=None):
+        self.sql.append(sql)
+        return self._db.execute(sql, params)
+
+    async def executemany(self, sql, params_seq) -> None:
+        self.sql.append(sql)
+        await self._db.executemany(sql, params_seq)
+
+
+async def test_a_second_start_reads_no_audit_rows(_pg_storage, client):
+    long_ago = datetime.now(timezone.utc) - timedelta(days=10)
+    accepted = await _proposal(status="approved", created_at=long_ago)
+    unlinkable = await _proposal(SloType.AVAILABILITY, status="approved", created_at=long_ago)
+    await _older_accept(accepted.id, "slo-1")
+    await _pg_storage._slos.backfill_proposal_slo_ids(_pg_storage.db)  # the first start
+
+    spy = _SqlSpy(_pg_storage.db)
+    assert await _pg_storage._slos.backfill_proposal_slo_ids(spy) == 0
+
+    assert [sql for sql in spy.sql if "audit_entries" in sql] == []
+    assert (await storage.get_slo_proposal(accepted.id)).slo_id == "slo-1"
+    # Checked and marked, and still null wherever it is read.
+    assert (await storage.get_slo_proposal(unlinkable.id)).slo_id is None
+    assert (await _listed(client, unlinkable.id))["slo_id"] is None
+
+
+async def test_the_accept_read_has_its_own_index(_pg_storage):
+    async with _pg_storage.db.execute(
+        "SELECT indexdef FROM pg_indexes WHERE indexname = 'idx_audit_accept_proposal'"
+    ) as cur:
+        [row] = await cur.fetchall()
+    assert "(tenant_id, \"timestamp\")" in row["indexdef"]
+    assert "WHERE (action_type = 'accept_slo_proposal'::text)" in row["indexdef"]
 
 
 async def test_the_link_comes_from_the_proposals_own_tenant(_pg_storage):

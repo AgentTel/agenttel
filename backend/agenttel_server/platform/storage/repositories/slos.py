@@ -19,6 +19,9 @@ _SLO_BUDGET_SORT_COLUMNS = {"burn_rate", "budget_remaining", "budget_minutes_rem
 _PROPOSAL_SORT_COLUMNS = {
     "id", "service_name", "slo_type", "proposed_target", "created_at", "status",
 }
+# slo_id of an approved proposal the start-up backfill checked and could not link to an
+# SLO: later starts skip it, and it reads as None (backfill_proposal_slo_ids).
+UNLINKED_SLO_ID = ""
 
 
 def _dt(value: Any) -> datetime | None:
@@ -595,13 +598,19 @@ class SloRepository:
             return await cur.fetchone() is not None
 
     async def backfill_proposal_slo_ids(self, db: Any) -> int:
-        """Set ``slo_id`` on approved proposals accepted before it was recorded, from
-        their ``accept_slo_proposal`` audit entries (``input_data.slo_id``), each within
-        its own tenant; returns how many.
+        """Link approved proposals accepted before ``slo_id`` was recorded to the SLO
+        their accept created, each within its own tenant; returns how many were linked.
 
-        Only fills NULLs and never deletes, so it is safe on every start and from two
-        workers at once. A proposal with no such entry (approved as an accept-all
-        duplicate before slo_id existed) stays NULL.
+            1. their ``accept_slo_proposal`` audit entry's ``input_data.slo_id``
+               (idx_audit_accept_proposal: the read touches accept entries only)
+            2. else the one SLO the proposal could have become: same service,
+               operation and type, created by the proposing agent (an accept-all
+               duplicate, or an accept from before accepts were audited)
+            3. else none: ``slo_id`` = UNLINKED_SLO_ID marks it checked
+
+        Every approved proposal ends linked or marked, and every accept since records
+        ``slo_id`` itself, so a later start finds nothing to do and reads no audit
+        rows. Only fills NULLs and never deletes: safe from two workers at once.
         """
         async with db.execute(
             "SELECT tenant_id, id, created_at FROM slo_proposals WHERE status = 'approved' AND slo_id IS NULL"
@@ -615,8 +624,7 @@ class SloRepository:
 
         filled = 0
         for tenant_id, proposal_ids in waiting.items():
-            # Accepted after it was proposed (a day's slack for clock skew): the audit
-            # table's (tenant_id, timestamp) index bounds the read.
+            # Accepted after it was proposed (a day's slack for clock skew).
             async with db.execute(
                 """SELECT input_data FROM audit_entries
                    WHERE tenant_id = ? AND action_type = 'accept_slo_proposal' AND timestamp >= ?
@@ -630,13 +638,24 @@ class SloRepository:
                 proposal_id, slo_id = accepted.get("proposal_id"), accepted.get("slo_id")
                 if proposal_id in proposal_ids and isinstance(slo_id, str) and slo_id:
                     found.setdefault(str(proposal_id), slo_id)  # the first accept
-            if found:
-                await db.executemany(
-                    """UPDATE slo_proposals SET slo_id = ?
-                       WHERE tenant_id = ? AND id = ? AND status = 'approved' AND slo_id IS NULL""",
-                    [(slo_id, tenant_id, proposal_id) for proposal_id, slo_id in found.items()],
-                )
-                filled += len(found)
+            unaudited = sorted(proposal_ids - found.keys())
+            if unaudited:
+                async with db.execute(
+                    """SELECT p.id, MIN(s.id) AS slo_id FROM slo_proposals p
+                       JOIN slos s ON s.tenant_id = p.tenant_id AND s.service_name = p.service_name
+                         AND s.operation_name = p.operation_name AND s.slo_type = p.slo_type
+                         AND s.created_by = p.agent_id
+                       WHERE p.tenant_id = ? AND p.id = ANY(?)
+                       GROUP BY p.id HAVING COUNT(*) = 1""",
+                    (tenant_id, unaudited),
+                ) as cur:
+                    found.update({r["id"]: r["slo_id"] for r in await cur.fetchall()})
+            await db.executemany(
+                """UPDATE slo_proposals SET slo_id = ?
+                   WHERE tenant_id = ? AND id = ? AND status = 'approved' AND slo_id IS NULL""",
+                [(found.get(proposal_id, UNLINKED_SLO_ID), tenant_id, proposal_id) for proposal_id in sorted(proposal_ids)],
+            )
+            filled += len(found)
         return filled
 
     def _row_to_proposal(self, r: Any) -> SloProposal:
@@ -663,7 +682,7 @@ class SloRepository:
             target_edited=bool(r.get("target_edited", False)),
             decided_by=r.get("decided_by"),
             decided_at=r.get("decided_at"),
-            slo_id=r.get("slo_id"),
+            slo_id=r.get("slo_id") or None,  # UNLINKED_SLO_ID: checked, no SLO to link
         )
 
     # ------------------------------------------------------------------
