@@ -1,6 +1,7 @@
 """The SLO agent's daily re-check of the proposals waiting on a person.
 
     pending, last checked (or made) ≥ 24 h ago ──┐
+    pending, brought back by a person since ─────┤
     snoozed, and snoozed_until has passed ───────┴──▶ today's data, same heuristics as a new proposal
         ├─ proposed_target, observed_baseline, headroom_pct, reasoning
         ├─ data_hours, provisional (under 24 h), met_pct, risk
@@ -36,9 +37,14 @@ RECHECK_EVERY = timedelta(hours=24)
 
 
 def recheck_due(proposal: SloProposal, now: datetime, every: timedelta = RECHECK_EVERY) -> bool:
-    """Pending and unchecked for ``every``, or snoozed until a time that has passed."""
+    """Pending and unchecked for ``every``, or brought back (POST .../restore) since its
+    last check; or snoozed until a time that has passed."""
     if proposal.status == "pending":
-        return (proposal.rechecked_at or proposal.created_at) <= now - every
+        last_checked = proposal.rechecked_at or proposal.created_at
+        # A restore sets decided_at; the re-check bringing a snooze back sets it to rechecked_at.
+        if proposal.decided_at is not None and proposal.decided_at > last_checked:
+            return True
+        return last_checked <= now - every
     if proposal.status == "snoozed":
         return proposal.snoozed_until is not None and proposal.snoozed_until <= now
     return False

@@ -70,6 +70,11 @@ SNOOZE_FOR = timedelta(days=SNOOZE_DAYS)
 
 # GET /api/slos/proposals?status=...; "all" (or none) lists every status.
 PROPOSAL_STATUSES = ("pending", "approved", "rejected", "snoozed")
+# POST .../restore brings these back to pending; a dismissed proposal is "rejected".
+RESTORABLE_STATUSES = ("snoozed", "rejected")
+# A rejection with a reason is noted at the end of the reasoning; a restore takes it off
+# (the reason stays in the audit log's dismiss entry).
+REJECTION_NOTE = "\n\n[REJECTED] "
 
 
 class RejectProposalBody(BaseModel):
@@ -281,7 +286,7 @@ async def reject_proposal(
         await _snooze(proposal, SNOOZE_FOR, user.username)
     else:
         if reason:
-            proposal.reasoning = f"{proposal.reasoning}\n\n[REJECTED] {reason}"
+            proposal.reasoning = f"{proposal.reasoning}{REJECTION_NOTE}{reason}"
         await _dismiss(proposal, user.username, reason=reason)
     return {
         "data": {
@@ -294,13 +299,16 @@ async def reject_proposal(
     }
 
 
-async def _proposal_in(proposal_id: str, statuses: tuple[str, ...]) -> SloProposal:
-    """The proposal, if it exists and is in one of ``statuses`` (else 404 / 400)."""
+async def _proposal_in(
+    proposal_id: str, statuses: tuple[str, ...], *, wrong_status: int = 400,
+) -> SloProposal:
+    """The proposal, if it exists and is in one of ``statuses`` (else 404, or
+    ``wrong_status``)."""
     proposal = await storage.get_slo_proposal(proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
     if proposal.status not in statuses:
-        raise HTTPException(status_code=400, detail=f"Proposal is {proposal.status}")
+        raise HTTPException(status_code=wrong_status, detail=f"Proposal is {proposal.status}")
     return proposal
 
 
@@ -343,6 +351,7 @@ async def _audit_proposal_decision(
         "accept_slo_proposal": "Accepted",
         "snooze_slo_proposal": "Snoozed",
         "dismiss_slo_proposal": "Dismissed",
+        "restore_slo_proposal": "Brought back",
     }[action_type]
     await audit_logger.log_action(
         agent_id=proposal.agent_id,
@@ -391,6 +400,27 @@ async def snooze_proposal(
 async def dismiss_proposal(proposal_id: str, user: UserResponse = Depends(get_current_user)) -> dict:
     proposal = await _proposal_in(proposal_id, ("pending", "snoozed"))
     await _dismiss(proposal, user.username)
+    return {"data": proposal.model_dump(), "error": None}
+
+
+@router.post(
+    "/proposals/{proposal_id}/restore",
+    response_model=SloProposalEnvelope,
+    summary="Bring back an SLO proposal",
+    description="Bring a snoozed or dismissed (rejected) proposal back to pending: any snooze "
+    "ends, and the SLO agent re-checks it against the latest data on its next run, as when a "
+    "snooze ends. Operator or admin. 409 when it is already pending or was accepted.",
+)
+async def restore_proposal(proposal_id: str, user: UserResponse = Depends(require_operator)) -> dict:
+    proposal = await _proposal_in(proposal_id, RESTORABLE_STATUSES, wrong_status=409)
+    previous_status = proposal.status
+    _decide(proposal, "pending", user.username)
+    proposal.snoozed_until = None
+    proposal.reasoning = proposal.reasoning.partition(REJECTION_NOTE)[0]
+    await storage.save_slo_proposal(proposal)
+    await _audit_proposal_decision(
+        proposal, user.username, action_type="restore_slo_proposal", previous_status=previous_status,
+    )
     return {"data": proposal.model_dump(), "error": None}
 
 
