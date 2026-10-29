@@ -178,4 +178,49 @@ describe('Audit log', () => {
     const buttons = screen.getAllByRole('button').map(b => b.textContent);
     expect(buttons).toEqual(['All', 'Agents', 'People']);
   });
+
+  it('marks what needs a look by weight, not by a status colour (DS1)', async () => {
+    listAuditPage.mockResolvedValue(page([
+      entry({ id: 'p', outcome: 'pending', action_label: 'Proposed an SLO' }),
+      entry({ id: 'f', outcome: 'failed', outcome_detail: 'Policy store unavailable' }),
+      entry({ id: 'd', outcome: 'executed', action_label: 'Raised a budget warning' }),
+    ], 3));
+    renderAt();
+    const asked = await screen.findByText('Asked you');
+    const failed = screen.getByText('Policy store unavailable');
+    const done = screen.getByText('Done');
+    for (const el of [asked, failed]) {
+      expect(el).toHaveClass('font-medium', 'text-text');
+      expect(el.className).not.toMatch(/warn|bad|ok-/);
+    }
+    expect(done).toHaveClass('text-text-3');
+  });
+
+  it('reads a record-only entry as "Recorded only"', async () => {
+    listAuditPage.mockResolvedValue(page([entry({ outcome: 'skipped' as AuditEntryInfo['outcome'], action_label: 'Would have recorded a freeze' })], 1));
+    renderAt();
+    expect(await screen.findByText('Recorded only')).toBeInTheDocument();
+  });
+
+  it('refreshes while one page is loaded, and stops once you read further back', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      listAuditPage.mockImplementation(async (params: AuditListParams) => params.cursor
+        ? page([entry({ id: 'older' })], 51)
+        : page(Array.from({ length: 50 }, (_, i) => entry({ id: `e${i}` })), 51, 'next-1'));
+      renderAt();
+      await screen.findByText('Showing 50 of 51, routine entries hidden');
+      const first = listAuditPage.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.waitFor(() => expect(listAuditPage.mock.calls.length).toBe(first + 1));
+
+      fireEvent.click(screen.getByRole('button', { name: 'Show 50 more' }));
+      await screen.findByText('Showing 51 of 51, routine entries hidden');
+      const paged = listAuditPage.mock.calls.length;
+      await vi.advanceTimersByTimeAsync(90_000);
+      expect(listAuditPage.mock.calls.length).toBe(paged);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
