@@ -1,148 +1,178 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode } from 'react'
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useState,
+  type ReactNode,
+} from 'react'
 import { useSearchParams } from 'react-router-dom'
+import {
+  DEFAULT_FROM,
+  NOW,
+  effectiveRange,
+  rangeLabel,
+  relativeFrom,
+  relativeOffset,
+  resolveRange,
+  toParam,
+} from '@/lib/time-range'
 
-export type RelativeRange = '15m' | '1h' | '6h' | '24h' | '7d' | '30d'
-
-export interface TimeRange {
-  type: 'relative' | 'absolute'
-  relative?: RelativeRange
-  from?: string
-  to?: string
-  autoRefresh: boolean
-  refreshInterval: number
+/**
+ * The app-wide time range (decision D2): one control in the top bar for every page,
+ * kept in the URL (?from=now-1h&to=now) so a link shows the same view. The URL is the
+ * only place it lives. A URL without a range shows the page's default and stays clean.
+ */
+export interface TimeRangeValue {
+  /** The params as the API takes them (now-1h, now, ISO). Use these in query keys and calls. */
+  from: string
+  to: string
+  /** The range resolved to instants, moved forward every 30 s while live. For charts and labels. */
+  start: Date
+  end: Date
+  /** The range ends now, so it moves with the clock. */
+  live: boolean
+  /** Last 1 hour, Oct 20 – Oct 22 */
+  label: string
+  /** Writes the range to the URL as a new history entry, keeping the other params. */
+  setRange: (from: string, to: string) => void
+  /** A fixed range, as when a status bar cell is clicked; an end past now is cut to now. */
+  zoomTo: (start: Date, end: Date) => void
+  /** Pausing freezes the range as shown; resuming keeps its length and ends it now. */
+  setLive: (live: boolean) => void
 }
 
-export interface TimeRangeContextValue {
-  timeRange: TimeRange
-  setTimeRange: (range: TimeRange) => void
-  resolvedFrom: string
-  resolvedTo: string
+/** How often a live range moves forward: the pages poll at the same pace. */
+export const TICK_MS = 30_000
+
+interface Shared {
+  /** The default of the page that's mounted, or the app's. */
+  defaultFrom: string
+  /** The clock every range is resolved against, so all of them agree. */
+  now: number
+  register: (id: string, from: string) => void
+  unregister: (id: string) => void
 }
 
-const TimeRangeContext = createContext<TimeRangeContextValue | null>(null)
-
-const STORAGE_KEY = 'agenttel_time_range'
-
-const RELATIVE_MS: Record<RelativeRange, number> = {
-  '15m': 15 * 60 * 1000,
-  '1h': 60 * 60 * 1000,
-  '6h': 6 * 60 * 60 * 1000,
-  '24h': 24 * 60 * 60 * 1000,
-  '7d': 7 * 24 * 60 * 60 * 1000,
-  '30d': 30 * 24 * 60 * 60 * 1000,
-}
-
-const RELATIVE_LABELS: Record<string, RelativeRange> = {
-  'now-15m': '15m',
-  'now-1h': '1h',
-  'now-6h': '6h',
-  'now-24h': '24h',
-  'now-7d': '7d',
-  'now-30d': '30d',
-}
-
-function resolveRange(range: TimeRange): { from: string; to: string } {
-  if (range.type === 'absolute' && range.from && range.to) {
-    return { from: range.from, to: range.to }
-  }
-  const now = Date.now()
-  const rel = range.relative || '1h'
-  return {
-    from: new Date(now - RELATIVE_MS[rel]).toISOString(),
-    to: new Date(now).toISOString(),
-  }
-}
-
-function parseUrlRange(fromParam: string | null, toParam: string | null): TimeRange | null {
-  if (!fromParam) return null
-
-  const relKey = RELATIVE_LABELS[fromParam]
-  if (relKey && (toParam === 'now' || !toParam)) {
-    return { type: 'relative', relative: relKey, autoRefresh: true, refreshInterval: 30000 }
-  }
-
-  if (fromParam && toParam && !fromParam.startsWith('now')) {
-    return { type: 'absolute', from: fromParam, to: toParam, autoRefresh: false, refreshInterval: 30000 }
-  }
-
-  return null
-}
-
-function rangeToUrlParams(range: TimeRange): { from: string; to: string } {
-  if (range.type === 'relative' && range.relative) {
-    return { from: `now-${range.relative}`, to: 'now' }
-  }
-  return { from: range.from || '', to: range.to || '' }
-}
-
-const DEFAULT_RANGE: TimeRange = {
-  type: 'relative',
-  relative: '1h',
-  autoRefresh: true,
-  refreshInterval: 30000,
-}
-
-function loadStoredRange(): TimeRange {
-  try {
-    const stored = localStorage.getItem(STORAGE_KEY)
-    if (stored) return JSON.parse(stored)
-  } catch { /* ignore */ }
-  return DEFAULT_RANGE
-}
+const TimeRangeContext = createContext<Shared | null>(null)
 
 export function TimeRangeProvider({ children }: { children: ReactNode }) {
-  const [searchParams, setSearchParams] = useSearchParams()
+  const [params] = useSearchParams()
+  const [defaults, setDefaults] = useState<{ id: string; from: string }[]>([])
+  const defaultFrom = defaults[defaults.length - 1]?.from ?? DEFAULT_FROM
 
-  const [timeRange, setTimeRangeRaw] = useState<TimeRange>(() => {
-    const fromUrl = parseUrlRange(searchParams.get('from'), searchParams.get('to'))
-    if (fromUrl) return fromUrl
-    return loadStoredRange()
-  })
+  // A new range reads the clock afresh, so it never starts up to 30 s stale
+  const key = `${params.get('from')}|${params.get('to')}|${defaultFrom}`
+  const [clock, setClock] = useState(() => ({ key, at: Date.now() }))
+  if (clock.key !== key) setClock({ key, at: Date.now() })
 
-  const setTimeRange = useCallback((range: TimeRange) => {
-    setTimeRangeRaw(range)
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(range))
-    const params = rangeToUrlParams(range)
-    setSearchParams(prev => {
-      const next = new URLSearchParams(prev)
-      next.set('from', params.from)
-      next.set('to', params.to)
-      return next
-    }, { replace: true })
-  }, [setSearchParams])
+  const live =
+    relativeOffset(effectiveRange(params.get('from'), params.get('to'), defaultFrom, new Date(clock.at)).to) === 0
 
-  // Sync URL params on initial mount only
   useEffect(() => {
-    const params = rangeToUrlParams(timeRange)
-    const currentFrom = searchParams.get('from')
-    if (!currentFrom) {
-      setSearchParams(prev => {
-        const next = new URLSearchParams(prev)
-        next.set('from', params.from)
-        next.set('to', params.to)
-        return next
-      }, { replace: true })
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    if (!live) return
+    const id = setInterval(() => setClock(c => ({ key: c.key, at: Date.now() })), TICK_MS)
+    return () => clearInterval(id)
+  }, [live])
+
+  const register = useCallback((id: string, from: string) => {
+    setDefaults(ds => [...ds.filter(d => d.id !== id), { id, from }])
+  }, [])
+  const unregister = useCallback((id: string) => {
+    setDefaults(ds => ds.filter(d => d.id !== id))
   }, [])
 
-  const resolved = useMemo(() => resolveRange(timeRange), [timeRange])
-
-  const value = useMemo<TimeRangeContextValue>(
-    () => ({
-      timeRange,
-      setTimeRange,
-      resolvedFrom: resolved.from,
-      resolvedTo: resolved.to,
-    }),
-    [timeRange, setTimeRange, resolved.from, resolved.to],
+  const shared = useMemo<Shared>(
+    () => ({ defaultFrom, now: clock.at, register, unregister }),
+    [defaultFrom, clock.at, register, unregister],
   )
-
-  return <TimeRangeContext.Provider value={value}>{children}</TimeRangeContext.Provider>
+  return <TimeRangeContext.Provider value={shared}>{children}</TimeRangeContext.Provider>
 }
 
-export function useTimeRange(): TimeRangeContextValue {
-  const ctx = useContext(TimeRangeContext)
-  if (!ctx) throw new Error('useTimeRange must be used within TimeRangeProvider')
-  return ctx
+function useRange(defaultFrom: string, nowMs: number): TimeRangeValue {
+  const [params, setParams] = useSearchParams()
+  const urlFrom = params.get('from')
+  const urlTo = params.get('to')
+
+  const { from, to } = useMemo(
+    () => effectiveRange(urlFrom, urlTo, defaultFrom, new Date(nowMs)),
+    [urlFrom, urlTo, defaultFrom, nowMs],
+  )
+  const live = relativeOffset(to) === 0
+  const { start, end, label } = useMemo(() => {
+    const now = new Date(nowMs)
+    // effectiveRange only returns ranges that resolve
+    const r = resolveRange(from, to, now) ?? { start: now, end: now }
+    return { ...r, label: rangeLabel(from, to, now) }
+  }, [from, to, nowMs])
+
+  const setRange = useCallback(
+    (nextFrom: string, nextTo: string) => {
+      // The same range again would only add a history entry
+      if (nextFrom === urlFrom && nextTo === urlTo) return
+      setParams(p => {
+        p.set('from', nextFrom)
+        p.set('to', nextTo)
+        return p
+      })
+    },
+    [setParams, urlFrom, urlTo],
+  )
+
+  const zoomTo = useCallback(
+    (zoomStart: Date, zoomEnd: Date) => {
+      const until = Math.min(zoomEnd.getTime(), Date.now())
+      if (until <= zoomStart.getTime()) return
+      setRange(toParam(zoomStart), toParam(new Date(until)))
+    },
+    [setRange],
+  )
+
+  const setLive = useCallback(
+    (next: boolean) => {
+      if (next === live) return
+      if (next) setRange(relativeFrom(end.getTime() - start.getTime()), NOW)
+      else setRange(toParam(start), toParam(end))
+    },
+    [live, start, end, setRange],
+  )
+
+  return useMemo(
+    () => ({ from, to, start, end, live, label, setRange, zoomTo, setLive }),
+    [from, to, start, end, live, label, setRange, zoomTo, setLive],
+  )
+}
+
+/**
+ * The page's time range. Outside TimeRangeProvider (a unit test) it still reads and
+ * writes the URL, with the app default and a clock that doesn't tick.
+ */
+export function useTimeRange(): TimeRangeValue {
+  const shared = useContext(TimeRangeContext)
+  const [mountedAt] = useState(Date.now)
+  return useRange(shared?.defaultFrom ?? DEFAULT_FROM, shared?.now ?? mountedAt)
+}
+
+/**
+ * Declares this page's range when the URL names none: an SLO page opens at its
+ * 30-day window. The top bar's control follows it while the page is mounted. Returns
+ * the range resolved with that default straight away, so the page's own first fetch
+ * asks for the right window; hooks below the page pick the default up on the next render.
+ */
+export function useTimeRangeDefault(from: string): TimeRangeValue {
+  const shared = useContext(TimeRangeContext)
+  const id = useId()
+  const register = shared?.register
+  const unregister = shared?.unregister
+  // Before paint, so the control never flashes the app default
+  useLayoutEffect(() => {
+    if (!register || !unregister) return
+    register(id, from)
+    return () => unregister(id)
+  }, [register, unregister, id, from])
+  const [mountedAt] = useState(Date.now)
+  return useRange(from, shared?.now ?? mountedAt)
 }
