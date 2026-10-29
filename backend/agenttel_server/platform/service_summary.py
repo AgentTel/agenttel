@@ -65,10 +65,14 @@ NO_SLO = "no_slo"
 def service_status(slos: Sequence[SloDefinition], budgets: Mapping[str, SloBudget]) -> tuple[str, dict[str, int]]:
     """A service's status now and its SLOs' counts by status (zeros left out).
 
-    The status is the worst SLO status, or "no_slo" without SLOs. An SLO the SLO agent
-    hasn't measured yet (no saved budget) has no data.
+    The status is the worst SLO status, or "no_slo" without SLOs. Each SLO's is the one
+    the SLO agent saved with its budget (firing burn alerts included); a budget saved
+    without one gets ``slo_status`` of it. An SLO not measured yet has no data.
     """
-    statuses = [slo_status(budgets[slo.id]) if slo.id in budgets else "no_data" for slo in slos]
+    statuses = [
+        (budgets[slo.id].status or slo_status(budgets[slo.id])) if slo.id in budgets else "no_data"
+        for slo in slos
+    ]
     return worst(statuses) or NO_SLO, dict(Counter(statuses))
 
 
