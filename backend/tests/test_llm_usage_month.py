@@ -1,7 +1,8 @@
 """LLM usage month to date (UX audit E22): "Current month" was the all-time total.
 
     llm_usage rows ──▶ summary: total_* (all time, or since=) + month_to_date_* (from the 1st, UTC)
-                   ──▶ budget:  current_month_spend_usd = month_to_date_cost_usd
+
+The budget routes answer 501 until a budget is stored (#247, test_settings_stubs.py).
 """
 
 from __future__ import annotations
@@ -43,10 +44,6 @@ async def test_month_to_date_leaves_out_last_months_calls(client):
     assert summary["month_to_date_calls"] == 2
     assert summary["month_to_date_cost_usd"] == pytest.approx(0.75)
     assert summary["success_rate"] == 100.0
-
-    for path in ("/api/llm/usage/budget", "/api/llm-usage/budget"):
-        budget = (await client.get(path)).json()["data"]
-        assert budget["current_month_spend_usd"] == pytest.approx(0.75), path
 
 
 async def test_month_to_date_ignores_since(client):
