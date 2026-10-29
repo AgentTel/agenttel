@@ -160,33 +160,52 @@ def merge_config_update(stored: dict[str, Any], update: dict[str, Any]) -> dict[
     exactly as it was shown (its mask) keeps the stored secret: the form never
     had the real value. Anything else replaces the stored value.
     """
-    return _restore(stored, update, _Where())
+    return _restore(stored, update, _Where(), keep_omitted=True)
 
 
-def _restore(current: Any, value: Any, where: _Where) -> Any:
+def restore_masked_secrets(stored: dict[str, Any], update: dict[str, Any]) -> dict[str, Any]:
+    """The config to save when an edit sends the whole config: ``update`` replaces ``stored``.
+
+    A field the update leaves out is removed, and a renamed one is renamed; only
+    a secret sent back exactly as it was shown (its mask) keeps the stored secret,
+    under whatever name it is sent.
+    """
+    return _restore(stored, update, _Where(), keep_omitted=False)
+
+
+def _restore(current: Any, value: Any, where: _Where, *, keep_omitted: bool) -> Any:
     """``value`` with each mask of a secret in ``current`` (at the same place) swapped back for the secret."""
     if isinstance(value, dict) and isinstance(current, dict):
-        return _restore_dict(current, value, where)
+        return _restore_dict(current, value, where, keep_omitted=keep_omitted)
     if isinstance(value, list) and isinstance(current, (list, tuple)):
-        return _restore_list(current, value, where)
+        return _restore_list(current, value, where, keep_omitted=keep_omitted)
     if _secret_at(where, current) and value == mask_secret(current):
         return current
     return value
 
 
-def _restore_dict(current: dict, value: dict, where: _Where) -> dict:
+def _restore_dict(current: dict, value: dict, where: _Where, *, keep_omitted: bool) -> dict:
     name_field = _header_entry_name(value, where)
-    restored = dict(current)
+    restored = dict(current) if keep_omitted else {}
+    # Secrets a rename may have carried off: stored under a name the update no longer sends.
+    renamed_from = {
+        name: item for name, item in current.items()
+        if name not in value and _mask(item, where.child(name)) != item
+    }
     for name, item in value.items():
-        if name == name_field or name not in current:
+        if name == name_field:
             restored[name] = item
-        else:
+        elif name in current:
             place = where.under(value[name_field]) if name_field is not None else where.child(name)
-            restored[name] = _restore(current[name], item, place)
+            restored[name] = _restore(current[name], item, place, keep_omitted=keep_omitted)
+        else:
+            # A renamed field sent back masked keeps its secret, if exactly one stored secret shows that mask.
+            shown = [old for old, secret in renamed_from.items() if _mask(secret, where.child(old)) == item]
+            restored[name] = renamed_from.pop(shown[0]) if len(shown) == 1 else item
     return restored
 
 
-def _restore_list(current: list | tuple, value: list, where: _Where) -> list:
+def _restore_list(current: list | tuple, value: list, where: _Where, *, keep_omitted: bool) -> list:
     unused = list(range(len(current)))
     restored = []
     for i, item in enumerate(value):
@@ -197,9 +216,10 @@ def _restore_list(current: list | tuple, value: list, where: _Where) -> list:
             unused.remove(same)
             restored.append(current[same])
         elif i in unused and _is_header_pair(item, where) and _is_header_pair(current[i], where):
-            restored.append([item[0], _restore(current[i][1], item[1], where.under(item[0]))])
+            value_place = where.under(item[0])
+            restored.append([item[0], _restore(current[i][1], item[1], value_place, keep_omitted=keep_omitted)])
         elif i in unused:  # an edited item: its unchanged secrets are still masks
-            restored.append(_restore(current[i], item, where))
+            restored.append(_restore(current[i], item, where, keep_omitted=keep_omitted))
         else:
             restored.append(item)
     return restored
