@@ -46,8 +46,9 @@ export function formatMs(ms: number | null | undefined): string {
   return `${Number(ms.toFixed(digits))} ms`
 }
 
-/** A span of hours as people read it: "45 min", "18 h", "7 d 12 h". */
-export function formatHours(hours: number): string {
+/** A span of hours as people read it: "45 min", "18 h", "7 d 12 h"; a dash when there's no value. */
+export function formatHours(hours: number | null | undefined): string {
+  if (hours == null || !Number.isFinite(hours) || hours < 0) return '—'
   if (hours < 1) return `${Math.max(1, Math.round(hours * 60))} min`
   if (hours < 48) return `${Math.round(hours)} h`
   const days = Math.floor(hours / 24)
@@ -102,4 +103,144 @@ export function formatBudgetLeft(fraction: number | null | undefined): string {
   if (fraction == null || !Number.isFinite(fraction)) return '—'
   if (fraction <= 0) return '0%'
   return `${(Math.min(fraction, 1) * 100).toFixed(1)}%`
+}
+
+/**
+ * A 0–1 fraction as a percentage: "99.47%". It never rounds to 100% or 0%
+ * unless it is exactly that (">99.99%", "<0.01%"): an SLI of 99.999% is not
+ * perfect. A dash when there's no value.
+ */
+export function formatPercent(fraction: number | null | undefined, digits = 2): string {
+  if (fraction == null || !Number.isFinite(fraction)) return '—'
+  const text = (fraction * 100).toFixed(digits)
+  const step = 10 ** -digits
+  if (fraction > 0 && fraction < 1) {
+    if (Number(text) >= 100) return `>${(100 - step).toFixed(digits)}%`
+    if (Number(text) <= 0) return `<${step.toFixed(digits)}%`
+  }
+  // toFixed keeps the sign of a tiny negative ("-0.00")
+  return `${Number(text) === 0 ? (0).toFixed(digits) : text}%`
+}
+
+/**
+ * At most three significant figures and one decimal, with k, M and B:
+ * "950", "12.4", "12.4k", "125k", "1.2M". Rounding that reaches the next
+ * unit moves up to it (999,960 reads "1M", not "1000k").
+ */
+function compact(n: number): string {
+  const units = ['', 'k', 'M', 'B']
+  let abs = Math.abs(n)
+  let unit = 0
+  while (abs >= 999.95 && unit < units.length - 1) {
+    abs /= 1000
+    unit += 1
+  }
+  const text = abs >= 99.95 ? abs.toFixed(0) : String(Number(abs.toFixed(1)))
+  return `${n < 0 ? '-' : ''}${text}${units[unit]}`
+}
+
+/** A count: "950", "12.4k", "1.2M"; a dash when there's no value. */
+export function formatCount(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return '—'
+  return compact(Math.round(n))
+}
+
+/**
+ * Requests or errors per unit of time, from a per-second rate, in the unit that
+ * reads best: "1.2k/s", "12.4/s", "3.2/min" under one a second, "4.5/h" under
+ * one a minute. The label around it says what's counted.
+ */
+export function formatRate(perSecond: number | null | undefined): string {
+  if (perSecond == null || !Number.isFinite(perSecond) || perSecond < 0) return '—'
+  if (perSecond === 0) return '0/s'
+  if (perSecond >= 1) return `${compact(perSecond)}/s`
+  if (perSecond * 60 >= 1) return `${compact(perSecond * 60)}/min`
+  const perHour = perSecond * 3600
+  return perHour >= 0.05 ? `${compact(perHour)}/h` : '<0.1/h'
+}
+
+/**
+ * A burn rate, as a multiple of the rate that spends the budget exactly over
+ * its window: "0.17×", "6.2×", "12×". A dash when there's no value.
+ */
+export function formatBurn(rate: number | null | undefined): string {
+  if (rate == null || !Number.isFinite(rate) || rate < 0) return '—'
+  if (rate === 0) return '0×'
+  if (rate < 0.005) return '<0.01×'
+  const digits = rate >= 9.95 ? 0 : rate >= 0.995 ? 1 : 2
+  return `${Number(rate.toFixed(digits))}×`
+}
+
+/**
+ * When something happened, for "since when" lines: relative, then the local
+ * clock time. "3 min ago · 14:02", "5 h ago · 09:15", "yesterday · 09:15",
+ * "21 Oct · 14:02", and "21 Oct 2025" for another year. Future times read
+ * "in 5 min · 14:02", "tomorrow · 09:00". A dash when there's no valid time.
+ */
+export function formatWhen(iso: string | null | undefined, now: Date = new Date()): string {
+  if (!iso) return '—'
+  const then = dayjs(iso)
+  if (!then.isValid()) return '—'
+  const at = dayjs(now)
+  const clock = then.format('HH:mm')
+  const minutes = Math.floor(Math.abs(at.diff(then)) / 60_000)
+  const future = then.isAfter(at)
+  if (minutes < 1) return `just now · ${clock}`
+  if (minutes < 60) return future ? `in ${minutes} min · ${clock}` : `${minutes} min ago · ${clock}`
+  if (then.isSame(at, 'day')) {
+    const hours = Math.floor(minutes / 60)
+    return future ? `in ${hours} h · ${clock}` : `${hours} h ago · ${clock}`
+  }
+  if (then.isSame(at.subtract(1, 'day'), 'day')) return `yesterday · ${clock}`
+  if (then.isSame(at.add(1, 'day'), 'day')) return `tomorrow · ${clock}`
+  if (then.isSame(at, 'year')) return `${then.format('D MMM')} · ${clock}`
+  return then.format('D MMM YYYY')
+}
+
+/** "4.5 days", "1 day", "18 hours", "40 minutes": how much history there is. */
+function historyAmount(ms: number): { amount: string; unit: string; days: number } {
+  const hours = ms / 3_600_000
+  if (hours < 1) {
+    const minutes = Math.max(1, Math.round(ms / 60_000))
+    return { amount: String(minutes), unit: minutes === 1 ? 'minute' : 'minutes', days: 0 }
+  }
+  if (Math.round(hours) < 24) {
+    const whole = Math.round(hours)
+    return { amount: String(whole), unit: whole === 1 ? 'hour' : 'hours', days: 0 }
+  }
+  const days = hours / 24
+  const rounded = Number(days.toFixed(days >= 9.95 ? 0 : 1))
+  return { amount: String(rounded), unit: rounded === 1 ? 'day' : 'days', days: rounded }
+}
+
+export interface CoverageLine {
+  /** "Measured over the last 4.5 of 30 days" */
+  text: string
+  /** Why, for the tooltip: what the store holds and what isn't counted. */
+  explanation: string
+}
+
+/**
+ * The coverage line (Q-COV) for a budget measured over less than its window,
+ * because the telemetry store's history starts inside it (`covered_from`).
+ * Null when the history covers the whole window.
+ */
+export function formatCoverage(
+  coveredFromIso: string | null | undefined,
+  windowDays: number,
+  now: Date = new Date(),
+): CoverageLine | null {
+  if (!coveredFromIso) return null
+  const from = new Date(coveredFromIso).getTime()
+  if (Number.isNaN(from)) return null
+  const { amount, unit, days } = historyAmount(Math.max(0, now.getTime() - from))
+  // As rounded for reading, it covers the whole window: no line
+  if (days >= windowDays) return null
+  const of = `of ${windowDays} ${windowDays === 1 ? 'day' : 'days'}`
+  // "4.5 of 30 days" shares the unit; "18 hours of 30 days" needs its own
+  const share = days > 0 ? `${amount} ${of}` : `${amount} ${unit} ${of}`
+  return {
+    text: `Measured over the last ${share}`,
+    explanation: `The telemetry store holds ${amount} ${unit} of history for this SLO. Older requests aren't counted.`,
+  }
 }

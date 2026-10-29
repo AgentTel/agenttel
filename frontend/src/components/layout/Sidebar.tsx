@@ -1,8 +1,7 @@
 import { useState } from 'react'
 import {
   Home, CheckCircle, MessageSquare,
-  Settings, Database, Coins,
-  LogOut, KeyRound, FileText, Network,
+  Settings, LogOut, KeyRound, FileText,
   Server, Target, GitBranch,
 } from 'lucide-react'
 import { extensions } from '@extensions'
@@ -12,7 +11,6 @@ import { useAuth } from '../../auth/useAuth'
 import { useChatPanel } from '../../contexts/ChatPanelContext'
 import { useSidebar } from './SidebarContext'
 import { SidebarItem } from './SidebarItem'
-import { SidebarGroup } from './SidebarGroup'
 import { SidebarAgentList } from './SidebarAgentList'
 import { Tooltip } from '../Tooltip'
 import { ChangePasswordDialog } from '../ChangePasswordDialog'
@@ -51,32 +49,23 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
             : `${sidebarWidth} -translate-x-full md:translate-x-0`
         }`}
       >
-        {/* Navigation */}
+        {/* Navigation: seven places, each with one job (design system, app shell) */}
         <nav className="flex-1 overflow-y-auto py-2 px-2 space-y-0.5">
           <SidebarItem to="/" icon={<Home className="w-4 h-4" />} label="Home" end />
-          <SidebarItem to="/services" icon={<Server className="w-4 h-4" />} label="Services" />
+          <SidebarItem to="/decisions" icon={<CheckCircle className="w-4 h-4" />} label="Decisions" badge={pendingCount} />
           <SidebarItem to="/slos" icon={<Target className="w-4 h-4" />} label="SLOs" />
           <ExtensionItemsAfter group="main" label="SLOs" />
+          <SidebarItem to="/services" icon={<Server className="w-4 h-4" />} label="Services" />
           <SidebarItem to="/traces" icon={<GitBranch className="w-4 h-4" />} label="Traces" />
-          <SidebarItem
-            to="/approvals"
-            icon={<CheckCircle className="w-4 h-4" />}
-            label="Approvals"
-            badge={pendingCount}
-            badgeColor="bg-amber-500"
-          />
-          <SidebarItem to="/topology" icon={<Network className="w-4 h-4" />} label="Topology" />
           <SidebarItem to="/report" icon={<FileText className="w-4 h-4" />} label="Report" />
 
           <SidebarAgentList />
-
-          <SidebarGroup label="Settings" defaultOpen={false}>
-            <SidebarItem to="/settings" icon={<Settings className="w-4 h-4" />} label="General" />
-            <SidebarItem to="/data-sources" icon={<Database className="w-4 h-4" />} label="Data Sources" />
-            <SidebarItem to="/llm-usage" icon={<Coins className="w-4 h-4" />} label="LLM Usage" />
-            <ExtensionItemsAfter group="settings" label="LLM Usage" />
-          </SidebarGroup>
         </nav>
+
+        {/* One Settings item: its sections have their own URLs (mock 6) */}
+        <div className="border-t border-[var(--color-border-primary,theme(colors.surface.200))] p-2 shrink-0">
+          <SidebarItem to="/settings" icon={<Settings className="w-4 h-4" />} label="Settings" />
+        </div>
 
         {/* Chat button */}
         <div className={`border-t border-[var(--color-border-primary,theme(colors.surface.200))] p-2 shrink-0`}>

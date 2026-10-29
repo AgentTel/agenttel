@@ -5,8 +5,10 @@ import { ChartsSection } from './ChartsSection'
 import { DecisionSection } from './DecisionSection'
 import { FeedbackSection } from './FeedbackSection'
 import { FirstRunSection } from './FirstRunSection'
+import { ReadOnlySection } from './ReadOnlySection'
 import { TableSection } from './TableSection'
 import { TabsSection } from './TabsSection'
+import { TimeSection } from './TimeSection'
 
 export interface GallerySection {
   /** Anchor and `?section=` value; the screenshot tests use it too. */
@@ -42,6 +44,12 @@ export const SECTIONS: GallerySection[] = [
     Component: ChartsSection,
   },
   {
+    id: 'time',
+    title: 'Time control',
+    lede: 'One control in the top bar for every page that has time. Presets, typed ranges (3h, 2d, Oct 20 - Oct 22), live or paused, always in the URL.',
+    Component: TimeSection,
+  },
+  {
     id: 'tabs',
     title: 'Tabs',
     lede: 'The tab is kept in the URL. Under 560 px the row scrolls sideways instead of wrapping.',
@@ -52,6 +60,12 @@ export const SECTIONS: GallerySection[] = [
     title: 'Decision card',
     lede: 'What the agent wants, the evidence, and one primary action. The same card on Home and the Decisions page.',
     Component: DecisionSection,
+  },
+  {
+    id: 'read-only',
+    title: 'Read-only: the live demo and viewers',
+    lede: 'Actions stay visible and clickable, and a click explains instead of failing. The live demo and a viewer differ only in the words. Reading stays open.',
+    Component: ReadOnlySection,
   },
   {
     id: 'first-run',

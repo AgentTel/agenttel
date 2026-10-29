@@ -69,3 +69,183 @@ describe('formatHours', () => {
     expect(formatHours(48)).toBe('2 d')
   })
 })
+
+describe('formatHours without a value', () => {
+  it('shows a dash rather than a made-up duration', async () => {
+    const { formatHours } = await import('../format')
+    expect(formatHours(null)).toBe('—')
+    expect(formatHours(undefined)).toBe('—')
+    expect(formatHours(Number.NaN)).toBe('—')
+    expect(formatHours(-2)).toBe('—')
+  })
+})
+
+describe('formatPercent', () => {
+  it('reads a fraction as a percentage, two decimals by default', async () => {
+    const { formatPercent } = await import('../format')
+    expect(formatPercent(0.9947)).toBe('99.47%')
+    expect(formatPercent(0.5)).toBe('50.00%')
+    expect(formatPercent(0.12345, 1)).toBe('12.3%')
+    expect(formatPercent(0.9947, 0)).toBe('99%')
+    expect(formatPercent(1)).toBe('100.00%')
+    expect(formatPercent(0)).toBe('0.00%')
+  })
+
+  it('never rounds to a perfect 100% or a clean 0%', async () => {
+    const { formatPercent } = await import('../format')
+    expect(formatPercent(0.999999)).toBe('>99.99%')
+    expect(formatPercent(0.000001)).toBe('<0.01%')
+    expect(formatPercent(0.9999, 1)).toBe('>99.9%')
+    expect(formatPercent(-0.000001)).toBe('0.00%')
+  })
+
+  it('shows a dash for no value', async () => {
+    const { formatPercent } = await import('../format')
+    expect(formatPercent(null)).toBe('—')
+    expect(formatPercent(undefined)).toBe('—')
+    expect(formatPercent(Number.NaN)).toBe('—')
+  })
+})
+
+describe('formatCount', () => {
+  it('shortens with k, M and B, at most three figures', async () => {
+    const { formatCount } = await import('../format')
+    expect(formatCount(0)).toBe('0')
+    expect(formatCount(950)).toBe('950')
+    expect(formatCount(1000)).toBe('1k')
+    expect(formatCount(12_400)).toBe('12.4k')
+    expect(formatCount(125_000)).toBe('125k')
+    expect(formatCount(1_200_000)).toBe('1.2M')
+    expect(formatCount(3_400_000_000)).toBe('3.4B')
+  })
+
+  it('moves up a unit when rounding reaches it', async () => {
+    const { formatCount } = await import('../format')
+    expect(formatCount(999_960)).toBe('1M')
+    expect(formatCount(99_960)).toBe('100k')
+    expect(formatCount(999.6)).toBe('1k')
+  })
+
+  it('shows a dash for no value', async () => {
+    const { formatCount } = await import('../format')
+    expect(formatCount(null)).toBe('—')
+    expect(formatCount(undefined)).toBe('—')
+  })
+})
+
+describe('formatRate', () => {
+  it('picks the unit that reads best', async () => {
+    const { formatRate } = await import('../format')
+    expect(formatRate(12.44)).toBe('12.4/s')
+    expect(formatRate(1218.76)).toBe('1.2k/s')
+    expect(formatRate(250)).toBe('250/s')
+    expect(formatRate(1)).toBe('1/s')
+    expect(formatRate(3.2 / 60)).toBe('3.2/min')
+    expect(formatRate(4.5 / 3600)).toBe('4.5/h')
+    expect(formatRate(0.01 / 3600)).toBe('<0.1/h')
+    expect(formatRate(0)).toBe('0/s')
+  })
+
+  it('shows a dash for no value', async () => {
+    const { formatRate } = await import('../format')
+    expect(formatRate(null)).toBe('—')
+    expect(formatRate(undefined)).toBe('—')
+    expect(formatRate(-1)).toBe('—')
+  })
+})
+
+describe('formatBurn', () => {
+  it('reads a burn rate as a multiple, fewer decimals as it grows', async () => {
+    const { formatBurn } = await import('../format')
+    expect(formatBurn(0.1734)).toBe('0.17×')
+    expect(formatBurn(6.24)).toBe('6.2×')
+    expect(formatBurn(12.4)).toBe('12×')
+    expect(formatBurn(1)).toBe('1×')
+    expect(formatBurn(0)).toBe('0×')
+    expect(formatBurn(0.002)).toBe('<0.01×')
+  })
+
+  it('shows a dash for no value', async () => {
+    const { formatBurn } = await import('../format')
+    expect(formatBurn(null)).toBe('—')
+    expect(formatBurn(undefined)).toBe('—')
+    expect(formatBurn(Number.NaN)).toBe('—')
+  })
+})
+
+// Times are built in local time and read back as local clock time, so these
+// pass in any time zone.
+const local = (y: number, mo: number, d: number, h: number, mi: number) =>
+  new Date(y, mo - 1, d, h, mi).toISOString()
+
+describe('formatWhen', () => {
+  const now = new Date(2026, 9, 29, 15, 30) // Thu 29 Oct 2026, 15:30 local
+
+  it('says how long ago, then the clock time', async () => {
+    const { formatWhen } = await import('../format')
+    expect(formatWhen(local(2026, 10, 29, 15, 30), now)).toBe('just now · 15:30')
+    expect(formatWhen(local(2026, 10, 29, 15, 27), now)).toBe('3 min ago · 15:27')
+    expect(formatWhen(local(2026, 10, 29, 9, 15), now)).toBe('6 h ago · 09:15')
+    expect(formatWhen(local(2026, 10, 28, 9, 15), now)).toBe('yesterday · 09:15')
+    expect(formatWhen(local(2026, 10, 21, 14, 2), now)).toBe('21 Oct · 14:02')
+    expect(formatWhen(local(2025, 10, 21, 14, 2), now)).toBe('21 Oct 2025')
+  })
+
+  it('reads future times forward', async () => {
+    const { formatWhen } = await import('../format')
+    expect(formatWhen(local(2026, 10, 29, 15, 35), now)).toBe('in 5 min · 15:35')
+    expect(formatWhen(local(2026, 10, 29, 18, 0), now)).toBe('in 2 h · 18:00')
+    expect(formatWhen(local(2026, 10, 30, 9, 0), now)).toBe('tomorrow · 09:00')
+    expect(formatWhen(local(2026, 11, 2, 9, 0), now)).toBe('2 Nov · 09:00')
+  })
+
+  it('says yesterday across a new year, not the full date', async () => {
+    const { formatWhen } = await import('../format')
+    const newYear = new Date(2027, 0, 1, 0, 30)
+    expect(formatWhen(local(2026, 12, 31, 23, 50), newYear)).toBe('40 min ago · 23:50')
+    expect(formatWhen(local(2026, 12, 31, 9, 0), newYear)).toBe('yesterday · 09:00')
+  })
+
+  it('shows a dash for no time', async () => {
+    const { formatWhen } = await import('../format')
+    expect(formatWhen(null, now)).toBe('—')
+    expect(formatWhen('', now)).toBe('—')
+    expect(formatWhen('not a date', now)).toBe('—')
+  })
+})
+
+describe('formatCoverage', () => {
+  const now = new Date('2026-10-29T12:00:00Z')
+  const ago = (hours: number) => new Date(now.getTime() - hours * 3_600_000).toISOString()
+
+  it('states short history in days, with why', async () => {
+    const { formatCoverage } = await import('../format')
+    expect(formatCoverage(ago(4.5 * 24), 30, now)).toEqual({
+      text: 'Measured over the last 4.5 of 30 days',
+      explanation: "The telemetry store holds 4.5 days of history for this SLO. Older requests aren't counted.",
+    })
+    expect(formatCoverage(ago(7 * 24), 30, now)?.text).toBe('Measured over the last 7 of 30 days')
+    expect(formatCoverage(ago(12.3 * 24), 30, now)?.text).toBe('Measured over the last 12 of 30 days')
+  })
+
+  it('says hours under a day, and one day as "1 day"', async () => {
+    const { formatCoverage } = await import('../format')
+    expect(formatCoverage(ago(18.2), 30, now)).toEqual({
+      text: 'Measured over the last 18 hours of 30 days',
+      explanation: "The telemetry store holds 18 hours of history for this SLO. Older requests aren't counted.",
+    })
+    expect(formatCoverage(ago(23.7), 30, now)?.explanation).toContain('holds 1 day of history')
+    expect(formatCoverage(ago(1), 7, now)?.text).toBe('Measured over the last 1 hour of 7 days')
+    expect(formatCoverage(ago(0.25), 7, now)?.text).toBe('Measured over the last 15 minutes of 7 days')
+  })
+
+  it('has no line when the history covers the window', async () => {
+    const { formatCoverage } = await import('../format')
+    expect(formatCoverage(null, 30, now)).toBeNull()
+    expect(formatCoverage(undefined, 30, now)).toBeNull()
+    expect(formatCoverage(ago(31 * 24), 30, now)).toBeNull()
+    // 29.98 days reads "30 of 30": nothing worth saying
+    expect(formatCoverage(ago(29.98 * 24), 30, now)).toBeNull()
+    expect(formatCoverage('not a date', 30, now)).toBeNull()
+  })
+})
