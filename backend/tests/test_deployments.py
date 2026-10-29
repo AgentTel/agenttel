@@ -20,6 +20,7 @@ from agenttel_server.agents.error_budget import ErrorBudgetAgent
 from agenttel_server.api import deployments as deployments_api
 from agenttel_server.auth.models import Role
 from agenttel_server.data.storage import storage
+from agenttel_server.middleware import ingest_auth
 from agenttel_server.models.deployment import Deployment, DeploymentSource
 from agenttel_server.models.events import AgentEvent, EventType
 from agenttel_server.models.slo import SloType
@@ -224,6 +225,36 @@ async def test_operators_and_ingest_keys_record_deploys_viewers_dont(client, as_
     assert (await client.get("/api/deployments")).status_code == 401
     listed = await client.get("/api/deployments", headers=viewer)
     assert [d["version"] for d in listed.json()["data"]] == ["1.1", "1.0"]
+
+
+async def test_a_pipelines_ingest_key_is_noted_used_and_works_until_revoked(client, as_role):
+    """Posting a deploy uses the key like ingest does: last_used_at, the rotation grace,
+    revocation. A deploy isn't a span, so a first-app key's kept copy stays."""
+    await as_role(Role.OPERATOR)  # auth on
+    raw_key, key_hash = new_ingest_key()
+    key_id, now = str(ULID()), datetime.now(timezone.utc)
+    assert await storage.add_ingest_key_once(
+        key_id=key_id, name="first-app", key_hash=key_hash, key_prefix=raw_key[:12], client_name="ci",
+        environment="production", rate_limit_rpm=0, created_at=now,
+        reveal_ciphertext="kept-copy", reveal_until=now + timedelta(hours=24),
+    )
+    ci = {"X-AgentTel-API-Key": raw_key}
+
+    async def post(version: str) -> int:
+        ingest_auth.ingest_key_cache.clear()  # read the key's row as it is now
+        response = await client.post("/api/deployments", json={"service": SERVICE, "version": version}, headers=ci)
+        return response.status_code
+
+    assert await post("1.0") == 201
+    [key] = [k for k in await storage.list_ingest_keys() if k["id"] == key_id]
+    assert key["last_used_at"] is not None
+    assert await storage.get_ingest_key_reveal(key_id) is not None
+
+    await storage.deprecate_ingest_key(key_id, grace_hours=24)  # rotated: works through the grace
+    assert await post("1.1") == 201
+    await storage.revoke_ingest_key(key_id)
+    assert await post("1.2") == 401
+    assert [d.version for d in await _list()] == ["1.1", "1.0"]
 
 
 def test_the_stub_is_gone():
