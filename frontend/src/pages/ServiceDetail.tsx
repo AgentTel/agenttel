@@ -1,0 +1,675 @@
+import { useId, useMemo, useState, type ReactNode } from 'react'
+import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
+import type { ColumnDef } from '@tanstack/react-table'
+import {
+  api,
+  type OperationInfo,
+  type ServiceDetail as ServiceDetailInfo,
+  type SloInfo,
+  type TimeseriesPoint,
+  type TopologyEdge,
+  type TopologyNode,
+  type SpanInfo,
+} from '@/api/client'
+import { useSetPageLabel } from '@/components/layout/PageTitleContext'
+import { healthBreakdown, serviceVerdict, windowPhrase } from '@/components/services/serviceText'
+import { statusOf, useSloColumns } from '@/components/slo/sloColumns'
+import { sloKind, sloTargetText } from '@/components/slo/sloText'
+import { useTimeRange, type TimeRangeValue } from '@/contexts/TimeRangeContext'
+import { useDeployments } from '@/hooks/useDeployments'
+import { chartResolution, useRangeTimeseries } from '@/hooks/useMetrics'
+import { useService, useServiceStatusHistory } from '@/hooks/useServices'
+import { useSloProposals, useSlos } from '@/hooks/useSlos'
+import { useTopology } from '@/hooks/useTopology'
+import { formatCount, formatMs, formatPercent, formatRate, formatSince, formatWhen } from '@/lib/format'
+import { cn } from '@/lib/utils'
+import {
+  BudgetCell,
+  Button,
+  Card,
+  DataTable,
+  EmptyState,
+  Metric,
+  MetricRow,
+  SectionHeader,
+  StatusBar,
+  StatusPill,
+  Tabs,
+  Tag,
+  TimeChart,
+  worstStatus,
+  type StatusBarSegment,
+  type TimeChartDeploy,
+} from '@/ui'
+import { keepRange, sloSummary } from './Services'
+
+const KIND_LABEL: Record<NonNullable<TopologyNode['kind']>, string> = {
+  service: 'Service',
+  database: 'Database',
+  messaging: 'Queue',
+  external: 'External API',
+}
+
+/**
+ * A service's page (mock 5): is it OK, and if not, where and since when. Its status
+ * comes from its SLOs, then the numbers over the top bar's range, then the evidence.
+ */
+export function ServiceDetail() {
+  const { serviceName = '' } = useParams<{ serviceName: string }>()
+  const name = decodeURIComponent(serviceName)
+  const range = useTimeRange()
+  const service = useService(name, { refetchInterval: 30_000 })
+  useSetPageLabel(name)
+
+  if (service.isLoading) {
+    return (
+      <div aria-busy="true" aria-label="Loading the service" className="space-y-4">
+        <div className="h-12 w-72 animate-pulse rounded-token bg-surface-2" />
+        <div className="h-24 animate-pulse rounded-token bg-surface-2" />
+        <div className="h-24 animate-pulse rounded-token bg-surface-2" />
+      </div>
+    )
+  }
+  if (service.isError || !service.data) {
+    const missing = !service.isError || /not found/i.test(service.error?.message ?? '')
+    return (
+      <EmptyState
+        title={missing ? 'Service not found' : "Couldn't load this service"}
+        action={
+          missing ? (
+            <Link to="/services" className="text-[13px] font-medium text-accent-text hover:underline">
+              All services
+            </Link>
+          ) : (
+            <Button onClick={() => void service.refetch()}>Try again</Button>
+          )
+        }
+      >
+        {missing ? `No service named ${name} has sent telemetry here.` : service.error?.message}
+      </EmptyState>
+    )
+  }
+  return <ServicePage service={service.data} range={range} />
+}
+
+function ServicePage({ service, range }: { service: ServiceDetailInfo; range: TimeRangeValue }) {
+  const { name } = service
+  const [params] = useSearchParams()
+  const allSlos = useSlos({ refetchInterval: 30_000 })
+  const proposals = useSloProposals({ refetchInterval: 60_000 })
+  const latest = useDeployments(name, 'now-90d', 'now')
+  const [showHealth, setShowHealth] = useState(false)
+  const healthId = useId()
+
+  const slos = useMemo(() => (allSlos.data ?? []).filter(s => s.service_name === name), [allSlos.data, name])
+  const pending = (proposals.data ?? []).filter(p => p.status === 'pending' && p.service_name === name).length
+  const status = service.status ?? 'no_data'
+  const version = latest.data?.[0]?.version
+  const health = healthBreakdown(service.health_components)
+  const window = range.label.replace(/^Last/, 'last')
+
+  return (
+    <div className="space-y-4">
+      <header className="flex flex-wrap items-start justify-between gap-x-4 gap-y-3">
+        <div className="min-w-0">
+          <h1 className="flex flex-wrap items-center gap-2 text-[22px] font-semibold tracking-[-0.01em] text-text">
+            <span className="break-all">{name}</span>
+            {service.tier && <Tag>{service.tier}</Tag>}
+          </h1>
+          <p className="mt-1 flex flex-wrap gap-x-1.5 text-[13px] text-text-2">
+            {service.first_seen && <span title={service.first_seen}>First seen {formatWhen(service.first_seen)}</span>}
+            {version && <span>· Version {version}</span>}
+            <span>
+              ·{' '}
+              <Link to={`/services?view=map&node=${encodeURIComponent(name)}`} className="text-accent-text hover:underline">
+                See on the map
+              </Link>
+            </span>
+          </p>
+        </div>
+        {service.health_score != null && health.length > 0 && (
+          <Button size="sm" aria-expanded={showHealth} aria-controls={healthId} onClick={() => setShowHealth(v => !v)}>
+            Health {Math.round(service.health_score)} {showHealth ? '▴' : '▾'}
+          </Button>
+        )}
+      </header>
+
+      <Card aria-label="Status">
+        <p className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
+          <StatusPill status={status} className={cn(status === 'no_slo' && 'rounded-full bg-surface-2 px-[9px] py-0.5')} />
+          {status !== 'no_slo' && service.status_since && (
+            <span className="text-[13px] text-text-2">{formatSince(service.status_since)}</span>
+          )}
+        </p>
+        <p className="mt-2 max-w-[80ch] text-[14px] text-text">{serviceVerdict(service, slos, pending, range.label)}</p>
+        {showHealth && (
+          <div id={healthId} className="mt-3 border-t border-line pt-3">
+            <table className="w-full max-w-md text-[13px]">
+              <caption className="sr-only">Health score breakdown</caption>
+              <thead className="sr-only">
+                <tr>
+                  <th>Part</th>
+                  <th>Weight</th>
+                  <th>Score</th>
+                </tr>
+              </thead>
+              <tbody>
+                {health.map(p => (
+                  <tr key={p.label}>
+                    <td className="py-1 pr-3 text-text-2">{p.label}</td>
+                    <td className="py-1 pr-3 tabular-nums text-text-3">{Math.round(p.weight * 100)}%</td>
+                    <td className="w-40 py-1 pr-3">
+                      <span aria-hidden="true" className="block h-1.5 overflow-hidden rounded-[3px] bg-surface-2">
+                        <span className="block h-full bg-text-3" style={{ width: `${Math.max(0, Math.min(100, p.score))}%` }} />
+                      </span>
+                    </td>
+                    <td className="py-1 text-right tabular-nums text-text">{Math.round(p.score)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+            <p className="mt-2 text-xs text-text-3">
+              The health score weighs these parts. It is a neutral number: the status comes from SLOs.
+            </p>
+          </div>
+        )}
+      </Card>
+
+      <MetricRow>
+        <Metric
+          label="Requests"
+          value={service.requests_per_second == null ? '—' : formatRate(service.requests_per_second)}
+          detail={window}
+        />
+        <Metric label="Errors" value={formatPercent(service.error_rate)} detail={`errors ÷ requests, ${window}`} />
+        <Metric label="Latency P99" value={formatMs(service.p99_ms)} detail={`P50 ${formatMs(service.p50_ms)} · ${window}`} />
+        <Metric
+          label="SLOs"
+          value={String(slos.length)}
+          detail={slos.length ? sloSummary(service) : pending ? `${pending} ${pending === 1 ? 'proposal' : 'proposals'} waiting` : 'No SLO yet'}
+        />
+      </MetricRow>
+
+      <Tabs
+        label={`${name} sections`}
+        tabs={[
+          { id: 'overview', label: 'Overview' },
+          { id: 'operations', label: 'Operations', count: service.operations.length },
+          { id: 'slos', label: 'SLOs', count: slos.length },
+          { id: 'traces', label: 'Traces' },
+          { id: 'dependencies', label: 'Dependencies' },
+        ]}
+      >
+        {tab =>
+          tab === 'operations' ? (
+            <OperationsTab service={service} slos={slos} />
+          ) : tab === 'slos' ? (
+            <SlosTab service={service} slos={slos} pending={pending} search={keepRange(params)} />
+          ) : tab === 'traces' ? (
+            <TracesTab name={name} />
+          ) : tab === 'dependencies' ? (
+            <DependenciesTab name={name} />
+          ) : (
+            <OverviewTab service={service} hasSlos={slos.length > 0} pending={pending} range={range} />
+          )
+        }
+      </Tabs>
+    </div>
+  )
+}
+
+// ─── Overview ───
+
+function OverviewTab({
+  service,
+  hasSlos,
+  pending,
+  range,
+}: {
+  service: ServiceDetailInfo
+  hasSlos: boolean
+  pending: number
+  range: TimeRangeValue
+}) {
+  const { name } = service
+  const history = useServiceStatusHistory(name)
+  const deploysQuery = useDeployments(name, range.from, range.to)
+  const audit = useQuery({
+    queryKey: ['audit', 'service', name, range.from, range.to],
+    queryFn: () => api.listAudit({ service: name, from: range.from, to: range.to, limit: 10 }),
+    refetchInterval: 60_000,
+  })
+  // The history API serves "No SLO" for time before the service had one: drawn as no data
+  const segments: StatusBarSegment[] = useMemo(
+    () =>
+      (history.data?.segments ?? []).map(s => ({
+        start: s.start,
+        end: s.end,
+        status: s.status === 'no_slo' ? 'no_data' : s.status,
+        avg_sli: null,
+      })),
+    [history.data],
+  )
+  const deploys: TimeChartDeploy[] = useMemo(
+    () => (deploysQuery.data ?? []).map(d => ({ at: d.deployed_at, label: d.version })),
+    [deploysQuery.data],
+  )
+  const idle = service.requests_per_second === 0
+
+  return (
+    <div className="space-y-4">
+      {hasSlos ? (
+        <Card>
+          <SectionHeader as="h2" title={`Status · ${range.label}`} description="The worst SLO status in each slice · click one to zoom in" />
+          {history.isLoading ? (
+            <div aria-busy="true" className="h-[30px] animate-pulse rounded-token-sm bg-surface-2" />
+          ) : history.isError ? (
+            <p className="text-[13px] text-text-2">Couldn&apos;t load the status history.</p>
+          ) : (
+            <StatusBar
+              segments={segments}
+              from={range.start}
+              to={range.end}
+              onZoom={range.zoomTo}
+              label={`${name} status, ${range.label}`}
+            />
+          )}
+        </Card>
+      ) : (
+        <Card className="text-[13px] text-text-2">No SLO yet, so there is no status history.</Card>
+      )}
+
+      <section aria-labelledby="decisions-title" className="space-y-2">
+        <h2 id="decisions-title" className="text-[15px] font-semibold text-text">
+          Decisions for {name}
+        </h2>
+        <Card className="flex flex-wrap items-center justify-between gap-3 text-[13px]">
+          <span className="text-text-2">
+            {pending
+              ? `The SLO agent has ${pending} ${pending === 1 ? 'proposal' : 'proposals'} for ${name} waiting on you.`
+              : `Nothing needs you for ${name}.`}
+          </span>
+          <Link to="/decisions" className="font-medium text-accent-text hover:underline">
+            {pending ? 'Review in Decisions' : 'All decisions'}
+          </Link>
+        </Card>
+      </section>
+
+      {idle ? (
+        <EmptyState
+          title={`No requests in ${windowPhrase(range.label)}`}
+          action={<Button onClick={() => range.setRange('now-7d', 'now')}>Show last 7 days</Button>}
+        >
+          {service.last_seen ? `${name} last sent a span ${formatWhen(service.last_seen)}. ` : ''}
+          Its charts start again with its next request.
+        </EmptyState>
+      ) : (
+        <ServiceCharts name={name} range={range} deploys={deploys} />
+      )}
+
+      <Card>
+        <SectionHeader as="h2" title="What the agents did here" description="Newest first" />
+        {audit.isLoading ? (
+          <div aria-busy="true" className="h-16 animate-pulse rounded-token-sm bg-surface-2" />
+        ) : audit.isError ? (
+          <p className="text-[13px] text-text-2">Couldn&apos;t load the audit log.</p>
+        ) : (audit.data ?? []).length === 0 ? (
+          <p className="text-[13px] text-text-3">Nothing recorded for {name} in {windowPhrase(range.label)}.</p>
+        ) : (
+          <ul className="divide-y divide-line text-[13px]">
+            {(audit.data ?? []).map(entry => (
+              <li key={entry.id} className="flex flex-wrap gap-x-3 gap-y-0.5 py-2">
+                <time dateTime={entry.timestamp} className="w-36 flex-none tabular-nums text-text-3">
+                  {formatWhen(entry.timestamp)}
+                </time>
+                <span className="min-w-0 flex-1 text-text-2">
+                  <b className="font-medium text-text">{entry.actor_label ?? entry.agent_id}</b> ·{' '}
+                  {entry.action_label ? `${entry.action_label}: ` : ''}
+                  {entry.description}
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Card>
+    </div>
+  )
+}
+
+function points(data: TimeseriesPoint[] | undefined, map: (v: number) => number = v => v): [string, number][] {
+  return (data ?? []).map(p => [p.timestamp, map(p.value)])
+}
+
+function ServiceCharts({ name, range, deploys }: { name: string; range: TimeRangeValue; deploys: TimeChartDeploy[] }) {
+  const { resolution, bucketMs } = chartResolution(range.end.getTime() - range.start.getTime())
+  const rpm = useRangeTimeseries(name, '', 'throughput_rpm', range, resolution)
+  const errors = useRangeTimeseries(name, '', 'error_rate', range, resolution)
+  const p99 = useRangeTimeseries(name, '', 'latency_p99_ms', range, resolution)
+  const p50 = useRangeTimeseries(name, '', 'latency_p50_ms', range, resolution)
+  // A bucket with no requests is a gap, not a zero
+  const perMinute = useMemo(() => points(rpm.data).filter(([, v]) => v > 0), [rpm.data])
+  const common = { from: range.start, to: range.end, bucketMs, deploys, height: 170 }
+
+  return (
+    <div className="grid gap-3.5 lg:grid-cols-3">
+      <ChartCard title="Requests" description="per minute" loading={rpm.isLoading}>
+        <TimeChart {...common} label={`${name} requests per minute, ${range.label}`} series={[{ name: 'Requests/min', points: perMinute }]} formatValue={formatCount} yMin={0} />
+      </ChartCard>
+      <ChartCard title="Errors" description="share of requests" loading={errors.isLoading}>
+        <TimeChart
+          {...common}
+          label={`${name} error rate, ${range.label}`}
+          series={[{ name: 'Errors', points: points(errors.data) }]}
+          formatValue={v => formatPercent(v)}
+          yMin={0}
+        />
+      </ChartCard>
+      <ChartCard title="Latency" description="P99 and P50" loading={p99.isLoading || p50.isLoading}>
+        <TimeChart
+          {...common}
+          label={`${name} latency P99 and P50, ${range.label}`}
+          series={[
+            { name: 'P99', points: points(p99.data) },
+            { name: 'P50', points: points(p50.data), tone: 'text-3' },
+          ]}
+          formatValue={formatMs}
+          yMin={0}
+        />
+      </ChartCard>
+    </div>
+  )
+}
+
+function ChartCard({ title, description, loading, children }: { title: string; description: string; loading: boolean; children: ReactNode }) {
+  return (
+    <Card className="min-w-0">
+      <SectionHeader as="h3" title={title} description={description} />
+      {loading ? <div aria-busy="true" className="h-[170px] animate-pulse rounded-token-sm bg-surface-2" /> : children}
+    </Card>
+  )
+}
+
+// ─── Operations ───
+
+interface OperationRow extends OperationInfo {
+  slos: SloInfo[]
+}
+
+function OperationsTab({ service, slos }: { service: ServiceDetailInfo; slos: SloInfo[] }) {
+  const navigate = useNavigate()
+  const rows: OperationRow[] = useMemo(
+    () => service.operations.map(op => ({ ...op, slos: slos.filter(s => s.operation_name === op.name) })),
+    [service.operations, slos],
+  )
+  const columns = useMemo<ColumnDef<OperationRow, unknown>[]>(
+    () => [
+      { id: 'operation', header: 'Operation', accessorKey: 'name', meta: { primary: true }, cell: ({ getValue }) => <b className="font-medium">{getValue() as string}</b> },
+      {
+        id: 'slo',
+        header: 'SLO',
+        enableSorting: false,
+        cell: ({ row }) => {
+          const own = row.original.slos
+          if (!own.length) return <span className="text-text-3">No SLO</span>
+          return (
+            <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
+              <StatusPill status={worstStatus(own.map(statusOf))} />
+              <span className="text-xs text-text-3">{own.map(sloTargetText).join(' · ')}</span>
+            </span>
+          )
+        },
+      },
+      {
+        id: 'budget',
+        header: 'Budget left',
+        enableSorting: false,
+        cell: ({ row }) => {
+          const slo = row.original.slos.find(s => sloKind(s) === 'availability')
+          if (!slo) return <span className="text-text-3">—</span>
+          const status = statusOf(slo)
+          return <BudgetCell status={status} remaining={status === 'no_data' ? null : slo.budget_remaining} windowDays={slo.window_days} />
+        },
+      },
+      { id: 'rps', header: 'Requests', meta: { align: 'right' }, accessorFn: o => o.throughput_rpm / 60, sortDescFirst: true, cell: ({ getValue }) => formatRate(getValue() as number) },
+      { id: 'errors', header: 'Errors', meta: { align: 'right' }, accessorKey: 'error_rate', sortDescFirst: true, cell: ({ getValue }) => formatPercent(getValue() as number) },
+      { id: 'p50', header: 'P50', meta: { align: 'right' }, accessorKey: 'latency_p50_ms', sortDescFirst: true, cell: ({ getValue }) => formatMs(getValue() as number) },
+      { id: 'p99', header: 'P99', meta: { align: 'right' }, accessorKey: 'latency_p99_ms', sortDescFirst: true, cell: ({ getValue }) => formatMs(getValue() as number) },
+    ],
+    [],
+  )
+  return (
+    <div className="space-y-2">
+      <p className="text-[13px] text-text-2">The latest measured numbers for each operation. A row opens this service&apos;s traces.</p>
+      <DataTable
+        data={rows}
+        columns={columns}
+        getRowId={o => o.name}
+        label={`${service.name} operations`}
+        initialSorting={[{ id: 'rps', desc: true }]}
+        onOpen={() => navigate(`/traces?service=${encodeURIComponent(service.name)}`)}
+        empty="No operations seen yet."
+      />
+    </div>
+  )
+}
+
+// ─── SLOs ───
+
+function SlosTab({ service, slos, pending, search }: { service: ServiceDetailInfo; slos: SloInfo[]; pending: number; search: string }) {
+  const navigate = useNavigate()
+  const columns = useSloColumns()
+  if (!slos.length) {
+    return (
+      <EmptyState
+        title={`No SLOs for ${service.name}`}
+        action={
+          pending ? (
+            <Link to="/decisions" className="text-[13px] font-medium text-accent-text hover:underline">
+              Review {pending} {pending === 1 ? 'proposal' : 'proposals'} in Decisions
+            </Link>
+          ) : undefined
+        }
+      >
+        {pending
+          ? 'The SLO agent has proposals for this service.'
+          : 'The SLO agent proposes SLOs for entry operations once it has seen about 2 minutes of traffic.'}
+      </EmptyState>
+    )
+  }
+  return (
+    <DataTable
+      data={slos}
+      columns={columns}
+      getRowId={s => s.id}
+      label={`${service.name} SLOs`}
+      initialSorting={[{ id: 'status', desc: true }]}
+      onOpen={s => navigate(`/slos/${s.id}${search}`)}
+    />
+  )
+}
+
+// ─── Traces ───
+
+interface TraceRow extends SpanInfo {
+  key: string
+}
+
+function TracesTab({ name }: { name: string }) {
+  const navigate = useNavigate()
+  const errors = useQuery({
+    queryKey: ['traces', 'errors', name],
+    queryFn: () => api.listErrorTraces({ service_name: name, limit: 10 }),
+    refetchInterval: 30_000,
+  })
+  const slow = useQuery({
+    queryKey: ['traces', 'slow', name],
+    queryFn: () => api.listSlowTraces(0, { service_name: name, limit: 10 }),
+    refetchInterval: 30_000,
+  })
+  // Failed first, then the slowest; each span once
+  const rows: TraceRow[] = useMemo(() => {
+    const seen = new Set<string>()
+    const out: TraceRow[] = []
+    for (const span of [...(errors.data ?? []), ...(slow.data ?? [])]) {
+      const key = `${span.trace_id}:${span.span_id ?? span.id}`
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push({ ...span, key })
+    }
+    return out
+  }, [errors.data, slow.data])
+  const columns = useMemo<ColumnDef<TraceRow, unknown>[]>(
+    () => [
+      {
+        id: 'operation',
+        header: 'Operation',
+        accessorKey: 'operation_name',
+        enableSorting: false,
+        meta: { primary: true },
+        cell: ({ getValue }) => <b className="font-medium">{getValue() as string}</b>,
+      },
+      { id: 'when', header: 'Time', accessorKey: 'start_time', enableSorting: false, cell: ({ getValue }) => <span className="tabular-nums text-text-2">{formatWhen(getValue() as string)}</span> },
+      { id: 'duration', header: 'Duration', meta: { align: 'right' }, accessorKey: 'duration_ms', enableSorting: false, cell: ({ getValue }) => formatMs(getValue() as number) },
+      {
+        id: 'status',
+        header: 'Status',
+        enableSorting: false,
+        cell: ({ row }) => {
+          const span = row.original
+          if (!span.is_error) return <span className="text-text-3">OK</span>
+          const code = span.attributes?.['http.response.status_code']
+          const why = span.status_message || (code != null ? `HTTP ${String(code)}` : '')
+          return (
+            <span className="inline-flex flex-wrap items-baseline gap-x-1.5">
+              <span className="font-medium text-bad-text">Error</span>
+              {why && <span className="text-xs text-text-3">{why}</span>}
+            </span>
+          )
+        },
+      },
+    ],
+    [],
+  )
+  const loading = errors.isLoading || slow.isLoading
+  return (
+    <div className="space-y-2">
+      <SectionHeader
+        as="h2"
+        title="Failed and slowest requests"
+        description="From recent traces: errors first, newest first, then the slowest"
+        actions={
+          <Link to={`/traces?service=${encodeURIComponent(name)}`} className="text-[13px] font-medium text-accent-text hover:underline">
+            Open in Traces
+          </Link>
+        }
+      />
+      {loading ? (
+        <div aria-busy="true" className="h-32 animate-pulse rounded-token bg-surface-2" />
+      ) : errors.isError && slow.isError ? (
+        <EmptyState title="Couldn't load traces" action={<Button onClick={() => void errors.refetch()}>Try again</Button>} />
+      ) : (
+        <DataTable
+          data={rows}
+          columns={columns}
+          getRowId={t => t.key}
+          label={`${name} failed and slowest requests`}
+          onOpen={t => navigate(`/traces/${t.trace_id}`)}
+          empty={`No recent traces from ${name}.`}
+        />
+      )}
+    </div>
+  )
+}
+
+// ─── Dependencies ───
+
+interface DependencyRow extends TopologyEdge {
+  other: string
+  kind: string
+  direction: 'out' | 'in'
+}
+
+function DependenciesTab({ name }: { name: string }) {
+  const navigate = useNavigate()
+  const topology = useTopology()
+  const kinds = useMemo(() => new Map((topology.data?.nodes ?? []).map(n => [n.id, n.kind ?? 'service'])), [topology.data])
+  const rows: DependencyRow[] = useMemo(
+    () =>
+      (topology.data?.edges ?? []).flatMap((e): DependencyRow[] => {
+        if (e.source === name) return [{ ...e, other: e.target, kind: kinds.get(e.target) ?? 'service', direction: 'out' }]
+        if (e.target === name) return [{ ...e, other: e.source, kind: kinds.get(e.source) ?? 'service', direction: 'in' }]
+        return []
+      }),
+    [topology.data, name, kinds],
+  )
+  const columns = useMemo<ColumnDef<DependencyRow, unknown>[]>(() => {
+    const measured = (row: DependencyRow, text: string) => (row.seen ? text : <span className="text-text-3">—</span>)
+    return [
+      { id: 'other', header: 'Service', accessorKey: 'other', meta: { primary: true }, cell: ({ getValue }) => <b className="font-medium">{getValue() as string}</b> },
+      { id: 'kind', header: 'Kind', accessorFn: r => KIND_LABEL[r.kind as keyof typeof KIND_LABEL] ?? r.kind, cell: ({ getValue }) => <span className="text-text-2">{getValue() as string}</span> },
+      { id: 'rps', header: 'Requests', meta: { align: 'right' }, accessorKey: 'requests_per_second', cell: ({ row }) => measured(row.original, formatRate(row.original.requests_per_second)) },
+      { id: 'errors', header: 'Errors', meta: { align: 'right' }, accessorKey: 'error_rate', cell: ({ row }) => measured(row.original, formatPercent(row.original.error_rate)) },
+      { id: 'p50', header: 'P50', meta: { align: 'right' }, accessorKey: 'p50_latency_ms', cell: ({ row }) => measured(row.original, formatMs(row.original.p50_latency_ms)) },
+      { id: 'p99', header: 'P99', meta: { align: 'right' }, accessorKey: 'p99_latency_ms', cell: ({ row }) => measured(row.original, formatMs(row.original.p99_latency_ms)) },
+      {
+        id: 'source',
+        header: 'Source',
+        enableSorting: false,
+        cell: ({ row }) =>
+          row.original.seen ? (
+            <span className="text-text-2">Traces</span>
+          ) : (
+            <span className="text-text-3" title={row.original.last_seen ? `Last seen ${formatWhen(row.original.last_seen)}` : undefined}>
+              Declared, not seen
+            </span>
+          ),
+      },
+    ]
+  }, [])
+
+  if (topology.isLoading) return <div aria-busy="true" className="h-32 animate-pulse rounded-token bg-surface-2" />
+  if (topology.isError) {
+    return <EmptyState title="Couldn't load dependencies" action={<Button onClick={() => void topology.refetch()}>Try again</Button>} />
+  }
+  if (!rows.length) {
+    return (
+      <EmptyState
+        title="No calls to or from other services seen yet"
+        action={
+          <Link to={`/services?view=map&node=${encodeURIComponent(name)}`} className="text-[13px] font-medium text-accent-text hover:underline">
+            See on the map
+          </Link>
+        }
+      >
+        Dependencies come from traces that cross services, or from calls the SDK declares. When {name}&apos;s requests
+        arrive as one span each, trace context (the W3C traceparent header) isn&apos;t being passed between services.
+      </EmptyState>
+    )
+  }
+  const open = (row: DependencyRow) => {
+    if (row.kind === 'service') navigate(`/services/${encodeURIComponent(row.other)}`)
+    else navigate(`/services?view=map&node=${encodeURIComponent(row.other)}`)
+  }
+  const outgoing = rows.filter(r => r.direction === 'out')
+  const incoming = rows.filter(r => r.direction === 'in')
+  return (
+    <div className="space-y-4">
+      <p className="text-[13px] text-text-2">
+        Measured from traces over the last 10 minutes, as the caller saw each call. A call the SDK declares that no trace showed says so.
+      </p>
+      {outgoing.length > 0 && (
+        <section className="space-y-2">
+          <h2 className="text-[15px] font-semibold text-text">{name} calls</h2>
+          <DataTable data={outgoing} columns={columns} getRowId={r => `out:${r.other}`} label={`Services ${name} calls`} onOpen={open} />
+        </section>
+      )}
+      {incoming.length > 0 && (
+        <section className="space-y-2">
+          <h2 className="text-[15px] font-semibold text-text">Calls {name}</h2>
+          <DataTable data={incoming} columns={columns} getRowId={r => `in:${r.other}`} label={`Services that call ${name}`} onOpen={open} />
+        </section>
+      )}
+    </div>
+  )
+}

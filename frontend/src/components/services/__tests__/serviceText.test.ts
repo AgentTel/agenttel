@@ -1,0 +1,80 @@
+import { describe, it, expect } from 'vitest'
+import type { ServiceInfo, SloInfo } from '@/api/client'
+import { healthBreakdown, serviceVerdict, worstSlo } from '../serviceText'
+
+const NOW = new Date('2026-10-29T15:30:00Z')
+
+const service = (over: Partial<ServiceInfo> = {}): ServiceInfo => ({
+  name: 'checkout',
+  tier: 'critical',
+  first_seen: '2026-10-22T01:05:00Z',
+  last_seen: '2026-10-29T15:29:00Z',
+  status: 'healthy',
+  requests_per_second: 38.2,
+  error_rate: 0.0013,
+  p99_ms: 520,
+  ...over,
+})
+
+const slo = (over: Partial<SloInfo>): SloInfo => ({
+  id: 'x',
+  name: 'x',
+  service_name: 'checkout',
+  operation_name: 'POST /payments',
+  slo_type: 'availability',
+  target: 0.999,
+  window_days: 30,
+  budget_status: 'healthy',
+  budget_remaining: 0.881,
+  ...over,
+})
+
+describe('service verdict', () => {
+  it('names the SLO that sets the status, and when its budget runs out', () => {
+    const slos = [slo({ id: 'a', operation_name: 'POST /checkout' }), slo({ id: 'b', budget_status: 'at_risk', budget_remaining: 0.142, budget_exhaustion_hours: 16.2 })]
+    expect(worstSlo(slos)?.id).toBe('b')
+    expect(serviceVerdict(service({ status: 'at_risk' }), slos, 0, 'Last 1 hour', NOW)).toBe(
+      'POST /payments availability is at risk: 14.2% of its budget is left, and at this rate it runs out in 16 h.',
+    )
+  })
+
+  it('says a breached latency SLO is over its target', () => {
+    const slos = [slo({ slo_type: 'latency', target: 300, operation_name: 'GET /q', budget_status: 'breached' })]
+    expect(serviceVerdict(service({ status: 'breached' }), slos, 0, 'Last 1 hour', NOW)).toBe(
+      "GET /q latency is breached: the last hour's p99 is far over its p99 under 300 ms target.",
+    )
+  })
+
+  it('never calls a service healthy without an SLO, and points to proposals', () => {
+    expect(serviceVerdict(service({ status: 'no_slo' }), [], 2, 'Last 1 hour', NOW)).toBe(
+      'No SLO yet, so nothing here can be at risk. Over the last 1 hour it served 38.2/s with 0.13% errors and a p99 of 520 ms. The SLO agent has 2 proposals for it waiting in Decisions.',
+    )
+  })
+
+  it('does not count an SLO with no requests as on target', () => {
+    const slos = [slo({ id: 'a' }), slo({ id: 'b', operation_name: 'GET /never', budget_status: 'no_data', budget_remaining: null })]
+    expect(serviceVerdict(service(), slos, 0, 'Last 1 hour', NOW)).toMatch(/^1 of its 2 SLOs is on target; 1 saw no requests in its window\./)
+  })
+
+  it('says when an idle service last sent a span', () => {
+    const idle = service({ status: 'no_data', requests_per_second: 0, last_seen: '2026-10-24T18:02:00Z' })
+    expect(serviceVerdict(idle, [slo({ budget_status: 'no_data' })], 0, 'Last 1 hour', NOW)).toBe(
+      "No requests in the last 1 hour. Its last span arrived 24 Oct · " +
+        new Date('2026-10-24T18:02:00Z').toLocaleTimeString('en-GB', { hour: '2-digit', minute: '2-digit' }) +
+        ". Its SLOs measure nothing while it is idle, so they can't alert.",
+    )
+  })
+})
+
+describe('health breakdown', () => {
+  it('lists the scorer parts in a fixed order, with their weights', () => {
+    expect(
+      healthBreakdown({
+        slo_compliance: { score: 57, weight: 0.2 },
+        error_rate: { score: 88, weight: 0.3 },
+        latency: { score: 79, weight: 0.25 },
+      }).map(p => p.label),
+    ).toEqual(['Error rate', 'Latency', 'SLOs'])
+    expect(healthBreakdown(undefined)).toEqual([])
+  })
+})

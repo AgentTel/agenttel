@@ -52,3 +52,14 @@ export function useServiceDetails(
 
   return { data, isLoading, isError }
 }
+
+/** A service's status over the top bar's range: each slice the worst of its SLOs (#250). */
+export function useServiceStatusHistory(name: string) {
+  const { from, to } = useTimeRange()
+  return useQuery({
+    queryKey: ['services', name, 'status-history', { from, to }],
+    queryFn: () => api.getServiceStatusHistory(name, { from, to }),
+    enabled: !!name,
+    refetchInterval: 60_000,
+  })
+}
