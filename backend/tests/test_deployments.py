@@ -26,6 +26,7 @@ from agenttel_server.models.slo import SloType
 from agenttel_server.platform.deployments import DeployTracker, deploy_tracker
 from agenttel_server.platform.ingest_keys import new_ingest_key
 from agenttel_server.platform.telemetry.ingestion import telemetry_ingestion
+from agenttel_server.platform.time_range import parse_time
 from tests.sli_traffic import OPERATION, SERVICE, save_slo, seed_operation, write_traffic
 
 
@@ -191,14 +192,15 @@ async def test_a_list_refuses_ranges_it_cant_answer(client, params):
 
 
 def test_times_are_iso_8601_or_relative_to_now():
+    """The list's from/to read like every time range (platform/time_range.py)."""
     now = datetime(2026, 10, 27, 12, 0, tzinfo=timezone.utc)
-    assert deployments_api.parse_time("now", now) == now
-    assert deployments_api.parse_time("now-15m", now) == now - timedelta(minutes=15)
-    assert deployments_api.parse_time("now-6h", now) == now - timedelta(hours=6)
-    assert deployments_api.parse_time("now-7d", now) == now - timedelta(days=7)
-    assert deployments_api.parse_time("2026-10-27T08:00:00Z", now) == now - timedelta(hours=4)
-    assert deployments_api.parse_time("2026-10-27T10:00:00+02:00", now) == now - timedelta(hours=4)
-    assert deployments_api.parse_time("2026-10-27T08:00:00", now) == now - timedelta(hours=4)  # naive is UTC
+    assert parse_time("now", now) == now
+    assert parse_time("now-15m", now) == now - timedelta(minutes=15)
+    assert parse_time("now-6h", now) == now - timedelta(hours=6)
+    assert parse_time("now-7d", now) == now - timedelta(days=7)
+    assert parse_time("2026-10-27T08:00:00Z", now) == now - timedelta(hours=4)
+    assert parse_time("2026-10-27T10:00:00+02:00", now) == now - timedelta(hours=4)
+    assert parse_time("2026-10-27T08:00:00", now) == now - timedelta(hours=4)  # naive is UTC
 
 
 async def test_operators_and_ingest_keys_record_deploys_viewers_dont(client, as_role, isolated_test_tenant):
