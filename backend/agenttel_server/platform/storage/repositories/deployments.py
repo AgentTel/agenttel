@@ -46,26 +46,30 @@ class DeploymentRepository:
         return _deployment(row)
 
     async def record_new_version(self, db: Any, tenant_id: str, d: Deployment) -> Deployment | None:
-        """Insert ``d`` unless the service already has a deploy of this version.
+        """Insert ``d`` unless a deploy of the service already names this version,
+        as the one deployed or the one it replaced (the versions ``versions`` reads).
 
         For deploys noticed in telemetry: every ingest process notices the same
-        change, and a version a pipeline already posted is not a second deploy.
-        Returns None when nothing was inserted. The partial unique index settles
-        two processes inserting at once.
+        change, a version a pipeline already posted is not a second deploy, and
+        neither is the version a recorded deploy replaced (a process that started
+        mid-rollout seeing the old replicas after the new). Returns None when
+        nothing was inserted. The partial unique index settles two processes
+        inserting at once.
         """
         async with db.execute(
             f"""INSERT INTO deployments
                   (id, tenant_id, service, version, previous_version, environment, deployed_at, source)
                 SELECT ?, ?, ?, ?, ?, ?, ?::timestamptz, ?
                 WHERE NOT EXISTS (
-                    SELECT 1 FROM deployments WHERE tenant_id = ? AND service = ? AND version = ?
+                    SELECT 1 FROM deployments
+                    WHERE tenant_id = ? AND service = ? AND (version = ? OR previous_version = ?)
                 )
                 ON CONFLICT (tenant_id, service, version) WHERE source <> 'api' DO NOTHING
                 RETURNING {_COLUMNS}""",
             (
                 d.id, tenant_id, d.service, d.version, d.previous_version, d.environment,
                 d.deployed_at, d.source.value,
-                tenant_id, d.service, d.version,
+                tenant_id, d.service, d.version, d.version,
             ),
         ) as cur:
             row = await cur.fetchone()

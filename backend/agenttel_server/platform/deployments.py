@@ -9,11 +9,14 @@
         ──▶ ingest_events ──▶ the agents (the Error Budget agent's deploy correlation)
 
 What ingest counts as a deploy:
-- A service's first version is not one: there's nothing it changed from.
+- A service's first version is not one: there's nothing it changed from. Nor is
+  any version a process sees in its first BASELINE_WINDOW of a service with no
+  deploy recorded: a process that starts mid-rollout sees old and new replicas in
+  either order, and can't tell which one is the deploy.
 - After that, a version the service hasn't run before is one, recorded once. Old
   and new replicas both serve during a rolling deploy, so spans alternate versions
-  until it finishes; a rollback to a version the service already ran isn't
-  recorded again (a pipeline can post it).
+  until it finishes; a rollback to a version the service already ran (one a deploy
+  names, deployed or replaced) isn't recorded again (a pipeline can post it).
 - The versions each service has run are cached per process and seeded from the
   table, so a restart doesn't record a deploy again; the table settles several
   ingest processes noticing the same change.
@@ -22,9 +25,10 @@ What ingest counts as a deploy:
 from __future__ import annotations
 
 import logging
+import time
 from collections import OrderedDict
 from collections.abc import Mapping
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from ulid import ULID
 
@@ -41,6 +45,10 @@ logger = logging.getLogger(__name__)
 TRACKED_SERVICES = 50_000
 VERSIONS_PER_SERVICE = 256
 
+# For a service with no deploy recorded: how long from a process's first sight of it
+# every version the process sees is where the service starts, not a deploy.
+BASELINE_WINDOW = timedelta(minutes=10)
+
 # OTel resource attributes naming the environment: the current name, then the older one.
 ENVIRONMENT_KEYS = ("deployment.environment.name", "deployment.environment")
 
@@ -52,6 +60,11 @@ def environment_of(resource: Mapping[str, object]) -> str | None:
         if value not in (None, ""):
             return str(value)
     return None
+
+
+def _monotonic() -> float:
+    """The clock the baseline window runs on (tests move it)."""
+    return time.monotonic()
 
 
 async def announce(deployment: Deployment, tenant_id: str) -> None:
@@ -98,10 +111,15 @@ async def record_deployment(
 class _Versions:
     """The version a service runs now and the versions it has run."""
 
-    def __init__(self, current: str, known: set[str]) -> None:
+    def __init__(self, current: str, known: set[str], *, baseline_until: float | None = None) -> None:
         self.current = current
         self.known: OrderedDict[str, None] = OrderedDict((v, None) for v in known)
         self.known[current] = None
+        # Until then (the _monotonic clock), a version not seen before is part of the baseline.
+        self.baseline_until = baseline_until
+
+    def in_baseline(self) -> bool:
+        return self.baseline_until is not None and _monotonic() < self.baseline_until
 
     def moved_to(self, version: str) -> None:
         self.current = version
@@ -144,13 +162,17 @@ class DeployTracker:
         if versions is None:
             latest, known = await storage.deployment_versions(service)
             if latest is None:
-                # No deploy recorded: the first version seen is where the service starts.
-                self._remember(key, _Versions(version, set()))
+                # No deploy recorded: what the service runs at first is where it starts.
+                baseline_until = _monotonic() + BASELINE_WINDOW.total_seconds()
+                self._remember(key, _Versions(version, set(), baseline_until=baseline_until))
                 return None
             versions = self._remember(key, _Versions(latest, known))
         else:
             self._services.move_to_end(key)
         if version in versions.known:
+            return None
+        if versions.in_baseline():
+            versions.moved_to(version)  # another version the service started with
             return None
         deployment = await storage.record_new_version_deployment(Deployment(
             id=str(ULID()), service=service, version=version, previous_version=versions.current,

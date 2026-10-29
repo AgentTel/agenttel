@@ -24,7 +24,8 @@ from agenttel_server.middleware import ingest_auth
 from agenttel_server.models.deployment import Deployment, DeploymentSource
 from agenttel_server.models.events import AgentEvent, EventType
 from agenttel_server.models.slo import SloType
-from agenttel_server.platform.deployments import DeployTracker, deploy_tracker
+from agenttel_server.platform import deployments
+from agenttel_server.platform.deployments import BASELINE_WINDOW, DeployTracker, deploy_tracker
 from agenttel_server.platform.ingest_keys import new_ingest_key
 from agenttel_server.platform.telemetry.ingestion import telemetry_ingestion
 from agenttel_server.platform.time_range import parse_time
@@ -57,6 +58,27 @@ def _span(version: str | None, at: datetime, service: str = SERVICE, **resource)
         "end_time": (at + timedelta(milliseconds=40)).isoformat(),
         "resource_attributes": resource,
     }
+
+
+class _Clock:
+    """The deploy tracker's clock (the baseline window's), moved by the test."""
+
+    def __init__(self) -> None:
+        self.now = 1_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, by: timedelta = BASELINE_WINDOW) -> None:
+        """By default, past the window a service with no deploy recorded starts with."""
+        self.now += by.total_seconds()
+
+
+@pytest.fixture
+def clock(monkeypatch) -> _Clock:
+    tracker_clock = _Clock()
+    monkeypatch.setattr(deployments, "_monotonic", tracker_clock)
+    return tracker_clock
 
 
 @pytest.fixture
@@ -264,10 +286,11 @@ def test_the_stub_is_gone():
 # ── Detected from service.version ───────────────────────────────────────────
 
 
-async def test_a_new_service_version_is_one_deploy(deploy_events):
+async def test_a_new_service_version_is_one_deploy(deploy_events, clock):
     await telemetry_ingestion.ingest([_span("1.0", _ago(minutes=20))])
     assert await _list() == []  # a service's first version is not a deploy
 
+    clock.advance()
     at = _ago(minutes=10)
     await telemetry_ingestion.ingest([
         _span("1.1", at + timedelta(seconds=5), **{"deployment.environment.name": "production"}),
@@ -290,8 +313,9 @@ async def test_a_new_services_first_version_adds_nothing():
     assert await _list() == []
 
 
-async def test_a_restart_does_not_record_the_deploy_again():
+async def test_a_restart_does_not_record_the_deploy_again(clock):
     await telemetry_ingestion.ingest([_span("1.0", _ago(minutes=20))])
+    clock.advance()
     await telemetry_ingestion.ingest([_span("1.1", _ago(minutes=15))])
 
     deploy_tracker.forget()  # a restart: the cache is empty, the table isn't
@@ -302,9 +326,10 @@ async def test_a_restart_does_not_record_the_deploy_again():
     assert [(d.version, d.previous_version) for d in await _list()] == [("1.2", "1.1"), ("1.1", "1.0")]
 
 
-async def test_a_rolling_deploy_is_one_deploy():
+async def test_a_rolling_deploy_is_one_deploy(clock):
     """Old and new replicas both serve until the rollout ends: spans alternate versions."""
     await telemetry_ingestion.ingest([_span("1.0", _ago(minutes=20))])
+    clock.advance()
     start = _ago(minutes=10)
     await telemetry_ingestion.ingest([
         _span(version, start + timedelta(seconds=i)) for i, version in enumerate(["1.1", "1.0", "1.1", "1.0", "1.1"])
@@ -315,8 +340,9 @@ async def test_a_rolling_deploy_is_one_deploy():
     assert (deploy.version, deploy.previous_version, deploy.deployed_at) == ("1.1", "1.0", start)
 
 
-async def test_the_older_environment_attribute_is_read_too():
+async def test_the_older_environment_attribute_is_read_too(clock):
     await telemetry_ingestion.ingest([_span("1.0", _ago(minutes=10))])
+    clock.advance()
     await telemetry_ingestion.ingest([_span("1.1", _ago(minutes=5), **{"deployment.environment": "staging"})])
 
     [deploy] = await _list()
@@ -328,9 +354,10 @@ async def test_spans_without_a_version_are_not_deploys():
     assert await _list() == []
 
 
-async def test_a_version_a_pipeline_posted_is_not_detected_again(client):
+async def test_a_version_a_pipeline_posted_is_not_detected_again(client, clock):
     """In split roles the API process records it; ingest's cache hasn't heard."""
     await telemetry_ingestion.ingest([_span("1.0", _ago(minutes=20))])
+    clock.advance()
     await storage.record_deployment(Deployment(
         id=str(ULID()), service=SERVICE, version="1.1", deployed_at=_ago(minutes=15), source=DeploymentSource.API,
     ))
@@ -357,6 +384,52 @@ async def test_two_ingest_processes_record_a_change_once():
     assert [d.version for d in await _list()] == ["1.1", "1.0"]
 
 
+async def _observe(tracker: DeployTracker, version: str, minutes_ago: int) -> Deployment | None:
+    return await tracker.observe(
+        SERVICE, version, at=_ago(minutes=minutes_ago), environment=None, source=DeploymentSource.DETECTED,
+    )
+
+
+async def test_two_cold_processes_seeing_a_rollout_in_opposite_orders_record_no_rollback(clock):
+    """Mid-rollout, with no deploy recorded: one process starts on the old replicas'
+    spans, the other on the new ones'. The version a recorded deploy replaced is
+    not new to the second process, so it records no reverse "rollback"."""
+    old_first, new_first = DeployTracker(), DeployTracker()
+    await _observe(old_first, "1.0", 30)
+    clock.advance()
+    await _observe(new_first, "2.0", 20)  # still no deploy recorded: 2.0 is where it starts
+    await _observe(old_first, "2.0", 20)
+    clock.advance()
+    await _observe(new_first, "1.0", 10)
+    await _observe(old_first, "1.0", 5)
+    await _observe(new_first, "2.0", 5)
+
+    recorded = [(d.version, d.previous_version) for d in await _list()]
+    assert len(recorded) <= 1
+    assert ("1.0", "2.0") not in recorded
+
+
+async def test_versions_seen_in_the_first_window_are_where_a_service_starts(clock):
+    """A canary's spans may come first: the stable version after it is no rollback."""
+    await telemetry_ingestion.ingest([_span("2.0-canary", _ago(minutes=10))])
+    clock.advance(BASELINE_WINDOW / 2)
+    await telemetry_ingestion.ingest([_span("1.0", _ago(minutes=9)), _span("2.0-canary", _ago(minutes=8))])
+    clock.advance(BASELINE_WINDOW / 2)  # the window is over: both versions are known
+    await telemetry_ingestion.ingest([_span("1.0", _ago(minutes=7)), _span("2.0-canary", _ago(minutes=6))])
+
+    assert await _list() == []
+
+
+async def test_a_new_version_after_the_first_window_is_a_deploy(clock, deploy_events):
+    await telemetry_ingestion.ingest([_span("1.0", _ago(minutes=20))])
+    clock.advance()
+    await telemetry_ingestion.ingest([_span("1.1", _ago(minutes=5))])
+
+    [deploy] = await _list()
+    assert (deploy.version, deploy.previous_version) == ("1.1", "1.0")
+    assert [e.data["version"] for e in deploy_events] == ["1.1"]
+
+
 # ── Detected from AgentTel deploy logs ──────────────────────────────────────
 
 
@@ -369,9 +442,11 @@ def _deploy_log(body: str, service: str = SERVICE, event_name: str | None = "age
     return {"resourceLogs": [{"resource": {"attributes": attributes}, "scopeLogs": [{"logRecords": [record]}]}]}
 
 
-async def test_the_sdks_deploy_log_records_a_new_version(client, deploy_events):
+async def test_the_sdks_deploy_log_records_a_new_version(client, deploy_events, clock):
     """agenttel.deployment.info, sent at every start: a deploy only when the version is new."""
     for version in ("2.0", "2.0", "2.1", "2.1"):  # a start, a restart, a deploy, another replica
+        if version == "2.1":
+            clock.advance()
         body = f'{{"version": "{version}", "commit_sha": "abc", "timestamp": "{_iso(_ago(minutes=1))}"}}'
         assert (await client.post("/v1/logs", json=_deploy_log(body))).status_code == 200
 
@@ -380,8 +455,9 @@ async def test_the_sdks_deploy_log_records_a_new_version(client, deploy_events):
     assert [e.data["version"] for e in deploy_events] == ["2.1"]
 
 
-async def test_a_deploy_log_without_a_version_falls_back_to_the_resource(client):
+async def test_a_deploy_log_without_a_version_falls_back_to_the_resource(client, clock):
     await client.post("/v1/logs", json=_deploy_log("{}", **{"service.version": "3.0"}))
+    clock.advance()
     await client.post("/v1/logs", json=_deploy_log(
         "agenttel.deploy finished", event_name=None,
         **{"service.version": "3.1", "deployment.environment.name": "production"},
@@ -430,11 +506,12 @@ async def test_the_agent_correlates_burn_with_a_posted_deploy(client, memory_tel
     assert correlation["is_likely_cause"] is True
 
 
-async def test_the_agent_correlates_burn_with_a_detected_deploy(memory_telemetry_store):
+async def test_the_agent_correlates_burn_with_a_detected_deploy(memory_telemetry_store, clock):
     await _burn_after_30_minutes_ago(memory_telemetry_store)
     agent = ErrorBudgetAgent()
 
     await telemetry_ingestion.ingest([_span("1.9", _ago(minutes=40))])
+    clock.advance()
     await telemetry_ingestion.ingest([_span("2.0", _ago(minutes=30))])
 
     [deploy] = await _list()
