@@ -91,7 +91,8 @@ export function useDecisionActions() {
   return useMemo(() => {
     const proposalsDone = () =>
       refresh(qc, 'proposals', ['slos', 'slos-paginated', 'slo-proposals', 'services', 'agent-insights', 'audit'])
-    const approvalsDone = () => refresh(qc, 'approvals', ['agents', 'slos', 'slos-paginated', 'audit'])
+    // A freeze decision changes the Error Budget agent's answer: its insights too
+    const approvalsDone = () => refresh(qc, 'approvals', ['agents', 'agent-insights', 'slos', 'slos-paginated', 'audit'])
 
     return {
       accept(item: ProposalItem, changes: TargetChanges = {}, hooks: DecideHooks = {}) {

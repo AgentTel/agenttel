@@ -1,10 +1,8 @@
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
 import type { AgentInfo } from '../../api/client'
 import { useStartAgent, useStopAgent } from '../../hooks/useAgents'
-import { useUpdateAgentConfig } from '../../hooks/useUpdateAgentConfig'
 import { formatWhen } from '../../lib/format'
-import { AgentSettingsTab } from '../agent-shared/AgentSettingsTab'
-import type { AgentConfigValues } from '../agent-shared/AgentConfigCard'
 import { Button } from '@/ui/Button'
 import { Card, SectionHeader } from '@/ui/Card'
 import { toastDone, toastFailed } from '@/ui/toast'
@@ -25,25 +23,32 @@ function every(seconds: number) {
   return seconds % 60 === 0 && seconds >= 120 ? `Every ${seconds / 60} min` : `Every ${seconds} s`
 }
 
-/** How the agent decides, the settings as today, and Stop, which says what it does and asks first. */
+/**
+ * How the agent decides, and Stop, which says what it does and asks first. Its policy
+ * is set in Settings, Agent policies; the old config editor (an ungated Enabled
+ * switch that stopped the agent without asking) is gone from this page.
+ */
 export function AgentSettings({ agent, howItDecides = [], stopNote }: { agent: AgentInfo; howItDecides?: HowItDecides[]; stopNote?: string }) {
-  const save = useUpdateAgentConfig(agent.id)
   const rows: HowItDecides[] = [
     { term: 'Checks', detail: every(agent.config.loop_interval_seconds) },
-    { term: 'Before acting', detail: POLICY[agent.config.policy] ?? agent.config.policy },
+    {
+      term: 'Before acting',
+      detail: (
+        <>
+          {POLICY[agent.config.policy] ?? agent.config.policy} ·{' '}
+          <Link to="/settings/policies" className="text-accent-text hover:underline">
+            Change in Agent policies
+          </Link>
+        </>
+      ),
+    },
     ...howItDecides,
   ]
-  const config: AgentConfigValues = {
-    policy: (agent.config.policy as AgentConfigValues['policy']) || 'require-approval',
-    loopIntervalSeconds: agent.config.loop_interval_seconds,
-    enabled: agent.config.enabled ?? true,
-    sensitivity: 'medium',
-  }
 
   return (
     <div className="grid gap-4">
       <Card>
-        <SectionHeader as="h3" title="How it decides" />
+        <SectionHeader as="h2" title="How it decides" />
         <dl className="m-0 grid grid-cols-1 gap-x-4 gap-y-1 text-[13px] sm:grid-cols-[160px_minmax(0,1fr)]">
           {rows.map(r => (
             <div key={r.term} className="contents">
@@ -54,15 +59,6 @@ export function AgentSettings({ agent, howItDecides = [], stopNote }: { agent: A
         </dl>
       </Card>
 
-      <AgentSettingsTab
-        agentId={agent.id}
-        config={config}
-        onSave={values =>
-          save.mutate({ policy: values.policy, loop_interval_seconds: values.loopIntervalSeconds, enabled: values.enabled })
-        }
-        isSaving={save.isPending}
-      />
-
       <StopAgent agent={agent} note={stopNote} />
     </div>
   )
@@ -72,12 +68,17 @@ function StopAgent({ agent, note }: { agent: AgentInfo; note?: string }) {
   const stop = useStopAgent()
   const start = useStartAgent()
   const [confirming, setConfirming] = useState(false)
+  const stopButton = useRef<HTMLButtonElement>(null)
+  const cancel = () => {
+    setConfirming(false)
+    requestAnimationFrame(() => stopButton.current?.focus())
+  }
   const what = note ?? "It stops checking until you start it again. What it already set up stays."
 
   if (agent.status === 'stopped') {
     return (
       <Card>
-        <SectionHeader as="h3" title="Stopped" description={agent.last_run ? `Its last check was ${formatWhen(agent.last_run)}.` : undefined} />
+        <SectionHeader as="h2" title="Stopped" description={agent.last_run ? `Its last check was ${formatWhen(agent.last_run)}.` : undefined} />
         <Button
           write
           onClick={() =>
@@ -96,7 +97,7 @@ function StopAgent({ agent, note }: { agent: AgentInfo; note?: string }) {
 
   return (
     <Card>
-      <SectionHeader as="h3" title="Stop the agent" description={what} />
+      <SectionHeader as="h2" title="Stop the agent" description={what} />
       {confirming ? (
         <div role="group" aria-label={`Stop the ${agent.name}?`} className="grid gap-2 rounded-lg border border-line-strong bg-surface-2 p-3 text-[13px]">
           <p className="m-0 text-text">
@@ -106,7 +107,6 @@ function StopAgent({ agent, note }: { agent: AgentInfo; note?: string }) {
             <Button
               variant="danger"
               write
-              autoFocus
               disabled={stop.isPending}
               onClick={() =>
                 stop.mutate(agent.id, {
@@ -120,13 +120,14 @@ function StopAgent({ agent, note }: { agent: AgentInfo; note?: string }) {
             >
               Stop agent
             </Button>
-            <Button variant="ghost" onClick={() => setConfirming(false)}>
+            {/* The safe choice takes focus, not the destructive one */}
+            <Button variant="ghost" autoFocus onClick={cancel}>
               Cancel
             </Button>
           </div>
         </div>
       ) : (
-        <Button variant="danger" write onClick={() => setConfirming(true)}>
+        <Button ref={stopButton} variant="danger" write onClick={() => setConfirming(true)}>
           Stop agent…
         </Button>
       )}

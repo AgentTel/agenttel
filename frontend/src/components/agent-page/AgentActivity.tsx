@@ -102,7 +102,7 @@ export function AgentActivity({ agentId }: { agentId: string }) {
         <div className="grid gap-4">
           {days.map(([day, rows]) => (
             <section key={day} aria-label={day}>
-              <h3 className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-text-3">{day}</h3>
+              <h2 className="mb-1.5 text-xs font-semibold uppercase tracking-wider text-text-3">{day}</h2>
               <ol className="m-0 list-none rounded-token border border-line bg-surface p-0">
                 {rows.map(e => (
                   <ActivityRow key={e.id} entry={e} />

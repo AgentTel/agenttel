@@ -38,9 +38,10 @@ export function Verdict({ question, tone, headline, facts, detail, staleSince, c
   return (
     <section
       aria-label="The agent's answer"
-      className={cn('rounded-token border border-l-4 border-line bg-surface px-4 py-3.5', t.box, staleSince && 'opacity-60')}
+      // Stopped: a dashed edge and the note say it's the last answer; the text keeps its contrast
+      className={cn('rounded-token border border-l-4 border-line bg-surface px-4 py-3.5', t.box, staleSince && 'border-dashed')}
     >
-      {staleSince && <p className="m-0 mb-1.5 text-xs font-medium text-text-2">{staleSince}</p>}
+      {staleSince && <p className="m-0 mb-1.5 rounded-md bg-surface-2 px-2 py-1 text-xs font-medium text-text-2">{staleSince}</p>}
       <p className="m-0 text-xs font-medium uppercase tracking-wider text-text-3">{question}</p>
       <h2 className={cn('mt-1 flex items-center gap-2 text-xl font-semibold', t.head)}>
         <t.Icon size={22} aria-hidden="true" className="flex-none" />

@@ -18,6 +18,8 @@ import { Tag } from '@/ui/Pill'
 import { toastDone, toastFailed } from '@/ui/toast'
 
 const AGENT_ID = 'error-budget-agent'
+/** The one request "Record freeze" approves. An override (`override_deployment_freeze`) lets deploys through: never this. */
+const FREEZE_REQUEST = 'enforce_deployment_freeze'
 type Zone = ErrorBudgetServiceStatus['zone']
 
 /** The agent's zone for a service, said as deploy advice: safe, with care, fixes only, hold (DS6: nuance in the verb). */
@@ -29,11 +31,15 @@ const ADVICE: Record<Zone, { tone: VerdictTone; say: (service: string) => string
 }
 const ZONE_RANK: Record<Zone, number> = { green: 0, yellow: 1, orange: 2, red: 3 }
 
-/** The agent's zone and freeze thresholds, from its params; the backend's defaults otherwise. */
+/**
+ * The agent's thresholds, from its params as `_classify_zone` reads them (numbers or
+ * numeric strings), the backend's defaults otherwise. A service can be given its own
+ * zone thresholds; the API doesn't serve those back, so these are the agent's.
+ */
 function thresholds(agent: AgentInfo) {
   const param = (key: string, fallback: number) => {
-    const value = agent.config.params?.[key]
-    return typeof value === 'number' ? value : fallback
+    const value = Number(agent.config.params?.[key])
+    return agent.config.params?.[key] != null && Number.isFinite(value) ? value : fallback
   }
   const pct = (fraction: number) => `${Math.round(fraction * 100)}%`
   const orange = param('zone_orange_threshold', 0.1)
@@ -42,6 +48,8 @@ function thresholds(agent: AgentInfo) {
     yellow: pct(param('zone_yellow_threshold', 0.25)),
     orange: pct(orange),
     lift: pct(param('freeze_lift_threshold', orange + 0.05)),
+    /** Checks in a row under the freeze threshold before it asks. */
+    sustained: param('freeze_sustained_cycles', 2),
     /** After Not now, the agent asks again this many hours later if a freeze is still needed. */
     reaskHours: param('freeze_reask_hours', 6),
   }
@@ -51,17 +59,28 @@ function zoneOf(s: ErrorBudgetServiceStatus): Zone {
   return s.is_frozen ? 'red' : s.zone
 }
 
-/** A service's budget is its tightest SLO's: the one with the least left. */
-function tightest(slos: SloInfo[], service: string) {
-  return slos
-    .filter(s => s.service_name === service && s.budget_status !== 'no_data' && s.budget_remaining != null)
-    .sort((a, b) => (a.budget_remaining ?? 1) - (b.budget_remaining ?? 1))[0]
+/** What sets a service's budget, as the agent counts it: measured, not warming up. */
+function counts(slo: SloInfo) {
+  return slo.budget_status !== 'no_data' && slo.budget_status !== 'warming_up' && !slo.budget_warming_up && slo.budget_remaining != null
 }
 
-/** "won't run out this window", "runs out in about 10 h at this burn", from the API's exhaustion hours. */
+/** A service's budget is its tightest SLO's: the one with the least left, of those that count. */
+function tightest(slos: SloInfo[], service: string) {
+  return slos.filter(s => s.service_name === service && counts(s)).sort((a, b) => (a.budget_remaining ?? 1) - (b.budget_remaining ?? 1))[0]
+}
+
+/**
+ * When the budget runs out, from the API's exhaustion hours: "won't run out this
+ * window", "runs out in about 10 h at this burn", "budget spent". Latency SLOs have
+ * no exhaustion hours: their budget is the p99 against the target.
+ */
 function runsOut(slo: SloInfo | undefined): string | null {
   if (!slo) return null
-  if (slo.budget_status === 'warming_up') return 'too early to say when it runs out'
+  if ((slo.budget_remaining ?? 1) <= 0 || slo.budget_status_reason === 'budget_spent') return 'budget spent'
+  if (slo.slo_type !== 'availability') {
+    if (slo.burn_rate == null) return null
+    return `p99 at ${formatBurn(slo.burn_rate)} its target · last hour`
+  }
   const hours = slo.budget_exhaustion_hours
   if (hours == null) return "isn't burning"
   if (hours > slo.window_days * 24) return "won't run out this window"
@@ -71,7 +90,8 @@ function runsOut(slo: SloInfo | undefined): string | null {
 function freezeAsks(items: ReturnType<typeof useDecisionQueue>['items'], service: string) {
   return items.find(
     (i): i is ApprovalItem =>
-      i.kind === 'approval' && /freeze/i.test(i.approval.action_type) && !/lift/i.test(i.approval.action_type) &&
+      i.kind === 'approval' &&
+      i.approval.action_type === FREEZE_REQUEST &&
       (i.approval.params?.service ?? i.approval.params?.service_name) === service,
   )
 }
@@ -104,9 +124,12 @@ function howItDecides(agent: AgentInfo) {
   return [
     {
       term: 'Deploy advice',
-      detail: `From each service’s tightest budget: safe over ${t.green} left, with care down to ${t.yellow}, fixes only down to ${t.orange}. Under ${t.orange} it asks to record a freeze.`,
+      detail: `From each service’s tightest budget: safe over ${t.green} left, with care down to ${t.yellow}, fixes only down to ${t.orange}. These are the agent’s thresholds; a service can be given its own.`,
     },
-    { term: 'Freezes', detail: `Asks you before it records one. It warns, and lifts a freeze once the budget is back above ${t.lift}, by itself.` },
+    {
+      term: 'Freezes',
+      detail: `Under ${t.orange} for ${t.sustained} checks in a row it asks you to record a freeze. It warns, and lifts a freeze once the budget is back above ${t.lift}, by itself.`,
+    },
     { term: 'Warming up', detail: 'For a service’s first 24 hours of data it shows budgets but gives no advice and no warnings.' },
   ]
 }
@@ -122,9 +145,18 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
   if (insights.isLoading || slos.isLoading) {
     return <div role="status" aria-label="Loading budgets" className="h-48 animate-pulse rounded-token bg-surface-2" />
   }
-  if (insights.isError || !insights.data) {
+  // Nothing to judge from: an error, never an empty answer
+  if (!insights.data || !slos.data) {
     return (
-      <Banner tone="warn" title="Couldn't load the budgets." action={<Button size="sm" onClick={() => void insights.refetch()}>Try again</Button>}>
+      <Banner
+        tone="warn"
+        title="Couldn't load the budgets."
+        action={
+          <Button size="sm" onClick={() => void Promise.all([insights.refetch(), slos.refetch()])}>
+            Try again
+          </Button>
+        }
+      >
         The agent may still be running; its answer will show once this loads.
       </Banner>
     )
@@ -132,11 +164,12 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
 
   const budgets = [...insights.data.service_budgets].sort((a, b) => ZONE_RANK[zoneOf(b)] - ZONE_RANK[zoneOf(a)] || a.service.localeCompare(b.service))
   const warming = insights.data.warming_up_services ?? []
-  const allSlos = slos.data ?? []
+  const allSlos = slos.data
   const noBudget = (services.data ?? []).filter(s => s.status === 'no_slo')
   const waitingProposals = noBudget.reduce((n, s) => n + (s.pending_proposals ?? 0), 0)
-  const covered = budgets.map(b => b.covered_from).filter((t): t is string => !!t).sort()[0]
-  const coverage = formatCoverage(covered, 30)
+  // The shortest history, in its own SLO's window: the line can't overstate what's measured
+  const shortest = budgets.filter(b => b.covered_from).sort((a, b) => b.covered_from!.localeCompare(a.covered_from!))[0]
+  const coverage = shortest ? formatCoverage(shortest.covered_from, tightest(allSlos, shortest.service)?.window_days ?? 30) : null
   const frozen = Object.values(insights.data.freeze_history).flat()
 
   return (
@@ -184,10 +217,11 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
                 />
               )
             })}
-            {warming.map(service => {
-              const slo = allSlos.find(s => s.service_name === service && s.budget_status === 'warming_up')
-              return slo ? <BudgetRow key={service} slo={slo} name={service} sub={`budget from ${slo.operation_name ?? service} ${sloTargetText(slo)}`} /> : null
-            })}
+            {allSlos
+              .filter(s => warming.includes(s.service_name) && (s.budget_status === 'warming_up' || s.budget_warming_up))
+              .map(s => (
+                <BudgetRow key={s.id} slo={s} name={sloLabel(s)} sub={sloTargetText(s)} />
+              ))}
             {allSlos
               .filter(s => s.budget_status === 'no_data')
               .map(s => (
@@ -195,24 +229,39 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
               ))}
           </ul>
         )}
-        {noBudget.length > 0 && (
+        {services.isError && !services.data ? (
           <div className="border-t border-line px-4 py-3">
-            <h4 className="m-0 mb-1.5 text-xs font-semibold uppercase tracking-wider text-text-3">No budget yet</h4>
-            <ul className="m-0 grid list-none gap-1 p-0 text-[13px]">
-              {noBudget.map(s => (
-                <li key={s.name} className="flex flex-wrap items-center gap-x-3">
-                  <b className="font-medium text-text">{s.name}</b>
-                  <span className="text-text-2">
-                    no SLO{s.pending_proposals ? ` · ${s.pending_proposals} proposal${s.pending_proposals === 1 ? '' : 's'} waiting` : ''}
-                  </span>
-                </li>
-              ))}
-            </ul>
+            <Banner
+              tone="warn"
+              title="Couldn't load which services have no budget yet."
+              action={
+                <Button size="sm" onClick={() => void services.refetch()}>
+                  Try again
+                </Button>
+              }
+            />
           </div>
+        ) : (
+          noBudget.length > 0 && (
+            <div className="border-t border-line px-4 py-3">
+              <h4 className="m-0 mb-1.5 text-xs font-semibold uppercase tracking-wider text-text-3">No budget yet</h4>
+              <ul className="m-0 grid list-none gap-1 p-0 text-[13px]">
+                {noBudget.map(s => (
+                  <li key={s.name} className="flex flex-wrap items-center gap-x-3">
+                    <b className="font-medium text-text">{s.name}</b>
+                    <span className="text-text-2">
+                      no SLO{s.pending_proposals ? ` · ${s.pending_proposals} proposal${s.pending_proposals === 1 ? '' : 's'} waiting` : ''}
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )
         )}
         {coverage && (
           <p className="m-0 border-t border-line px-4 py-2 text-xs text-text-3" title={coverage.explanation}>
-            Budgets are {coverage.text.charAt(0).toLowerCase() + coverage.text.slice(1)}.
+            {budgets.length > 1 ? `The shortest history, ${shortest!.service}'s, is ` : 'Budgets are '}
+            {coverage.text.charAt(0).toLowerCase() + coverage.text.slice(1)}.
           </p>
         )}
       </Card>
@@ -274,6 +323,7 @@ function DeployVerdict({
     )
   }
 
+  // Warming services aren't in service_budgets: they get no advice yet (#199)
   const worst = budgets[0]!
   const zone = zoneOf(worst)
   const others = budgets.slice(1)
@@ -287,6 +337,7 @@ function DeployVerdict({
     const safe = others.filter(b => zoneOf(b) === 'green').length
     facts.push(safe === others.length ? `${safe} other service${safe === 1 ? '' : 's'} safe` : `${others.length} other service${others.length === 1 ? '' : 's'} listed below`)
   }
+  if (warming.length) facts.push(`${warming.length} warming up, no advice yet`)
   const burn = slo?.burn_rate
   const detail =
     burn != null && slo?.slo_type === 'availability'
@@ -301,7 +352,11 @@ function DeployVerdict({
   )
 }
 
-/** The freeze, honestly (B12): advice the agent asks you to record; it doesn't block a pipeline. */
+/**
+ * The freeze, honestly (B12): advice the agent asks you to record; it doesn't block a
+ * pipeline. Only the agent's own freeze request shows here. Anything else it asks, such
+ * as an override, is in Decisions with its own words.
+ */
 function FreezeActions({
   budget,
   ask,

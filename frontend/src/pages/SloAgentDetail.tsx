@@ -1,5 +1,6 @@
 import { Link, useParams } from 'react-router-dom'
-import type { BurnRateAlert, SloAgentInsights } from '../api/client'
+import { useQueries } from '@tanstack/react-query'
+import { api, type FiringBurnAlert, type SloAgentInsights, type SloInfo } from '../api/client'
 import { useAgentInsights } from '../hooks/useAgentInsights'
 import { useSlos } from '../hooks/useSlos'
 import { formatBudgetLeft, formatBurn, formatHours, formatWhen } from '../lib/format'
@@ -85,7 +86,10 @@ function Overview({ agentId, staleSince }: { agentId: string; staleSince: string
   const coveredOps = new Set(
     insights.data.coverage.flatMap(c => c.operations.filter(o => o.slos.availability || o.slos.latency).map(o => `${c.service_name}|${o.name}`)),
   )
-  const ops = queue.items.filter(i => i.kind === 'proposals' && !coveredOps.has(`${i.service}|${i.operation}`)).length
+  const proposalItems = queue.items.filter(i => i.kind === 'proposals')
+  // Proposals only: an agent's request to act isn't one
+  const proposalCount = proposalItems.reduce((n, i) => n + (i.kind === 'proposals' ? i.proposals.length : 0), 0)
+  const ops = proposalItems.filter(i => i.kind === 'proposals' && !coveredOps.has(`${i.service}|${i.operation}`)).length
   const provisional = queue.items.some(i => i.kind === 'proposals' && i.proposals.some(p => p.provisional))
   const list = slos.data ?? []
   const warmingUntil = list
@@ -99,7 +103,7 @@ function Overview({ agentId, staleSince }: { agentId: string; staleSince: string
         question="How much is covered?"
         tone="info"
         headline={`${summary.covered_operations} of ${summary.total_operations} operation${summary.total_operations === 1 ? ' has' : 's have'} an SLO`}
-        facts={queue.count ? [`${queue.count} proposal${queue.count === 1 ? '' : 's'} would cover ${ops} more`] : undefined}
+        facts={proposalCount ? [`${proposalCount} proposal${proposalCount === 1 ? '' : 's'} would cover ${ops} more`] : undefined}
         detail={provisional ? 'Some proposals are provisional: they rest on under 24 hours of data, and the agent re-checks them daily.' : undefined}
         staleSince={staleSince}
       >
@@ -110,7 +114,7 @@ function Overview({ agentId, staleSince }: { agentId: string; staleSince: string
             </li>
           ))}
         </ul>
-        {queue.count > 0 && (
+        {proposalCount > 0 && (
           <NextStep
             action={
               <Link to="?tab=decisions" className="text-[13px] font-medium text-accent-text hover:underline">
@@ -118,14 +122,12 @@ function Overview({ agentId, staleSince }: { agentId: string; staleSince: string
               </Link>
             }
           >
-            {queue.count} proposal{queue.count === 1 ? '' : 's'} waiting for you
+            {proposalCount} proposal{proposalCount === 1 ? '' : 's'} waiting for you
           </NextStep>
         )}
       </Verdict>
 
-      {insights.data.alerts.map(alert => (
-        <BurnAlert key={`${alert.slo_id}-${alert.alert_window.long_window_hours}`} alert={alert} />
-      ))}
+      <FiringAlerts slos={list} />
 
       {warmingUntil && (
         <Banner title="Budgets warming up.">Zones and warnings start {formatWhen(warmingUntil)}.</Banner>
@@ -136,9 +138,24 @@ function Overview({ agentId, staleSince }: { agentId: string; staleSince: string
           as="h3"
           className="mb-0 px-4 pt-3"
           title="Watching"
-          description={`${list.length} SLO${list.length === 1 ? '' : 's'} · burn over the last hour`}
+          description={slos.data ? `${list.length} SLO${list.length === 1 ? '' : 's'} · burn over the last hour` : 'Burn over the last hour'}
         />
-        {list.length === 0 ? (
+        {!slos.data && slos.isError ? (
+          // Not loaded is not "no SLOs"
+          <div className="px-4 py-3">
+            <Banner
+              tone="warn"
+              title="Couldn't load the SLOs."
+              action={
+                <Button size="sm" onClick={() => void slos.refetch()}>
+                  Try again
+                </Button>
+              }
+            />
+          </div>
+        ) : slos.isLoading ? (
+          <div role="status" aria-label="Loading SLOs" className="mx-4 my-3 h-16 animate-pulse rounded-lg bg-surface-2" />
+        ) : list.length === 0 ? (
           <p className="m-0 px-4 py-3 text-[13px] text-text-2">No SLOs yet. Accept a proposal and the agent starts watching it.</p>
         ) : (
           <ul aria-label="SLOs" className="m-0 mt-2 list-none p-0">
@@ -169,24 +186,40 @@ function Overview({ agentId, staleSince }: { agentId: string; staleSince: string
   )
 }
 
-/** An insight only when there is one (B18): a firing burn alert, with its windows and the way to the SLO. */
-function BurnAlert({ alert }: { alert: BurnRateAlert }) {
-  const w = alert.alert_window
+/**
+ * An insight only when there is one (B18): the burn alerts firing now. The API marks a
+ * firing SLO (`budget_status_reason: alert_firing`) and serves its most severe alert
+ * with its budget; the agent's alert memory keeps past ones too, so it isn't used here.
+ */
+function FiringAlerts({ slos }: { slos: SloInfo[] }) {
+  const firing = slos.filter(s => s.budget_status_reason === 'alert_firing')
+  const budgets = useQueries({
+    queries: firing.map(s => ({ queryKey: ['slo-budget', s.id], queryFn: () => api.getSlobudget(s.id), refetchInterval: 60_000 })),
+  })
+  return (
+    <>
+      {firing.map((s, i) => {
+        const alert = budgets[i]?.data?.budget?.firing_alert
+        return alert ? <BurnAlert key={s.id} slo={s} alert={alert} since={budgets[i]?.data?.budget?.status_since} /> : null
+      })}
+    </>
+  )
+}
+
+function BurnAlert({ slo, alert, since }: { slo: SloInfo; alert: FiringBurnAlert; since?: string | null }) {
   return (
     <Card>
       <div className="flex flex-wrap items-center gap-2">
         <h3 className="text-[15px] font-semibold text-text">Burn alert</h3>
         <Tag>{alert.severity.charAt(0).toUpperCase() + alert.severity.slice(1)}</Tag>
-        <span className="text-xs text-text-3">since {formatWhen(alert.fired_at)}</span>
+        {since && <span className="text-xs text-text-3">since {formatWhen(since)}</span>}
       </div>
       <p className="m-0 mt-1.5 text-[13px] text-text-2">
-        <b className="font-medium text-text">
-          {alert.service} · {alert.operation}
-        </b>{' '}
-        is burning {formatBurn(w.long_avg_burn_rate)} over {formatHours(w.long_window_hours)} and {formatBurn(w.short_avg_burn_rate)} over{' '}
-        {formatHours(w.short_window_minutes / 60)}, with {formatBudgetLeft(alert.budget_remaining)} of the budget left.
+        <b className="font-medium text-text">{sloLabel(slo)}</b> is burning {formatBurn(alert.long_burn_rate)} over{' '}
+        {formatHours(alert.long_window_hours)} and {formatBurn(alert.short_burn_rate)} over {formatHours(alert.short_window_minutes / 60)}, with{' '}
+        {formatBudgetLeft(slo.budget_remaining)} of the budget left.
       </p>
-      <Link to={`/slos/${encodeURIComponent(alert.slo_id)}`} className="mt-1.5 inline-block text-[13px] text-accent-text hover:underline">
+      <Link to={`/slos/${encodeURIComponent(slo.id)}`} className="mt-1.5 inline-block text-[13px] text-accent-text hover:underline">
         Open SLO
       </Link>
     </Card>
