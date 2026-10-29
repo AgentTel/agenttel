@@ -44,6 +44,7 @@ class AuditQuery(BaseModel):
     outcome: AuditOutcome | None = None
     service: str | None = None
     actor_kind: ActorKind | None = None
+    action_types: tuple[str, ...] = ()  # any of these (empty: any type)
     exclude_action_types: tuple[str, ...] = ()  # e.g. the routine ones
     start: datetime | None = None  # inclusive
     end: datetime | None = None  # exclusive
@@ -55,3 +56,18 @@ class AuditPage(BaseModel):
     entries: list[AuditEntry]
     # (timestamp as stored, id) of the last entry when more follow; the next page starts after it.
     next_key: tuple[str, str] | None = None
+
+
+class AuditActivityCount(BaseModel):
+    """How many audit rows in a range stand for one kind of action carried out or refused
+    (storage.audit_activity): by actor, action type, outcome and the service and operation
+    the action was about. Rows waiting for approval and approval decisions aren't counted,
+    except a decision that stands in for a run that wrote no row of its own."""
+
+    actor_kind: ActorKind
+    actor: str
+    action_type: str
+    outcome: AuditOutcome  # executed, failed or denied
+    service: str | None = None
+    operation: str | None = None
+    count: int
