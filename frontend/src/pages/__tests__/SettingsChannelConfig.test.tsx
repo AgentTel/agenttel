@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { fireEvent, screen } from '@testing-library/react';
-import { render } from '../../test/utils';
+import { render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter, Route, Routes } from 'react-router-dom';
 
 // Settings → Notifications shows each channel's config_display: the config with
 // secrets masked (headers included), as GET /api/notifications/channels serves it.
@@ -25,6 +26,7 @@ vi.mock('../../api/client', async (importOriginal) => {
 });
 
 import { Settings } from '../Settings';
+import { PageTitleProvider } from '../../components/layout/PageTitleContext';
 
 const webhook = (fields: Record<string, unknown>) => ({ id: 'ch-1', channel_type: 'webhook', enabled: true, ...fields });
 
@@ -37,9 +39,20 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-async function openNotifications() {
-  render(<Settings />);
-  fireEvent.click(screen.getByRole('button', { name: 'Notifications' }));
+/** Settings has a URL per section: open /settings/notifications. */
+function openNotifications() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={['/settings/notifications']}>
+        <PageTitleProvider>
+          <Routes>
+            <Route path="/settings/:section" element={<Settings />} />
+          </Routes>
+        </PageTitleProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
 }
 
 describe('Settings: notification channel config', () => {
@@ -52,7 +65,7 @@ describe('Settings: notification channel config', () => {
         headers: { 'X-Honeycomb-Team': '…h7k2', 'Content-Type': 'application/json' },
       },
     })]);
-    await openNotifications();
+    openNotifications();
 
     expect(await screen.findByText('alerts.example.com/…9z8y')).toBeInTheDocument();
     expect(screen.getByText('{"X-Honeycomb-Team":"…h7k2","Content-Type":"application/json"}')).toBeInTheDocument();
@@ -61,7 +74,7 @@ describe('Settings: notification channel config', () => {
 
   it('falls back to config from a server without config_display', async () => {
     listChannels.mockResolvedValue([webhook({ config: { url: 'alerts.example.com/…9z8y' } })]);
-    await openNotifications();
+    openNotifications();
 
     expect(await screen.findByText('alerts.example.com/…9z8y')).toBeInTheDocument();
   });
