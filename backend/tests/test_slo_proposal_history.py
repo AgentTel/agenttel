@@ -39,7 +39,7 @@ from tests import sli_traffic
 from tests.test_slo_agent import _seed_service
 
 SERVICE, OPERATION = "payment-service", "POST /api/payments"
-DECISION_FIELDS = ("decided_by", "decided_at")
+HISTORY_FIELDS = ("decided_by", "decided_at", "slo_id")
 
 
 async def _proposal(
@@ -179,7 +179,7 @@ async def test_a_routine_recheck_of_a_pending_proposal_decides_nothing(heuristic
     assert stored.decided_by is None and stored.decided_at is None
 
 
-async def test_every_proposal_response_carries_the_decision_fields(client):
+async def test_every_proposal_response_carries_the_history_fields(client):
     proposal = await _proposal()
 
     patched = (await client.patch(f"/api/slos/proposals/{proposal.id}", json={"proposed_target": 300.0})).json()
@@ -187,14 +187,16 @@ async def test_every_proposal_response_carries_the_decision_fields(client):
     dismissed = (await client.post(f"/api/slos/proposals/{proposal.id}/dismiss")).json()
     for status in ("rejected", "all"):
         [listed] = (await client.get(f"/api/slos/proposals?status={status}")).json()["data"]
-        for field in DECISION_FIELDS:
+        for field in HISTORY_FIELDS:
             assert field in listed, (status, field)
+    restored = (await client.post(f"/api/slos/proposals/{proposal.id}/restore")).json()
 
-    for body in (patched, snoozed, dismissed):
-        for field in DECISION_FIELDS:
+    for body in (patched, snoozed, dismissed, restored):
+        for field in HISTORY_FIELDS:
             assert field in body["data"], field
     assert patched["data"]["decided_by"] is None  # a target edit isn't a decision
-    assert dismissed["data"]["decided_by"] == "admin"
+    assert dismissed["data"]["decided_by"] == restored["data"]["decided_by"] == "admin"
+    assert restored["data"]["slo_id"] is None
 
 
 # --- POST .../restore ----------------------------------------------------------------------------
