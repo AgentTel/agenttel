@@ -5,8 +5,9 @@
     GET  /api/deployments?service=&from=&to=&limit=    newest first, every source
 
 Ingest records deploys too, when a service runs a service.version it hadn't run
-before (platform/deployments.py). A pipeline records a deploy with an operator's
-login or API key, or with the ingest key it sends telemetry with.
+before (platform/deployments.py); a post of a version ingest noticed within a day
+of it is that deploy, not another one. A pipeline records a deploy with an
+operator's login or API key, or with the ingest key it sends telemetry with.
 
     from / to ──▶ ISO 8601, now, now-<n>m, now-<n>h, now-<n>d (platform/time_range.py)
     default ────▶ the last 7 days; a range covers at most 90 days
@@ -97,6 +98,9 @@ async def list_deployments(
     "pipeline. `deployed_at` defaults to now and may be at most 5 minutes ahead; "
     "`previous_version` is the service's last recorded version. The agents hear of it "
     "(`deploy.detected`), so the Error Budget agent can tell whether it raised the burn. "
+    "When ingest already noticed this version within 24 hours of `deployed_at`, that deploy "
+    "is returned as posted (`source` `api`, the earlier time, this `environment` if it had "
+    "none) and the agents aren't told twice. "
     "Operators and admins, or an ingest key (`X-AgentTel-API-Key`).",
     response_model=DeploymentDetailResponse,
     dependencies=[Depends(_deploy_recorder)],

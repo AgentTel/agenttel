@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from agenttel_server.models.deployment import Deployment, DeploymentSource
@@ -70,6 +70,32 @@ class DeploymentRepository:
                 d.id, tenant_id, d.service, d.version, d.previous_version, d.environment,
                 d.deployed_at, d.source.value,
                 tenant_id, d.service, d.version, d.version,
+            ),
+        ) as cur:
+            row = await cur.fetchone()
+        await db.commit()
+        return None if row is None else _deployment(row)
+
+    async def attach_noticed(
+        self, db: Any, tenant_id: str, d: Deployment, *, within: timedelta,
+    ) -> Deployment | None:
+        """Make the deploy of ``d``'s version noticed at ingest within ``within`` of
+        ``d.deployed_at`` the one ``d`` posts: source 'api', the earlier deployed_at,
+        ``d``'s environment if it had none. None when ingest noticed no such deploy.
+
+        The partial unique index keeps one noticed deploy per version.
+        """
+        async with db.execute(
+            f"""UPDATE deployments
+                   SET source = ?, deployed_at = LEAST(deployed_at, ?::timestamptz),
+                       environment = COALESCE(environment, ?)
+                WHERE tenant_id = ? AND service = ? AND version = ? AND source IN (?, ?)
+                  AND deployed_at >= ?::timestamptz AND deployed_at <= ?::timestamptz
+                RETURNING {_COLUMNS}""",
+            (
+                DeploymentSource.API.value, d.deployed_at, d.environment,
+                tenant_id, d.service, d.version, DeploymentSource.DETECTED.value, DeploymentSource.LOG.value,
+                d.deployed_at - within, d.deployed_at + within,
             ),
         ) as cur:
             row = await cur.fetchone()

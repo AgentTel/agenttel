@@ -1,6 +1,7 @@
 """Deploys: reported through the API, or noticed at ingest (#219).
 
     POST /api/deployments ─────────────────────────────▶ record_deployment()     source "api"
+        (a version ingest noticed within ATTACH_WINDOW: that deploy becomes the posted one)
     ingest: a span's resource service.version ─────────▶ deploy_tracker.observe() source "detected"
     ingest: an AgentTel deploy log (agenttel.deployment.info) ─▶ observe()        source "log"
         │ each deploy recorded in the deployments table
@@ -49,6 +50,9 @@ VERSIONS_PER_SERVICE = 256
 # every version the process sees is where the service starts, not a deploy.
 BASELINE_WINDOW = timedelta(minutes=10)
 
+# A posted deploy of a version ingest noticed within this long of it is that deploy.
+ATTACH_WINDOW = timedelta(hours=24)
+
 # OTel resource attributes naming the environment: the current name, then the older one.
 ENVIRONMENT_KEYS = ("deployment.environment.name", "deployment.environment")
 
@@ -95,14 +99,23 @@ async def record_deployment(
 ) -> Deployment:
     """Record a deploy someone reported (source "api") for the current tenant, and announce it.
 
-    Recorded every time, even for the version already running: a pipeline that
-    redeploys a version says so. Raises when Postgres can't take it.
+    A pipeline often posts after ingest noticed the new version: a deploy of it
+    noticed within ATTACH_WINDOW of ``deployed_at`` is this one. The post takes it
+    over (source "api", the earlier time, ``environment`` if it had none), and the
+    agents, already told, aren't told again. Otherwise it's recorded every time,
+    even for the version already running: a pipeline that redeploys a version says
+    so. Raises when Postgres can't take it.
     """
     tenant_id = get_tenant_id()
-    deployment = await storage.record_deployment(Deployment(
+    posted = Deployment(
         id=str(ULID()), service=service, version=version, environment=environment,
         deployed_at=deployed_at, source=DeploymentSource.API,
-    ))
+    )
+    noticed = await storage.attach_noticed_deployment(posted, within=ATTACH_WINDOW)
+    if noticed is not None:
+        deploy_tracker.deployed(tenant_id, noticed)
+        return noticed
+    deployment = await storage.record_deployment(posted)
     deploy_tracker.deployed(tenant_id, deployment)
     await announce(deployment, tenant_id)
     return deployment

@@ -430,6 +430,55 @@ async def test_a_new_version_after_the_first_window_is_a_deploy(clock, deploy_ev
     assert [e.data["version"] for e in deploy_events] == ["1.1"]
 
 
+# ── Posted and detected: one deploy ─────────────────────────────────────────
+
+
+async def test_a_post_after_ingest_noticed_the_version_takes_that_deploy_over(client, clock, deploy_events):
+    await telemetry_ingestion.ingest([_span("1.0", _ago(minutes=40))])
+    clock.advance()
+    at = _ago(minutes=20)
+    await telemetry_ingestion.ingest([_span("1.1", at)])
+    [noticed] = await _list()
+
+    response = await _post(client, version="1.1", environment="production")  # after the rollout
+
+    assert response.status_code == 201
+    posted = response.json()["data"]
+    assert (posted["id"], posted["source"], posted["previous_version"]) == (noticed.id, "api", "1.0")
+    assert datetime.fromisoformat(posted["deployed_at"]) == at  # when 1.1 started serving
+    assert posted["environment"] == "production"  # the post fills what ingest didn't know
+    assert [d.model_dump(mode="json") for d in await _list()] == [posted]
+    assert [e.data["source"] for e in deploy_events] == ["detected"]  # the agents heard once
+
+
+async def test_a_post_before_ingest_notices_the_version_is_the_only_deploy(client, clock, deploy_events):
+    """Another ingest process (split roles) hasn't heard of the post: the table settles it."""
+    other_process = DeployTracker()
+    await _observe(other_process, "1.0", 40)
+    clock.advance()
+
+    assert (await _post(client, version="1.1", deployed_at=_iso(_ago(minutes=20)))).status_code == 201
+    assert await _observe(other_process, "1.1", 19) is None
+
+    [deploy] = await _list()
+    assert (deploy.version, deploy.source) == ("1.1", DeploymentSource.API)
+    assert [e.data["source"] for e in deploy_events] == ["api"]
+
+
+async def test_a_post_a_day_after_ingest_noticed_the_version_is_another_deploy(client, deploy_events):
+    await storage.record_new_version_deployment(Deployment(
+        id=str(ULID()), service=SERVICE, version="1.1", previous_version="1.0", environment="production",
+        deployed_at=_ago(days=2), source=DeploymentSource.DETECTED,
+    ))
+
+    posted = (await _post(client, version="1.1")).json()["data"]
+
+    assert [(d.version, d.source) for d in await storage.list_deployments(
+        start=_ago(days=3), end=_ago(minutes=-10),
+    )] == [("1.1", DeploymentSource.API), ("1.1", DeploymentSource.DETECTED)]
+    assert [e.data["deployment_id"] for e in deploy_events] == [posted["id"]]
+
+
 # ── Detected from AgentTel deploy logs ──────────────────────────────────────
 
 
