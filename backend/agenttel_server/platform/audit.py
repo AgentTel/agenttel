@@ -17,7 +17,7 @@ from datetime import datetime, timezone
 from ulid import ULID
 
 from agenttel_server.data.storage import storage
-from agenttel_server.models.audit import AuditEntry, AuditPage, AuditQuery
+from agenttel_server.models.audit import RECORDED_ONLY_OUTCOME, AuditEntry, AuditPage, AuditQuery
 from agenttel_server.platform.audit_facts import audit_facts
 
 logger = logging.getLogger(__name__)
@@ -137,6 +137,15 @@ class AuditLogger:
         offset: int = 0,
     ) -> list[AuditEntry]:
         return await storage.list_audit_entries(agent_id=agent_id, limit=limit, offset=offset)
+
+    async def list_actions(self, agent_id: str | None = None, limit: int = 50) -> list[AuditEntry]:
+        """The newest entries that stand for something that happened or was asked for:
+        not the actions only recorded under record-only (outcome skipped). For readers
+        that count or list what agents did (insights, postmortems, toil)."""
+        page = await self.page(
+            AuditQuery(agent_id=agent_id, exclude_outcomes=(RECORDED_ONLY_OUTCOME,)), limit=limit,
+        )
+        return page.entries
 
     async def total_count(self, agent_id: str | None = None) -> int:
         return await storage.count_audit_entries(agent_id=agent_id)

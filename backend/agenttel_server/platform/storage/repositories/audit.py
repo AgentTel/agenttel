@@ -250,6 +250,10 @@ class AuditRepository:
         if query.exclude_action_types:
             where.append("action_type <> ALL(?::text[])")
             params.append(list(query.exclude_action_types))
+        if query.exclude_outcomes:
+            # Rows whose facts aren't filled yet predate every excluded outcome but none.
+            where.append("(outcome IS NULL OR outcome <> ALL(?::text[]))")
+            params.append(list(query.exclude_outcomes))
         if query.start is not None:
             where.append("timestamp >= ?")
             params.append(_stored_time(query.start))

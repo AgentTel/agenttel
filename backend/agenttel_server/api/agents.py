@@ -538,7 +538,7 @@ async def _error_budget_agent_insights(agent: object) -> dict:
         raw_incidents = agent.memory.get("event_incidents", [])
         incident_correlations = raw_incidents[-10:] if isinstance(raw_incidents, list) else []
 
-    audit_entries = await audit_logger.list_entries(agent_id="error-budget-agent", limit=200)
+    audit_entries = await audit_logger.list_actions(agent_id="error-budget-agent", limit=200)
 
     result = {
         "agent": agent.info.model_dump(),

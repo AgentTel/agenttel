@@ -12,6 +12,9 @@ ActorKind = Literal["agent", "person"]
 # How an action ended, whatever status its writer used (platform/audit_facts.py).
 # skipped: the agent's policy is record-only, so it only recorded what it would have done.
 AuditOutcome = Literal["executed", "denied", "pending", "failed", "skipped"]
+# The outcome of an action only recorded: nothing happened, so readers that count what
+# agents did leave it out (AuditLogger.list_actions).
+RECORDED_ONLY_OUTCOME: AuditOutcome = "skipped"
 
 
 class AuditEntry(BaseModel):
@@ -47,6 +50,7 @@ class AuditQuery(BaseModel):
     actor_kind: ActorKind | None = None
     action_types: tuple[str, ...] = ()  # any of these (empty: any type)
     exclude_action_types: tuple[str, ...] = ()  # e.g. the routine ones
+    exclude_outcomes: tuple[AuditOutcome, ...] = ()  # e.g. the actions only recorded
     start: datetime | None = None  # inclusive
     end: datetime | None = None  # exclusive
 
