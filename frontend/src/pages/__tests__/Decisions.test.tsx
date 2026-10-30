@@ -3,7 +3,9 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
+import { Toaster } from 'sonner'
 import { api, type AgentInfo, type ApprovalInfo, type SloProposalInfo } from '../../api/client'
+import { WriteAccessProvider } from '@/ui/WriteAccess'
 import { Decisions } from '../Decisions'
 
 const decided = (over: Partial<SloProposalInfo>): SloProposalInfo => ({
@@ -23,21 +25,25 @@ const decided = (over: Partial<SloProposalInfo>): SloProposalInfo => ({
 })
 
 function setup({ pending = [] as SloProposalInfo[], all = [] as SloProposalInfo[], approvals = [] as ApprovalInfo[] } = {}) {
-  vi.spyOn(api, 'listProposalsByStatus').mockImplementation(async status => (status === 'pending' ? pending : all))
+  const list = vi.spyOn(api, 'listProposalsByStatus').mockImplementation(async status => (status === 'pending' ? pending : all))
   vi.spyOn(api, 'listApprovals').mockResolvedValue([])
   vi.spyOn(api, 'listDecidedApprovals').mockResolvedValue(approvals)
   vi.spyOn(api, 'listAgents').mockResolvedValue([
     { id: 'slo-agent', name: 'SLO Agent', status: 'running', last_run: null },
     { id: 'error-budget-agent', name: 'Error Budget Agent', status: 'running', last_run: null },
   ] as unknown as AgentInfo[])
+  return { list, restore: vi.spyOn(api, 'restoreProposal').mockResolvedValue(all[0]!) }
 }
 
-function renderPage(route = '/decisions') {
+function renderPage(route = '/decisions', role = 'operator') {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   return render(
     <QueryClientProvider client={qc}>
       <MemoryRouter initialEntries={[route]}>
-        <Decisions />
+        <WriteAccessProvider readOnlyDemo={false} role={role}>
+          <Decisions />
+          <Toaster />
+        </WriteAccessProvider>
       </MemoryRouter>
     </QueryClientProvider>,
   )
@@ -101,6 +107,69 @@ describe('Decisions page', () => {
     expect(rows[2]).toHaveTextContent("Won't propose again")
     expect(rows[3]).toHaveTextContent('97.89% succeed')
     expect(rows[3]).toHaveTextContent('Accepted')
+  })
+
+  it('says who decided each, and when, from decided_at', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-10-30T12:00:00Z'))
+    const calls = setup({
+      all: [
+        decided({ id: 'a', decided_by: 'sam', decided_at: '2026-10-30T09:15:00Z', updated_at: '2026-10-30T09:15:00Z', slo_id: 'slo-1' }),
+        // Re-checked since it was decided: updated_at moved, decided_at didn't
+        decided({ id: 'c', operation_name: 'GET /never', status: 'rejected', decided_by: 'admin', decided_at: '2026-10-23T10:00:00Z', updated_at: '2026-10-29T10:00:00Z' }),
+      ],
+    })
+    renderPage('/decisions?tab=history')
+    const rows = within(await screen.findByRole('list', { name: 'Decision history' })).getAllByRole('listitem')
+    // Clock times are local: match the shape, not the zone
+    expect(rows[0]).toHaveTextContent(/by sam · 2 h ago · \d\d:\d\d/)
+    // decided_at, not the later updated_at
+    expect(rows[1]).toHaveTextContent(/by admin · 23 Oct · \d\d:\d\d/)
+    expect(calls.list).toHaveBeenCalledWith('all', 200, 'decided_at')
+  })
+
+  it('opens the SLO an accept created, one link per SLO', async () => {
+    setup({
+      all: [
+        decided({ id: 'a', decided_at: '2026-10-22T16:05:00Z', slo_id: 'slo-a' }),
+        decided({ id: 'b', slo_type: 'latency', proposed_target: 643, decided_at: '2026-10-22T16:05:00Z', slo_id: 'slo-b' }),
+      ],
+    })
+    renderPage('/decisions?tab=history')
+    const row = within(await screen.findByRole('list', { name: 'Decision history' })).getByRole('listitem')
+    expect(within(row).getByRole('link', { name: 'Availability SLO' })).toHaveAttribute('href', '/slos/slo-a')
+    expect(within(row).getByRole('link', { name: 'Latency SLO' })).toHaveAttribute('href', '/slos/slo-b')
+  })
+
+  it('brings a snoozed proposal back, and allows a dismissed one again', async () => {
+    const calls = setup({
+      all: [
+        decided({ id: 's', status: 'snoozed', decided_at: '2026-10-24T09:12:00Z', snoozed_until: '2026-10-31T09:12:00Z' }),
+        decided({ id: 'r', operation_name: 'GET /never', status: 'rejected', decided_at: '2026-10-23T10:00:00Z' }),
+      ],
+    })
+    renderPage('/decisions?tab=history')
+    const list = await screen.findByRole('list', { name: 'Decision history' })
+    await userEvent.click(within(list).getByRole('button', { name: 'Bring back' }))
+    expect(await screen.findByText('Back in the queue: checkout · POST /checkout')).toBeInTheDocument()
+    await userEvent.click(within(list).getByRole('button', { name: 'Allow again' }))
+    expect(calls.restore.mock.calls.map(c => c[0])).toEqual(['s', 'r'])
+  })
+
+  it('says so when someone brought it back or accepted it first (409)', async () => {
+    const calls = setup({ all: [decided({ id: 's', status: 'snoozed', decided_at: '2026-10-24T09:12:00Z', snoozed_until: '2026-10-31T09:12:00Z' })] })
+    calls.restore.mockRejectedValue(new Error('Proposal is pending'))
+    renderPage('/decisions?tab=history')
+    await userEvent.click(await screen.findByRole('button', { name: 'Bring back' }))
+    expect(await screen.findByText('checkout · POST /checkout is already back in the queue, or accepted')).toBeInTheDocument()
+  })
+
+  it('explains Bring back to a viewer instead of acting', async () => {
+    const calls = setup({ all: [decided({ id: 's', status: 'snoozed', decided_at: '2026-10-24T09:12:00Z', snoozed_until: '2026-10-31T09:12:00Z' })] })
+    renderPage('/decisions?tab=history', 'viewer')
+    await userEvent.click(await screen.findByRole('button', { name: 'Bring back' }))
+    expect(screen.getByRole('status')).toHaveTextContent("Bring back isn't available. You have view-only access.")
+    expect(calls.restore).not.toHaveBeenCalled()
   })
 
   it('keeps the tab in the URL', async () => {

@@ -1,10 +1,12 @@
-import { useMemo } from 'react'
-import { useQuery } from '@tanstack/react-query'
+import { useMemo, useState, type ReactNode } from 'react'
+import { Link } from 'react-router-dom'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { api, type ApprovalInfo, type SloProposalInfo } from '../../api/client'
 import { formatWhen } from '../../lib/format'
 import { Banner } from '@/ui/Banner'
 import { Button } from '@/ui/Button'
 import { EmptyState } from '@/ui/EmptyState'
+import { toastDone, toastFailed } from '@/ui/toast'
 import { opLabel, targetsPhrase } from './useDecisionActions'
 import { useAgentNames } from './useDecisionQueue'
 
@@ -15,16 +17,23 @@ interface Row {
   detail: string
   outcome: string
   by?: string | null
+  /** The proposals this row decided together, for Bring back and Open SLO. */
+  proposals?: SloProposalInfo[]
 }
 
 const ROWS = 50
+const TYPE_NAME: Record<string, string> = { availability: 'Availability', latency: 'Latency' }
+
+/** When it was decided; older proposals, decided before the API kept it, by their last change. */
+const decidedAt = (p: SloProposalInfo) => p.decided_at ?? p.updated_at ?? null
 
 /** One row per card decision: the proposals one Accept, snooze or dismiss decided together. */
-function proposalRows(proposals: SloProposalInfo[]): Row[] {
+function proposalRows(proposals: SloProposalInfo[], agentName: (id: string) => string): Row[] {
   const groups = new Map<string, SloProposalInfo[]>()
   for (const p of proposals) {
-    if (p.status === 'pending' || !p.updated_at) continue
-    const key = `${p.service_name}|${p.operation_name}|${p.status}|${p.updated_at.slice(0, 16)}`
+    const at = decidedAt(p)
+    if (p.status === 'pending' || !at) continue
+    const key = `${p.service_name}|${p.operation_name}|${p.status}|${p.decided_by ?? ''}|${at.slice(0, 16)}`
     groups.set(key, [...(groups.get(key) ?? []), p])
   }
   return [...groups.entries()].map(([key, ps]) => {
@@ -37,10 +46,13 @@ function proposalRows(proposals: SloProposalInfo[]): Row[] {
           : "Won't propose again"
     return {
       key,
-      at: first.updated_at!,
+      at: decidedAt(first)!,
       title: opLabel({ service: first.service_name, operation: first.operation_name }),
       detail: targetsPhrase(ps),
       outcome,
+      // "agent": the SLO agent's own re-check changed it, not a person
+      by: first.decided_by === 'agent' ? `the ${agentName(first.agent_id)}` : first.decided_by,
+      proposals: ps,
     }
   })
 }
@@ -68,12 +80,16 @@ function approvalRows(approvals: ApprovalInfo[], agentName: (id: string) => stri
 /** What people decided, newest first: accepted, snoozed and turned-down proposals, and agents' requests. */
 export function DecisionHistory() {
   const agentName = useAgentNames()
-  const proposals = useQuery({ queryKey: ['proposals', 'all'], queryFn: () => api.listProposalsByStatus('all', 200) })
+  const proposals = useQuery({
+    queryKey: ['proposals', 'all', 'decided_at'],
+    // Latest decisions first, so an old proposal decided today is in the first page
+    queryFn: () => api.listProposalsByStatus('all', 200, 'decided_at'),
+  })
   const approvals = useQuery({ queryKey: ['approvals', 'decided'], queryFn: api.listDecidedApprovals })
 
   const rows = useMemo(
     () =>
-      [...proposalRows(proposals.data ?? []), ...approvalRows(approvals.data ?? [], agentName)]
+      [...proposalRows(proposals.data ?? [], agentName), ...approvalRows(approvals.data ?? [], agentName)]
         .sort((a, b) => b.at.localeCompare(a.at))
         .slice(0, ROWS),
     [proposals.data, approvals.data, agentName],
@@ -100,7 +116,7 @@ export function DecisionHistory() {
   if (rows.length === 0) {
     return (
       <EmptyState title="No decisions yet">
-        What you accept, snooze or turn down here is listed with when you decided it.
+        What you accept, snooze or turn down here is listed with who decided it and when.
       </EmptyState>
     )
   }
@@ -114,7 +130,7 @@ export function DecisionHistory() {
         {rows.map(r => (
           <li
             key={r.key}
-            className="grid grid-cols-1 gap-x-4 gap-y-0.5 border-b border-line px-4 py-2.5 last:border-b-0 sm:grid-cols-[minmax(0,1fr)_220px]"
+            className="grid grid-cols-1 gap-x-4 gap-y-1 border-b border-line px-4 py-2.5 last:border-b-0 sm:grid-cols-[minmax(0,1fr)_220px_auto]"
           >
             <div className="min-w-0">
               <b className="block break-words text-[13px] font-medium text-text">{r.title}</b>
@@ -127,9 +143,54 @@ export function DecisionHistory() {
                 {formatWhen(r.at)}
               </span>
             </div>
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 sm:justify-end">{r.proposals && <RowActions proposals={r.proposals} />}</div>
           </li>
         ))}
       </ul>
     </div>
+  )
+}
+
+/** Open SLO for what an accept created; Bring back or Allow again for what wasn't accepted. */
+function RowActions({ proposals }: { proposals: SloProposalInfo[] }) {
+  const qc = useQueryClient()
+  const [busy, setBusy] = useState(false)
+  const first = proposals[0]!
+
+  if (first.status === 'approved') {
+    const made = proposals.filter((p): p is SloProposalInfo & { slo_id: string } => !!p.slo_id)
+    return (
+      <>
+        {made.map(p => (
+          <Link key={p.id} to={`/slos/${encodeURIComponent(p.slo_id)}`} className="text-[13px] text-accent-text hover:underline">
+            {made.length === 1 ? 'Open SLO' : `${TYPE_NAME[p.slo_type] ?? p.slo_type} SLO`}
+          </Link>
+        ))}
+      </>
+    )
+  }
+
+  const label: ReactNode = first.status === 'snoozed' ? 'Bring back' : 'Allow again'
+  const restore = async () => {
+    setBusy(true)
+    const results = await Promise.allSettled(proposals.map(p => api.restoreProposal(p.id)))
+    setBusy(false)
+    void qc.invalidateQueries({ queryKey: ['proposals'] })
+    void qc.invalidateQueries({ queryKey: ['audit'] })
+    const failed = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
+    const where = opLabel({ service: first.service_name, operation: first.operation_name })
+    if (!failed.length) {
+      toastDone(`Back in the queue: ${where}`, { detail: 'The agent re-checks it before you decide.' })
+    } else if (failed.every(f => f.reason instanceof Error && /^Proposal is (pending|approved)$/.test(f.reason.message))) {
+      // The API's 409: someone else brought it back, or it was accepted, first
+      toastFailed(`${where} is already back in the queue, or accepted`, 'Nothing changed here.')
+    } else {
+      toastFailed(`Couldn't bring back ${where}`, failed[0]!.reason instanceof Error ? failed[0]!.reason.message : undefined)
+    }
+  }
+  return (
+    <Button size="sm" write disabled={busy} onClick={() => void restore()}>
+      {label}
+    </Button>
   )
 }
