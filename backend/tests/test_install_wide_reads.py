@@ -94,3 +94,36 @@ async def test_the_platform_admin_can_read_the_install_wide_ingest_stats(
     resp = await client.get("/api/ingest/stats", headers=await as_role(Role.ADMIN))
     assert resp.status_code == 200
     assert "table_row_counts" in resp.json()["data"]["storage"]
+
+
+DIAGNOSTICS = "/api/diagnostics/ingestion"
+
+
+@pytest.mark.parametrize("role", [Role.VIEWER, Role.OPERATOR, Role.ADMIN])
+async def test_ingestion_diagnostics_give_a_tenants_user_their_own_numbers(
+    client: AsyncClient, as_role, isolated_test_tenant, role,
+):
+    from agenttel_server.platform.ingest_stats import ingest_stats
+
+    await ingest_stats.record_spans(count=7, errors=1, tenant_id=isolated_test_tenant)
+    await ingest_stats.record_spans(count=4242, tenant_id=f"{isolated_test_tenant}-other")
+
+    resp = await client.get(DIAGNOSTICS, headers=await as_role(role))
+    assert resp.status_code == 200, resp.text
+    data = resp.json()["data"]
+
+    assert set(data["storage"]) == {"backend"}
+    assert data["ingestion"]["spans"]["total"] == 7
+    assert data["ingestion"]["spans"]["errors"] == 1
+    assert not {"uptime_seconds", "redis_backed", "last_ingest_at"} & set(data["ingestion"])
+    assert "4242" not in resp.text
+
+
+async def test_ingestion_diagnostics_give_the_platform_admin_the_install(
+    client: AsyncClient, as_role, monkeypatch, isolated_test_tenant,
+):
+    monkeypatch.setattr(dependencies, "PLATFORM_TENANT", isolated_test_tenant)
+    data = (await client.get(DIAGNOSTICS, headers=await as_role(Role.ADMIN))).json()["data"]
+
+    assert "table_sizes" in data["storage"]
+    assert "uptime_seconds" in data["ingestion"]
