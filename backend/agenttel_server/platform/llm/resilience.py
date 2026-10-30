@@ -20,6 +20,7 @@ from agenttel_server.platform.llm.base import (
     LLMRefusalError,
     LLMResponse,
     redact_llm_key,
+    scrub_llm_error,
 )
 
 logger = logging.getLogger(__name__)
@@ -296,6 +297,9 @@ class ResilientLLMProvider(LLMProvider):
                 raise
 
             except Exception as exc:
+                # Whatever logs this error later, with its trace, sees no key.
+                scrub_llm_error(exc)
+
                 # 401 = bad API key — don't retry, fail immediately
                 if _is_auth_error(exc):
                     logger.error(
@@ -356,6 +360,7 @@ class ResilientLLMProvider(LLMProvider):
                 self._record_usage(self._fallback, elapsed_ms, response)
                 return response
             except Exception as fallback_exc:
+                scrub_llm_error(fallback_exc)
                 logger.error("Fallback LLM provider also failed: %s", redact_llm_key(str(fallback_exc)))
                 last_exception = fallback_exc
 

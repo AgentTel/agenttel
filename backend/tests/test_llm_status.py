@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import traceback
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
@@ -515,6 +516,19 @@ async def test_the_killswitch_and_every_retry_line_keep_the_key_out(client, inst
     status = (await client.get("/api/settings/llm")).json()["data"]
     assert _KEY not in str(status["llm_disabled_reason"])
     assert _KEY not in str(status["status"]["message"])
+
+
+async def test_no_trace_of_the_raised_error_holds_the_key(install_key):
+    """Agents log what the provider raises with exc_info in many places: the chain itself has to be clean."""
+    cause = _ProviderError(_ECHOED_BODY)
+    cause.__cause__ = ValueError(f"under it, {_KEY}")
+    provider = ResilientLLMProvider(_failing_provider(cause), config=_fast_config())
+    with pytest.raises(RuntimeError) as raised:
+        await provider.complete("s", "u")
+    trace = "".join(traceback.format_exception(raised.value))
+    assert raised.value.__cause__ is cause
+    assert "Incorrect API key provided" in trace
+    assert _KEY not in trace
 
 
 def test_an_agent_falling_back_logs_the_trace_without_the_key(install_key, caplog):

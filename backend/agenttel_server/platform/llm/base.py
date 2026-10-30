@@ -47,7 +47,7 @@ def llm_configured() -> bool:
 # shaped like one. A shorter configured key is a placeholder (Ollama takes "ollama").
 _KEY_SHAPED = re.compile(r"\bsk-[A-Za-z0-9_\-]{3,}")
 _SHORTEST_REAL_KEY = 8
-_MAX_CAUSES_LOGGED = 6
+_MAX_CAUSES_SCRUBBED = 6
 
 
 def redact_llm_key(text: str) -> str:
@@ -58,14 +58,14 @@ def redact_llm_key(text: str) -> str:
     return _KEY_SHAPED.sub("…", text)
 
 
-def _redacted_exception(exc: BaseException, depth: int = 0) -> BaseException:
-    """A copy of ``exc`` and its causes to log: the same trace, the type and message with no key in them."""
-    copy = Exception(redact_llm_key(f"{type(exc).__name__}: {exc}"))
-    copy.__traceback__ = exc.__traceback__
-    cause = exc.__cause__ or (None if exc.__suppress_context__ else exc.__context__)
-    if cause is not None and depth < _MAX_CAUSES_LOGGED:
-        copy.__cause__ = _redacted_exception(cause, depth + 1)
-    return copy
+def scrub_llm_error(exc: BaseException) -> None:
+    """Take any API key out of ``exc`` and what caused it, in place, so no trace printed later can show one."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen and len(seen) < _MAX_CAUSES_SCRUBBED:
+        seen.add(id(current))
+        current.args = tuple(redact_llm_key(arg) if isinstance(arg, str) else arg for arg in current.args)
+        current = current.__cause__ or current.__context__
 
 
 def log_llm_fallback(log: logging.Logger, message: str, exc: BaseException) -> None:
@@ -74,12 +74,13 @@ def log_llm_fallback(log: logging.Logger, message: str, exc: BaseException) -> N
     An LLM that is off (no key, the background scope switched off, or the
     killswitch, which logs once when it trips) is the agents' normal rules-only
     mode, so it logs at debug. Anything else is a real failure: a warning, whose
-    trace would print the provider's error it was caused by, so it goes redacted.
+    trace prints the provider's error it was caused by.
     """
     if isinstance(exc, LLMDisabledError):
         log.debug("%s: %s", message, exc, stacklevel=2)
     else:
-        log.warning("%s: %s", message, redact_llm_key(str(exc)), exc_info=_redacted_exception(exc), stacklevel=2)
+        scrub_llm_error(exc)
+        log.warning("%s: %s", message, redact_llm_key(str(exc)), exc_info=exc, stacklevel=2)
 
 
 @dataclass
