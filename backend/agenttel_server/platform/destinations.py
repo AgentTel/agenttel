@@ -20,8 +20,19 @@ doesn't resolve (``UNDELIVERABLE_MESSAGE``). A send retries both alike, so it ta
 long for either. Otherwise anyone who can save a channel could use the answers, or the
 time they take, to list the names on the install's internal DNS.
 
+Every lookup, email's too, has the same limit (``_LOOKUP_TIMEOUT_SECONDS``) and runs on a
+small pool of its own, so names that hang can't use up the threads the rest of the app
+runs on. While they hang, other channels' lookups wait in that pool and can run out of
+time, and the answer is then the one for a name that doesn't resolve.
+
+What this can't hide: the resolver's own cost. An unknown name usually takes longer to
+look up than a known one, and that difference can still be timed, by whoever can save a
+channel and press Test. This is accepted. Evening it out would mean every send waiting
+out the full limit.
+
 The install's own ``SMTP_HOST`` isn't checked (``install_mail_addresses``): the operator
-set it, and no tenant can change it. The connection to it stays pinned.
+set it, and no tenant can change it. The connection to it stays pinned. Only the
+install's own tenant sends through it (``dispatchers/email.py``).
 
 ``NOTIFY_ALLOWED_PRIVATE_DESTINATIONS`` lets one install post to its own services: a
 comma-separated list of host names (matched whole, ignoring case; whatever they
@@ -32,12 +43,14 @@ that can't be used is a warning at startup (``warn_about_unusable_allowlist``).
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import contextlib
 import ipaddress
 import logging
 import re
 import socket
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from time import monotonic
 from typing import Any
@@ -50,6 +63,7 @@ from agenttel_server.platform.channel_secrets import (
     DISPATCHER_DESTINATIONS,
     ChannelConfigError,
     readable_config,
+    trimmed,
 )
 
 logger = logging.getLogger(__name__)
@@ -64,12 +78,14 @@ NOT_ALLOWED_MESSAGE = "This destination isn't allowed"
 UNDELIVERABLE_MESSAGE = "Couldn't deliver to this destination"
 
 _LOOKUP_TIMEOUT_SECONDS = 5.0
+_LOOKUP_POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="channel-dns")
 _MIN_CONNECT_SECONDS = 0.1  # however little is left, a connection gets a try
 _URL_KEYS = frozenset({"url", "webhook_url", "endpoint"})
 _HOST_KEYS = frozenset({"host", "smtp_host"})
 # One part of an IPv4 address written as a number: decimal, octal (0177) or hex (0x7f).
 _NUMBER_PART = re.compile(r"0[xX][0-9a-fA-F]*|[0-9]+")
 _ALLOWLIST_HOST = re.compile(r"[a-z0-9._-]+")
+_HOST_TEXT = _ALLOWLIST_HOST  # what a DNS name or an IPv4 address is written with, once it is plain
 _IPV4_IN_IPV6 = ipaddress.ip_network("::ffff:0:0/96")
 # Longer than any address, with room for leading zeros. Python won't read a decimal over 4300 digits.
 _MAX_NUMBER_PART_LENGTH = 40
@@ -332,10 +348,22 @@ def install_mail_addresses(host: str) -> list[str]:
     return addresses
 
 
-async def _allowed_addresses(host: str) -> list[str]:
-    """``allowed_addresses`` off the event loop. ``OSError`` too when DNS takes too long."""
+def within_lookup_limit(lookup: Callable[[str], list[str]], host: str) -> list[str]:
+    """``lookup(host)`` from a worker thread, on the lookup pool, up to the limit. ``OSError`` too when DNS takes too long."""
+    future = _LOOKUP_POOL.submit(lookup, host)
     try:
-        return await asyncio.wait_for(asyncio.to_thread(allowed_addresses, host), _LOOKUP_TIMEOUT_SECONDS)
+        return future.result(_LOOKUP_TIMEOUT_SECONDS)
+    except concurrent.futures.TimeoutError as exc:
+        future.cancel()
+        raise OSError(f"no answer for {host}") from exc
+
+
+async def _allowed_addresses(host: str) -> list[str]:
+    """``allowed_addresses`` off the event loop, on the lookup pool, up to the limit. ``OSError`` too when DNS takes too long."""
+    try:
+        return await asyncio.wait_for(
+            asyncio.wrap_future(_LOOKUP_POOL.submit(allowed_addresses, host)), _LOOKUP_TIMEOUT_SECONDS,
+        )
     except asyncio.TimeoutError as exc:
         raise OSError(f"no answer for {host}") from exc
 
@@ -348,7 +376,7 @@ def _url_host(url: object) -> str:
     if not isinstance(url, str):
         raise DestinationRefusedError
     try:
-        parsed = httpx.URL(url)
+        parsed = httpx.URL(trimmed(url))
     except (httpx.InvalidURL, TypeError, UnicodeError) as exc:
         raise DestinationRefusedError from exc
     if parsed.scheme not in ("http", "https") or not parsed.raw_host:
@@ -368,11 +396,25 @@ async def check_url(url: object) -> None:
     await check_host(_url_host(url))
 
 
-def _check_saved_host(host: object) -> None:
-    """A save's check: the address or local name itself. A name goes untouched, and no DNS question is asked."""
+def _holds_only_host_text(name: str) -> bool:
+    """Whether a plain host is written with host characters alone: a name or IPv4 address, or an IPv6 address."""
+    if _HOST_TEXT.fullmatch(name) is not None:
+        return True
+    try:
+        ipaddress.IPv6Address(name)
+    except ValueError:
+        return False
+    return True
+
+
+def _check_saved_host(key: str, host: object) -> None:
+    """A save's check: only host characters, and not an internal address or local name. No DNS question is asked."""
     if not isinstance(host, str):
         raise DestinationRefusedError
-    _known_addresses(_plain_host(host))
+    name = _plain_host(host)
+    if not _holds_only_host_text(name):
+        raise ChannelConfigError(key, f"{key} must be a host name; put the port in smtp_port")
+    _known_addresses(name)
 
 
 def check_destinations(config: Mapping[str, Any], channel_type: str | None = None) -> None:
@@ -397,9 +439,9 @@ def check_destinations(config: Mapping[str, Any], channel_type: str | None = Non
                     host = _url_host(value)
                 except DestinationRefusedError:
                     raise ChannelConfigError(key, f"{key} must be an http:// or https:// URL") from None
-                _check_saved_host(host)
+                _known_addresses(_plain_host(host))
             elif name in _HOST_KEYS:
-                _check_saved_host(value)
+                _check_saved_host(key, value)
         except DestinationRefusedError as exc:
             raise DestinationNotAllowedError(key) from exc
 

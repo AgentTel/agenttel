@@ -14,7 +14,7 @@ from agenttel_server.platform.destinations import DestinationRefusedError
 logger = logging.getLogger(__name__)
 
 DeliveryProblem = Literal[
-    "no_target", "no_mail_server", "not_allowed", "refused_name", "unresolved_name",
+    "no_target", "no_mail_server", "bad_address", "not_allowed", "refused_name", "unresolved_name",
     "bad_config", "http", "timeout", "unreachable", "error",
 ]
 
@@ -22,7 +22,7 @@ DeliveryProblem = Literal[
 # A name refused for what it resolves to isn't here. It costs what a name that doesn't
 # resolve costs, so how long a send takes can't list the names on internal DNS. Each try
 # checks it again and connects to nothing refused.
-_NOT_RETRIED: frozenset[DeliveryProblem | None] = frozenset({"no_mail_server", "not_allowed"})
+_NOT_RETRIED: frozenset[DeliveryProblem | None] = frozenset({"no_mail_server", "bad_address", "not_allowed"})
 
 
 @dataclass(frozen=True)

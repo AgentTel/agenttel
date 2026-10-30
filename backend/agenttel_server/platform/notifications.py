@@ -20,6 +20,7 @@ from agenttel_server.platform.channel_secrets import (
     mask_config,
     readable_config,
     shown_host,
+    trimmed,
 )
 from agenttel_server.platform.destinations import NOT_ALLOWED_MESSAGE, UNDELIVERABLE_MESSAGE
 from agenttel_server.platform.dispatchers.base import DeliveryOutcome
@@ -30,6 +31,7 @@ from agenttel_server.platform.dispatchers.webhook import WebhookDispatcher
 logger = logging.getLogger(__name__)
 
 NO_MAIL_SERVER_MESSAGE = "No mail server is set for this channel"
+BAD_ADDRESS_MESSAGE = "This channel's address can't be used: save it again"
 
 
 class NotificationService:
@@ -59,6 +61,7 @@ class NotificationService:
         event_type: InboxEventType = "system",
         severity: InboxSeverity = "info",
         link: str = "",
+        once: bool = False,
     ) -> NotificationRecord:
         """Send a notification and persist the delivery record.
 
@@ -66,6 +69,11 @@ class NotificationService:
         Otherwise it is delivered in the app: recorded as ``in_app``, so it
         shows in the inbox (the bell) instead of being recorded as sent to a
         channel that doesn't exist.
+
+        ``once`` is for a message to a person rather than to whoever each channel
+        names: the first channel that delivers it is enough, so the record is sent
+        if any channel delivered it, and the person gets one copy. Otherwise any
+        channel failing marks the record failed.
 
         ``event_type``, ``severity`` and ``link`` are what the inbox shows.
         """
@@ -83,6 +91,9 @@ class NotificationService:
             # If *any* channel dispatch fails, mark the overall record as failed.
             for ch in matched:
                 outcome = await self._dispatch(ch, recipient, subject, body)
+                if outcome.delivered and once:
+                    status, error = "sent", None
+                    break
                 if not outcome.delivered:
                     status = "failed"
                     error = error or describe_test(ch, outcome)
@@ -205,7 +216,7 @@ def _shown_recipient(channel: NotificationChannel) -> str | None:
 
 def _shown_host(url: Any) -> str | None:
     """The part of a URL's host config_display shows (``hooks.slack.com``, ``example.com``), or None."""
-    return shown_host(url)
+    return shown_host(trimmed(url))
 
 
 def _target_name(channel: NotificationChannel) -> str:
@@ -226,6 +237,8 @@ def describe_test(channel: NotificationChannel, outcome: DeliveryOutcome) -> str
         return UNDELIVERABLE_MESSAGE
     if outcome.problem == "no_mail_server":
         return NO_MAIL_SERVER_MESSAGE
+    if outcome.problem == "bad_address":
+        return BAD_ADDRESS_MESSAGE
     target = _target_name(channel)
     if outcome.delivered:
         return f"Delivered to {target}"

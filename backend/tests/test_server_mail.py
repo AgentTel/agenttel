@@ -2,8 +2,8 @@
 
     a channel's own smtp_host ──▶ checked (never private), and the channel's own port, TLS and login
     the server's SMTP_HOST ─────▶ not checked: the operator set it. The server's port, TLS and login;
-                                  nothing a channel saves touches them
-    localhost:587 ──────────────▶ once the install allows localhost
+                                  nothing a channel saves touches them. The install's own tenant only
+    localhost:587 ──────────────▶ the install's own tenant, once the install allows localhost
     none of those ──────────────▶ "No mail server is set for this channel": no attempt, no retry
 
 The mail server here is real, on loopback.
@@ -25,7 +25,6 @@ from agenttel_server.auth.storage import auth_storage
 from agenttel_server.config import Settings, settings
 from agenttel_server.data.storage import storage
 from agenttel_server.models.notification import NotificationChannel
-from agenttel_server.platform import destinations
 from agenttel_server.platform.dispatchers import base as dispatchers_base
 from agenttel_server.platform.dispatchers import email as email_module
 from agenttel_server.platform.dispatchers.email import EmailDispatcher
@@ -46,40 +45,9 @@ def _channel(config: dict) -> NotificationChannel:
     return NotificationChannel(id="c1", channel_type="email", config=config)
 
 
-@pytest.fixture
-def no_mail_settings(monkeypatch):
-    """Whatever the machine running the tests has set."""
-    for name, value in (("smtp_host", ""), ("smtp_port", 587), ("smtp_user", ""), ("smtp_password", ""),
-                        ("smtp_use_tls", True), ("smtp_from", "")):
-        monkeypatch.setattr(settings, name, value)
-
-
-@pytest.fixture
-def answers(monkeypatch):
-    table: dict[str, list[str]] = {}
-
-    def lookup(host: str) -> list[str]:
-        if host not in table:
-            raise socket.gaierror(socket.EAI_NONAME, "no such name")
-        return table[host]
-
-    monkeypatch.setattr(destinations, "_lookup", lookup)
-    return table
-
-
-@pytest.fixture
-def relay(tmp_path, no_mail_settings, monkeypatch, answers):
-    """A mail server at relay.test with a certificate for that name, set as the server's own, without TLS or a login."""
-    cert, key = _certificate(tmp_path, "relay.test")
-    server = _FakeSmtp(cert, key)
-    server.start()
-    server.cert = cert
-    answers["relay.test"] = ["127.0.0.1"]
-    monkeypatch.setattr(settings, "smtp_host", "relay.test")
-    monkeypatch.setattr(settings, "smtp_port", server.port)
-    monkeypatch.setattr(settings, "smtp_use_tls", False)
-    yield server
-    server.stop()
+@pytest.fixture(autouse=True)
+def _this_tests_tenant_is_the_installs(install_tenant):
+    """Only the install's own tenant uses the server's mail settings: test_server_mail_tenants.py has the rest."""
 
 
 @pytest.fixture

@@ -3,15 +3,22 @@
 Which mail server, in this order:
 
     the channel's own smtp_host ──▶ checked; the channel's port, TLS, login and sender
-    the server's SMTP_HOST ───────▶ not checked (the operator set it); the server's port,
-                                    TLS, login and sender. Nothing a channel saves touches
-                                    them: it could send the operator's login in clear, or
-                                    mail as anyone through the operator's relay
-    localhost:587 ────────────────▶ once the install allows localhost; the channel's settings
+    the server's SMTP_HOST ───────▶ the install's own tenant only. Not checked (the operator
+                                    set it); the server's port, TLS, login and sender. Nothing
+                                    a channel saves touches them: it could send the operator's
+                                    login in clear, or mail as anyone through the operator's relay
+    localhost:587 ────────────────▶ the install's own tenant, once the install allows
+                                    localhost; the channel's settings
     none of those ────────────────▶ "No mail server is set for this channel": no attempt, no retry
 
+Any other tenant, and a send with no tenant in context, gets the last line unless its
+channel has an smtp_host of its own: otherwise any tenant's admin could mail any address
+through the operator's relay, with their own text in a service name. Addresses are a
+tenant's to choose, so filtering them can't close that.
+
 Who it goes to: the address the caller named (a digest, a Test), or the channel's own
-when the caller named a role (agents send to "ops-team").
+when the caller named a role (agents send to "ops-team"). Every address is checked here
+too, since older rows exist: one that isn't plain isn't sent to.
 """
 
 from __future__ import annotations
@@ -28,11 +35,20 @@ from typing import Any
 
 from agenttel_server.config import settings
 from agenttel_server.models.notification import NotificationChannel
-from agenttel_server.platform.channel_secrets import EMAIL_RECIPIENT_KEYS, uses_tls, verifies_tls
+from agenttel_server.platform.channel_secrets import (
+    EMAIL_RECIPIENT_KEYS,
+    email_addresses,
+    is_plain_address,
+    trimmed,
+    uses_tls,
+    verifies_tls,
+)
+from agenttel_server.platform.context import is_install_tenant
 from agenttel_server.platform.destinations import (
     DestinationRefusedError,
     allowed_addresses,
     install_mail_addresses,
+    within_lookup_limit,
 )
 from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOutcome, refused
 
@@ -94,7 +110,7 @@ class _MailServer:
 def _install_mail_server(host: str) -> _MailServer:
     """The server's own mail server. Blocks on DNS. Raises ``_NotSendingError``."""
     try:
-        addresses = install_mail_addresses(host)
+        addresses = within_lookup_limit(install_mail_addresses, host)
     except (OSError, DestinationRefusedError):
         logger.warning("The server's mail server didn't resolve; not sending")
         raise _NotSendingError(DeliveryOutcome(delivered=False, problem="unresolved_name")) from None
@@ -110,21 +126,23 @@ def _mail_server(channel: NotificationChannel) -> _MailServer:
     """Who to connect to, in the order at the top of this file. Blocks on DNS. Raises ``_NotSendingError``.
 
     A missing, null or empty mail server is the server's, or localhost:587, as the
-    channel edit check assumes. An install can allow that; otherwise nobody chose a
-    mail server, and that is what the channel is told, rather than that its destination
-    is refused.
+    channel edit check assumes, for the install's own tenant. An install can allow
+    that; otherwise nobody chose a mail server, and that is what the channel is told,
+    rather than that its destination is refused. Reads the tenant from context: the
+    caller's thread has to carry it (``asyncio.to_thread`` does, ``run_in_executor`` doesn't).
     """
     config = channel.config
-    own = config.get("smtp_host")
-    if isinstance(own, str):
-        own = own.strip()
+    own = trimmed(config.get("smtp_host"))
+    if not own and not is_install_tenant():
+        logger.warning("Email channel %s: no mail server is set for this tenant; not sending", channel.id)
+        raise _NotSendingError(DeliveryOutcome(delivered=False, problem="no_mail_server"))
     if not own and settings.smtp_host.strip():
         return _install_mail_server(settings.smtp_host.strip())
     host = own or "localhost"
     try:
         if not isinstance(host, str):
             raise DestinationRefusedError
-        return _MailServer(host, config.get("smtp_port") or 587, allowed_addresses(host), config)
+        return _MailServer(host, config.get("smtp_port") or 587, within_lookup_limit(allowed_addresses, host), config)
     except DestinationRefusedError as exc:
         if not own:
             logger.warning("Email channel %s: no mail server is set; not sending", channel.id)
@@ -136,14 +154,14 @@ def _mail_server(channel: NotificationChannel) -> _MailServer:
         raise _NotSendingError(DeliveryOutcome(delivered=False, problem="unresolved_name")) from None
 
 
-def _to_addresses(channel: NotificationChannel, recipient: str) -> list[str]:
-    """Who this email goes to: the address the caller named, or the channel's own when it named a role."""
+def _named_addresses(channel: NotificationChannel, recipient: str) -> list[Any]:
+    """Who this email is for, unchecked: the address the caller named, or the channel's own when it named a role."""
     if "@" in recipient:
-        return [recipient]
+        return email_addresses(recipient)
     for key in EMAIL_RECIPIENT_KEYS:
         value = channel.config.get(key)
         if value:
-            return [str(one) for one in (value if isinstance(value, (list, tuple)) else [value]) if one]
+            return email_addresses(value)
     return []
 
 
@@ -177,10 +195,8 @@ class EmailDispatcher(BaseDispatcher):
         subject: str,
         body: str,
     ) -> DeliveryOutcome:
-        loop = asyncio.get_event_loop()
-        return await loop.run_in_executor(
-            None, self._send_sync, channel, recipient, subject, body
-        )
+        # to_thread, which carries the context across: _mail_server reads the tenant there.
+        return await asyncio.to_thread(self._send_sync, channel, recipient, subject, body)
 
     def _send_sync(
         self,
@@ -193,10 +209,15 @@ class EmailDispatcher(BaseDispatcher):
             mail = _mail_server(channel)
         except _NotSendingError as stopped:
             return stopped.outcome
-        to_addresses = _to_addresses(channel, recipient)
-        if not to_addresses:
+        named = _named_addresses(channel, recipient)
+        if not named:
             logger.warning("Email channel %s has no address saved; not sending", channel.id)
             return DeliveryOutcome(delivered=False, problem="no_target")
+        to_addresses = list(dict.fromkeys(one for one in named if is_plain_address(one)))
+        if len(to_addresses) < len(set(map(str, named))):
+            logger.warning("Email channel %s: leaving out an address that isn't one plain address", channel.id)
+        if not to_addresses:
+            return DeliveryOutcome(delivered=False, problem="bad_address")
 
         config = mail.config
         msg = MIMEText(body)

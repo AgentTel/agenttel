@@ -595,7 +595,7 @@ async def test_email_with_no_mail_server_says_so_and_tries_nothing(config):
 
 
 @pytest.mark.parametrize("allowlist", ["localhost", "127.0.0.0/8"])
-async def test_email_with_no_mail_server_uses_localhost_when_the_install_allows_it(allow, allowlist):
+async def test_email_with_no_mail_server_uses_localhost_when_the_install_allows_it(allow, allowlist, install_tenant):
     allow(allowlist)
     smtp = MagicMock()
     with patch.object(email_module, "PinnedSMTP", smtp):

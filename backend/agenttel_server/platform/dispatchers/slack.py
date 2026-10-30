@@ -7,7 +7,7 @@ import logging
 import httpx
 
 from agenttel_server.models.notification import NotificationChannel
-from agenttel_server.platform.channel_secrets import readable_config
+from agenttel_server.platform.channel_secrets import readable_config, trimmed
 from agenttel_server.platform.destinations import (
     DestinationRefusedError,
     check_url,
@@ -23,7 +23,7 @@ class SlackDispatcher(BaseDispatcher):
 
     async def refusal(self, channel: NotificationChannel) -> DeliveryOutcome | None:
         # Only webhook_url: a Slack channel saved with url (as Settings did) reads it as webhook_url.
-        webhook_url = readable_config(channel.config, "slack").get("webhook_url")
+        webhook_url = trimmed(readable_config(channel.config, "slack").get("webhook_url"))
         if not webhook_url:
             logger.error(
                 "Slack channel %s missing 'webhook_url' in config", channel.id
@@ -58,7 +58,7 @@ class SlackDispatcher(BaseDispatcher):
         stopped = await self.refusal(channel)
         if stopped is not None:
             return stopped
-        webhook_url = readable_config(channel.config, "slack")["webhook_url"]
+        webhook_url = trimmed(readable_config(channel.config, "slack")["webhook_url"])
 
         payload: dict = {"text": f"*{subject}*\n{body}"}
         if recipient:  # else the webhook's own channel

@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 import httpx
 
 from agenttel_server.models.notification import NotificationChannel
-from agenttel_server.platform.channel_secrets import InvalidHeadersError, sendable_headers
+from agenttel_server.platform.channel_secrets import InvalidHeadersError, sendable_headers, trimmed
 from agenttel_server.platform.destinations import (
     DestinationRefusedError,
     check_url,
@@ -27,7 +27,7 @@ class WebhookDispatcher(BaseDispatcher):
 
     async def refusal(self, channel: NotificationChannel) -> DeliveryOutcome | None:
         config = channel.config
-        url = config.get("url")
+        url = trimmed(config.get("url"))
         if not url:
             logger.error(
                 "Webhook channel %s missing 'url' in config", channel.id
@@ -69,7 +69,7 @@ class WebhookDispatcher(BaseDispatcher):
             return stopped
 
         config = channel.config
-        url = config["url"]
+        url = trimmed(config["url"])  # a row saved before saves were trimmed can hold a space
         # Never a Host or other routing header from config: httpx sets Host from the url.
         headers = sendable_headers(config.get("headers"))
 

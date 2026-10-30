@@ -128,6 +128,11 @@ _TRIMMED_KEYS = frozenset({"url", "webhook_url", "smtp_host"})
 # Where an email channel keeps who it mails, in the order they are read. ``address`` is
 # what the Settings form saves; the other channel form saves ``to`` or ``recipients``.
 EMAIL_RECIPIENT_KEYS = ("recipients", "to", "address")
+# One address, as it goes on an SMTP RCPT line: no name, no list, no ESMTP parameters, no
+# control character or line break. ASCII: smtplib can't send anything else without SMTPUTF8.
+_PLAIN_ADDRESS = re.compile(r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]+@[A-Za-z0-9._-]+")
+_MAX_ADDRESS_LENGTH = 254  # RFC 5321
+_ADDRESS_SEPARATORS = re.compile(r"[,;]")
 
 # The largest config a channel can save, on create and edit.
 MAX_CONFIG_BYTES = 64 * 1024  # serialized as JSON
@@ -661,24 +666,70 @@ def _slack_webhook_url(config: dict[str, Any], channel_type: str | None, *, save
     }
 
 
+def trimmed(value: Any) -> Any:
+    """A destination as it is used: text without the space or line break a paste left around it. A row saved before saves were trimmed can hold one."""
+    return value.strip() if isinstance(value, str) else value
+
+
 def _trimmed_destinations(config: dict[str, Any]) -> dict[str, Any]:
     """``config`` with what is pasted into a form trimmed: ``url``, ``webhook_url`` and ``smtp_host``."""
     return {
-        key: value.strip() if isinstance(value, str) and key.lower() in _TRIMMED_KEYS else value
+        key: trimmed(value) if key.lower() in _TRIMMED_KEYS else value
         for key, value in config.items()
     }
 
 
+def is_plain_address(value: object) -> bool:
+    """Whether ``value`` is text holding one plain email address and nothing else, on any Python: see ``_PLAIN_ADDRESS``."""
+    return isinstance(value, str) and len(value) <= _MAX_ADDRESS_LENGTH and _PLAIN_ADDRESS.fullmatch(value) is not None
+
+
+def email_addresses(value: Any) -> list[Any]:
+    """What a recipient field names, one entry per address: text split at commas and semicolons, a list flattened.
+
+    Spaces around an address are dropped and empty entries left out. Anything else
+    stays as it is, for ``is_plain_address`` to refuse.
+    """
+    addresses: list[Any] = []
+    for item in value if isinstance(value, (list, tuple)) else [value]:
+        if isinstance(item, str):
+            addresses.extend(part.strip(" ") for part in _ADDRESS_SEPARATORS.split(item) if part.strip(" "))
+        else:
+            addresses.append(item)
+    return addresses
+
+
+def _checked_recipients(config: dict[str, Any], channel_type: str | None) -> dict[str, Any]:
+    """An email channel's recipient fields as they are saved: text naming several addresses becomes a list. Refuses what isn't plain."""
+    if channel_type != "email":
+        return config
+    checked = dict(config)
+    for key in EMAIL_RECIPIENT_KEYS:
+        value = config.get(key)
+        if value is None or value == "":
+            continue
+        addresses = email_addresses(value)
+        if not all(is_plain_address(address) for address in addresses):
+            raise ChannelConfigError(key, f"{key} must be one plain email address or a list of them, like team@example.com")
+        if isinstance(value, str) and len(addresses) <= 1:
+            checked[key] = addresses[0] if addresses else ""
+        else:
+            checked[key] = addresses
+    return checked
+
+
 def normalize_config(config: dict[str, Any], channel_type: str | None = None) -> dict[str, Any]:
-    """``config`` as it is saved: only plain field names, every headers key as a map, Slack's ``url`` as ``webhook_url``, a pasted destination trimmed.
+    """``config`` as it is saved: only plain field names, every headers key as a map, Slack's ``url`` as ``webhook_url``, a pasted destination trimmed, an email channel's recipients split.
 
     Used on every write. Raises ``InvalidHeadersError`` for headers that can't
     be read or that pick where the request lands, and ``ChannelConfigError``
-    for another key or a Slack config with both ``url`` and ``webhook_url``.
+    for another key, a Slack config with both ``url`` and ``webhook_url``, or a
+    recipient that isn't one plain address.
     """
     _check_field_names(config, ())
     config = _trimmed_destinations(config)
     config = _slack_webhook_url(config, channel_type, saved=False)
+    config = _checked_recipients(config, channel_type)
     return {
         key: normalize_headers(value, key) if is_headers_key(key) else value
         for key, value in config.items()

@@ -37,6 +37,7 @@ from agenttel_server.platform.channel_secrets import (
     mask_config,
     new_config,
 )
+from agenttel_server.platform.context import is_install_tenant
 from agenttel_server.platform.destinations import check_destinations
 
 logger = logging.getLogger(__name__)
@@ -345,12 +346,12 @@ async def test_channel(channel_id: str, user: UserResponse = Depends(channel_adm
     "/capabilities",
     summary="What this install can send",
     description="``email_available`` is true when the server has a mail server of its own "
-    "(``SMTP_HOST``), so a screen can offer email. False in a read-only demo. It says nothing "
-    "about the mail server itself.",
+    "(``SMTP_HOST``) and the caller is in the install's own tenant, the only one it serves, so a "
+    "screen can offer email. False in a read-only demo. It says nothing about the mail server itself.",
     response_model=dict,
 )
 async def get_capabilities(_user: UserResponse = Depends(get_current_user)) -> dict:
-    email_available = bool(settings.smtp_host.strip()) and not settings.read_only_demo
+    email_available = bool(settings.smtp_host.strip()) and is_install_tenant() and not settings.read_only_demo
     return {"data": {"email_available": email_available}, "error": None}
 
 
