@@ -351,9 +351,10 @@ class CustomAgent(BaseAgent):
         for v in violations:
             rule_key = f"{v['rule_name']}::{v['service']}::{v['operation']}"
             cooldown = timedelta(minutes=int(v.get("cooldown_minutes", 5)))
-            # Under record-only a cooldown of its own: an alert only recorded didn't fire.
+            # Under record-only a cooldown of its own: an alert only recorded didn't fire
+            # (it still waits out the cooldown of one that really did).
             cooldown_key = self.cadence_key(rule_key)
-            last_fired = self._last_fired.get(cooldown_key)
+            last_fired = self.cadence_stamp(rule_key, self._last_fired)
 
             if last_fired is not None and (now - last_fired) < cooldown:
                 logger.debug(

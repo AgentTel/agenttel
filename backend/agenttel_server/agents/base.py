@@ -7,6 +7,7 @@ import json
 import logging
 from abc import ABC, abstractmethod
 from collections import deque
+from collections.abc import Mapping
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, ClassVar
@@ -37,6 +38,32 @@ WOULD_HAVE_PREFIX = "would_have:"
 _saved_config_for_request: ContextVar[tuple[str, AgentConfig] | None] = ContextVar(
     "saved_config_for_request", default=None,
 )
+
+
+def _stamp_time(stamp: object) -> datetime | None:
+    """When a cadence stamp was made: an ISO time, a datetime, or a dict with "at"."""
+    if isinstance(stamp, Mapping):
+        stamp = stamp.get("at")
+    if isinstance(stamp, str) and stamp:
+        try:
+            stamp = datetime.fromisoformat(stamp)
+        except ValueError:
+            return None
+    if not isinstance(stamp, datetime):
+        return None
+    return stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=timezone.utc)
+
+
+def _later_stamp(real: object, would_have: object) -> object:
+    """The more recent of two cadence stamps (either may be missing)."""
+    if not would_have:
+        return real
+    if not real:
+        return would_have
+    real_at, would_have_at = _stamp_time(real), _stamp_time(would_have)
+    if real_at is None or would_have_at is None:
+        return would_have if real_at is None else real
+    return would_have if would_have_at >= real_at else real
 
 
 class BaseAgent(ABC):
@@ -217,12 +244,27 @@ class BaseAgent(ABC):
         return self.config.policy == AgentPolicy.RECORD_ONLY.value
 
     def cadence_key(self, key: str) -> str:
-        """The memory key a decision uses to space out repeats (e.g. one alert per window).
+        """The memory key a decision stamps to space out repeats (e.g. one alert per window).
 
         Under record-only it's a key of its own: an action only recorded must not hold
         back the real one once the policy changes, nor count as having happened.
         """
         return f"{WOULD_HAVE_PREFIX}{key}" if self.records_only_for_tenant else key
+
+    def cadence_stamp(self, key: str, stamps: Mapping[str, object] | None = None) -> object:
+        """The stamp a decision reads to space out repeats of ``key`` (from the agent's
+        memory, or ``stamps``).
+
+        Under a policy that acts, only the real stamp: a "would have" never holds back
+        the real action. Under record-only, the more recent of the real stamp and the
+        "would have" one, so the record keeps the real cadence across the switch (a
+        warning sent just before isn't recorded again as one it would have raised).
+        """
+        store = stamps if stamps is not None else self.memory  # type: ignore[attr-defined]
+        real = store.get(key)
+        if not self.records_only_for_tenant:
+            return real
+        return _later_stamp(real, store.get(f"{WOULD_HAVE_PREFIX}{key}"))
 
     async def act_for_person(self, action: AgentAction) -> AgentAction:
         """Hand a person's request to the agent (e.g. asking to override a freeze).

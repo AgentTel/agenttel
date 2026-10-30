@@ -763,8 +763,9 @@ class SloAgent(BaseAgent):
             burn_rate = float(budget.get("burn_rate", 0))
 
             alert = triggered[0]  # Highest severity
-            dedup_key = self.cadence_key(f"alert_fired_{slo_id}_{alert['severity']}")
-            last_fired = self.memory.get(dedup_key)
+            stamp = f"alert_fired_{slo_id}_{alert['severity']}"
+            dedup_key = self.cadence_key(stamp)
+            last_fired = self.cadence_stamp(stamp)
             if last_fired:
                 try:
                     last_time = datetime.fromisoformat(str(last_fired))
@@ -842,8 +843,9 @@ class SloAgent(BaseAgent):
             if not existing:
                 continue
 
-            dedup_key = self.cadence_key(f"recommended_{existing.id}_{shift['metric']}_{shift['direction']}")
-            last_made = self.memory.get(dedup_key)
+            stamp = f"recommended_{existing.id}_{shift['metric']}_{shift['direction']}"
+            dedup_key = self.cadence_key(stamp)
+            last_made = self.cadence_stamp(stamp)
             if last_made:
                 try:
                     if now - datetime.fromisoformat(str(last_made)) < repeat:
