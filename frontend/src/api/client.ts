@@ -1487,13 +1487,14 @@ export interface AuthStatus {
 // Team
 export type TeamRole = 'admin' | 'operator' | 'viewer'
 
+/** A user of the caller's tenant. Only an admin gets `tenant_id` and `created_at`. */
 export interface TeamUser {
   id: string
   username: string
   email: string
   role: TeamRole
-  tenant_id: string
-  created_at: string
+  tenant_id?: string
+  created_at?: string
   is_active: boolean
 }
 
