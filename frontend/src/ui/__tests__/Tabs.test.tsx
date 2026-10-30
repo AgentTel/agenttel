@@ -46,6 +46,22 @@ describe('Tabs', () => {
     expect(screen.getByTestId('search')).toHaveTextContent('?from=now-1h')
   })
 
+  it('opens on a default tab of the page\'s choosing, which leaves the URL clean', async () => {
+    render(
+      <MemoryRouter initialEntries={['/']}>
+        <Tabs tabs={TABS} label="Service sections" defaultTab="slos">
+          {active => <p>panel {active}</p>}
+        </Tabs>
+        <Search />
+      </MemoryRouter>,
+    )
+    expect(screen.getByRole('tab', { name: /SLOs/ })).toHaveAttribute('aria-selected', 'true')
+    await userEvent.click(screen.getByRole('tab', { name: 'Overview' }))
+    expect(screen.getByTestId('search')).toHaveTextContent('?tab=overview')
+    await userEvent.click(screen.getByRole('tab', { name: /SLOs/ }))
+    expect(screen.getByTestId('search')).toHaveTextContent(/^$/)
+  })
+
   it('moves with the arrow keys, Home and End, with one tab stop', async () => {
     renderAt('/')
     const tabs = screen.getAllByRole('tab')

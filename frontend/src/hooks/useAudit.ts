@@ -9,6 +9,25 @@ export function useAudit(agentId?: string, options?: { refetchInterval?: number 
   })
 }
 
+/** An agent's newest action worth reading (routine reports left out), for its card on Home. */
+export function useLatestAgentAction(agentId: string) {
+  const query = useQuery({
+    queryKey: ['audit', 'latest', agentId],
+    queryFn: () => api.listAuditPage({ agent: agentId, limit: 1 }),
+    refetchInterval: 60_000,
+  })
+  return query.data?.data[0] ?? null
+}
+
+/** The changelog: the newest actions worth reading, by agents and people. */
+export function useRecentActions(limit = 20) {
+  return useQuery({
+    queryKey: ['audit', 'recent', limit],
+    queryFn: () => api.listAuditPage({ limit }),
+    refetchInterval: 60_000,
+  })
+}
+
 /**
  * The audit log a page at a time, newest first: each page asks for the one after the last.
  * It refreshes only while one page is loaded: a refetch re-reads every loaded page, and

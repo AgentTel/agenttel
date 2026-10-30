@@ -19,6 +19,7 @@ import {
   relativeOffset,
   resolveRange,
   toParam,
+  type PagePreset,
 } from '@/lib/time-range'
 
 /**
@@ -53,7 +54,9 @@ interface Shared {
   defaultFrom: string
   /** The clock every range is resolved against, so all of them agree. */
   now: number
-  register: (id: string, from: string) => void
+  /** The mounted page's own presets for the time control, or null for the usual ones. */
+  presets: readonly PagePreset[] | null
+  register: (id: string, from: string, presets?: readonly PagePreset[]) => void
   unregister: (id: string) => void
 }
 
@@ -61,8 +64,9 @@ const TimeRangeContext = createContext<Shared | null>(null)
 
 export function TimeRangeProvider({ children }: { children: ReactNode }) {
   const [params] = useSearchParams()
-  const [defaults, setDefaults] = useState<{ id: string; from: string }[]>([])
+  const [defaults, setDefaults] = useState<{ id: string; from: string; presets?: readonly PagePreset[] }[]>([])
   const defaultFrom = defaults[defaults.length - 1]?.from ?? DEFAULT_FROM
+  const presets = defaults[defaults.length - 1]?.presets ?? null
 
   // A new range reads the clock afresh, so it never starts up to 30 s stale
   const key = `${params.get('from')}|${params.get('to')}|${defaultFrom}`
@@ -78,16 +82,16 @@ export function TimeRangeProvider({ children }: { children: ReactNode }) {
     return () => clearInterval(id)
   }, [live])
 
-  const register = useCallback((id: string, from: string) => {
-    setDefaults(ds => [...ds.filter(d => d.id !== id), { id, from }])
+  const register = useCallback((id: string, from: string, presets?: readonly PagePreset[]) => {
+    setDefaults(ds => [...ds.filter(d => d.id !== id), { id, from, presets }])
   }, [])
   const unregister = useCallback((id: string) => {
     setDefaults(ds => ds.filter(d => d.id !== id))
   }, [])
 
   const shared = useMemo<Shared>(
-    () => ({ defaultFrom, now: clock.at, register, unregister }),
-    [defaultFrom, clock.at, register, unregister],
+    () => ({ defaultFrom, now: clock.at, presets, register, unregister }),
+    [defaultFrom, clock.at, presets, register, unregister],
   )
   return <TimeRangeContext.Provider value={shared}>{children}</TimeRangeContext.Provider>
 }
@@ -156,23 +160,30 @@ export function useTimeRange(): TimeRangeValue {
   return useRange(shared?.defaultFrom ?? DEFAULT_FROM, shared?.now ?? mountedAt)
 }
 
+/** The mounted page's own presets for the time control (a stable array), or null for the usual ones. */
+export function usePagePresets(): readonly PagePreset[] | null {
+  return useContext(TimeRangeContext)?.presets ?? null
+}
+
 /**
  * Declares this page's range when the URL names none: an SLO page opens at its
  * 30-day window. The top bar's control follows it while the page is mounted. Returns
  * the range resolved with that default straight away, so the page's own first fetch
  * asks for the right window; hooks below the page pick the default up on the next render.
+ * `presets` (a module constant, so it's stable) replaces the control's usual list.
  */
-export function useTimeRangeDefault(from: string): TimeRangeValue {
+export function useTimeRangeDefault(from: string, options: { presets?: readonly PagePreset[] } = {}): TimeRangeValue {
   const shared = useContext(TimeRangeContext)
   const id = useId()
   const register = shared?.register
   const unregister = shared?.unregister
+  const { presets } = options
   // Before paint, so the control never flashes the app default
   useLayoutEffect(() => {
     if (!register || !unregister) return
-    register(id, from)
+    register(id, from, presets)
     return () => unregister(id)
-  }, [register, unregister, id, from])
+  }, [register, unregister, id, from, presets])
   const [mountedAt] = useState(Date.now)
   return useRange(from, shared?.now ?? mountedAt)
 }

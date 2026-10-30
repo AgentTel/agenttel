@@ -7,8 +7,8 @@ const ErrorBudgetAgentDetail = lazy(() =>
   import('../../pages/ErrorBudgetAgentDetail').then(m => ({ default: m.ErrorBudgetAgentDetail })),
 )
 
-function ErrorBudgetHomeCard({ agent, slos, budgets, sparklineData }: HomeAgentCardProps) {
-  return <ErrorBudgetAgentCard agent={agent} slos={slos} budgets={budgets} sparklineData={sparklineData} />
+function ErrorBudgetHomeCard({ agent }: HomeAgentCardProps) {
+  return <ErrorBudgetAgentCard agent={agent} />
 }
 
 export const errorBudgetExtension: Partial<Extensions> = {
@@ -18,7 +18,7 @@ export const errorBudgetExtension: Partial<Extensions> = {
     icon: BarChart3, order: 40,
     description: 'Tracks error budgets and recommends burn-rate policies',
     learningText: 'Computing error budgets...',
-    policy: { label: 'Rollback Deployment', description: 'Roll back to previous deployment version' },
+    policy: { label: 'Error Budget agent', description: 'Records deploy freezes and raises budget warnings.' },
     coverageKey: 'error_budget',
   }],
   agentPages: { 'error-budget-agent': ErrorBudgetAgentDetail },

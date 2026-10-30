@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from unittest.mock import ANY
 
 import pytest
 
@@ -16,6 +17,7 @@ from agenttel_server.auth.storage import auth_storage
 from agenttel_server.cli import reset_password
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
+from agenttel_server.main import app
 
 
 @pytest.fixture
@@ -45,7 +47,10 @@ async def test_signup_is_off_by_default(client, auth_on):
     assert Settings_default("signup_enabled") is False
     assert (await client.post("/api/auth/signup", json={})).status_code == 403  # before validation
     status = (await client.get("/api/auth/status")).json()["data"]
-    assert status == {"auth_enabled": True, "signup_enabled": False, "read_only_demo": False, "quickstart_url": None}
+    assert status == {
+        "auth_enabled": True, "signup_enabled": False, "read_only_demo": False, "quickstart_url": None,
+        "first_run": ANY,
+    }
 
 
 async def test_signup_works_when_turned_on(client, auth_on, monkeypatch):
@@ -67,12 +72,73 @@ def Settings_default(field: str):  # noqa: N802 — reads like the class it insp
 # --- Team ------------------------------------------------------------------------
 
 
+ADMIN_FIELDS = {"id", "username", "email", "role", "tenant_id", "created_at", "is_active"}
+SUMMARY_FIELDS = {"id", "username", "email", "role", "is_active"}
+
+
 async def test_team_list_is_the_admins_tenant_only(client, auth_on):
     tenant = f"t-{uuid.uuid4().hex[:6]}"
     _, admin = await _user(Role.ADMIN, tenant)
     await _user(Role.VIEWER, "default")
     users = (await client.get("/api/team/users", headers=admin)).json()["data"]
     assert {u["tenant_id"] for u in users} == {tenant}
+    assert all(set(u) == ADMIN_FIELDS for u in users)
+
+
+@pytest.mark.parametrize("role", [Role.VIEWER, Role.OPERATOR])
+async def test_viewers_and_operators_see_their_team_without_the_admin_fields(client, auth_on, role):
+    tenant = f"t-{uuid.uuid4().hex[:6]}"
+    admin_user, admin = await _user(Role.ADMIN, tenant)
+    gone, _ = await _user(Role.OPERATOR, tenant)
+    assert (await client.post(f"/api/team/users/{gone.id}/deactivate", headers=admin)).status_code == 200
+    caller, headers = await _user(role, tenant)
+    stranger, _ = await _user(Role.VIEWER, f"t-{uuid.uuid4().hex[:6]}")
+
+    resp = await client.get("/api/team/users", headers=headers)
+
+    assert resp.status_code == 200, resp.text
+    users = {u["id"]: u for u in resp.json()["data"]}
+    assert set(users) == {admin_user.id, gone.id, caller.id}  # never another tenant's
+    assert stranger.id not in users
+    assert all(set(u) == SUMMARY_FIELDS for u in users.values())
+    assert users[admin_user.id] == {
+        "id": admin_user.id, "username": admin_user.username, "email": admin_user.email,
+        "role": "admin", "is_active": True,
+    }
+    assert (users[gone.id]["role"], users[gone.id]["is_active"]) == ("operator", False)
+
+
+def _team_writes() -> list[tuple[str, str]]:
+    """Every route under /api/team that changes something, as (method, path)."""
+    return sorted(
+        (method.upper(), path)
+        for path, ops in app.openapi()["paths"].items()
+        if path.startswith("/api/team/")
+        for method in ops
+        if method not in ("get", "head")
+    )
+
+
+@pytest.mark.parametrize("role", [Role.VIEWER, Role.OPERATOR])
+async def test_every_team_write_is_admin_only(client, auth_on, role):
+    writes = _team_writes()
+    assert ("POST", "/api/team/users") in writes
+    assert ("POST", "/api/team/users/{user_id}/deactivate") in writes
+
+    tenant = f"t-{uuid.uuid4().hex[:6]}"
+    _, admin = await _user(Role.ADMIN, tenant)
+    teammate, _ = await _user(Role.VIEWER, tenant)
+    _, headers = await _user(role, tenant)
+    before = (await client.get("/api/team/users", headers=admin)).json()["data"]
+
+    name = f"n{uuid.uuid4().hex[:8]}"
+    body = {"username": name, "email": f"{name}@t.test", "role": "admin"}  # a valid body, so only the role refuses it
+    for method, path in writes:
+        resp = await client.request(method, path.replace("{user_id}", teammate.id), headers=headers, json=body)
+        assert resp.status_code == 403, (method, path, resp.text)
+        assert resp.json()["detail"] == "Requires role: admin"
+
+    assert (await client.get("/api/team/users", headers=admin)).json()["data"] == before
 
 
 async def test_admin_adds_a_teammate_who_can_sign_in(client, auth_on):
@@ -118,7 +184,6 @@ async def test_team_limits(client, auth_on):
 
     assert (await client.post(f"/api/team/users/{admin_user.id}/deactivate", headers=admin)).status_code == 400
     assert (await client.post(f"/api/team/users/{other_tenant_user.id}/deactivate", headers=admin)).status_code == 404
-    assert (await client.get("/api/team/users", headers=operator)).status_code == 403
     assert (await client.post("/api/team/users", headers=operator, json={
         "username": "nope-user", "email": "n@t.test"})).status_code == 403
 

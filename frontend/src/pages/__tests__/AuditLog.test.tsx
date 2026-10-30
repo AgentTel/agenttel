@@ -223,4 +223,14 @@ describe('Audit log', () => {
       vi.useRealTimers();
     }
   });
+
+  it('narrows to the range the Report links with, and can show everything again', async () => {
+    listAuditPage.mockResolvedValue(page([entry({})], 1));
+    renderAt('?routine=1&from=2026-10-20T14:29:00Z&to=2026-10-27T14:29:00Z');
+    await screen.findByRole('table', { name: 'Audit log' });
+    expect(lastParams()).toMatchObject({ from: '2026-10-20T14:29:00Z', to: '2026-10-27T14:29:00Z', include_routine: true });
+    expect(screen.getByText(/In the range 20 Oct – 27 Oct 2026 \(UTC\)/)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Show all entries' }));
+    expect(search()).toBe('?routine=1');
+  });
 });

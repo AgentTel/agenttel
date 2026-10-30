@@ -1,85 +1,135 @@
-import { useMemo } from 'react'
-import { BarChart3 } from 'lucide-react'
-import { AgentCard } from './AgentCard'
-import type { HomeBudget } from '../../extensions/types'
-import { cn } from '../../lib/utils'
+import { Link } from 'react-router-dom'
+import { BarChart3, CheckCircle2, PauseCircle } from 'lucide-react'
 import type { AgentInfo, SloInfo } from '../../api/client'
+import { useErrorBudgetAgentInsights } from '../../hooks/useAgentInsights'
+import { useLatestAgentAction } from '../../hooks/useAudit'
+import { useSlos } from '../../hooks/useSlos'
+import { formatCountOf, formatSloTarget, formatWhen } from '../../lib/format'
+import { cn } from '../../lib/utils'
+import { BudgetCell, STATUS_RANK } from '../../ui'
+import { deployAnswer, worstFirst, type DeployAnswer } from '../agent-page/deployAdvice'
+import { AgentCard, CardFailed, CardLoading } from './AgentCard'
 
 export interface ErrorBudgetAgentCardProps {
   agent: AgentInfo
-  slos: SloInfo[]
-  budgets: HomeBudget[] | undefined
-  sparklineData?: number[]
 }
 
-interface BudgetZone {
-  comfortable: number
-  tight: number
-  danger: number
-  /** Under 24 h of history: measured, but no zone yet. */
-  warmingUp: number
-  /** No budget measured yet (no requests in the window). */
-  noData: number
+/** How many SLO rows the card lists; the SLOs page has the rest. */
+const ROWS = 4
+
+/** Hours of history so far, of the 24 warming up takes. */
+export function warmingHours(until: string | null | undefined, now = Date.now()): number | null {
+  if (!until) return null
+  const left = (Date.parse(until) - now) / 3_600_000
+  return Number.isFinite(left) ? Math.max(0, Math.min(24, 24 - left)) : null
 }
 
-function classifyBudgets(
-  slos: SloInfo[],
-  budgets: ErrorBudgetAgentCardProps['budgets'],
-): BudgetZone {
-  const budgetMap = new Map((budgets ?? []).map(b => [b.slo_id, b]))
-  const zones: BudgetZone = { comfortable: 0, tight: 0, danger: 0, warmingUp: 0, noData: 0 }
-
-  for (const slo of slos) {
-    const budget = budgetMap.get(slo.id)
-    // Only measured budgets get a zone: no data is never "comfortable".
-    if (!budget) zones.noData++
-    else if (budget.warming_up) zones.warmingUp++
-    else if (budget.remaining_pct < 15 || budget.burn_rate > 1.5) zones.danger++
-    else if (budget.remaining_pct < 50 || budget.burn_rate >= 1.0) zones.tight++
-    else zones.comfortable++
-  }
-
-  return zones
+function target(slo: SloInfo): string {
+  return slo.slo_type === 'availability'
+    ? `availability ${formatSloTarget(slo.slo_type, slo.target)}`
+    : `p99 under ${formatSloTarget(slo.slo_type, slo.target)}`
 }
 
-function renderMiniBars(count: number, color: string, maxBars: number = 15) {
-  const bars = Math.min(count, maxBars)
-  if (bars === 0) return null
-  return (
-    <div className="flex items-center gap-px">
-      {Array.from({ length: bars }, (_, i) => (
-        <div key={i} className={cn('w-1.5 h-3 rounded-sm', color)} />
-      ))}
-    </div>
+const ANSWER_TONE: Record<DeployAnswer['tone'], string> = {
+  ok: 'text-ok-text',
+  warn: 'text-warn-text',
+  bad: 'text-bad-text',
+  warming: 'text-wu-text',
+  info: 'text-text',
+}
+
+/**
+ * The Error Budget agent on Home (mock 1, A3): "No budgets yet" until an SLO
+ * exists, then each budget with the status the API gives it, worst first, and the
+ * agent's answer to "Can I deploy?", the same one its page gives. No deploy advice
+ * while budgets warm up (the first 24 h swing too much), or from a stopped agent.
+ */
+export function ErrorBudgetAgentCard({ agent }: ErrorBudgetAgentCardProps) {
+  const latest = useLatestAgentAction(agent.id)
+  // Shared with Home: one request. Loading and errors are said as such, never as "no budgets"
+  const query = useSlos({ refetchInterval: 30_000 })
+  const slos: SloInfo[] = query.data ?? []
+  const warming = slos.filter(s => s.budget_warming_up)
+  const until = warming.map(s => s.budget_warming_up_until).filter((t): t is string => !!t).sort().pop() ?? null
+  const services = [...new Set(slos.map(s => s.service_name))]
+  const rows = [...slos].sort(
+    (a, b) => STATUS_RANK[b.budget_status ?? 'no_data'] - STATUS_RANK[a.budget_status ?? 'no_data'],
   )
-}
+  const insights = useErrorBudgetAgentInsights(agent.id, { refetchInterval: 60_000 })
+  // A stopped agent's answer is its last one: not advice for a deploy now
+  const checking = agent.status !== 'stopped' && agent.status !== 'error'
+  const answer = checking && insights.data ? deployAnswer(worstFirst(insights.data.service_budgets), slos) : null
+  const warmingServices = insights.data?.warming_up_services?.length ?? 0
 
-export function ErrorBudgetAgentCard({ agent, slos, budgets, sparklineData }: ErrorBudgetAgentCardProps) {
-  const zones = useMemo(() => classifyBudgets(slos, budgets), [slos, budgets])
-  const { comfortable, tight, danger, warmingUp, noData } = zones
-
-  // Deploy risk is only said from measured budgets; with none, there's nothing to say.
-  const measuredCount = comfortable + tight + danger
-  const deployRisk = measuredCount === 0 ? null : danger > 0 ? 'high' : tight > 2 ? 'medium' : 'low'
-
-  // Warming-up budgets never trigger a freeze (they have no zone yet).
-  const zonedBudgets = useMemo(() => (budgets ?? []).filter(b => !b.warming_up), [budgets])
-  const hasCritical = useMemo(
-    () => zonedBudgets.some(b => b.remaining_pct < 5),
-    [zonedBudgets],
-  )
-
-  let cardState: 'normal' | 'alert' | 'combat' = 'normal'
-  if (hasCritical) cardState = 'combat'
-  else if (danger > 0) cardState = 'alert'
-
-  let alertText: string | null = null
-  if (danger > 0) {
-    alertText = `${danger} budget${danger > 1 ? 's' : ''} in danger zone`
+  let body
+  if (query.isPending) {
+    body = <CardLoading label="Loading the budgets" />
+  } else if (!query.data) {
+    body = <CardFailed what="the budgets" onRetry={() => void query.refetch()} />
+  } else if (!slos.length) {
+    body = (
+      <>
+        <p className="font-medium text-text">No budgets yet.</p>
+        <p className="mt-0.5 text-text-2">
+          Accept an SLO proposal to start one. This agent then tracks how fast each budget is spent and says when a deploy is risky.
+        </p>
+      </>
+    )
+  } else {
+    body = (
+      <>
+        <p className="font-medium text-text">
+          Tracking {formatCountOf(slos.length, 'budget')} on {services.length === 1 ? services[0] : formatCountOf(services.length, 'service')}
+          {warming.length === slos.length ? ', warming up.' : '.'}
+        </p>
+        <ul className="mt-2.5">
+          {rows.slice(0, ROWS).map(slo => (
+            <li key={slo.id} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 border-t border-line py-2">
+              <div className="min-w-0">
+                <Link to={`/slos/${slo.id}`} className="block truncate font-mono text-[12.5px] text-text hover:underline">
+                  {slo.operation_name ?? slo.service_name}
+                </Link>
+                <span className="text-[12.5px] text-text-3">
+                  {slo.service_name} · {target(slo)}
+                </span>
+              </div>
+              <BudgetCell
+                status={slo.budget_status ?? 'no_data'}
+                remaining={slo.budget_remaining}
+                windowDays={slo.window_days}
+                warmingUpHours={slo.budget_warming_up ? warmingHours(slo.budget_warming_up_until) : null}
+              />
+            </li>
+          ))}
+        </ul>
+        {slos.length > ROWS && (
+          <Link to="/slos" className="text-[12.5px] text-accent-text hover:underline">
+            All {slos.length} SLOs
+          </Link>
+        )}
+        {answer ? (
+          <p className="mt-2.5 flex items-start gap-1.5 text-text-2">
+            {answer.tone === 'bad' ? (
+              <PauseCircle className={cn('mt-px h-4 w-4 flex-none', ANSWER_TONE[answer.tone])} aria-hidden="true" />
+            ) : (
+              <CheckCircle2 className={cn('mt-px h-4 w-4 flex-none', ANSWER_TONE[answer.tone])} aria-hidden="true" />
+            )}
+            <span className="min-w-0">
+              <b className={cn('font-medium', ANSWER_TONE[answer.tone])}>{answer.headline}</b>
+              {': '}
+              {[...answer.facts, ...(warmingServices ? [`${warmingServices} warming up, no advice yet`] : [])].join(' · ')}
+            </span>
+          </p>
+        ) : (
+          until && (
+            <p className="mt-2 text-text-2">
+              No zones, warnings or deploy advice until {formatWhen(until)}, when the budgets have 24 h of data.
+            </p>
+          )
+        )}
+      </>
+    )
   }
-
-  const latest = agent.recent_actions?.[0]
-  const status = agent.status as 'running' | 'idle' | 'error' | 'stopped'
 
   return (
     <AgentCard
@@ -87,100 +137,12 @@ export function ErrorBudgetAgentCard({ agent, slos, budgets, sparklineData }: Er
       agentName="Error Budget Agent"
       agentShortName="Error Budget"
       icon={BarChart3}
-      status={status}
+      status={agent.status as 'running' | 'idle' | 'error' | 'stopped'}
       detailPath={`/agents/${agent.id}`}
-      sparklineData={sparklineData}
-      sparklineColor="#f59e0b"
-      latestAction={latest?.description}
-      latestActionTime={latest?.created_at}
-      alertText={alertText}
-      cardState={cardState}
+      latestAction={latest ? `${latest.action_label ?? latest.description}${latest.service ? ` · ${latest.service}` : ''}` : undefined}
+      latestActionTime={latest?.timestamp}
     >
-      {/* Scope line — above key visual */}
-      <p className="text-xs text-[var(--color-text-tertiary)] mt-1">
-        {slos.length === 0
-          ? 'No budgets yet. Accept an SLO proposal to start one.'
-          : `Tracking budgets for ${slos.length} SLO${slos.length !== 1 ? 's' : ''}`}
-      </p>
-
-      {/* Key Visual — Budget health distribution */}
-      <div className="mt-2 space-y-1">
-        <p className="text-xs text-[var(--color-text-secondary)] mb-1">Budget Health</p>
-
-        {comfortable > 0 && (
-          <div className="flex items-center gap-2">
-            {renderMiniBars(comfortable, 'bg-[var(--color-severity-ok)]')}
-            <span className="text-xs text-[var(--color-severity-ok)]">{comfortable} comfortable</span>
-          </div>
-        )}
-        {tight > 0 && (
-          <div className="flex items-center gap-2">
-            {renderMiniBars(tight, 'bg-[var(--color-severity-warning)]')}
-            <span className="text-xs text-[var(--color-severity-warning)]">{tight} tight</span>
-          </div>
-        )}
-        {danger > 0 && (
-          <div className="flex items-center gap-2">
-            {renderMiniBars(danger, 'bg-[var(--color-severity-critical)]')}
-            <span className="text-xs text-[var(--color-severity-critical)]">{danger} danger &#x26A0;</span>
-          </div>
-        )}
-        {warmingUp > 0 && (
-          <div className="flex items-center gap-2">
-            {renderMiniBars(warmingUp, 'bg-surface-400')}
-            <span className="text-xs text-[var(--color-text-tertiary)]">{warmingUp} warming up</span>
-          </div>
-        )}
-        {noData > 0 && (
-          <div className="flex items-center gap-2">
-            {renderMiniBars(noData, 'bg-surface-300')}
-            <span className="text-xs text-[var(--color-text-tertiary)]">{noData} no data</span>
-          </div>
-        )}
-      </div>
-
-      {/* Deploy risk indicator: only from measured budgets */}
-      {deployRisk && <p className={cn(
-        'mt-2 text-xs font-medium',
-        deployRisk === 'low' && 'text-[var(--color-severity-ok)]',
-        deployRisk === 'medium' && 'text-[var(--color-severity-warning)]',
-        deployRisk === 'high' && 'text-[var(--color-severity-critical)]',
-      )}>
-        {deployRisk === 'low' && 'Deploy risk: LOW (most budgets healthy)'}
-        {deployRisk === 'medium' && 'Deploy risk: MEDIUM (some budgets tight)'}
-        {deployRisk === 'high' && 'Deploy risk: HIGH \u2014 consider freeze'}
-      </p>}
-
-      {/* Freeze mode — when any budget is critically low */}
-      {(() => {
-        const freezeBudget = zonedBudgets.find(b => b.remaining_pct < 5)
-        if (!freezeBudget) return null
-        const freezeSlo = slos.find(s => s.id === freezeBudget.slo_id)
-        return (
-          <div className="mt-2 rounded-lg bg-[color-mix(in_srgb,var(--color-severity-warning),transparent_85%)] border border-[color-mix(in_srgb,var(--color-severity-warning),transparent_60%)] p-2.5">
-            <p className="text-xs font-bold text-[var(--color-severity-warning)] uppercase tracking-wide">
-              Deploy Freeze Recommended
-            </p>
-            <p className="mt-1 text-xs text-[var(--color-text-secondary)]">
-              {freezeSlo?.service_name ?? 'Unknown service'} &mdash; {freezeBudget.remaining_pct.toFixed(1)}% budget remaining
-            </p>
-            <div className="mt-2 flex items-center gap-2">
-              <button
-                className="text-xs px-2 py-1 rounded bg-[var(--color-bg-tertiary)] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-secondary)] transition-colors"
-                onClick={(e) => e.stopPropagation()}
-              >
-                Override freeze
-              </button>
-              <button
-                className="text-xs px-2 py-1 rounded bg-[var(--color-bg-tertiary)] text-[var(--color-text-secondary)] hover:bg-[var(--color-bg-secondary)] transition-colors"
-                onClick={(e) => e.stopPropagation()}
-              >
-                See details
-              </button>
-            </div>
-          </div>
-        )
-      })()}
+      {body}
     </AgentCard>
   )
 }
