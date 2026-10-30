@@ -1,6 +1,8 @@
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import type { SloInfo, TelemetryVerification } from '../../api/client'
 import { useRecentActions } from '../../hooks/useAudit'
+import { DecisionQueue, useDecisionQueue } from '../decisions'
 import { formatRate, formatSloTarget, formatWhen } from '../../lib/format'
 import { Button, BudgetCell, EmptyState, STATUS_RANK, Tabs, type TabItem } from '../../ui'
 import { warmingHours } from './ErrorBudgetAgentCard'
@@ -16,18 +18,31 @@ function names(list: string[]): string {
 }
 
 /**
- * Home once set up (mock 1, design system navigation map): Observe (what's arriving
- * and every SLO, worst first) and Action (a changelog of what agents and people
- * did). Decide joins them with the decision queue (#264). The tab is kept in ?tab=.
+ * Home once set up (mock 1, design system navigation map): Decide (the one decision
+ * queue, Q4), Observe (what's arriving and every SLO, worst first) and Action (a
+ * changelog of what agents and people did). The tab is kept in ?tab=.
  */
 export function HomeTabs({ v, slos }: { v: TelemetryVerification | undefined; slos: SloInfo[] }) {
+  // The same count as the sidebar's Decisions item (useDecisionCount)
+  const queue = useDecisionQueue()
+  const waiting = queue.count
+  // Opens on Decide when something waits, else Observe; settled once the queue loads,
+  // so deciding the last card doesn't move you off the tab. A ?tab= always wins.
+  const [opensOn, setOpensOn] = useState<'decide' | 'observe' | null>(null)
+  useEffect(() => {
+    if (opensOn === null && !queue.isLoading) setOpensOn(waiting > 0 ? 'decide' : 'observe')
+  }, [opensOn, queue.isLoading, waiting])
+
   const tabs: TabItem[] = [
+    { id: 'decide', label: 'Decide', count: waiting || undefined },
     { id: 'observe', label: 'Observe' },
     { id: 'action', label: 'Action' },
   ]
   return (
-    <Tabs tabs={tabs} label="Home">
-      {active => (active === 'action' ? <ActionPanel /> : <ObservePanel v={v} slos={slos} />)}
+    <Tabs tabs={tabs} label="Home" defaultTab={opensOn ?? (waiting > 0 ? 'decide' : 'observe')}>
+      {active =>
+        active === 'decide' ? <DecisionQueue /> : active === 'action' ? <ActionPanel /> : <ObservePanel v={v} slos={slos} />
+      }
     </Tabs>
   )
 }

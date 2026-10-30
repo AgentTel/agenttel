@@ -3,6 +3,7 @@ import { Activity } from 'lucide-react'
 import { extensions } from '@extensions'
 import type { AgentInfo } from '../api/client'
 import { allAgentMeta } from '../agents/meta'
+import { useDecisionCount } from '../components/decisions'
 import { AgentCard } from '../components/home/AgentCard'
 import { HomeTabs } from '../components/home/HomeTabs'
 import { SetupPanel } from '../components/home/SetupPanel'
@@ -10,7 +11,6 @@ import { StatusStrip } from '../components/home/StatusStrip'
 import type { HomeBudget } from '../extensions/types'
 import { useIncidentList } from '../extensions/data'
 import { useAgents } from '../hooks/useAgents'
-import { useApprovals } from '../hooks/useApprovals'
 import { useFirstRun } from '../hooks/useFirstRun'
 import { useHealthScores } from '../hooks/useMetrics'
 import { useServices } from '../hooks/useServices'
@@ -33,14 +33,14 @@ export function AgentHome() {
   const { verify, slos, stage, warmingUntil } = useFirstRun()
   const agents = useAgents()
   const services = useServices()
-  const approvals = useApprovals()
   const incidents = useIncidentList(undefined, { refetchInterval: 30_000 })
   const healthScores = useHealthScores()
 
   const v = verify.data
   const sloList = useMemo(() => slos.data ?? [], [slos.data])
   const agentList = useMemo(() => byOrder(agents.data ?? []), [agents.data])
-  const decisions = (v?.pending_proposals ?? 0) + (approvals.data ?? []).filter(a => a.status === 'pending').length
+  // The sidebar's count: one list of what waits for a person
+  const decisions = useDecisionCount()
 
   // Extension cards read budgets from the SLO list: no request per SLO
   const budgets = useMemo<HomeBudget[]>(

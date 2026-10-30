@@ -55,7 +55,7 @@ const AUDIT: AuditEntryInfo[] = [
 
 const api = vi.hoisted(() => ({
   verifyTelemetry: vi.fn(), listSlos: vi.fn(), listAgents: vi.fn(), listServices: vi.fn(), listApprovals: vi.fn(),
-  listProposals: vi.fn(), listAuditPage: vi.fn(), createFirstAppKey: vi.fn(), getHealthScores: vi.fn(),
+  listProposals: vi.fn(), listProposalsByStatus: vi.fn(), listAuditPage: vi.fn(), createFirstAppKey: vi.fn(), getHealthScores: vi.fn(),
 }))
 vi.mock('@/api/client', async importOriginal => {
   const actual = await importOriginal<typeof import('@/api/client')>()
@@ -104,6 +104,7 @@ beforeEach(() => {
   api.listServices.mockResolvedValue([])
   api.listApprovals.mockResolvedValue([])
   api.listProposals.mockResolvedValue([])
+  api.listProposalsByStatus.mockResolvedValue([])
   api.listAuditPage.mockResolvedValue({ data: AUDIT, meta: { total: 1, limit: 20, offset: 0, has_more: false, next_cursor: null } })
   api.getHealthScores.mockResolvedValue([])
   api.createFirstAppKey.mockResolvedValue({
@@ -201,16 +202,30 @@ describe('Home once set up', () => {
   })
 
   it('folds setup into one line you can hide, and links what waits', async () => {
+    api.listProposalsByStatus.mockResolvedValue([0, 1, 2].map(i => proposal('checkout', i)))
     renderHome()
     expect(await screen.findByText('Setup complete · 3 services · 2 SLOs')).toBeInTheDocument()
-    expect(within(strip()).getByRole('link', { name: '14 decisions waiting' })).toHaveAttribute('href', '/decisions')
+    expect(await within(strip()).findByRole('link', { name: '3 decisions waiting' })).toHaveAttribute('href', '/decisions')
     fireEvent.click(screen.getByRole('button', { name: 'Hide the setup line' }))
     expect(screen.queryByText(/Setup complete/)).not.toBeInTheDocument()
     expect(within(strip()).getByText('3 services')).toBeInTheDocument()
     expect(localStorage.getItem('agenttel.home.setupLineHidden')).toBe('1')
   })
 
-  it('opens on Observe with SLOs worst first, and keeps Action in the URL', async () => {
+  it('opens on Decide when something waits, with its count, and ?tab= wins', async () => {
+    api.listProposalsByStatus.mockResolvedValue([proposal('checkout', 0), proposal('accounts', 1)])
+    const view = renderHome()
+    const decide = await screen.findByRole('tab', { name: /Decide/ })
+    await waitFor(() => expect(decide).toHaveAttribute('aria-selected', 'true'))
+    expect(decide).toHaveTextContent('2')
+    expect(await within(screen.getByRole('tabpanel')).findByText(/GET \/op0/)).toBeInTheDocument()
+    view.unmount()
+
+    renderHome('/?tab=observe')
+    expect(await screen.findByRole('tab', { name: 'Observe' })).toHaveAttribute('aria-selected', 'true')
+  })
+
+  it('opens on Observe with SLOs worst first when nothing waits, and keeps Action in the URL', async () => {
     renderHome()
     const observe = await screen.findByRole('tab', { name: 'Observe' })
     expect(observe).toHaveAttribute('aria-selected', 'true')
