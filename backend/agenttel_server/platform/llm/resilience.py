@@ -15,7 +15,12 @@ import time
 from dataclasses import dataclass
 
 from agenttel_server.models.llm_status import FAILURE_MESSAGES, LlmFailureReason
-from agenttel_server.platform.llm.base import LLMProvider, LLMRefusalError, LLMResponse
+from agenttel_server.platform.llm.base import (
+    LLMProvider,
+    LLMRefusalError,
+    LLMResponse,
+    redact_llm_key,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -328,7 +333,7 @@ class ResilientLLMProvider(LLMProvider):
                     logger.error(
                         "LLM call failed after %d attempts: %s",
                         self._config.max_retries,
-                        exc,
+                        redact_llm_key(str(exc)),
                     )
 
         # Primary exhausted — try fallback if available
@@ -351,7 +356,7 @@ class ResilientLLMProvider(LLMProvider):
                 self._record_usage(self._fallback, elapsed_ms, response)
                 return response
             except Exception as fallback_exc:
-                logger.error("Fallback LLM provider also failed: %s", fallback_exc)
+                logger.error("Fallback LLM provider also failed: %s", redact_llm_key(str(fallback_exc)))
                 last_exception = fallback_exc
 
         # Everything failed — activate killswitch so subsequent calls
@@ -363,7 +368,7 @@ class ResilientLLMProvider(LLMProvider):
 
         # The provider's own error text goes to the log only; the killswitch,
         # the API and the raised error carry a reason code and a plain sentence.
-        exc_detail = f"{type(last_exception).__name__}: {last_exception}" if last_exception else "unknown"
+        exc_detail = redact_llm_key(f"{type(last_exception).__name__}: {last_exception}") if last_exception else "unknown"
         reason_code, message = classify_llm_error(last_exception)
 
         # Only trip the killswitch if this provider is still current.

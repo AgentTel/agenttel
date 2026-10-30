@@ -12,18 +12,21 @@ The provider's own error text is logged, never returned.
 from __future__ import annotations
 
 import asyncio
+import logging
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 
+from agenttel_server.auth import dependencies
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
 from agenttel_server.models.llm_status import FAILURE_MESSAGES, LlmFailureReason
 from agenttel_server.platform.llm import base as llm_base
 from agenttel_server.platform.llm import usage_tracker
-from agenttel_server.platform.llm.base import LLMResponse
+from agenttel_server.platform.llm.base import LLMResponse, log_llm_fallback, redact_llm_key
+from agenttel_server.platform.llm.batch import BatchAnalyzer
 from agenttel_server.platform.llm.killswitch import LLMKillswitch, get_killswitch
 from agenttel_server.platform.llm.resilience import (
     ResilienceConfig,
@@ -57,6 +60,12 @@ def _failing_provider(exc: Exception) -> AsyncMock:
     provider.complete = AsyncMock(side_effect=exc)
     provider.analyze = AsyncMock(side_effect=exc)
     return provider
+
+
+@pytest.fixture(autouse=True)
+def as_platform_admin(monkeypatch, isolated_test_tenant):
+    """With auth off the client is an admin of this test's tenant: make that the install's own."""
+    monkeypatch.setattr(dependencies, "PLATFORM_TENANT", isolated_test_tenant)
 
 
 @pytest.fixture
@@ -445,3 +454,109 @@ async def test_saving_a_key_that_fails_reports_a_plain_message(client, llm_setti
     assert data["reenable_error"] == "The provider rejected the API key"
     assert data["status"]["mode"] == "on"  # the save test doesn't trip the killswitch
     assert RAW_PROVIDER_TEXT not in resp.text
+
+
+# ---------------------------------------------------------------------------
+# A provider's error body can hold the key: it is in no answer and no log
+# ---------------------------------------------------------------------------
+
+_KEY = "sk-the-install-key-0123456789"
+_ECHOED_BODY = f"Error code: 401 - {{'error': {{'message': 'Incorrect API key provided: {_KEY}'}}}}"
+_OTHER_KEY = "gsk_a-key-with-no-sk-prefix-987654"
+
+
+def _assert_no_key_in_logs(caplog) -> None:
+    assert _KEY not in caplog.text
+    assert _OTHER_KEY not in caplog.text
+
+
+@pytest.fixture
+def install_key(monkeypatch):
+    monkeypatch.setattr(settings, "llm_api_key", _KEY)
+
+
+async def test_test_connection_keeps_a_key_in_the_provider_body_out_of_answer_and_log(
+    client, install_key, monkeypatch, caplog,
+):
+    monkeypatch.setattr(llm_base, "_create_provider", _provider_factory(_ProviderError(_ECHOED_BODY, status_code=401)))
+    with caplog.at_level(logging.INFO, logger="agenttel_server"):
+        resp = await client.post("/api/settings/llm/test")
+    assert resp.json()["data"]["message"] == "The provider rejected the API key"
+    assert _KEY not in resp.text
+    _assert_no_key_in_logs(caplog)
+    assert "LLM connection test failed" in caplog.text  # the line is still there
+
+
+async def test_saving_a_key_keeps_it_out_of_reenable_error_and_the_log(client, llm_settings_restored, monkeypatch, caplog):
+    monkeypatch.setattr(llm_base, "_create_provider", _provider_factory(_ProviderError(_ECHOED_BODY, status_code=401)))
+    with caplog.at_level(logging.INFO, logger="agenttel_server"):
+        resp = await client.put("/api/settings/llm", json={"api_key": _KEY})
+    assert resp.json()["data"]["reenable_error"] == "The provider rejected the API key"
+    assert _KEY not in resp.text
+    _assert_no_key_in_logs(caplog)
+    assert "LLM config test failed" in caplog.text
+
+
+async def test_the_killswitch_and_every_retry_line_keep_the_key_out(client, install_key, caplog):
+    provider = ResilientLLMProvider(
+        primary=_failing_provider(_ProviderError(_ECHOED_BODY)),
+        fallback=_failing_provider(_ProviderError(f"fallback said {_KEY}")),
+        config=_fast_config(),
+        generation=llm_base.get_provider_generation(),
+    )
+    with caplog.at_level(logging.INFO, logger="agenttel_server"), pytest.raises(RuntimeError) as raised:
+        await provider.complete("s", "u")
+    await asyncio.sleep(0)  # let the persist task start
+    _assert_no_key_in_logs(caplog)
+    assert _KEY not in str(raised.value)
+    assert "Fallback LLM provider also failed" in caplog.text
+    assert "killswitch ACTIVATED" in caplog.text
+
+    status = (await client.get("/api/settings/llm")).json()["data"]
+    assert _KEY not in str(status["llm_disabled_reason"])
+    assert _KEY not in str(status["status"]["message"])
+
+
+def test_an_agent_falling_back_logs_the_trace_without_the_key(install_key, caplog):
+    """What an agent logs for the error the resilient provider raises, with its cause in the trace."""
+    log = logging.getLogger("tests.llm_fallback")
+    try:
+        try:
+            raise _ProviderError(_ECHOED_BODY)
+        except _ProviderError as provider_error:
+            raise RuntimeError("All LLM providers exhausted: The provider rejected the API key") from provider_error
+    except RuntimeError as exc:
+        with caplog.at_level(logging.INFO, logger=log.name):
+            log_llm_fallback(log, "LLM analysis failed", exc)
+
+    _assert_no_key_in_logs(caplog)
+    assert "All LLM providers exhausted" in caplog.text
+    assert "_ProviderError" in caplog.text  # the trace keeps what happened and where
+    assert "test_an_agent_falling_back" in caplog.text
+    assert "Incorrect API key provided" in caplog.text
+    assert caplog.records[0].exc_info is not None
+
+
+def test_a_configured_key_of_any_shape_is_redacted(monkeypatch):
+    monkeypatch.setattr(settings, "llm_api_key", _OTHER_KEY)
+    text = redact_llm_key(f"the key {_OTHER_KEY} and an sk-ant-abc123def456 and sk-short")
+    assert _OTHER_KEY not in text
+    assert "sk-ant-abc123def456" not in text
+    assert text.count("…") >= 2
+
+
+def test_a_short_placeholder_key_doesnt_blank_the_log(monkeypatch):
+    monkeypatch.setattr(settings, "llm_api_key", "ollama")
+    assert redact_llm_key("couldn't reach ollama on port 11434") == "couldn't reach ollama on port 11434"
+
+
+async def test_a_batch_request_keeps_the_key_out_of_its_result_and_the_log(install_key, monkeypatch, caplog):
+    analyzer = BatchAnalyzer()
+    monkeypatch.setattr(llm_base, "get_provider", lambda: _failing_provider(_ProviderError(_ECHOED_BODY)))
+    request_id = await analyzer.submit("agent", "s", {}, "q")
+    with caplog.at_level(logging.INFO, logger="agenttel_server"):
+        await analyzer.process_pending()
+    _assert_no_key_in_logs(caplog)
+    request = await analyzer.get_result(request_id)
+    assert request.status == "failed"
+    assert _KEY not in str(request.result)
