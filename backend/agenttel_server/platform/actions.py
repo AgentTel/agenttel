@@ -2,7 +2,7 @@
 
     agent tool ──► execute_or_propose(action_type, ...)   (with the agent's saved policy)
                      ├─ PolicyEngine says auto-approve ──► run handler ──► audit log
-                     ├─ the policy can't be read ──► PolicyUnreadable: the tool call fails, nobody asked
+                     ├─ the policy can't be read ──► PolicyUnreadableError: the tool call fails, nobody asked
                      ├─ record-only ──► one audit row, outcome skipped; nothing runs, nobody asked
                      └─ otherwise ──► ApprovalRequest holding the action (platform/approval.py)
                                         ├─ approved (Approvals page or approve_and_execute)
@@ -33,7 +33,7 @@ ActionHandler = Callable[[dict, ToolCallContext, str], Awaitable[dict]]
 _HANDLERS: dict[str, ActionHandler] = {}
 
 
-class PolicyUnreadable(RuntimeError):
+class PolicyUnreadableError(RuntimeError):
     """The agent's saved policy couldn't be read. It may be record-only, where nobody is asked and
     nothing runs, so the gate neither asks nor runs: the tool call fails and its answer says why."""
 
@@ -107,7 +107,7 @@ async def execute_or_propose(
       record-only: one audit row (outcome skipped), no handler, no approval request
     - executed=False, proposal={ActionProposal} for approval-required actions
 
-    Raises PolicyUnreadable when the agent's policy can't be read.
+    Raises PolicyUnreadableError when the agent's policy can't be read.
     """
     from agenttel_server.models.agent import AgentPolicy
     from agenttel_server.platform.policy import (
@@ -133,7 +133,7 @@ async def execute_or_propose(
         policy = await agent_policy(agent_id)
     except Exception as exc:
         logger.warning("Couldn't read the policy of %s for %s", agent_id, action_type, exc_info=True)
-        raise PolicyUnreadable(agent_id) from exc
+        raise PolicyUnreadableError(agent_id) from exc
 
     # Check policy
     try:
