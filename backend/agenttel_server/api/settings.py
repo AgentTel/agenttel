@@ -284,6 +284,7 @@ async def get_business_value() -> dict:
     summary="Update business value configuration",
     description="Not built yet: answers 501. Will set per-service business value config (revenue per transaction, cost per minute downtime).",
     response_model=BusinessValueResponse,
+    dependencies=[Depends(require_role(Role.ADMIN))],
 )
 async def update_business_value(body: BusinessValueConfig) -> dict:
     """It echoed the body back and stored nothing, so the UI said "saved" (#228)."""
@@ -320,6 +321,7 @@ async def get_preferences() -> dict:
     summary="Update display preferences",
     description="Not built yet: answers 501. Will partially update display preferences.",
     response_model=PreferencesResponse,
+    dependencies=[Depends(require_role(Role.ADMIN))],
 )
 async def update_preferences(body: DisplayPreferences) -> dict:
     """It echoed the body back and stored nothing (#233)."""

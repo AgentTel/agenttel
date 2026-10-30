@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from agenttel_server.api.response_models import (
     LlmBudgetResponse,
@@ -17,6 +17,8 @@ from agenttel_server.api.response_models import (
     LlmUsageListResponse,
     LlmUsageSummaryResponse,
 )
+from agenttel_server.auth.dependencies import require_role
+from agenttel_server.auth.models import Role
 from agenttel_server.data.storage import storage
 
 logger = logging.getLogger(__name__)
@@ -86,7 +88,7 @@ async def get_llm_budget():
     raise HTTPException(status_code=501, detail="LLM budgets aren't stored yet")
 
 
-@router.post("/usage/budget", response_model=LlmBudgetResponse)
+@router.post("/usage/budget", response_model=LlmBudgetResponse, dependencies=[Depends(require_role(Role.ADMIN))])
 async def set_llm_budget(body: dict):
     """It echoed the body back and stored nothing, so the UI said "saved" (#247)."""
     raise HTTPException(status_code=501, detail="LLM budgets aren't stored yet")
@@ -198,6 +200,7 @@ async def get_llm_budget_v2():
     "/budget",
     response_model=LlmBudgetResponse,
     summary="Set LLM usage budget (v2 alias)",
+    dependencies=[Depends(require_role(Role.ADMIN))],
 )
 async def set_llm_budget_v2(body: dict):
     return await set_llm_budget(body)

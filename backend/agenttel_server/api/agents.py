@@ -647,7 +647,9 @@ async def update_config(
     response_model=dict,
     summary="Generate SLO compliance report",
     description="Immediately generate an SLO compliance report for the SLO agent. "
-    "Returns the full report with per-service breakdown, top risks, and coverage gaps.",
+    "Returns the full report with per-service breakdown, top risks, and coverage gaps. "
+    "Operator or admin: it becomes the tenant's latest report.",
+    dependencies=_operator,
 )
 async def generate_report(
     agent_id: str,
