@@ -8,6 +8,7 @@ import smtplib
 from email.mime.text import MIMEText
 
 from agenttel_server.models.notification import NotificationChannel
+from agenttel_server.platform.channel_secrets import uses_tls
 from agenttel_server.platform.dispatchers.base import BaseDispatcher
 
 logger = logging.getLogger(__name__)
@@ -51,7 +52,7 @@ class EmailDispatcher(BaseDispatcher):
                 config.get("smtp_host") or "localhost",
                 config.get("smtp_port") or 587,
             ) as server:
-                if config.get("use_tls", True):
+                if uses_tls(config):  # as the channel edit check reads it: turning it off is a new destination
                     server.starttls()
                 if config.get("username"):
                     server.login(config["username"], config["password"])

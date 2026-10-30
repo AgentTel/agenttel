@@ -6,7 +6,8 @@ recipients, the SMTP host, ...) and the values of a few headers
 (``SAFE_HEADERS``). Every other value, at any depth and of any type, is masked:
 URLs as the registrable part of their host plus the last 4 characters
 (``example.com/…a1b2``; a few well-known shared hosts such as
-``hooks.slack.com`` whole), other text as its last 4 (``…a1b2``) or just ``…``.
+``hooks.slack.com`` whole; ``…`` when the host isn't a DNS name or a plain IP
+address), other text as its last 4 (``…a1b2``) or just ``…``.
 A mask never holds whitespace, so a form that trims text sends it back as shown.
 An object key is saved and shown only as a plain field name (``is_field_name``);
 one saved before that rule is shown masked. Header names are always shown.
@@ -22,9 +23,10 @@ A config holds at most 64 KB, 1000 values and 16 levels.
 An edit (``apply_config_edit``) can send a mask back exactly as it was shown,
 at the same place, to keep the stored secret: the form never had the real
 value. A mask is never restored anywhere else, never where the edit would show
-it, and never saved as a value: a copied or out-of-date mask is refused. When
-the place the channel's dispatcher sends to changes, every stored secret has
-to be typed again so it can't be sent somewhere new.
+it, and never saved as a value: a copied, out-of-date or added-to mask is
+refused. When the place the channel's dispatcher sends to changes, or an email
+channel turns TLS off, every stored secret has to be typed again so it can't be
+sent somewhere new or in clear.
 """
 
 from __future__ import annotations
@@ -70,6 +72,10 @@ DISPATCHER_DESTINATIONS: dict[str, frozenset[str]] = {
 DISPATCHER_DEFAULTS: dict[str, dict[str, Any]] = {
     "email": {"smtp_host": "localhost", "smtp_port": 587},
 }
+# The email dispatcher starts TLS unless ``use_tls`` is set to a false value
+# (``uses_tls``). Turning it off sends the SMTP login in clear: as much a new
+# destination for a kept password as a new mail server.
+TLS_KEY = "use_tls"
 # For any other channel type: every name a destination goes by.
 DESTINATION_KEYS = frozenset({"url", "webhook_url", "endpoint", "host", "smtp_host", "smtp_port"})
 
@@ -103,8 +109,17 @@ MAX_CONFIG_DEPTH = 16
 
 # What a mask looks like: "…", "…a1b2", or "example.com/…a1b2". Wider than what
 # mask_secret makes (never whitespace), so a mask an earlier build showed (a
-# tail or host with whitespace, an empty host) is still known for one.
+# tail or host with whitespace, an empty host) is still known for one. Where
+# config_display masks the value, text ending in one counts as a mask too, with
+# a scheme or a word before it ("https://hooks.slack.com/…a1b2", "Bearer …a1b2"):
+# see ``holds_mask`` and ``_is_mask_at``.
 _MASK_SHAPE = re.compile(r"(?:[^/]*/)?….{0,4}", re.DOTALL)
+_MASK_AT_END = re.compile(r"….{0,4}\Z", re.DOTALL)
+
+# One label of a DNS name: letters, digits and -, 1 to 63 characters, not
+# starting or ending with - (punycode ``xn--`` labels are fine).
+_DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
+_MAX_DNS_NAME = 253
 
 # A plain field name: letters, digits, _ and -, starting with a letter or _.
 _FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,31}")
@@ -238,15 +253,39 @@ def _has_space(text: str) -> bool:
     return any(c.isspace() for c in text)
 
 
+def _is_dns_name(host: str) -> bool:
+    """``hooks.slack.com``, ``xn--bcher-kva.example``: dot-separated DNS labels (one trailing dot allowed)."""
+    name = host[:-1] if host.endswith(".") else host
+    return (
+        0 < len(name) <= _MAX_DNS_NAME
+        and all(_DNS_LABEL.fullmatch(label) is not None for label in name.split("."))
+    )
+
+
+def _is_plain_ip(host: str) -> bool:
+    """An IPv4 or IPv6 address with no scope id (``fe80::1%eth0`` has one)."""
+    if "%" in host:
+        return False
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
+
+
 def shown_host(value: object) -> str | None:
     """The part of an http(s) URL's host config_display shows, or None when it shows none.
 
-    None for text that isn't such a URL, and for a host with nothing safe to
-    show: empty, or with whitespace in it.
+    Only a real host is shown: a DNS name (labels of letters, digits and ``-``)
+    or a plain IP address. None for text that isn't an http(s) URL, and for a
+    host that is anything else (``example.com;token=…``, ``a.example\\x``, an
+    IPv6 address with a scope id), since what follows the host's last dot may
+    be the secret itself.
     """
     host = url_host(value) if isinstance(value, str) else None
-    shown = display_host(host) if host else ""
-    return shown if shown and not _has_space(shown) else None
+    if not host or not (_is_plain_ip(host) or _is_dns_name(host)):
+        return None
+    return display_host(host)
 
 
 def _tail(text: str) -> str:
@@ -258,11 +297,11 @@ def _tail(text: str) -> str:
 def mask_secret(value: str) -> str:
     """``https://hooks.slack.com/services/T0/B0/xyza1b2`` -> ``hooks.slack.com/…a1b2``.
 
-    A URL keeps the part of its host ``display_host`` shows; any value keeps its
+    A URL keeps the part of its host ``shown_host`` shows; any value keeps its
     last 4 characters when it is long enough that they give little away, so a
     person can tell two secrets apart. A mask never holds whitespace: a URL
-    whose host shows nothing is just ``…``, and a tail with whitespace in it is
-    left out.
+    whose host shows nothing (not a DNS name or a plain IP address) is just
+    ``…``, and a tail with whitespace in it is left out.
     """
     text = value.strip()
     if url_host(text) is not None:
@@ -284,6 +323,22 @@ def looks_like_mask(value: object) -> bool:
     showed with whitespace in it (``…---\\n``) still looks like one.
     """
     return isinstance(value, str) and _MASK_SHAPE.fullmatch(value.strip()) is not None
+
+
+def holds_mask(value: object) -> bool:
+    """Text ending in a mask, whatever is before it: ``https://hooks.slack.com/…a1b2``, ``Bearer …a1b2``, ``…a1b2``.
+
+    That is ``…`` with at most 4 characters after it, whitespace around the
+    text aside. Checked only where config_display masks the value, so a name
+    such as ``Alerts…`` in a field shown in clear still saves; text with ``…``
+    earlier in it (``wait… then page``) is a value anywhere.
+    """
+    return isinstance(value, str) and _MASK_AT_END.search(value.strip()) is not None
+
+
+def uses_tls(config: dict[str, Any]) -> bool:
+    """Whether the email dispatcher starts TLS: ``use_tls`` as it reads it, on when missing."""
+    return bool(config.get(TLS_KEY, True))
 
 
 # ---------------------------------------------------------------------------
@@ -438,19 +493,21 @@ def normalize_config(config: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def new_config(config: dict[str, Any]) -> dict[str, Any]:
+def new_config(config: dict[str, Any], channel_type: str | None = None) -> dict[str, Any]:
     """A new channel's config to save: headers as maps, and no mask in place of a value.
 
     A config copied from another channel's ``config_display`` holds masks, not
-    secrets: raises ``MaskedSecretError`` for the first one,
-    ``InvalidHeadersError`` for headers that can't be read, and
+    secrets: raises ``MaskedSecretError`` for the first text shaped like a mask,
+    or ending in one where config_display would mask it (``_is_mask_at``);
+    ``InvalidHeadersError`` for headers that can't be read; and
     ``ChannelConfigError`` for a config too large or a key that isn't a plain
     field name.
     """
     check_config_size(config)
     config = normalize_config(config)
+    view = _mask_values(config, channel_type)
     for path, leaf in _leaves(config, ()):
-        if looks_like_mask(leaf):
+        if _is_mask_at(view, path, leaf):
             raise MaskedSecretError(_field(path), MaskedSecretError.NOT_SAVED)
     return config
 
@@ -589,14 +646,16 @@ def apply_config_edit(
     A value sent back exactly as it was shown, at the same place (same key,
     same header, same position), where it was shown masked, keeps the stored
     value. Raises ``MaskedSecretError`` when any other text shaped like a mask
-    is sent (copied from another place, or out of date) unless it is the stored
-    text at that place, or when a kept secret would be shown after the edit;
-    ``DestinationChangedError`` when the place ``channel_type``'s dispatcher
-    sends to changes and a stored secret would go with it (``None``: every
-    destination name counts); ``InvalidHeadersError`` for headers that can't be
-    read or that pick where the request lands; ``ChannelConfigError`` for a
-    config too large (what is sent, or the result) or a key that isn't a plain
-    field name.
+    is sent (copied from another place, or out of date), or text ending in a
+    mask where config_display masks the value (a scheme or a word before it),
+    unless it is the stored text at that place, or when a kept secret would be
+    shown after the edit; ``DestinationChangedError`` when the place
+    ``channel_type``'s dispatcher sends to changes, or an email channel turns
+    TLS off, and a stored secret would go with it (``None``: every destination
+    name counts); ``InvalidHeadersError`` for headers that can't be read or
+    that pick where the request lands; ``ChannelConfigError`` for a config too
+    large (what is sent, or the result) or a key that isn't a plain field
+    name.
     """
     check_config_size(update)
     sent = {key: value for key, value in update.items() if not (partial and value is None)}
@@ -606,7 +665,7 @@ def apply_config_edit(
 
     restored_at: list[Path] = []
     sent = {key: _restore(value, (key,), current, shown, restored_at) for key, value in sent.items()}
-    _refuse_masks_left(sent, current, shown, restored_at)
+    _refuse_masks_left(sent, current, shown, restored_at, channel_type)
 
     if partial:
         result = {key: value for key, value in current.items() if update.get(key, ...) is not None}
@@ -667,16 +726,35 @@ def _restore(value: Any, path: Path, current: dict, shown: dict, restored_at: li
     return value
 
 
-def _refuse_masks_left(sent: dict, current: dict, shown: dict, restored_at: list[Path]) -> None:
+def _is_mask_at(view: dict, path: Path, leaf: Any) -> bool:
+    """``leaf`` is a mask at ``path``: shaped like one, or, where ``view`` (config_display) masks it, ending in one.
+
+    So a mask with a scheme or a word before it (``https://hooks.slack.com/…a1b2``,
+    ``Bearer …a1b2``) is a mask wherever a secret is shown masked, while a
+    field shown in clear (``channel_name``) can still hold ``Alerts…``.
+    """
+    if not isinstance(leaf, str):
+        return False
+    if looks_like_mask(leaf):
+        return True
+    found, shown_as = _at(view, path)
+    return holds_mask(leaf) and not (found and shown_as == leaf)
+
+
+def _refuse_masks_left(
+    sent: dict, current: dict, shown: dict, restored_at: list[Path], channel_type: str | None,
+) -> None:
     """A mask left in what the edit sent wasn't restored: it was copied from another place, or is out of date.
 
-    Text shaped like a mask, or equal to a stored secret's mask, is kept only
-    when it is the stored text at that same place.
+    Text shaped like a mask, ending in one where it would be shown masked, or
+    equal to a stored secret's mask, is kept only when it is the stored text at
+    that same place.
     """
     masks = {mask for _, mask in _masked_leaves(current, shown)}
     restored = set(restored_at)
+    view = _mask_values(sent, channel_type)
     for path, leaf in _leaves(sent, ()):
-        if path in restored or not isinstance(leaf, str) or not (leaf in masks or looks_like_mask(leaf)):
+        if path in restored or not isinstance(leaf, str) or not (leaf in masks or _is_mask_at(view, path, leaf)):
             continue
         found, stored = _at(current, path)
         if found and stored == leaf:  # saved as this text at this place already: nothing moves
@@ -707,9 +785,11 @@ def _refuse_secrets_for_new_destination(
     and a missing key are the same: the dispatcher's default, or none. Email's
     dispatcher sends to localhost:587 when smtp_host or smtp_port is missing,
     null or empty, so removing a mail server other than that is a new
-    destination. Any other destination removed is no new destination; one set
-    again later is. Every stored secret kept, by leaving its key out or sending
-    its mask back, is carried, whatever it holds (a URL too); only the new
+    destination. Turning email's TLS off (``use_tls`` from on, the default, to
+    a false value, as ``uses_tls`` reads it) is one too: the login would go in
+    clear. Any other destination removed is no new destination; one set again
+    later is. Every stored secret kept, by leaving its key out or sending its
+    mask back, is carried, whatever it holds (a URL too); only the new
     destination's own value isn't. Linear in the size of the config.
     """
     destinations = DISPATCHER_DESTINATIONS.get(channel_type or "", DESTINATION_KEYS)
@@ -724,6 +804,8 @@ def _refuse_secrets_for_new_destination(
         if key.lower() in destinations and where(result, key) is not None
         and not _same_destination(where(current, key), where(result, key))
     }
+    if channel_type == "email" and uses_tls(current) and not uses_tls(result):
+        changed.add(TLS_KEY)  # not where() above: it would read False as missing, so as on
     if not changed:
         return
     restored_under: dict[str | int, Path] = {}  # the first restored path under each top-level key
