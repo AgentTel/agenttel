@@ -30,6 +30,7 @@ CLOCK_SKEW = timedelta(minutes=1)
 
 _RELATIVE = re.compile(r"^now(?:-(\d+)([mhd]))?$")
 _UNITS = {"m": "minutes", "h": "hours", "d": "days"}
+_OUT_OF_RANGE = "that time is out of range"
 
 
 class TimeRangeError(ValueError):
@@ -55,7 +56,10 @@ def parse_time(value: str, now: datetime) -> datetime:
     relative = _RELATIVE.match(text)
     if relative:
         amount, unit = relative.groups()
-        return now if amount is None else now - timedelta(**{_UNITS[unit]: int(amount)})
+        try:
+            return now if amount is None else now - timedelta(**{_UNITS[unit]: int(amount)})
+        except (OverflowError, ValueError):  # past the calendar, or more digits than int() reads
+            raise TimeRangeError(_OUT_OF_RANGE) from None
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
@@ -64,7 +68,10 @@ def parse_time(value: str, now: datetime) -> datetime:
         ) from None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+    try:
+        return parsed.astimezone(timezone.utc)
+    except OverflowError:  # a time at the end of the calendar, with an offset that takes it past
+        raise TimeRangeError(_OUT_OF_RANGE) from None
 
 
 def parse_time_range(
@@ -91,7 +98,10 @@ def parse_time_range(
         return TimeRange(start=now - WINDOWS[default_window], end=now, window=default_window)
 
     end = parse_time(to, now) if to is not None else now
-    start = parse_time(from_, now) if from_ is not None else end - WINDOWS[default_window]
+    try:
+        start = parse_time(from_, now) if from_ is not None else end - WINDOWS[default_window]
+    except OverflowError:  # to at the start of the calendar
+        raise TimeRangeError(_OUT_OF_RANGE) from None
     if end > now + CLOCK_SKEW:
         raise TimeRangeError("to is in the future")
     end = min(end, now)

@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import json
+from typing import Any
+
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
+from agenttel_server.api.odd_input import invalid_input
 from agenttel_server.auth.dependencies import require_operator
 from agenttel_server.core.task_queue import task_queue
 
@@ -21,6 +26,15 @@ class SubmitTaskBody(BaseModel):
     params: dict = Field(default_factory=dict)
 
 
+def encodable_params(params: dict[str, Any]) -> bool:
+    """Whether a task's params can be sent back out. One that can't would break its tenant's whole task list."""
+    try:
+        json.dumps(params, allow_nan=False, ensure_ascii=False).encode("utf-8")
+    except (ValueError, TypeError):  # UnicodeEncodeError is a ValueError
+        return False
+    return True
+
+
 # ------------------------------------------------------------------
 # Endpoints
 # ------------------------------------------------------------------
@@ -34,8 +48,10 @@ class SubmitTaskBody(BaseModel):
     description="Submit a new background task for asynchronous processing. "
     "Returns immediately with the task record including its ID for polling.",
 )
-async def submit_task(body: SubmitTaskBody) -> dict:
+async def submit_task(body: SubmitTaskBody) -> dict | JSONResponse:
     """Submit a new background task. Returns immediately with the task record."""
+    if not encodable_params(body.params):
+        return invalid_input()
     record = await task_queue.submit(task_type=body.task_type, params=body.params)
     return {"data": record.model_dump()}
 

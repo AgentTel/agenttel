@@ -19,6 +19,7 @@ from agenttel_server.api.response_models import (
     LlmUsageSummaryResponse,
 )
 from agenttel_server.data.storage import storage
+from agenttel_server.models.pagination import MAX_OFFSET
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/llm", tags=["llm-usage"])
@@ -34,7 +35,7 @@ async def list_llm_usage(
     model: str | None = Query(None),
     since: str | None = Query(None),
     limit: int = Query(100, ge=1, le=1000),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=MAX_OFFSET),
 ):
     """List LLM usage records with optional filters."""
     records = await storage.list_llm_usage(

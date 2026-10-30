@@ -278,17 +278,25 @@ async def test_a_row_saved_before_these_rules_breaks_nothing(odd_client, no_name
 
 
 @pytest.mark.parametrize(("path", "body"), [
-    ("/api/notifications/channels", b'{"channel_type": ["\\ud800"], "config": {}}'),
-    ("/api/notifications/channels", b'{"channel_type": "webhook", "enabled": "\\ud800", "config": {}}'),
     ("/api/notifications/channels", b'{"channel_type": "webhook", "enabled": NaN, "config": {}}'),
     ("/api/notification-channels", b'{"name": "n", "channel_type": "webhook", "config": NaN}'),
-    ("/api/notification-channels", b'{"name": ["\\ud800"], "channel_type": "webhook", "config": {}}'),
 ])
 async def test_a_refused_value_can_be_rendered(odd_client, path, body):
     answer = await odd_client.post(path, content=body, headers=JSON)
     assert answer.status_code == 422
     assert isinstance(answer.json()["detail"], list)
     assert all("input" not in error for error in answer.json()["detail"])
+
+
+@pytest.mark.parametrize(("path", "body"), [
+    ("/api/notifications/channels", b'{"channel_type": ["\\ud800"], "config": {}}'),
+    ("/api/notifications/channels", b'{"channel_type": "webhook", "enabled": "\\ud800", "config": {}}'),
+    ("/api/notification-channels", b'{"name": ["\\ud800"], "channel_type": "webhook", "config": {}}'),
+])
+async def test_half_a_surrogate_pair_is_refused_when_the_body_is_read(odd_client, path, body):
+    answer = await odd_client.post(path, content=body, headers=JSON)
+    assert answer.status_code == 422
+    assert answer.json()["error"]["code"] == "invalid_input"
 
 
 async def test_a_submitted_password_isnt_answered_back(odd_client):
@@ -333,7 +341,18 @@ async def test_a_bad_llm_settings_body_breaks_neither_the_save_nor_the_next_read
 
 
 @pytest.mark.parametrize("field", ["provider", "model", "fallback_provider"])
-@pytest.mark.parametrize("text", ["\\u0000", "a\\u0000b", "a\\nb", "a\\u0007", "\\ud800", "a\\udfffb", "x" * 201])
+@pytest.mark.parametrize("text", ["\\ud800", "a\\udfffb"])
+async def test_half_a_pair_in_llm_text_changes_nothing(odd_client, llm_settings_kept, field, text):
+    before = {name: getattr(settings, name) for name in _LLM_FIELDS}
+    body = f'{{"model": "a-good-model", "background_agents_enabled": false, "{field}": "{text}"}}'
+    answer = await odd_client.put("/api/settings/llm", content=body.encode(), headers=JSON)
+    assert answer.status_code == 422
+    assert answer.json()["error"]["code"] == "invalid_input"
+    assert {name: getattr(settings, name) for name in _LLM_FIELDS} == before
+
+
+@pytest.mark.parametrize("field", ["provider", "model", "fallback_provider"])
+@pytest.mark.parametrize("text", ["\\u0000", "a\\u0000b", "a\\nb", "a\\u0007", "x" * 201])
 async def test_bad_llm_text_is_refused_before_anything_is_assigned(odd_client, llm_settings_kept, field, text):
     before = {name: getattr(settings, name) for name in _LLM_FIELDS}
     body = f'{{"model": "a-good-model", "background_agents_enabled": false, "{field}": "{text}"}}'

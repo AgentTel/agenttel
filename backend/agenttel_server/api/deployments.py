@@ -111,7 +111,10 @@ async def list_deployments(
 )
 async def create_deployment(body: DeploymentCreate) -> dict:
     now = datetime.now(timezone.utc)
-    deployed_at = body.deployed_at.astimezone(timezone.utc) if body.deployed_at else now
+    try:
+        deployed_at = body.deployed_at.astimezone(timezone.utc) if body.deployed_at else now
+    except OverflowError:  # a time at the end of the calendar, with an offset that takes it past
+        raise HTTPException(status_code=422, detail="deployed_at is out of range") from None
     if deployed_at > now + FUTURE_TOLERANCE:
         raise HTTPException(status_code=422, detail="deployed_at is more than 5 minutes in the future")
     deployment = await record_deployment(
