@@ -3,6 +3,9 @@
 Reads mcp_servers_config_path (JSON file) and connects to each server.
 Never crashes on failure -- logs and continues.
 
+These servers are the operator's own, so they may be internal: their addresses aren't checked
+against MCP_ALLOWED_PRIVATE_DESTINATIONS, which is for what tenants register.
+
 Config file format (mcp_servers.json):
 {
     "servers": [
@@ -19,7 +22,7 @@ import logging
 from pathlib import Path
 
 from agenttel_server.config import settings
-from agenttel_server.mcp.external_agent import external_agent_connector
+from agenttel_server.mcp.external_agent import external_agent_connector, failure_summary
 from agenttel_server.mcp.models import ExternalMcpServer
 
 logger = logging.getLogger(__name__)
@@ -63,6 +66,7 @@ async def reconnect_external_mcp_servers() -> None:
             url=server_config["url"],
             auth_token=server_config.get("auth_token", ""),
             tenant_id=server_config.get("tenant_id", "default"),
+            operator_configured=True,
         )
 
         try:
@@ -74,8 +78,8 @@ async def reconnect_external_mcp_servers() -> None:
             )
         except Exception as e:
             logger.error(
-                "Failed to reconnect to '%s' at %s: %s — will retry on next health check",
-                server.name, server.url, e,
+                "Failed to reconnect to '%s': %s — will retry on next health check",
+                server.name, failure_summary(e),
             )
 
     logger.info(

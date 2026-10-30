@@ -29,6 +29,10 @@ class ExternalMcpServer(BaseModel):
     url: str = Field(..., description="MCP server base URL")
     auth_token: str = Field(default="", description="Bearer token for auth")
     tenant_id: str = Field(..., description="Owning tenant")
+    operator_configured: bool = Field(
+        default=False,
+        description="From the operator's mcp_servers_config_path file, so its address isn't checked. Never set from a request",
+    )
     status: ExternalMcpServerStatus = Field(
         default=ExternalMcpServerStatus.DISCONNECTED,
     )
@@ -62,7 +66,8 @@ class ExternalMcpServerResponse(BaseModel):
     """API response for external MCP server."""
 
     name: str
-    url: str
+    display_url: str = Field(description="The part of the host that can't be a secret, or … when none is")
+    url: str | None = Field(default=None, description="The URL without its login: an admin's alone")
     status: ExternalMcpServerStatus
     tools_discovered: int
     last_connected_at: datetime | None

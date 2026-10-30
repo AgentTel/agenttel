@@ -1,18 +1,28 @@
 """Connector for external MCP servers.
 
-Discovers tools from external MCP servers and registers them
-in capability_registry so agents can discover and call them
-like any internal tool.
+Discovers tools from external MCP servers and registers them in capability_registry, for
+that tenant's callers of ``POST /mcp``.
+
+**Their tools are only for POST /mcp.** No built-in agent and no chat picks or runs one, not
+even for the tenant that registered it: an operator calls one by name.
 
 Flow:
-1. Connect to external server URL
-2. Call tools/list to discover available tools
+1. Check the URL's destination (platform/destinations.py)
+2. Connect, pinned to the checked address, and call tools/list to discover available tools
 3. For each tool: create a proxy handler and register in capability_registry
-4. Proxy handler makes tools/call to external server on invocation
+4. Proxy handler checks again and makes tools/call to external server on invocation
 
 A server belongs to the tenant that registered it: it is kept by (tenant, name), so two
 tenants can use one name, and its tools are registered for that tenant alone. Its tools
 say nothing about what they change, so they count as writes.
+
+Where a server may be: a tenant's can't be a private or internal address unless the install
+lists it in ``MCP_ALLOWED_PRIVATE_DESTINATIONS``, and no connection follows a redirect. A
+server in the operator's ``mcp_servers_config_path`` file is the operator's own, so its
+address isn't checked or pinned; it still follows no redirect.
+
+What a failure says: a fixed sentence, and the log gets the error's type and any status. An
+exception's text can hold the URL or its token, and a server's own error text is its own.
 """
 
 from __future__ import annotations
@@ -31,7 +41,14 @@ from agenttel_server.models.capabilities import (
     EXTERNAL_AGENT_PREFIX,
     AgentTool,
     ToolCallContext,
+    ToolFailedError,
     ToolSideEffect,
+)
+from agenttel_server.platform.destinations import (
+    MCP_ALLOWLIST,
+    DestinationRefusedError,
+    check_url,
+    delivery_client,
 )
 
 logger = logging.getLogger(__name__)
@@ -39,10 +56,36 @@ logger = logging.getLogger(__name__)
 # The exception's own text can hold the URL, its token or an internal address: it goes to
 # the log, and the listing says this.
 _CONNECT_FAILED = "Couldn't connect to the server or read its tools"
+SERVER_ANSWERED_ERROR = "The server answered with an error"
+COULDNT_REACH = "Couldn't reach the server"
 
 
 def _agent_id(server_name: str) -> str:
     return f"{EXTERNAL_AGENT_PREFIX}{server_name}"
+
+
+def failure_summary(exc: BaseException) -> str:
+    """What the log says about a failure: its type and any status, never its text, which can hold the URL or its token."""
+    if isinstance(exc, httpx.HTTPStatusError):
+        return f"{type(exc).__name__} {exc.response.status_code}"
+    return type(exc).__name__
+
+
+async def _post(url: str, token: str, *, operator_configured: bool, message: dict[str, Any]) -> Any:
+    """One JSON-RPC request to a server, and its parsed answer.
+
+    A tenant's server: the destination is checked, the connection pinned to a checked address.
+    An operator's: neither. A redirect is an answer for both, and ``raise_for_status`` refuses it.
+    """
+    if operator_configured:
+        client = httpx.AsyncClient(timeout=settings.mcp_external_timeout_seconds, follow_redirects=False)
+    else:
+        await check_url(url, MCP_ALLOWLIST)
+        client = delivery_client(settings.mcp_external_timeout_seconds, MCP_ALLOWLIST)
+    async with client:
+        response = await client.post(url, json=message, headers=_auth_headers(token))
+        response.raise_for_status()
+        return response.json()
 
 
 class ExternalAgentConnector:
@@ -61,23 +104,13 @@ class ExternalAgentConnector:
         discovered: list[McpToolSchema] = []
 
         try:
-            async with httpx.AsyncClient(
-                timeout=settings.mcp_external_timeout_seconds,
-            ) as client:
-                response = await client.post(
-                    server.url,
-                    json={
-                        "jsonrpc": "2.0",
-                        "id": 1,
-                        "method": "tools/list",
-                    },
-                    headers=_auth_headers(server.auth_token),
-                )
-                response.raise_for_status()
-                body = response.json()
+            body = await _post(
+                server.url, server.auth_token, operator_configured=server.operator_configured,
+                message={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+            )
 
             if "error" in body and body["error"] is not None:
-                raise RuntimeError(f"JSON-RPC error: {body['error']}")
+                raise RuntimeError("The server's tools/list answered with an error")
 
             tools_data = body.get("result", {}).get("tools", [])
             discovered = [McpToolSchema(**t) for t in tools_data]
@@ -88,7 +121,7 @@ class ExternalAgentConnector:
             self._servers[(server.tenant_id, server.name)] = server
             logger.error(
                 "Failed to connect to external MCP server '%s': %s",
-                server.name, e,
+                server.name, failure_summary(e),
             )
             raise
 
@@ -99,6 +132,7 @@ class ExternalAgentConnector:
                 server_url=server.url,
                 server_auth_token=server.auth_token,
                 tool_name=tool_schema.name,
+                operator_configured=server.operator_configured,
             )
             input_model = _create_dynamic_input_model(
                 tool_schema.name, tool_schema.input_schema,
@@ -221,7 +255,7 @@ def _auth_headers(token: str) -> dict[str, str]:
 
 
 def _create_proxy_handler(
-    server_url: str, server_auth_token: str, tool_name: str,
+    server_url: str, server_auth_token: str, tool_name: str, *, operator_configured: bool = False,
 ) -> Any:
     """Create an async handler that proxies tool calls to external MCP server."""
 
@@ -234,12 +268,10 @@ def _create_proxy_handler(
         else:
             args = dict(validated_input) if validated_input else {}
 
-        async with httpx.AsyncClient(
-            timeout=settings.mcp_external_timeout_seconds,
-        ) as client:
-            response = await client.post(
-                server_url,
-                json={
+        try:
+            body = await _post(
+                server_url, server_auth_token, operator_configured=operator_configured,
+                message={
                     "jsonrpc": "2.0",
                     "id": 1,
                     "method": "tools/call",
@@ -248,13 +280,17 @@ def _create_proxy_handler(
                         "arguments": args,
                     },
                 },
-                headers=_auth_headers(server_auth_token),
             )
-            response.raise_for_status()
-            body = response.json()
+        except (httpx.HTTPStatusError, ValueError) as exc:  # ValueError: an answer that isn't JSON
+            logger.warning("External tool '%s' failed: %s", tool_name, failure_summary(exc))
+            raise ToolFailedError(SERVER_ANSWERED_ERROR) from None
+        except (httpx.HTTPError, DestinationRefusedError, OSError) as exc:
+            logger.warning("External tool '%s' failed: %s", tool_name, failure_summary(exc))
+            raise ToolFailedError(COULDNT_REACH) from None
 
-        if "error" in body and body["error"] is not None:
-            raise RuntimeError(f"External tool error: {body['error']}")
+        if not isinstance(body, dict) or body.get("error") is not None:
+            logger.warning("External tool '%s' failed: the server's answer held an error", tool_name)
+            raise ToolFailedError(SERVER_ANSWERED_ERROR)
 
         result = body.get("result", {})
         content = result.get("content", [])
