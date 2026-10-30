@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
 from ulid import ULID
 
+from agenttel_server.agents.base import BaseAgent
 from agenttel_server.agents.capabilities import capability_registry
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.agents.slo.reports import generate_compliance_report
@@ -32,9 +33,21 @@ from agenttel_server.models.agent import (
     AgentExecutionStats,
 )
 from agenttel_server.models.slo import AnalyzeServiceRequest
+from agenttel_server.platform.policy import saved_agent_config
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
+
+
+async def _load_saved_settings() -> None:
+    """Every route here works from the settings the tenant saved. On a failed read it keeps
+    the last ones, as the scheduler does (an edit reads them itself, and fails)."""
+    try:
+        await agent_registry.load_saved_settings()
+    except Exception:
+        logger.warning("Could not read agent settings; using the last loaded", exc_info=True)
+
+
+router = APIRouter(dependencies=[Depends(_load_saved_settings)])
 _operator = [Depends(require_operator)]
 
 
@@ -562,6 +575,13 @@ async def _error_budget_agent_insights(agent: object) -> dict:
     return ErrorBudgetInsightsSchema(**result).model_dump()
 
 
+async def _settings_to_edit(agent: BaseAgent) -> AgentConfig:
+    """What an edit builds on: the saved row, never this process's copy, which can be older
+    than the row (another replica's edit) or empty (a restart). An edit of one field built on
+    such a copy replaced all the others, the policy included."""
+    return await saved_agent_config(agent.id) or agent.config
+
+
 async def _save_settings(agent_id: str, config: AgentConfig, user: UserResponse, change: str) -> None:
     """Save the caller's tenant's settings for an agent and audit who changed what."""
     await agent_registry.save_config(agent_id, config, updated_by=user.username)
@@ -578,7 +598,7 @@ async def _set_enabled(agent_id: str, enabled: bool, user: UserResponse) -> dict
     agent = agent_registry.get(agent_id)
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
-    config = agent.config.model_copy(update={"enabled": enabled})
+    config = (await _settings_to_edit(agent)).model_copy(update={"enabled": enabled})
     await _save_settings(agent_id, config, user, "Started" if enabled else "Stopped")
     return {"data": {"status": "running" if agent.runs_for_tenant else "stopped"}, "error": None}
 
@@ -626,8 +646,9 @@ async def update_config(
     # edits one setting doesn't reset the others.
     changes = update.model_dump(exclude_unset=True, exclude_none=True)
     changed_fields = sorted(changes)
-    params = {**agent.config.params, **changes.pop("params", {})}
-    config = agent.config.model_copy(update={**changes, "params": params})
+    saved = await _settings_to_edit(agent)
+    params = {**saved.params, **changes.pop("params", {})}
+    config = saved.model_copy(update={**changes, "params": params})
 
     # Validate loop_interval_seconds range
     if config.loop_interval_seconds < 10 or config.loop_interval_seconds > 3600:
