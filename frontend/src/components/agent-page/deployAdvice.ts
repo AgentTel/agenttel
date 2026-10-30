@@ -22,9 +22,14 @@ export function zoneOf(s: ErrorBudgetServiceStatus): Zone {
   return s.is_frozen ? 'red' : s.zone
 }
 
-/** Services the agent has judged, the one that needs care first. */
+/** Services the agent has judged, the one that needs care first: worst zone, then least budget left. */
 export function worstFirst(budgets: ErrorBudgetServiceStatus[]): ErrorBudgetServiceStatus[] {
-  return [...budgets].sort((a, b) => ZONE_RANK[zoneOf(b)] - ZONE_RANK[zoneOf(a)] || a.service.localeCompare(b.service))
+  return [...budgets].sort(
+    (a, b) =>
+      ZONE_RANK[zoneOf(b)] - ZONE_RANK[zoneOf(a)] ||
+      a.min_budget_remaining - b.min_budget_remaining ||
+      a.service.localeCompare(b.service),
+  )
 }
 
 /** What sets a service's budget, as the agent counts it: measured, not warming up. */
@@ -65,7 +70,7 @@ export interface DeployAnswer {
   worst: ErrorBudgetServiceStatus
   /** Its tightest SLO, when the SLO list has it. */
   slo: SloInfo | undefined
-  /** "76.3% of budget left", then when it runs out. */
+  /** "76.3% of budget left", then when it runs out. With several services safe, it names the tightest. */
   facts: string[]
 }
 
@@ -78,15 +83,17 @@ export function deployAnswer(budgets: ErrorBudgetServiceStatus[], slos: SloInfo[
   if (!worst) return null
   const zone = zoneOf(worst)
   const allSafe = budgets.every(b => zoneOf(b) === 'green')
+  const several = allSafe && budgets.length > 1
   const slo = tightest(slos, worst.service)
   // The same number as the service's budget cell: its tightest SLO's, formatted the same way
   const left = slo ? formatBudgetLeft(slo.budget_remaining) : formatBudgetLeft(worst.min_budget_remaining / 100)
   return {
     tone: ADVICE[zone].tone,
-    headline: allSafe && budgets.length > 1 ? `Safe to deploy all ${budgets.length} services` : ADVICE[zone].say(worst.service),
+    headline: several ? `Safe to deploy all ${budgets.length} services` : ADVICE[zone].say(worst.service),
     allSafe,
     worst,
     slo,
-    facts: [`${left} of budget left`, runsOut(slo)].filter((f): f is string => !!f),
+    // "All 3 services" with one number: say whose it is, the one with the least left
+    facts: [`${several ? `tightest is ${worst.service}: ` : ''}${left} of budget left`, runsOut(slo)].filter((f): f is string => !!f),
   }
 }

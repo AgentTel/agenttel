@@ -425,6 +425,31 @@ describe("Home's deploy advice, the agent page's answer", () => {
     expect(await within(await card('Error Budget Agent')).findByText('Deploy fixes only to checkout')).toBeInTheDocument()
   })
 
+  it('names the tightest service when all are safe, not the first by name', async () => {
+    api.listSlos.mockResolvedValue([
+      slo({ id: 'a', service_name: 'accounts', budget_remaining: 0.9 }),
+      slo({ id: 'c', service_name: 'checkout', budget_remaining: 0.4, budget_exhaustion_hours: 9000 }),
+      slo({ id: 's', service_name: 'storefront', budget_remaining: 0.7 }),
+    ])
+    insights([
+      budget({ service: 'accounts', min_budget_remaining: 90 }),
+      budget({ service: 'checkout', min_budget_remaining: 40 }),
+      budget({ service: 'storefront', min_budget_remaining: 70 }),
+    ])
+    renderHome()
+    const answer = await within(await card('Error Budget Agent')).findByText('Safe to deploy all 3 services')
+    expect(answer.parentElement).toHaveTextContent("tightest is checkout: 40.0% of budget left · won't run out this window")
+  })
+
+  it('answers for the service with the least left when several share the worst zone', async () => {
+    insights([
+      budget({ service: 'accounts', zone: 'orange', min_budget_remaining: 20 }),
+      budget({ service: 'storefront', zone: 'orange', min_budget_remaining: 12 }),
+    ])
+    renderHome()
+    expect(await within(await card('Error Budget Agent')).findByText('Deploy fixes only to storefront')).toBeInTheDocument()
+  })
+
   it('gives no advice while every budget warms up', async () => {
     api.listSlos.mockResolvedValue(WARMING_SLOS)
     insights([], ['checkout'])
