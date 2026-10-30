@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from unittest.mock import ANY
 
 import pytest
 
@@ -46,7 +47,10 @@ async def test_signup_is_off_by_default(client, auth_on):
     assert Settings_default("signup_enabled") is False
     assert (await client.post("/api/auth/signup", json={})).status_code == 403  # before validation
     status = (await client.get("/api/auth/status")).json()["data"]
-    assert status == {"auth_enabled": True, "signup_enabled": False, "read_only_demo": False, "quickstart_url": None}
+    assert status == {
+        "auth_enabled": True, "signup_enabled": False, "read_only_demo": False, "quickstart_url": None,
+        "first_run": ANY,
+    }
 
 
 async def test_signup_works_when_turned_on(client, auth_on, monkeypatch):

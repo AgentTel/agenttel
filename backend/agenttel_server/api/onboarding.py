@@ -16,13 +16,13 @@ import re
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from fastapi.responses import JSONResponse
 
 from agenttel_server.auth.dependencies import PLATFORM_TENANT, get_current_user, require_role
 from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
 from agenttel_server.models.ingest_key import FirstAppKey
-from agenttel_server.models.service import ServiceSightings
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.ingest_keys import (
     ensure_first_app_key,
@@ -47,6 +47,7 @@ router = APIRouter()
 INGEST_PORT = 4318
 # Spans per second and the services sending are measured over this window.
 RECENT = timedelta(minutes=5)
+CHECK_UNAVAILABLE = "We couldn't read your services just now, so we can't tell what has arrived. Try again in a moment."
 
 # A host as a browser sends it: a name or IPv4 address, or a bracketed IPv6 one, then a port.
 _HOST = re.compile(r"^(?:[A-Za-z0-9](?:[A-Za-z0-9.-]{0,252})|\[[0-9A-Fa-f:.]{2,45}\])(?::\d{1,5})?$")
@@ -161,8 +162,8 @@ async def _recent_spans(tenant_id: str, now: datetime) -> dict | None:
     }
 
 
-@router.get("/verify-telemetry", tags=["onboarding"])
-async def verify_telemetry(request: Request, user: UserResponse = Depends(get_current_user)) -> dict:
+@router.get("/verify-telemetry", tags=["onboarding"], response_model=None)
+async def verify_telemetry(request: Request, user: UserResponse = Depends(get_current_user)) -> dict | JSONResponse:
     """The onboarding checklist, polled while the first-run screen is open.
 
     Checks: an ingest key someone made (not the demo's quickstart key, not revoked),
@@ -171,16 +172,41 @@ async def verify_telemetry(request: Request, user: UserResponse = Depends(get_cu
     newest, spans per second and the services sending over the last 5 minutes.
     ``rejected_recent`` (ingest keys turned away, server-wide) is for platform admins
     only, and null for everyone else.
+
+    A failed read is never an empty install:
+
+        services or sightings unreadable ──▶ 503 telemetry_check_unavailable, nothing else
+        ingest keys unreadable ────────────▶ api_key_created null, "keys" in ``unreadable``
+        SLOs or proposals unreadable ──────▶ slos_proposed, pending_proposals and slo_count
+                                             null, "slos" in ``unreadable``
+        either of those ───────────────────▶ all_steps_complete null, unless a step that
+                                             was read is unfinished (then false)
     """
     tenant_id = get_tenant_id()
     now = datetime.now(timezone.utc)
 
-    api_key_created = False
+    try:
+        services = await storage.list_services(limit=10)
+        services_count = await storage.count_services()
+        sightings = await storage.service_sightings()
+    except Exception:
+        logger.warning("Services unreadable for the onboarding checklist", exc_info=True)
+        return JSONResponse(status_code=503, content={
+            "data": None,
+            "error": {"code": "telemetry_check_unavailable", "message": CHECK_UNAVAILABLE},
+            "detail": CHECK_UNAVAILABLE,
+        })
+    service_names = [s.name for s in services]
+    services_discovered = services_count > 0
+
+    unreadable: list[str] = []
+    api_key_created: bool | None = None
     try:
         keys = await storage.list_ingest_keys()
         api_key_created = any(not key_is_revoked(k, now) and not is_quickstart_key(k) for k in keys)
     except Exception:
         logger.warning("Ingest keys unreadable for the onboarding checklist", exc_info=True)
+        unreadable.append("keys")
 
     # Ingestion totals (server-wide counters)
     stats = await ingest_stats.get_stats()
@@ -189,26 +215,24 @@ async def verify_telemetry(request: Request, user: UserResponse = Depends(get_cu
     logs_total = stats.get("logs", {}).get("total", 0)
     telemetry_received = (spans_total + metrics_total + logs_total) > 0
 
-    services: list = []
-    services_count = 0
-    sightings = ServiceSightings()
-    try:
-        services = await storage.list_services(limit=10)
-        services_count = await storage.count_services()
-        sightings = await storage.service_sightings()
-    except Exception:
-        logger.warning("Services unreadable for the onboarding checklist", exc_info=True)
-    service_names = [s.name for s in services]
-    services_discovered = services_count > 0
-
-    proposals_total = pending_proposals = slo_count = 0
+    slos_proposed: bool | None = None
+    pending_proposals: int | None = None
+    slo_count: int | None = None
+    budgets_warming_until: datetime | None = None
     try:
         proposals_total = await storage.count_slo_proposals()
-        pending_proposals = await storage.count_slo_proposals(status="pending")
-        slo_count = await storage.count_slos()
+        pending = await storage.count_slo_proposals(status="pending")
+        slos = await storage.count_slos()
+        budgets = await storage.get_all_slo_budgets()
+        slos_proposed, pending_proposals, slo_count = proposals_total > 0, pending, slos
+        # When the last SLO budget stops warming up (#199): zones and warnings start then.
+        budgets_warming_until = max(
+            (b.warming_up_until for b in budgets.values() if b.has_data and b.warming_up and b.warming_up_until),
+            default=None,
+        )
     except Exception:
         logger.warning("SLOs unreadable for the onboarding checklist", exc_info=True)
-    slos_proposed = proposals_total > 0
+        unreadable.append("slos")
 
     recent = await _recent_spans(tenant_id, now)
     last_span_at = (recent and recent["last_span_at"]) or sightings.last_seen
@@ -217,18 +241,10 @@ async def verify_telemetry(request: Request, user: UserResponse = Depends(get_cu
     if user.role == Role.ADMIN and user.tenant_id == PLATFORM_TENANT:
         rejected_recent = await rejected_keys.recent()
 
-    # When the last SLO budget stops warming up (#199): zones and warnings start then.
-    warming = [
-        b.warming_up_until for b in (await storage.get_all_slo_budgets()).values()
-        if b.has_data and b.warming_up and b.warming_up_until
-    ]
-
-    all_steps_complete = all([
-        api_key_created,
-        telemetry_received,
-        services_discovered,
-        slos_proposed or slo_count > 0,
-    ])
+    # None: unread. One step read and unfinished settles it; otherwise an unread one leaves it open.
+    slo_step = None if slos_proposed is None else slos_proposed or slo_count > 0
+    steps = [api_key_created, telemetry_received, services_discovered, slo_step]
+    all_steps_complete = False if False in steps else None if None in steps else True
 
     return {
         "data": {
@@ -256,8 +272,9 @@ async def verify_telemetry(request: Request, user: UserResponse = Depends(get_cu
             "services_found": services_count,
             "pending_proposals": pending_proposals,
             "slo_count": slo_count,
-            "budgets_warming_until": _iso(max(warming)) if warming else None,
+            "budgets_warming_until": _iso(budgets_warming_until),
             "rejected_recent": rejected_recent,
+            "unreadable": unreadable,
         },
         "error": None,
     }

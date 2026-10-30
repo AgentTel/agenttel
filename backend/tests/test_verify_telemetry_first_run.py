@@ -17,6 +17,7 @@ from agenttel_server.platform.ingest_keys import (
     QUICKSTART_KEY_NAME,
     new_ingest_key,
 )
+from agenttel_server.platform.ingest_stats import ingest_stats
 from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError, telemetry_store
 from tests.sli_traffic import save_slo, write_traffic
 
@@ -27,6 +28,10 @@ async def _verify(client: AsyncClient) -> dict:
     resp = await client.get(URL)
     assert resp.status_code == 200, resp.text
     return resp.json()["data"]
+
+
+async def _spans_seen() -> dict:
+    return {"spans": {"total": 1}, "metrics": {"total": 0}, "logs": {"total": 0}}
 
 
 async def _key(name: str, client_name: str = "") -> str:
@@ -160,3 +165,104 @@ async def test_proposals_and_slos_are_counted(client: AsyncClient):
 async def test_the_endpoint_follows_the_request(client: AsyncClient, header, expected):
     resp = await client.get(URL, headers=header)
     assert resp.json()["data"]["otlp_endpoint"] == expected
+
+
+# --- a failed read is never an empty install ----------------------------------------------------
+
+SECRET = "connection to 10.0.0.5 refused: password=hunter2"
+
+
+def _fail(monkeypatch, *names: str) -> None:
+    async def down(*args, **kwargs):
+        raise RuntimeError(SECRET)
+
+    for name in names:
+        monkeypatch.setattr(storage, name, down)
+
+
+def _warned_with_the_exception(caplog) -> bool:
+    return any(
+        r.levelname == "WARNING" and r.name == "agenttel_server.api.onboarding" and r.exc_info
+        and SECRET in str(r.exc_info[1])
+        for r in caplog.records
+    )
+
+
+async def test_a_healthy_check_has_nothing_unreadable(client: AsyncClient):
+    assert (await _verify(client))["unreadable"] == []
+
+
+@pytest.mark.parametrize("read", ["list_services", "count_services", "service_sightings"])
+async def test_unreadable_services_are_a_503_not_a_fresh_install(client: AsyncClient, monkeypatch, caplog, read):
+    _fail(monkeypatch, read)
+
+    resp = await client.get(URL)
+
+    assert resp.status_code == 503
+    body = resp.json()
+    assert set(body) == {"data", "error", "detail"}
+    assert body["data"] is None
+    assert body["error"]["code"] == "telemetry_check_unavailable"
+    assert set(body["error"]) == {"code", "message"}
+    assert body["detail"] == body["error"]["message"]
+    assert SECRET not in resp.text and "RuntimeError" not in resp.text
+    assert _warned_with_the_exception(caplog)
+
+
+async def test_unreadable_keys_are_null_and_named(client: AsyncClient, monkeypatch, caplog):
+    await save_slo(SloType.AVAILABILITY, 0.999)
+    _fail(monkeypatch, "list_ingest_keys")
+
+    resp = await client.get(URL)
+
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["checklist"]["api_key_created"] is None
+    assert data["unreadable"] == ["keys"]
+    # What was read still answers.
+    assert data["slo_count"] == 1 and data["pending_proposals"] == 0 and data["checklist"]["slos_proposed"] is False
+    assert SECRET not in resp.text
+    assert _warned_with_the_exception(caplog)
+
+
+@pytest.mark.parametrize("read", ["count_slo_proposals", "count_slos", "get_all_slo_budgets"])
+async def test_unreadable_slos_are_null_and_named(client: AsyncClient, monkeypatch, caplog, read):
+    await client.post("/api/onboarding/first-app-key")
+    _fail(monkeypatch, read)
+
+    resp = await client.get(URL)
+
+    assert resp.status_code == 200
+    data = resp.json()["data"]
+    assert data["checklist"]["slos_proposed"] is None
+    assert data["pending_proposals"] is None and data["slo_count"] is None
+    assert data["budgets_warming_until"] is None
+    assert data["unreadable"] == ["slos"]
+    # What was read still answers.
+    assert data["checklist"]["api_key_created"] is True
+    assert SECRET not in resp.text
+    assert _warned_with_the_exception(caplog)
+
+
+async def test_both_unreadable_are_both_named(client: AsyncClient, monkeypatch):
+    _fail(monkeypatch, "list_ingest_keys", "count_slos")
+    data = await _verify(client)
+    assert data["unreadable"] == ["keys", "slos"]
+    assert data["checklist"]["api_key_created"] is None and data["slo_count"] is None
+
+
+async def test_an_unfinished_step_that_was_read_settles_complete(client: AsyncClient, monkeypatch):
+    _fail(monkeypatch, "list_ingest_keys")  # and there are no services yet
+    assert (await _verify(client))["all_steps_complete"] is False
+
+
+async def test_complete_is_unknown_when_only_an_unread_step_could_be_unfinished(client: AsyncClient, monkeypatch):
+    now = datetime.now(timezone.utc)
+    await storage.save_service(Service(name="checkout", first_seen=now, last_seen=now))
+    await save_slo(SloType.AVAILABILITY, 0.999)
+    await _key("my-app")
+    monkeypatch.setattr(ingest_stats, "get_stats", _spans_seen)
+    assert (await _verify(client))["all_steps_complete"] is True
+
+    _fail(monkeypatch, "list_ingest_keys")
+    assert (await _verify(client))["all_steps_complete"] is None

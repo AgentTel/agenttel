@@ -1,10 +1,13 @@
 import { Link } from 'react-router-dom'
-import { BarChart3 } from 'lucide-react'
+import { BarChart3, CheckCircle2, PauseCircle } from 'lucide-react'
 import type { AgentInfo, SloInfo } from '../../api/client'
+import { useErrorBudgetAgentInsights } from '../../hooks/useAgentInsights'
 import { useLatestAgentAction } from '../../hooks/useAudit'
 import { useSlos } from '../../hooks/useSlos'
 import { formatCountOf, formatSloTarget, formatWhen } from '../../lib/format'
+import { cn } from '../../lib/utils'
 import { BudgetCell, STATUS_RANK } from '../../ui'
+import { deployAnswer, worstFirst, type DeployAnswer } from '../agent-page/deployAdvice'
 import { AgentCard, CardFailed, CardLoading } from './AgentCard'
 
 export interface ErrorBudgetAgentCardProps {
@@ -27,10 +30,19 @@ function target(slo: SloInfo): string {
     : `p99 under ${formatSloTarget(slo.slo_type, slo.target)}`
 }
 
+const ANSWER_TONE: Record<DeployAnswer['tone'], string> = {
+  ok: 'text-ok-text',
+  warn: 'text-warn-text',
+  bad: 'text-bad-text',
+  warming: 'text-wu-text',
+  info: 'text-text',
+}
+
 /**
  * The Error Budget agent on Home (mock 1, A3): "No budgets yet" until an SLO
- * exists, then each budget with the status the API gives it, worst first. No
- * deploy advice while budgets warm up: the first 24 h swing too much.
+ * exists, then each budget with the status the API gives it, worst first, and the
+ * agent's answer to "Can I deploy?", the same one its page gives. No deploy advice
+ * while budgets warm up (the first 24 h swing too much), or from a stopped agent.
  */
 export function ErrorBudgetAgentCard({ agent }: ErrorBudgetAgentCardProps) {
   const latest = useLatestAgentAction(agent.id)
@@ -40,9 +52,14 @@ export function ErrorBudgetAgentCard({ agent }: ErrorBudgetAgentCardProps) {
   const warming = slos.filter(s => s.budget_warming_up)
   const until = warming.map(s => s.budget_warming_up_until).filter((t): t is string => !!t).sort().pop() ?? null
   const services = [...new Set(slos.map(s => s.service_name))]
-  const worstFirst = [...slos].sort(
+  const rows = [...slos].sort(
     (a, b) => STATUS_RANK[b.budget_status ?? 'no_data'] - STATUS_RANK[a.budget_status ?? 'no_data'],
   )
+  const insights = useErrorBudgetAgentInsights(agent.id, { refetchInterval: 60_000 })
+  // A stopped agent's answer is its last one: not advice for a deploy now
+  const checking = agent.status !== 'stopped' && agent.status !== 'error'
+  const answer = checking && insights.data ? deployAnswer(worstFirst(insights.data.service_budgets), slos) : null
+  const warmingServices = insights.data?.warming_up_services?.length ?? 0
 
   let body
   if (query.isPending) {
@@ -66,7 +83,7 @@ export function ErrorBudgetAgentCard({ agent }: ErrorBudgetAgentCardProps) {
           {warming.length === slos.length ? ', warming up.' : '.'}
         </p>
         <ul className="mt-2.5">
-          {worstFirst.slice(0, ROWS).map(slo => (
+          {rows.slice(0, ROWS).map(slo => (
             <li key={slo.id} className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1 border-t border-line py-2">
               <div className="min-w-0">
                 <Link to={`/slos/${slo.id}`} className="block truncate font-mono text-[12.5px] text-text hover:underline">
@@ -90,10 +107,25 @@ export function ErrorBudgetAgentCard({ agent }: ErrorBudgetAgentCardProps) {
             All {slos.length} SLOs
           </Link>
         )}
-        {until && (
-          <p className="mt-2 text-text-2">
-            No zones, warnings or deploy advice until {formatWhen(until)}, when the budgets have 24 h of data.
+        {answer ? (
+          <p className="mt-2.5 flex items-start gap-1.5 text-text-2">
+            {answer.tone === 'bad' ? (
+              <PauseCircle className={cn('mt-px h-4 w-4 flex-none', ANSWER_TONE[answer.tone])} aria-hidden="true" />
+            ) : (
+              <CheckCircle2 className={cn('mt-px h-4 w-4 flex-none', ANSWER_TONE[answer.tone])} aria-hidden="true" />
+            )}
+            <span className="min-w-0">
+              <b className={cn('font-medium', ANSWER_TONE[answer.tone])}>{answer.headline}</b>
+              {': '}
+              {[...answer.facts, ...(warmingServices ? [`${warmingServices} warming up, no advice yet`] : [])].join(' · ')}
+            </span>
           </p>
+        ) : (
+          until && (
+            <p className="mt-2 text-text-2">
+              No zones, warnings or deploy advice until {formatWhen(until)}, when the budgets have 24 h of data.
+            </p>
+          )
         )}
       </>
     )
