@@ -9,6 +9,10 @@ export interface SetupStep {
   title: string
   /** One line under the title: "Listening on port 4318". */
   detail?: ReactNode
+  /** What the step asks you to do, under the line: a key to copy, a snippet, a live line. */
+  body?: ReactNode
+  /** One action on the title's line, such as Review. */
+  aside?: ReactNode
   state: SetupStepState
 }
 
@@ -42,9 +46,13 @@ export function SetupChecklist({ steps, label, className }: { steps: SetupStep[]
             )}
           </span>
           <div className="min-w-0">
-            <b className={cn('block font-medium', step.state === 'todo' ? 'text-text-2' : 'text-text')}>{step.title}</b>
+            <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-1">
+              <b className={cn('block min-w-0 font-medium', step.state === 'todo' ? 'text-text-2' : 'text-text')}>{step.title}</b>
+              {step.aside && <div className="flex-none">{step.aside}</div>}
+            </div>
             <span className="sr-only">{STATE_TEXT[step.state]}. </span>
             {step.detail && <small className="text-xs text-text-3">{step.detail}</small>}
+            {step.body && <div className="mt-2.5">{step.body}</div>}
           </div>
         </li>
       ))}

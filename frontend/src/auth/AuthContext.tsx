@@ -1,8 +1,8 @@
 import { createContext, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
+import { sendHeld } from '../components/decisions/held'
 
 const TOKEN_KEY = 'agenttel_token'
-const ONBOARDED_KEY = 'agenttel_onboarded'
 
 export interface AuthUser {
   id: string
@@ -22,10 +22,8 @@ export interface AuthContextValue {
   /** Where "Run it yourself in 5 minutes" goes; null for the default. */
   quickstartUrl: string | null
   login: (username: string, password: string) => Promise<void>
-  signup: (name: string, email: string, password: string, company: string) => Promise<{ isNewSignup: boolean }>
+  signup: (name: string, email: string, password: string, company: string) => Promise<void>
   logout: () => void
-  needsOnboarding: boolean
-  completeOnboarding: () => void
 }
 
 export const AuthContext = createContext<AuthContextValue | null>(null)
@@ -76,7 +74,6 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [signupEnabled, setSignupEnabled] = useState(false)
   const [readOnlyDemo, setReadOnlyDemo] = useState(false)
   const [quickstartUrl, setQuickstartUrl] = useState<string | null>(null)
-  const [needsOnboarding, setNeedsOnboarding] = useState(false)
 
   const user = useMemo(() => (token ? decodeJwtPayload(token) : null), [token])
   const isAuthenticated = user !== null
@@ -105,9 +102,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (authEnabled === null) return  // still loading
     if (!authEnabled) return  // auth disabled, skip
     if (isAuthenticated) return
+    // The public read-only demo (#242): a visitor without an account reads everything
+    // as a viewer, so there's no sign-in to send them to
+    if (readOnlyDemo) return
     if (PUBLIC_PATHS.includes(location.pathname)) return
     navigate('/login', { replace: true })
-  }, [authEnabled, isAuthenticated, location.pathname, navigate])
+  }, [authEnabled, isAuthenticated, readOnlyDemo, location.pathname, navigate])
 
   const login = useCallback(async (username: string, password: string) => {
     const res = await fetch('/api/auth/login', {
@@ -140,21 +140,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     const accessToken = data.access_token
     localStorage.setItem(TOKEN_KEY, accessToken)
     setToken(accessToken)
-    setNeedsOnboarding(true)
-    return { isNewSignup: true }
   }, [])
 
   const logout = useCallback(() => {
+    // Decisions still inside their Undo window go now, while the token still works:
+    // their first requests start before it's cleared
+    void sendHeld()
     localStorage.removeItem(TOKEN_KEY)
-    localStorage.removeItem(ONBOARDED_KEY)
     setToken(null)
-    setNeedsOnboarding(false)
-    navigate('/', { replace: true })
-  }, [navigate])
-
-  const completeOnboarding = useCallback(() => {
-    localStorage.setItem(ONBOARDED_KEY, 'true')
-    setNeedsOnboarding(false)
     navigate('/', { replace: true })
   }, [navigate])
 
@@ -169,9 +162,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     login,
     signup,
     logout,
-    needsOnboarding,
-    completeOnboarding,
-  }), [user, token, isAuthenticated, authEnabled, signupEnabled, readOnlyDemo, quickstartUrl, login, signup, logout, needsOnboarding, completeOnboarding])
+  }), [user, token, isAuthenticated, authEnabled, signupEnabled, readOnlyDemo, quickstartUrl, login, signup, logout])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

@@ -1,12 +1,13 @@
 """The SLO agent's daily re-check of the proposals waiting on a person.
 
     pending, last checked (or made) ≥ 24 h ago ──┐
+    pending, brought back by a person since ─────┤
     snoozed, and snoozed_until has passed ───────┴──▶ today's data, same heuristics as a new proposal
         ├─ proposed_target, observed_baseline, headroom_pct, reasoning
         ├─ data_hours, provisional (under 24 h), met_pct, risk
         ├─ rechecked_at = now, on every re-check
         ├─ previous_target = the old target when it moved more than 5 %, else cleared
-        └─ a snoozed proposal comes back as pending
+        └─ a snoozed proposal comes back as pending (decided_by "agent", decided_at = now)
     rejected ("Never") ──▶ never re-checked, never proposed again
     target a person edited (PATCH) ──▶ kept: only the evidence is refreshed
 
@@ -14,7 +15,8 @@ Before, a pending proposal was never looked at again: one made from 3 hours of
 data still said "under 24 hours of data" five days later.
 
 ``recheck_update`` is pure: decide() computes the update from this run's data,
-and the handler applies it if the proposal is still waiting.
+and the handler applies it if the proposal is still waiting (``apply_update``: a
+snooze a person ended meanwhile stays their decision).
 """
 
 from __future__ import annotations
@@ -24,7 +26,7 @@ from datetime import datetime, timedelta
 
 from agenttel_server.agents.slo.formatting import tidy_numbers
 from agenttel_server.agents.slo.sample import strip_provisional
-from agenttel_server.models.slo import SloProposal
+from agenttel_server.models.slo import AGENT_DECIDER, SloProposal
 from agenttel_server.platform.slo.proposals import (
     headroom_pct,
     met_pct,
@@ -36,9 +38,14 @@ RECHECK_EVERY = timedelta(hours=24)
 
 
 def recheck_due(proposal: SloProposal, now: datetime, every: timedelta = RECHECK_EVERY) -> bool:
-    """Pending and unchecked for ``every``, or snoozed until a time that has passed."""
+    """Pending and unchecked for ``every``, or brought back (POST .../restore) since its
+    last check; or snoozed until a time that has passed."""
     if proposal.status == "pending":
-        return (proposal.rechecked_at or proposal.created_at) <= now - every
+        last_checked = proposal.rechecked_at or proposal.created_at
+        # A restore sets decided_at; the re-check bringing a snooze back sets it to rechecked_at.
+        if proposal.decided_at is not None and proposal.decided_at > last_checked:
+            return True
+        return last_checked <= now - every
     if proposal.status == "snoozed":
         return proposal.snoozed_until is not None and proposal.snoozed_until <= now
     return False
@@ -94,10 +101,28 @@ def recheck_update(
         "rechecked_at": now.isoformat(),
     })
     if proposal.status == "snoozed":
-        update.update({"status": "pending", "snoozed_until": None})
+        # The agent changed its status: History says so, and when.
+        update.update({
+            "status": "pending", "snoozed_until": None,
+            "decided_by": AGENT_DECIDER, "decided_at": now.isoformat(),
+        })
     return update
 
 
-def apply_update(proposal: SloProposal, update: Mapping[str, object]) -> SloProposal:
-    """``proposal`` with a re-check's ``update`` applied (validated, so ISO times parse)."""
+# What a re-check of a snoozed proposal changes besides the evidence: its status, and who
+# decided that and when.
+STATUS_FIELDS = ("status", "snoozed_until", "decided_by", "decided_at")
+
+
+def apply_update(proposal: SloProposal, update: Mapping[str, object], now: datetime) -> SloProposal:
+    """``proposal`` (as stored now) with a re-check's ``update`` applied (validated, so
+    ISO times parse).
+
+    The update was computed from the proposal as decide() read it. It brings the
+    proposal back from a snooze only if the stored one is still snoozed and that
+    snooze has ended; if a person brought it back since (POST .../restore), the status
+    and who decided it stay theirs, and only the evidence is refreshed.
+    """
+    if not (proposal.status == "snoozed" and proposal.snoozed_until is not None and proposal.snoozed_until <= now):
+        update = {key: value for key, value in update.items() if key not in STATUS_FIELDS}
     return SloProposal.model_validate({**proposal.model_dump(), **update})

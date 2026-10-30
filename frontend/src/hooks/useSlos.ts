@@ -33,6 +33,16 @@ export function useSloBudget(sloId: string) {
   })
 }
 
+/** The SLO's status history over the last 7, 28, 30 or 90 days, in hourly slices. */
+export function useSloStatusHistory(sloId: string, period: string, options?: { enabled?: boolean }) {
+  return useQuery({
+    queryKey: ['slo-status-history', sloId, period],
+    queryFn: () => api.getSloStatusHistory(sloId, period),
+    enabled: !!sloId && (options?.enabled ?? true),
+    refetchInterval: 60_000,
+  })
+}
+
 export function useSloProposals(options?: { refetchInterval?: number }) {
   return useQuery({ queryKey: ['proposals'], queryFn: api.listProposals, ...options })
 }
