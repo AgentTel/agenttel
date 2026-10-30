@@ -267,6 +267,19 @@ async def test_another_tenants_admin_changes_no_field(
     assert fake_llm_server.requests == []
 
 
+@pytest.mark.parametrize(("role", "same_tenant", "expected"), [
+    (Role.ADMIN, True, True),
+    (Role.OPERATOR, True, False),
+    (Role.VIEWER, True, False),
+    (Role.ADMIN, False, False),
+])
+async def test_me_says_whether_the_llm_settings_are_yours_to_change(client, auth_on, role, same_tenant, expected):
+    tenant = PLATFORM_TENANT if same_tenant else f"t-{uuid.uuid4().hex[:8]}"
+    resp = await client.get("/api/auth/me", headers=await _signed_in(role, tenant))
+    assert resp.status_code == 200
+    assert resp.json()["is_platform_admin"] is expected
+
+
 async def test_with_auth_off_the_install_is_its_own_platform_admin(client, llm_settings_restored, monkeypatch):
     """A local install without auth has no tenants to protect from each other, and Settings must still save."""
     monkeypatch.setattr(settings, "llm_api_key", "")  # no key: no connection test
