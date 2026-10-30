@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { storageLabel } from '../Settings';
+import { storageLabel } from '../settings/GeneralSection';
 
 // As GET /api/health/detail reports its stores.
 describe('Settings: Platform storage', () => {
