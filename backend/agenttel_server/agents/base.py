@@ -22,6 +22,7 @@ from agenttel_server.models.agent import (
     AgentStatus,
     RateLimit,
 )
+from agenttel_server.platform.context import in_dry_run
 from agenttel_server.platform.policy import RECORDED_ONLY_RESULT, records_only
 
 if TYPE_CHECKING:
@@ -121,8 +122,7 @@ class BaseAgent(ABC):
         self._max_consecutive_failures: int = 5
         self._consecutive_failures: int = 0
 
-        # Shared patterns: dry-run, rate limiting, log buffer
-        self._dry_run_mode: bool = False
+        # Shared patterns: rate limiting, log buffer
         self._rate_limiter: dict[str, RateLimit] = {}
         self._log_buffer: list[AgentLogEntry] = []
         self._max_log_buffer: int = 500
@@ -535,7 +535,7 @@ class BaseAgent(ABC):
                 continue
 
             # Dry-run mode
-            if self._dry_run_mode:
+            if in_dry_run():
                 action.status = "dry_run"
                 self._emit_log("info", f"Dry-run: {action.action_type} — {action.description}", action_type="act")
                 executed.append(action)

@@ -33,6 +33,7 @@ from agenttel_server.models.agent import (
     AgentExecutionStats,
 )
 from agenttel_server.models.slo import AnalyzeServiceRequest
+from agenttel_server.platform.context import dry_run
 from agenttel_server.platform.policy import saved_agent_config
 
 logger = logging.getLogger(__name__)
@@ -828,7 +829,10 @@ async def get_agent_reasoning(agent_id: str, action_id: str) -> dict:
     "/{agent_id}/dry-run",
     response_model=dict,
     summary="Execute a dry-run cycle",
-    description="Run one agent cycle in dry-run mode without executing actions.",
+    description="What the agent would decide now, without acting on it: no action, no event, "
+    "no audit row, and nothing its next real run would see (no stamp, count or firing alert). "
+    "It still measures and saves the latest budgets and health scores, as a run does, and the "
+    "screens hear of any anomaly it observes.",
     dependencies=_operator,
 )
 async def dry_run_agent(agent_id: str) -> dict:
@@ -840,16 +844,7 @@ async def dry_run_agent(agent_id: str) -> dict:
 
     start = _time.monotonic()
 
-    # Save original mode, enable dry-run
-    original_mode = agent._dry_run_mode
-    agent._dry_run_mode = True
-
-    try:
-        # Temporarily set to RUNNING for the cycle
-        original_status = agent.status
-        from agenttel_server.models.agent import AgentStatus
-        agent.status = AgentStatus.RUNNING
-
+    with dry_run():
         observations = await agent.observe()
         obs_count = len(observations) if isinstance(observations, dict) else 0
 
@@ -869,20 +864,17 @@ async def dry_run_agent(agent_id: str) -> dict:
                     "params": action.params,
                 })
 
-        agent.status = original_status
-        duration_ms = (_time.monotonic() - start) * 1000
+    duration_ms = (_time.monotonic() - start) * 1000
 
-        return {
-            "data": {
-                "agent_id": agent_id,
-                "cycle_duration_ms": round(duration_ms, 1),
-                "observations_count": obs_count,
-                "proposed_actions": proposed_actions,
-            },
-            "error": None,
-        }
-    finally:
-        agent._dry_run_mode = original_mode
+    return {
+        "data": {
+            "agent_id": agent_id,
+            "cycle_duration_ms": round(duration_ms, 1),
+            "observations_count": obs_count,
+            "proposed_actions": proposed_actions,
+        },
+        "error": None,
+    }
 
 
 # ── T8: SLO Agent Insights & Analyze Service ──

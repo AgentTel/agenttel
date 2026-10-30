@@ -25,6 +25,7 @@ from agenttel_server.core.policy import PolicyDecision, policy_engine
 from agenttel_server.data.query import query_engine
 from agenttel_server.llm.base import get_provider_for_scope, log_llm_fallback
 from agenttel_server.models.agent import AgentAction
+from agenttel_server.platform.context import in_dry_run
 from agenttel_server.platform.notifications import inbox_severity
 from agenttel_server.ws.events import event_bus
 
@@ -398,7 +399,10 @@ class CustomAgent(BaseAgent):
             )
             actions.append(action)
 
-            # Record firing (an alert only recorded under record-only doesn't count as one)
+            # Record firing (an alert only recorded under record-only doesn't count as one,
+            # and nothing in a dry run does)
+            if in_dry_run():
+                continue
             self._last_fired[cooldown_key] = now
             if not self.records_only_for_tenant:
                 self._fire_counts[rule_key] = self._fire_counts.get(rule_key, 0) + 1
