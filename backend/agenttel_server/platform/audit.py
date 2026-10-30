@@ -1,8 +1,17 @@
-"""Audit logger — records all agent decisions and actions."""
+"""Audit logger — records all agent decisions and actions.
+
+``audit_logger.counting()`` counts the rows written inside a scope (a context variable,
+so only this task and the tasks it starts): approving a request uses it to tell whether
+the action's run wrote a row of its own (platform/approval.py, ``run_logged``).
+"""
 
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
+from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from ulid import ULID
@@ -14,11 +23,77 @@ from agenttel_server.platform.audit_facts import audit_facts
 logger = logging.getLogger(__name__)
 
 
+@dataclass
+class RowCount:
+    """Audit rows written inside an ``AuditLogger.counting()`` scope."""
+
+    rows: int = 0
+
+
+_counting: ContextVar[RowCount | None] = ContextVar("audit_rows_in_scope", default=None)
+
+
 class AuditLogger:
     """Records every agent observation, decision, and action."""
 
+    @contextmanager
+    def counting(self) -> Iterator[RowCount]:
+        """Count the rows this task writes until the scope ends."""
+        count = RowCount()
+        token = _counting.set(count)
+        try:
+            yield count
+        finally:
+            _counting.reset(token)
+
     async def initialize(self) -> None:
         logger.info("Audit logger initialized")
+
+    def entry(
+        self,
+        agent_id: str,
+        action_type: str,
+        description: str,
+        input_data: dict[str, object] | None = None,
+        output_data: dict[str, object] | None = None,
+        status: str = "executed",
+        duration_ms: float | None = None,
+        *,
+        person: str | None = None,
+        service: str | None = None,
+        operation: str | None = None,
+        outcome_detail: str | None = None,
+        approved_by: str | None = None,
+    ) -> AuditEntry:
+        """The entry ``log_action`` records, not saved: for a change that saves its
+        entry in the same transaction as itself (an SLO proposal's accept)."""
+        input_data = input_data or {}
+        output_data = output_data or {}
+        facts = audit_facts(
+            agent_id=agent_id,
+            action_type=action_type,
+            description=description,
+            input_data=input_data,
+            output_data=output_data,
+            status=status,
+            person=person,
+            service=service,
+            operation=operation,
+            outcome_detail=outcome_detail,
+            approved_by=approved_by,
+        )
+        return AuditEntry(
+            id=str(ULID()),
+            agent_id=agent_id,
+            action_type=action_type,
+            description=description,
+            input_data=input_data,
+            output_data=output_data,
+            status=status,
+            duration_ms=duration_ms,
+            timestamp=datetime.now(timezone.utc),
+            **facts.as_dict(),
+        )
 
     async def log_action(
         self,
@@ -43,34 +118,15 @@ class AuditLogger:
         from the params unless given; outcome_detail and approved_by are
         derived unless given (platform/audit_facts.py).
         """
-        input_data = input_data or {}
-        output_data = output_data or {}
-        facts = audit_facts(
-            agent_id=agent_id,
-            action_type=action_type,
-            description=description,
-            input_data=input_data,
-            output_data=output_data,
-            status=status,
-            person=person,
-            service=service,
-            operation=operation,
-            outcome_detail=outcome_detail,
-            approved_by=approved_by,
-        )
-        entry = AuditEntry(
-            id=str(ULID()),
-            agent_id=agent_id,
-            action_type=action_type,
-            description=description,
-            input_data=input_data,
-            output_data=output_data,
-            status=status,
-            duration_ms=duration_ms,
-            timestamp=datetime.now(timezone.utc),
-            **facts.as_dict(),
+        entry = self.entry(
+            agent_id, action_type, description, input_data, output_data, status, duration_ms,
+            person=person, service=service, operation=operation,
+            outcome_detail=outcome_detail, approved_by=approved_by,
         )
         await storage.save_audit_entry(entry)
+        count = _counting.get()
+        if count is not None:
+            count.rows += 1
         logger.debug("Audit: [%s] %s — %s", agent_id, action_type, description)
         return entry
 

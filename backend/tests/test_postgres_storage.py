@@ -180,26 +180,26 @@ class TestIngestStatsEndpoint:
         assert "logs" in data["data"]
 
     @pytest.mark.asyncio
-    async def test_tenant_stats_endpoint(self, client):
-        response = await client.get("/api/ingest/stats/tenant/test-tenant")
+    async def test_tenant_stats_endpoint(self, client, isolated_test_tenant):
+        response = await client.get(f"/api/ingest/stats/tenant/{isolated_test_tenant}")
         assert response.status_code == 200
         data = response.json()
-        assert data["data"]["tenant_id"] == "test-tenant"
+        assert data["data"]["tenant_id"] == isolated_test_tenant
         assert "all_time" in data["data"]
         assert "current_month" in data["data"]
         assert "period" in data["data"]["current_month"]
 
     @pytest.mark.asyncio
-    async def test_tenant_monthly_stats_endpoint(self, client):
-        response = await client.get("/api/ingest/stats/tenant/test-tenant/monthly?month=2026-04")
+    async def test_tenant_monthly_stats_endpoint(self, client, isolated_test_tenant):
+        response = await client.get(f"/api/ingest/stats/tenant/{isolated_test_tenant}/monthly?month=2026-04")
         assert response.status_code == 200
         data = response.json()
-        assert data["data"]["tenant_id"] == "test-tenant"
+        assert data["data"]["tenant_id"] == isolated_test_tenant
         assert data["data"]["period"] == "2026-04"
 
     @pytest.mark.asyncio
-    async def test_tenant_monthly_stats_invalid_month(self, client):
-        response = await client.get("/api/ingest/stats/tenant/test-tenant/monthly?month=invalid")
+    async def test_tenant_monthly_stats_invalid_month(self, client, isolated_test_tenant):
+        response = await client.get(f"/api/ingest/stats/tenant/{isolated_test_tenant}/monthly?month=invalid")
         assert response.status_code == 400
 
 
@@ -282,14 +282,14 @@ class TestIngestUsagePersistence:
     @pytest.mark.asyncio
     async def test_history_endpoint(self, client, setup_storage):
         from agenttel_server.data.storage import storage
-        await storage.record_ingest_usage("tenant-http", "spans", 7)
-        response = await client.get("/api/ingest/stats/tenant/tenant-http/history")
+        await storage.record_ingest_usage(setup_storage, "spans", 7)
+        response = await client.get(f"/api/ingest/stats/tenant/{setup_storage}/history")
         assert response.status_code == 200
         body = response.json()
-        assert body["data"]["tenant_id"] == "tenant-http"
+        assert body["data"]["tenant_id"] == setup_storage
         assert body["data"]["totals"]["spans"] == 7
 
     @pytest.mark.asyncio
-    async def test_history_endpoint_invalid_date(self, client):
-        response = await client.get("/api/ingest/stats/tenant/foo/history?start=2026-04")
+    async def test_history_endpoint_invalid_date(self, client, isolated_test_tenant):
+        response = await client.get(f"/api/ingest/stats/tenant/{isolated_test_tenant}/history?start=2026-04")
         assert response.status_code == 400

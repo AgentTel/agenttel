@@ -1,13 +1,18 @@
-// Quick Start snippets for the Data Sources page (#167): plain OpenTelemetry pointed at
-// AgentTel's ingest service, as in docs/guides/plain-opentelemetry.md. Every SDK and
-// auto-instrumentation reads the same OTEL_EXPORTER_OTLP_* variables, so each snippet is
-// the standard setup for its language, not an AgentTel-specific API.
+// The setup snippets Connect your app hands out (#167, mock 7): plain OpenTelemetry
+// pointed at AgentTel's ingest service, as in docs/guides/plain-opentelemetry.md. Every
+// SDK and auto-instrumentation reads the same OTEL_EXPORTER_OTLP_* variables, so each
+// snippet is the standard setup for its language, not an AgentTel-specific API. This
+// server's address, the key and the service name are filled in: nothing to edit.
 
-// The ingest service (OTLP/HTTP). Behind a reverse proxy, /v1/* on the AgentTel host.
-export const OTLP_ENDPOINT = 'http://localhost:4318'
 export const INGEST_KEY_HEADER = 'X-AgentTel-API-Key'
+/** Where the key goes when the snippet can't show it (a viewer, or after the first span). */
+export const KEY_PLACEHOLDER = 'YOUR_INGEST_KEY'
+/** The service name until one is typed. */
+export const SERVICE_PLACEHOLDER = 'your-service'
 
 export type SnippetLang = 'env' | 'python' | 'node' | 'java' | 'go' | 'collector' | 'curl'
+
+export const SNIPPET_LANGS: SnippetLang[] = ['env', 'python', 'node', 'java', 'go', 'collector', 'curl']
 
 export const SNIPPET_LABELS: Record<SnippetLang, string> = {
   env: 'Any SDK',
@@ -19,29 +24,78 @@ export const SNIPPET_LABELS: Record<SnippetLang, string> = {
   curl: 'Test (cURL)',
 }
 
-const ENV = `export OTEL_EXPORTER_OTLP_ENDPOINT=${OTLP_ENDPOINT}
-export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-export OTEL_EXPORTER_OTLP_HEADERS=${INGEST_KEY_HEADER}=YOUR_INGEST_KEY
-export OTEL_SERVICE_NAME=checkout-api`
+export function isSnippetLang(value: string | null | undefined): value is SnippetLang {
+  return SNIPPET_LANGS.includes(value as SnippetLang)
+}
 
-export const SNIPPETS: Record<SnippetLang, string> = {
-  env: `# Every OpenTelemetry SDK and auto-instrumentation reads these
-${ENV}`,
-  python: `pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
+export interface SnippetValues {
+  /** Where apps send OTLP: the server's `otlp_endpoint`, without /v1. */
+  endpoint: string
+  /** The ingest key, or KEY_PLACEHOLDER; null when the server takes data without one (auth off). */
+  key: string | null
+  /** OTEL_SERVICE_NAME; SERVICE_PLACEHOLDER when empty. */
+  service: string
+}
+
+/** A run of snippet text: plain, a value filled in for you (highlighted), or a comment. */
+export type SnippetPart = string | { text: string; kind: 'fill' | 'comment' }
+
+const fill = (text: string): SnippetPart => ({ text, kind: 'fill' })
+const comment = (text: string): SnippetPart => ({ text, kind: 'comment' })
+
+/** A template whose values are parts (or runs of parts), kept apart so they can be highlighted. */
+function s(strings: TemplateStringsArray, ...values: (SnippetPart | SnippetPart[])[]): SnippetPart[] {
+  const out: SnippetPart[] = []
+  strings.forEach((text, i) => {
+    if (text) out.push(text)
+    const value = values[i]
+    if (value === undefined) return
+    if (Array.isArray(value)) out.push(...value)
+    else out.push(value)
+  })
+  return out
+}
+
+/** A value as one shell word: as it is when that's safe, else in single quotes. */
+function shellWord(value: string): string {
+  return /^[A-Za-z0-9._/:@-]+$/.test(value) ? value : `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+/** The service name as a JSON string inside a single-quoted shell argument. */
+function jsonInShell(value: string): string {
+  return JSON.stringify(value).replace(/'/g, `'\\''`)
+}
+
+function envLines({ endpoint, key, service }: SnippetValues): SnippetPart[] {
+  return s`export OTEL_EXPORTER_OTLP_ENDPOINT=${fill(shellWord(endpoint))}
+export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+${key ? s`export OTEL_EXPORTER_OTLP_HEADERS=${INGEST_KEY_HEADER}=${fill(shellWord(key))}\n` : []}export OTEL_SERVICE_NAME=${fill(shellWord(service))}`
+}
+
+const BUILDERS: Record<SnippetLang, (v: SnippetValues) => SnippetPart[]> = {
+  env: v => s`${comment('# Every OpenTelemetry SDK and auto-instrumentation reads these')}
+${envLines(v)}`,
+
+  python: v => s`pip install opentelemetry-distro opentelemetry-exporter-otlp-proto-http
 opentelemetry-bootstrap -a install
 
-${ENV}
+${envLines(v)}
 opentelemetry-instrument python app.py`,
-  node: `npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node
 
-${ENV}
+  node: v => s`npm install @opentelemetry/api @opentelemetry/auto-instrumentations-node
+
+${envLines(v)}
 node --require @opentelemetry/auto-instrumentations-node/register app.js`,
-  java: `curl -LO https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/latest/download/opentelemetry-javaagent.jar
 
-${ENV}
+  java: v => s`curl -LO https://github.com/open-telemetry/opentelemetry-java-instrumentation/releases/latest/download/opentelemetry-javaagent.jar
+
+${envLines(v)}
 java -javaagent:opentelemetry-javaagent.jar -jar app.jar`,
-  go: `// go get go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp
-// Run with the OTEL_EXPORTER_OTLP_* and OTEL_SERVICE_NAME variables from "Any SDK".
+
+  go: v => s`${comment('# Set these where your app starts; otlptracehttp.New reads them')}
+${envLines(v)}
+
+${comment('// go get go.opentelemetry.io/otel/exporters/otlp/otlptrace/otlptracehttp')}
 import (
     "context"
     "log"
@@ -58,7 +112,8 @@ if err != nil {
 tp := sdktrace.NewTracerProvider(sdktrace.WithBatcher(exporter))
 defer tp.Shutdown(context.Background())
 otel.SetTracerProvider(tp)`,
-  collector: `# OpenTelemetry Collector in front (e.g. for gRPC exporters)
+
+  collector: ({ endpoint, key }) => s`${comment('# An OpenTelemetry Collector in front (for gRPC exporters, say)')}
 receivers:
   otlp:
     protocols:
@@ -66,17 +121,30 @@ receivers:
         endpoint: 0.0.0.0:4317
 exporters:
   otlphttp/agenttel:
-    endpoint: ${OTLP_ENDPOINT}
-    headers:
-      ${INGEST_KEY_HEADER}: YOUR_INGEST_KEY
-service:
+    endpoint: ${fill(endpoint)}
+${key ? s`    headers:
+      ${INGEST_KEY_HEADER}: ${fill(key)}
+` : []}service:
   pipelines:
     traces:
       receivers: [otlp]
       exporters: [otlphttp/agenttel]`,
-  curl: `# 200 means the ingest service is up and the key works
-curl -i -X POST ${OTLP_ENDPOINT}/v1/traces \\
+
+  // One real span, so step 3 sees it arrive; the times are now, from the shell
+  curl: ({ endpoint, key, service }) => s`${comment('# Sends one test span; a 200 means the address and the key work')}
+curl -i -X POST ${fill(shellWord(`${endpoint}/v1/traces`))} \\
   -H "Content-Type: application/json" \\
-  -H "${INGEST_KEY_HEADER}: YOUR_INGEST_KEY" \\
-  -d '{"resourceSpans": []}'`,
+${key ? s`  -H "${INGEST_KEY_HEADER}: ${fill(key)}" \\
+` : []}  -d '{"resourceSpans":[{"resource":{"attributes":[{"key":"service.name","value":{"stringValue":${fill(jsonInShell(service))}}}]},"scopeSpans":[{"spans":[{"traceId":"4bf92f3577b34da6a3ce929d0e0e4736","spanId":"00f067aa0ba902b7","name":"GET /agenttel-test","kind":2,"startTimeUnixNano":'$(date +%s)000000000',"endTimeUnixNano":'$(date +%s)000000000'}]}]}]}'`,
+}
+
+/** The snippet for a language, in parts: the filled-in values and comments kept apart. */
+export function snippetParts(lang: SnippetLang, values: SnippetValues): SnippetPart[] {
+  const service = values.service.trim() || SERVICE_PLACEHOLDER
+  return BUILDERS[lang]({ ...values, endpoint: values.endpoint.replace(/\/+$/, ''), service })
+}
+
+/** The text to copy. */
+export function snippetText(parts: SnippetPart[]): string {
+  return parts.map(p => (typeof p === 'string' ? p : p.text)).join('')
 }

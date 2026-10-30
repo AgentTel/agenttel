@@ -5,13 +5,26 @@ import { toast } from 'sonner'
  * System state (the LLM paused, short history) is a chip or a banner instead:
  * a toast is never used for routine system chatter (#206).
  */
-export function toastDone(message: string, options: { undo?: () => void; detail?: string } = {}) {
-  const { undo, detail } = options
+export function toastDone(
+  message: string,
+  options: {
+    undo?: () => void
+    detail?: string
+    /**
+     * When the toast goes without Undo: it timed out (the timer pauses while it's
+     * hovered), or someone closed or swiped it. Undo itself doesn't call this.
+     */
+    onClose?: () => void
+  } = {},
+) {
+  const { undo, detail, onClose } = options
   return toast(message, {
     description: detail,
     // Long enough to reach Undo after reading the message
     duration: undo ? 8000 : 4000,
     action: undo ? { label: 'Undo', onClick: undo } : undefined,
+    onAutoClose: onClose,
+    onDismiss: onClose,
   })
 }
 

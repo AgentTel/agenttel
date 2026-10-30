@@ -2,9 +2,11 @@ import type { ComponentType } from 'react'
 import { BasicsSection } from './BasicsSection'
 import { BudgetSection } from './BudgetSection'
 import { ChartsSection } from './ChartsSection'
+import { ChoiceSection } from './ChoiceSection'
 import { DecisionSection } from './DecisionSection'
 import { FeedbackSection } from './FeedbackSection'
 import { FirstRunSection } from './FirstRunSection'
+import { FormsSection } from './FormsSection'
 import { ReadOnlySection } from './ReadOnlySection'
 import { TableSection } from './TableSection'
 import { TabsSection } from './TabsSection'
@@ -62,6 +64,12 @@ export const SECTIONS: GallerySection[] = [
     Component: DecisionSection,
   },
   {
+    id: 'choice',
+    title: 'Filters and dialogs',
+    lede: 'Filter chips wrap on a narrow screen; a segmented control holds a few views of one thing. A dialog asks before a bulk action, and becomes a sheet on a phone.',
+    Component: ChoiceSection,
+  },
+  {
     id: 'read-only',
     title: 'Read-only: the live demo and viewers',
     lede: 'Actions stay visible and clickable, and a click explains instead of failing. The live demo and a viewer differ only in the words. Reading stays open.',
@@ -72,6 +80,12 @@ export const SECTIONS: GallerySection[] = [
     title: 'Setup checklist and empty state',
     lede: 'An empty state asks for data instead of reassuring.',
     Component: FirstRunSection,
+  },
+  {
+    id: 'forms',
+    title: 'Filters and form controls',
+    lede: 'Filter chips for one filter with a few values, all in view; exactly one is pressed.',
+    Component: FormsSection,
   },
   {
     id: 'feedback',

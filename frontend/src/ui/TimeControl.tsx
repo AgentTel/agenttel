@@ -2,7 +2,7 @@ import { useId, useRef, useState, type FormEvent } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { Clock } from 'lucide-react'
 import { useTimeRange } from '@/contexts/TimeRangeContext'
-import { PRESETS, TYPING_HINT, paramsError, parseTypedRange, presetFor } from '@/lib/time-range'
+import { PRESETS, TYPING_HINT, paramsError, parseTypedRange, presetFor, shortRangeLabel } from '@/lib/time-range'
 import { cn } from '@/lib/utils'
 
 const FOCUS =
@@ -59,7 +59,9 @@ export function TimeControl({ className }: { className?: string }) {
           )}
         >
           <Clock size={14} aria-hidden="true" className="text-text-3" />
-          <span>{label}</span>
+          {/* A phone's top bar has room for "6h", not "Oct 20 – Oct 22"; the name says it in full */}
+          <span className="hidden sm:inline">{label}</span>
+          <span aria-hidden="true" className="sm:hidden">{shortRangeLabel(from, to)}</span>
           <span
             aria-hidden="true"
             title={live ? 'Live: refreshes every 30 s' : 'Paused: a fixed range'}

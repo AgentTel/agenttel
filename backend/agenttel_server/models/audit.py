@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 # Who acted: an agent (or the platform itself), or a person through the API.
 ActorKind = Literal["agent", "person"]
@@ -44,6 +44,7 @@ class AuditQuery(BaseModel):
     outcome: AuditOutcome | None = None
     service: str | None = None
     actor_kind: ActorKind | None = None
+    action_types: tuple[str, ...] = ()  # any of these (empty: any type)
     exclude_action_types: tuple[str, ...] = ()  # e.g. the routine ones
     start: datetime | None = None  # inclusive
     end: datetime | None = None  # exclusive
@@ -55,3 +56,80 @@ class AuditPage(BaseModel):
     entries: list[AuditEntry]
     # (timestamp as stored, id) of the last entry when more follow; the next page starts after it.
     next_key: tuple[str, str] | None = None
+
+
+class AuditActivityCount(BaseModel):
+    """How many audit rows in a range stand for one kind of action carried out or refused
+    (storage.audit_activity): by actor, action type, outcome and the service and operation
+    the action was about. Rows waiting for approval and approval decisions aren't counted,
+    except a decision that stands in for a run that wrote no row of its own."""
+
+    actor_kind: ActorKind
+    actor: str
+    action_type: str
+    outcome: AuditOutcome  # executed, failed or denied
+    service: str | None = None
+    operation: str | None = None
+    count: int
+
+
+# --- GET /api/audit/summary ----------------------------------------------------------------------
+
+
+class ActivityOutcomes(BaseModel):
+    """Actions in the range by how they ended: ran, failed, or refused by policy."""
+
+    executed: int = 0
+    failed: int = 0
+    denied: int = 0
+
+
+class ActivityApprovals(BaseModel):
+    """Approval requests created in the range, by their status now."""
+
+    asked: int = 0  # approved + rejected + waiting_now
+    approved: int = 0
+    rejected: int = 0
+    waiting_now: int = 0
+
+
+class ActivitySubject(BaseModel):
+    """A service and operation an action was about (operation None: the whole service)."""
+
+    service: str
+    operation: str | None = None
+
+
+class ActivityGroup(BaseModel):
+    """What one actor did in a range under one action label."""
+
+    actor_kind: ActorKind
+    actor: str  # an agent id, or a person's username
+    actor_label: str  # "SLO agent", "AgentTel", a username, "Someone"
+    action_label: str  # "Proposed an SLO"
+    action_types: list[str]  # the action types merged under the label (the UI's stable key)
+    routine: bool = False
+    count: int  # executed + failed + denied
+    outcomes: ActivityOutcomes
+    approvals: ActivityApprovals
+    subjects: list[ActivitySubject]  # up to 5, most frequent first
+    subjects_total: int  # distinct subjects in all
+
+
+class ActivityAgent(BaseModel):
+    """A registered agent, in display order, and whether it runs now."""
+
+    actor: str
+    actor_label: str
+    running: bool
+
+
+class AuditSummaryMeta(BaseModel):
+    """The range GET /api/audit/summary counted, what it left out, and every registered agent."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="allow")  # the envelope adds timestamp, request_id
+
+    from_: datetime = Field(alias="from")
+    to: datetime
+    routine_left_out: int  # routine actions not returned as groups (0 with include_routine)
+    agents: list[ActivityAgent]  # display order
