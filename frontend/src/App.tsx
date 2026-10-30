@@ -26,7 +26,6 @@ const AgentDetail = lazy(() => import('./pages/AgentDetailRouter').then(m => ({ 
 const NotFound = lazy(() => import('./pages/NotFound').then(m => ({ default: m.NotFound })))
 const Login = lazy(() => import('./pages/Login').then(m => ({ default: m.Login })))
 const Signup = lazy(() => import('./pages/Signup').then(m => ({ default: m.Signup })))
-const Onboarding = lazy(() => import('./pages/Onboarding').then(m => ({ default: m.Onboarding })))
 const Traces = lazy(() => import('./pages/Traces').then(m => ({ default: m.Traces })))
 const TraceDetail = lazy(() => import('./pages/TraceDetail').then(m => ({ default: m.TraceDetail })))
 const ServicesViews = lazy(() => import('./pages/ServicesViews').then(m => ({ default: m.ServicesViews })))
@@ -77,7 +76,7 @@ export function App() {
 }
 
 function AppRoutes() {
-  const { isAuthenticated, authEnabled, needsOnboarding, user, readOnlyDemo } = useAuth()
+  const { isAuthenticated, authEnabled, user, readOnlyDemo } = useAuth()
 
   if (authEnabled === null) {
     return <PageLoader />
@@ -95,14 +94,13 @@ function AppRoutes() {
         isAuthenticated ? <Navigate to="/" replace /> : <Login />
       } />
       <Route path="/signup" element={
-        isAuthenticated ? <Navigate to={needsOnboarding ? '/onboarding' : '/'} replace /> : <Signup />
+        isAuthenticated ? <Navigate to="/" replace /> : <Signup />
       } />
-      <Route path="/onboarding" element={
-        isAuthenticated ? <Onboarding /> : <Navigate to="/login" replace />
-      } />
+      {/* The setup wizard retired (Q3): Home's checklist and Connect your app do its job */}
+      <Route path="/onboarding" element={<Navigate to="/" replace />} />
       <Route path="/*" element={
         isAuthenticated
-          ? (needsOnboarding ? <Navigate to="/onboarding" replace /> : <AuthenticatedLayout showLogout username={user?.username} />)
+          ? <AuthenticatedLayout showLogout username={user?.username} />
           : <UnauthenticatedCatchAll />
       } />
     </Routes>
