@@ -5,7 +5,7 @@ from __future__ import annotations
 import contextlib
 import logging
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from agenttel_server.api.response_models import (
     HealthScoreDetailResponse,
@@ -13,6 +13,8 @@ from agenttel_server.api.response_models import (
     HealthSummaryResponse,
     HealthTrendResponse,
 )
+from agenttel_server.auth.dependencies import get_current_user, is_platform_admin
+from agenttel_server.auth.models import UserResponse
 from agenttel_server.core.health import health_scorer
 from agenttel_server.data.storage import storage
 from agenttel_server.platform.context import get_tenant_id
@@ -27,21 +29,19 @@ router = APIRouter()
     "/detail",
     response_model=dict,
     summary="Detailed platform health (requires auth)",
-    description="Returns full internal diagnostics: DB tables, Redis, LLM, agents, ingestion stats, "
-    "and when the caller's telemetry history starts.",
+    description="Any signed-in user: the status, version, each store's status and backend, and "
+    "when the caller's telemetry history starts. The platform admin also gets the install's "
+    "numbers: table counts, Redis, tenants, agents, LLM, scheduler, ingestion and plugins.",
 )
-async def health_detail() -> dict:
-    """Authenticated detailed health check with full internal diagnostics.
+async def health_detail(user: UserResponse = Depends(get_current_user)) -> dict:
+    """Authenticated detailed health check. No answer carries an exception's text: it goes to the log.
 
     ``history_from``: when the caller's tenant's telemetry history starts, null when it
     has none or the store can't answer.
     """
-    from agenttel_server.agents.registry import agent_registry
-    from agenttel_server.agents.scheduler import agent_scheduler
     from agenttel_server.config import settings
-    from agenttel_server.platform.ingest_stats import ingest_stats
-    from agenttel_server.platform.redis_client import redis_client
-    from agenttel_server.platform.retention import retention_policy
+    from agenttel_server.platform.llm.base import llm_configured
+    from agenttel_server.platform.llm.killswitch import get_killswitch
 
     db_ok = False
     try:
@@ -50,6 +50,58 @@ async def health_detail() -> dict:
             db_ok = row is not None and row[0] == 1
     except Exception:
         db_ok = False
+
+    # Telemetry may live in another store (ClickHouse): its outage degrades the
+    # platform (no new SLIs, ingest answers 503) without taking the UI down.
+    from agenttel_server.platform.telemetry_store import telemetry_store
+
+    try:
+        store_health = await telemetry_store.health()
+        if not store_health.ok:
+            logger.warning("Telemetry store unavailable: %s", store_health.detail)
+        telemetry = {"status": "connected" if store_health.ok else "unavailable", "backend": store_health.backend}
+    except Exception:
+        logger.warning("Telemetry store health check failed", exc_info=True)
+        telemetry = {"status": "unavailable", "backend": settings.telemetry_store}
+
+    history_from = None
+    if telemetry["status"] == "connected":
+        try:
+            start = await telemetry_store.history_start(get_tenant_id())
+            history_from = start.isoformat() if start is not None else None
+        except Exception:
+            logger.warning("Telemetry history start unavailable for /api/health/detail", exc_info=True)
+
+    # status() has no side effects; is_disabled would consume the cooldown probe.
+    killswitch = get_killswitch().status()
+    configured = llm_configured()
+    llm_down = configured and killswitch["disabled"]
+
+    from agenttel_server import __version__
+
+    detail: dict = {
+        "status": "ok" if db_ok and not llm_down and telemetry["status"] == "connected" else "degraded",
+        "version": __version__,
+        "telemetry_store": telemetry,
+        "history_from": history_from,
+        "database": {
+            "status": "connected" if db_ok else "unavailable",
+            "backend": settings.storage_backend,
+        },
+    }
+    if is_platform_admin(user):
+        await _add_install_detail(detail, killswitch, configured, llm_down)
+    return detail
+
+
+async def _add_install_detail(detail: dict, killswitch: dict, configured: bool, llm_down: bool) -> None:
+    """What only the platform admin sees: numbers across every tenant, and how the install runs."""
+    from agenttel_server.agents.registry import agent_registry
+    from agenttel_server.agents.scheduler import agent_scheduler
+    from agenttel_server.config import settings
+    from agenttel_server.platform.ingest_stats import ingest_stats
+    from agenttel_server.platform.redis_client import redis_client
+    from agenttel_server.platform.retention import retention_policy
 
     all_agents = agent_registry.list_all()
     running = agent_registry.running_agents
@@ -72,32 +124,6 @@ async def health_detail() -> dict:
     with contextlib.suppress(Exception):
         table_counts = await retention_policy.get_table_sizes(storage.db)
 
-    # Telemetry may live in another store (ClickHouse): its outage degrades the
-    # platform (no new SLIs, ingest answers 503) without taking the UI down.
-    from agenttel_server.platform.telemetry_store import telemetry_store
-
-    try:
-        store_health = await telemetry_store.health()
-        telemetry = {"status": "connected" if store_health.ok else "unavailable",
-                     "backend": store_health.backend, "detail": store_health.detail or None}
-    except Exception as exc:
-        telemetry = {"status": "unavailable", "backend": settings.telemetry_store, "detail": str(exc)}
-
-    history_from = None
-    if telemetry["status"] == "connected":
-        try:
-            start = await telemetry_store.history_start(get_tenant_id())
-            history_from = start.isoformat() if start is not None else None
-        except Exception:
-            logger.warning("Telemetry history start unavailable for /api/health/detail", exc_info=True)
-
-    from agenttel_server.platform.llm.base import llm_configured
-    from agenttel_server.platform.llm.killswitch import get_killswitch
-
-    # status() has no side effects; is_disabled would consume the cooldown probe.
-    killswitch = get_killswitch().status()
-    configured = llm_configured()
-    llm_down = configured and killswitch["disabled"]
     llm_model = settings.llm_model
     llm_effort = settings.llm_reasoning_effort or None
     if settings.llm_provider == "anthropic":
@@ -106,18 +132,8 @@ async def health_detail() -> dict:
         llm_model = llm_model or DEFAULT_MODEL
         llm_effort = llm_effort or DEFAULT_EFFORT
 
-    from agenttel_server import __version__
-
-    return {
-        "status": "ok" if db_ok and not llm_down and telemetry["status"] == "connected" else "degraded",
-        "version": __version__,
-        "telemetry_store": telemetry,
-        "history_from": history_from,
-        "database": {
-            "status": "connected" if db_ok else "unavailable",
-            "backend": settings.storage_backend,
-            "table_counts": table_counts,
-        },
+    detail["database"]["table_counts"] = table_counts
+    detail.update({
         "redis": {
             "status": "connected" if redis_ok else "unavailable",
             "configured": bool(settings.redis_url),
@@ -130,7 +146,8 @@ async def health_detail() -> dict:
             "effort": llm_effort,
             "configured": configured,
             "mode": "llm" if configured and not llm_down else "heuristic-fallback",
-            "killswitch": killswitch,
+            # Its reason can hold the provider's error text.
+            "killswitch": {"disabled": killswitch["disabled"], "disabled_at": killswitch["disabled_at"]},
         },
         "scheduler": {"running": agent_scheduler.is_running},
         "ingestion": await ingest_stats.get_stats() if ingest_stats else {},
@@ -138,7 +155,7 @@ async def health_detail() -> dict:
             {"name": p.name, "version": p.version, "builtin": p.builtin}
             for p in loaded_plugins()
         ],
-    }
+    })
 
 
 @router.get(
