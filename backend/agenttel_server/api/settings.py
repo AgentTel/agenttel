@@ -34,7 +34,6 @@ from agenttel_server.auth.dependencies import (
 from agenttel_server.auth.models import UserResponse
 from agenttel_server.config import settings
 from agenttel_server.llm.base import llm_configured, reset_provider
-from agenttel_server.platform.channel_secrets import shown_host
 from agenttel_server.platform.llm.base_url import clean_base_url, without_userinfo
 from agenttel_server.platform.llm.killswitch import get_killswitch
 from agenttel_server.platform.llm.resilience import classify_llm_error, llm_error_summary
@@ -54,9 +53,10 @@ class LLMConfig(BaseModel):
 
     provider: str
     model: str
-    # OpenAI-compatible server; '' = api.openai.com. Whole only for the platform admin:
-    # others get its host, or None (_shown_base_url).
+    # OpenAI-compatible server; '' = api.openai.com. A gateway can take its key in
+    # the path or query, so only the platform admin reads it (_shown_base_url).
     base_url: str | None
+    base_url_set: bool
     api_key_set: bool  # never expose the actual key
     fallback_provider: str
     # Scope toggle — lets operators stop the background agents from consuming
@@ -81,10 +81,11 @@ class LLMConfigUpdate(BaseModel):
     description="Returns current LLM provider, model, whether an API key is configured, "
     "killswitch status, and `status`: whether agents use the model (`on`), run on rules "
     "(`rules`, no key) or are paused after a provider failure (`paused`, with a reason "
-    "code, a plain message and when the next try is). `base_url` is whole only for the platform "
-    "admin, and never holds a user name or password: anyone else gets its host when that is safe "
-    "to show, or null. In a read-only demo it is null unless auth is on and the caller is the "
-    "platform admin. Read from memory: no provider call.",
+    "code, a plain message and when the next try is). `base_url` is only for the platform "
+    "admin, and never holds a user name or password: it is null for anyone else, since a gateway "
+    "can take its key in the path or query, and `base_url_set` says whether one is saved. In a "
+    "read-only demo it is null unless auth is on and the caller is the platform admin. Read from "
+    "memory: no provider call.",
     response_model=LLMConfigResponse,
 )
 async def get_llm_config(user: UserResponse = Depends(get_current_user)) -> dict:
@@ -100,16 +101,16 @@ def _refused(code: str, field: str, message: str) -> JSONResponse:
 
 
 def _shown_base_url(user: UserResponse) -> str | None:
-    """The platform admin reads the base_url without any login in it; anyone else its host when shown_host shows it.
+    """The platform admin reads the base_url without any login in it; anyone else None.
 
-    It is one setting for the whole install, so a tenant's admin isn't its admin. In
-    a read-only demo only a platform admin who really signed in reads it: with auth
-    off, every anonymous visitor is the default admin.
+    It is one setting for the whole install, and a gateway can take its key in the path
+    or query, so a tenant's admin doesn't read it. In a read-only demo only a platform
+    admin who really signed in reads it: with auth off, every anonymous visitor is the
+    default admin.
     """
-    platform_admin = is_platform_admin(user)
-    if settings.read_only_demo and not (settings.auth_enabled and platform_admin):
+    if not is_platform_admin(user) or (settings.read_only_demo and not settings.auth_enabled):
         return None
-    return without_userinfo(settings.llm_base_url) if platform_admin else shown_host(settings.llm_base_url)
+    return without_userinfo(settings.llm_base_url)
 
 
 def _llm_config_data(user: UserResponse) -> dict:
@@ -118,6 +119,7 @@ def _llm_config_data(user: UserResponse) -> dict:
         provider=settings.llm_provider,
         model=settings.llm_model,
         base_url=_shown_base_url(user),
+        base_url_set=bool(settings.llm_base_url),
         api_key_set=bool(settings.llm_api_key),
         fallback_provider=settings.llm_fallback_provider,
         background_agents_enabled=settings.llm_background_agents_enabled,

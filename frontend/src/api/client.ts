@@ -1543,11 +1543,13 @@ export interface LLMConfig {
   provider: string
   model: string
   /**
-   * OpenAI-compatible server (Ollama, vLLM, LM Studio); '' = api.openai.com. Whole only for
-   * the platform admin, and never with a user name or password in it: anyone else gets its
-   * host, or null. In a read-only demo, null unless auth is on and it is the platform admin.
+   * OpenAI-compatible server (Ollama, vLLM, LM Studio); '' = api.openai.com. Only for the
+   * platform admin, and never with a user name or password in it: null for anyone else. In a
+   * read-only demo, null unless auth is on and it is the platform admin.
    */
   base_url: string | null
+  /** Whether a base URL is saved, for anyone signed in. */
+  base_url_set: boolean
   api_key_set: boolean
   fallback_provider: string
   background_agents_enabled: boolean
