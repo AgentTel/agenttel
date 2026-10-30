@@ -55,6 +55,12 @@ SLI_WINDOW = {
     for resolution, table in _SLI_TABLES.items()
 }
 
+# The hourly rollup keeps the longest history; a tenant with none gets NULL, not 1970.
+HISTORY_START = """
+    SELECT minOrNull(bucket)
+    FROM sli_hour
+    WHERE tenant_id = {tenant_id:String} AND bucket >= {horizon:DateTime64(6, 'UTC')}"""
+
 # Duplicates from retried batches that slipped past dedup: one row per span id.
 GET_TRACE = f"""
     SELECT {_SPAN_SELECT}
@@ -196,6 +202,7 @@ SERVICE_EDGES = f"""
 def all_templates() -> dict[str, str]:
     """Every template by name, for the static checks."""
     templates = {
+        "HISTORY_START": HISTORY_START,
         "GET_TRACE": GET_TRACE,
         "FIND_TRACE_IDS": FIND_TRACE_IDS,
         "TRACE_SPANS": TRACE_SPANS,

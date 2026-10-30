@@ -191,7 +191,7 @@ describe('Home on first run', () => {
     api.verifyTelemetry.mockResolvedValue(ARRIVING)
     const { queryClient } = renderHome()
     expect(await screen.findByText('Services found: 3')).toBeInTheDocument()
-    // verify-telemetry answers first_span_at: null when a read fails on the server
+    // an answer that looks earlier than what Home has already seen
     api.verifyTelemetry.mockResolvedValue({ ...WAITING })
     await act(() => queryClient.refetchQueries({ queryKey: ['onboarding', 'verify-telemetry'] }))
     expect(screen.getByText('2 of 4 done')).toBeInTheDocument()
