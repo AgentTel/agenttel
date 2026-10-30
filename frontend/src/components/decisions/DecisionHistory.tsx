@@ -23,6 +23,7 @@ interface Row {
 
 const ROWS = 50
 const TYPE_NAME: Record<string, string> = { availability: 'Availability', latency: 'Latency' }
+const TYPE_ORDER: Record<string, number> = { availability: 0, latency: 1 }
 
 /** When it was decided; older proposals, decided before the API kept it, by their last change. */
 const decidedAt = (p: SloProposalInfo) => p.decided_at ?? p.updated_at ?? null
@@ -36,7 +37,9 @@ function proposalRows(proposals: SloProposalInfo[], agentName: (id: string) => s
     const key = `${p.service_name}|${p.operation_name}|${p.status}|${p.decided_by ?? ''}|${at.slice(0, 16)}`
     groups.set(key, [...(groups.get(key) ?? []), p])
   }
-  return [...groups.entries()].map(([key, ps]) => {
+  return [...groups.entries()].map(([key, group]) => {
+    // Availability first, as on the cards
+    const ps = [...group].sort((a, b) => (TYPE_ORDER[a.slo_type] ?? 9) - (TYPE_ORDER[b.slo_type] ?? 9))
     const first = ps[0]!
     const outcome =
       first.status === 'approved'
@@ -154,6 +157,7 @@ export function DecisionHistory() {
 /** Open SLO for what an accept created; Bring back or Allow again for what wasn't accepted. */
 function RowActions({ proposals }: { proposals: SloProposalInfo[] }) {
   const qc = useQueryClient()
+  const agentName = useAgentNames()
   const [busy, setBusy] = useState(false)
   const first = proposals[0]!
 
@@ -177,16 +181,25 @@ function RowActions({ proposals }: { proposals: SloProposalInfo[] }) {
     setBusy(false)
     void qc.invalidateQueries({ queryKey: ['proposals'] })
     void qc.invalidateQueries({ queryKey: ['audit'] })
-    const failed = results.filter((r): r is PromiseRejectedResult => r.status === 'rejected')
     const where = opLabel({ service: first.service_name, operation: first.operation_name })
-    if (!failed.length) {
-      toastDone(`Back in the queue: ${where}`, { detail: 'The agent re-checks it before you decide.' })
-    } else if (failed.every(f => f.reason instanceof Error && /^Proposal is (pending|approved)$/.test(f.reason.message))) {
-      // The API's 409: someone else brought it back, or it was accepted, first
-      toastFailed(`${where} is already back in the queue, or accepted`, 'Nothing changed here.')
-    } else {
-      toastFailed(`Couldn't bring back ${where}`, failed[0]!.reason instanceof Error ? failed[0]!.reason.message : undefined)
-    }
+    // The API's 409: someone else brought it back, or it was accepted, first
+    const alreadyBack = (r: PromiseSettledResult<unknown>) =>
+      r.status === 'rejected' && r.reason instanceof Error && /^Proposal is (pending|approved)$/.test(r.reason.message)
+    const back = proposals.filter((_, i) => results[i]!.status === 'fulfilled')
+    const already = proposals.filter((_, i) => alreadyBack(results[i]!))
+    const failed = proposals.filter((_, i) => results[i]!.status === 'rejected' && !alreadyBack(results[i]!))
+    const firstError = results.find(r => r.status === 'rejected' && !alreadyBack(r)) as PromiseRejectedResult | undefined
+    const error = firstError?.reason instanceof Error ? firstError.reason.message : undefined
+    // What the restore route does: pending at once; the agent re-checks it on its next run
+    const recheck = `The ${agentName(first.agent_id)} re-checks it against the latest data on its next run.`
+    const notes = [
+      already.length && `${targetsPhrase(already)} ${already.length === 1 ? 'was' : 'were'} already back in the queue, or accepted.`,
+      failed.length && `Couldn't bring back ${targetsPhrase(failed)}${error ? `: ${error}` : ''}.`,
+    ].filter(Boolean)
+
+    if (back.length) toastDone(`Back in the queue: ${where}`, { detail: notes.length ? notes.join(' ') : recheck })
+    else if (!failed.length) toastFailed(`${where} is already back in the queue, or accepted`, 'Nothing changed here.')
+    else toastFailed(`Couldn't bring back ${where}`, notes.join(' '))
   }
   return (
     <Button size="sm" write disabled={busy} onClick={() => void restore()}>

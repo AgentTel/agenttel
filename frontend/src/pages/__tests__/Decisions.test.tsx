@@ -128,15 +128,17 @@ describe('Decisions page', () => {
     expect(calls.list).toHaveBeenCalledWith('all', 200, 'decided_at')
   })
 
-  it('opens the SLO an accept created, one link per SLO', async () => {
+  it('opens the SLO an accept created, one link per SLO, availability first', async () => {
     setup({
       all: [
-        decided({ id: 'a', decided_at: '2026-10-22T16:05:00Z', slo_id: 'slo-a' }),
+        // The API's order: latency first
         decided({ id: 'b', slo_type: 'latency', proposed_target: 643, decided_at: '2026-10-22T16:05:00Z', slo_id: 'slo-b' }),
+        decided({ id: 'a', decided_at: '2026-10-22T16:05:00Z', slo_id: 'slo-a' }),
       ],
     })
     renderPage('/decisions?tab=history')
     const row = within(await screen.findByRole('list', { name: 'Decision history' })).getByRole('listitem')
+    expect(row).toHaveTextContent('97.89% succeed, p99 under 643 ms')
     expect(within(row).getByRole('link', { name: 'Availability SLO' })).toHaveAttribute('href', '/slos/slo-a')
     expect(within(row).getByRole('link', { name: 'Latency SLO' })).toHaveAttribute('href', '/slos/slo-b')
   })
@@ -152,6 +154,8 @@ describe('Decisions page', () => {
     const list = await screen.findByRole('list', { name: 'Decision history' })
     await userEvent.click(within(list).getByRole('button', { name: 'Bring back' }))
     expect(await screen.findByText('Back in the queue: checkout · POST /checkout')).toBeInTheDocument()
+    // What the restore route does: pending at once, re-checked on the agent's next run
+    expect(screen.getByText('The SLO Agent re-checks it against the latest data on its next run.')).toBeInTheDocument()
     await userEvent.click(within(list).getByRole('button', { name: 'Allow again' }))
     expect(calls.restore.mock.calls.map(c => c[0])).toEqual(['s', 'r'])
   })
@@ -162,6 +166,24 @@ describe('Decisions page', () => {
     renderPage('/decisions?tab=history')
     await userEvent.click(await screen.findByRole('button', { name: 'Bring back' }))
     expect(await screen.findByText('checkout · POST /checkout is already back in the queue, or accepted')).toBeInTheDocument()
+  })
+
+  it('says what came back when only part of a card could be brought back', async () => {
+    const calls = setup({
+      all: [
+        decided({ id: 'sa', status: 'snoozed', decided_at: '2026-10-24T09:12:00Z', snoozed_until: '2026-10-31T09:12:00Z' }),
+        decided({ id: 'sl', slo_type: 'latency', proposed_target: 643, status: 'snoozed', decided_at: '2026-10-24T09:12:00Z', snoozed_until: '2026-10-31T09:12:00Z' }),
+      ],
+    })
+    calls.restore.mockImplementation(async id => {
+      if (id === 'sl') throw new Error('Proposal is pending')
+      return decided({ id, status: 'pending' })
+    })
+    renderPage('/decisions?tab=history')
+    await userEvent.click(await screen.findByRole('button', { name: 'Bring back' }))
+    expect(await screen.findByText('Back in the queue: checkout · POST /checkout')).toBeInTheDocument()
+    expect(screen.getByText('p99 under 643 ms was already back in the queue, or accepted.')).toBeInTheDocument()
+    expect(screen.queryByText('Nothing changed here.')).not.toBeInTheDocument()
   })
 
   it('explains Bring back to a viewer instead of acting', async () => {
