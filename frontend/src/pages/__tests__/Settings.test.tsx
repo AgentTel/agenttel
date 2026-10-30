@@ -13,7 +13,8 @@ const LLM_CONFIG = {
   fallback_provider: '', background_agents_enabled: true,
 };
 
-const { getLLMConfig, listChannels, listTeam, listIngestionKeys, getIngestionStats } = vi.hoisted(() => ({
+const { getLLMConfig, listChannels, listTeam, listIngestionKeys, getIngestionStats, listAuditPage } = vi.hoisted(() => ({
+  listAuditPage: vi.fn(),
   getLLMConfig: vi.fn(),
   listChannels: vi.fn(),
   listTeam: vi.fn(),
@@ -37,7 +38,7 @@ vi.mock('../../api/client', async (importOriginal) => {
     api: {
       ...actual.api,
       getHealthDetail: vi.fn(() => new Promise(() => {})),
-      getLLMConfig, listChannels, listTeam, listIngestionKeys, getIngestionStats,
+      getLLMConfig, listChannels, listTeam, listIngestionKeys, getIngestionStats, listAuditPage,
       getLlmRecommendations: vi.fn().mockResolvedValue([]),
       getLlmUsageByService: vi.fn().mockResolvedValue([]),
     },
@@ -103,6 +104,7 @@ beforeEach(() => {
   listTeam.mockResolvedValue([]);
   listIngestionKeys.mockResolvedValue([]);
   getIngestionStats.mockResolvedValue(null);
+  listAuditPage.mockResolvedValue({ data: [], meta: { total: 0, limit: 50, offset: 0, has_more: false, next_cursor: null } });
   stubFetch();
 });
 
@@ -158,6 +160,12 @@ describe('Settings: sections', () => {
     expect(await screen.findByRole('heading', { name: /notification channels/i })).toBeInTheDocument();
   });
 
+  it('Audit log: the log, under Activity', async () => {
+    renderAt('/settings/audit');
+    expect(title()).toHaveTextContent('Audit log');
+    expect(await screen.findByText('Nothing recorded yet')).toBeInTheDocument();
+  });
+
   it('Team: adding teammates, for an admin', async () => {
     auth.value = { authEnabled: true, user: { role: 'admin' } };
     renderAt('/settings/team');
@@ -183,7 +191,7 @@ describe('Settings: sections', () => {
 describe('Settings: section list', () => {
   it('lists the core sections in order, each a link to its URL', () => {
     renderAt('/settings/general');
-    const core = ['General', 'Connect your app', 'Agent policies', 'LLM', 'LLM usage', 'Notifications'];
+    const core = ['General', 'Connect your app', 'Agent policies', 'LLM', 'LLM usage', 'Notifications', 'Audit log'];
     expect(navLabels().filter(l => core.includes(l!))).toEqual(core);
     expect(within(nav()).getByRole('link', { name: 'Connect your app' })).toHaveAttribute('href', '/settings/connect');
     expect(within(nav()).getByRole('link', { name: 'LLM usage' })).toHaveAttribute('href', '/settings/usage');
@@ -194,7 +202,8 @@ describe('Settings: section list', () => {
     expect(within(screen.getByRole('list', { name: 'Data' })).getByRole('link', { name: 'Connect your app' })).toBeInTheDocument();
     const agents = within(screen.getByRole('list', { name: 'Agents' }));
     for (const label of ['Agent policies', 'LLM', 'LLM usage']) expect(agents.getByRole('link', { name: label })).toBeInTheDocument();
-    expect(within(screen.getByRole('list', { name: 'Activity' })).getByRole('link', { name: 'Notifications' })).toBeInTheDocument();
+    const activity = within(screen.getByRole('list', { name: 'Activity' }));
+    for (const label of ['Notifications', 'Audit log']) expect(activity.getByRole('link', { name: label })).toBeInTheDocument();
   });
 
   it('marks the current section, and only that one', () => {
@@ -257,10 +266,11 @@ describe('Settings: who sees what', () => {
     expect(navLabels().slice(0, 2)).toEqual(['General', 'Team']);
   });
 
-  it('leaves out the audit log until it reads past the first page', () => {
+  it('lists the audit log for everyone, read-only', () => {
+    auth.value = { authEnabled: true, user: { role: 'viewer' } };
     renderAt('/settings/audit');
-    expect(path()).toBe('/settings/general');
-    expect(within(nav()).queryByRole('link', { name: 'Audit log' })).not.toBeInTheDocument();
+    expect(path()).toBe('/settings/audit');
+    expect(within(nav()).getByRole('link', { name: 'Audit log' })).toHaveAttribute('href', '/settings/audit');
   });
 });
 
@@ -289,7 +299,7 @@ describe('Settings: sections from extensions', () => {
 
   it('puts extension tabs at the end of Agents', () => {
     const sections = settingsSections({ isAdmin: false, extensionTabs: [{ id: 'x', label: 'X' }] });
-    expect(sections.map(s => s.id)).toEqual(['general', 'connect', 'policies', 'llm', 'usage', 'x', 'notifications']);
+    expect(sections.map(s => s.id)).toEqual(['general', 'connect', 'policies', 'llm', 'usage', 'x', 'notifications', 'audit']);
     expect(sections.find(s => s.id === 'x')?.group).toBe('Agents');
   });
 
@@ -302,7 +312,7 @@ describe('Settings: sections from extensions', () => {
       { ...item('Main', 'LLM'), group: 'main' },
     ]);
     expect(entries.map(e => e.label)).toEqual(
-      ['General', 'Connect your app', 'Agent policies', 'LLM', 'LLM usage', 'Routing', 'Second', 'Notifications', 'Elsewhere'],
+      ['General', 'Connect your app', 'Agent policies', 'LLM', 'LLM usage', 'Routing', 'Second', 'Notifications', 'Audit log', 'Elsewhere'],
     );
     expect(entries.find(e => e.label === 'Routing')).toEqual({ to: '/routing', label: 'Routing', group: 'Agents' });
     expect(entries.find(e => e.label === 'Elsewhere')?.group).toBe('Activity');
