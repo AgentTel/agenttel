@@ -1,9 +1,12 @@
-"""Audit log endpoints: what the agents and people did, newest first.
+"""Audit log endpoints: what the agents and people did, newest first, and counted.
 
     GET /api/audit?agent=&action=&outcome=&service=&actor=&include_routine=&from=&to=&limit=&cursor=
 
     filters ─▶ AuditQuery ─▶ storage (tenant-scoped, keyset by (timestamp, id))
     entries ─▶ audit_view: labels from platform/audit_labels.py, names from the agents' metadata
+
+    GET /api/audit/summary?from&to&include_routine= ─▶ counts by actor and action label
+        (platform/audit_summary.py): two storage reads and the agent registry
 """
 
 from __future__ import annotations
@@ -13,14 +16,34 @@ import binascii
 import json
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from agenttel_server.agents.registry import agent_registry
-from agenttel_server.api.schemas import AuditListResponse
+from agenttel_server.api.schemas import AuditListResponse, AuditSummaryResponse
+from agenttel_server.api.time_range import requested_range_7d
 from agenttel_server.core.audit import audit_logger
-from agenttel_server.models.audit import ActorKind, AuditOutcome, AuditQuery
-from agenttel_server.platform.audit_labels import audit_view, routine_action_types
-from agenttel_server.platform.time_range import CLOCK_SKEW, MAX_RANGE, TimeRangeError, parse_time
+from agenttel_server.data.storage import storage
+from agenttel_server.models.agent import AgentStatus
+from agenttel_server.models.audit import (
+    ActivityAgent,
+    ActorKind,
+    AuditOutcome,
+    AuditQuery,
+    AuditSummaryMeta,
+)
+from agenttel_server.platform.audit_labels import (
+    agent_display_name,
+    audit_view,
+    routine_action_types,
+)
+from agenttel_server.platform.audit_summary import summarize_activity
+from agenttel_server.platform.time_range import (
+    CLOCK_SKEW,
+    MAX_RANGE,
+    TimeRange,
+    TimeRangeError,
+    parse_time,
+)
 
 router = APIRouter()
 
@@ -84,6 +107,43 @@ async def list_audit(
             "has_more": next_cursor is not None,
             "next_cursor": next_cursor,
         },
+        "error": None,
+    }
+
+
+@router.get(
+    "/summary",
+    response_model=AuditSummaryResponse,
+    summary="Count what the agents and people did",
+    description="What each agent and person did in the range (from/to or window; the last 7 days "
+    "by default, as GET /api/report), one group per actor and action label: synonym action types "
+    "merge, and `action_types` lists them. `count` is the actions carried out or refused in the "
+    "range (`outcomes`: executed, failed, denied); `approvals` counts the requests created in the "
+    "range by their status now (asked = approved + rejected + waiting_now). Rows waiting for "
+    "approval and approval decisions aren't counted, except a decision whose action's run wrote "
+    "no row of its own. `subjects` is up to 5 services and operations, most frequent first. "
+    "Routine entries are left out and counted in meta.routine_left_out unless "
+    "include_routine=true. Order: agents in meta.agents order, then other agents and AgentTel, "
+    "then people; within an actor by count, then label. meta.agents lists every registered agent.",
+)
+async def audit_summary(
+    time_range: TimeRange = Depends(requested_range_7d),
+    include_routine: bool = Query(False, description="Return the routine entries as groups too"),
+) -> dict:
+    activity = await storage.audit_activity(time_range.start, time_range.end)
+    approvals = await storage.count_approvals_by_action(time_range.start, time_range.end)
+    registered = agent_registry.list_all()
+    agents = [
+        ActivityAgent(actor=a.id, actor_label=agent_display_name(a.name), running=a.status == AgentStatus.RUNNING)
+        for a in registered
+    ]
+    groups, routine_left_out = summarize_activity(
+        activity, approvals, agents, {a.id: a.name for a in registered}, include_routine=include_routine,
+    )
+    meta = AuditSummaryMeta(from_=time_range.start, to=time_range.end, routine_left_out=routine_left_out, agents=agents)
+    return {
+        "data": [g.model_dump() for g in groups],
+        "meta": meta.model_dump(by_alias=True),
         "error": None,
     }
 

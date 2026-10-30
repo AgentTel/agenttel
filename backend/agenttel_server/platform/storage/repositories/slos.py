@@ -3,20 +3,25 @@
 from __future__ import annotations
 
 import json
-from datetime import datetime
+from collections import defaultdict
+from datetime import datetime, timedelta
 from typing import Any
 
 from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS
 from agenttel_server.models.slo import ProposalRisk, SloBudget, SloDefinition, SloProposal, SloType
 from agenttel_server.platform.slo.status import slo_status
+from agenttel_server.platform.storage.repositories.audit import _json_object, _stored_time
 
 # Allowed sort columns -- used to prevent SQL injection
 _SLO_SORT_COLUMNS = {"id", "name", "service_name", "slo_type", "target", "created_at"}
 # Budget columns live in slo_budgets; sorted via the LEFT JOIN with NULLS LAST.
 _SLO_BUDGET_SORT_COLUMNS = {"burn_rate", "budget_remaining", "budget_minutes_remaining"}
 _PROPOSAL_SORT_COLUMNS = {
-    "id", "service_name", "slo_type", "proposed_target", "created_at", "status",
+    "id", "service_name", "slo_type", "proposed_target", "created_at", "status", "decided_at",
 }
+# slo_id of an approved proposal the start-up backfill checked and could not link to an
+# SLO: later starts skip it, and it reads as None (backfill_proposal_slo_ids).
+UNLINKED_SLO_ID = ""
 
 
 def _dt(value: Any) -> datetime | None:
@@ -461,8 +466,8 @@ class SloRepository:
                   proposed_target, reasoning, observed_baseline, headroom_pct,
                   created_at, updated_at, status, snoozed_until,
                   provisional, data_hours, rechecked_at, previous_target, risk, met_pct,
-                  target_edited)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  target_edited, decided_by, decided_at, slo_id)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  status=excluded.status,
                  snoozed_until=excluded.snoozed_until,
@@ -477,6 +482,9 @@ class SloRepository:
                  risk=excluded.risk,
                  met_pct=excluded.met_pct,
                  target_edited=excluded.target_edited,
+                 decided_by=excluded.decided_by,
+                 decided_at=excluded.decided_at,
+                 slo_id=excluded.slo_id,
                  updated_at=NOW()""",
             (
                 proposal.id,
@@ -499,6 +507,9 @@ class SloRepository:
                 ProposalRisk(proposal.risk).value,
                 proposal.met_pct,
                 proposal.target_edited,
+                proposal.decided_by,
+                proposal.decided_at,
+                proposal.slo_id,
             ),
         )
         await db.commit()
@@ -523,6 +534,8 @@ class SloRepository:
         order = _order_clause(
             _PROPOSAL_SORT_COLUMNS, sort_by, sort_order, "created_at DESC"
         )
+        if sort_by == "decided_at":
+            order += " NULLS LAST"  # never decided: after every decision, either way
         sql = f"SELECT * FROM slo_proposals {where_clause} {order}"
         if limit is not None:
             sql += " LIMIT ? OFFSET ?"
@@ -556,6 +569,97 @@ class SloRepository:
             return None
         return self._row_to_proposal(row)
 
+    async def claim_slo_proposal(self, db: Any, tenant_id: str, proposal: SloProposal) -> bool:
+        """Save ``proposal`` as approved (decided_by, decided_at, slo_id, and its target
+        with the headroom, backtest and risk that follow it) only if it is still pending;
+        False, changing nothing, when it is not.
+
+        Run in the accept's transaction: a second accept of the same proposal waits on
+        this row's lock, then finds it approved.
+        """
+        async with db.execute(
+            """UPDATE slo_proposals SET
+                 status = 'approved', decided_by = ?, decided_at = ?, slo_id = ?,
+                 proposed_target = ?, target_edited = ?, headroom_pct = ?, met_pct = ?, risk = ?,
+                 updated_at = NOW()
+               WHERE tenant_id = ? AND id = ? AND status = 'pending'
+               RETURNING id""",
+            (
+                proposal.decided_by,
+                proposal.decided_at,
+                proposal.slo_id,
+                proposal.proposed_target,
+                proposal.target_edited,
+                proposal.headroom_pct,
+                proposal.met_pct,
+                ProposalRisk(proposal.risk).value,
+                tenant_id,
+                proposal.id,
+            ),
+        ) as cur:
+            return await cur.fetchone() is not None
+
+    async def backfill_proposal_slo_ids(self, db: Any) -> int:
+        """Link approved proposals accepted before ``slo_id`` was recorded to the SLO
+        their accept created, each within its own tenant; returns how many were linked.
+
+            1. their ``accept_slo_proposal`` audit entry's ``input_data.slo_id``
+               (idx_audit_accept_proposal: the read touches accept entries only)
+            2. else the one SLO the proposal could have become: same service,
+               operation and type, created by the proposing agent (an accept-all
+               duplicate, or an accept from before accepts were audited)
+            3. else none: ``slo_id`` = UNLINKED_SLO_ID marks it checked
+
+        Every approved proposal ends linked or marked, and every accept since records
+        ``slo_id`` itself, so a later start finds nothing to do and reads no audit
+        rows. Only fills NULLs and never deletes: safe from two workers at once.
+        """
+        async with db.execute(
+            "SELECT tenant_id, id, created_at FROM slo_proposals WHERE status = 'approved' AND slo_id IS NULL"
+        ) as cur:
+            missing = await cur.fetchall()
+        waiting: dict[str, set[str]] = defaultdict(set)
+        since: dict[str, datetime] = {}
+        for r in missing:
+            waiting[r["tenant_id"]].add(r["id"])
+            since[r["tenant_id"]] = min(r["created_at"], since.get(r["tenant_id"], r["created_at"]))
+
+        filled = 0
+        for tenant_id, proposal_ids in waiting.items():
+            # Accepted after it was proposed (a day's slack for clock skew).
+            async with db.execute(
+                """SELECT input_data FROM audit_entries
+                   WHERE tenant_id = ? AND action_type = 'accept_slo_proposal' AND timestamp >= ?
+                   ORDER BY timestamp, id""",
+                (tenant_id, _stored_time(since[tenant_id] - timedelta(days=1))),
+            ) as cur:
+                rows = await cur.fetchall()
+            found: dict[str, str] = {}
+            for r in rows:
+                accepted = _json_object(r["input_data"])
+                proposal_id, slo_id = accepted.get("proposal_id"), accepted.get("slo_id")
+                if proposal_id in proposal_ids and isinstance(slo_id, str) and slo_id:
+                    found.setdefault(str(proposal_id), slo_id)  # the first accept
+            unaudited = sorted(proposal_ids - found.keys())
+            if unaudited:
+                async with db.execute(
+                    """SELECT p.id, MIN(s.id) AS slo_id FROM slo_proposals p
+                       JOIN slos s ON s.tenant_id = p.tenant_id AND s.service_name = p.service_name
+                         AND s.operation_name = p.operation_name AND s.slo_type = p.slo_type
+                         AND s.created_by = p.agent_id
+                       WHERE p.tenant_id = ? AND p.id = ANY(?)
+                       GROUP BY p.id HAVING COUNT(*) = 1""",
+                    (tenant_id, unaudited),
+                ) as cur:
+                    found.update({r["id"]: r["slo_id"] for r in await cur.fetchall()})
+            await db.executemany(
+                """UPDATE slo_proposals SET slo_id = ?
+                   WHERE tenant_id = ? AND id = ? AND status = 'approved' AND slo_id IS NULL""",
+                [(found.get(proposal_id, UNLINKED_SLO_ID), tenant_id, proposal_id) for proposal_id in sorted(proposal_ids)],
+            )
+            filled += len(found)
+        return filled
+
     def _row_to_proposal(self, r: Any) -> SloProposal:
         return SloProposal(
             id=r["id"],
@@ -578,6 +682,9 @@ class SloRepository:
             risk=ProposalRisk(r.get("risk") or ProposalRisk.RISKY.value),
             met_pct=r.get("met_pct"),
             target_edited=bool(r.get("target_edited", False)),
+            decided_by=r.get("decided_by"),
+            decided_at=r.get("decided_at"),
+            slo_id=r.get("slo_id") or None,  # UNLINKED_SLO_ID: checked, no SLO to link
         )
 
     # ------------------------------------------------------------------

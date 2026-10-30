@@ -1,0 +1,68 @@
+import type { ReactNode } from 'react'
+import { formatRelativeTime, formatWhen } from '../../lib/format'
+import { AgentMarkdown } from '../AgentMarkdown'
+import { DecisionCard } from '@/ui/DecisionCard'
+import type { DecisionItemProps } from './ProposalDecision'
+import { useDecisionActions } from './useDecisionActions'
+import { approvalService, useAgentNames, type ApprovalItem } from './useDecisionQueue'
+
+/** "freeze_deploys" → "Freeze deploys": the action's own name, readable. */
+function actionName(actionType: string) {
+  const words = actionType.replace(/[_-]+/g, ' ').trim()
+  return words.charAt(0).toUpperCase() + words.slice(1)
+}
+
+function paramValue(value: unknown): string {
+  if (value == null) return '—'
+  if (typeof value === 'object') return JSON.stringify(value)
+  return String(value)
+}
+
+/** An agent asking to act. Approve runs the action once; Reject means it won't. */
+export function ApprovalDecision({ item, onDecided, onRestored }: { item: ApprovalItem } & DecisionItemProps) {
+  const raw = useDecisionActions()
+  const hooks = { onUndo: onRestored }
+  const then = (taken: boolean) => {
+    if (taken) onDecided?.()
+  }
+  const actions = {
+    approve: (i: ApprovalItem) => then(raw.approve(i, hooks)),
+    reject: (i: ApprovalItem) => then(raw.reject(i, hooks)),
+  }
+  const agentName = useAgentNames()
+  const { approval } = item
+  const service = approvalService(approval)
+  const incident = approval.incident_id || approval.related_incident_id
+
+  const evidence: { term: string; detail: ReactNode }[] = [
+    { term: 'Action', detail: actionName(approval.action_type) },
+    { term: 'Asked', detail: formatWhen(approval.created_at) },
+  ]
+  if (approval.reasoning) {
+    evidence.push({ term: 'Why', detail: <AgentMarkdown className="[&_p]:text-[12.5px] [&_p]:text-text-2">{approval.reasoning}</AgentMarkdown> })
+  }
+  for (const [key, value] of Object.entries(approval.params ?? {})) {
+    evidence.push({ term: key, detail: <span className="break-all font-mono text-xs">{paramValue(value)}</span> })
+  }
+
+  const meta = (
+    <>
+      {approval.risk_level} risk · asked {formatRelativeTime(approval.created_at)}
+      {service && <> · {service}</>}
+      {incident && <> · linked to an incident</>}
+    </>
+  )
+
+  return (
+    <DecisionCard
+      agent={agentName(item.agentId)}
+      meta={meta}
+      title={approval.description}
+      evidence={evidence}
+      accept={{ label: 'Approve', onClick: () => actions.approve(item) }}
+      // Reject is final, so it's a button of its own, not under "Not now". Requests have no
+      // snooze in the API yet, so there's no "Not now" for them.
+      secondary={{ label: 'Reject', onClick: () => actions.reject(item) }}
+    />
+  )
+}

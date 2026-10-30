@@ -58,6 +58,9 @@
   --font: system-ui, -apple-system, 'Segoe UI', Roboto, 'Helvetica Neue', sans-serif;
   --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
 
+  /* Behind a dialog or a sheet */
+  --scrim: rgba(15, 18, 24, 0.4);
+
   /* Shape and density (DS5): one density, no toggle */
   --r-sm: 6px;
   --r: 10px;
@@ -128,6 +131,7 @@
   --tip: #e8eaee;
   --tip-text: #0f1115;
   --shadow-pop: 0 8px 24px rgba(0, 0, 0, 0.5), 0 1px 2px rgba(0, 0, 0, 0.4);
+  --scrim: rgba(0, 0, 0, 0.6);
 
   /* Dark tints for the light steps, solid blues under white text for 500–700 */
   --p-fill-50: 22 29 51;

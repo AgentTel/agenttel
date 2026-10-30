@@ -31,17 +31,26 @@ async def create_slo(params: dict, context: ToolCallContext, service: str) -> di
 
 
 async def adjust_slo_target(params: dict, context: ToolCallContext, service: str) -> dict:
+    """Set an SLO's target. The details carry the target before and after, which the
+    gate's audit row keeps (the Report's target_changed note reads them)."""
     from agenttel_server.data.storage import storage
 
     slo_id = params.get("slo_id", "")
     new_target = params.get("new_target", 0)
     try:
+        current = await storage.get_slo(slo_id)
+        if current is None:
+            return {"success": False, "message": f"SLO {slo_id} not found"}
         updated = await storage.update_slo(slo_id, {"target": new_target})
     except Exception as exc:
         return {"success": False, "message": f"Failed to adjust SLO: {exc}"}
     if updated is None:
         return {"success": False, "message": f"SLO {slo_id} not found"}
-    return {"success": True, "message": f"Adjusted SLO target to {new_target}"}
+    return {
+        "success": True,
+        "message": f"Adjusted SLO target to {new_target}",
+        "details": {"slo_id": slo_id, "previous_target": current.target, "new_target": updated.target},
+    }
 
 
 register_action_handler("create_slo", create_slo)

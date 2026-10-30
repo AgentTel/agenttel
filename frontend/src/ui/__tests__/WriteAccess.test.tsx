@@ -85,7 +85,7 @@ describe('DecisionCard in the live demo', () => {
         title="Add 2 SLOs for checkout"
         evidence={[{ term: 'Baseline', detail: '99.95%' }]}
         accept={{ label: 'Accept 2 SLOs', onClick: write }}
-        change={{ label: 'Change target', onClick: write }}
+        secondary={{ label: 'Change target', onClick: write }}
         notNow={[{ label: 'Ask again in 7 days', onSelect: write }]}
       />,
     )

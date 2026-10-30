@@ -84,10 +84,9 @@ function SignupForm() {
     setError('')
     setLoading(true)
     try {
-      const result = await signup(name, email, password, company)
-      if (result.isNewSignup) {
-        navigate('/onboarding', { replace: true })
-      }
+      await signup(name, email, password, company)
+      // Home's setup checklist takes a new account from here: its key, the snippet, the first span
+      navigate('/', { replace: true })
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Signup failed')
     } finally {

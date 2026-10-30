@@ -6,7 +6,7 @@ import {
 } from 'lucide-react'
 import { extensions } from '@extensions'
 import type { ExtensionNavItem } from '../../extensions/types'
-import { useApprovals } from '../../hooks/useApprovals'
+import { useDecisionCount } from '../decisions/useDecisionQueue'
 import { useAuth } from '../../auth/useAuth'
 import { useChatPanel } from '../../contexts/ChatPanelContext'
 import { useSidebar } from './SidebarContext'
@@ -22,12 +22,12 @@ export interface SidebarProps {
 
 export function Sidebar({ showLogout = true, username }: SidebarProps) {
   const { collapsed, mobileOpen, setMobileOpen } = useSidebar()
-  const approvals = useApprovals()
   const auth = useAuth()
   const [changingPassword, setChangingPassword] = useState(false)
   const { open: openChat } = useChatPanel()
 
-  const pendingCount = approvals.data?.length ?? 0
+  // The same list as the Decisions page and Home's Decide tab: proposals count one each
+  const pendingCount = useDecisionCount()
 
   const sidebarWidth = collapsed ? 'w-14' : 'w-60'
 

@@ -136,6 +136,13 @@ export function presetFor(from: string, to: string): Preset | null {
   return PRESETS.find(p => p.ms === offset) ?? null
 }
 
+/** The range in a few characters, for a phone's top bar: "6h" while live, else "Range". */
+export function shortRangeLabel(from: string, to: string): string {
+  if (relativeOffset(to) !== 0) return 'Range'
+  const offset = relativeOffset(from)
+  return offset == null ? 'Range' : relativeFrom(offset).replace(/^now-/, '')
+}
+
 /** A duration back from now as a param: a preset's own spelling when it is one. */
 export function relativeFrom(ms: number): string {
   const preset = PRESETS.find(p => p.ms === ms)

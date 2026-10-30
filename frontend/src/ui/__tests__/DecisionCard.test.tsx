@@ -14,7 +14,7 @@ function card(overrides: Partial<Parameters<typeof DecisionCard>[0]> = {}) {
       lines={[{ content: '99.9% of requests succeed' }]}
       evidence={[{ term: 'Baseline', detail: '99.95%' }]}
       accept={{ label: 'Accept 2 SLOs', onClick: handlers.accept }}
-      change={{ label: 'Change target', onClick: handlers.change }}
+      secondary={{ label: 'Change target', onClick: handlers.change }}
       notNow={[
         { label: 'Ask again in 7 days', onSelect: handlers.snooze },
         { label: "Don't propose this again", onSelect: handlers.never },
@@ -62,7 +62,7 @@ describe('DecisionCard', () => {
   })
 
   it('leaves out what it has no use for', () => {
-    card({ change: undefined, notNow: undefined, evidence: undefined })
+    card({ secondary: undefined, notNow: undefined, evidence: undefined })
     expect(screen.queryByRole('button', { name: 'Change target' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Not now' })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Evidence' })).not.toBeInTheDocument()
@@ -87,5 +87,17 @@ describe('SetupChecklist', () => {
     expect(items[0]).toHaveTextContent('Done')
     expect(items[1]).toHaveTextContent('In progress')
     expect(items[2]).toHaveTextContent('Not started')
+  })
+
+  it("shows a step's action beside its title and what it asks under it", () => {
+    render(
+      <SetupChecklist
+        label="Setup"
+        steps={[{ id: 'a', title: 'SLOs proposed', state: 'now', aside: <button type="button">Review</button>, body: <p>Copy this</p> }]}
+      />,
+    )
+    const item = screen.getByRole('listitem')
+    expect(item).toContainElement(screen.getByRole('button', { name: 'Review' }))
+    expect(item).toHaveTextContent('Copy this')
   })
 })

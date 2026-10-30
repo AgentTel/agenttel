@@ -23,6 +23,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 
 from agenttel_server.api.response_models import DeploymentDetailResponse, DeploymentListResponse
 from agenttel_server.auth.dependencies import get_current_user, security
+from agenttel_server.auth.errors import ForbiddenRole
 from agenttel_server.auth.models import ROLE_RANK, Role
 from agenttel_server.data.storage import storage
 from agenttel_server.middleware.ingest_auth import verify_ingest_api_key
@@ -67,7 +68,7 @@ async def _deploy_recorder(
         return
     user = await get_current_user(credentials, x_api_key)
     if ROLE_RANK[user.role] < ROLE_RANK[Role.OPERATOR]:
-        raise HTTPException(status_code=403, detail="Requires role: operator, admin")
+        raise ForbiddenRole("Requires role: operator, admin")
 
 
 @router.get(
