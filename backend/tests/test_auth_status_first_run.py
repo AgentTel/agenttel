@@ -134,8 +134,14 @@ async def test_a_flood_of_requests_reads_once(client: AsyncClient, install_tenan
         assert (await client.get(URL)).json()["data"]["first_run"] is True
     assert reads == 1
 
+    # A burst when the cache has run out shares one read, even before the first answers.
+    auth._first_run_cache = (0.0, True)
+    answers = await asyncio.gather(*(client.get(URL) for _ in range(20)))
+    assert [r.json()["data"]["first_run"] for r in answers] == [True] * 20
+    assert reads == 2
+
     # Past the cache it reads again, and the answer follows.
     await _save_service(install_tenant)
     auth._first_run_cache = (0.0, True)
     assert (await client.get(URL)).json()["data"]["first_run"] is False
-    assert reads == 2
+    assert reads == 3
