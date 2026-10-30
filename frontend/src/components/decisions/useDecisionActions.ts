@@ -58,8 +58,8 @@ function acceptEach(proposals: SloProposalInfo[], changes: TargetChanges) {
     proposals.map(p => {
       const target = changes[p.id]
       return target != null && target !== p.proposed_target
-        ? api.updateProposal(p.id, target, SEND).then(() => api.acceptProposal(p.id, SEND))
-        : api.acceptProposal(p.id, SEND)
+        ? api.updateProposal(p.id, target, SEND).then(() => api.acceptProposal(p.id, undefined, SEND))
+        : api.acceptProposal(p.id, undefined, SEND)
     }),
   )
 }

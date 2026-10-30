@@ -2,7 +2,8 @@ import { describe, it, expect, vi } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Dialog } from '../Dialog'
-import { FilterChips, Segmented } from '../Toggle'
+import { FilterChips } from '../FilterChips'
+import { Segmented } from '../Segmented'
 
 const OPTIONS = [
   { value: 'all', label: 'All services' },

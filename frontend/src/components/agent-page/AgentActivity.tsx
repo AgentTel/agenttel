@@ -6,7 +6,7 @@ import { formatChartTime, formatDayHeading } from '../../lib/format'
 import { Banner } from '@/ui/Banner'
 import { Button } from '@/ui/Button'
 import { EmptyState } from '@/ui/EmptyState'
-import { Segmented } from '@/ui/Toggle'
+import { Segmented } from '@/ui/Segmented'
 
 type Range = '24h' | '7d' | '30d'
 type Who = 'this' | 'all'

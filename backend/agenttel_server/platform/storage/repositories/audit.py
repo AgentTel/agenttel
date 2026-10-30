@@ -12,12 +12,24 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from agenttel_server.models.audit import AuditEntry, AuditPage, AuditQuery
-from agenttel_server.platform.audit_facts import audit_facts
+from agenttel_server.models.audit import AuditActivityCount, AuditEntry, AuditPage, AuditQuery
+from agenttel_server.platform.audit_facts import NOT_RUNNING_SUFFIX, audit_facts, counts_as_action
 
 logger = logging.getLogger(__name__)
 
 _FACT_COLUMNS = ("actor_kind", "actor", "service", "operation", "outcome", "outcome_detail", "approved_by")
+
+# audit_facts.is_decision and stands_in_for_run, in SQL (the parameter is NOT_RUNNING_SUFFIX).
+_DECISION = (
+    "(lower(trim(status)) IN ('approved', 'rejected')"
+    " AND COALESCE(output_data::jsonb ->> 'approval_id', '') <> '')"
+)
+_STANDS_IN_FOR_RUN = (
+    "(lower(trim(status)) = 'approved' AND ("
+    "(output_data::jsonb ->> 'run_logged') = 'false'"
+    " OR ((output_data::jsonb ->> 'run_logged') IS NULL"
+    " AND (output_data::jsonb ->> 'execution_result') = agent_id || ?)))"
+)
 
 
 def _stored_time(value: datetime) -> str:
@@ -122,6 +134,64 @@ class AuditRepository:
             row = await cur.fetchone()
         return row[0] if row else 0
 
+    async def audit_activity(
+        self, db: Any, tenant_id: str, start: datetime, end: datetime,
+    ) -> list[AuditActivityCount]:
+        """Rows in [start, end) that stand for an action carried out or refused, grouped by
+        actor, action type, outcome, service and operation (audit_facts.counts_as_action).
+
+        One grouped query over the rows with facts (idx_audit_tenant_time), and one read of
+        the rows still missing them (before the start-up backfill reaches them), whose facts
+        are derived here as ``_row_to_audit`` does.
+        """
+        lo, hi = _stored_time(start), _stored_time(end)
+        async with db.execute(
+            f"""SELECT actor_kind, actor, action_type, outcome, service, operation, COUNT(*) AS n
+                FROM audit_entries
+                WHERE tenant_id = ? AND timestamp >= ? AND timestamp < ?
+                  AND actor_kind IS NOT NULL
+                  AND outcome IN ('executed', 'failed', 'denied')
+                  AND NOT ({_DECISION} AND NOT {_STANDS_IN_FOR_RUN})
+                GROUP BY actor_kind, actor, action_type, outcome, service, operation""",
+            (tenant_id, lo, hi, NOT_RUNNING_SUFFIX),
+        ) as cur:
+            rows = await cur.fetchall()
+        counts: dict[tuple, int] = {
+            (r["actor_kind"], r["actor"], r["action_type"], r["outcome"], r["service"], r["operation"]): r["n"]
+            for r in rows
+        }
+
+        async with db.execute(
+            """SELECT agent_id, action_type, description, input_data, output_data, status
+               FROM audit_entries
+               WHERE tenant_id = ? AND timestamp >= ? AND timestamp < ? AND actor_kind IS NULL""",
+            (tenant_id, lo, hi),
+        ) as cur:
+            missing = await cur.fetchall()
+        for r in missing:
+            output_data = _json_object(r["output_data"])
+            status = r["status"] or ""
+            if not counts_as_action(r["agent_id"], status, output_data):
+                continue
+            facts = audit_facts(
+                agent_id=r["agent_id"],
+                action_type=r["action_type"],
+                description=r["description"] or "",
+                input_data=_json_object(r["input_data"]),
+                output_data=output_data,
+                status=status,
+            )
+            key = (facts.actor_kind, facts.actor, r["action_type"], facts.outcome, facts.service, facts.operation)
+            counts[key] = counts.get(key, 0) + 1
+
+        return [
+            AuditActivityCount(
+                actor_kind=actor_kind, actor=actor, action_type=action_type, outcome=outcome,
+                service=service, operation=operation, count=n,
+            )
+            for (actor_kind, actor, action_type, outcome, service, operation), n in counts.items()
+        ]
+
     async def backfill_facts(self, db: Any, *, batch_size: int = 500) -> int:
         """Fill the fact columns of rows written before they existed; returns how many.
 
@@ -174,6 +244,9 @@ class AuditRepository:
             if value:
                 where.append(f"{column} = ?")
                 params.append(value)
+        if query.action_types:
+            where.append("action_type = ANY(?::text[])")
+            params.append(list(query.action_types))
         if query.exclude_action_types:
             where.append("action_type <> ALL(?::text[])")
             params.append(list(query.exclude_action_types))

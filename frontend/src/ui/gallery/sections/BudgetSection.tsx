@@ -32,6 +32,13 @@ export function BudgetSection() {
           <Metric label="Burn, last 1 h" value="0.17×" detail="Runs out: not at this rate" />
         </MetricRow>
       </Demo>
+      <Demo label="Metric row · three cells (a latency SLO)">
+        <MetricRow>
+          <Metric label="Status" value={<StatusPill status="healthy" />} detail="Within target" />
+          <Metric label="p99, last hour" value="659 ms" compare="vs 725 ms" detail="Within target · 66 ms to spare" />
+          <Metric label="Hours over target, 30-day window" value="2" compare="of 96 h" detail="Measured over the last 4 of 30 days" />
+        </MetricRow>
+      </Demo>
     </>
   )
 }

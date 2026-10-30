@@ -43,7 +43,10 @@ function renderPage(route = '/decisions') {
   )
 }
 
-afterEach(() => vi.restoreAllMocks())
+afterEach(() => {
+  vi.restoreAllMocks()
+  vi.useRealTimers()
+})
 
 describe('Decisions page', () => {
   it('counts waiting proposals, not operations, in blue on the Waiting tab', async () => {
@@ -64,6 +67,9 @@ describe('Decisions page', () => {
   })
 
   it('lists decisions newest first in History, one row per card', async () => {
+    // Dates read relative to now ("back 31 Oct", not "back tomorrow"): fix today
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-10-27T12:00:00Z'))
     setup({
       all: [
         decided({ id: 'a', updated_at: '2026-10-22T16:05:00Z' }),

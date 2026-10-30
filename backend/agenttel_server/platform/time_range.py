@@ -1,6 +1,6 @@
 """The time range a page asks about: ``from`` and ``to``, ISO 8601 or relative to now.
 
-    ?from=now-1h&to=now        the default
+    ?from=now-1h&to=now        the default (an endpoint may pick another window: the Report's is 7d)
     ?window=1h                 shorthand for the same (15m, 1h, 6h, 24h, 7d)
     ?from=2026-10-20T00:00:00Z&to=now-1d
 
@@ -73,8 +73,13 @@ def parse_time_range(
     window: str | None = None,
     *,
     now: datetime | None = None,
+    default_window: str = DEFAULT_WINDOW,
 ) -> TimeRange:
-    """The range a request names. Raises TimeRangeError for one the API refuses."""
+    """The range a request names. Raises TimeRangeError for one the API refuses.
+
+    ``default_window`` (one of WINDOWS) is the range with no parameters, ending now, and
+    the range before ``to`` when only ``to`` is given.
+    """
     now = now or datetime.now(timezone.utc)
     if window is not None:
         if from_ is not None or to is not None:
@@ -83,10 +88,10 @@ def parse_time_range(
             raise TimeRangeError(f"window must be one of {', '.join(WINDOWS)}")
         return TimeRange(start=now - WINDOWS[window], end=now, window=window)
     if from_ is None and to is None:
-        return TimeRange(start=now - WINDOWS[DEFAULT_WINDOW], end=now, window=DEFAULT_WINDOW)
+        return TimeRange(start=now - WINDOWS[default_window], end=now, window=default_window)
 
     end = parse_time(to, now) if to is not None else now
-    start = parse_time(from_, now) if from_ is not None else end - WINDOWS[DEFAULT_WINDOW]
+    start = parse_time(from_, now) if from_ is not None else end - WINDOWS[default_window]
     if end > now + CLOCK_SKEW:
         raise TimeRangeError("to is in the future")
     end = min(end, now)
