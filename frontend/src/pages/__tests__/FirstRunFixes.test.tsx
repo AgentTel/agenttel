@@ -1,44 +1,21 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render as rtlRender, screen } from '@testing-library/react';
-import { render } from '../../test/utils';
 
-const { patchAgentConfig, analyzeServiceForSlos, listAgents } = vi.hoisted(() => ({
-  patchAgentConfig: vi.fn().mockResolvedValue({}),
-  analyzeServiceForSlos: vi.fn().mockResolvedValue({}),
+const { listAgents } = vi.hoisted(() => ({
   listAgents: vi.fn(),
 }));
 
 vi.mock('../../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/client')>();
-  return { ...actual, api: { ...actual.api, patchAgentConfig, analyzeServiceForSlos, listAgents } };
+  return { ...actual, api: { ...actual.api, listAgents } };
 });
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
-import { StepMeetAgents } from '../Onboarding';
 import { AgentDetailRouter } from '../AgentDetailRouter';
 
 beforeEach(() => vi.clearAllMocks());
-
-describe('Onboarding: Meet your agents', () => {
-  it('saves every agent with the policy values the API accepts', async () => {
-    const onNext = vi.fn();
-    render(<StepMeetAgents onNext={onNext} onSkip={vi.fn()} />);
-    fireEvent.click(screen.getByText('Start with these settings'));
-    await waitFor(() => expect(onNext).toHaveBeenCalled());
-    expect(patchAgentConfig).toHaveBeenCalledWith('slo-agent', { policy: 'require-approval' });
-    expect(patchAgentConfig).toHaveBeenCalledWith('error-budget-agent', { policy: 'require-approval' });
-  });
-
-  it('saves Disabled instead of skipping it', async () => {
-    render(<StepMeetAgents onNext={vi.fn()} onSkip={vi.fn()} />);
-    fireEvent.click(screen.getAllByLabelText('Disabled')[0]);
-    fireEvent.click(screen.getByText('Start with these settings'));
-    await waitFor(() => expect(patchAgentConfig).toHaveBeenCalledWith('slo-agent', { policy: 'disabled' }));
-  });
-});
 
 describe('Agent pages', () => {
   function renderAt(path: string) {

@@ -19,14 +19,13 @@ import { Banner } from '@/ui/Banner'
 import { DEFAULT_QUICKSTART_URL, WriteAccessProvider } from '@/ui/WriteAccess'
 
 const AgentHome = lazy(() => import('./pages/AgentHome').then(m => ({ default: m.AgentHome })))
-const Approvals = lazy(() => import('./pages/Approvals').then(m => ({ default: m.Approvals })))
+const Decisions = lazy(() => import('./pages/Decisions').then(m => ({ default: m.Decisions })))
 const Slos = lazy(() => import('./pages/Slos').then(m => ({ default: m.Slos })))
 const SettingsPage = lazy(() => import('./pages/Settings').then(m => ({ default: m.Settings })))
 const AgentDetail = lazy(() => import('./pages/AgentDetailRouter').then(m => ({ default: m.AgentDetailRouter })))
 const NotFound = lazy(() => import('./pages/NotFound').then(m => ({ default: m.NotFound })))
 const Login = lazy(() => import('./pages/Login').then(m => ({ default: m.Login })))
 const Signup = lazy(() => import('./pages/Signup').then(m => ({ default: m.Signup })))
-const Onboarding = lazy(() => import('./pages/Onboarding').then(m => ({ default: m.Onboarding })))
 const Traces = lazy(() => import('./pages/Traces').then(m => ({ default: m.Traces })))
 const TraceDetail = lazy(() => import('./pages/TraceDetail').then(m => ({ default: m.TraceDetail })))
 const ServicesViews = lazy(() => import('./pages/ServicesViews').then(m => ({ default: m.ServicesViews })))
@@ -77,13 +76,15 @@ export function App() {
 }
 
 function AppRoutes() {
-  const { isAuthenticated, authEnabled, needsOnboarding, user } = useAuth()
+  const { isAuthenticated, authEnabled, user, readOnlyDemo } = useAuth()
 
   if (authEnabled === null) {
     return <PageLoader />
   }
 
-  if (!authEnabled) {
+  // No sign-in at all, or a visitor to the public read-only demo (#242), who reads
+  // everything as a viewer: the app itself, without the account controls
+  if (!authEnabled || (readOnlyDemo && !isAuthenticated)) {
     return <AuthenticatedLayout showLogout={false} />
   }
 
@@ -93,14 +94,13 @@ function AppRoutes() {
         isAuthenticated ? <Navigate to="/" replace /> : <Login />
       } />
       <Route path="/signup" element={
-        isAuthenticated ? <Navigate to={needsOnboarding ? '/onboarding' : '/'} replace /> : <Signup />
+        isAuthenticated ? <Navigate to="/" replace /> : <Signup />
       } />
-      <Route path="/onboarding" element={
-        isAuthenticated ? <Onboarding /> : <Navigate to="/login" replace />
-      } />
+      {/* The setup wizard retired (Q3): Home's checklist and Connect your app do its job */}
+      <Route path="/onboarding" element={<Navigate to="/" replace />} />
       <Route path="/*" element={
         isAuthenticated
-          ? (needsOnboarding ? <Navigate to="/onboarding" replace /> : <AuthenticatedLayout showLogout username={user?.username} />)
+          ? <AuthenticatedLayout showLogout username={user?.username} />
           : <UnauthenticatedCatchAll />
       } />
     </Routes>
@@ -135,7 +135,7 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
                       <Route path="/services/:serviceName" element={<ServiceDetail />} />
                       <Route path="/slos" element={<Slos />} />
                       <Route path="/slos/:sloId" element={<SloDetail />} />
-                      <Route path="/decisions" element={<Approvals />} />
+                      <Route path="/decisions" element={<Decisions />} />
                       <Route path="/settings" element={<Navigate to="/settings/general" replace />} />
                       <Route path="/settings/:section" element={<SettingsPage />} />
                       <Route path="/agents/:agentId" element={<AgentDetail />} />

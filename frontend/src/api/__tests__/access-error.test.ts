@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { AccessError, request } from '../client'
+import { AccessError, FieldError, request } from '../client'
 
 function respond(status: number, body: unknown) {
   vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response(JSON.stringify(body), { status }))
@@ -25,5 +25,29 @@ describe('a refused write', () => {
     const error = await request('/settings/llm', { method: 'PUT' }).catch(e => e)
     expect(error).not.toBeInstanceOf(AccessError)
     expect(error.message).toBe('Requires role: admin')
+  })
+})
+
+describe('a refused value', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('names the field a form should show it on', async () => {
+    const message = 'Enter the full value for headers.Authorization: the destination changed'
+    respond(422, { data: null, error: { code: 'destination_changed', message, field: 'headers.Authorization' }, detail: message })
+    const error = await request('/notifications/channels/1', { method: 'PATCH' }).catch(e => e)
+    expect(error).toBeInstanceOf(FieldError)
+    expect(error).toMatchObject({ code: 'destination_changed', field: 'headers.Authorization', message })
+  })
+
+  it('still carries the sentence when no field is named', async () => {
+    respond(422, { data: null, error: { code: 'invalid_config', message: 'This configuration is too large' }, detail: 'This configuration is too large' })
+    await expect(request('/notifications/channels', { method: 'POST' })).rejects.toMatchObject({ code: 'invalid_config', field: null })
+  })
+
+  it("leaves FastAPI's own validation errors as they were", async () => {
+    respond(422, { detail: 'Invalid target' })
+    const error = await request('/slos', { method: 'POST' }).catch(e => e)
+    expect(error).not.toBeInstanceOf(FieldError)
+    expect(error.message).toBe('Invalid target')
   })
 })

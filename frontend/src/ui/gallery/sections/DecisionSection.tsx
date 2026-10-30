@@ -26,7 +26,7 @@ export function DecisionSection() {
             { term: 'Industry, standard tier', detail: '99.9% · p99 under 1 s' },
           ]}
           accept={{ label: 'Accept 2 SLOs', onClick: () => setLast('Accepted 2 SLOs.') }}
-          change={{ label: 'Change target', onClick: () => setLast('Opened Change target.') }}
+          secondary={{ label: 'Change target', onClick: () => setLast('Opened Change target.') }}
           notNow={[
             { label: 'Ask again in 7 days', onSelect: () => setLast('Snoozed for 7 days.') },
             { label: "Don't propose this again", onSelect: () => setLast('Dismissed.') },

@@ -26,6 +26,10 @@ from agenttel_server.models.audit import ActorKind, AuditOutcome
 # The agent_id the API wrote for a person's own actions before it recorded who.
 LEGACY_PERSON_AGENT_ID = "user"
 
+# What an approved request's run records when its agent has no executor (approval.py):
+# the one case where the run never writes a row of its own, even before run_logged existed.
+NOT_RUNNING_SUFFIX = " isn't running, so the action wasn't carried out"
+
 _SERVICE_KEYS = ("service", "service_name")
 _OPERATION_KEYS = ("operation", "operation_name")
 
@@ -123,6 +127,35 @@ def outcome_of(status: str, output_data: Mapping[str, object]) -> AuditOutcome:
     if key == "approved" and output_data.get("execution_status") == "failed":
         return "failed"
     return _OUTCOMES.get(key, "executed")
+
+
+def is_decision(status: str, output_data: Mapping[str, object]) -> bool:
+    """A person's approve or reject decision on an approval request (approval.resolve)."""
+    return status.strip().lower() in ("approved", "rejected") and bool(output_data.get("approval_id"))
+
+
+def stands_in_for_run(agent_id: str, status: str, output_data: Mapping[str, object]) -> bool:
+    """A decision row that is the only record of its approved action's run.
+
+    approval.resolve records ``run_logged`` False when the run wrote no row of its own (no
+    executor, an executor that raised, or one that returned without logging). Decision
+    rows from before that field count only for the one case that never logged: no executor.
+    """
+    if not is_decision(status, output_data) or status.strip().lower() != "approved":
+        return False
+    logged = output_data.get("run_logged")
+    if logged is not None:
+        return logged is False
+    return output_data.get("execution_result") == f"{agent_id}{NOT_RUNNING_SUFFIX}"
+
+
+def counts_as_action(agent_id: str, status: str, output_data: Mapping[str, object]) -> bool:
+    """Whether an audit row stands for an action carried out or refused (the activity
+    counts): not a request waiting for approval, and not a decision unless it stands in
+    for its run. storage.audit_activity applies the same rule in SQL."""
+    if outcome_of(status, output_data) == "pending":
+        return False
+    return not is_decision(status, output_data) or stands_in_for_run(agent_id, status, output_data)
 
 
 def _service_and_operation(
