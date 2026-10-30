@@ -10,7 +10,7 @@ URLs as the registrable part of their host plus the last 4 characters
 ``localhost`` or a DNS name ending in a TLD-shaped label), other text as its
 last 4 (``…a1b2``) or just ``…``. Too little text to give 4 characters away
 shows none: a URL whose path, query and fragment are under 12 characters has no
-tail, a URL of any other scheme (``smtp://``, ``amqp://``) is just ``…``, and so
+tail, anything else with a scheme (``smtp://``, ``amqp://``, ``token:abc``) is just ``…``, and so
 is any value under a password-like key (``password``, ``secret``, ``pin``, ...).
 A mask never holds whitespace, so a form that trims text sends it back as shown.
 An object key is saved and shown only as a plain field name (``is_field_name``);
@@ -139,8 +139,9 @@ _MASK_SHAPE = re.compile(r"(?:[^/]*/)?….{0,4}", re.DOTALL)
 # then the end or anything but a letter or digit.
 _MASK_TOKEN = re.compile(r"""(?:^|(?<=[\s/=:"'<(\[{,;_\-.&?#@!+|%]))…[^\W_]{0,4}(?![^\W_])""")
 
-# A URL of any scheme (or none: ``//user:pw@host``). Only http(s) shows a host and a tail.
-_ANY_URL = re.compile(r"(?:[a-z][a-z0-9+.-]*:)?//", re.IGNORECASE)
+# A URL of any scheme, with or without // (``token:abc``, ``smtp:u:p@h``), or ``//user:pw@host``.
+# Only http(s) shows a host and a tail.
+_ANY_URL = re.compile(r"[a-z][a-z0-9+.-]*:|//", re.IGNORECASE)
 # A URL shows its last 4 characters only when its path, query and fragment have this
 # many, so what is left unshown is still most of the secret.
 _MIN_URL_SECRET_FOR_TAIL = 12
@@ -368,9 +369,9 @@ def mask_secret(value: str) -> str:
     An http(s) URL keeps the part of its host ``shown_host`` shows; any value
     keeps its last 4 characters when it is long enough that they give little
     away, so a person can tell two secrets apart: 12 characters of text, or of
-    the URL's path, query and fragment (the host isn't the secret part). A URL
-    of any other scheme is just ``…``: it holds a login and a host, not a tail
-    worth showing. A mask never holds whitespace: a URL whose host shows nothing
+    the URL's path, query and fragment (the host isn't the secret part). Anything
+    else with a scheme, with or without ``//``, is just ``…``: it can hold a login,
+    so the safe way to be wrong is no tail. A mask never holds whitespace: a URL whose host shows nothing
     (one that could be the secret, see ``shown_host``) is just ``…``, and a tail
     with whitespace in it is left out.
     """
@@ -558,6 +559,7 @@ def _header_text(value: Any, where: str) -> str:
 
 _TOO_LARGE = f"config is too large: at most {MAX_CONFIG_VALUES} values and {MAX_CONFIG_BYTES // 1024} KB"
 _TOO_DEEP = f"config is nested too deeply: at most {MAX_CONFIG_DEPTH} levels"
+_NOT_TEXT = "config holds text that isn't valid Unicode"
 
 
 def check_config_size(config: Any) -> None:
@@ -579,7 +581,10 @@ def check_config_size(config: Any) -> None:
                 if depth + 1 > MAX_CONFIG_DEPTH:
                     raise ChannelConfigError("config", _TOO_DEEP)
                 stack.append((item, depth + 1))
-    size = len(json.dumps(config, ensure_ascii=False, separators=(",", ":"), default=str).encode())
+    try:
+        size = len(json.dumps(config, ensure_ascii=False, separators=(",", ":"), default=str).encode())
+    except UnicodeEncodeError:  # half a surrogate pair: JSON can carry it, and no text can be stored or answered with it
+        raise ChannelConfigError("config", _NOT_TEXT) from None
     if size > MAX_CONFIG_BYTES:
         raise ChannelConfigError("config", _TOO_LARGE)
 
