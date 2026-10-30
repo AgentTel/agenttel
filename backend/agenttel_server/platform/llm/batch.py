@@ -86,7 +86,8 @@ class BatchAnalyzer:
         Returns the number of requests processed. Called periodically
         by the scheduler or a background task.
         """
-        from agenttel_server.platform.llm.base import get_provider, redact_llm_key
+        from agenttel_server.platform.llm.base import get_provider
+        from agenttel_server.platform.llm.resilience import classify_llm_error, llm_error_summary
 
         pending = [r for r in self._requests.values() if r.status == "pending"]
         if not pending:
@@ -110,10 +111,10 @@ class BatchAnalyzer:
                 logger.info("Batch request %s completed", request.id)
             except Exception as exc:
                 request.status = "failed"
-                detail = redact_llm_key(str(exc))
-                request.result = detail
+                # The sentence for whoever reads the result, the type and status for the log.
+                _, request.result = classify_llm_error(exc)
                 logger.warning(
-                    "Batch request %s failed: %s", request.id, detail
+                    "Batch request %s failed: %s", request.id, llm_error_summary(exc.__cause__ or exc.__context__ or exc)
                 )
 
         return processed

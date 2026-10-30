@@ -389,14 +389,18 @@ class ResilientLLMProvider(LLMProvider):
                     reason_code,
                     llm_error_summary(last_exception),
                 )
-                asyncio.get_event_loop().create_task(ks._persist_and_broadcast(message))
+                ks.persist_in_background()
             except Exception:
                 pass  # best-effort killswitch activation
         else:
             logger.info("Stale provider (gen %d != %d) — NOT tripping killswitch",
                         self._generation, get_provider_generation())
 
-        raise RuntimeError(f"All LLM providers exhausted: {message}") from last_exception
+        # No trace of this error prints the provider's text, wherever it is logged. It keeps
+        # the provider's error as its context, which classify_llm_error reads and a trace skips.
+        exhausted = RuntimeError(f"All LLM providers exhausted: {message}")
+        exhausted.__context__ = last_exception
+        raise exhausted from None
 
     def _record_usage(self, provider: LLMProvider, elapsed_ms: float, response: LLMResponse | None = None) -> None:
         """Record one call in llm_usage (fire-and-forget): the response's tokens, or a

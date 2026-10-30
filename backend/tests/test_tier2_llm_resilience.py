@@ -113,9 +113,10 @@ class TestRetryLogicTier2:
 
         with pytest.raises(RuntimeError, match="All LLM providers exhausted") as exc_info:
             await resilient.complete("sys", "msg")
-        # The __cause__ should be the original ValueError
-        assert isinstance(exc_info.value.__cause__, ValueError)
-        assert "persistent problem" in str(exc_info.value.__cause__)
+        # The original ValueError is its context, which classify_llm_error reads and a trace skips
+        assert isinstance(exc_info.value.__context__, ValueError)
+        assert "persistent problem" in str(exc_info.value.__context__)
+        assert exc_info.value.__cause__ is None and exc_info.value.__suppress_context__ is True
 
     async def test_no_retry_on_first_success(self):
         """Success on first call: verify exactly 1 provider call, 0 retries."""
@@ -970,7 +971,7 @@ class TestErrorPropagationTier2:
     """Test that error types are preserved and wrapped correctly."""
 
     async def test_runtime_error_wraps_original(self):
-        """Final RuntimeError has __cause__ set to the last exception."""
+        """Final RuntimeError has __context__ set to the last exception, which a trace doesn't print."""
         original = ValueError("specific error detail")
         provider = _mock_provider(error=original)
         config = _fast_config(max_retries=1, circuit_breaker_threshold=10)
@@ -978,10 +979,10 @@ class TestErrorPropagationTier2:
 
         with pytest.raises(RuntimeError) as exc_info:
             await resilient.complete("sys", "msg")
-        assert exc_info.value.__cause__ is original
+        assert exc_info.value.__context__ is original
 
     async def test_fallback_error_becomes_cause_when_both_fail(self):
-        """When both primary and fallback fail, the cause is the fallback error."""
+        """When both primary and fallback fail, the context is the fallback error."""
         primary = _mock_provider(error=RuntimeError("primary"))
         fallback_error = ConnectionError("fallback network error")
         fallback = _mock_provider(error=fallback_error)
@@ -990,8 +991,8 @@ class TestErrorPropagationTier2:
 
         with pytest.raises(RuntimeError) as exc_info:
             await resilient.complete("sys", "msg")
-        # The __cause__ should be the fallback error since that's the last one
-        assert isinstance(exc_info.value.__cause__, ConnectionError)
+        # The fallback error, since that's the last one
+        assert isinstance(exc_info.value.__context__, ConnectionError)
 
     async def test_timeout_error_type(self):
         """Timeout errors are asyncio.TimeoutError, wrapped in RuntimeError."""
@@ -1005,6 +1006,6 @@ class TestErrorPropagationTier2:
 
         with pytest.raises(RuntimeError) as exc_info:
             await resilient.complete("sys", "msg")
-        # The cause chain should include TimeoutError (asyncio.TimeoutError)
-        cause = exc_info.value.__cause__
+        # The context should be TimeoutError (asyncio.TimeoutError)
+        cause = exc_info.value.__context__
         assert isinstance(cause, (asyncio.TimeoutError, TimeoutError))

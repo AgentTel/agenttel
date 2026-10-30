@@ -581,21 +581,21 @@ async def test_the_killswitch_and_every_retry_line_keep_the_key_out(client, inst
     assert _KEY not in str(status["status"]["message"])
 
 
-async def test_no_trace_of_the_raised_error_holds_the_key(install_key):
-    """Agents log what the provider raises with exc_info in many places: the chain itself has to be clean."""
+async def test_no_trace_of_the_raised_error_holds_the_key_or_the_providers_text(install_key):
+    """Agents log what the provider raises with exc_info in many places: the chain isn't printed at all."""
     cause = _ProviderError(_ECHOED_BODY)
     cause.__cause__ = ValueError(f"under it, {_KEY}")
     provider = ResilientLLMProvider(_failing_provider(cause), config=_fast_config())
     with pytest.raises(RuntimeError) as raised:
         await provider.complete("s", "u")
     trace = "".join(traceback.format_exception(raised.value))
-    assert raised.value.__cause__ is cause
-    assert "Incorrect API key provided" in trace
+    assert raised.value.__context__ is cause  # what classify_llm_error reads
+    assert "Incorrect API key provided" not in trace
     assert _KEY not in trace
 
 
-def test_an_agent_falling_back_logs_the_trace_without_the_key(install_key, caplog):
-    """What an agent logs for the error the resilient provider raises, with its cause in the trace."""
+def test_an_agent_falling_back_logs_what_caused_it_without_its_text(install_key, caplog):
+    """What an agent logs for the error the resilient provider raises: the type and status, with no trace."""
     log = logging.getLogger("tests.llm_fallback")
     try:
         try:
@@ -607,11 +607,9 @@ def test_an_agent_falling_back_logs_the_trace_without_the_key(install_key, caplo
             log_llm_fallback(log, "LLM analysis failed", exc)
 
     _assert_no_key_in_logs(caplog)
-    assert "All LLM providers exhausted" in caplog.text
-    assert "_ProviderError" in caplog.text  # the trace keeps what happened and where
-    assert "test_an_agent_falling_back" in caplog.text
-    assert "Incorrect API key provided" in caplog.text
-    assert caplog.records[0].exc_info is not None
+    assert "LLM analysis failed: _ProviderError" in caplog.text
+    assert "Incorrect API key provided" not in caplog.text
+    assert caplog.records[0].exc_info is None
 
 
 def test_a_configured_key_of_any_shape_is_redacted(monkeypatch):

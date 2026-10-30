@@ -20,9 +20,15 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import logging
+from collections.abc import Coroutine
 from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from agenttel_server.models.llm_status import FAILURE_MESSAGES, LlmFailureReason
 
 logger = logging.getLogger(__name__)
+
+_SENTENCES = frozenset(FAILURE_MESSAGES.values())
 
 
 class LLMDisabledError(Exception):
@@ -39,6 +45,24 @@ class LLMDisabledError(Exception):
 
 def _iso(value: datetime | None) -> str | None:
     return value.isoformat() if value else None
+
+
+def _known_code(reason_code: object) -> LlmFailureReason:
+    try:
+        return LlmFailureReason(reason_code)
+    except ValueError:
+        return LlmFailureReason.OTHER
+
+
+def _plain_reason(reason_code: object, reason: str) -> tuple[str, str]:
+    """``(reason code, sentence)`` as they are kept: a known code, and one of the sentences we wrote.
+
+    Anyone signed in reads the sentence, on every tenant, and it goes out in the
+    llm_disabled event. So text a caller or an older row hands over isn't kept, whatever
+    its source: the sentence for its code is.
+    """
+    code = _known_code(reason_code)
+    return code.value, reason if reason in _SENTENCES else FAILURE_MESSAGES[code]
 
 
 class LLMKillswitch:
@@ -64,6 +88,7 @@ class LLMKillswitch:
         self._disabled_at: datetime | None = None  # the last failed try
         self._first_failed_at: datetime | None = None  # start of this outage
         self._probing: bool = False  # the cooldown let one call through
+        self._background: set[asyncio.Task] = set()  # what persist_in_background started
 
     # -- Public properties ---------------------------------------------------
 
@@ -145,8 +170,7 @@ class LLMKillswitch:
             self._first_failed_at = now
         self._disabled = True
         self._probing = False
-        self._reason = message
-        self._reason_code = reason_code
+        self._reason_code, self._reason = _plain_reason(reason_code, message)
         self._disabled_at = now
 
     def note_success(self) -> None:
@@ -162,12 +186,13 @@ class LLMKillswitch:
             logger.info("LLM killswitch cleared: the probe call succeeded")
             # No running loop (a sync caller): the stored state clears on the next enable().
             with contextlib.suppress(RuntimeError):
-                asyncio.get_running_loop().create_task(self._persist_and_broadcast_enabled())
+                self._in_background(self._persist_and_broadcast_enabled())
 
     async def disable(self, reason: str, *, reason_code: str = "other") -> None:
         """Activate the killswitch.  All subsequent LLM calls fail instantly.
 
-        ``reason`` is shown to users: one plain sentence, never a provider's error text.
+        Shown to users: one of the plain sentences. Any other ``reason`` is replaced by
+        the sentence for ``reason_code``, and neither goes in the log unchecked.
         """
         if self._disabled:
             return  # already disabled, no-op
@@ -176,10 +201,10 @@ class LLMKillswitch:
 
         logger.error(
             "LLM killswitch ACTIVATED (%s) — agents are running on heuristics only: %s",
-            reason_code,
-            reason,
+            self._reason_code,
+            self._reason,
         )
-        await self._persist_and_broadcast(reason)
+        await self._persist_and_broadcast()
 
     async def enable(self) -> None:
         """Deactivate the killswitch.  LLM calls resume normally."""
@@ -201,12 +226,27 @@ class LLMKillswitch:
         self._first_failed_at = None
         self._probing = False
 
-    async def _persist_and_broadcast(self, reason: str) -> None:
-        """Async helper: persist to DB and broadcast WS event.
+    def _in_background(self, work: Coroutine[Any, Any, None]) -> None:
+        """Run ``work`` as a task that is kept until it ends (the loop holds only a weak reference). ``RuntimeError`` with no running loop."""
+        try:
+            task = asyncio.get_running_loop().create_task(work)
+        except RuntimeError:
+            work.close()
+            raise
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
 
-        Called as a fire-and-forget task from resilience.py after the
-        killswitch flag has already been set synchronously.
-        """
+    def persist_in_background(self) -> None:
+        """After ``trip``: persist and broadcast without making the caller wait."""
+        self._in_background(self._persist_and_broadcast())
+
+    async def settled(self) -> None:
+        """Wait for what ``persist_in_background`` started, so nothing writes the shared row later."""
+        while self._background:
+            await asyncio.gather(*self._background, return_exceptions=True)
+
+    async def _persist_and_broadcast(self) -> None:
+        """Persist to DB and broadcast the WS event, after the flag has been set synchronously."""
         try:
             await self._persist_to_db()
         except Exception:
@@ -214,7 +254,7 @@ class LLMKillswitch:
 
         try:
             await self._broadcast_event("llm_disabled", {
-                "reason": reason,
+                "reason": self._reason,
                 "reason_code": self._reason_code,
                 "disabled_at": _iso(self._disabled_at),
                 "next_try_at": _iso(self.next_try_at),
@@ -255,12 +295,14 @@ class LLMKillswitch:
                 self._first_failed_at = _as_datetime(row[4])
                 self._probing = False
 
-                if self._disabled and self._reason_code is None:
-                    # Saved before reason codes: the reason column may hold the
-                    # provider's raw error text. Keep only a plain sentence.
+                if self._disabled and (self._reason_code is None or self._reason not in _SENTENCES):
+                    # Saved before reason codes, or by a caller that passed raw text: the
+                    # reason column may hold the provider's error. Keep only a plain sentence.
                     from agenttel_server.platform.llm.resilience import classify_llm_error
 
-                    self._reason_code, self._reason = classify_llm_error(RuntimeError(self._reason))
+                    if self._reason_code is None:
+                        self._reason_code, self._reason = classify_llm_error(RuntimeError(self._reason))
+                    self._reason_code, self._reason = _plain_reason(self._reason_code, self._reason)
                     self._first_failed_at = self._first_failed_at or self._disabled_at
                     # And write it back: that text can echo the API key, and shouldn't stay in Postgres.
                     try:
