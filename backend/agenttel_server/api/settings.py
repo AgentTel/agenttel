@@ -46,6 +46,9 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
+_MAX_LLM_TEXT = 200  # longer than any provider or model name
+_LLM_TEXT_FIELDS = ("provider", "model", "fallback_provider")
+
 
 class LLMConfig(BaseModel):
     """LLM configuration visible to the frontend."""
@@ -89,6 +92,14 @@ async def get_llm_config(user: UserResponse = Depends(get_current_user)) -> dict
     return {"data": _llm_config_data(user), "error": None}
 
 
+def _refused(code: str, field: str, message: str) -> JSONResponse:
+    return JSONResponse(status_code=422, content={
+        "data": None,
+        "error": {"code": code, "message": message, "field": field},
+        "detail": message,
+    })
+
+
 def _shown_base_url(user: UserResponse) -> str | None:
     """The platform admin reads the base_url without any login in it; anyone else its host when shown_host shows it.
 
@@ -128,7 +139,9 @@ def _llm_config_data(user: UserResponse) -> dict:
     "Update LLM provider, model, base URL, or API key. Changes take effect immediately. "
     "If the LLM killswitch was active and the new config passes a health check, "
     "the killswitch is automatically re-enabled. A base_url that doesn't parse, has no host, "
-    "holds a user name or password or has a non-ASCII host is a 422 `invalid_base_url`.",
+    "holds a user name or password or has a non-ASCII host is a 422 `invalid_base_url`. "
+    "A provider, model or fallback_provider over 200 characters or holding a control character "
+    "is a 422 `invalid_llm_setting`, and nothing is changed.",
     response_model=LLMConfigResponse,
 )
 async def update_llm_config(
@@ -136,17 +149,18 @@ async def update_llm_config(
     # The install's settings, and base_url decides where its API key is sent.
     user: UserResponse = Depends(require_platform_admin),
 ) -> dict:
+    # Checked before anything is assigned: these are shown to everyone, and one that
+    # can't be rendered would make GET /llm a 500 for all of them.
+    for field in _LLM_TEXT_FIELDS:
+        value = getattr(body, field)
+        if value is not None and not (len(value) <= _MAX_LLM_TEXT and value.isprintable()):
+            return _refused("invalid_llm_setting", field, f"{field} must be plain text")
     base_url = body.base_url
     if base_url is not None:
         try:
             base_url = clean_base_url(base_url)
         except ValueError as exc:
-            message = str(exc)
-            return JSONResponse(status_code=422, content={
-                "data": None,
-                "error": {"code": "invalid_base_url", "message": message, "field": "base_url"},
-                "detail": message,
-            })
+            return _refused("invalid_base_url", "base_url", str(exc))
 
     # Track what changed so we can (a) decide whether to run the connection
     # test (only needed when provider/model/key changed) and (b) persist to

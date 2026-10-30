@@ -7,6 +7,9 @@ from typing import Any
 from fastapi import Query
 from pydantic import BaseModel
 
+# The largest offset a list takes: past this Postgres can't read it, and no list is that long.
+MAX_OFFSET = 2**31 - 1
+
 
 class PaginationMeta(BaseModel):
     """Metadata about the paginated response."""
@@ -31,7 +34,7 @@ class PaginationParams:
     def __init__(
         self,
         limit: int = Query(50, ge=1, le=200, description="Maximum items to return"),
-        offset: int = Query(0, ge=0, description="Number of items to skip"),
+        offset: int = Query(0, ge=0, le=MAX_OFFSET, description="Number of items to skip"),
         sort_by: str | None = Query(None, description="Field name to sort by"),
         sort_order: str = Query("desc", pattern="^(asc|desc)$", description="Sort direction"),
     ) -> None:

@@ -20,7 +20,12 @@ from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.data.storage import storage
 from agenttel_server.middleware.read_only_demo import hide_channel_config
 from agenttel_server.models.notification import NotificationChannel
-from agenttel_server.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
+from agenttel_server.models.pagination import (
+    MAX_OFFSET,
+    PaginatedResponse,
+    PaginationMeta,
+    PaginationParams,
+)
 from agenttel_server.platform.audit import audit_logger
 from agenttel_server.platform.audit_labels import ACTION_LABELS
 from agenttel_server.platform.channel_secrets import (
@@ -40,6 +45,10 @@ router = APIRouter()
 # Changing a channel needs an admin: where it sends decides where incident data
 # goes, as base_url does for the LLM key. Reads stay open to anyone signed in, masked.
 channel_admin = require_role(Role.ADMIN)
+
+# Postgres text can't hold a NUL character: it never names anything, and asking for it is an error.
+NUL = "\x00"
+_NO_NUL = r"^[^\x00]*$"
 
 
 # ------------------------------------------------------------------
@@ -97,6 +106,8 @@ def channel_config_error(exc: ChannelConfigError) -> JSONResponse:
 def new_channel_config(config: dict, channel_type: str) -> dict:
     """A new channel's config to save, on both channel APIs: readable, no mask, and a destination this install sends to."""
     check_config_size({"channel_type": channel_type})  # the type is stored and answered with, as the config is
+    if NUL in channel_type:
+        raise ChannelConfigError("channel_type", "channel_type can't hold a NUL character")
     saved = new_config(config, channel_type)
     check_destinations(saved, channel_type)
     return saved
@@ -138,6 +149,14 @@ async def audit_channel_action(
     )
 
 
+async def _stored_channel(channel_id: str) -> NotificationChannel:
+    """The channel with this id; 404 when there is none."""
+    channel = None if NUL in channel_id else await storage.get_channel(channel_id)
+    if channel is None:
+        raise HTTPException(status_code=404, detail=f"Channel {channel_id} not found")
+    return channel
+
+
 # ------------------------------------------------------------------
 # Channel CRUD
 # ------------------------------------------------------------------
@@ -151,7 +170,7 @@ async def audit_channel_action(
     "Supports filtering by channel type and enabled status.",
 )
 async def list_channels(
-    channel_type: str | None = None,
+    channel_type: str | None = Query(None, pattern=_NO_NUL),
     enabled: bool | None = None,
     pagination: PaginationParams = Depends(),
 ) -> dict:
@@ -206,10 +225,7 @@ async def create_channel(body: CreateChannelBody, user: UserResponse = Depends(c
     description="One channel, with secrets masked in config_display.",
 )
 async def get_channel(channel_id: str) -> dict:
-    channel = await storage.get_channel(channel_id)
-    if channel is None:
-        raise HTTPException(status_code=404, detail=f"Channel {channel_id} not found")
-    return {"data": channel_view(channel)}
+    return {"data": channel_view(await _stored_channel(channel_id))}
 
 
 @router.patch(
@@ -236,9 +252,7 @@ async def get_channel(channel_id: str) -> dict:
 async def update_channel(
     channel_id: str, body: UpdateChannelBody, user: UserResponse = Depends(channel_admin),
 ) -> dict:
-    channel = await storage.get_channel(channel_id)
-    if channel is None:
-        raise HTTPException(status_code=404, detail=f"Channel {channel_id} not found")
+    channel = await _stored_channel(channel_id)
     changes: dict = {}
     changed: list[str] = []
     if body.enabled is not None:
@@ -271,13 +285,11 @@ async def update_channel(
     description="Remove a notification channel by its ID. Admins only.",
 )
 async def delete_channel(channel_id: str, user: UserResponse = Depends(channel_admin)) -> dict:
-    channel = await storage.get_channel(channel_id)
-    deleted = await storage.delete_channel(channel_id)
-    if not deleted:
+    channel = await _stored_channel(channel_id)
+    if not await storage.delete_channel(channel_id):
         raise HTTPException(status_code=404, detail=f"Channel {channel_id} not found")
     await audit_channel_action(
-        user, action_type="remove_notification_channel", channel_id=channel_id,
-        channel_type=channel.channel_type if channel else None,
+        user, action_type="remove_notification_channel", channel_id=channel_id, channel_type=channel.channel_type,
     )
     return {"data": {"deleted": channel_id}}
 
@@ -302,9 +314,7 @@ async def delete_channel(channel_id: str, user: UserResponse = Depends(channel_a
     response_model=dict,
 )
 async def test_channel(channel_id: str, user: UserResponse = Depends(channel_admin)) -> dict:
-    target = await storage.get_channel(channel_id)
-    if target is None:
-        raise HTTPException(status_code=404, detail=f"Channel {channel_id} not found")
+    target = await _stored_channel(channel_id)
 
     from agenttel_server.platform.notifications import notification_service
 
@@ -338,8 +348,8 @@ async def test_channel(channel_id: str, user: UserResponse = Depends(channel_adm
     "Supports filtering by channel type and delivery status.",
 )
 async def list_notifications(
-    channel_type: str | None = None,
-    status: str | None = None,
+    channel_type: str | None = Query(None, pattern=_NO_NUL),
+    status: str | None = Query(None, pattern=_NO_NUL),
     pagination: PaginationParams = Depends(),
 ) -> dict:
     total = await storage.count_notifications(
@@ -379,7 +389,7 @@ async def list_notifications(
 async def list_inbox(
     unread_only: bool = False,
     limit: int = Query(50, ge=1, le=200),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=MAX_OFFSET),
     user: UserResponse = Depends(get_current_user),
 ) -> dict:
     rows = await storage.list_inbox(user.id, unread_only=unread_only, limit=limit, offset=offset)
@@ -409,7 +419,7 @@ async def list_inbox(
     response_model=dict,
 )
 async def mark_read(notification_id: str, user: UserResponse = Depends(get_current_user)) -> dict:
-    if not await storage.mark_inbox_read(user.id, notification_id):
+    if NUL in notification_id or not await storage.mark_inbox_read(user.id, notification_id):
         raise HTTPException(status_code=404, detail=f"Notification {notification_id} not found")
     return {"data": {"read": True}, "error": None}
 
