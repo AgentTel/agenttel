@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 from fastapi.responses import JSONResponse
@@ -213,7 +214,9 @@ async def delete_channel(channel_id: str) -> dict:
     description="Send one test message through the channel. Answers "
     "``{delivered, message}``: whether it arrived and, in plain words, what happened "
     "(\"Delivered to #reliability\", \"Slack said the webhook is gone (404)\"). "
-    "Never the receiver's response body or the channel's URL.",
+    "Never the receiver's response body or the channel's URL. The channel keeps the "
+    "outcome: every channel response carries ``last_test_status`` (``delivered`` or "
+    "``failed``) and ``last_test_at`` (ISO-8601, UTC).",
     response_model=dict,
 )
 async def test_channel(channel_id: str) -> dict:
@@ -230,6 +233,9 @@ async def test_channel(channel_id: str) -> dict:
         data = {"delivered": False, "message": "The test message wasn't sent: AgentTel hit an error"}
     else:
         data = {"delivered": result.delivered, "message": result.message}
+    await storage.record_channel_test(
+        channel_id, "delivered" if data["delivered"] else "failed", datetime.now(timezone.utc).isoformat(),
+    )
     return {"data": {**data, "channel_id": channel_id}, "error": None}
 
 
