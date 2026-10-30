@@ -1,13 +1,24 @@
-"""Settings API — platform configuration endpoints."""
+"""Settings API — platform configuration endpoints.
+
+The LLM settings are one row for the whole install, whichever tenant asks, and
+``base_url`` decides where the install's API key is sent. So only the platform
+admin (an admin of the install's own tenant) changes or tests them; anyone signed
+in reads them, never the key.
+
+    GET  /llm          anyone signed in (the key is never in the answer)
+    PUT  /llm          the platform admin
+    POST /llm/test     the platform admin
+    /business-value, /preferences   per tenant, not built yet (501)
+"""
 
 from __future__ import annotations
 
 import logging
+import re
 import time
-from urllib.parse import urlsplit
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 from agenttel_server.api.response_models import (
@@ -16,7 +27,7 @@ from agenttel_server.api.response_models import (
     LLMTestResponse,
     PreferencesResponse,
 )
-from agenttel_server.auth.dependencies import get_current_user, require_role
+from agenttel_server.auth.dependencies import get_current_user, require_platform_admin
 from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.config import settings
 from agenttel_server.llm.base import llm_configured, reset_provider
@@ -62,8 +73,25 @@ class LLMConfigUpdate(BaseModel):
         if v is None:
             return None
         v = v.strip()
-        if v and not v.startswith(("http://", "https://")):
+        if not v:
+            return v
+        if not v.startswith(("http://", "https://")):
             raise ValueError("base_url must start with http:// or https://")
+        # Parsed as the provider's client will parse it. Its message repeats the input.
+        try:
+            url = httpx.URL(v)
+        except httpx.InvalidURL:
+            raise ValueError("base_url isn't a valid URL") from None
+        # The text before the path, as typed: url.host can't be used for this, because
+        # the client puts a non-ASCII host into punycode and shows only some of it back.
+        authority = re.split(r"[/?#]", v.split("//", 1)[1], maxsplit=1)[0]
+        # Anyone signed in reads base_url, and "https://api.openai.com@host" is host.
+        if "@" in authority:
+            raise ValueError("base_url can't carry a user name or password; put the key in api_key")
+        if not url.raw_host:
+            raise ValueError("base_url needs a host")
+        if not authority.isascii():
+            raise ValueError("base_url's host must be ASCII; write an international name in punycode (xn--)")
         return v.rstrip("/")
 
 
@@ -91,15 +119,6 @@ def _shown_base_url(user: UserResponse) -> str | None:
     return shown_host(settings.llm_base_url)
 
 
-def _has_userinfo(base_url: str) -> bool:
-    """A user name or password in the URL: it would go wherever the URL is shown or logged."""
-    try:
-        netloc = urlsplit(base_url).netloc
-    except ValueError:
-        netloc = base_url
-    return "@" in netloc
-
-
 def _llm_config_data(user: UserResponse) -> dict:
     """The LLM settings plus the killswitch and the status. Memory only: no provider call."""
     data = LLMConfig(
@@ -122,25 +141,18 @@ def _llm_config_data(user: UserResponse) -> dict:
 @router.put(
     "/llm",
     summary="Update LLM configuration",
-    description="Update LLM provider, model, base URL, or API key. Changes take effect immediately. "
+    description="Platform admin only: the settings are the whole install's. "
+    "Update LLM provider, model, base URL, or API key. Changes take effect immediately. "
     "If the LLM killswitch was active and the new config passes a health check, "
-    "the killswitch is automatically re-enabled. A base_url with a user name or password in it "
-    "is a 422 `invalid_base_url`.",
+    "the killswitch is automatically re-enabled. A base_url that doesn't parse, has no host, "
+    "holds a user name or password or has a non-ASCII host is a 422.",
     response_model=LLMConfigResponse,
 )
 async def update_llm_config(
     body: LLMConfigUpdate,
-    # Admins only: base_url decides where the API key is sent.
-    user: UserResponse = Depends(require_role(Role.ADMIN)),
+    # The install's settings, and base_url decides where its API key is sent.
+    user: UserResponse = Depends(require_platform_admin),
 ) -> dict:
-    if body.base_url and _has_userinfo(body.base_url):
-        message = "base_url can't hold a user name or password: give the key as api_key"
-        return JSONResponse(status_code=422, content={
-            "data": None,
-            "error": {"code": "invalid_base_url", "message": message, "field": "base_url"},
-            "detail": message,
-        })
-
     # Track what changed so we can (a) decide whether to run the connection
     # test (only needed when provider/model/key changed) and (b) persist to
     # DB regardless. The background-agents toggle is cheap and must take
@@ -232,11 +244,14 @@ async def update_llm_config(
 @router.post(
     "/llm/test",
     summary="Test LLM connection",
-    description="Send a test prompt to the configured LLM provider and return "
+    description="Platform admin only. Send a test prompt to the configured LLM provider and return "
     "latency, model, and success/failure status.",
     response_model=LLMTestResponse,
 )
-async def test_llm_connection() -> dict:
+async def test_llm_connection(
+    # Sends the install's API key, and a pass turns the LLM back on for everyone.
+    _user: UserResponse = Depends(require_platform_admin),
+) -> dict:
     if not llm_configured():
         message = "No LLM API key configured"
         return {
