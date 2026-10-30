@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import uuid
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 import pytest
 
@@ -505,6 +505,29 @@ class TestCompositeScoring:
         assert "svc-a" in all_scores
         assert "svc-b" in all_scores
         assert isinstance(all_scores["svc-a"], HealthScore)
+
+
+# ---------------------------------------------------------------------------
+# Health score history in storage
+# ---------------------------------------------------------------------------
+
+class TestHealthTrendStorage:
+    @pytest.mark.asyncio
+    async def test_returns_only_snapshots_since_the_cutoff(self):
+        await _create_service("svc-a")
+        now = datetime.now(timezone.utc)
+        for overall_score, hours_ago in ((50.0, 48), (90.0, 1)):
+            await storage.save_health_score(
+                service_name="svc-a",
+                overall_score=overall_score,
+                status="degraded",
+                components="{}",
+                computed_at=(now - timedelta(hours=hours_ago)).isoformat(),
+            )
+
+        trend = await storage.get_health_trend("svc-a", (now - timedelta(hours=24)).isoformat())
+
+        assert [point["overall_score"] for point in trend] == [90.0]
 
 
 # ---------------------------------------------------------------------------
