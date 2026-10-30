@@ -367,7 +367,7 @@ describe('DecisionQueue: deciding', () => {
     ['dismiss', 'Not now', "Don't propose this again", "Couldn't turn down the proposals for checkout · POST /payments"],
   ] as const)('brings the card back and says why when %s fails', async (call, button, item, headline) => {
     const calls = setup()
-    calls[call].mockRejectedValue(new Error('Proposal is approved'))
+    calls[call].mockRejectedValue(new Error('Service unavailable'))
     renderQueue()
     const pay = await screen.findByRole('article', { name: PAY })
     const u = user()
@@ -376,6 +376,24 @@ describe('DecisionQueue: deciding', () => {
     await undoPasses()
     expect(await screen.findByText(headline)).toBeInTheDocument()
     expect(await screen.findByRole('article', { name: PAY })).toBeInTheDocument()
+  })
+
+  it.each([
+    ['accept', 'Accept', null, 'accepted'],
+    ['snooze', 'Not now', 'Ask again in 7 days', 'accepted'],
+    ['dismiss', 'Not now', "Don't propose this again", 'accepted'],
+  ] as const)('says someone already decided it when %s finds it decided', async (call, button, item, how) => {
+    const calls = setup()
+    // The API's 400 for a proposal that isn't pending any more
+    calls[call].mockRejectedValue(new Error('Proposal is approved'))
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    const u = user()
+    await u.click(within(pay).getByRole('button', { name: button }))
+    if (item) await u.click(await screen.findByRole('menuitem', { name: item }))
+    await undoPasses()
+    expect(await screen.findByText('Someone already decided this for checkout · POST /payments')).toBeInTheDocument()
+    expect(screen.getByText(`It was ${how} first, so nothing changed.`)).toBeInTheDocument()
   })
 
   it('brings a request back when approving fails', async () => {
@@ -398,7 +416,7 @@ describe('DecisionQueue: deciding', () => {
     await user().click(within(await screen.findByRole('article', { name: PAY })).getByRole('button', { name: 'Accept' }))
     await undoPasses()
     expect(await screen.findByText('Created 1 of 2 SLOs for checkout · POST /payments')).toBeInTheDocument()
-    expect(screen.getByText("Couldn't create p99 under 725 ms: Proposal is rejected")).toBeInTheDocument()
+    expect(screen.getByText("Couldn't create p99 under 725 ms: someone already decided it")).toBeInTheDocument()
   })
 
   it('says a refused write plainly', async () => {
@@ -429,10 +447,9 @@ describe('DecisionQueue: leaving the page', () => {
     await release()
   })
 
-  it('sends a changed target and the other accept at once when the page is hidden', async () => {
+  it('sends a changed target with its accept, in one request, when the page is hidden', async () => {
     const calls = setup()
     calls.accept.mockRestore()
-    calls.update.mockRestore()
     const { fetch, release } = holdFetch()
     renderQueue()
     const pay = await screen.findByRole('article', { name: PAY })
@@ -441,14 +458,14 @@ describe('DecisionQueue: leaving the page', () => {
     await u.clear(within(pay).getByLabelText('Availability'))
     await u.type(within(pay).getByLabelText('Availability'), '99.5{Enter}')
     hidePage()
-    expect(fetch.mock.calls.map(([url, init]) => `${init?.method} ${String(url).replace(/^.*\/api/, '')}`)).toEqual([
-      'PATCH /slos/proposals/pay-a',
+    // Both accepts at once, the changed one carrying its target: nothing waits on an answer
+    expect(fetch.mock.calls.map(([url, init]) => `${init?.method} ${String(url).replace(/^.*\/api/, '')} ${init?.body ?? ''}`.trim())).toEqual([
+      'POST /slos/proposals/pay-a/accept {"target":0.995}',
       'POST /slos/proposals/pay-l/accept',
     ])
     for (const [, init] of fetch.mock.calls) expect(init).toMatchObject({ keepalive: true })
+    expect(calls.update).not.toHaveBeenCalled()
     await release()
-    // Once the PATCH is answered, its accept follows
-    expect(fetch.mock.calls.map(([url]) => String(url))).toContainEqual(expect.stringContaining('/slos/proposals/pay-a/accept'))
   })
 })
 
@@ -476,8 +493,11 @@ describe('DecisionQueue: Change target', () => {
     await u.keyboard('{Enter}')
     expect(await screen.findByText('Created 2 SLOs for checkout · POST /payments: 99.5% succeed, p99 under 725 ms.')).toBeInTheDocument()
     await undoPasses()
-    expect(calls.update.mock.calls).toEqual([['pay-a', 0.995, { keepalive: true }]])
-    expect(calls.accept.mock.calls.map(c => c[0]).sort()).toEqual(['pay-a', 'pay-l'])
+    expect(calls.update).not.toHaveBeenCalled()
+    expect(calls.accept.mock.calls).toEqual([
+      ['pay-a', 0.995, { keepalive: true }],
+      ['pay-l', undefined, { keepalive: true }],
+    ])
   })
 
   it('reads "1,500" as 1500 ms, not 1.5', async () => {
@@ -492,7 +512,7 @@ describe('DecisionQueue: Change target', () => {
     expect(field).toHaveAttribute('aria-invalid', 'false')
     await u.keyboard('{Enter}')
     await undoPasses()
-    expect(calls.update.mock.calls).toEqual([['pay-l', 1500, { keepalive: true }]])
+    expect(calls.accept.mock.calls).toContainEqual(['pay-l', 1500, { keepalive: true }])
   })
 
   it('warns when a latency target is below what was measured, and Escape returns to Change target', async () => {
@@ -548,7 +568,7 @@ describe('DecisionQueue: Accept N…', () => {
     await u.click(within(dialog).getByRole('button', { name: 'Create 3 SLOs' }))
     await undoPasses()
     expect(await screen.findByText('Created 2 of 3 SLOs')).toBeInTheDocument()
-    expect(screen.getByText("Couldn't create 99.9% succeed: Proposal is rejected")).toBeInTheDocument()
+    expect(screen.getByText("Couldn't create 99.9% succeed: someone already decided it")).toBeInTheDocument()
   })
 })
 

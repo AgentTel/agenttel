@@ -1,11 +1,8 @@
 import { type ReactNode } from 'react'
-import { Link, useNavigate } from 'react-router-dom'
-import { motion } from 'motion/react'
-import { ArrowRight, AlertCircle } from 'lucide-react'
-import { AgentCardHeader } from './AgentCardHeader'
-import { AgentCardSparkline } from './AgentCardSparkline'
+import { Link } from 'react-router-dom'
+import { AlertCircle, ArrowRight } from 'lucide-react'
 import { cn } from '../../lib/utils'
-import { formatRelativeTime } from '../../lib/format'
+import { formatWhen } from '../../lib/format'
 import { getAgentMeta } from '../../agents/meta'
 
 export interface AgentCardProps {
@@ -15,8 +12,6 @@ export interface AgentCardProps {
   icon: React.ComponentType<{ className?: string }>
   status: 'running' | 'idle' | 'error' | 'stopped' | 'learning'
   detailPath: string
-  sparklineData?: number[]
-  sparklineColor?: string
   latestAction?: string
   latestActionTime?: string
   alertText?: string | null
@@ -26,21 +21,32 @@ export interface AgentCardProps {
   children: ReactNode
 }
 
-const borderStyles: Record<string, string> = {
-  normal: '',
-  alert: 'border-l-4 border-l-[var(--color-severity-warning)]',
-  combat: 'border-l-4 border-l-[var(--color-severity-critical)] combat-pulse',
-  learning: 'border-l-4 border-l-[var(--color-severity-info)]',
+const STATUS: Record<AgentCardProps['status'], { label: string; dot: string }> = {
+  running: { label: 'Running', dot: 'bg-ok' },
+  learning: { label: 'Learning', dot: 'bg-accent' },
+  idle: { label: 'Idle', dot: 'bg-text-3' },
+  stopped: { label: 'Stopped', dot: 'bg-text-3' },
+  // Neutral, with the words: red means SLO state only (DS1)
+  error: { label: 'Stopped on an error', dot: 'bg-text-3' },
 }
 
+const EDGE: Record<NonNullable<AgentCardProps['cardState']>, string> = {
+  normal: '',
+  learning: '',
+  alert: 'border-l-[3px] border-l-warn',
+  combat: 'border-l-[3px] border-l-bad',
+}
+
+/**
+ * An agent on Home (mock 1, A3/A18): what it's doing or will do in a sentence, its
+ * latest action, and a link to its page. No zeros, no empty sparkline: a card with
+ * nothing to show yet says what it will do once data arrives.
+ */
 export function AgentCard({
   agentName,
-  agentShortName,
-  icon,
+  icon: Icon,
   status,
   detailPath,
-  sparklineData,
-  sparklineColor,
   latestAction,
   latestActionTime,
   alertText,
@@ -49,83 +55,89 @@ export function AgentCard({
   agentType,
   children,
 }: AgentCardProps) {
-  const navigate = useNavigate()
-
-  const learningText = agentType
-    ? getAgentMeta(agentType)?.learningText ?? 'Learning in progress...'
-    : 'Learning in progress...'
+  const s = STATUS[status] ?? STATUS.idle
+  const learningText = (agentType && getAgentMeta(agentType)?.learningText) || 'Learning from the traffic so far…'
 
   return (
-    <motion.div layout initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.2 }}>
-      <div
-        role="article"
-        aria-label={`${agentName} - ${status}`}
-        onClick={() => navigate(detailPath)}
-        className={cn(
-          'bg-[var(--color-card-bg)] rounded-xl border border-[var(--color-card-border)] p-4 cursor-pointer',
-          'hover:border-[var(--color-border-secondary)] transition-colors duration-150',
-          borderStyles[cardState],
-        )}
-      >
-        {/* Header: icon + name + status pill */}
-        <AgentCardHeader icon={icon} name={agentName} status={status} color={sparklineColor ?? '#71717a'} />
+    <section aria-label={agentName} className={cn('rounded-token border border-line bg-surface px-4 py-3.5 text-[13px]', EDGE[cardState])}>
+      <div className="flex items-center gap-2">
+        <Icon className="h-4 w-4 flex-none text-text-2" aria-hidden="true" />
+        <h2 className="min-w-0 truncate text-sm font-semibold text-text">{agentName}</h2>
+        <span className="ml-auto inline-flex flex-none items-center gap-1.5 text-xs text-text-3">
+          <span aria-hidden="true" className={cn('h-2 w-2 rounded-full', s.dot)} />
+          {s.label}
+        </span>
+      </div>
 
-        {/* Agent-specific key visual — replaced by learning progress when learning */}
-        <div className="mt-3">
-          {status === 'learning' ? (
-            <div className="space-y-1.5">
-              <p className="text-xs text-[var(--color-severity-info)] font-medium">{learningText}</p>
-              <div className="h-1.5 rounded-full bg-[var(--color-border-primary)] overflow-hidden">
-                {learningProgress != null ? (
-                  <div
-                    className="h-full bg-[var(--color-severity-info)] rounded-full transition-all duration-300"
-                    style={{ width: `${learningProgress}%` }}
-                  />
-                ) : (
-                  <div className="h-full bg-[var(--color-severity-info)] rounded-full animate-pulse" style={{ width: '100%' }} />
-                )}
+      <div className="mt-2.5">
+        {status === 'learning' ? (
+          <div className="space-y-1.5">
+            <p className="text-text-2">{learningText}</p>
+            {learningProgress != null && (
+              <div
+                role="progressbar"
+                aria-label="Learning"
+                aria-valuemin={0}
+                aria-valuemax={100}
+                aria-valuenow={Math.round(learningProgress)}
+                className="h-1.5 overflow-hidden rounded-full bg-surface-2"
+              >
+                <div className="h-full rounded-full bg-accent" style={{ width: `${learningProgress}%` }} />
               </div>
-            </div>
-          ) : children}
-        </div>
-
-        {/* Latest action */}
-        {latestAction && (
-          <div className="mt-3 flex items-baseline justify-between gap-2 text-xs text-[var(--color-text-tertiary)]">
-            <span className="truncate">
-              Latest: {latestAction}
-            </span>
-            {latestActionTime && (
-              <span className="shrink-0">{formatRelativeTime(latestActionTime)}</span>
             )}
           </div>
+        ) : (
+          children
         )}
-
-        {/* Alert line */}
-        {alertText && (
-          <div className="mt-2 flex items-center gap-1.5 text-xs text-[var(--color-severity-warning)]">
-            <AlertCircle className="w-3.5 h-3.5 shrink-0" />
-            <span>{alertText}</span>
-          </div>
-        )}
-
-        {/* Sparkline — hidden at tablet (lg), visible at desktop (xl) */}
-        {sparklineData && sparklineData.length > 0 && (
-          <div className="hidden xl:block">
-            <AgentCardSparkline data={sparklineData} color={sparklineColor} />
-          </div>
-        )}
-
-        {/* Footer link */}
-        <Link
-          to={detailPath}
-          onClick={(e) => e.stopPropagation()}
-          className="mt-3 flex items-center gap-1 text-xs font-medium text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)] transition-colors no-underline"
-        >
-          <span>View {agentShortName}</span>
-          <ArrowRight className="w-3.5 h-3.5" />
-        </Link>
       </div>
-    </motion.div>
+
+      {alertText && (
+        <p className="mt-2.5 flex items-center gap-1.5 text-xs font-medium text-warn-text">
+          <AlertCircle className="h-3.5 w-3.5 flex-none" aria-hidden="true" />
+          {alertText}
+        </p>
+      )}
+
+      {latestAction && (
+        <p className="mt-3 flex gap-2 border-t border-line pt-2 text-[12.5px] text-text-2">
+          {latestActionTime && <time dateTime={latestActionTime} className="flex-none tabular-nums text-text">{formatWhen(latestActionTime)}</time>}
+          <span className="min-w-0">{latestAction}</span>
+        </p>
+      )}
+
+      <Link
+        to={detailPath}
+        className="mt-3 inline-flex items-center gap-1 text-[13px] text-accent-text hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+      >
+        Open {agentName}
+        <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
+      </Link>
+    </section>
+  )
+}
+
+/** A card's body while its data loads: never "none" or zero before the answer is in. */
+export function CardLoading({ label }: { label: string }) {
+  return (
+    <div aria-busy="true" aria-label={label} className="space-y-2">
+      <div className="h-3.5 w-3/5 animate-pulse rounded bg-surface-2" />
+      <div className="h-3 w-4/5 animate-pulse rounded bg-surface-2" />
+    </div>
+  )
+}
+
+/** A card's body when its data couldn't load: says so, with a way to try again. */
+export function CardFailed({ what, onRetry }: { what: string; onRetry: () => void }) {
+  return (
+    <p className="flex flex-wrap items-center gap-x-2 text-text-2">
+      Couldn&apos;t load {what}.
+      <button
+        type="button"
+        onClick={onRetry}
+        className="text-accent-text hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+      >
+        Try again
+      </button>
+    </p>
   )
 }

@@ -1,25 +1,46 @@
 import { useId, useRef, useState, type FormEvent } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { Clock } from 'lucide-react'
-import { useTimeRange } from '@/contexts/TimeRangeContext'
-import { PRESETS, TYPING_HINT, paramsError, parseTypedRange, presetFor, shortRangeLabel } from '@/lib/time-range'
+import { usePagePresets, useTimeRange } from '@/contexts/TimeRangeContext'
+import {
+  PRESETS,
+  TYPING_HINT,
+  pagePresetFor,
+  paramsError,
+  parseTypedRange,
+  presetFor,
+  shortRangeLabel,
+  type PagePreset,
+} from '@/lib/time-range'
 import { cn } from '@/lib/utils'
 
 const FOCUS =
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
 
+/** The usual list, as page presets: every one ends now. */
+const USUAL: PagePreset[] = PRESETS.map(p => ({ label: p.label, hint: p.shortcut, range: () => ({ from: p.from, to: 'now' }) }))
+
 /**
  * The one time control, in the top bar, for every page (decision D2). Presets, typed
- * ranges (3h, 2d, Oct 20 - Oct 22), live or paused; the range lives in the URL.
+ * ranges (3h, 2d, Oct 20 - Oct 22), live or paused; the range lives in the URL. A page
+ * can offer its own presets instead (the Report's "Last week").
  */
 export function TimeControl({ className }: { className?: string }) {
   const { from, to, live, label, setRange, setLive } = useTimeRange()
+  const pagePresets = usePagePresets()
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
   const [error, setError] = useState<string | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const errorId = useId()
-  const selected = presetFor(from, to)
+  const now = new Date()
+  const choices = pagePresets ?? USUAL
+  const selected = pagePresets ? pagePresetFor(pagePresets, from, to, now) : null
+  const selectedUsual = pagePresets ? null : presetFor(from, to)
+  // "Last week" reads better than its dates, on a phone too
+  const shown = selected?.label ?? label
+  const short = shortRangeLabel(from, to)
+  const phoneLabel = selected && short === 'Range' ? selected.label : short
 
   const onOpenChange = (next: boolean) => {
     setOpen(next)
@@ -51,7 +72,7 @@ export function TimeControl({ className }: { className?: string }) {
       <Popover.Trigger asChild>
         <button
           type="button"
-          aria-label={`Time range: ${label}, ${live ? 'live' : 'paused'}`}
+          aria-label={`Time range: ${shown}, ${live ? 'live' : 'paused'}`}
           className={cn(
             'inline-flex h-control flex-none items-center gap-2 whitespace-nowrap rounded-lg border border-line-strong bg-surface px-2.5 text-[13px] text-text transition-colors hover:bg-surface-2',
             FOCUS,
@@ -60,8 +81,8 @@ export function TimeControl({ className }: { className?: string }) {
         >
           <Clock size={14} aria-hidden="true" className="text-text-3" />
           {/* A phone's top bar has room for "6h", not "Oct 20 – Oct 22"; the name says it in full */}
-          <span className="hidden sm:inline">{label}</span>
-          <span aria-hidden="true" className="sm:hidden">{shortRangeLabel(from, to)}</span>
+          <span className="hidden sm:inline">{shown}</span>
+          <span aria-hidden="true" className="sm:hidden">{phoneLabel}</span>
           <span
             aria-hidden="true"
             title={live ? 'Live: refreshes every 30 s' : 'Paused: a fixed range'}
@@ -105,14 +126,17 @@ export function TimeControl({ className }: { className?: string }) {
           </form>
 
           <div role="group" aria-label="Presets" className="mt-3 grid grid-cols-2 gap-1">
-            {PRESETS.map(p => {
-              const on = selected?.ms === p.ms
+            {choices.map(p => {
+              const on = pagePresets ? selected === p : selectedUsual?.label === p.label
               return (
                 <button
-                  key={p.from}
+                  key={p.label}
                   type="button"
                   aria-pressed={on}
-                  onClick={() => choose(p.from, 'now')}
+                  onClick={() => {
+                    const r = p.range(new Date())
+                    choose(r.from, r.to)
+                  }}
                   className={cn(
                     'flex h-control items-center justify-between rounded-lg px-2.5 text-left text-[13px] transition-colors',
                     FOCUS,
@@ -122,7 +146,7 @@ export function TimeControl({ className }: { className?: string }) {
                   {p.label}
                   {/* What you'd type for it; the button's name stays the label */}
                   <span aria-hidden="true" className="font-mono text-[11px] text-text-3">
-                    {p.shortcut}
+                    {p.hint}
                   </span>
                 </button>
               )

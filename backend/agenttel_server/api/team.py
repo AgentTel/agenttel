@@ -1,8 +1,10 @@
-"""Team: an admin manages the users of their own tenant.
+"""Team: who can sign in to a tenant, and an admin managing them.
 
 This is how teammates join a self-hosted install, where public sign-up is off
 (SIGNUP_ENABLED): the admin adds them here and hands over a one-time password.
-Every route is admin-only and never reaches outside the admin's tenant.
+Everyone signed in sees their own tenant's team, as Settings shows every
+section; only an admin adds or deactivates a teammate. No route reaches outside
+the caller's tenant.
 """
 
 from __future__ import annotations
@@ -10,12 +12,14 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
-from agenttel_server.auth.dependencies import require_role
+from agenttel_server.auth.dependencies import DEMO_VIEWER_ID, get_current_user, require_role
+from agenttel_server.auth.errors import ForbiddenRole
 from agenttel_server.auth.models import Role, UserCreate, UserResponse
 from agenttel_server.auth.storage import auth_storage
 from agenttel_server.platform.secrets_bootstrap import generate_password
 
-router = APIRouter(dependencies=[Depends(require_role(Role.ADMIN))])
+# No router-wide role: the list is for every role, and each write asks for an admin.
+router = APIRouter()
 
 
 class TeammateCreate(BaseModel):
@@ -24,10 +28,35 @@ class TeammateCreate(BaseModel):
     role: Role = Role.VIEWER
 
 
+class TeammateSummary(BaseModel):
+    """A teammate as a viewer or operator sees them: what the Team table shows.
+
+    A list of fields to show, not of fields to hide, so a field added to
+    UserResponse later reaches non-admins only when it is added here too.
+    """
+
+    id: str
+    username: str
+    email: str
+    role: Role
+    is_active: bool
+
+
 @router.get("/users")
-async def list_teammates(admin: UserResponse = Depends(require_role(Role.ADMIN))) -> dict:
-    users = await auth_storage.list_users(admin.tenant_id)
-    return {"data": [u.model_dump() for u in users], "error": None}
+async def list_teammates(user: UserResponse = Depends(get_current_user)) -> dict:
+    """The caller's tenant's users. Admins get each whole; other roles a summary.
+
+    A read-only demo's anonymous visitor isn't a teammate: the team's names and
+    emails stay private (the demo hides Team).
+    """
+    if user.id == DEMO_VIEWER_ID:
+        raise ForbiddenRole("Requires a signed-in account")
+    users = await auth_storage.list_users(user.tenant_id)
+    if user.role == Role.ADMIN:
+        data = [u.model_dump() for u in users]
+    else:
+        data = [TeammateSummary.model_validate(u, from_attributes=True).model_dump() for u in users]
+    return {"data": data, "error": None}
 
 
 @router.post("/users", status_code=status.HTTP_201_CREATED)

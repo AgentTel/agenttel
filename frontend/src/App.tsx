@@ -117,7 +117,7 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
           <FeedProvider>
             <div className="min-h-screen bg-[var(--color-bg-primary)]">
               <CommandPalette />
-              <ChatPanelWrapper />
+              <div data-print="hide"><ChatPanelWrapper /></div>
               <TopBar />
               <Sidebar showLogout={showLogout} username={username} />
 
