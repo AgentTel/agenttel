@@ -19,8 +19,8 @@ from agenttel_server.api.insights_schemas import (
     SloAgentInsights as SloInsightsSchema,
 )
 from agenttel_server.api.schemas import AgentDetailEnvelope, AgentListEnvelope, AgentStatusEnvelope
-from agenttel_server.auth.dependencies import require_operator
-from agenttel_server.auth.models import UserResponse
+from agenttel_server.auth.dependencies import require_operator, require_role
+from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.benchmarks import get_all_benchmarks
 from agenttel_server.data.storage import storage
@@ -611,11 +611,12 @@ async def stop_agent(agent_id: str, user: UserResponse = Depends(require_operato
     summary="Update agent configuration",
     description="Update an agent's configuration for the caller's tenant: loop interval, "
     "approval policy (``disabled`` stops it running), enabled flag and custom parameters. "
-    "Only the fields sent change; params merge key by key into the existing ones. "
-    "Saved, so it survives restarts. Operator or admin.",
+    "Only the fields sent change; params merge key by key into the existing ones. ``tenant_id`` "
+    "in params is a 422. Saved, so it survives restarts. Admin only: this is how much an agent may "
+    "do alone. An operator starts and stops an agent with the routes for that.",
 )
 async def update_config(
-    agent_id: str, update: AgentConfigUpdate, user: UserResponse = Depends(require_operator),
+    agent_id: str, update: AgentConfigUpdate, user: UserResponse = Depends(require_role(Role.ADMIN)),
 ) -> dict:
     agent = agent_registry.get(agent_id)
     if agent is None:

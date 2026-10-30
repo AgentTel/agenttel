@@ -35,19 +35,24 @@ PING_INTERVAL_SECONDS = 30
 _notification_clients: set[WebSocket] = set()
 
 
-def _verify_ws_token(token: str) -> str | None:
-    """Verify a JWT token and return the tenant_id, or None on failure."""
+async def _verify_ws_token(token: str) -> str | None:
+    """The tenant of the active user this JWT is for, as ``get_current_user`` reads one; None on failure.
+
+    Looked up at connect: an open socket isn't checked again.
+    """
     try:
         from agenttel_server.auth.jwt import JWTManager
+        from agenttel_server.auth.storage import auth_storage
 
         jwt_mgr = JWTManager(
             secret_key=settings.jwt_secret_key,
             access_token_expire_minutes=settings.jwt_expire_minutes,
         )
         payload = jwt_mgr.verify_token(token)
-        return payload.get("tid", "default")
+        user = await auth_storage.get_user_by_id(payload["sub"])
     except Exception:
         return None
+    return user.tenant_id if user is not None and user.is_active else None
 
 
 async def _ws_tenant(ws: WebSocket) -> str | None:
@@ -66,7 +71,7 @@ async def _ws_tenant(ws: WebSocket) -> str | None:
             return PLATFORM_TENANT
         await ws.close(code=4001, reason="Authentication required")
         return None
-    tid = _verify_ws_token(token)
+    tid = await _verify_ws_token(token)
     if tid is None:
         await ws.close(code=4001, reason="Invalid or expired token")
     return tid
