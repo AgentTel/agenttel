@@ -42,6 +42,7 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
       )}
 
       <aside
+        data-print="hide"
         aria-label="Main navigation"
         className={`fixed top-10 left-0 bottom-0 z-40 bg-[var(--color-sidebar-bg,#ffffff)] border-r border-[var(--color-border-primary,theme(colors.surface.200))] flex flex-col transition-all duration-200 ${
           mobileOpen
