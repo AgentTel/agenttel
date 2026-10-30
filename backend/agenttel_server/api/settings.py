@@ -1,9 +1,21 @@
-"""Settings API — platform configuration endpoints."""
+"""Settings API — platform configuration endpoints.
+
+The LLM settings are one row for the whole install, whichever tenant asks, and
+``base_url`` decides where the install's API key is sent. So only the platform
+admin (an admin of the install's own tenant) changes or tests them; anyone signed
+in reads them, never the key.
+
+    GET  /llm          anyone signed in (the key is never in the answer)
+    PUT  /llm          the platform admin
+    POST /llm/test     the platform admin
+    /business-value, /preferences   per tenant, not built yet (501)
+"""
 
 from __future__ import annotations
 
 import logging
 import time
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
@@ -14,8 +26,8 @@ from agenttel_server.api.response_models import (
     LLMTestResponse,
     PreferencesResponse,
 )
-from agenttel_server.auth.dependencies import require_role
-from agenttel_server.auth.models import Role, UserResponse
+from agenttel_server.auth.dependencies import require_platform_admin
+from agenttel_server.auth.models import UserResponse
 from agenttel_server.config import settings
 from agenttel_server.llm.base import llm_configured, reset_provider
 
@@ -55,6 +67,9 @@ class LLMConfigUpdate(BaseModel):
         v = v.strip()
         if v and not v.startswith(("http://", "https://")):
             raise ValueError("base_url must start with http:// or https://")
+        # Anyone signed in reads base_url, and "https://api.openai.com@host" is host.
+        if "@" in urlsplit(v).netloc:
+            raise ValueError("base_url can't carry a user name or password; put the key in api_key")
         return v.rstrip("/")
 
 
@@ -86,15 +101,16 @@ async def get_llm_config() -> dict:
 @router.put(
     "/llm",
     summary="Update LLM configuration",
-    description="Update LLM provider, model, base URL, or API key. Changes take effect immediately. "
+    description="Platform admin only: the settings are the whole install's. "
+    "Update LLM provider, model, base URL, or API key. Changes take effect immediately. "
     "If the LLM killswitch was active and the new config passes a health check, "
     "the killswitch is automatically re-enabled.",
     response_model=LLMConfigResponse,
 )
 async def update_llm_config(
     body: LLMConfigUpdate,
-    # Admins only: base_url decides where the API key is sent.
-    _user: UserResponse = Depends(require_role(Role.ADMIN)),
+    # The install's settings, and base_url decides where its API key is sent.
+    _user: UserResponse = Depends(require_platform_admin),
 ) -> dict:
     from agenttel_server.platform.llm.killswitch import get_killswitch
 
@@ -196,11 +212,14 @@ async def update_llm_config(
 @router.post(
     "/llm/test",
     summary="Test LLM connection",
-    description="Send a test prompt to the configured LLM provider and return "
+    description="Platform admin only. Send a test prompt to the configured LLM provider and return "
     "latency, model, and success/failure status.",
     response_model=LLMTestResponse,
 )
-async def test_llm_connection() -> dict:
+async def test_llm_connection(
+    # Sends the install's API key, and a pass turns the LLM back on for everyone.
+    _user: UserResponse = Depends(require_platform_admin),
+) -> dict:
     if not llm_configured():
         return {
             "data": {"success": False, "error": "No LLM API key configured"},
