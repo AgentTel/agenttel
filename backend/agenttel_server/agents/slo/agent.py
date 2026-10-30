@@ -829,7 +829,7 @@ class SloAgent(BaseAgent):
                 },
             )
             actions.append(action)
-            await self.memory.set(dedup_key, datetime.now(timezone.utc).isoformat())
+            await self.stamp_decided(action, dedup_key)
         return actions
 
     async def _decide_target_adjustments(
@@ -943,7 +943,7 @@ class SloAgent(BaseAgent):
                     },
                 )
                 actions.append(action)
-            await self.memory.set(dedup_key, now.isoformat())
+            await self.stamp_decided(action, dedup_key, now.isoformat())
         return actions
 
     def _decide_incident_correlations(

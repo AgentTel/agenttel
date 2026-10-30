@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
@@ -267,6 +268,18 @@ class BaseAgent(ABC):
         if not self.records_only_for_tenant:
             return real
         return _later_stamp(real, store.get(f"{WOULD_HAVE_PREFIX}{key}"))
+
+    async def stamp_decided(self, action: AgentAction, key: str, value: object = None) -> None:
+        """Stamp a decided action's cadence (``key`` from cadence_key): the time, or ``value``.
+        The action keeps the key: a "would have" whose row can't be written gives it back
+        (take_back_stamps), so that the stamp doesn't hold back a row that never was."""
+        await self.memory.set(key, value if value is not None else datetime.now(timezone.utc).isoformat())  # type: ignore[attr-defined]
+        action.stamps.append(key)
+
+    async def take_back_stamps(self, action: AgentAction) -> None:
+        """The stamps of a decided action that has no row (see stamp_decided)."""
+        for key in action.stamps:
+            await self.memory.set(key, None)  # type: ignore[attr-defined]
 
     async def act_for_person(self, action: AgentAction) -> AgentAction:
         """Hand a person's request to the agent (e.g. asking to override a freeze).
@@ -544,12 +557,7 @@ class BaseAgent(ABC):
             # Record-only: written down, never run or asked about. Not returned (no
             # action event, no second audit row) and not learnt from: nothing happened.
             if recording_only:
-                if await self._record_only_in_cycle(action):
-                    self._emit_log(
-                        "info", f"Recorded only: {action.action_type} — {action.description}",
-                        action_type="act",
-                    )
-                await self.action_handled(action)
+                await self._record_decided(action)
                 continue
 
             try:
@@ -568,6 +576,26 @@ class BaseAgent(ABC):
                 )
                 self._emit_log("warn", f"Action {action.action_type} failed", action_type="act")
         return executed
+
+    async def _record_decided(self, action: AgentAction) -> None:
+        """Record one decided action, on its own: a row that can't be written loses neither the
+        rest of the cycle's nor, with no stamp left to hold it back, itself."""
+        try:
+            recorded = await self._record_only_in_cycle(action)
+        except Exception:
+            logger.warning("Agent %s couldn't record '%s'", self.id, action.action_type, exc_info=True)
+            self._emit_log("warn", f"Couldn't record {action.action_type}", action_type="act")
+            with contextlib.suppress(Exception):
+                await self.take_back_stamps(action)
+            return
+        if recorded:
+            self._emit_log(
+                "info", f"Recorded only: {action.action_type} — {action.description}", action_type="act",
+            )
+        try:
+            await self.action_handled(action)
+        except Exception:
+            logger.warning("Agent %s: '%s' has its row, but no stamp", self.id, action.action_type, exc_info=True)
 
     async def action_handled(self, action: AgentAction) -> None:
         """A decided action has its row: it ran, it's waiting for approval, or it's only

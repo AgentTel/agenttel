@@ -404,10 +404,16 @@ class CustomAgent(BaseAgent):
             if in_dry_run():
                 continue
             self._last_fired[cooldown_key] = now
+            action.stamps.append(cooldown_key)
             if not self.records_only_for_tenant:
                 self._fire_counts[rule_key] = self._fire_counts.get(rule_key, 0) + 1
 
         return actions
+
+    async def take_back_stamps(self, action: AgentAction) -> None:
+        """A rule's cooldown lives on the agent, not in its memory."""
+        for key in action.stamps:
+            self._last_fired.pop(key, None)
 
     # ------------------------------------------------------------------
     # act: route through PolicyEngine, execute, audit, notify
