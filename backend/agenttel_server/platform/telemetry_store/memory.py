@@ -52,10 +52,13 @@ from agenttel_server.platform.telemetry_store.edges import (
 from agenttel_server.platform.telemetry_store.series import (
     MINUTE,
     CellKey,
+    SeriesPlan,
     SliCell,
     assemble_series,
     assemble_window,
     floor_to,
+    join_inside,
+    plan_inside,
     plan_series,
     plan_window,
     to_utc,
@@ -76,6 +79,11 @@ class MemoryTelemetryStore(TelemetryStore):
         self._points: dict[str, list[MetricPoint]] = {}
         self._tokens: set[tuple[str, str, str]] = set()  # (tenant, signal, token)
         self._horizon: datetime | None = None  # oldest span time kept, once retention has run
+        self._started_at: datetime | None = None  # set to play a store switched to recently
+
+    @property
+    def started_at(self) -> datetime | None:
+        return self._started_at
 
     def _check(self) -> None:
         if not self.available:
@@ -133,7 +141,11 @@ class MemoryTelemetryStore(TelemetryStore):
     ) -> dict[OperationKey, SliSeries]:
         self._check()
         check_keys(keys)
-        plan = plan_series(start, end, step, now=self._now())
+        return self._series(tenant_id, keys, plan_series(start, end, step, now=self._now()), with_p50=with_p50)
+
+    def _series(
+        self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, *, with_p50: bool = False,
+    ) -> dict[OperationKey, SliSeries]:
         services = {k.service_name for k in keys}
         cells: dict[CellKey, SliCell] = {}
         for span in self._spans.get(tenant_id, []):
@@ -160,7 +172,7 @@ class MemoryTelemetryStore(TelemetryStore):
     ) -> dict[OperationKey, SliBucket]:
         self._check()
         check_keys(keys)
-        plan = plan_window(start, end, now=self._now(), horizon=self._horizon)
+        plan = plan_window(start, end, now=self._now(), horizon=self._horizon, store_start=self._started_at)
         services = {k.service_name for k in keys}
         cells: dict[tuple[str, str], SliCell] = {}
         for span in self._spans.get(tenant_id, []):
@@ -175,7 +187,14 @@ class MemoryTelemetryStore(TelemetryStore):
 
     async def sli_window_start(self, start: datetime, end: datetime) -> datetime:
         self._check()
-        return plan_window(start, end, now=self._now(), horizon=self._horizon).start
+        return plan_window(start, end, now=self._now(), horizon=self._horizon, store_start=self._started_at).start
+
+    async def sli_inside(
+        self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
+    ) -> dict[OperationKey, list[SliBucket]]:
+        self._check()
+        check_keys(keys)
+        return join_inside(keys, [self._series(tenant_id, keys, plan) for plan in plan_inside(start, end)])
 
     async def history_start(self, tenant_id: str) -> datetime | None:
         self._check()

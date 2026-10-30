@@ -3,7 +3,7 @@
     healthy ── at_risk ── breached      plus warming_up and no_data (and a service's no_slo)
 
 An SLO now:   no_data     no requests in the window
-              warming_up  under 24 h of history (#199)
+              warming_up  under 24 h of history (#199), unless a burn alert is firing
               breached    the budget is spent
               at_risk     a burn alert is firing, or under LOW_BUDGET of the budget is left
               healthy     otherwise
@@ -17,7 +17,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Sequence
 
 from agenttel_server.models.slo import SloBudget
-from agenttel_server.platform.slo.windows import SliCounts, burn_rate
+from agenttel_server.platform.slo.windows import SliCounts, burn_rate, latency_burn
 
 LOW_BUDGET = 0.20
 BREACHED_BURN = 10.0
@@ -30,7 +30,8 @@ def slo_status(budget: SloBudget, alerts: Sequence[object] = ()) -> str:
     if not budget.has_data:
         return "no_data"
     if budget.warming_up:
-        return "warming_up"
+        # The budget's own zones wait for its history; an alert firing doesn't.
+        return "at_risk" if alerts else "warming_up"
     if budget.budget_remaining <= 0:
         return "breached"
     if alerts or budget.budget_remaining < LOW_BUDGET:
@@ -50,9 +51,9 @@ def slice_status(counts: SliCounts, target: float) -> str:
 
 def latency_slice_status(p99_ms: float | None, target_ms: float) -> str:
     """A latency SLO's status over one slice of history, from its p99."""
-    if p99_ms is None or target_ms <= 0:
+    ratio = latency_burn(p99_ms, target_ms)
+    if ratio is None:
         return "no_data"
-    ratio = p99_ms / target_ms
     if ratio <= 1.0:
         return "healthy"
     return "at_risk" if ratio < 2.0 else "breached"

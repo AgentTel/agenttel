@@ -9,13 +9,15 @@ from typing import Any
 
 from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS
 from agenttel_server.models.slo import ProposalRisk, SloBudget, SloDefinition, SloProposal, SloType
-from agenttel_server.platform.slo.status import slo_status
+from agenttel_server.platform.slo.status import SEVERITY, slo_status
 from agenttel_server.platform.storage.repositories.audit import _json_object, _stored_time
 
 # Allowed sort columns -- used to prevent SQL injection
 _SLO_SORT_COLUMNS = {"id", "name", "service_name", "slo_type", "target", "created_at"}
 # Budget columns live in slo_budgets; sorted via the LEFT JOIN with NULLS LAST.
 _SLO_BUDGET_SORT_COLUMNS = {"burn_rate", "budget_remaining", "budget_minutes_remaining"}
+# The SLO list's default: status severity, then burn rate.
+SORT_BY_STATUS = "status"
 _PROPOSAL_SORT_COLUMNS = {
     "id", "service_name", "slo_type", "proposed_target", "created_at", "status", "decided_at",
 }
@@ -282,7 +284,16 @@ class SloRepository:
         where_clause = "WHERE " + " AND ".join(where_parts)
 
         direction = "ASC" if sort_order.lower() == "asc" else "DESC"
-        if sort_by and sort_by in _SLO_BUDGET_SORT_COLUMNS:
+        if sort_by == SORT_BY_STATUS:
+            # Worst status first, then the hottest: a breached SLO in a quiet hour has no
+            # burn rate, and stays above every healthy one.
+            ranks = " ".join(f"WHEN '{status}' THEN {rank}" for rank, status in enumerate(SEVERITY))
+            order = (
+                f"ORDER BY CASE WHEN b.slo_id IS NULL OR NOT b.has_data THEN {len(SEVERITY)} "
+                f"ELSE CASE b.status {ranks} ELSE {len(SEVERITY)} END END, "
+                "CASE WHEN b.has_data THEN b.burn_rate END DESC NULLS LAST, s.created_at DESC"
+            )
+        elif sort_by and sort_by in _SLO_BUDGET_SORT_COLUMNS:
             order = (
                 f"ORDER BY CASE WHEN b.has_data THEN b.{sort_by} END {direction} NULLS LAST, "
                 "s.created_at DESC"

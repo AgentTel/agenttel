@@ -52,7 +52,8 @@ async def _slo(
 
 @pytest.mark.parametrize(("budget", "alerts", "status"), [
     (SloBudget(slo_id="s", budget_remaining=1.0, burn_rate=0.0, has_data=False), [], "no_data"),
-    (SloBudget(slo_id="s", budget_remaining=0.0, burn_rate=9.0, warming_up=True), [{}], "warming_up"),
+    (SloBudget(slo_id="s", budget_remaining=0.0, burn_rate=9.0, warming_up=True), [], "warming_up"),
+    (SloBudget(slo_id="s", budget_remaining=0.0, burn_rate=9.0, warming_up=True), [{}], "at_risk"),
     (SloBudget(slo_id="s", budget_remaining=0.0, burn_rate=2.0), [], "breached"),
     (SloBudget(slo_id="s", budget_remaining=0.9, burn_rate=20.0), [{"severity": "critical"}], "at_risk"),
     (SloBudget(slo_id="s", budget_remaining=0.19, burn_rate=0.5), [], "at_risk"),
@@ -112,7 +113,7 @@ async def test_a_firing_burn_alert_puts_an_slo_at_risk(memory_telemetry_store):
 
 
 async def test_a_new_service_warms_up_until_a_day_after_its_first_sighting(memory_telemetry_store):
-    first_seen = _ago(hours=3)
+    first_seen = _ago(minutes=30)
     slo = await _slo(first_seen=first_seen)
     await write_traffic(memory_telemetry_store, slo.service_name, OPERATION, requests=1000, errors=500, at=_ago(minutes=3))
 
@@ -120,6 +121,17 @@ async def test_a_new_service_warms_up_until_a_day_after_its_first_sighting(memor
 
     assert (budget.status, budget.status_reason, budget.firing_alert) == ("warming_up", "warming_up", None)
     assert budget.warming_up_until == pytest.approx(first_seen + timedelta(hours=24), abs=timedelta(seconds=5))
+
+
+async def test_a_burn_alert_firing_while_warming_up_is_at_risk_and_keeps_the_flag(memory_telemetry_store):
+    slo = await _slo(first_seen=_ago(hours=3))
+    await write_traffic(memory_telemetry_store, slo.service_name, OPERATION, requests=1000, errors=500, at=_ago(minutes=3))
+
+    budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
+
+    assert budget.warming_up
+    assert (budget.status, budget.status_reason) == ("at_risk", "alert_firing")
+    assert budget.firing_alert is not None
 
 
 async def test_no_requests_measure_nothing(memory_telemetry_store):

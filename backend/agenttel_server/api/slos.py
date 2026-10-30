@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from ulid import ULID
 
 from agenttel_server.agents.slo.budget import (
@@ -49,9 +49,11 @@ from agenttel_server.platform.slo.proposals import headroom_pct, met_pct, propos
 from agenttel_server.platform.slo.reads import (
     baseline_histories,
     burn_series,
+    covered_from,
     sli_points,
     slo_window,
 )
+from agenttel_server.platform.storage.repositories.slos import SORT_BY_STATUS
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
     TelemetryStoreUnavailableError,
@@ -62,22 +64,38 @@ from agenttel_server.platform.time_range import TimeRange, TimeRangeError, parse
 logger = logging.getLogger(__name__)
 
 
+# Below this a p99 over the target can overflow; no real latency target is this small.
+MIN_LATENCY_TARGET_MS = 0.001
+
+
+def _finite(value: float) -> float | None:
+    """A saved number as JSON and agent memory can hold it: non-finite values are null."""
+    return value if math.isfinite(value) else None
+
+
 def _no_data_budget(slo: SloDefinition) -> SloBudget:
     """A "No data" budget: not measured yet, never a made-up full budget."""
     return SloBudget(slo_id=slo.id, budget_remaining=1.0, burn_rate=None, has_data=False)
 
 
 async def _measure_and_save(slo: SloDefinition) -> SloBudget:
-    """Measure one SLO's budget from the telemetry store and save it.
+    """Measure one SLO's budget from the telemetry store and save it; returns what's saved
+    now. The change that asked for it is saved by now, so a store that can't answer doesn't
+    fail the request.
 
-    When the store can't answer, the budget is saved as "No data" rather
-    than a made-up full budget; the SLO agent's next run measures it.
+    Then the last saved budget stays, as it does for an agent run, rather than "No data" over a
+    real figure; the SLO agent's next run measures it. An SLO with none saved starts as "No data".
     """
     try:
-        budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
-    except TelemetryStoreUnavailableError:
-        logger.warning("Telemetry store unavailable: budget for SLO %s not measured", slo.id)
-        budget = _no_data_budget(slo)
+        status = (await measure_slos(get_tenant_id(), [slo])).get(slo.id)
+    except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
+        logger.warning("Telemetry store can't answer: budget for SLO %s not measured", slo.id)
+        status = None
+    if status is None:
+        saved = await storage.get_slo_budget(slo.id)
+        if saved is not None:
+            return saved
+    budget = status.budget if status is not None else _no_data_budget(slo)
     await storage.save_slo_budget(budget)
     return budget
 
@@ -88,13 +106,14 @@ async def _first_budget(slo: SloDefinition) -> None:
     budget is saved as "No data", and if saving fails too it is only logged. The SLO
     agent's next run measures it either way."""
     try:
-        budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
-    except TelemetryStoreUnavailableError:
-        logger.warning("Telemetry store unavailable: budget for SLO %s not measured", slo.id)
-        budget = _no_data_budget(slo)
+        status = (await measure_slos(get_tenant_id(), [slo])).get(slo.id)
+    except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
+        logger.warning("Telemetry store can't answer: budget for SLO %s not measured", slo.id)
+        status = None
     except Exception:
         logger.warning("Budget for new SLO %s not measured; the SLO agent's next run will", slo.id, exc_info=True)
-        budget = _no_data_budget(slo)
+        status = None
+    budget = status.budget if status is not None else _no_data_budget(slo)
     try:
         await storage.save_slo_budget(budget)
     except Exception:
@@ -139,7 +158,8 @@ ProposalTarget = Annotated[float, Field(
 
 def _check_target(slo_type: SloType, target: float) -> None:
     """422 unless ``target`` is a finite number in range for ``slo_type``: a fraction
-    strictly between 0 and 1 for availability, more than 0 ms for latency."""
+    strictly between 0 and 1 for availability, at least MIN_LATENCY_TARGET_MS for latency.
+    The one range POST, PATCH and a proposal's accept all use."""
     if not math.isfinite(target):
         raise HTTPException(status_code=422, detail="The target must be a finite number")
     if slo_type == SloType.AVAILABILITY and not 0 < target < 1:
@@ -147,10 +167,10 @@ def _check_target(slo_type: SloType, target: float) -> None:
             status_code=422,
             detail="An availability target is a fraction between 0 and 1, such as 0.999",
         )
-    if slo_type == SloType.LATENCY and target <= 0:
+    if slo_type == SloType.LATENCY and target < MIN_LATENCY_TARGET_MS:
         raise HTTPException(
             status_code=422,
-            detail="A latency target is a number of milliseconds above 0, such as 250",
+            detail=f"A latency target is a number of milliseconds of at least {MIN_LATENCY_TARGET_MS}, such as 250",
         )
 
 
@@ -190,16 +210,17 @@ async def list_slos(
 
     Filters (server-side): service_name, slo_type, search (name OR service_name).
     Sort: any of `name`, `service_name`, `slo_type`, `target`, `created_at`,
-    `burn_rate`, `budget_remaining`, `budget_minutes_remaining`. Default sort is
-    `burn_rate desc, created_at desc` so degraded SLOs surface on page 1.
+    `burn_rate`, `budget_remaining`, `budget_minutes_remaining`. The default is status
+    (`breached`, `at_risk`, `healthy`, `warming_up`, `no_data`), then `burn_rate` desc
+    and `created_at` desc, so degraded SLOs surface on page 1 even with no burn rate.
     Pagination: `limit` (default 50, max 200) + `offset`.
 
     Returns the standard envelope and also sets the `X-Total-Count` response
     header to the filtered total, so clients can show 'Showing X of Y' without
     re-reading `meta.total`.
     """
-    # Default to burn_rate desc so the hottest SLOs surface on page 1.
-    sort_by = pagination.sort_by or "burn_rate"
+    # By default the worst status first, the hottest within it, so they surface on page 1.
+    sort_by = pagination.sort_by or SORT_BY_STATUS
     sort_order = pagination.sort_order or "desc"
 
     total = await storage.count_slos(
@@ -245,6 +266,10 @@ def _check_window(window_days: int) -> None:
         raise HTTPException(status_code=422, detail="window_days must be one of: 7, 28, 30, 90")
 
 
+# Stripped first: a name of spaces is empty.
+_SloName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+
+
 class CreateSloRequest(BaseModel):
     """Request body for POST /api/slos.
 
@@ -253,8 +278,8 @@ class CreateSloRequest(BaseModel):
     Other fields mirror SloDefinition; created_at/updated_at/created_by are
     server-managed. The target and window are checked in the route (else 422).
     """
-    name: str
-    service_name: str
+    name: _SloName
+    service_name: _SloName
     operation_name: str | None = None
     slo_type: SloType
     target: float
@@ -266,8 +291,9 @@ class CreateSloRequest(BaseModel):
     response_model=SloDetailEnvelope,
     summary="Create an SLO",
     description="Create a new SLO definition for a service or operation and measure its budget. "
-    "`target` is a fraction strictly between 0 and 1 for availability, milliseconds above 0 for "
-    "latency; `window_days` is 7, 28, 30 or 90 (else 422). "
+    "`target` is a fraction strictly between 0 and 1 for availability, at least 0.001 ms for "
+    "latency; `window_days` is 7, 28, 30 or 90; `name` and `service_name` are stripped and can't "
+    "be empty (else 422). "
     "The server assigns a ULID; any client-supplied `id` is ignored so all "
     "SLO ids share one format (#61). `created_by` is set to the authenticated "
     "user (#62), not whatever the client sent. If measuring fails the budget starts as "
@@ -299,10 +325,12 @@ async def create_slo(
     response_model=SloBudgetEnvelope,
     summary="Get SLO error budget",
     description="Return the SLO definition together with its current error budget state, "
-    "including remaining budget and burn rate. For an availability SLO `budget.burn_windows` "
+    "including remaining budget and burn rate. A latency SLO keeps its budget and `p99_ms` through "
+    "an hour without requests, from the most recent p99 read, with `burn_rate` null. For an availability SLO `budget.burn_windows` "
     "has the four rows of the multiwindow burn table, measured with `firing_alert`, so a row's "
     "`firing` always agrees with it; a window without requests has a null burn rate and can't "
-    "fire. Null for a latency SLO. `budget` is null until measured or with no requests in the "
+    "fire, nor can a row whose long window isn't fully held (`covered` false). Rates and `firing` "
+    "have correction windows removed. Null for a latency SLO. `budget` is null until measured or with no requests in the "
     "window (\"No data\"). A read touches no telemetry: these are the figures saved by the last "
     "measurement, as of `computed_at`.",
 )
@@ -328,8 +356,8 @@ async def get_budget(slo_id: str) -> dict:
     summary="Accept an SLO proposal",
     description="Convert a pending SLO proposal into an active SLO definition and measure its "
     "budget. An optional body `{\"target\": number}` (a fraction between 0 and 1 for "
-    "availability, milliseconds above 0 for latency; else 422) sets the target first, as "
-    "PATCH /api/slos/proposals/{id} does. The approval, the target, the SLO and the audit "
+    "availability, at least 0.001 ms for latency; else 422) sets the target first, as "
+    "PATCH /api/slos/proposals/{id} does; the target accepted is checked either way. The approval, the target, the SLO and the audit "
     "entry are saved in one transaction, or not at all; of two accepts at once, one wins and "
     "the other is a 400. The budget is measured after: if that fails it starts as \"No "
     "data\" and the SLO agent's next run measures it.",
@@ -367,8 +395,10 @@ async def _accept(proposal: SloProposal, username: str) -> SloDefinition | None:
     SLO, and the accept's audit entry. Then measure the SLO's first budget.
 
     None, with nothing saved, when the proposal was no longer pending: another
-    request decided it first.
+    request decided it first. A 422, with nothing saved, when its target isn't one POST
+    would take: a proposal's target can come from an LLM.
     """
+    _check_target(proposal.slo_type, proposal.proposed_target)
     slo = SloDefinition(
         id=str(ULID()),
         name=f"{proposal.service_name}-{proposal.slo_type.value}-{proposal.operation_name}",
@@ -564,7 +594,7 @@ async def restore_proposal(proposal_id: str, user: UserResponse = Depends(requir
     response_model=dict,
     summary="Update an SLO proposal",
     description="Modify the proposed target of a pending SLO proposal before accepting: a "
-    "fraction between 0 and 1 for availability, milliseconds above 0 for latency (else 422).",
+    "fraction between 0 and 1 for availability, at least 0.001 ms for latency (else 422).",
 )
 async def update_proposal(proposal_id: str, body: UpdateProposalBody) -> dict:
     proposal = await storage.get_slo_proposal(proposal_id)
@@ -613,12 +643,14 @@ async def _reassess(proposal: SloProposal) -> None:
     response_model=dict,
     summary="Accept all pending proposals",
     description="Bulk-accept all pending SLO proposals, creating active SLOs "
-    "with initial budgets. Skips duplicate (service, operation, type) combinations.",
+    "with initial budgets. Skips duplicate (service, operation, type) combinations, and leaves "
+    "pending any proposal whose target can't be accepted (`skipped_invalid`).",
 )
 async def accept_all_proposals(user: UserResponse = Depends(get_current_user)) -> dict:
     proposals = await storage.list_slo_proposals("pending")
     created = 0
     skipped = 0
+    invalid = 0
     # The SLO created for each (service, operation, type): a duplicate proposal is
     # approved without one of its own, linked to that SLO.
     seen: dict[str, str] = {}
@@ -634,12 +666,17 @@ async def accept_all_proposals(user: UserResponse = Depends(get_current_user)) -
                 skipped += 1
             continue
 
-        slo = await _accept(proposal, user.username)
+        try:
+            slo = await _accept(proposal, user.username)
+        except HTTPException:  # its target can't be accepted: left pending for a person to edit
+            logger.warning("Proposal %s has a target that can't be accepted: left pending", proposal.id)
+            invalid += 1
+            continue
         if slo is not None:
             seen[key] = slo.id
             created += 1
 
-    return {"data": {"created": created, "skipped_duplicates": skipped}, "error": None}
+    return {"data": {"created": created, "skipped_duplicates": skipped, "skipped_invalid": invalid}, "error": None}
 
 
 @router.get(
@@ -724,11 +761,11 @@ async def get_slo_series(slo_id: str, time_range: TimeRange = Depends(requested_
     "is the rolling window ending at it, against the SLO's current target, correction windows "
     "removed. A latency point is the worst hour of the step ending at it, p99 against the "
     "target, so a breach anywhere in a step shows; one more point, just before the last, covers "
-    "the whole hours after the last step boundary. A point whose window had no requests is null "
-    "(\"No data\"), never a full budget. `covered_from` is set when the store holds less than "
-    "some point needs: a past point whose window starts before it is null too. The last point "
-    "keeps GET /budget's figure over what's held, and when today's window is cut short "
-    "`covered_from` is that budget's own. Points read the telemetry whenever the SLO was created, "
+    "the whole hours after the last step boundary. A point whose window has no requests left to "
+    "count is null (\"No data\"), never a full budget. `covered_from` is set when the store holds "
+    "less than some point needs: such a point has `partial` true and is computed over what's "
+    "held, as the last point is; a null with `partial` true is history running out, not a quiet "
+    "window. When today's window is cut short `covered_from` is that budget's own. Points read the telemetry whenever the SLO was created, "
     "as the budget does. 422 for a saved SLO whose window_days can't be read (PATCH can repair "
     "it). 503 when the telemetry store can't answer.",
     responses={
@@ -770,7 +807,8 @@ DEFAULT_PERIOD = "30d"
     "and `to`: a range starting over 7 days ago counts whole hours at both ends, never past now. "
     "A merged availability segment's `avg_sli` is good requests over all its requests; a merged "
     "latency segment's is the mean of its slices' p99. Time without requests is in no segment "
-    "and counts as no data.",
+    "and counts as no data. `covered_from` is set when the store holds only part of the range: "
+    "time before it is in no segment either and counts as `summary.not_held_pct`, not as no data.",
 )
 async def get_status_history(
     slo_id: str,
@@ -804,10 +842,11 @@ async def get_status_history(
     # SLI from the telemetry store; slices without requests count as no data.
     try:
         sli_data, step, (start, end) = await sli_points(get_tenant_id(), slo, start, end, step, now)
+        held_from = await covered_from(start, now)
     except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
         raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
 
-    result = compute_status_history(slo, sli_data, start, end, step)
+    result = compute_status_history(slo, sli_data, start, end, step, held_from)
     return {"data": result.model_dump(), "error": None, "meta": {"timestamp": datetime.now(timezone.utc).isoformat()}}
 
 
@@ -817,7 +856,9 @@ async def get_status_history(
 @router.patch(
     "/{slo_id}",
     summary="Update SLO target",
-    description="Update an SLO target with impact forecast and audit trail.",
+    description="Update an SLO target with impact forecast and audit trail. The target's range "
+    "is POST's: a fraction strictly between 0 and 1 for availability, at least 0.001 ms for "
+    "latency (else 422). `previous_target` is null when the saved one wasn't a finite number.",
 )
 async def patch_slo_target(
     slo_id: str,
@@ -828,18 +869,12 @@ async def patch_slo_target(
     if slo is None:
         raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
 
-    # Validation
-    if slo.slo_type == SloType.AVAILABILITY:
-        if body.target < 0.9 or body.target > 0.99999:
-            raise HTTPException(status_code=422, detail="Availability target must be between 0.9 and 0.99999")
-    else:
-        if body.target <= 0:
-            raise HTTPException(status_code=422, detail="Latency target must be positive")
-
+    _check_target(slo.slo_type, body.target)
     if body.window_days is not None:
         _check_window(body.window_days)
 
-    previous_target = slo.target
+    # A saved row can hold a target JSON and agent memory can't: this PATCH may be its repair.
+    previous_target = _finite(slo.target)
     previous_window_days = slo.window_days
 
     # Impact forecast: replay the SLO window's hourly burn against the new target
@@ -873,7 +908,10 @@ async def patch_slo_target(
     await audit_logger.log_action(
         agent_id="user",
         action_type="slo_target_edited",
-        description=f"SLO {slo.name} target changed from {previous_target} to {body.target}: {body.reason}",
+        description=(
+            f"SLO {slo.name} target changed from "
+            f"{previous_target if previous_target is not None else 'an unreadable value'} to {body.target}: {body.reason}"
+        ),
         input_data=edit,
         status="executed",
         person=user.username,

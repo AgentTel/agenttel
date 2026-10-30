@@ -1,7 +1,8 @@
 """Budgets warm up for their first 24 hours of history (#199).
 
-    history starts at the later of the store's coverage and the service's first sighting
+    history starts at the later of the store's start and the service's first sighting
     under 24 h ──▶ SloBudget.warming_up ──▶ shown, but no zone, budget warning or freeze
+    burn alerts don't wait for it: a row fires once its own long window is held
 
 Before, a new install measured budgets over minutes of data: they swung (10 % → 25 % →
 22 % → 32 % in five minutes), the zone flipped every minute, and the bell got a budget
@@ -21,10 +22,9 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentConfig, AgentStatus
 from agenttel_server.models.service import Service
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
+from agenttel_server.models.telemetry_store import RetentionSettings
 from agenttel_server.platform.context import get_tenant_id
-from agenttel_server.platform.slo.measure import WARMUP, _history_start, measure_slos
-from agenttel_server.platform.slo.reads import SloReading
-from agenttel_server.platform.slo.windows import Counts
+from agenttel_server.platform.slo.measure import measure_slos, warm_up_start
 from tests.sli_traffic import OPERATION, write_traffic
 
 
@@ -79,16 +79,24 @@ async def test_no_data_is_never_warming_up(memory_telemetry_store):
     assert not budget.has_data and not budget.warming_up
 
 
-def test_history_starts_at_the_later_of_the_store_and_the_service():
-    now = datetime.now(timezone.utc)
-    slo = SloDefinition(id="s", name="n", service_name="a", slo_type=SloType.AVAILABILITY, target=0.99, window_days=30)
-    young_store = SloReading(slo_window=Counts(0.0, 0.0), current=Counts(0.0, 0.0), covered_from=now - timedelta(hours=3))
+def test_history_starts_at_the_later_of_the_stores_start_and_the_service():
+    long_ago, recent = _ago(days=30), _ago(hours=3)
+    assert warm_up_start(recent, long_ago) == recent
+    assert warm_up_start(long_ago, recent) == recent
+    assert warm_up_start(recent, None) == recent
+    assert warm_up_start(None, recent) == recent
+    assert warm_up_start(None, None) is None
 
-    assert _history_start(slo, young_store, now - timedelta(days=10), now) == now - timedelta(hours=3)
-    assert _history_start(slo, young_store, now - timedelta(hours=1), now) == now - timedelta(hours=1)
-    old_store = SloReading(slo_window=Counts(0.0, 0.0), current=Counts(0.0, 0.0))
-    assert _history_start(slo, old_store, None, now) == now - timedelta(days=30)
-    assert timedelta(hours=24) == WARMUP
+
+async def test_retention_doesnt_warm_a_long_lived_service_up(memory_telemetry_store):
+    service = await _service(first_seen=_ago(days=400))
+    slo = await _slo(service)
+    await write_traffic(memory_telemetry_store, service, OPERATION, requests=1000, errors=5)
+    await memory_telemetry_store.apply_retention(RetentionSettings(raw_days=1))
+
+    budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
+
+    assert budget.covered_from is not None and not budget.warming_up
 
 
 # --- the Error Budget agent -----------------------------------------------------------------------

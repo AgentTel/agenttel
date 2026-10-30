@@ -55,7 +55,7 @@ def _this_hour() -> datetime:
 def store_reads(memory_telemetry_store, monkeypatch) -> list[str]:
     """Every SLI read the store answers, by method."""
     calls: list[str] = []
-    for name in ("sli_series", "sli_window"):
+    for name in ("sli_series", "sli_window", "sli_inside"):
         real = getattr(memory_telemetry_store, name)
 
         def counted(*args, _name=name, _real=real, **kwargs):
@@ -146,10 +146,10 @@ async def test_burn_windows_measure_a_shorter_slo_windows_budget(client, memory_
     assert [r["budget_consumed_pct"] for r in rows] == [8.57, 21.43, 42.86, 42.86]
 
 
-async def test_nothing_fires_while_warming_up_as_firing_alert_doesnt(client, memory_telemetry_store):
-    await storage.save_service(Service(name=SERVICE, first_seen=_ago(hours=2)))
+async def test_a_row_whose_long_window_isnt_held_cant_fire_and_still_shows_its_rate(client, memory_telemetry_store):
+    await storage.save_service(Service(name=SERVICE, first_seen=_ago(minutes=30)))
     slo = await _slo()
-    for minutes in range(2, 60, 5):
+    for minutes in range(2, 30, 5):
         await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, errors=20, at=_ago(minutes=minutes))
     await _measure_and_save(slo)
 
@@ -157,7 +157,7 @@ async def test_nothing_fires_while_warming_up_as_firing_alert_doesnt(client, mem
 
     assert budget["warming_up"] is True
     assert budget["firing_alert"] is None
-    assert not any(r["firing"] for r in budget["burn_windows"])
+    assert not any(r["firing"] or r["covered"] for r in budget["burn_windows"])
     assert budget["burn_windows"][0]["long_burn_rate"] == 20.0  # still measured and shown
 
 
@@ -504,7 +504,7 @@ async def test_each_correction_window_adds_two_reads_never_one_per_point(client,
 
     await client.get(f"/api/slos/{slo.id}/budget-history")
 
-    assert sorted(store_reads) == ["sli_series"] * 3 + ["sli_window"] * 4
+    assert sorted(store_reads) == ["sli_inside"] * 4 + ["sli_series"] + ["sli_window"] * 2
 
 
 @pytest.mark.parametrize(("window_days", "step_seconds", "points"), [

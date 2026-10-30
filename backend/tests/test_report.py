@@ -247,9 +247,7 @@ async def test_after_a_store_switch_warm_up_follows_the_saved_budget_not_the_ran
     assert [d["status"] for d in row["days"]] == ["no_data", "healthy"]
 
 
-async def test_an_availability_slo_without_a_saved_budget_warms_up_from_the_reading_at_to(
-    client: AsyncClient, memory_telemetry_store,
-):
+async def test_retention_doesnt_warm_a_long_lived_service_up(client: AsyncClient, memory_telemetry_store):
     start = floor_to(_now(), HOUR) - 10 * HOUR
     memory_telemetry_store._horizon = start
     service = await _service()
@@ -260,8 +258,21 @@ async def test_an_availability_slo_without_a_saved_budget_warms_up_from_the_read
     data = await _report(client)
 
     assert _time(data["covered_from"]) == start
-    assert _row(data, availability)["result"] == "warming_up"  # the window's history starts 10 h ago
-    assert _row(data, latency)["result"] == "met"  # a latency budget has no coverage: first_seen
+    assert _row(data, availability)["result"] == "met"
+    assert _row(data, latency)["result"] == "met"
+
+
+async def test_a_store_switched_to_lately_warms_up(client: AsyncClient, memory_telemetry_store):
+    memory_telemetry_store._started_at = floor_to(_now(), HOUR) - 10 * HOUR
+    service = await _service()
+    availability = await _slo(service)
+    latency = await _slo(service, SloType.LATENCY, 300.0)
+    await write_traffic(memory_telemetry_store, service, OPERATION, requests=1000, at=_now() - 5 * HOUR)
+
+    data = await _report(client)
+
+    assert _row(data, availability)["result"] == "warming_up"
+    assert _row(data, latency)["result"] == "warming_up"
 
 
 # --- 4. notes -------------------------------------------------------------------------------------

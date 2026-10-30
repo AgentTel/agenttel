@@ -71,7 +71,8 @@ def _build_slo(tenant_id: str, slo_id: str) -> SloDefinition:
 
 
 async def _service_past_warming_up() -> None:
-    """Nothing fires while a budget warms up, so these budgets have days of history."""
+    """A row fires once its long window is held, and ingest would date a new service to these
+    spans, so it has days of history. Warming up itself wouldn't stop these alerts."""
     await storage.save_service(Service(name="inventory-service", first_seen=datetime.now(timezone.utc) - timedelta(days=3)))
 
 

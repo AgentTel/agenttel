@@ -322,7 +322,7 @@ export const api = {
       ...init,
     }),
   acceptAllProposals: () =>
-    request<{ created: number; skipped_duplicates: number }>('/slos/proposals/accept-all', { method: 'POST' }),
+    request<{ created: number; skipped_duplicates: number; skipped_invalid: number }>('/slos/proposals/accept-all', { method: 'POST' }),
   rejectProposal: (proposalId: string, reason?: string) =>
     request<{ status: string; proposal_id: string }>(`/slos/proposals/${proposalId}/reject`, {
       method: 'POST',
@@ -995,7 +995,10 @@ export interface BurnWindow {
   /** Null when the window had no requests: no data, not a burn of zero. */
   long_burn_rate: number | null
   short_burn_rate: number | null
+  /** Burns both windows over the threshold, with its long window fully held. Warming up doesn't stop it. */
   firing: boolean
+  /** False while the long window isn't fully held (the store's start, retention, a new service): the rates are over what's held, and the row can't fire. */
+  covered: boolean
 }
 
 /** One bucket of GET /slos/{id}/series. */
@@ -1034,9 +1037,14 @@ export interface SloBudgetHistory {
   slo_id: string
   window_days: number
   step_seconds: number
-  /** Set when the store holds less than some point needs: a past point whose window starts before it is null. */
+  /** Set when the store holds less than some point needs: those points are `partial`. */
   covered_from: string | null
-  points: { at: string; budget_remaining: number | null }[]
+  /**
+   * `partial`: the store doesn't hold all of this point's window, so the figure is over what's
+   * held. A null is a window with no requests left to count: with `partial` it's history
+   * running out, without it a quiet window.
+   */
+  points: { at: string; budget_remaining: number | null; partial: boolean }[]
 }
 
 export type SloProposalStatus = 'pending' | 'approved' | 'rejected' | 'snoozed'
@@ -2127,6 +2135,8 @@ export interface StatusHistorySummary {
   at_risk_pct: number
   breached_pct: number
   no_data_pct: number
+  /** The part of the range before `covered_from`: deleted history, not time without requests. */
+  not_held_pct: number
   /** Old names for at_risk_pct and breached_pct, kept for one release. */
   warning_pct: number
   critical_pct: number
@@ -2136,6 +2146,8 @@ export interface StatusHistoryResponse {
   slo_id: string
   period_start: string
   period_end: string
+  /** Set when the store holds only part of the range: older time is in no segment. */
+  covered_from: string | null
   segments: StatusSegment[]
   summary: StatusHistorySummary
 }

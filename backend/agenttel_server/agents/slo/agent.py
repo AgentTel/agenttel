@@ -77,7 +77,10 @@ from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.proposals import data_hours, history_start, met_pct, proposal_risk
 from agenttel_server.platform.slo.reads import baseline_histories
 from agenttel_server.platform.slo.windows import burn_or_none
-from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
+from agenttel_server.platform.telemetry_store import (
+    TelemetryQueryLimitError,
+    TelemetryStoreUnavailableError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -172,7 +175,8 @@ class SloAgent(BaseAgent):
             operations ──▶ services[] (+ percentile baselines from 14 days of hourly SLI)
             SLOs ──▶ measure_slos ──▶ budgets[] (+ burn_alerts), saved for the API
                  ──▶ each service's status from the saved budgets (status_since on a change)
-            telemetry store down ──▶ budgets left as last saved, no alerts this run
+            telemetry store down, or a read too costly ──▶ budgets left as last saved,
+                                                           no alerts for them this run
         """
         services = await query_engine.list_services()
         if not services:
@@ -196,7 +200,7 @@ class SloAgent(BaseAgent):
             histories = await baseline_histories(
                 tenant_id, [OperationKey(e["service"], e["operation"] or None) for e in all_metrics], now,
             )
-        except TelemetryStoreUnavailableError:
+        except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
             logger.warning("Telemetry store unavailable: SLO baselines skipped this run")
             histories, history_read = {}, False
         self._histories_by_tenant[tenant_id] = histories
@@ -231,8 +235,8 @@ class SloAgent(BaseAgent):
         existing_slos = await storage.list_slos()
         try:
             statuses = await measure_slos(tenant_id, existing_slos, now)
-        except TelemetryStoreUnavailableError:
-            logger.warning("Telemetry store unavailable: SLO budgets left as last saved")
+        except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
+            logger.warning("Telemetry store can't answer: SLO budgets left as last saved")
             statuses = {}
 
         for slo in existing_slos:
@@ -747,14 +751,15 @@ class SloAgent(BaseAgent):
 
         An alert fires when both its long and short window burn at or above
         the threshold (Google SRE workbook, ch. 5); the most severe one per
-        SLO is raised, at most once per long window. Nothing fires while a
-        budget warms up, as the API's firing flags say.
+        SLO is raised, at most once per long window. A budget warming up can
+        alert: observe() only has alerts whose long window is fully held,
+        the same rows the API's firing flags show.
         """
         actions: list[AgentAction] = []
         for budget in budgets:
             slo_id = str(budget.get("slo_id", ""))
             triggered = budget.get("burn_alerts") or []
-            if not slo_id or not triggered or budget.get("warming_up"):
+            if not slo_id or not triggered:
                 continue
             # The last hour's; None without requests in it, though a longer alert window can still fire.
             burn_rate = burn_or_none(budget.get("burn_rate"))
@@ -798,6 +803,7 @@ class SloAgent(BaseAgent):
                         "short_avg_burn_rate": round(float(alert["short_burn_rate"]), 4),
                     },
                     "projected_exhaustion_hours": alert.get("projected_exhaustion_hours"),
+                    "warming_up": bool(budget.get("warming_up", False)),
                 },
             )
             actions.append(action)
@@ -1152,7 +1158,8 @@ class SloAgent(BaseAgent):
                 )
 
             # Track SLO breaches for learning
-            if action.action_type == "burn_rate_alert":
+            # A budget under 24 h of history isn't a breach to learn from (#199)
+            if action.action_type == "burn_rate_alert" and not action.params.get("warming_up"):
                 budget_remaining = float(action.params.get("budget_remaining", 1.0))
                 if budget_remaining <= 0:
                     track_slo_breach(

@@ -12,9 +12,9 @@ no clock. The definitions are the Google SRE Workbook's (ch. 2 and 5):
 with no requests has no ratio: these functions return None ("No data"),
 never 0, so a service that went quiet never looks healthy or burning.
 
-Correction windows are removed by subtracting the buckets that cover them
-from the window's bucket (``without``), so they count neither as requests
-nor as errors.
+Correction windows are removed by subtracting the buckets wholly inside them
+from the window's bucket (``without``), so what they cover counts neither as
+requests nor as errors, and nothing outside them is removed.
 
     sli_series(step = W) ─▶ one bucket per window ─┬─▶ burn_rate(bucket, target)
                                                    ├─▶ budget_remaining(bucket, target)
@@ -23,7 +23,8 @@ nor as errors.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+import math
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Protocol
@@ -67,6 +68,15 @@ def burn_rate(counts: SliCounts, target: float) -> float | None:
     if ratio is None or not 0.0 < target < 1.0:  # a target out of range allows no ratio
         return None
     return ratio / (1.0 - target)
+
+
+def latency_burn(p99_ms: float | None, target_ms: float) -> float | None:
+    """A latency burn: p99 over the target. None without a p99, or for a target that gives no
+    finite ratio (a saved row of NaN, Infinity or a target so tiny the ratio overflows)."""
+    if p99_ms is None or not math.isfinite(target_ms) or target_ms <= 0:
+        return None
+    rate = p99_ms / target_ms
+    return rate if math.isfinite(rate) else None
 
 
 def burn_or_none(value: object) -> float | None:
@@ -139,24 +149,29 @@ def needed_windows(windows: Iterable[BurnAlertWindow]) -> set[timedelta]:
 
 @dataclass(frozen=True)
 class BurnRow:
-    """One row of the table as measured. A burn rate is None when its window had no requests."""
+    """One row of the table as measured. A burn rate is None when its window had no requests.
+    ``covered``: the row's long window is fully held, so it's allowed to fire."""
 
     window: BurnAlertWindow
     long_burn: float | None
     short_burn: float | None
     firing: bool
+    covered: bool = True
 
 
 def burn_rows(
     counts_by_window: Mapping[timedelta, SliCounts],
     target: float,
     windows: Iterable[BurnAlertWindow],
+    covered: Collection[timedelta] | None = None,
 ) -> list[BurnRow]:
-    """Every row of the table with its burn rates and whether it fires: its long and
-    short windows both burn at or above the threshold.
+    """Every row of the table with its burn rates and whether it fires: its long window is
+    fully held (in ``covered``; None means all are) and its long and short windows both burn
+    at or above the threshold.
 
     A window with no requests (or missing counts) has no burn rate and can't fire: no
-    data is not an outage. Rows keep the table's order (most severe first).
+    data is not an outage. Nor can a row whose long window isn't held: minutes of data
+    aren't an hour's burn. Rows keep the table's order (most severe first).
     """
     rows: list[BurnRow] = []
     for row in windows:
@@ -164,11 +179,12 @@ def burn_rows(
         short_counts = counts_by_window.get(row.short)
         long_burn = burn_rate(long_counts, target) if long_counts is not None else None
         short_burn = burn_rate(short_counts, target) if short_counts is not None else None
+        held = covered is None or row.long in covered
         firing = (
-            long_burn is not None and short_burn is not None
+            held and long_burn is not None and short_burn is not None
             and long_burn >= row.threshold and short_burn >= row.threshold
         )
-        rows.append(BurnRow(window=row, long_burn=long_burn, short_burn=short_burn, firing=firing))
+        rows.append(BurnRow(window=row, long_burn=long_burn, short_burn=short_burn, firing=firing, covered=held))
     return rows
 
 
@@ -176,6 +192,7 @@ def burn_alerts(
     counts_by_window: Mapping[timedelta, SliCounts],
     target: float,
     windows: Iterable[BurnAlertWindow],
+    covered: Collection[timedelta] | None = None,
 ) -> list[dict[str, object]]:
     """The rows of ``burn_rows`` that fire, as alerts."""
     return [
@@ -187,7 +204,7 @@ def burn_alerts(
             "long_burn_rate": row.long_burn,
             "short_burn_rate": row.short_burn,
         }
-        for row in burn_rows(counts_by_window, target, windows)
+        for row in burn_rows(counts_by_window, target, windows, covered)
         if row.firing
     ]
 

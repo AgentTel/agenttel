@@ -11,8 +11,7 @@
         R2 slo_series(from, to, 1 h) ──────▶ latency hours over target, the last hour with requests
         R3 slo_series(day of from, to, 1 d) ▶ days[]
         R4 read_slos(availability, now=to) ─▶ the window budget's counts at `to`
-                                               (budget_used_in_range; covered_from without a
-                                               saved budget with data)
+                                               (budget_used_in_range)
         R5 summaries_over(services, strict) ▶ services[] and covered_from
 
     result ─▶ no_data: no requests in the measured span [max(from, covered_from), to)
@@ -256,12 +255,8 @@ async def _slo_row(
         ratio = error_ratio(counts)
         has_requests = ratio is not None
 
-    # History start, as the status bar has it (service_summary._history_start) with the
-    # saved budget; without a saved budget with data, R4's reading at `to` stands in.
-    basis = saved if saved is not None and saved.has_data else None
-    if basis is None and reading is not None:
-        basis = SloBudget(slo_id=slo.id, budget_remaining=1.0, covered_from=reading.covered_from)
-    history_start = _history_start(service or Service(name=slo.service_name), basis)
+    # History start, as the status bar has it (service_summary._history_start).
+    history_start = _history_start(service or Service(name=slo.service_name))
     warm_until = history_start + WARMUP if history_start is not None else None
 
     result: SloResult

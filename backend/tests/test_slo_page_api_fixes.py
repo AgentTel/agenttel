@@ -1,7 +1,7 @@
 """What a person would act on from the SLO page's APIs: no number may mislead.
 
     latency history ──▶ the worst hour of every step, none unread
-    retention ────────▶ covered_from, and past points null rather than full
+    retention ────────▶ covered_from, and past points over what's held, marked partial
     warm-up ──────────▶ a row's firing flag and the agent's alert say the same
     a quiet hour ─────▶ burn_rate null, in every reader
     a bad SLO row ────▶ refused at POST; a saved one blocks nobody and breaks no route
@@ -152,7 +152,7 @@ async def _traffic_with_a_burst(store, days: int) -> None:
         await write_traffic(store, SERVICE, OPERATION, requests=1000, at=hour - ago * HOUR + timedelta(minutes=5))
 
 
-async def test_past_points_are_null_when_retention_took_part_of_their_window(client, memory_telemetry_store):
+async def test_past_points_are_over_whats_held_when_retention_took_part_of_their_window(client, memory_telemetry_store):
     await _old_service()
     slo = await _slo()
     await _traffic_with_a_burst(memory_telemetry_store, 6)
@@ -165,13 +165,15 @@ async def test_past_points_are_null_when_retention_took_part_of_their_window(cli
 
     assert data["covered_from"] is not None
     assert data["covered_from"] == budget["covered_from"]
-    # Every past window starts before the 7 days the store holds: not one reads as a full budget.
-    assert {p["budget_remaining"] for p in data["points"][:-1]} == {None}
+    # Every past window starts before the 7 days the store holds: each says so. What's held
+    # is healthy traffic, and the burst 10 days ago is gone from every figure.
+    assert all(p["partial"] for p in data["points"])
+    assert {p["budget_remaining"] for p in data["points"][:-1]} == {None, 1.0}
     # As of now: GET /budget's figure, over the history it says it covers.
     assert data["points"][-1]["budget_remaining"] == budget["budget_remaining"] == 1.0
 
 
-async def test_only_the_points_whose_window_is_cut_short_are_null(client, memory_telemetry_store):
+async def test_only_the_points_whose_window_is_cut_short_are_marked(client, memory_telemetry_store):
     await _old_service()
     slo = await _slo()
     await _traffic_with_a_burst(memory_telemetry_store, 45)
@@ -186,9 +188,11 @@ async def test_only_the_points_whose_window_is_cut_short_are_null(client, memory
     assert _ago(days=41) < covered < _ago(days=39)
     window = timedelta(days=30)
     for point in data["points"][:-1]:
-        assert (point["budget_remaining"] is None) == (_at(point) - window < covered), point
-    assert any(p["budget_remaining"] is None for p in data["points"])
-    assert any(p["budget_remaining"] is not None for p in data["points"][:-1])
+        assert point["partial"] == (_at(point) - window < covered), point
+        assert point["budget_remaining"] is not None, point
+    assert any(p["partial"] for p in data["points"])
+    assert not all(p["partial"] for p in data["points"][:-1])
+    assert not data["points"][-1]["partial"]
     assert data["points"][-1]["budget_remaining"] == budget["budget_remaining"]
 
 
@@ -203,7 +207,7 @@ async def test_a_history_inside_the_stores_coverage_has_no_covered_from(client, 
     assert data["covered_from"] is None
 
 
-async def test_a_latency_step_cut_short_by_retention_is_null(client, memory_telemetry_store):
+async def test_a_latency_step_cut_short_by_retention_is_over_whats_held(client, memory_telemetry_store):
     await _old_service()
     slo = await _slo(SloType.LATENCY, 300.0)
     await _traffic_with_a_burst(memory_telemetry_store, 6)
@@ -214,10 +218,12 @@ async def test_a_latency_step_cut_short_by_retention_is_null(client, memory_tele
     covered = datetime.fromisoformat(data["covered_from"])
     step = timedelta(seconds=data["step_seconds"])
     for point in data["points"][:-2]:
-        if _at(point) - step < covered:
-            assert point["budget_remaining"] is None, point
-        else:
+        assert point["partial"] == (_at(point) - step < covered), point
+        if _at(point) <= covered:
+            assert point["budget_remaining"] is None, point  # nothing held in its step
+        elif not point["partial"]:
             assert point["budget_remaining"] == 1.0, point
+    assert any(p["partial"] and p["budget_remaining"] is not None for p in data["points"][:-2])
 
 
 async def test_the_series_says_when_retention_removed_part_of_the_range(client, memory_telemetry_store):
@@ -236,11 +242,15 @@ async def test_the_series_says_when_retention_removed_part_of_the_range(client, 
 # --- 3. Warm-up: one rule for the flag and the action --------------------------------------------
 
 
-@pytest.mark.parametrize(("first_seen_hours", "fires"), [(2, False), (24 * 30, True)])
+@pytest.mark.parametrize(("first_seen_minutes", "fires", "warming"), [
+    (30, False, True),  # half an hour of a new service isn't an hour's burn
+    (120, True, True),  # the hour row is held, though the budget still warms up
+    (24 * 60 * 30, True, False),
+])
 async def test_the_firing_flag_and_the_agents_alert_agree(
-    client, memory_telemetry_store, heuristic_slo_agent, first_seen_hours, fires,
+    client, memory_telemetry_store, heuristic_slo_agent, first_seen_minutes, fires, warming,
 ):
-    await storage.save_service(Service(name=SERVICE, first_seen=_ago(hours=first_seen_hours)))
+    await storage.save_service(Service(name=SERVICE, first_seen=_ago(minutes=first_seen_minutes)))
     slo = await _slo()
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, errors=500, at=_ago(minutes=3))
 
@@ -248,14 +258,14 @@ async def test_the_firing_flag_and_the_agents_alert_agree(
     actions = await heuristic_slo_agent._decide_burn_rate_alerts(observations["budgets"])
     budget = (await client.get(f"/api/slos/{slo.id}/budget")).json()["data"]["budget"]
 
-    assert budget["warming_up"] is not fires
+    assert budget["warming_up"] is warming
     assert any(row["firing"] for row in budget["burn_windows"]) is fires
     assert (budget["firing_alert"] is not None) is fires
     assert bool(actions) is fires
     assert all(a.action_type == "burn_rate_alert" for a in actions)
 
 
-async def test_a_warming_budget_gives_the_agent_nothing_to_alert_on(memory_telemetry_store, heuristic_slo_agent):
+async def test_a_warming_budget_alerts_with_its_flag_in_the_action(memory_telemetry_store, heuristic_slo_agent):
     await storage.save_service(Service(name=SERVICE, first_seen=_ago(hours=2)))
     slo = await _slo()
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, errors=500, at=_ago(minutes=3))
@@ -263,14 +273,12 @@ async def test_a_warming_budget_gives_the_agent_nothing_to_alert_on(memory_telem
     status = (await measure_slos(get_tenant_id(), [slo]))[slo.id]
 
     assert status.budget.warming_up
-    assert status.alerts == []
-    # Even with alerts in hand, a warming budget raises none.
+    assert status.alerts
     actions = await heuristic_slo_agent._decide_burn_rate_alerts([{
         "slo_id": slo.id, "warming_up": True, "burn_rate": 500.0, "budget_remaining": 0.0,
-        "burn_alerts": [{"severity": "critical", "threshold": 14.4, "long_window_hours": 1.0, "short_window_minutes": 5.0,
-                         "long_burn_rate": 500.0, "short_burn_rate": 500.0}],
+        "burn_alerts": status.alerts,
     }])
-    assert actions == []
+    assert [a.params["warming_up"] for a in actions] == [True]
 
 
 # --- 4. A quiet hour: burn_rate is null, in every reader -----------------------------------------
@@ -588,7 +596,7 @@ async def test_a_failing_read_of_one_slo_blocks_no_other(memory_telemetry_store,
         statuses = await measure_slos(get_tenant_id(), [good, bad])
 
     assert statuses[good.id].budget.has_data
-    assert not statuses[bad.id].budget.has_data
+    assert bad.id not in statuses  # its last saved budget stays
     assert bad.id in caplog.text
 
 
@@ -611,7 +619,7 @@ async def test_a_failing_calculation_of_one_slo_blocks_no_other(memory_telemetry
         statuses = await measure_slos(get_tenant_id(), [good, bad])
 
     assert statuses[good.id].budget.has_data
-    assert not statuses[bad.id].budget.has_data
+    assert bad.id not in statuses  # its last saved budget stays
     assert bad.id in caplog.text
 
 
@@ -846,7 +854,7 @@ async def test_a_merged_segments_sli_weighs_its_requests(client, memory_telemetr
     data = (await client.get(f"/api/slos/{slo.id}/status-history", params={"period": "7d"})).json()["data"]
 
     [segment] = [s for s in data["segments"] if s["status"] == "breached"]
-    assert segment["avg_sli"] == 0.5  # 50,000 of 100,002 good, not the slices' mean of 0.25
+    assert segment["avg_sli"] == 0.49999  # 50,000 of 100,002 good, not the slices' mean of 0.25
 
 
 async def test_a_merged_latency_segment_keeps_the_mean_of_its_p99s(client, memory_telemetry_store):

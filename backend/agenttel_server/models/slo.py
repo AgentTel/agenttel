@@ -42,6 +42,9 @@ class BurnWindow(BaseModel):
     long_burn_rate: float | None
     short_burn_rate: float | None
     firing: bool
+    # Whether the long window is fully held: by the store, and since the service was first
+    # seen. A row that isn't shows its rates over what's held but can't fire.
+    covered: bool = True
 
 
 class SloBudget(BaseModel):
@@ -62,8 +65,9 @@ class SloBudget(BaseModel):
     # covers this time to now, not the whole window. None: the whole window.
     covered_from: datetime | None = None
     # True while the SLO has under 24 hours of history (from the later of the
-    # store's start and the service's first sighting): the budget is measured
-    # and shown, but drives no zone changes, budget warnings, freezes or burn alerts (#199).
+    # store's start and the service's first sighting, never retention): the budget is
+    # measured and shown, but drives no zone changes, budget warnings or freezes (#199).
+    # Burn alerts don't wait for it: a row fires once its own long window is fully held.
     warming_up: bool = False
     # When warming up ends (history start + 24 h), for "warnings start at 14:20 tomorrow".
     warming_up_until: datetime | None = None
@@ -78,9 +82,11 @@ class SloBudget(BaseModel):
     firing_alert: dict[str, object] | None = None
     # Every row of the burn table as of this measurement, so a row's firing always agrees
     # with firing_alert. Availability SLOs only; None for latency and until measured.
+    # Rates and firing have correction windows removed.
     burn_windows: list[BurnWindow] | None = None
-    # Availability over the measured window (availability SLOs), the last hour's p99
-    # (latency SLOs), and hours until the budget runs out at the last hour's burn.
+    # Availability over the measured window (availability SLOs), the last hour's p99 or in a
+    # quiet hour the most recent one read (latency SLOs), and hours until the budget runs
+    # out at the last hour's burn.
     # None, never 0, when there's nothing to measure.
     sli: float | None = None
     p99_ms: float | None = None
@@ -225,11 +231,14 @@ class SloSeries(BaseModel):
 
 
 class BudgetHistoryPoint(BaseModel):
-    """An SLO's budget as of ``at``; None when its window had no requests ("No data"), or
-    when retention removed part of that window (``SloBudgetHistory.covered_from``)."""
+    """An SLO's budget as of ``at``; None only when its window has no requests left to count
+    ("No data"). ``partial``: the store doesn't hold all of this point's window, because of
+    retention or its own start: the figure is over what's held, and a None is held history
+    running out rather than a quiet window."""
 
     at: datetime
     budget_remaining: float | None
+    partial: bool = False
 
 
 class SloBudgetHistory(BaseModel):
@@ -238,9 +247,8 @@ class SloBudgetHistory(BaseModel):
     slo_id: str
     window_days: int
     step_seconds: int
-    # Set when the store holds less than some point needs. A past point whose window starts
-    # before this is null. The last point still reports GET /budget's figure over what's
-    # held; when today's window is cut short this is that budget's covered_from.
+    # Set when the store holds less than some point needs: those points are ``partial``.
+    # When today's window is cut short this is that budget's covered_from.
     covered_from: datetime | None = None
     points: list[BudgetHistoryPoint]
 
@@ -257,6 +265,8 @@ class StatusHistorySummary(BaseModel):
     at_risk_pct: float = 0.0
     breached_pct: float = 0.0
     no_data_pct: float
+    # The part of the range before the store's coverage: deleted history, not time without requests.
+    not_held_pct: float = 0.0
     # Old names for at_risk_pct and breached_pct, kept for one release.
     warning_pct: float = 0.0
     critical_pct: float = 0.0
@@ -266,6 +276,8 @@ class StatusHistoryResponse(BaseModel):
     slo_id: str
     period_start: datetime
     period_end: datetime
+    # Set when the store holds only part of the range: older time is in no segment.
+    covered_from: datetime | None = None
     segments: list[StatusSegment]
     summary: StatusHistorySummary
 
@@ -330,9 +342,9 @@ class SloInsightsResponse(BaseModel):
 
 
 class SloTargetUpdate(BaseModel):
-    # A fraction for availability (0.9 to 0.99999), milliseconds for latency:
-    # the range depends on the SLO's type, so PATCH /api/slos/{id} checks it.
-    target: float = Field(..., gt=0)
+    # A fraction for availability, milliseconds for latency: the range depends on
+    # the SLO's type, so PATCH /api/slos/{id} checks it as POST does.
+    target: float = Field(..., gt=0, allow_inf_nan=False)
     reason: str = Field(..., min_length=5, max_length=500)
     window_days: int | None = Field(None)
 

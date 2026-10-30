@@ -9,8 +9,11 @@
 
 from __future__ import annotations
 
+import math
+from typing import Any
+
 from fastapi import FastAPI, Request
-from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
@@ -44,9 +47,21 @@ async def _bad_request(request: Request, exc: Exception) -> JSONResponse:
     return _error(400, str(exc))
 
 
+def _json_safe(value: Any) -> Any:
+    """``value`` with non-finite floats as text."""
+    if isinstance(value, float) and not math.isfinite(value):
+        return str(value)
+    if isinstance(value, dict):
+        return {key: _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(item) for item in value]
+    return value
+
+
 async def _invalid_body(request: Request, exc: RequestValidationError) -> JSONResponse:
     if not request.url.path.startswith(INGEST_PATH_PREFIXES):
-        return await request_validation_exception_handler(request, exc)
+        # The error echoes its input, and a body's 1e999 is Infinity, which JSON can't say.
+        return JSONResponse(status_code=422, content={"detail": jsonable_encoder(_json_safe(exc.errors()))})
     errors = exc.errors()
     first = errors[0] if errors else {}
     where = ".".join(str(part) for part in first.get("loc", ()))

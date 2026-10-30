@@ -20,19 +20,17 @@ point is the worst hour of the step ending at it, and every hour is in one point
 
 Both read the telemetry, whenever the SLO was created, as GET /budget does. What's
 counted can't reach further back than the store does: a past point whose window starts
-before the store's coverage is null, never a full budget over the part left.
+before the store's coverage is computed over what's held, as the last point is, and
+marked ``partial``. It's null only when its window has no requests left to count.
 """
 
 from __future__ import annotations
 
-from bisect import bisect_left
 from collections.abc import Sequence
 from datetime import datetime, timedelta, timezone
-from itertools import accumulate
 
 from agenttel_server.models.slo import (
     BudgetHistoryPoint,
-    CorrectionWindow,
     SloBudgetHistory,
     SloDefinition,
     SloSeries,
@@ -42,20 +40,20 @@ from agenttel_server.models.slo import (
 from agenttel_server.models.telemetry_store import SliBucket
 from agenttel_server.platform.slo.measure import window_budget
 from agenttel_server.platform.slo.reads import (
+    RunningCounts,
     bucket_burn,
+    correction_parts,
     counted_range,
     covered_from,
     read_slos,
     slo_series,
 )
 from agenttel_server.platform.slo.windows import (
-    Counts,
     budget_remaining,
     error_ratio,
     latency_budget_remaining,
     without,
 )
-from agenttel_server.platform.telemetry_store.base import MAX_BUCKETS_PER_KEY
 from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, ceil_to, floor_to
 from agenttel_server.platform.time_range import CLOCK_SKEW, TimeRange
 
@@ -119,49 +117,15 @@ async def chart_series(tenant_id: str, slo: SloDefinition, time_range: TimeRange
     )
 
 
-class _Running:
-    """Counts over any [lo, hi) of a series' buckets, by prefix sums."""
-
-    def __init__(self, buckets: Sequence[SliBucket]) -> None:
-        self.buckets = buckets
-        self.starts = [b.start for b in buckets]
-        self.totals = list(accumulate((b.total for b in buckets), initial=0.0))
-        self.errors = list(accumulate((b.errors for b in buckets), initial=0.0))
-
-    def over(self, lo: datetime, hi: datetime) -> Counts:
-        i, j = bisect_left(self.starts, lo), bisect_left(self.starts, hi)
-        return Counts(total=self.totals[j] - self.totals[i], errors=self.errors[j] - self.errors[i])
-
-    def within(self, lo: datetime, hi: datetime) -> Sequence[SliBucket]:
-        return self.buckets[bisect_left(self.starts, lo):bisect_left(self.starts, hi)]
-
-
-async def _corrected(
-    tenant_id: str, slo: SloDefinition, corrections: Sequence[CorrectionWindow], start: datetime, end: datetime,
-) -> list[_Running]:
-    """One read per correction window overlapping the span, at the store's finest step:
-    a correction starts and ends anywhere, so a point's window can't subtract coarser."""
-    found: list[_Running] = []
-    for correction in corrections:
-        lo, hi = max(correction.start, start), min(correction.end, end)
-        if hi <= lo:
-            continue
-        # The longest correction allowed (7 days) that starts mid-minute would be one
-        # bucket over the store's limit: it loses its last part-minute in past points.
-        hi = min(hi, floor_to(lo, MINUTE) + MAX_BUCKETS_PER_KEY * MINUTE)
-        series = (await slo_series(tenant_id, [slo], lo, hi, MINUTE)).get(slo.id)
-        if series:
-            found.append(_Running(series.buckets))
-    return found
-
-
 async def budget_history(tenant_id: str, slo: SloDefinition, now: datetime) -> SloBudgetHistory:
     """The SLO's budget as of each step over its window, oldest first, the last point as
-    of ``now``. A point is None ("No data") when its window had no requests, or when it
-    starts before what the store still holds (``covered_from`` on the result).
+    of ``now``. A point whose window starts before what the store holds is computed over what's
+    held and marked ``partial`` (``covered_from`` on the result says from when). A point is
+    None ("No data") only when its window has no requests left to count.
 
     Store reads: one for the past points, two for the point as of now (the SLO window and
-    the last hour), and two per correction window. Raises
+    the last hour; a latency SLO also reads the quiet-hour windows), and two per correction
+    window. Raises
     ``TelemetryStoreUnavailableError`` when the store can't answer.
     """
     from agenttel_server.platform.storage import storage
@@ -177,18 +141,22 @@ async def budget_history(tenant_id: str, slo: SloDefinition, now: datetime) -> S
         step = series.step
 
     held_from = await covered_from(read_from, now)
-    running = _Running(series.buckets if series else [])
+    running = RunningCounts(series.buckets if series else [])
     if latency:
         points, cut_short = _latency_points(slo, running, now, window, step, held_from)
     else:
-        excluded = await _corrected(tenant_id, slo, corrections, read_from, now)
+        excluded = await correction_parts(tenant_id, slo, corrections, read_from, now)
         points, cut_short = _rolling_points(slo, running, excluded, now, window, step, held_from)
 
     # As of now: the very reads and rule GET /budget's figure comes from, including its
     # coverage. The figure stands over what the store holds, and says from when.
     reading = (await read_slos(tenant_id, [slo], now, set(), corrections=corrections))[slo.id]
     budget = window_budget(slo, reading)
-    points.append(BudgetHistoryPoint(at=now, budget_remaining=budget.budget_remaining if budget.has_data else None))
+    points.append(BudgetHistoryPoint(
+        at=now,
+        budget_remaining=budget.budget_remaining if budget.has_data else None,
+        partial=not latency and reading.covered_from is not None,  # a latency figure's window is its last hour
+    ))
     return SloBudgetHistory(
         slo_id=slo.id,
         window_days=slo.window_days,
@@ -199,34 +167,38 @@ async def budget_history(tenant_id: str, slo: SloDefinition, now: datetime) -> S
 
 
 def _rolling_points(
-    slo: SloDefinition, running: _Running, excluded: Sequence[_Running], now: datetime,
+    slo: SloDefinition, running: RunningCounts, excluded: Sequence[RunningCounts], now: datetime,
     window: timedelta, step: timedelta, held_from: datetime | None,
 ) -> tuple[list[BudgetHistoryPoint], bool]:
-    """An availability SLO's past points: the rolling window ending at each boundary, and
-    whether the store's coverage cut any of them short."""
+    """An availability SLO's past points: the rolling window ending at each boundary, over
+    what's held of it, and whether the store's coverage cut any of them short."""
     points: list[BudgetHistoryPoint] = []
     cut_short = False
+    # The bucket the store's coverage starts in holds part of its step; before it, nothing.
+    first_held = floor_to(held_from, step) if held_from is not None else None
     for start in running.starts:
         at = start + step
         if not now - window < at < now:
             continue
         lo = at - window
-        if held_from is not None and lo < held_from:
-            cut_short = True
-            points.append(BudgetHistoryPoint(at=at, budget_remaining=None))
-            continue
+        partial = held_from is not None and lo < held_from
+        cut_short = cut_short or partial
+        if first_held is not None:
+            lo = max(lo, first_held)
         counts = without(running.over(lo, at), [part.over(lo, at) for part in excluded])
-        points.append(BudgetHistoryPoint(at=at, budget_remaining=_rounded(budget_remaining(counts, slo.target))))
+        points.append(BudgetHistoryPoint(
+            at=at, budget_remaining=_rounded(budget_remaining(counts, slo.target)), partial=partial,
+        ))
     return points, cut_short
 
 
 def _latency_points(
-    slo: SloDefinition, running: _Running, now: datetime,
+    slo: SloDefinition, running: RunningCounts, now: datetime,
     window: timedelta, step: timedelta, held_from: datetime | None,
 ) -> tuple[list[BudgetHistoryPoint], bool]:
-    """A latency SLO's past points: the worst hour of the step ending at each boundary, then
-    one more for the whole hours after the last boundary, which no boundary reads and the
-    point as of now (the hour before it) doesn't either. So no hour goes unread."""
+    """A latency SLO's past points: the worst hour held of the step ending at each boundary,
+    then one more for the whole hours after the last boundary, which no boundary reads and
+    the point as of now (the hour before it) doesn't either. So no hour goes unread."""
     boundaries = [
         at for at in (start + HOUR for start in running.starts)
         if now - window < at < now and at == floor_to(at, step)
@@ -238,14 +210,15 @@ def _latency_points(
 
     points: list[BudgetHistoryPoint] = []
     cut_short = False
+    first_held = floor_to(held_from, HOUR) if held_from is not None else None
     for lo, at in spans:
-        if held_from is not None and lo < held_from:
-            cut_short = True
-            points.append(BudgetHistoryPoint(at=at, budget_remaining=None))
-            continue
+        partial = held_from is not None and lo < held_from
+        cut_short = cut_short or partial
+        if first_held is not None:
+            lo = max(lo, first_held)
         burns = (bucket_burn(slo, bucket) for bucket in running.within(lo, at))
         worst = min((latency_budget_remaining(burn) for burn in burns if burn is not None), default=None)
-        points.append(BudgetHistoryPoint(at=at, budget_remaining=_rounded(worst)))
+        points.append(BudgetHistoryPoint(at=at, budget_remaining=_rounded(worst), partial=partial))
     return points, cut_short
 
 
