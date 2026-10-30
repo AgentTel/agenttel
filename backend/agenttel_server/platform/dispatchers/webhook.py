@@ -17,7 +17,7 @@ from agenttel_server.platform.destinations import (
     check_url,
     delivery_client,
 )
-from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOutcome
+from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOutcome, refused
 
 logger = logging.getLogger(__name__)
 
@@ -25,10 +25,28 @@ logger = logging.getLogger(__name__)
 class WebhookDispatcher(BaseDispatcher):
     """Sends notifications via HTTP webhook (POST JSON)."""
 
-    @staticmethod
-    def _not_allowed(channel: NotificationChannel) -> DeliveryOutcome:
-        logger.warning("Webhook channel %s: this install doesn't send to its url; not sending", channel.id)
-        return DeliveryOutcome(delivered=False, problem="not_allowed")
+    async def refusal(self, channel: NotificationChannel) -> DeliveryOutcome | None:
+        config = channel.config
+        url = config.get("url")
+        if not url:
+            logger.error(
+                "Webhook channel %s missing 'url' in config", channel.id
+            )
+            return DeliveryOutcome(delivered=False, problem="no_target")
+        try:
+            await check_url(url)  # nothing is sent, not even a probe; the connection checks again
+        except DestinationRefusedError as exc:
+            logger.warning("Webhook channel %s: this install doesn't send to its url; not sending", channel.id)
+            return refused(exc)
+        except OSError:
+            logger.warning("Webhook channel %s: its host didn't resolve; not sending", channel.id)
+            return DeliveryOutcome(delivered=False, problem="unresolved_name")
+        try:
+            sendable_headers(config.get("headers"))
+        except InvalidHeadersError:
+            logger.error("Webhook channel %s has headers that can't be read; not sending", channel.id)
+            return DeliveryOutcome(delivered=False, problem="bad_config")
+        return None
 
     async def dispatch(
         self,
@@ -46,25 +64,14 @@ class WebhookDispatcher(BaseDispatcher):
         subject: str,
         body: str,
     ) -> DeliveryOutcome:
+        stopped = await self.refusal(channel)
+        if stopped is not None:
+            return stopped
+
         config = channel.config
-        url = config.get("url")
-        if not url:
-            logger.error(
-                "Webhook channel %s missing 'url' in config", channel.id
-            )
-            return DeliveryOutcome(delivered=False, problem="no_target")
-
-        try:
-            await check_url(url)  # nothing is sent, not even a probe; the connection checks again
-        except DestinationRefusedError:
-            return self._not_allowed(channel)
-
-        try:
-            # Never a Host or other routing header from config: httpx sets Host from the url.
-            headers = sendable_headers(config.get("headers"))
-        except InvalidHeadersError:
-            logger.error("Webhook channel %s has headers that can't be read; not sending", channel.id)
-            return DeliveryOutcome(delivered=False, problem="bad_config")
+        url = config["url"]
+        # Never a Host or other routing header from config: httpx sets Host from the url.
+        headers = sendable_headers(config.get("headers"))
 
         payload = {
             "event": "notification",
@@ -100,8 +107,9 @@ class WebhookDispatcher(BaseDispatcher):
                 channel.id,
             )
             return DeliveryOutcome(delivered=False, status_code=resp.status_code, problem="http")
-        except DestinationRefusedError:
-            return self._not_allowed(channel)
+        except DestinationRefusedError as exc:
+            logger.warning("Webhook channel %s: this install doesn't send to its url; not sending", channel.id)
+            return refused(exc)
         except httpx.TimeoutException:
             logger.error("Webhook dispatch timed out for channel %s", channel.id)
             return DeliveryOutcome(delivered=False, problem="timeout")

@@ -8,16 +8,18 @@ import smtplib
 import socket
 import ssl
 from email.mime.text import MIMEText
+from time import monotonic
 from typing import Any
 
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.platform.channel_secrets import uses_tls, verifies_tls
 from agenttel_server.platform.destinations import DestinationRefusedError, allowed_addresses
-from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOutcome
+from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOutcome, refused
 
 logger = logging.getLogger(__name__)
 
 _SMTP_TIMEOUT_SECONDS = 10.0
+_MIN_CONNECT_SECONDS = 0.1  # however little is left, a connection gets a try
 
 
 class PinnedSMTP(smtplib.SMTP):
@@ -31,11 +33,14 @@ class PinnedSMTP(smtplib.SMTP):
         super().__init__(host, port, timeout=timeout)
 
     def _get_socket(self, host: str, port: Any, timeout: float) -> socket.socket:
+        """Tries each address with a share of the time, so all of them together stay within ``timeout``."""
         last_error: OSError | None = None
-        for address in self._addresses:
+        deadline = monotonic() + timeout
+        for position, address in enumerate(self._addresses):
+            share = max(deadline - monotonic(), _MIN_CONNECT_SECONDS) / (len(self._addresses) - position)
             try:
-                return socket.create_connection((address, port), timeout, self.source_address)
-            except OSError as exc:  # no route to this address family: try the next address
+                return socket.create_connection((address, port), share, self.source_address)
+            except OSError as exc:  # no route, or dropped: try the next address
                 last_error = exc
         raise last_error or OSError("no address to connect to")
 
@@ -49,12 +54,51 @@ def _tls_context(config: dict[str, Any]) -> ssl.SSLContext:
     return context
 
 
+class _NotSendingError(Exception):
+    """What stops this email before anything is sent."""
+
+    def __init__(self, outcome: DeliveryOutcome) -> None:
+        super().__init__()
+        self.outcome = outcome
+
+
+def _mail_server(channel: NotificationChannel) -> tuple[str, Any, list[str]]:
+    """The host, port and checked addresses to connect to. Blocks on DNS. Raises ``_NotSendingError``.
+
+    A missing, null or empty mail server is localhost:587, as the channel edit check
+    assumes. An install can allow that; otherwise nobody chose a mail server, and that
+    is what the channel is told, rather than that its destination is refused.
+    """
+    config = channel.config
+    host = config.get("smtp_host") or "localhost"
+    try:
+        if not isinstance(host, str):
+            raise DestinationRefusedError
+        return host, config.get("smtp_port") or 587, allowed_addresses(host)
+    except DestinationRefusedError as exc:
+        if not config.get("smtp_host"):
+            logger.warning("Email channel %s: no mail server is set; not sending", channel.id)
+            raise _NotSendingError(DeliveryOutcome(delivered=False, problem="no_mail_server")) from None
+        logger.warning("Email channel %s: this install doesn't send to its mail server; not sending", channel.id)
+        raise _NotSendingError(refused(exc)) from None
+    except OSError:
+        logger.warning("Email channel %s: its mail server's name didn't resolve; not sending", channel.id)
+        raise _NotSendingError(DeliveryOutcome(delivered=False, problem="unresolved_name")) from None
+
+
 class EmailDispatcher(BaseDispatcher):
     """Sends notifications via SMTP email.
 
     Uses the stdlib *smtplib* in a thread executor so the event loop
     is never blocked.
     """
+
+    async def refusal(self, channel: NotificationChannel) -> DeliveryOutcome | None:
+        try:
+            await asyncio.to_thread(_mail_server, channel)
+        except _NotSendingError as stopped:
+            return stopped.outcome
+        return None
 
     async def dispatch(
         self,
@@ -84,19 +128,18 @@ class EmailDispatcher(BaseDispatcher):
         subject: str,
         body: str,
     ) -> DeliveryOutcome:
+        try:
+            host, port, addresses = _mail_server(channel)
+        except _NotSendingError as stopped:
+            return stopped.outcome
+
         config = channel.config
         msg = MIMEText(body)
         msg["Subject"] = subject
         msg["From"] = config.get("from_address", "agenttel@localhost")
         msg["To"] = recipient
 
-        # A missing, null or empty mail server is localhost:587, as the channel edit check assumes.
-        host = config.get("smtp_host") or "localhost"
-        port = config.get("smtp_port") or 587
         try:
-            if not isinstance(host, str):
-                raise DestinationRefusedError
-            addresses = allowed_addresses(host)
             with PinnedSMTP(host, port, addresses, _SMTP_TIMEOUT_SECONDS) as server:
                 if uses_tls(config):  # as the channel edit check reads it: turning it off is a new destination
                     server.starttls(context=_tls_context(config))
@@ -105,9 +148,6 @@ class EmailDispatcher(BaseDispatcher):
                 server.sendmail(msg["From"], [recipient], msg.as_string())
             logger.info("Email dispatch succeeded for channel %s", channel.id)
             return DeliveryOutcome(delivered=True)
-        except DestinationRefusedError:
-            logger.warning("Email channel %s: this install doesn't send to its mail server; not sending", channel.id)
-            return DeliveryOutcome(delivered=False, problem="not_allowed")
         except Exception as exc:
             logger.error("Email dispatch failed for channel %s: %s", channel.id, exc)
             return DeliveryOutcome(delivered=False, problem="error")

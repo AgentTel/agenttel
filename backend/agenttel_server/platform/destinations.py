@@ -1,7 +1,7 @@
 """Where a notification channel may send: never a private or internal address, unless the install says so.
 
-    saved config ──▶ check_destinations ──▶ 422 destination_not_allowed
-    a send or Test ─▶ check_url / check_host ──▶ problem "not_allowed": nothing is sent
+    saved config ──▶ check_destinations: literal addresses and local names ──▶ 422 destination_not_allowed
+    a send or Test ─▶ check_url / check_host: a name is looked up too; nothing is sent when it is refused
     the connection ─▶ PinnedTransport / PinnedSMTP (email.py): looks the name up, checks every
                       address and connects to a checked one, with Host and SNI kept
 
@@ -12,13 +12,17 @@ connection never asks DNS again after the check. Redirects aren't followed.
 Refused: loopback, private (RFC 1918, fc00::/7), link-local (the cloud metadata
 address too), unspecified, multicast, reserved, CGNAT and everything else that isn't
 globally routable, the same inside IPv6 (``::ffff:10.0.0.1``, 6to4), any way of
-writing them (``2130706433``, ``0x7f.1``, ``0177.0.0.1``, ``127.0.0.1.``), and a name
-that resolves to any of them.
+writing them (``2130706433``, ``0x7f.1``, ``0177.0.0.1``, ``127.0.0.1.``), local names
+(``localhost``, ``*.localhost``, ...), and a name that resolves to any of them.
+
+A save never asks DNS, and a Test says the same for a name refused and a name that
+doesn't resolve (``UNDELIVERABLE_MESSAGE``). Otherwise anyone who can save a channel
+could use the answers to list the names on the install's internal DNS.
 
 ``NOTIFY_ALLOWED_PRIVATE_DESTINATIONS`` lets one install post to its own services: a
 comma-separated list of host names (matched whole, ignoring case; whatever they
-resolve to is allowed) and addresses or CIDRs. A name that doesn't resolve isn't
-refused when saved (it may only be down); the send fails as unreachable.
+resolve to is allowed) and addresses or CIDRs, in any way of writing them. An entry
+that can't be used is a warning at startup (``warn_about_unusable_allowlist``).
 """
 
 from __future__ import annotations
@@ -31,6 +35,7 @@ import re
 import socket
 from collections.abc import Mapping
 from functools import lru_cache
+from time import monotonic
 from typing import Any
 
 import httpx
@@ -48,19 +53,41 @@ logger = logging.getLogger(__name__)
 IpAddress = ipaddress.IPv4Address | ipaddress.IPv6Address
 IpNetwork = ipaddress.IPv4Network | ipaddress.IPv6Network
 
-# What a Test answers for a destination it wouldn't send to.
+# What a Test answers for a destination it wouldn't send to: an address or local name,
+# which the person typed, so the answer tells them nothing new.
 NOT_ALLOWED_MESSAGE = "This destination isn't allowed"
+# For a name refused for what it resolves to, or one that doesn't resolve: the same words.
+UNDELIVERABLE_MESSAGE = "Couldn't deliver to this destination"
 
 _LOOKUP_TIMEOUT_SECONDS = 5.0
+_MIN_CONNECT_SECONDS = 0.1  # however little is left, a connection gets a try
 _URL_KEYS = frozenset({"url", "webhook_url", "endpoint"})
 _HOST_KEYS = frozenset({"host", "smtp_host"})
 # One part of an IPv4 address written as a number: decimal, octal (0177) or hex (0x7f).
 _NUMBER_PART = re.compile(r"0[xX][0-9a-fA-F]*|[0-9]+")
 _ALLOWLIST_HOST = re.compile(r"[a-z0-9._-]+")
+_IPV4_IN_IPV6 = ipaddress.ip_network("::ffff:0:0/96")
+# Longer than any address, with room for leading zeros. Python won't read a decimal over 4300 digits.
+_MAX_NUMBER_PART_LENGTH = 40
+# Names that are this machine wherever they are looked up, so a save can refuse them without asking DNS.
+_LOCAL_NAMES = {
+    "localhost": "127.0.0.1",
+    "localhost.localdomain": "127.0.0.1",
+    "ip6-localhost": "::1",
+    "ip6-loopback": "::1",
+}
 
 
 class DestinationRefusedError(Exception):
-    """This install doesn't send there. Carries no address: it goes no further than the log and a plain sentence."""
+    """This install doesn't send there. Carries no address: it goes no further than the log and a plain sentence.
+
+    ``after_lookup``: refused for what a name resolved to, so the answer mustn't tell it
+    apart from a name that doesn't resolve.
+    """
+
+    def __init__(self, *, after_lookup: bool = False) -> None:
+        super().__init__()
+        self.after_lookup = after_lookup
 
 
 class DestinationNotAllowedError(ChannelConfigError):
@@ -83,19 +110,21 @@ class DestinationNotAllowedError(ChannelConfigError):
 
 def _ipv4_from_numbers(parts: list[str]) -> ipaddress.IPv4Address:
     """``127.1``, ``0x7f.0.0.1``, ``2130706433``: IPv4 as C's inet_aton reads it. Anything else number-shaped is refused."""
-    if len(parts) > 4 or any(_NUMBER_PART.fullmatch(part) is None for part in parts):
+    if len(parts) > 4 or any(
+        len(part) > _MAX_NUMBER_PART_LENGTH or _NUMBER_PART.fullmatch(part) is None for part in parts
+    ):
         raise DestinationRefusedError
     numbers: list[int] = []
     for part in parts:
-        if part[:2].lower() == "0x":
-            numbers.append(int(part[2:] or "0", 16))
-        elif len(part) > 1 and part.startswith("0"):
-            try:
+        try:
+            if part[:2].lower() == "0x":
+                numbers.append(int(part[2:] or "0", 16))
+            elif len(part) > 1 and part.startswith("0"):
                 numbers.append(int(part, 8))
-            except ValueError as exc:
-                raise DestinationRefusedError from exc
-        else:
-            numbers.append(int(part))
+            else:
+                numbers.append(int(part))
+        except ValueError as exc:
+            raise DestinationRefusedError from exc
     last_bytes = 5 - len(numbers)  # the last number fills every byte left
     if any(number > 255 for number in numbers[:-1]) or numbers[-1] >= 256**last_bytes:
         raise DestinationRefusedError
@@ -158,6 +187,31 @@ def _plain_host(host: str) -> str:
 # ---------------------------------------------------------------------------
 
 
+def _allowlist_network(text: str) -> IpNetwork | None:
+    """The network an allowlist entry means, or None when it isn't an address or CIDR. ``ValueError`` when it can't be used.
+
+    A network of IPv4 addresses inside IPv6 is the IPv4 network, as an address is read
+    when it is checked; a wider IPv6 network is refused. A number-shaped host
+    (``127.1``, ``2130706433``) is one address.
+    """
+    try:
+        network = ipaddress.ip_network(text, strict=False)
+    except ValueError:
+        try:
+            literal = _literal_address(_plain_host(text))
+        except DestinationRefusedError as exc:
+            raise ValueError(text) from exc
+        if literal is None:
+            return None
+        network = ipaddress.ip_network(str(literal))
+    if isinstance(network, ipaddress.IPv6Network):
+        if network.network_address.ipv4_mapped is not None:
+            return ipaddress.IPv4Network((network.network_address.ipv4_mapped, network.prefixlen - 96))
+        if network.supernet_of(_IPV4_IN_IPV6):
+            raise ValueError(text)  # those addresses are read as IPv4, so this doesn't mean what it says
+    return network
+
+
 @lru_cache(maxsize=8)
 def _parse_allowlist(raw: str) -> tuple[frozenset[str], tuple[IpNetwork, ...]]:
     hosts: set[str] = set()
@@ -167,15 +221,23 @@ def _parse_allowlist(raw: str) -> tuple[frozenset[str], tuple[IpNetwork, ...]]:
         if not text:
             continue
         try:
-            networks.append(ipaddress.ip_network(text, strict=False))
-            continue
+            network = _allowlist_network(text)
+            if network is not None:
+                networks.append(network)
+            elif _ALLOWLIST_HOST.fullmatch(text) is not None:
+                hosts.add(text)
+            else:
+                raise ValueError(text)
         except ValueError:
-            pass
-        if _ALLOWLIST_HOST.fullmatch(text) is None:
-            logger.warning("NOTIFY_ALLOWED_PRIVATE_DESTINATIONS: ignoring %r: not a host name, address or CIDR", text)
-            continue
-        hosts.add(text)
+            logger.warning(
+                "NOTIFY_ALLOWED_PRIVATE_DESTINATIONS: ignoring %r: not a host name, address or CIDR", entry.strip(),
+            )
     return frozenset(hosts), tuple(networks)
+
+
+def warn_about_unusable_allowlist() -> None:
+    """Called at startup: an entry that can't be used fails closed, and the log is the only place that says so."""
+    _parse_allowlist(settings.notify_allowed_private_destinations)
 
 
 def _install_allows(address: IpAddress, networks: tuple[IpNetwork, ...]) -> bool:
@@ -198,6 +260,26 @@ def _lookup(host: str) -> list[str]:
     return list(dict.fromkeys(str(info[4][0]) for info in infos))
 
 
+def _known_addresses(name: str) -> list[str] | None:
+    """What ``name`` is without asking DNS: the address it is written as, or a local name's. None for any other name.
+
+    Raises ``DestinationRefusedError`` when that is internal and this install hasn't allowed it.
+    """
+    literal = _literal_address(name)
+    if literal is not None:
+        known = literal
+    else:
+        # RFC 6761: never a question for DNS, and always loopback.
+        local = _LOCAL_NAMES.get(name) or ("127.0.0.1" if name.endswith(".localhost") else None)
+        if local is None:
+            return None
+        known = ipaddress.ip_address(local)
+    allowed_hosts, allowed_networks = _parse_allowlist(settings.notify_allowed_private_destinations)
+    if name not in allowed_hosts and _is_internal(known) and not _install_allows(known, allowed_networks):
+        raise DestinationRefusedError
+    return [str(known)]
+
+
 def allowed_addresses(host: str) -> list[str]:
     """The addresses to connect to for ``host``. Blocks on DNS: for a worker thread.
 
@@ -207,25 +289,22 @@ def allowed_addresses(host: str) -> list[str]:
     address is refused.
     """
     name = _plain_host(host)
-    allowed_hosts, allowed_networks = _parse_allowlist(settings.notify_allowed_private_destinations)
-    literal = _literal_address(name)
-    if literal is not None:
-        if _is_internal(literal) and not _install_allows(literal, allowed_networks):
-            raise DestinationRefusedError
-        return [str(literal)]
-    # RFC 6761: never a question for DNS, and always loopback.
-    addresses = ["127.0.0.1"] if name == "localhost" or name.endswith(".localhost") else _lookup(name)
+    known = _known_addresses(name)
+    if known is not None:
+        return known
+    addresses = _lookup(name)
     if not addresses:
         raise OSError(f"no address for {name}")
+    allowed_hosts, allowed_networks = _parse_allowlist(settings.notify_allowed_private_destinations)
     if name in allowed_hosts:
         return addresses
     for text in addresses:
         try:
             address = ipaddress.ip_address(text)
         except ValueError as exc:
-            raise DestinationRefusedError from exc
+            raise DestinationRefusedError(after_lookup=True) from exc
         if _is_internal(address) and not _install_allows(address, allowed_networks):
-            raise DestinationRefusedError
+            raise DestinationRefusedError(after_lookup=True)
     return addresses
 
 
@@ -246,7 +325,7 @@ def _url_host(url: object) -> str:
         raise DestinationRefusedError
     try:
         parsed = httpx.URL(url)
-    except (httpx.InvalidURL, TypeError) as exc:
+    except (httpx.InvalidURL, TypeError, UnicodeError) as exc:
         raise DestinationRefusedError from exc
     if parsed.scheme not in ("http", "https") or not parsed.raw_host:
         raise DestinationRefusedError
@@ -254,11 +333,10 @@ def _url_host(url: object) -> str:
 
 
 async def check_host(host: object) -> None:
-    """Raises ``DestinationRefusedError`` for a host this install doesn't send to. One that doesn't resolve passes."""
+    """Before a send: ``DestinationRefusedError`` for a host this install doesn't send to, ``OSError`` for one that doesn't resolve."""
     if not isinstance(host, str):
         raise DestinationRefusedError
-    with contextlib.suppress(OSError):
-        await _allowed_addresses(host)
+    await _allowed_addresses(host)
 
 
 async def check_url(url: object) -> None:
@@ -266,12 +344,21 @@ async def check_url(url: object) -> None:
     await check_host(_url_host(url))
 
 
-async def check_destinations(config: Mapping[str, Any], channel_type: str | None = None) -> None:
+def _check_saved_host(host: object) -> None:
+    """A save's check: the address or local name itself. A name goes untouched, and no DNS question is asked."""
+    if not isinstance(host, str):
+        raise DestinationRefusedError
+    _known_addresses(_plain_host(host))
+
+
+def check_destinations(config: Mapping[str, Any], channel_type: str | None = None) -> None:
     """Raises ``DestinationNotAllowedError``, naming the field, when a config about to be saved sends somewhere refused.
 
     Checks the keys ``channel_type``'s dispatcher sends to (any destination name
-    for another type) that are given. A missing mail server isn't checked here:
-    it is the dispatcher's default, localhost:587, and the send checks that.
+    for another type) that are given. Only addresses and local names: a name is
+    looked up at send, never here, since the answer would say which internal names
+    exist. A missing mail server isn't checked either: it is the dispatcher's
+    default, localhost:587, and the send checks that.
     """
     destinations = DISPATCHER_DESTINATIONS.get(channel_type or "", DESTINATION_KEYS)
     for key, value in readable_config(dict(config), channel_type).items():
@@ -280,9 +367,9 @@ async def check_destinations(config: Mapping[str, Any], channel_type: str | None
             continue
         try:
             if name in _URL_KEYS:
-                await check_url(value)
+                _check_saved_host(_url_host(value))
             elif name in _HOST_KEYS:
-                await check_host(value)
+                _check_saved_host(value)
         except DestinationRefusedError as exc:
             raise DestinationNotAllowedError(key) from exc
 
@@ -297,7 +384,9 @@ class PinnedTransport(httpx.AsyncBaseTransport):
 
     Looks the name up itself, so what is checked is what is connected to. The
     request's Host header was set from the URL when it was built, and
-    ``sni_hostname`` is what TLS sends and checks the certificate against.
+    ``sni_hostname`` is what TLS sends and checks the certificate against. The next
+    address is tried when one can't be connected to, each with a share of the
+    client's connect limit, so all of them together stay within it.
     """
 
     def __init__(self, inner: httpx.AsyncBaseTransport | None = None) -> None:
@@ -305,17 +394,25 @@ class PinnedTransport(httpx.AsyncBaseTransport):
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         host = request.url.raw_host.decode("ascii")
+        started = monotonic()
         try:
             addresses = await _allowed_addresses(host)
         except OSError as exc:
             raise httpx.ConnectError("The name didn't resolve", request=request) from exc
+        timeouts = request.extensions.get("timeout") or {}
+        limit = timeouts.get("connect")
         request.extensions = {**request.extensions, "sni_hostname": host}
-        last_error: httpx.ConnectError | None = None
-        for address in addresses:
+        last_error: httpx.TransportError | None = None
+        for position, address in enumerate(addresses):
+            if limit is not None:
+                left = limit - (monotonic() - started)
+                request.extensions["timeout"] = {
+                    **timeouts, "connect": max(left, _MIN_CONNECT_SECONDS) / (len(addresses) - position),
+                }
             request.url = request.url.copy_with(host=address)
             try:
                 return await self._inner.handle_async_request(request)
-            except httpx.ConnectError as exc:  # no route to this address family: try the next address
+            except (httpx.ConnectError, httpx.ConnectTimeout) as exc:  # no route, or dropped: try the next address
                 last_error = exc
         assert last_error is not None  # noqa: S101 - addresses is never empty
         raise last_error

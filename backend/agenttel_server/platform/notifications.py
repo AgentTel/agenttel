@@ -16,13 +16,15 @@ from agenttel_server.models.notification import (
     NotificationRecord,
 )
 from agenttel_server.platform.channel_secrets import mask_config, readable_config, shown_host
-from agenttel_server.platform.destinations import NOT_ALLOWED_MESSAGE
+from agenttel_server.platform.destinations import NOT_ALLOWED_MESSAGE, UNDELIVERABLE_MESSAGE
 from agenttel_server.platform.dispatchers.base import DeliveryOutcome
 from agenttel_server.platform.dispatchers.email import EmailDispatcher
 from agenttel_server.platform.dispatchers.slack import SlackDispatcher
 from agenttel_server.platform.dispatchers.webhook import WebhookDispatcher
 
 logger = logging.getLogger(__name__)
+
+NO_MAIL_SERVER_MESSAGE = "No mail server is set for this channel"
 
 
 class NotificationService:
@@ -69,17 +71,16 @@ class NotificationService:
         ]
 
         status = "sent"
+        error: str | None = None
 
         if matched:
             # Dispatch through every matching enabled channel.
             # If *any* channel dispatch fails, mark the overall record as failed.
-            all_ok = True
             for ch in matched:
-                ok = await self._dispatch(ch, recipient, subject, body)
-                if not ok:
-                    all_ok = False
-            if not all_ok:
-                status = "failed"
+                outcome = await self._dispatch(ch, recipient, subject, body)
+                if not outcome.delivered:
+                    status = "failed"
+                    error = error or describe_test(ch, outcome)
         elif channel_type != "in_app":
             logger.info("No enabled '%s' channel configured; delivering in the app", channel_type)
             channel_type = "in_app"
@@ -91,6 +92,7 @@ class NotificationService:
             subject=subject,
             body=body,
             status=status,
+            error=error,
             event_type=event_type,
             severity=severity,
             link=link,
@@ -126,27 +128,34 @@ class NotificationService:
         )
         return ChannelTestResult(delivered=outcome.delivered, message=describe_test(channel, outcome))
 
+    async def refusal(self, channel: NotificationChannel) -> str | None:
+        """What would stop a delivery through this channel before anything is sent, in plain words, or None. Sends nothing."""
+        if channel.channel_type == "in_app":
+            return None
+        dispatcher = self._dispatchers.get(channel.channel_type)
+        if dispatcher is None:
+            return f"AgentTel can't send to {channel.channel_type} channels"
+        outcome = await dispatcher.refusal(channel)
+        return None if outcome is None else describe_test(channel, outcome)
+
     async def _dispatch(
         self,
         channel: NotificationChannel,
         recipient: str,
         subject: str,
         body: str,
-    ) -> bool:
-        """Dispatch a notification through a specific channel.
-
-        Returns True on success, False on failure.
-        """
+    ) -> DeliveryOutcome:
+        """Dispatch a notification through a specific channel, and say what happened."""
         if channel.channel_type == "in_app":
             # in_app is handled by persisting the record — nothing extra needed
-            return True
+            return DeliveryOutcome(delivered=True)
 
         dispatcher = self._dispatchers.get(channel.channel_type)
         if not dispatcher:
             logger.warning("Unknown channel type: %s", channel.channel_type)
-            return False
+            return DeliveryOutcome(delivered=False, problem="error")
 
-        return await dispatcher.dispatch_with_retry(channel, recipient, subject, body)
+        return await dispatcher.deliver_with_retry(channel, recipient, subject, body)
 
 
 @dataclass(frozen=True)
@@ -208,6 +217,10 @@ def describe_test(channel: NotificationChannel, outcome: DeliveryOutcome) -> str
     """One sentence on a test delivery, e.g. "Delivered to #reliability"."""
     if outcome.problem == "not_allowed":  # never probed: no detail about the destination
         return NOT_ALLOWED_MESSAGE
+    if outcome.problem in ("refused_name", "unresolved_name"):  # the same words: see destinations.py
+        return UNDELIVERABLE_MESSAGE
+    if outcome.problem == "no_mail_server":
+        return NO_MAIL_SERVER_MESSAGE
     target = _target_name(channel)
     if outcome.delivered:
         return f"Delivered to {target}"

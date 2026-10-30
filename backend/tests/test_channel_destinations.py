@@ -1,7 +1,8 @@
 """A channel never sends to a private or internal address, however it is written or resolved.
 
-    saved config ──▶ 422 destination_not_allowed, naming the field
-    a send or Test ─▶ "This destination isn't allowed": nothing is sent, not even a probe
+    saved config ──▶ 422 destination_not_allowed for an address or local name, naming the field; no DNS
+    a send or Test ─▶ nothing is sent, not even a probe: "This destination isn't allowed" for an address or
+                      local name, "Couldn't deliver to this destination" for a name refused or not resolved
     the connection ─▶ looks the name up, checks every address, connects to a checked one
                       with Host and TLS name kept; a redirect is a failed delivery
     STARTTLS ───────▶ checks the certificate and name, unless verify_ssl is explicitly false
@@ -14,11 +15,13 @@ from __future__ import annotations
 import asyncio
 import datetime as dt
 import ipaddress
+import json
+import logging
 import socket
 import ssl
 import threading
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
@@ -41,6 +44,7 @@ from agenttel_server.platform.destinations import (
     PinnedTransport,
     allowed_addresses,
 )
+from agenttel_server.platform.dispatchers import base as dispatchers_base
 from agenttel_server.platform.dispatchers import email as email_module
 from agenttel_server.platform.dispatchers.email import EmailDispatcher
 from agenttel_server.platform.dispatchers.slack import SlackDispatcher
@@ -51,6 +55,8 @@ CHANNEL_APIS = ("/api/notifications/channels", "/api/notification-channels")
 PUBLIC = "93.184.216.34"
 PUBLIC_V6 = "2606:2800:220:1:248:1893:25c8:1946"
 NOT_ALLOWED = "This destination isn't allowed"
+UNDELIVERABLE = "Couldn't deliver to this destination"
+NO_MAIL_SERVER = "No mail server is set for this channel"
 
 INTERNAL_HOSTS = [
     # loopback, written every way
@@ -143,6 +149,23 @@ def test_a_name_that_doesnt_resolve_isnt_a_refusal(answers):
         allowed_addresses("nothing.example.com")
 
 
+@pytest.mark.parametrize("host", ["1" * 4301, "1." + "9" * 4400, "0" + "7" * 5000, "0x" + "f" * 5000, "1.1.1." + "1" * 41])
+def test_a_number_too_long_to_be_an_address_is_refused(host):
+    with pytest.raises(DestinationRefusedError):
+        allowed_addresses(host)
+
+
+def test_a_refusal_says_whether_dns_was_asked(answers):
+    answers["redis"] = ["172.18.0.5"]
+    with pytest.raises(DestinationRefusedError) as named:
+        allowed_addresses("redis")
+    assert named.value.after_lookup is True
+    for host in ("10.0.0.1", "localhost", "256.1.1.1"):
+        with pytest.raises(DestinationRefusedError) as written:
+            allowed_addresses(host)
+        assert written.value.after_lookup is False
+
+
 # ---------------------------------------------------------------------------
 # NOTIFY_ALLOWED_PRIVATE_DESTINATIONS
 # ---------------------------------------------------------------------------
@@ -188,8 +211,64 @@ def test_an_entry_that_means_nothing_allows_nothing(allow, bad):
     assert allowed_addresses("192.168.0.1") == ["192.168.0.1"]
 
 
+@pytest.mark.parametrize(("entry", "allowed", "still_refused"), [
+    ("::ffff:10.0.0.0/104", ["10.0.0.1", "[::ffff:10.0.0.1]", "10.255.255.255"], ["172.16.0.1", "[fd12::1]"]),
+    ("::ffff:10.0.0.7", ["10.0.0.7", "[::ffff:10.0.0.7]"], ["10.0.0.8"]),
+    ("127.1", ["127.1", "127.0.0.1", "0x7f.1"], ["127.0.0.2"]),
+    ("2130706433", ["2130706433", "127.0.0.1"], ["127.0.0.2"]),
+    ("0x7f.1", ["127.0.0.1"], ["127.0.0.2"]),
+    ("0177.0.0.1", ["127.0.0.1"], ["127.0.0.2"]),
+    ("[fd12::1]", ["[fd12::1]"], ["[fd12::2]"]),
+])
+def test_an_allowlist_entry_is_read_as_the_address_it_is(allow, entry, allowed, still_refused):
+    allow(entry)
+    for host in allowed:
+        assert allowed_addresses(host), host
+    for host in still_refused:
+        with pytest.raises(DestinationRefusedError):
+            allowed_addresses(host)
+
+
+@pytest.mark.parametrize("entry", [
+    "::ffff:0:0/90", "::/0",  # wider than the IPv4 addresses inside IPv6, which are read as IPv4
+    "*.internal", "hook.internal:8080", "10.0.0.0/33", "256.1.1.1", "1.2.3.4.5", "foo.0x7f", "http://relay.example",
+])
+def test_an_unusable_allowlist_entry_logs_a_warning_at_startup(allow, entry, caplog):
+    """A wrong entry fails closed, and would otherwise leave the operator guessing."""
+    allow(f"{entry},192.168.0.0/16")
+    destinations._parse_allowlist.cache_clear()
+
+    class StopError(Exception):
+        pass
+
+    from agenttel_server import main
+
+    with (
+        caplog.at_level(logging.WARNING, logger=destinations.logger.name),
+        patch.object(main.redis_client, "initialize", AsyncMock(side_effect=StopError)),
+        pytest.raises(StopError),
+    ):
+        asyncio.run(_start(main))
+
+    assert any(entry in r.getMessage() and "NOTIFY_ALLOWED_PRIVATE_DESTINATIONS" in r.getMessage() for r in caplog.records)
+
+
+async def _start(main) -> None:
+    async with main.lifespan(main.app):
+        raise AssertionError("startup went on")
+
+
+@pytest.mark.parametrize("entry", ["10.0.0.0/8", "::ffff:10.0.0.0/104", "127.1", "2130706433", "mail.corp.example", "fd00::/8"])
+def test_a_usable_allowlist_entry_logs_nothing(allow, entry, caplog):
+    allow(entry)
+    destinations._parse_allowlist.cache_clear()
+    with caplog.at_level(logging.WARNING, logger=destinations.logger.name):
+        destinations.warn_about_unusable_allowlist()
+    assert caplog.records == []
+
+
 # ---------------------------------------------------------------------------
-# Refused when saved, on both channel APIs
+# Refused when saved, on both channel APIs: addresses and local names, never a DNS question
 # ---------------------------------------------------------------------------
 
 
@@ -254,6 +333,17 @@ def _assert_refused(resp: httpx.Response, field: str, *absent: str) -> None:
     ("email", {"smtp_host": "127.0.0.1"}, "smtp_host"),
     ("email", {"smtp_host": "localhost"}, "smtp_host"),
     ("email", {"smtp_host": "192.168.1.10", "smtp_port": 25}, "smtp_host"),
+    # Numbers too long to be an address, and any way of overflowing the parser.
+    ("webhook", {"url": "http://" + "1" * 4301 + "/"}, "url"),
+    ("webhook", {"url": "http://0" + "7" * 5000 + "/"}, "url"),
+    ("webhook", {"url": "http://0x" + "f" * 5000 + "/"}, "url"),
+    ("email", {"smtp_host": "9" * 5000}, "smtp_host"),
+    ("slack", {"webhook_url": "http://1." + "9" * 4400 + "/"}, "webhook_url"),
+    # Local names: no DNS is asked, and a name's answer isn't what refuses them.
+    ("webhook", {"url": "http://localhost.localdomain/in"}, "url"),
+    ("webhook", {"url": "http://ip6-localhost/in"}, "url"),
+    ("webhook", {"url": "http://ip6-loopback/in"}, "url"),
+    ("webhook", {"url": "http://anything.localhost/in"}, "url"),
 ])
 async def test_a_new_channel_cant_save_an_internal_destination(client, api, channel_type, config, field):
     before = await client.get(api)
@@ -262,9 +352,23 @@ async def test_a_new_channel_cant_save_an_internal_destination(client, api, chan
 
 
 @pytest.mark.parametrize("api", CHANNEL_APIS)
-async def test_a_name_resolving_to_an_internal_address_cant_be_saved(client, api, answers):
+@pytest.mark.parametrize(("channel_type", "config"), [
+    ("webhook", {"url": "http://redis:6379/"}),
+    ("webhook", {"url": "http://nope:6379/"}),
+    ("slack", {"webhook_url": "https://rebind.example.com/in"}),
+    ("email", {"smtp_host": "mail.internal"}),
+])
+async def test_saving_a_name_asks_no_dns_question(client, api, monkeypatch, channel_type, config):
+    """What a name resolves to isn't an answer a save can give: any tenant admin could list internal names."""
+    monkeypatch.setattr(destinations, "_lookup", MagicMock(side_effect=AssertionError("a save asked DNS")))
+    await _saved_channel(client, api, channel_type, config)
+    destinations._lookup.assert_not_called()
+
+
+@pytest.mark.parametrize("api", CHANNEL_APIS)
+async def test_a_name_saved_public_that_resolves_internal_is_refused_at_send(client, api, answers):
     answers["rebind.example.com"] = [PUBLIC, "10.0.0.7"]
-    _assert_refused(await _post(client, api, "webhook", {"url": "https://rebind.example.com/in"}), "url", "10.0.0.7")
+    await _saved_channel(client, api, "webhook", {"url": "https://rebind.example.com/in"})
 
 
 @pytest.mark.parametrize("api", CHANNEL_APIS)
@@ -290,20 +394,8 @@ async def test_an_edit_of_another_key_on_an_older_internal_channel_is_refused(cl
 async def test_a_public_destination_and_one_that_doesnt_resolve_are_saved(client, api, answers):
     answers["hooks.example.com"] = [PUBLIC]
     await _saved_channel(client, api, "webhook", {"url": "https://hooks.example.com/in"})
-    await _saved_channel(client, api, "webhook", {"url": "https://not-yet.example.com/in"})  # checked again at send
+    await _saved_channel(client, api, "webhook", {"url": "https://not-yet.example.com/in"})  # checked at send
     await _saved_channel(client, api, "email", {"smtp_host": "hooks.example.com"})
-
-
-@pytest.mark.parametrize("api", CHANNEL_APIS)
-async def test_a_slow_answer_from_dns_doesnt_hold_a_save_back(client, api, monkeypatch):
-    monkeypatch.setattr(destinations, "_LOOKUP_TIMEOUT_SECONDS", 0.01)
-
-    def slow(host: str) -> list[str]:
-        threading.Event().wait(0.2)
-        return ["10.0.0.1"]
-
-    monkeypatch.setattr(destinations, "_lookup", slow)
-    await _saved_channel(client, api, "webhook", {"url": "https://slow.example.com/in"})
 
 
 @pytest.mark.parametrize("api", CHANNEL_APIS)
@@ -317,6 +409,51 @@ async def test_the_install_allowlist_lets_a_channel_save_an_internal_destination
 async def test_an_email_channel_without_a_mail_server_saves_and_is_checked_at_send(client, api):
     """Nothing was picked: localhost:587 is the dispatcher's default. The send refuses it (below)."""
     await _saved_channel(client, api, "email", {"address": "ops@example.com"})
+
+
+@pytest.mark.parametrize("api", CHANNEL_APIS)
+@pytest.mark.parametrize("config", [
+    {"url": "http://\ud800.example.com/"},
+    {"url": "https://example.com/\ud800"},
+    {"\ud800": "x"},
+    {"nested": {"deep": ["\udfff"]}},
+])
+async def test_a_config_with_a_broken_character_is_a_422_on_create_and_edit(client, api, config):
+    """JSON can carry half a surrogate pair, and no text can be stored or answered with one."""
+    name = ', "name": "a channel"' if api == CHANNEL_APIS[1] else ""
+    raw = json.dumps(config).encode()
+    created = await client.post(
+        api, content=b'{"channel_type": "webhook", "config": ' + raw + name.encode() + b"}",
+        headers={"Content-Type": "application/json"},
+    )
+    assert created.status_code == 422, created.text
+    assert (created.json()["error"]["code"], created.json()["error"]["field"]) == ("invalid_config", "config")
+
+    channel_id = await _saved_channel(client, api, "webhook", {"url": "https://hooks.example.com/in"})
+    edited = await client.patch(
+        f"{api}/{channel_id}", content=b'{"config": ' + raw + b"}", headers={"Content-Type": "application/json"},
+    )
+    assert edited.status_code == 422, edited.text
+    assert edited.json()["error"]["code"] == "invalid_config"
+    assert await _stored_config(api, channel_id) == {"url": "https://hooks.example.com/in"}
+
+
+@pytest.mark.parametrize(("api", "body"), [
+    (CHANNEL_APIS[1], b'{"name": "\\ud800", "channel_type": "webhook", "config": {}}'),
+    (CHANNEL_APIS[0], b'{"channel_type": "\\ud800", "config": {}}'),
+])
+async def test_a_broken_character_in_the_name_or_type_is_a_422_too(client, api, body):
+    resp = await client.post(api, content=body, headers={"Content-Type": "application/json"})
+    assert (resp.status_code, resp.json()["error"]["code"]) == (422, "invalid_config"), resp.text
+
+
+async def test_a_broken_character_in_a_new_name_is_a_422(client):
+    api = CHANNEL_APIS[1]
+    channel_id = await _saved_channel(client, api, "webhook", {"url": "https://hooks.example.com/in"})
+    resp = await client.patch(
+        f"{api}/{channel_id}", content=b'{"name": "\\ud800"}', headers={"Content-Type": "application/json"},
+    )
+    assert (resp.status_code, resp.json()["error"]["code"]) == (422, "invalid_config"), resp.text
 
 
 # ---------------------------------------------------------------------------
@@ -341,20 +478,203 @@ async def test_http_dispatchers_send_nothing_to_a_refused_destination(dispatcher
     assert (outcome.delivered, outcome.problem, outcome.status_code) == (False, "not_allowed", None)
 
 
-@pytest.mark.parametrize("config", [
-    {"smtp_host": "127.0.0.1"},
-    {"smtp_host": "0x7f.1"},
-    {"smtp_host": "metadata.example.com"},
-    {},  # the default, localhost
-    {"smtp_host": None},
-    {"smtp_port": 6379},
-    {"smtp_host": 7},
+@pytest.mark.parametrize(("config", "problem"), [
+    ({"smtp_host": "127.0.0.1"}, "not_allowed"),
+    ({"smtp_host": "0x7f.1"}, "not_allowed"),
+    ({"smtp_host": 7}, "not_allowed"),
+    ({"smtp_host": "metadata.example.com"}, "refused_name"),
+    ({"smtp_host": "gone.example.com"}, "unresolved_name"),
 ])
-async def test_the_email_dispatcher_sends_nothing_to_a_refused_mail_server(config, answers):
+async def test_the_email_dispatcher_sends_nothing_to_a_refused_mail_server(config, problem, answers):
     answers["metadata.example.com"] = ["169.254.169.254"]
     with patch.object(email_module, "PinnedSMTP", side_effect=AssertionError("connected")):
         outcome = await EmailDispatcher().deliver(_channel("email", {"use_tls": False, **config}), "a@b.c", "S", "B")
-    assert (outcome.delivered, outcome.problem) == (False, "not_allowed")
+    assert (outcome.delivered, outcome.problem) == (False, problem)
+
+
+NO_SERVER = [{}, {"smtp_host": None}, {"smtp_host": ""}, {"smtp_port": 6379}]
+
+
+@pytest.mark.parametrize("config", NO_SERVER)
+async def test_email_with_no_mail_server_says_so_and_tries_nothing(config):
+    with patch.object(email_module, "PinnedSMTP", side_effect=AssertionError("connected")):
+        outcome = await EmailDispatcher().deliver(_channel("email", {"use_tls": False, **config}), "a@b.c", "S", "B")
+    assert (outcome.delivered, outcome.problem) == (False, "no_mail_server")
+
+
+@pytest.mark.parametrize("allowlist", ["localhost", "127.0.0.0/8"])
+async def test_email_with_no_mail_server_uses_localhost_when_the_install_allows_it(allow, allowlist):
+    allow(allowlist)
+    smtp = MagicMock()
+    with patch.object(email_module, "PinnedSMTP", smtp):
+        outcome = await EmailDispatcher().deliver(_channel("email", {"use_tls": False}), "a@b.c", "S", "B")
+    assert outcome.delivered
+    assert smtp.call_args.args[:2] == ("localhost", 587)
+
+
+async def test_a_core_test_of_email_with_no_mail_server_answers_plainly(client):
+    api = CHANNEL_APIS[0]
+    channel_id = await _saved_channel(client, api, "email", {"address": "a@example.com"})
+    with patch.object(email_module, "PinnedSMTP", side_effect=AssertionError("connected")):
+        resp = await client.post(f"{api}/{channel_id}/test")
+    assert resp.json()["data"] == {"delivered": False, "message": NO_MAIL_SERVER, "channel_id": channel_id}
+    assert (await client.get(f"{api}/{channel_id}")).json()["data"]["last_test_status"] == "failed"
+
+
+# -- A refused name and one that doesn't resolve look the same ---------------
+
+
+@pytest.mark.parametrize("api", CHANNEL_APIS)
+@pytest.mark.parametrize(("channel_type", "key"), [("webhook", "url"), ("slack", "webhook_url")])
+async def test_a_test_says_the_same_for_a_refused_name_and_an_unresolved_one(client, api, answers, channel_type, key):
+    """Otherwise any tenant admin could list internal service names."""
+    answers["redis"] = ["172.18.0.5"]
+    refused = await _saved_channel(client, api, channel_type, {key: "http://redis:6379/"})
+    unresolved = await _saved_channel(client, api, channel_type, {key: "http://nope:6379/"})
+
+    with _no_connection():
+        answer_refused = await client.post(f"{api}/{refused}/test")
+        answer_unresolved = await client.post(f"{api}/{unresolved}/test")
+
+    assert answer_refused.status_code == answer_unresolved.status_code == 200
+    one, other = answer_refused.json()["data"], answer_unresolved.json()["data"]
+    one.pop("channel_id", None), other.pop("channel_id", None), one.pop("tested_at", None), other.pop("tested_at", None)
+    assert one == other
+    assert one["message"] == UNDELIVERABLE
+
+
+async def test_the_email_test_says_the_same_for_a_refused_name_and_an_unresolved_one(client, answers):
+    api = CHANNEL_APIS[0]
+    answers["mail.internal"] = ["10.0.0.25"]
+    refused = await _saved_channel(client, api, "email", {"smtp_host": "mail.internal"})
+    unresolved = await _saved_channel(client, api, "email", {"smtp_host": "nope.internal"})
+    with patch.object(email_module, "PinnedSMTP", side_effect=AssertionError("connected")):
+        for channel_id in (refused, unresolved):
+            resp = await client.post(f"{api}/{channel_id}/test")
+            assert resp.json()["data"] == {"delivered": False, "message": UNDELIVERABLE, "channel_id": channel_id}
+
+
+async def test_neither_builds_a_client_or_asks_dns_twice(answers, monkeypatch):
+    """The two paths do the same work, so a Test's time doesn't tell them apart beyond DNS itself."""
+    answers["redis"] = ["172.18.0.5"]
+    lookups: list[str] = []
+    real = destinations._lookup
+
+    def counting(host: str) -> list[str]:
+        lookups.append(host)
+        return real(host)
+
+    monkeypatch.setattr(destinations, "_lookup", counting)
+    with _no_connection():
+        one = await WebhookDispatcher().deliver(_channel("webhook", {"url": "http://redis/"}), "r", "S", "B")
+        other = await WebhookDispatcher().deliver(_channel("webhook", {"url": "http://nope/"}), "r", "S", "B")
+    assert (one.problem, other.problem) == ("refused_name", "unresolved_name")
+    assert lookups == ["redis", "nope"]
+
+
+async def test_a_literal_address_still_gets_the_plain_refusal(client):
+    """It was typed: nothing about DNS can be learnt from the answer."""
+    api = CHANNEL_APIS[0]
+    channel_id = await _saved_channel(client, api, "webhook", {"url": "https://hooks.example.com/in"})
+    await _store_as_is(api, channel_id, {"url": "http://10.0.0.1/in"})
+    assert (await client.post(f"{api}/{channel_id}/test")).json()["data"]["message"] == NOT_ALLOWED
+
+
+# -- A refused destination isn't retried --------------------------------------
+
+
+@pytest.fixture
+def no_wait(monkeypatch):
+    sleep = AsyncMock()
+    monkeypatch.setattr(dispatchers_base.asyncio, "sleep", sleep)
+    return sleep
+
+
+@pytest.mark.parametrize(("channel_type", "config"), [
+    ("webhook", {"url": "http://10.0.0.1/in"}),
+    ("webhook", {"url": "http://redis/in"}),
+    ("slack", {"webhook_url": "http://169.254.169.254/in"}),
+    ("slack", {"webhook_url": "http://redis/in"}),
+    ("email", {"smtp_host": "10.0.0.1"}),
+    ("email", {"smtp_host": "redis"}),
+    ("email", {}),
+])
+async def test_a_refused_destination_stops_at_once(answers, no_wait, channel_type, config):
+    answers["redis"] = ["172.18.0.5"]
+    channel = _channel(channel_type, config)
+    dispatcher = notification_service._dispatchers[channel_type]
+    with _no_connection(), patch.object(dispatcher, "deliver", wraps=dispatcher.deliver) as deliver:
+        assert await dispatcher.dispatch_with_retry(channel, "r", "S", "B") is False
+    assert deliver.await_count == 1
+    no_wait.assert_not_awaited()
+
+
+async def test_a_name_that_doesnt_resolve_is_still_retried(answers, no_wait):
+    """DNS can be down for a moment; a refusal stays one."""
+    dispatcher = WebhookDispatcher()
+    with _no_connection():
+        assert await dispatcher.dispatch_with_retry(_channel("webhook", {"url": "http://nope/"}), "r", "S", "B") is False
+    assert no_wait.await_count == 2
+
+
+async def test_a_real_send_records_no_mail_server_and_doesnt_retry(client, no_wait):
+    await storage.save_channel(_channel("email", {"address": "a@example.com"}).model_copy(update={"id": f"c-{id(no_wait)}"}))
+    with patch.object(email_module, "PinnedSMTP", side_effect=AssertionError("connected")):
+        record = await notification_service.send("email", "ops@example.com", "S", "B")
+    assert (record.status, record.error) == ("failed", NO_MAIL_SERVER)
+    no_wait.assert_not_awaited()
+
+
+async def test_a_real_send_records_a_refused_destination_and_doesnt_retry(client, no_wait):
+    await storage.save_channel(_channel("webhook", {"url": "http://10.0.0.1/in"}).model_copy(update={"id": f"c-{id(no_wait)}"}))
+    with _no_connection():
+        record = await notification_service.send("webhook", "ops", "S", "B")
+    assert (record.status, record.error) == ("failed", NOT_ALLOWED)
+    no_wait.assert_not_awaited()
+
+
+# -- The in-memory API's Test sends nothing, and says so ---------------------
+
+
+@pytest.mark.parametrize(("channel_type", "config"), [
+    ("webhook", {"url": "https://hooks.example.com/in"}),
+    ("slack", {"webhook_url": "https://hooks.example.com/in"}),
+    ("email", {"smtp_host": "mail.example.com"}),
+])
+async def test_the_other_apis_test_says_it_sent_nothing(client, channel_type, config):
+    api = CHANNEL_APIS[1]
+    channel_id = await _saved_channel(client, api, channel_type, config)
+    with _no_connection(), patch.object(email_module, "PinnedSMTP", side_effect=AssertionError("connected")):
+        resp = await client.post(f"{api}/{channel_id}/test")
+    data = resp.json()["data"]
+    assert data["status"] == "not_sent"
+    assert data["message"] == "This Test sends nothing: it only checks that the destination is allowed"
+    assert "latency_ms" not in data
+    assert (await client.get(f"{api}/{channel_id}")).json()["data"]["last_test_status"] == "not_sent"
+
+
+@pytest.mark.parametrize(("channel_type", "config", "stored", "message"), [
+    ("email", {"address": "a@example.com"}, None, NO_MAIL_SERVER),
+    ("webhook", {"url": "http://redis/in"}, None, UNDELIVERABLE),
+    ("webhook", {"url": "http://nope/in"}, None, UNDELIVERABLE),
+    ("webhook", {"url": "https://hooks.example.com/in"}, {"url": "http://10.0.0.1/in"}, NOT_ALLOWED),
+    ("webhook", {"url": "https://hooks.example.com/in"}, {}, "This channel has no webhook URL saved"),
+    ("slack", {"webhook_url": "https://hooks.example.com/in"}, {"webhook_url": "http://127.0.0.1/in"}, NOT_ALLOWED),
+    ("pagerduty", {"key": "abc"}, None, "AgentTel can't send to pagerduty channels"),
+])
+async def test_the_other_apis_test_refuses_what_the_real_path_refuses(client, answers, channel_type, config, stored, message):
+    api = CHANNEL_APIS[1]
+    answers["hooks.example.com"] = [PUBLIC]
+    answers["redis"] = ["172.18.0.5"]
+    channel_id = await _saved_channel(client, api, channel_type, config)
+    if stored is not None:
+        await _store_as_is(api, channel_id, stored)
+    with _no_connection(), patch.object(email_module, "PinnedSMTP", side_effect=AssertionError("connected")):
+        resp = await client.post(f"{api}/{channel_id}/test")
+    data = resp.json()["data"]
+    assert (data["status"], data["message"]) == ("failed", message)
+    assert "latency_ms" not in data
+    assert (await client.get(f"{api}/{channel_id}")).json()["data"]["last_test_status"] == "failed"
 
 
 @pytest.mark.parametrize(("channel_type", "config"), [
@@ -401,18 +721,6 @@ async def test_a_test_of_an_allowed_destination_keeps_its_delivery_detail(client
     assert resp.json()["data"]["message"] == "Couldn't reach 10.0.0.8"
 
 
-async def test_sending_through_the_service_records_a_refused_destination_as_failed(client, monkeypatch):
-    async def no_wait(_seconds: float) -> None:
-        return None
-
-    monkeypatch.setattr("agenttel_server.platform.dispatchers.base.asyncio.sleep", no_wait)
-    channel = NotificationChannel(id=f"c-{id(monkeypatch)}", channel_type="webhook", config={"url": "http://10.0.0.1/in"})
-    await storage.save_channel(channel)
-    with _no_connection():
-        record = await notification_service.send("webhook", "ops", "S", "B")
-    assert record.status == "failed"
-
-
 # ---------------------------------------------------------------------------
 # Pinned: the name is looked up once, and the connection goes to what was checked
 # ---------------------------------------------------------------------------
@@ -452,6 +760,103 @@ async def test_an_ipv6_answer_is_connected_to_in_brackets(answers):
     assert seen[0].url.netloc.decode() == f"[{PUBLIC_V6}]"
 
 
+@pytest.mark.parametrize("error", [httpx.ConnectTimeout, httpx.ConnectError])
+async def test_the_next_checked_address_is_tried_after_a_connect_timeout_or_error(answers, error):
+    """A network that silently drops IPv6 times out, and that isn't the channel's fault."""
+    answers["dual.example.com"] = [PUBLIC_V6, PUBLIC]
+    seen: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request.url.host)
+        if request.url.host == PUBLIC_V6:
+            raise error("no answer")
+        return httpx.Response(204)
+
+    async with httpx.AsyncClient(transport=PinnedTransport(httpx.MockTransport(handler))) as client:
+        assert (await client.post("https://dual.example.com/x", content=b"body")).status_code == 204
+    assert seen == [PUBLIC_V6, PUBLIC]
+
+
+async def test_every_address_failing_raises_the_last_error(answers):
+    answers["dual.example.com"] = [PUBLIC_V6, PUBLIC]
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectTimeout("no answer")
+
+    async with httpx.AsyncClient(transport=PinnedTransport(httpx.MockTransport(handler))) as client:
+        with pytest.raises(httpx.ConnectTimeout):
+            await client.post("https://dual.example.com/x")
+
+
+async def test_the_addresses_share_the_clients_connect_limit(answers, monkeypatch):
+    """A name with many addresses that drop every packet can't hold a send for longer than the client allows."""
+    answers["many.example.com"] = ["93.184.216.34", "93.184.216.35", "93.184.216.36", "93.184.216.37"]
+    now = [1000.0]
+    monkeypatch.setattr(destinations, "monotonic", lambda: now[0])
+    given: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        given.append(request.extensions["timeout"]["connect"])
+        now[0] += given[-1]  # each address takes all the time it is given
+        raise httpx.ConnectTimeout("no answer")
+
+    async with httpx.AsyncClient(timeout=10.0, transport=PinnedTransport(httpx.MockTransport(handler))) as client:
+        with pytest.raises(httpx.ConnectTimeout):
+            await client.post("https://many.example.com/x")
+
+    assert given == pytest.approx([2.5, 2.5, 2.5, 2.5])
+    assert sum(given) <= 10.0 + 1e-6
+
+
+async def test_a_quick_failure_leaves_its_time_to_the_next_address(answers, monkeypatch):
+    answers["dual.example.com"] = [PUBLIC_V6, PUBLIC]
+    now = [1000.0]
+    monkeypatch.setattr(destinations, "monotonic", lambda: now[0])
+    given: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        given.append(request.extensions["timeout"]["connect"])
+        if request.url.host == PUBLIC_V6:
+            now[0] += 0.5
+            raise httpx.ConnectError("no route")
+        return httpx.Response(204)
+
+    async with httpx.AsyncClient(timeout=10.0, transport=PinnedTransport(httpx.MockTransport(handler))) as client:
+        await client.post("https://dual.example.com/x")
+
+    assert given == pytest.approx([5.0, 9.5])
+
+
+async def test_one_address_gets_the_clients_whole_limit(answers):
+    answers["one.example.com"] = [PUBLIC]
+    given: list[float] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        given.append(request.extensions["timeout"]["connect"])
+        return httpx.Response(204)
+
+    async with httpx.AsyncClient(timeout=10.0, transport=PinnedTransport(httpx.MockTransport(handler))) as client:
+        await client.post("https://one.example.com/x")
+    assert given == pytest.approx([10.0], abs=0.2)
+
+
+async def test_the_mail_addresses_share_the_time_too(answers, monkeypatch, allow):
+    answers["mail.example.com"] = [PUBLIC_V6, PUBLIC]
+    now = [1000.0]
+    monkeypatch.setattr(email_module, "monotonic", lambda: now[0])
+    given: list[float] = []
+
+    def refuse(address, timeout, source=None):
+        given.append(timeout)
+        now[0] += timeout
+        raise TimeoutError
+
+    monkeypatch.setattr(email_module.socket, "create_connection", refuse)
+    outcome = await EmailDispatcher().deliver(_channel("email", {"smtp_host": "mail.example.com"}), "a@b.c", "S", "B")
+    assert not outcome.delivered
+    assert given == pytest.approx([5.0, 5.0])
+
+
 async def test_the_next_checked_address_is_tried_when_one_has_no_route(answers):
     answers["hooks.example.com"] = [PUBLIC_V6, PUBLIC]
     seen: list[httpx.Request] = []
@@ -470,7 +875,7 @@ async def test_a_name_that_rebinds_after_the_check_is_refused_at_connect(monkeyp
 
     outcome = await WebhookDispatcher().deliver(channel, "r", "S", "B")
 
-    assert (outcome.delivered, outcome.problem) == (False, "not_allowed")
+    assert (outcome.delivered, outcome.problem) == (False, "refused_name")
 
 
 async def test_the_connection_refuses_a_private_answer_by_itself(answers):
@@ -482,9 +887,21 @@ async def test_the_connection_refuses_a_private_answer_by_itself(answers):
     assert seen == []
 
 
-async def test_a_name_that_doesnt_resolve_is_unreachable(answers):
+async def test_a_slow_answer_from_dns_is_a_name_that_doesnt_resolve(monkeypatch):
+    monkeypatch.setattr(destinations, "_LOOKUP_TIMEOUT_SECONDS", 0.01)
+
+    def slow(host: str) -> list[str]:
+        threading.Event().wait(0.2)
+        return ["10.0.0.1"]
+
+    monkeypatch.setattr(destinations, "_lookup", slow)
+    outcome = await WebhookDispatcher().deliver(_channel("webhook", {"url": "https://slow.example.com/in"}), "r", "S", "B")
+    assert (outcome.delivered, outcome.problem) == (False, "unresolved_name")
+
+
+async def test_a_name_that_doesnt_resolve_is_only_that(answers):
     outcome = await WebhookDispatcher().deliver(_channel("webhook", {"url": "https://gone.example.com/in"}), "r", "S", "B")
-    assert (outcome.delivered, outcome.problem) == (False, "unreachable")
+    assert (outcome.delivered, outcome.problem) == (False, "unresolved_name")
 
 
 def _certificate(tmp_path: Path, name: str) -> tuple[Path, Path]:

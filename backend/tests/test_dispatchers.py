@@ -11,7 +11,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 
-from agenttel_server.core.dispatchers.base import BaseDispatcher
+from agenttel_server.core.dispatchers.base import BaseDispatcher, DeliveryOutcome
 from agenttel_server.core.dispatchers.email import EmailDispatcher
 from agenttel_server.core.dispatchers.slack import SlackDispatcher
 from agenttel_server.core.dispatchers.webhook import WebhookDispatcher
@@ -406,9 +406,9 @@ class TestNotificationServiceRouting:
 
         with patch.object(
             svc._dispatchers["slack"],
-            "dispatch_with_retry",
+            "deliver_with_retry",
             new_callable=AsyncMock,
-            return_value=True,
+            return_value=DeliveryOutcome(delivered=True),
         ) as mock_dispatch:
             record = await svc.send("slack", "#ops", "Alert", "body")
 
@@ -437,9 +437,9 @@ class TestNotificationServiceRouting:
 
         with patch.object(
             svc._dispatchers["webhook"],
-            "dispatch_with_retry",
+            "deliver_with_retry",
             new_callable=AsyncMock,
-            return_value=False,
+            return_value=DeliveryOutcome(delivered=False),
         ):
             record = await svc.send("webhook", "ops@co.com", "Down", "body")
 
@@ -476,9 +476,9 @@ class TestNotificationServiceRouting:
 
         with patch.object(
             svc._dispatchers["slack"],
-            "dispatch_with_retry",
+            "deliver_with_retry",
             new_callable=AsyncMock,
-            return_value=False,
+            return_value=DeliveryOutcome(delivered=False),
         ):
             record = await svc.send("slack", "#ops", "Broken", "details")
 

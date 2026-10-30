@@ -27,6 +27,7 @@ from agenttel_server.platform.channel_secrets import (
     ChannelConfigError,
     apply_config_edit,
     changed_config_keys,
+    check_config_size,
     mask_config,
     new_config,
 )
@@ -93,17 +94,18 @@ def channel_config_error(exc: ChannelConfigError) -> JSONResponse:
     })
 
 
-async def new_channel_config(config: dict, channel_type: str) -> dict:
+def new_channel_config(config: dict, channel_type: str) -> dict:
     """A new channel's config to save, on both channel APIs: readable, no mask, and a destination this install sends to."""
+    check_config_size({"channel_type": channel_type})  # the type is stored and answered with, as the config is
     saved = new_config(config, channel_type)
-    await check_destinations(saved, channel_type)
+    check_destinations(saved, channel_type)
     return saved
 
 
-async def edited_channel_config(stored: dict, update: dict, *, partial: bool, channel_type: str | None) -> dict:
+def edited_channel_config(stored: dict, update: dict, *, partial: bool, channel_type: str | None) -> dict:
     """The config to save for an edit, on both channel APIs: ``apply_config_edit``, and a destination this install sends to."""
     saved = apply_config_edit(stored, update, partial=partial, channel_type=channel_type)
-    await check_destinations(saved, channel_type)
+    check_destinations(saved, channel_type)
     return saved
 
 
@@ -181,7 +183,7 @@ async def list_channels(
 )
 async def create_channel(body: CreateChannelBody, user: UserResponse = Depends(channel_admin)) -> dict:
     try:
-        config = await new_channel_config(body.config, body.channel_type)
+        config = new_channel_config(body.config, body.channel_type)
     except ChannelConfigError as exc:
         return channel_config_error(exc)
     channel = NotificationChannel(
@@ -223,8 +225,8 @@ async def get_channel(channel_id: str) -> dict:
     "and keeping a stored secret while changing where the channel's dispatcher sends (a "
     "webhook's url, Slack's webhook_url, email's smtp_host or smtp_port, where a missing or "
     "null one means localhost:587, or turning email's use_tls or verify_ssl off) is a 422 "
-    "``destination_changed``: send the full values. A destination on a private or internal "
-    "address is a 422 ``destination_not_allowed``. A Host or other routing header, or a header "
+    "``destination_changed``: send the full values. A destination that is a private or internal "
+    "address or a local name is a 422 ``destination_not_allowed``; a name is checked only at send. A Host or other routing header, or a header "
     "name that isn't an RFC 7230 token, is a 422 ``invalid_headers``; a key that isn't a plain "
     "field name, a config over 64 KB, 1000 values or 16 levels, or a Slack config with both "
     "url and webhook_url, a 422 ``invalid_config``. On a Slack channel, url is webhook_url "
@@ -245,7 +247,7 @@ async def update_channel(
             changed.append("enabled")
     if body.config is not None:
         try:
-            changes["config"] = await edited_channel_config(
+            changes["config"] = edited_channel_config(
                 channel.config, body.config, partial=True, channel_type=channel.channel_type,
             )
         except ChannelConfigError as exc:
@@ -291,9 +293,11 @@ async def delete_channel(channel_id: str, user: UserResponse = Depends(channel_a
     description="Send one test message through the channel. Answers "
     "``{delivered, message}``: whether it arrived and, in plain words, what happened "
     "(\"Delivered to #reliability\", \"Slack said the webhook is gone (404)\"). "
-    "Never the receiver's response body or the channel's URL. A destination on a private or "
-    "internal address gets \"This destination isn't allowed\" and is never contacted. The "
-    "channel keeps the outcome: every channel response carries ``last_test_status`` "
+    "Never the receiver's response body or the channel's URL. A destination that is a private or "
+    "internal address or a local name gets \"This destination isn't allowed\", a name refused for "
+    "what it resolves to or that doesn't resolve \"Couldn't deliver to this destination\", an email "
+    "channel with no mail server \"No mail server is set for this channel\", and nothing is "
+    "contacted. The channel keeps the outcome: every channel response carries ``last_test_status`` "
     "(``delivered`` or ``failed``) and ``last_test_at`` (ISO-8601, UTC). Admins only.",
     response_model=dict,
 )

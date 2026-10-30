@@ -13,13 +13,31 @@ from agenttel_server.platform.destinations import (
     check_url,
     delivery_client,
 )
-from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOutcome
+from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOutcome, refused
 
 logger = logging.getLogger(__name__)
 
 
 class SlackDispatcher(BaseDispatcher):
     """Sends notifications via Slack incoming webhook."""
+
+    async def refusal(self, channel: NotificationChannel) -> DeliveryOutcome | None:
+        # Only webhook_url: a Slack channel saved with url (as Settings did) reads it as webhook_url.
+        webhook_url = readable_config(channel.config, "slack").get("webhook_url")
+        if not webhook_url:
+            logger.error(
+                "Slack channel %s missing 'webhook_url' in config", channel.id
+            )
+            return DeliveryOutcome(delivered=False, problem="no_target")
+        try:
+            await check_url(webhook_url)  # nothing is sent, not even a probe; the connection checks again
+        except DestinationRefusedError as exc:
+            logger.warning("Slack channel %s: this install doesn't send to its webhook; not sending", channel.id)
+            return refused(exc)
+        except OSError:
+            logger.warning("Slack channel %s: its host didn't resolve; not sending", channel.id)
+            return DeliveryOutcome(delivered=False, problem="unresolved_name")
+        return None
 
     async def dispatch(
         self,
@@ -37,20 +55,16 @@ class SlackDispatcher(BaseDispatcher):
         subject: str,
         body: str,
     ) -> DeliveryOutcome:
-        # Only webhook_url: a Slack channel saved with url (as Settings did) reads it as webhook_url.
-        webhook_url = readable_config(channel.config, "slack").get("webhook_url")
-        if not webhook_url:
-            logger.error(
-                "Slack channel %s missing 'webhook_url' in config", channel.id
-            )
-            return DeliveryOutcome(delivered=False, problem="no_target")
+        stopped = await self.refusal(channel)
+        if stopped is not None:
+            return stopped
+        webhook_url = readable_config(channel.config, "slack")["webhook_url"]
 
         payload: dict = {"text": f"*{subject}*\n{body}"}
         if recipient:  # else the webhook's own channel
             payload["channel"] = recipient
 
         try:
-            await check_url(webhook_url)  # nothing is sent, not even a probe; the connection checks again
             async with delivery_client() as client:
                 resp = await client.post(webhook_url, json=payload)
 
@@ -64,9 +78,9 @@ class SlackDispatcher(BaseDispatcher):
                 channel.id,
             )
             return DeliveryOutcome(delivered=False, status_code=resp.status_code, problem="http")
-        except DestinationRefusedError:
+        except DestinationRefusedError as exc:
             logger.warning("Slack channel %s: this install doesn't send to its webhook; not sending", channel.id)
-            return DeliveryOutcome(delivered=False, problem="not_allowed")
+            return refused(exc)
         except httpx.TimeoutException:
             logger.error("Slack dispatch timed out for channel %s", channel.id)
             return DeliveryOutcome(delivered=False, problem="timeout")
