@@ -11,9 +11,11 @@ import json
 import logging
 from typing import Any
 
-from fastapi import APIRouter, Request, Response
+from fastapi import APIRouter, Depends, Request, Response
 
 from agenttel_server.agents.capabilities import capability_registry
+from agenttel_server.auth.dependencies import get_current_user
+from agenttel_server.auth.models import ROLE_RANK, Role, UserResponse
 from agenttel_server.mcp.server import McpJsonRpcHandler, _jsonrpc_error
 from agenttel_server.platform.context import get_tenant_id
 
@@ -24,7 +26,7 @@ _handler = McpJsonRpcHandler()
 
 
 @router.post("/mcp")
-async def mcp_jsonrpc(request: Request) -> Response:
+async def mcp_jsonrpc(request: Request, user: UserResponse = Depends(get_current_user)) -> Response:
     """JSON-RPC 2.0 endpoint for MCP protocol.
 
     Accepts any JSON-RPC method. Currently supports:
@@ -41,7 +43,8 @@ async def mcp_jsonrpc(request: Request) -> Response:
         )
 
     # The caller's tenant, set by the auth dependency (main.py mounts this router with it).
-    result = await _handler.handle(body, tenant_id=get_tenant_id())
+    can_write = ROLE_RANK[user.role] >= ROLE_RANK[Role.OPERATOR]
+    result = await _handler.handle(body, tenant_id=get_tenant_id(), can_write=can_write)
     return Response(
         content=json.dumps(result, default=str),
         media_type="application/json",

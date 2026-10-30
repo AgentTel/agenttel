@@ -20,6 +20,7 @@ from agenttel_server.mcp.models import (
     ExternalMcpServerStatus,
     McpToolSchema,
 )
+from agenttel_server.platform.context import get_tenant_id
 
 # ---------------------------------------------------------------------------
 # Test app — mounts the MCP servers API router directly
@@ -44,7 +45,7 @@ def _make_server(
         name=name,
         url=url,
         auth_token="test-token",
-        tenant_id="default",
+        tenant_id=get_tenant_id(),  # the caller's: a server of another tenant's is a 404
         status=status,
         tools_discovered=tools_discovered,
         last_connected_at=datetime.now(timezone.utc),
@@ -253,7 +254,7 @@ async def test_rediscover_returns_updated_tools() -> None:
         version="1.0.0",
     ))
 
-    with patch(
+    with patch(f"{CONNECTOR_PATH}.get_server", return_value=_make_server()), patch(
         f"{CONNECTOR_PATH}.rediscover",
         new_callable=AsyncMock,
         return_value=updated_schemas,

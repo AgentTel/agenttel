@@ -6,6 +6,10 @@ Thin layer -- all tool logic lives in capability_registry.
 JSON-RPC 2.0 methods:
   tools/list   -> returns all tools with MCP schemas
   tools/call   -> validates input, invokes tool, returns result
+
+A tool that may change something needs an operator or admin (``can_write``): a write tool
+goes straight to its handler, and some are auto-approved by policy. An external server's
+tools say nothing about what they change, so they count as writes.
 """
 
 from __future__ import annotations
@@ -23,12 +27,13 @@ logger = logging.getLogger(__name__)
 class McpJsonRpcHandler:
     """Handles JSON-RPC 2.0 requests for MCP protocol."""
 
-    async def handle(self, body: dict[str, Any], tenant_id: str) -> dict[str, Any]:
+    async def handle(self, body: dict[str, Any], tenant_id: str, can_write: bool = False) -> dict[str, Any]:
         """Process a single JSON-RPC 2.0 request.
 
         Args:
             body: Parsed JSON-RPC request body
             tenant_id: Authenticated tenant (from auth middleware)
+            can_write: The caller's role may call tools that change something (default: it may not)
 
         Returns:
             JSON-RPC 2.0 response dict (always includes jsonrpc, id)
@@ -46,7 +51,7 @@ class McpJsonRpcHandler:
             return self._handle_tools_list(req_id, tenant_id)
 
         if method == "tools/call":
-            return await self._handle_tools_call(req_id, params, tenant_id)
+            return await self._handle_tools_call(req_id, params, tenant_id, can_write)
 
         return _jsonrpc_error(req_id, -32601, f"Method not found: {method}")
 
@@ -59,7 +64,7 @@ class McpJsonRpcHandler:
         return _jsonrpc_result(req_id, {"tools": tool_schemas})
 
     async def _handle_tools_call(
-        self, req_id: Any, params: dict[str, Any], tenant_id: str,
+        self, req_id: Any, params: dict[str, Any], tenant_id: str, can_write: bool,
     ) -> dict[str, Any]:
         """Call a tool by name via capability_registry.
 
@@ -79,6 +84,9 @@ class McpJsonRpcHandler:
 
         if agent_id is None:
             return _jsonrpc_error(req_id, -32601, f"Tool not found: {tool_name}")
+
+        if not can_write and not _only_reads(agent_id, resolved_name):
+            return _jsonrpc_error(req_id, -32000, "Requires role: operator, admin")
 
         context = ToolCallContext(
             tenant_id=tenant_id,
@@ -110,6 +118,14 @@ class McpJsonRpcHandler:
             content.append({"type": "text", "text": text})
 
         return _jsonrpc_result(req_id, {"content": content, "isError": False})
+
+
+def _only_reads(agent_id: str, tool_name: str) -> bool:
+    """Whether this tool changes nothing. An unknown tool passes: calling it answers not found."""
+    if agent_id.startswith("external:"):
+        return False
+    tool = next((t for t in capability_registry.get_tools(agent_id) if t.name == tool_name), None)
+    return tool is None or tool.is_read_only()
 
 
 def _resolve_tool_name(tool_name: str) -> tuple[Any, str]:

@@ -31,6 +31,14 @@ router = APIRouter(prefix="/api/mcp/servers", tags=["mcp-servers"])
 _admin = [Depends(require_role(Role.ADMIN))]
 
 
+def _own_server(name: str) -> ExternalMcpServer:
+    """The signed-in tenant's server with this name; 404 when there is none, or it is another tenant's."""
+    server = external_agent_connector.get_server(name)
+    if server is None or server.tenant_id != get_tenant_id():
+        raise HTTPException(status_code=404, detail=f"Server '{name}' not found")
+    return server
+
+
 @router.post("", response_model=dict[str, Any], dependencies=_admin)
 async def register_external_server(body: ExternalMcpServerCreate) -> dict[str, Any]:
     """Register an external MCP server and discover its tools."""
@@ -69,8 +77,9 @@ async def register_external_server(body: ExternalMcpServerCreate) -> dict[str, A
 
 @router.get("", response_model=dict[str, Any])
 async def list_external_servers() -> dict[str, Any]:
-    """List all registered external MCP servers."""
-    servers = external_agent_connector.list_servers()
+    """List the tenant's registered external MCP servers."""
+    tenant_id = get_tenant_id()
+    servers = [s for s in external_agent_connector.list_servers() if s.tenant_id == tenant_id]
     return {
         "data": [
             ExternalMcpServerResponse(
@@ -90,12 +99,7 @@ async def list_external_servers() -> dict[str, Any]:
 @router.delete("/{name}", response_model=dict[str, Any], dependencies=_admin)
 async def remove_external_server(name: str) -> dict[str, Any]:
     """Remove an external MCP server and unregister its tools."""
-    server = external_agent_connector.get_server(name)
-    if server is None:
-        raise HTTPException(
-            status_code=404, detail=f"Server '{name}' not found",
-        )
-
+    _own_server(name)
     await external_agent_connector.disconnect(name)
     return {
         "data": {"name": name, "status": "removed"},
@@ -106,6 +110,7 @@ async def remove_external_server(name: str) -> dict[str, Any]:
 @router.post("/{name}/rediscover", response_model=dict[str, Any], dependencies=_admin)
 async def rediscover_tools(name: str) -> dict[str, Any]:
     """Re-discover tools from an external MCP server."""
+    _own_server(name)
     try:
         tools = await external_agent_connector.rediscover(name)
     except ValueError as e:
