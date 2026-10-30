@@ -317,16 +317,74 @@ async def test_the_platform_admin_changes_and_tests_them_and_any_admin_reads_the
     tenant_admin = await _signed_in(Role.ADMIN, isolated_test_tenant)
     read = await client.get("/api/settings/llm", headers=tenant_admin)
     assert read.status_code == 200
-    assert read.json()["data"]["base_url"] == fake_llm_server.url
     assert read.json()["data"]["api_key_set"] is True
     assert INSTALL_KEY not in read.text
+
+
+# A gateway can take its key in the path or query, and the validator only refuses a login.
+GATEWAY_URL = "https://gateway.test/t/s3cret-path/v1?api_key=s3cret-query"
+
+
+@pytest.mark.parametrize(("role", "same_tenant", "whole"), [
+    (Role.ADMIN, True, True),
+    (Role.OPERATOR, True, False),
+    (Role.VIEWER, True, False),
+    (Role.ADMIN, False, False),
+    (Role.OPERATOR, False, False),
+    (Role.VIEWER, False, False),
+])
+async def test_only_the_platform_admin_reads_the_base_url(client, auth_on, monkeypatch, role, same_tenant, whole):
+    monkeypatch.setattr(settings, "llm_base_url", GATEWAY_URL)
+    tenant = PLATFORM_TENANT if same_tenant else f"t-{uuid.uuid4().hex[:8]}"
+
+    read = await client.get("/api/settings/llm", headers=await _signed_in(role, tenant))
+
+    assert read.status_code == 200
+    assert read.json()["data"]["base_url"] == (GATEWAY_URL if whole else None)
+    assert read.json()["data"]["base_url_set"] is True
+    assert whole or ("s3cret" not in read.text and "gateway.test" not in read.text)
+
+
+async def test_with_no_base_url_no_one_is_told_one_is_set(client, auth_on, monkeypatch):
+    monkeypatch.setattr(settings, "llm_base_url", "")
+
+    admin = (await client.get("/api/settings/llm", headers=await _signed_in(Role.ADMIN, PLATFORM_TENANT))).json()["data"]
+    viewer = (await client.get("/api/settings/llm", headers=await _signed_in(Role.VIEWER, PLATFORM_TENANT))).json()["data"]
+
+    assert (admin["base_url"], admin["base_url_set"]) == ("", False)
+    assert (viewer["base_url"], viewer["base_url_set"]) == (None, False)
+
+
+async def test_with_auth_off_the_install_reads_its_own_base_url(client, monkeypatch):
+    monkeypatch.setattr(settings, "auth_enabled", False)
+    monkeypatch.setattr(settings, "llm_base_url", GATEWAY_URL)
+
+    data = (await client.get("/api/settings/llm", headers={"X-Test-Tenant": ""})).json()["data"]
+
+    assert (data["base_url"], data["base_url_set"]) == (GATEWAY_URL, True)
+
+
+async def test_a_save_answers_the_platform_admin_with_the_base_url(
+    client, auth_on, llm_settings_restored, monkeypatch,
+):
+    monkeypatch.setattr(settings, "llm_api_key", "")  # no key: no connection test
+    monkeypatch.setattr(settings, "llm_base_url", "")
+
+    resp = await client.put(
+        "/api/settings/llm", headers=await _signed_in(Role.ADMIN, PLATFORM_TENANT),
+        json={"base_url": "http://ollama:11434/v1"},
+    )
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["base_url"] == "http://ollama:11434/v1"
+    assert resp.json()["data"]["base_url_set"] is True
 
 
 @pytest.mark.parametrize("userinfo", ["user:password@", "user@", "api.openai.com@"])
 async def test_a_base_url_with_a_user_name_or_password_is_refused(
     client, auth_on, fake_llm_server, llm_settings_restored, monkeypatch, userinfo,
 ):
-    """Shown to everyone who reads the settings, and "https://api.openai.com@host" reads as the wrong host."""
+    """A login doesn't belong in a URL, and "https://api.openai.com@host" reads as the wrong host."""
     monkeypatch.setattr(settings, "llm_provider", "anthropic")
     monkeypatch.setattr(settings, "llm_base_url", "")
     platform_admin = await _signed_in(Role.ADMIN, PLATFORM_TENANT)

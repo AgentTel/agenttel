@@ -27,7 +27,11 @@ from agenttel_server.api.response_models import (
     LLMTestResponse,
     PreferencesResponse,
 )
-from agenttel_server.auth.dependencies import require_platform_admin
+from agenttel_server.auth.dependencies import (
+    get_current_user,
+    is_platform_admin,
+    require_platform_admin,
+)
 from agenttel_server.auth.models import UserResponse
 from agenttel_server.config import settings
 from agenttel_server.llm.base import llm_configured, reset_provider
@@ -42,7 +46,10 @@ class LLMConfig(BaseModel):
 
     provider: str
     model: str
-    base_url: str  # OpenAI-compatible server; '' = api.openai.com
+    # OpenAI-compatible server; '' = api.openai.com. A gateway can take its key in
+    # the path or query, so only the platform admin reads it (_shown_base_url).
+    base_url: str | None
+    base_url_set: bool
     api_key_set: bool  # never expose the actual key
     fallback_provider: str
     # Scope toggle — lets operators stop the background agents from consuming
@@ -78,7 +85,7 @@ class LLMConfigUpdate(BaseModel):
         # The text before the path, as typed: url.host can't be used for this, because
         # the client puts a non-ASCII host into punycode and shows only some of it back.
         authority = re.split(r"[/?#]", v.split("//", 1)[1], maxsplit=1)[0]
-        # Anyone signed in reads base_url, and "https://api.openai.com@host" is host.
+        # A login doesn't belong in a URL, and "https://api.openai.com@host" is host.
         if "@" in authority:
             raise ValueError("base_url can't carry a user name or password; put the key in api_key")
         if not url.raw_host:
@@ -88,6 +95,17 @@ class LLMConfigUpdate(BaseModel):
         return v.rstrip("/")
 
 
+def _shown_base_url(user: UserResponse) -> str | None:
+    """The platform admin reads the base_url; anyone else None, as it is the whole install's.
+
+    In a read-only demo only a platform admin who really signed in reads it: with
+    auth off, every anonymous visitor is the default admin.
+    """
+    if not is_platform_admin(user) or (settings.read_only_demo and not settings.auth_enabled):
+        return None
+    return settings.llm_base_url
+
+
 @router.get(
     "/llm",
     summary="Get LLM configuration",
@@ -95,14 +113,15 @@ class LLMConfigUpdate(BaseModel):
     "and killswitch status.",
     response_model=LLMConfigResponse,
 )
-async def get_llm_config() -> dict:
+async def get_llm_config(user: UserResponse = Depends(get_current_user)) -> dict:
     from agenttel_server.platform.llm.killswitch import get_killswitch
 
     ks = get_killswitch()
     data = LLMConfig(
         provider=settings.llm_provider,
         model=settings.llm_model,
-        base_url=settings.llm_base_url,
+        base_url=_shown_base_url(user),
+        base_url_set=bool(settings.llm_base_url),
         api_key_set=bool(settings.llm_api_key),
         fallback_provider=settings.llm_fallback_provider,
         background_agents_enabled=settings.llm_background_agents_enabled,
@@ -207,6 +226,7 @@ async def update_llm_config(
         provider=settings.llm_provider,
         model=settings.llm_model,
         base_url=settings.llm_base_url,
+        base_url_set=bool(settings.llm_base_url),
         api_key_set=bool(settings.llm_api_key),
         fallback_provider=settings.llm_fallback_provider,
         background_agents_enabled=settings.llm_background_agents_enabled,
