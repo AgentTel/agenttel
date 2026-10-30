@@ -7,7 +7,7 @@ import json
 import logging
 from abc import ABC, abstractmethod
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Iterable, Mapping
 from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, ClassVar
@@ -82,9 +82,10 @@ class BaseAgent(ABC):
     audits_own_actions: ClassVar[bool] = False
     # Under record-only: action types the real agent wouldn't decide again for the same
     # subject, because doing them changes what it sees (a proposal saved, a freeze
-    # recorded). Recording one doesn't change that, so its "would have" is written at
-    # most once per ``record_only_repeat_hours`` (a param, 24 by default) per subject.
-    # Maps each type to the params that name its subject.
+    # recorded, an incident opened). Recording one doesn't change that, so its "would
+    # have" is written once per episode: again only after the agent stopped deciding it
+    # for that subject (end_would_have), or after ``record_only_repeat_hours`` (a param,
+    # 24 by default). Maps each type to the params that name its subject.
     record_only_repeats: ClassVar[dict[str, tuple[str, ...]]] = {}
 
     def __init__(
@@ -303,13 +304,34 @@ class BaseAgent(ABC):
         )
         return action
 
-    def _repeat_key(self, action: AgentAction) -> str | None:
-        """The memory key that spaces out this action's "would have" (record_only_repeats)."""
-        subject_params = self.record_only_repeats.get(action.action_type)
+    def _repeat_key(self, action_type: str, params: Mapping[str, object]) -> str | None:
+        """The memory key that spaces out a "would have" of ``action_type`` for the subject
+        its params name (record_only_repeats); None for a type that isn't spaced out."""
+        subject_params = self.record_only_repeats.get(action_type)
         if subject_params is None or getattr(self, "memory", None) is None:
             return None
-        subject = "|".join(str(action.params.get(p, "")) for p in subject_params)
-        return f"{WOULD_HAVE_PREFIX}{action.action_type}:{subject}"
+        subject = "|".join(str(params.get(p, "")) for p in subject_params)
+        return f"{WOULD_HAVE_PREFIX}{action_type}:{subject}"
+
+    async def end_would_have(self, action_type: str, params: Mapping[str, object]) -> None:
+        """The agent no longer decides ``action_type`` for this subject (the service
+        recovered, the operation got an SLO): its next "would have" is a new episode,
+        recorded again whenever it comes (record_only_repeats)."""
+        key = self._repeat_key(action_type, params)
+        if key is not None and self.memory.get(key) is not None:  # type: ignore[attr-defined]
+            await self.memory.set(key, None)  # type: ignore[attr-defined]
+
+    async def end_would_haves_except(
+        self, action_type: str, deciding: Iterable[Mapping[str, object]],
+    ) -> None:
+        """``end_would_have`` for every subject of ``action_type`` but those the agent
+        still decides it for (``deciding``: their params)."""
+        if action_type not in self.record_only_repeats or getattr(self, "memory", None) is None:
+            return
+        keep = {self._repeat_key(action_type, params) for params in deciding}
+        for key in self.memory.keys_with_prefix(f"{WOULD_HAVE_PREFIX}{action_type}:"):  # type: ignore[attr-defined]
+            if key not in keep and self.memory.get(key) is not None:  # type: ignore[attr-defined]
+                await self.memory.set(key, None)  # type: ignore[attr-defined]
 
     def _recorded_recently(self, key: str, now: datetime) -> bool:
         last = self.memory.get(key)  # type: ignore[attr-defined]
@@ -323,9 +345,9 @@ class BaseAgent(ABC):
 
     async def _record_only_in_cycle(self, action: AgentAction) -> bool:
         """Record a decided action the agent's policy only records; False when the same
-        "would have" was recorded recently (see record_only_repeats)."""
+        "would have" was recorded in this episode (see record_only_repeats)."""
         now = datetime.now(timezone.utc)
-        key = self._repeat_key(action)
+        key = self._repeat_key(action.action_type, action.params)
         if key is not None and self._recorded_recently(key, now):
             return False
         await self.record_only(action)

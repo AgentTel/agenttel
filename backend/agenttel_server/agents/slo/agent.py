@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from ulid import ULID
 
-from agenttel_server.agents.base import BaseAgent
+from agenttel_server.agents.base import WOULD_HAVE_PREFIX, BaseAgent
 from agenttel_server.agents.coordinator import AgentMessage, coordinator
 from agenttel_server.agents.llm_helpers import parse_and_validate, strip_code_fences
 from agenttel_server.agents.memory import AgentMemory
@@ -133,7 +133,9 @@ class SloAgent(BaseAgent):
     display_order = 10
     audits_own_actions = True  # act() and every execute path log (#198)
     # Under record-only no proposal is saved and no re-check applied, so these would be
-    # decided again every run: their "would have" is spaced out instead (BaseAgent).
+    # decided again every run: their "would have" is written once per episode instead
+    # (BaseAgent). A proposal's episode ends when its operation is covered (an SLO, a
+    # proposal, or one a person turned down); the re-checks' when none is due.
     record_only_repeats = {
         "propose_slo": ("service", "operation", "slo_type"),
         "recheck_slo_proposals": (),
@@ -479,6 +481,25 @@ class SloAgent(BaseAgent):
             "risk": proposal_risk(slo_type, target, observed, met, hours).value,
         }
 
+    async def _end_proposal_episodes(self) -> None:
+        """Under record-only a would-be proposal is recorded once per episode: the episode
+        ends when the agent stops proposing for that operation and type, because it has an
+        SLO or a proposal, or a person turned the proposal down (as reason() leaves them
+        out). Run every cycle, as decide() is (reason() isn't, when nothing changed)."""
+        prefix = f"{WOULD_HAVE_PREFIX}propose_slo:"
+        if not any(self.memory.get(key) is not None for key in self.memory.keys_with_prefix(prefix)):
+            return
+        covered = {(s.service_name, s.operation_name) for s in await storage.list_slos()} | {
+            (p.service_name, p.operation_name) for p in await storage.list_slo_proposals("pending")
+        }
+        subjects = {(svc, op, slo_type.value) for svc, op in covered for slo_type in SloType} | {
+            (p.service_name, p.operation_name, p.slo_type.value)
+            for status in ("rejected", "snoozed")
+            for p in await storage.list_slo_proposals(status)
+        }
+        for svc, op, slo_type in subjects:
+            await self.end_would_have("propose_slo", {"service": svc, "operation": op, "slo_type": slo_type})
+
     def _heuristic_proposals(
         self, operations: list[dict[str, object]]
     ) -> list[dict[str, object]]:
@@ -615,6 +636,7 @@ class SloAgent(BaseAgent):
             except Exception as e:
                 log_llm_fallback(logger, "LLM decision failed, submitting all proposals", e)
 
+        await self._end_proposal_episodes()
         actions: list[AgentAction] = []
         actions.extend(self._decide_proposals(proposals, submit_indexes))
         actions.extend(await self._decide_rechecks(analysis.get("services", [])))
@@ -704,6 +726,7 @@ class SloAgent(BaseAgent):
             if recheck_due(p, now, every)
         ]
         if not due:
+            await self.end_would_have("recheck_slo_proposals", {})  # the next one is a new episode
             return []
 
         entries = {(str(e.get("service")), str(e.get("operation"))): e for e in services if isinstance(e, dict)}
