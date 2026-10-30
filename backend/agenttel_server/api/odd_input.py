@@ -4,6 +4,8 @@
     a value Postgres can't encode or read ─▶ 422 invalid_input, without the raw message
     NUL in a path ─────────────────────────▶ 404: Postgres text can't hold it, so nothing can have that name
     NUL in a query ────────────────────────▶ 422 invalid_input
+    a tool's arguments on POST /mcp ───────▶ JSON-RPC -32602 with the same sentence (holds_odd_value): a
+                                             tool isn't a route, so its handler's errors can't reach these handlers
     ingest ────────────────────────────────▶ untouched: an exporter retries on 5xx and drops on 400, and
                                              its bodies have their own limits (telemetry_errors.py)
 
@@ -22,6 +24,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import re
 
 from asyncpg.exceptions import (
@@ -59,6 +62,7 @@ _SURROGATE = re.compile("[\\ud800-\\udfff]")  # undecoded bytes can hold one: js
 _MAYBE_SURROGATE_ESCAPE = re.compile(r"\\u[dD]")
 _JSON_ESCAPE = re.compile(r"\\(u[0-9a-fA-F]{4}|.)", re.DOTALL)  # left to right, so an escaped backslash can't start one
 _HIGH, _LOW = range(0xD800, 0xDC00), range(0xDC00, 0xE000)
+_MAX_BIGINT = 2**63 - 1  # the widest integer Postgres stores or an interval's arguments can take
 
 
 def invalid_input() -> JSONResponse:
@@ -96,6 +100,35 @@ async def _argument_not_encoded(request: Request, exc: Exception) -> JSONRespons
     if isinstance(exc.__cause__, UnicodeError):
         return await _odd_value(request, exc)
     raise exc
+
+
+def _is_odd(value: object) -> bool:
+    if isinstance(value, str):
+        return "\x00" in value or _SURROGATE.search(value) is not None
+    if isinstance(value, bool):
+        return False
+    if isinstance(value, int):
+        return not -_MAX_BIGINT - 1 <= value <= _MAX_BIGINT
+    return isinstance(value, float) and not math.isfinite(value)
+
+
+def holds_odd_value(arguments: object) -> bool:
+    """Whether parsed JSON holds what can't be stored or read: a NUL or half a surrogate pair in text, in
+    a key too, a number wider than Postgres's widest integer, or one that isn't finite.
+
+    Walks with a stack: JSON nesting deep enough to pass the parser mustn't overflow this.
+    """
+    stack = [arguments]
+    while stack:
+        value = stack.pop()
+        if isinstance(value, dict):
+            stack.extend(value.keys())
+            stack.extend(value.values())
+        elif isinstance(value, list):
+            stack.extend(value)
+        elif _is_odd(value):
+            return True
+    return False
 
 
 def holds_half_surrogate(body: bytes) -> bool:

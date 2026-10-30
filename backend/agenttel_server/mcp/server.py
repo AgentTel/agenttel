@@ -11,6 +11,9 @@ A viewer may call only what the read list names (``plugins.viewer_tools()``): a 
 tag is its default, and says nothing about spending LLM tokens, so a tool nobody listed
 fails closed. Anything else needs an operator or admin (``can_write``). An external server's
 tools belong to the tenant that registered it: for anyone else they aren't there.
+
+Arguments go through the app's odd-input check before a tool runs. A tool that fails says a
+fixed sentence, as ``capability_registry.call_tool`` answers; its exception's text stays in the log.
 """
 
 from __future__ import annotations
@@ -20,6 +23,7 @@ import logging
 from typing import Any
 
 from agenttel_server.agents.capabilities import capability_registry
+from agenttel_server.api.odd_input import INVALID_INPUT_MESSAGE, holds_odd_value
 from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.plugins import viewer_tools
 
@@ -93,6 +97,9 @@ class McpJsonRpcHandler:
 
         if not isinstance(tool_args, dict):
             return _jsonrpc_error(req_id, -32602, "Invalid params: 'arguments' must be an object")
+
+        if holds_odd_value(tool_args):
+            return _jsonrpc_error(req_id, -32602, INVALID_INPUT_MESSAGE)
 
         agent_id, resolved_name = _resolve_tool_name(tool_name, tenant_id)
 
