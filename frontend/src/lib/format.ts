@@ -19,9 +19,16 @@ export function localInputToIso(value: string): string | null {
   return Number.isNaN(date.getTime()) ? null : date.toISOString()
 }
 
-/** An SLO target as people read it: "99.90%" for availability, "300 ms" for latency. */
+/**
+ * An SLO target as people read it: "99.90%" for availability, "300 ms" for latency.
+ * Two decimals, or three when two would change it: 99.999% never reads "100.00%".
+ */
 export function formatSloTarget(sloType: string, target: number): string {
-  if (sloType === 'availability') return `${(target * 100).toFixed(2)}%`
+  if (sloType === 'availability') {
+    const percent = target * 100
+    const fine = Number(percent.toFixed(3))
+    return Number(percent.toFixed(2)) === fine ? `${percent.toFixed(2)}%` : `${fine}%`
+  }
   // A target is shown as set (a user may pick 12.5 ms); at most 2 decimals.
   return `${Number(target.toFixed(2))} ms`
 }

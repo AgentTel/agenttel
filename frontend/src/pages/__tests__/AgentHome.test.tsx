@@ -339,7 +339,7 @@ describe('Home once set up', () => {
     api.listApprovals.mockRejectedValue(new Error('502'))
     renderHome()
     expect(await screen.findByRole('tab', { name: /Decide/ })).toHaveAttribute('aria-selected', 'true')
-    expect(within(strip()).getByRole('link', { name: "decisions couldn't load" })).toHaveAttribute('href', '/decisions')
+    expect(await within(strip()).findByRole('link', { name: "decisions couldn't load" })).toHaveAttribute('href', '/decisions')
   })
 
   it('stays on Decide when the last decision leaves the queue', async () => {
