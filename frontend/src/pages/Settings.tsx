@@ -21,7 +21,7 @@ import { GeneralSection } from './settings/GeneralSection'
 import { PoliciesSection } from './settings/PoliciesSection'
 
 // Their own chunks: Settings opens on General, not on the usage charts.
-const DataSources = lazy(() => import('./DataSources').then(m => ({ default: m.DataSources })))
+const ConnectApp = lazy(() => import('./settings/ConnectApp').then(m => ({ default: m.ConnectApp })))
 const LlmUsage = lazy(() => import('./LlmUsage').then(m => ({ default: m.LlmUsage })))
 const AuditLog = lazy(() => import('./AuditLog').then(m => ({ default: m.AuditLog })))
 
@@ -79,7 +79,7 @@ export function Settings() {
     switch (current.id) {
       case 'general': return <GeneralSection />
       case 'team': return <TeamSettings />
-      case 'connect': return <DataSources embedded />
+      case 'connect': return <ConnectApp />
       case 'policies': return <PoliciesSection />
       case 'llm': return <LLMTab />
       case 'usage': return <LlmUsage embedded />

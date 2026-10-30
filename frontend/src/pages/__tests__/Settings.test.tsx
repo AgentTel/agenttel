@@ -39,6 +39,7 @@ vi.mock('../../api/client', async (importOriginal) => {
     api: {
       ...actual.api,
       getHealthDetail: vi.fn(() => new Promise(() => {})),
+      verifyTelemetry: vi.fn(() => new Promise(() => {})),
       getLLMConfig, listChannels, listTeam, listIngestionKeys, getIngestionStats, listAuditPage,
       getLlmRecommendations: vi.fn().mockResolvedValue([]),
       getLlmUsageByService: vi.fn().mockResolvedValue([]),
@@ -122,12 +123,11 @@ describe('Settings: sections', () => {
     expect(screen.getByRole('heading', { name: 'Platform' })).toBeInTheDocument();
   });
 
-  it('Connect your app: the ingest keys, without a second page header', async () => {
+  it('Connect your app: the freshness line and the ingest keys, without a second page header', async () => {
     renderAt('/settings/connect');
     expect(title()).toHaveTextContent('Connect your app');
-    expect(await screen.findByText('+ Create API Key', {}, { timeout: 5000 })).toBeInTheDocument();
-    expect(screen.getByText('Manage API keys for telemetry ingestion')).toBeInTheDocument();
-    expect(screen.queryByRole('heading', { name: 'Data Sources' })).not.toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Ingest keys' }, { timeout: 5000 })).toBeInTheDocument();
+    expect(screen.getByText('Checking for data…')).toBeInTheDocument();
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
   });
 

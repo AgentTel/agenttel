@@ -202,11 +202,21 @@ async def test_a_read_only_demo_never_returns_the_raw_key(client: AsyncClient, m
     shown = (await client.get(URL)).json()["data"]
     assert shown["id"] == kept_before["id"]
     assert shown["raw_key"] is None and shown["revealable_until"] is None
-    again = (await client.post(URL)).json()["data"]
-    assert again["created"] is False and again["raw_key"] is None
+    # Making one is a change: the demo refuses it before the route runs.
+    refused = await client.post(URL)
+    assert refused.status_code == 403 and refused.json()["error"]["code"] == "read_only_demo"
 
-    await client.delete(f"/api/data-sources/keys/{kept_before['id']}")
-    made = (await client.post(URL)).json()["data"]
+
+async def test_a_read_only_demo_never_keeps_a_copy_of_a_key_it_makes(client: AsyncClient, monkeypatch):
+    """The route alone, past the middleware that refuses the request: the key is made, never kept."""
+    from starlette.responses import Response
+
+    from agenttel_server.api.onboarding import create_first_app_key
+    from agenttel_server.auth.models import UserResponse
+
+    admin = UserResponse(id="a", username="a", email="a@test.local", role=Role.ADMIN, created_at="2026-10-29")
+    monkeypatch.setattr(settings, "read_only_demo", True)
+    made = (await create_first_app_key(_request(), Response(), admin))["data"]
     assert made["created"] is True
     assert made["raw_key"] is None and made["revealable_until"] is None
     assert (await _row(made["id"]))["reveal_ciphertext"] is None  # never kept at all

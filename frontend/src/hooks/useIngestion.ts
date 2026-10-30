@@ -37,3 +37,14 @@ export function useRevokeIngestionKey() {
     },
   })
 }
+
+/** Rotate: a new key, shown once; the old one keeps working for the grace period (24 h). */
+export function useRotateIngestionKey() {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (keyId: string) => api.rotateKey(keyId),
+    onSuccess: () => {
+      queryClient.invalidateQueries({ queryKey: ['ingestionKeys'] })
+    },
+  })
+}

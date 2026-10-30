@@ -2,6 +2,7 @@ import type { ComponentType } from 'react'
 import { BasicsSection } from './BasicsSection'
 import { BudgetSection } from './BudgetSection'
 import { ChartsSection } from './ChartsSection'
+import { ChoiceSection } from './ChoiceSection'
 import { DecisionSection } from './DecisionSection'
 import { FeedbackSection } from './FeedbackSection'
 import { FirstRunSection } from './FirstRunSection'
@@ -61,6 +62,12 @@ export const SECTIONS: GallerySection[] = [
     title: 'Decision card',
     lede: 'What the agent wants, the evidence, and one primary action. The same card on Home and the Decisions page.',
     Component: DecisionSection,
+  },
+  {
+    id: 'choice',
+    title: 'Filters and dialogs',
+    lede: 'Filter chips wrap on a narrow screen; a segmented control holds a few views of one thing. A dialog asks before a bulk action, and becomes a sheet on a phone.',
+    Component: ChoiceSection,
   },
   {
     id: 'read-only',

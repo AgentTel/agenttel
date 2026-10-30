@@ -24,7 +24,7 @@ export function ReadOnlySection() {
                 lines={[{ content: <>p99 under <b>180 ms</b></>, aside: <Pill tone="ok">Roomy</Pill> }]}
                 evidence={[{ term: 'Baseline', detail: 'p99 152 ms' }]}
                 accept={{ label: 'Accept SLO', onClick: () => {} }}
-                change={{ label: 'Change target', onClick: () => {} }}
+                secondary={{ label: 'Change target', onClick: () => {} }}
                 notNow={[{ label: 'Ask again in 7 days', onSelect: () => {} }]}
               />
             </WriteAccessProvider>

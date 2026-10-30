@@ -1,0 +1,405 @@
+"""GET /api/audit/summary: what the agents and people did in a range, counted.
+
+    one group per actor and action label ──▶ count = executed + failed + denied
+                                              approvals: requests created in the range, by status now
+    asking ──▶ counted from the approvals table only, so the agent loop (a pending row) and
+               the action gate (no row) count the same
+    decision rows ──▶ not counted, unless the approved action's run wrote no row of its own
+                      (run_logged false, or the old "isn't running" sentence)
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+from httpx import AsyncClient
+from ulid import ULID
+
+from agenttel_server.agents.base import BaseAgent
+from agenttel_server.agents.error_budget.agent import ErrorBudgetAgent
+from agenttel_server.agents.registry import agent_registry
+from agenttel_server.agents.slo.agent import SloAgent
+from agenttel_server.core.audit import audit_logger
+from agenttel_server.data.storage import storage
+from agenttel_server.models.agent import AgentAction, AgentStatus
+from agenttel_server.models.approval import ApprovalDecision, ApprovalRequest, ApprovalStatus
+from agenttel_server.models.audit import AuditEntry
+from agenttel_server.models.capabilities import ToolCallContext
+from agenttel_server.platform import actions, approval
+from agenttel_server.platform.approval import approval_workflow
+from agenttel_server.platform.context import get_tenant_id, set_tenant_id
+from agenttel_server.platform.policy import PolicyDecision, policy_engine
+from tests.test_report import BAD_RANGES
+
+FREEZE = "enforce_deploy_freeze"
+
+
+def _now() -> datetime:
+    return datetime.now(timezone.utc)
+
+
+@pytest.fixture
+def agents(monkeypatch):
+    """The SLO agent (running) and the Error Budget agent (stopped), registered in that order."""
+    slo, budget = SloAgent(), ErrorBudgetAgent()
+    slo.status = AgentStatus.RUNNING
+    monkeypatch.setattr(agent_registry, "_agents", {slo.id: slo, budget.id: budget})
+    return SimpleNamespace(slo=slo, budget=budget)
+
+
+async def _summary(client: AsyncClient, **params) -> dict:
+    response = await client.get("/api/audit/summary", params=params)
+    assert response.status_code == 200, response.text
+    return response.json()
+
+
+def _groups(body: dict) -> list[tuple]:
+    return [(g["actor"], g["action_label"], g["count"]) for g in body["data"]]
+
+
+def _group(body: dict, actor: str, label: str) -> dict:
+    return next(g for g in body["data"] if g["actor"] == actor and g["action_label"] == label)
+
+
+async def _log(agent_id: str, action_type: str, status: str = "executed", *, service: str | None = None,
+               operation: str | None = None, person: str | None = None) -> None:
+    params = {k: v for k, v in (("service", service), ("operation", operation)) if v}
+    await audit_logger.log_action(agent_id, action_type, f"{action_type} test", input_data=params,
+                                  status=status, person=person)
+
+
+# --- 17. groups, routine, order ------------------------------------------------------------------
+
+
+async def test_actions_group_by_actor_and_label_in_page_order(client: AsyncClient, agents):
+    for _ in range(2):
+        await _log("slo-agent", "propose_slo", service="checkout", operation="POST /cart")
+    await _log("slo-agent", "propose_slo", service="api", operation="GET /items")
+    await _log("slo-agent", "propose_slo", "denied", service="api", operation="GET /x")
+    await _log("slo-agent", "propose_slo", "pending_approval", service="api", operation="GET /y")  # not counted
+    await _log("slo-agent", "burn_rate_alert", "failed", service="search", operation="GET /q")
+    for _ in range(2):
+        await _log("slo-agent", "generate_slo_report")  # routine
+    for _ in range(2):
+        await _log("error-budget-agent", "budget_warning", service="search")
+    await _log("custom-checks", "custom_alert")  # an agent not registered here
+    await _log("platform-telemetry", "cardinality_warning")
+    await _log("user", "accept_slo_proposal", person="sam")
+    await storage.save_audit_entry(AuditEntry(  # before the range
+        id=str(ULID()), agent_id="slo-agent", action_type="propose_slo", description="old", status="executed",
+        timestamp=_now() - timedelta(days=10),
+    ))
+
+    body = await _summary(client)
+
+    assert _groups(body) == [
+        ("slo-agent", "Proposed an SLO", 4),
+        ("slo-agent", "Raised a burn-rate alert", 1),
+        ("error-budget-agent", "Raised a budget warning", 2),
+        ("custom-checks", "Raised an alert", 1),
+        ("platform-telemetry", "Warned about too many operations", 1),
+        ("sam", "Accepted an SLO proposal", 1),
+    ]
+    proposed = _group(body, "slo-agent", "Proposed an SLO")
+    assert proposed["outcomes"] == {"executed": 3, "failed": 0, "denied": 1}
+    assert proposed["approvals"] == {"asked": 0, "approved": 0, "rejected": 0, "waiting_now": 0}
+    assert proposed["subjects"] == [
+        {"service": "checkout", "operation": "POST /cart"}, {"service": "api", "operation": "GET /items"},
+        {"service": "api", "operation": "GET /x"},
+    ]
+    assert (proposed["subjects_total"], proposed["action_types"], proposed["routine"]) == (3, ["propose_slo"], False)
+    assert _group(body, "slo-agent", "Raised a burn-rate alert")["outcomes"] == {"executed": 0, "failed": 1, "denied": 0}
+    labels = {g["actor"]: g["actor_label"] for g in body["data"]}
+    assert labels == {"slo-agent": "SLO agent", "error-budget-agent": "Error Budget agent",
+                      "custom-checks": "Custom checks agent", "platform-telemetry": "AgentTel", "sam": "sam"}
+    assert body["meta"]["routine_left_out"] == 2
+
+    everything = await _summary(client, include_routine="true")
+    assert _groups(everything)[:3] == [
+        ("slo-agent", "Proposed an SLO", 4), ("slo-agent", "Wrote the SLO report", 2),
+        ("slo-agent", "Raised a burn-rate alert", 1),
+    ]
+    assert _group(everything, "slo-agent", "Wrote the SLO report")["routine"] is True
+    assert everything["meta"]["routine_left_out"] == 0
+
+
+async def test_only_the_top_five_subjects_are_listed(client: AsyncClient, agents):
+    for k in range(7):
+        for _ in range(k + 1):
+            await _log("slo-agent", "burn_rate_alert", service=f"svc-{k}")
+
+    [group] = (await _summary(client))["data"]
+
+    assert [s["service"] for s in group["subjects"]] == ["svc-6", "svc-5", "svc-4", "svc-3", "svc-2"]
+    assert (group["subjects_total"], group["count"]) == (7, 28)
+
+
+# --- 18-19. asking, approving, and the run ---------------------------------------------------------
+
+
+class _QuietAgent(BaseAgent):
+    """An executor with BaseAgent.execute: the gate's handler when one is registered, else a
+    failure it doesn't log (audits_own_actions is False)."""
+
+    def __init__(self) -> None:
+        super().__init__(agent_id="slo-agent", name="Quiet", description="test", runtime=MagicMock())
+
+    async def observe(self) -> dict[str, object]:
+        return {}
+
+    async def reason(self, observations: dict[str, object]) -> dict[str, object]:
+        return {}
+
+    async def decide(self, analysis: dict[str, object]) -> list[AgentAction]:
+        return []
+
+    async def act(self, action: AgentAction) -> AgentAction:
+        return action
+
+
+async def _freeze_handler(params: dict, context: ToolCallContext, service: str) -> dict:
+    return {"success": True, "message": f"Recorded a freeze on {service}"}
+
+
+async def _ask(path: str) -> ApprovalRequest:
+    """Ask for a freeze on search the agent loop's way (SloAgent.act: a request and a pending
+    row) or the gate's (execute_or_propose: a request only)."""
+    if path == "loop":
+        action = AgentAction(id=str(uuid.uuid4()), agent_id="slo-agent", action_type=FREEZE,
+                             description="Freeze search", params={"service": "search"})
+        assert (await SloAgent().act(action)).status == "pending_approval"
+    else:
+        out = await actions.execute_or_propose(
+            FREEZE, "slo-agent", {}, "Freeze search", "high",
+            ToolCallContext(tenant_id=get_tenant_id(), caller_agent_id="slo-agent"), service="search",
+        )
+        assert out["executed"] is False
+    [request] = await storage.list_approvals(status="pending")
+    return request
+
+
+@pytest.fixture
+def asking(monkeypatch):
+    """Both paths ask for approval; no executor or handler until a test adds one."""
+    monkeypatch.setattr(policy_engine, "evaluate", lambda *a, **k: PolicyDecision.REQUIRE_APPROVAL)
+    monkeypatch.setattr(policy_engine, "evaluate_full", lambda *a, **k: SimpleNamespace(decision="require-approval"))
+    monkeypatch.setattr(approval, "_EXECUTORS", {})
+    monkeypatch.setattr(actions, "_HANDLERS", {})
+    monkeypatch.setattr(agent_registry, "_agents", {})
+
+
+_NONE = {"executed": 0, "failed": 0, "denied": 0}
+_SEARCH = [{"service": "search", "operation": None}]
+
+
+@pytest.mark.parametrize("path", ["loop", "gate"])
+@pytest.mark.parametrize(("case", "count", "outcomes", "approvals", "subjects"), [
+    ("waiting", 0, _NONE, {"asked": 1, "approved": 0, "rejected": 0, "waiting_now": 1}, []),
+    ("approved", 1, {**_NONE, "executed": 1}, {"asked": 1, "approved": 1, "rejected": 0, "waiting_now": 0}, _SEARCH),
+    ("no_executor", 1, {**_NONE, "failed": 1}, {"asked": 1, "approved": 1, "rejected": 0, "waiting_now": 0}, _SEARCH),
+    ("silent_failure", 1, {**_NONE, "failed": 1}, {"asked": 1, "approved": 1, "rejected": 0, "waiting_now": 0},
+     _SEARCH),
+    ("rejected", 0, _NONE, {"asked": 1, "approved": 0, "rejected": 1, "waiting_now": 0}, []),
+])
+async def test_both_approval_paths_count_the_same(
+    client: AsyncClient, asking, path, case, count, outcomes, approvals, subjects,
+):
+    if case in ("approved", "silent_failure"):
+        approval.register_executor("slo-agent", _QuietAgent().execute)
+    if case == "approved":
+        actions.register_action_handler(FREEZE, _freeze_handler)
+    request = await _ask(path)
+    if case != "waiting":
+        await approval_workflow.resolve(request.id, ApprovalDecision(approved=case != "rejected", decided_by="rohit"))
+
+    [group] = (await _summary(client))["data"]
+
+    assert group == {
+        "actor_kind": "agent", "actor": "slo-agent", "actor_label": "Slo agent", "action_label": "Recorded a freeze",
+        "action_types": [FREEZE], "routine": False, "count": count, "outcomes": outcomes, "approvals": approvals,
+        "subjects": subjects, "subjects_total": len(subjects),
+    }
+
+
+async def _logs_and_succeeds(action: AgentAction) -> AgentAction:
+    await audit_logger.log_action(action.agent_id, action.action_type, "ran", input_data=action.params)
+    action.status = "executed"
+    return action
+
+
+async def _succeeds_silently(action: AgentAction) -> AgentAction:
+    action.status = "executed"
+    return action
+
+
+async def _fails_silently(action: AgentAction) -> AgentAction:
+    action.status = "failed"
+    return action
+
+
+async def _raises(action: AgentAction) -> AgentAction:
+    raise RuntimeError("deploy API unreachable")
+
+
+@pytest.mark.parametrize(("executor", "outcomes"), [
+    (None, {**_NONE, "failed": 1}),  # the decision row, by its execution_status
+    (_raises, {**_NONE, "failed": 1}),
+    (_fails_silently, {**_NONE, "failed": 1}),
+    (_succeeds_silently, {**_NONE, "executed": 1}),
+    (_logs_and_succeeds, {**_NONE, "executed": 1}),  # its own row only: counted once
+])
+async def test_a_decision_row_stands_in_only_for_a_run_that_wrote_nothing(
+    client: AsyncClient, asking, executor, outcomes,
+):
+    if executor is not None:
+        approval.register_executor("slo-agent", executor)
+    request = await _ask("gate")
+    await approval_workflow.resolve(request.id, ApprovalDecision(approved=True, decided_by="rohit"))
+
+    [group] = (await _summary(client))["data"]
+
+    assert (group["count"], group["outcomes"]) == (1, outcomes)
+
+
+async def test_old_decision_rows_count_only_for_an_agent_that_wasnt_running(client: AsyncClient, asking):
+    not_running = "slo-agent isn't running, so the action wasn't carried out"
+    for result, status in ((not_running, "failed"), ("Freeze recorded", "executed")):
+        await storage.save_audit_entry(AuditEntry(
+            id=str(ULID()), agent_id="slo-agent", action_type=FREEZE, description="Approved by rohit: Freeze",
+            input_data={"service": "search"}, status="approved",
+            output_data={"approval_id": str(ULID()), "execution_status": status, "execution_result": result},
+        ))
+
+    [group] = (await _summary(client))["data"]
+
+    assert (group["count"], group["outcomes"]) == (1, {**_NONE, "failed": 1})
+
+
+# --- 20-22. people, synonyms, rows without facts ----------------------------------------------------
+
+
+async def test_people_are_grouped_too_and_unnamed_ones_read_as_someone(client: AsyncClient, agents):
+    for _ in range(2):
+        await _log("user", "accept_slo_proposal", person="rohit", service="checkout", operation="POST /checkout")
+    await _log("user", "slo_target_edited", person="rohit", service="checkout")
+    await _log("user", "dismiss_slo_proposal")  # recorded before the API named the person
+
+    body = await _summary(client)
+
+    assert [(g["actor_kind"], g["actor_label"], g["action_label"], g["count"]) for g in body["data"]] == [
+        ("person", "rohit", "Accepted an SLO proposal", 2),
+        ("person", "rohit", "Changed an SLO target", 1),
+        ("person", "Someone", "Dismissed an SLO proposal", 1),
+    ]
+
+
+async def test_synonym_types_merge_under_one_label(client: AsyncClient, agents):
+    await _log("error-budget-agent", "enforce_deployment_freeze", service="search")
+    for _ in range(2):
+        await _log("error-budget-agent", "enforce_deploy_freeze", service="checkout")
+
+    [group] = (await _summary(client))["data"]
+
+    assert (group["action_label"], group["count"]) == ("Recorded a freeze", 3)
+    assert group["action_types"] == ["enforce_deploy_freeze", "enforce_deployment_freeze"]
+    assert group["subjects"] == [{"service": "checkout", "operation": None}, {"service": "search", "operation": None}]
+
+
+async def _row_without_facts(agent_id: str, action_type: str, status: str, *, input_data: dict | None = None,
+                             output_data: dict | None = None, description: str = "old row") -> None:
+    """A row written before the fact columns existed, not yet filled by the backfill."""
+    await storage.db.execute(
+        """INSERT INTO audit_entries (id, tenant_id, agent_id, action_type, description,
+               input_data, output_data, status, timestamp)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+        (str(ULID()), get_tenant_id(), agent_id, action_type, description, json.dumps(input_data or {}),
+         json.dumps(output_data or {}), status, _now().isoformat()),
+    )
+
+
+async def test_rows_still_missing_their_facts_are_counted(client: AsyncClient, agents):
+    await _row_without_facts("slo-agent", "burn_rate_alert", "executed", input_data={"service_name": "search"})
+    await _row_without_facts("slo-agent", "burn_rate_alert", "failed", input_data={"service_name": "search"})
+    await _row_without_facts("slo-agent", "burn_rate_alert", "pending_approval")  # asking: not counted
+    await _row_without_facts("slo-agent", "burn_rate_alert", "approved",  # a decision: not counted
+                             output_data={"approval_id": "a1", "execution_status": "executed"})
+    await _row_without_facts("user", "accept_slo_proposal", "executed")
+    await _log("slo-agent", "burn_rate_alert", service="search")  # one with facts, in the same group
+
+    body = await _summary(client)
+
+    group = _group(body, "slo-agent", "Raised a burn-rate alert")
+    assert (group["count"], group["outcomes"]) == (3, {"executed": 2, "failed": 1, "denied": 0})
+    assert group["subjects"] == [{"service": "search", "operation": None}]
+    assert _group(body, "user", "Accepted an SLO proposal")["actor_label"] == "Someone"
+
+
+# --- 23-24. agents, tenants -----------------------------------------------------------------------
+
+
+async def test_meta_lists_every_registered_agent_and_whether_it_runs(client: AsyncClient, agents):
+    body = await _summary(client)
+
+    assert body["data"] == [] and body["meta"]["routine_left_out"] == 0
+    assert body["meta"]["agents"] == [
+        {"actor": "slo-agent", "actor_label": "SLO agent", "running": True},
+        {"actor": "error-budget-agent", "actor_label": "Error Budget agent", "running": False},
+    ]
+    assert set(body["meta"]) >= {"from", "to", "routine_left_out", "agents"}
+
+
+async def test_another_tenants_actions_and_approvals_are_not_counted(client: AsyncClient, agents, isolated_test_tenant):
+    other = f"test_{uuid.uuid4().hex[:8]}"
+    set_tenant_id(other)
+    try:
+        await _log("slo-agent", "propose_slo", service="checkout")
+        await storage.save_approval(ApprovalRequest(
+            id=str(uuid.uuid4()), agent_id="slo-agent", action_id=str(uuid.uuid4()), action_type=FREEZE,
+            description="Freeze", reasoning="r", status=ApprovalStatus.PENDING,
+        ))
+    finally:
+        set_tenant_id(isolated_test_tenant)
+    await _log("slo-agent", "burn_rate_alert")
+
+    assert _groups(await _summary(client)) == [("slo-agent", "Raised a burn-rate alert", 1)]
+    seen_by_other = await client.get("/api/audit/summary", headers={"X-Test-Tenant": other})
+    assert [(g["action_label"], g["count"], g["approvals"]["waiting_now"]) for g in seen_by_other.json()["data"]] == [
+        ("Proposed an SLO", 1, 0), ("Recorded a freeze", 0, 1),
+    ]
+
+
+async def test_approvals_count_by_when_they_were_asked(client: AsyncClient, agents):
+    for created, status in ((_now() - timedelta(days=10), ApprovalStatus.APPROVED),
+                            (_now() - timedelta(days=1), ApprovalStatus.REJECTED),
+                            (_now() - timedelta(hours=1), ApprovalStatus.PENDING)):
+        await storage.save_approval(ApprovalRequest(
+            id=str(uuid.uuid4()), agent_id="error-budget-agent", action_id=str(uuid.uuid4()),
+            action_type=FREEZE, description="Freeze", reasoning="r", status=status, created_at=created,
+        ))
+
+    [group] = (await _summary(client))["data"]
+
+    assert group["approvals"] == {"asked": 2, "approved": 0, "rejected": 1, "waiting_now": 1}
+    assert group["count"] == 0
+
+
+# --- 25. the range --------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("params", BAD_RANGES)
+async def test_bad_ranges_are_the_same_422s_as_the_reports(client: AsyncClient, params: dict):
+    assert (await client.get("/api/audit/summary", params=params)).status_code == 422
+
+
+async def test_the_default_range_is_the_reports(client: AsyncClient):
+    meta = (await _summary(client))["meta"]
+    start, end = datetime.fromisoformat(meta["from"]), datetime.fromisoformat(meta["to"])
+    assert end - start == timedelta(days=7) and _now() - end < timedelta(minutes=1)
+    to = (_now() - timedelta(days=1)).replace(microsecond=0)
+    meta = (await _summary(client, to=to.isoformat()))["meta"]
+    assert (datetime.fromisoformat(meta["from"]), datetime.fromisoformat(meta["to"])) == (to - timedelta(days=7), to)

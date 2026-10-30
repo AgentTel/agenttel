@@ -91,7 +91,8 @@ async def execute_proposal_rechecks(
 ) -> AgentAction:
     """Apply the daily re-checks decide() computed (agents/slo/recheck.py).
 
-    A proposal someone accepted, dismissed or edited since is left as it is.
+    A proposal someone accepted, dismissed or edited since is left as it is; one a
+    person brought back since keeps their decision, and only its evidence is refreshed.
     """
     now = datetime.now(timezone.utc)
     applied: list[str] = []
@@ -102,7 +103,7 @@ async def execute_proposal_rechecks(
             continue
         if proposal.proposed_target != recheck.get("from_target"):
             continue  # a person changed the target since this run read it
-        updated = apply_update(proposal, recheck["update"])
+        updated = apply_update(proposal, recheck["update"], now)
         await storage.save_slo_proposal(updated)
         applied.append(updated.id)
         if proposal.status == "snoozed":
