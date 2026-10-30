@@ -8,16 +8,22 @@ URLs as the registrable part of their host plus the last 4 characters
 (``example.com/…a1b2``; a few well-known shared hosts such as
 ``hooks.slack.com`` whole; ``…`` when the host isn't a plain IP address,
 ``localhost`` or a DNS name ending in a TLD-shaped label), other text as its
-last 4 (``…a1b2``) or just ``…``.
+last 4 (``…a1b2``) or just ``…``. Too little text to give 4 characters away
+shows none: a URL whose path, query and fragment are under 12 characters has no
+tail, a URL of any other scheme (``smtp://``, ``amqp://``) is just ``…``, and so
+is any value under a password-like key (``password``, ``secret``, ``pin``, ...).
 A mask never holds whitespace, so a form that trims text sends it back as shown.
 An object key is saved and shown only as a plain field name (``is_field_name``);
-one saved before that rule is shown masked. Header names are always shown.
+one saved before that rule is shown masked. A header name is saved and shown
+only as an RFC 7230 token (``is_header_name``), and named in a 422 by its
+position otherwise.
 
 Headers are kept in one form. A top-level key whose name ends with ``headers``
 is saved, shown, edited and sent as a map ``{header_name: text}``; a list of
 ``[name, value]`` pairs or of ``{name, value}`` entries is turned into that map.
-A header that picks where the request lands (``Host``, ``X-Forwarded-Host``,
-``:authority``, ...) can't be saved, and the webhook drops any saved before.
+A header that picks where the request lands (``Host``, ``X-Forwarded-Host`` or
+``X_Forwarded_Host``, ``:authority``, ...) can't be saved, and the webhook drops
+any saved before.
 
 A config holds at most 64 KB, 1000 values and 16 levels.
 
@@ -30,8 +36,8 @@ at the same place, to keep the stored secret: the form never had the real
 value. A mask is never restored anywhere else, never where the edit would show
 it, and never saved as a value: a copied, out-of-date or added-to mask is
 refused. When the place the channel's dispatcher sends to changes, or an email
-channel turns TLS off, every stored secret has to be typed again so it can't be
-sent somewhere new or in clear.
+channel turns TLS or its certificate check off, every stored secret has to be
+typed again so it can't be sent somewhere new, in clear or to whoever answers.
 """
 
 from __future__ import annotations
@@ -106,6 +112,7 @@ _TWO_LABEL_SUFFIXES = frozenset({
 # router or CDN routes by, or the path a proxy rewrites to. AgentTel sends to
 # the channel's URL, so a config can't set them, nor an HTTP/2 pseudo-header
 # (``:authority``, any name starting with ``:``).
+# Names compare ignoring case, with ``_`` read as ``-``: many proxies treat them alike.
 ROUTING_HEADERS = frozenset({
     "host", "x-forwarded-host", "x-forwarded-server", "x-original-host", "x-host", "forwarded",
     "x-original-url", "x-rewrite-url",
@@ -123,9 +130,20 @@ MAX_CONFIG_DEPTH = 16
 # anything before or after it ("https://hooks.slack.com/…a1b2/", "Bearer …a1b2,"):
 # see ``holds_mask`` and ``_is_mask_at``.
 _MASK_SHAPE = re.compile(r"(?:[^/]*/)?….{0,4}", re.DOTALL)
-# "…" starting a token (at the start, or after whitespace or one of / = : " ' < ( [ { , ; _ -),
-# then at most 4 letters or digits, then the end or anything but a letter or digit.
-_MASK_TOKEN = re.compile(r"""(?:^|(?<=[\s/=:"'<(\[{,;_-]))…[^\W_]{0,4}(?![^\W_])""")
+# "…" starting a token (at the start, or after whitespace or one of
+# / = : " ' < ( [ { , ; _ - . & ? # @ ! + | %), then at most 4 letters or digits,
+# then the end or anything but a letter or digit.
+_MASK_TOKEN = re.compile(r"""(?:^|(?<=[\s/=:"'<(\[{,;_\-.&?#@!+|%]))…[^\W_]{0,4}(?![^\W_])""")
+
+# A URL of any scheme (or none: ``//user:pw@host``). Only http(s) shows a host and a tail.
+_ANY_URL = re.compile(r"(?:[a-z][a-z0-9+.-]*:)?//", re.IGNORECASE)
+# A URL shows its last 4 characters only when its path, query and fragment have this
+# many, so what is left unshown is still most of the secret.
+_MIN_URL_SECRET_FOR_TAIL = 12
+# A key holding any of these holds a short secret: its value shows no tail at all.
+_PASSWORD_WORDS = ("password", "passwd", "pwd", "pass", "secret", "pin", "passphrase")
+# An HTTP header name: an RFC 7230 token.
+_HEADER_TOKEN = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+")
 
 # One label of a DNS name: letters, digits and -, 1 to 63 characters, not
 # starting or ending with - (punycode ``xn--`` labels are fine).
@@ -230,9 +248,20 @@ def is_field_name(key: object) -> bool:
 
 
 def is_routing_header(name: str) -> bool:
-    """``Host``, ``X-Forwarded-Host``, ``:authority``, ...: a header that changes where a request lands."""
-    name = name.strip().lower()
+    """``Host``, ``X-Forwarded-Host``, ``x_forwarded_host``, ``:authority``, ...: a header that changes where a request lands."""
+    name = name.strip().lower().replace("_", "-")
     return name in ROUTING_HEADERS or name.startswith(":")
+
+
+def is_header_name(name: object) -> bool:
+    """An RFC 7230 token: the only header name that is saved, shown and sent."""
+    return isinstance(name, str) and _HEADER_TOKEN.fullmatch(name) is not None
+
+
+def is_password_key(name: object) -> bool:
+    """``password``, ``smtp_passwd``, ``X-Api-Secret``, ``pin``, ...: a value this short shows no tail."""
+    lowered = str(name).lower()
+    return any(word in lowered for word in _PASSWORD_WORDS)
 
 
 def display_host(host: str) -> str:
@@ -332,11 +361,14 @@ def _tail(text: str) -> str:
 def mask_secret(value: str) -> str:
     """``https://hooks.slack.com/services/T0/B0/xyza1b2`` -> ``hooks.slack.com/…a1b2``.
 
-    A URL keeps the part of its host ``shown_host`` shows; any value keeps its
-    last 4 characters when it is long enough that they give little away, so a
-    person can tell two secrets apart. A mask never holds whitespace: a URL
-    whose host shows nothing (one that could be the secret, see ``shown_host``)
-    is just ``…``, and a tail with whitespace in it is left out.
+    An http(s) URL keeps the part of its host ``shown_host`` shows; any value
+    keeps its last 4 characters when it is long enough that they give little
+    away, so a person can tell two secrets apart: 12 characters of text, or of
+    the URL's path, query and fragment (the host isn't the secret part). A URL
+    of any other scheme is just ``…``: it holds a login and a host, not a tail
+    worth showing. A mask never holds whitespace: a URL whose host shows nothing
+    (one that could be the secret, see ``shown_host``) is just ``…``, and a tail
+    with whitespace in it is left out.
     """
     text = value.strip()
     if url_host(text) is not None:
@@ -346,8 +378,10 @@ def mask_secret(value: str) -> str:
         netloc = urlsplit(text).netloc
         at = text.find(netloc, text.find("//") + 2)
         rest = text[at + len(netloc):] if at >= 0 else ""  # the path, query and fragment
-        tail = _tail(rest) if len(rest.strip("/")) > 8 else ""
+        tail = _tail(rest) if len(rest.strip("/")) >= _MIN_URL_SECRET_FOR_TAIL else ""
         return f"{host}/{MASK}{tail}"
+    if _ANY_URL.match(text) is not None:
+        return MASK
     return f"{MASK}{_tail(text)}" if len(text) >= 12 else MASK
 
 
@@ -364,8 +398,8 @@ def holds_mask(value: object) -> bool:
     """Text holding a mask, whatever is around it: ``https://hooks.slack.com/…a1b2/``, ``Bearer …a1b2,``, ``…1b2#``.
 
     That is ``…`` starting a token (at the start, or after whitespace or one of
-    ``/ = : " ' < ( [ { , ; _ -``), then at most 4 letters or digits, then the
-    end or anything but a letter or digit. Characters Unicode marks as default
+    ``/ = : " ' < ( [ { , ; _ - . & ? # @ ! + | %``), then at most 4 letters or
+    digits, then the end or anything but a letter or digit. Characters Unicode marks as default
     ignorable (a zero-width space, a byte-order mark, a Hangul filler, a
     variation selector) are dropped first, so they can't hide either end of a
     mask. Checked only where config_display masks the value. Text
@@ -411,6 +445,9 @@ _HEADER_FORMS = (
 )
 
 
+_NOT_A_HEADER_NAME = "a header name can hold only letters, digits and ! # $ % & ' * + - . ^ _ ` | ~"
+
+
 def normalize_headers(value: Any, field: str = "headers", *, saved: bool = False) -> dict[str, str]:
     """Headers as a map ``{name: text}``, from any of the forms a config may hold.
 
@@ -420,14 +457,20 @@ def normalize_headers(value: Any, field: str = "headers", *, saved: bool = False
     name (names ignore case), or a value that is a list or an object, raises
     ``InvalidHeadersError``. ``None`` is no headers.
 
-    A header that picks where the request lands (``is_routing_header``) is
-    refused too, unless ``saved``: reading headers saved before that rule, which
-    are shown masked and never sent (``sendable_headers``).
+    A header that picks where the request lands (``is_routing_header``), or a
+    name that isn't an RFC 7230 token (``is_header_name``), is refused too,
+    unless ``saved``: reading headers saved before those rules. Routing headers
+    are shown masked and never sent, and a channel with a name that isn't a
+    token doesn't send (``sendable_headers``). A name that isn't a token is
+    never repeated in an error: the header goes by its position.
     """
     if value is None:
         return {}
     if isinstance(value, dict):
-        pairs = [(name, item, f"{field}.{name}") for name, item in value.items()]
+        pairs = [
+            (name, item, f"{field}.{name}" if is_header_name(name) else f"{field}[{i}]")
+            for i, (name, item) in enumerate(value.items())
+        ]
     elif isinstance(value, (list, tuple)):
         pairs = [_header_pair(item, f"{field}[{i}]") for i, item in enumerate(value)]
     else:
@@ -440,16 +483,20 @@ def normalize_headers(value: Any, field: str = "headers", *, saved: bool = False
             raise InvalidHeadersError(where, f"{where}: a header name must be text")
         if not name.strip():
             raise InvalidHeadersError(where, f"{where} needs a header name")
+        token = is_header_name(name)
         if name.lower() in seen:
-            raise InvalidHeadersError(where, f"{field}: {name} is given twice (header names ignore case)")
+            who = name if token else "this header"
+            raise InvalidHeadersError(where, f"{field}: {who} is given twice (header names ignore case)")
         if not saved and is_routing_header(name):
             reason = (
                 "AgentTel sets Host from the URL" if name.strip().lower() == "host"
                 else "this header changes where the request goes; AgentTel sends to the URL"
             )
             raise InvalidHeadersError(where, f"{where}: {reason}")
+        if not saved and not token:
+            raise InvalidHeadersError(where, f"{where}: {_NOT_A_HEADER_NAME}")
         seen.add(name.lower())
-        headers[name] = _header_text(item, f"{field}.{name}")
+        headers[name] = _header_text(item, f"{field}.{name}" if token else where)
     return headers
 
 
@@ -457,10 +504,15 @@ def sendable_headers(value: Any) -> dict[str, str]:
     """The saved headers a webhook sends: every one but those that pick where the request lands.
 
     httpx sets Host from the URL. Raises ``InvalidHeadersError`` for headers
-    that can't be read.
+    that can't be read, or a name saved before only tokens could be: it can't go
+    on the wire, and leaving it out could drop the channel's credential.
     """
     headers = normalize_headers(value, saved=True)
-    return {name: text for name, text in headers.items() if not is_routing_header(name)}
+    sendable = {name: text for name, text in headers.items() if not is_routing_header(name)}
+    for i, name in enumerate(sendable):
+        if not is_header_name(name):
+            raise InvalidHeadersError(f"headers[{i}]", f"headers[{i}]: {_NOT_A_HEADER_NAME}")
+    return sendable
 
 
 def _header_pair(item: Any, where: str) -> tuple[Any, Any, str]:
@@ -648,16 +700,16 @@ def mask_config(config: dict[str, Any], channel_type: str | None = None) -> dict
 
     ``channel_type`` decides whether ``username`` is a name (Slack) or a login.
     An object key that isn't a plain field name (saved before only those could
-    be) is shown masked too; header names are shown.
+    be) is shown masked too, and so is a header name that isn't a token.
     """
     return _hide_keys(_mask_values(config, channel_type), ())
 
 
 def _key_shown(parent: Path, key: Any) -> bool:
-    """A plain field name, or a header name (a key straight under a top-level headers key)."""
-    if is_field_name(key):
-        return True
-    return len(parent) == 1 and isinstance(parent[0], str) and is_headers_key(parent[0])
+    """A header name that is a token, under a top-level headers key; elsewhere, a plain field name."""
+    if len(parent) == 1 and isinstance(parent[0], str) and is_headers_key(parent[0]):
+        return is_header_name(key)
+    return is_field_name(key)
 
 
 def _hide_keys(value: Any, path: Path) -> Any:
@@ -688,13 +740,13 @@ def _mask_values(config: dict[str, Any], channel_type: str | None = None) -> dic
     for key, value in readable_config(config, channel_type).items():
         if is_headers_key(key) and isinstance(value, dict) and _is_header_map(value):
             shown[key] = {
-                name: text if name.lower() in SAFE_HEADERS else mask_secret(text)
+                name: text if name.lower() in SAFE_HEADERS else _mask_all(text, is_password_key(key) or is_password_key(name))
                 for name, text in value.items()
             }
         elif _is_clear(key, value, channel_type):
             shown[key] = _show_clear(value)
         else:
-            shown[key] = _mask_all(value)
+            shown[key] = _mask_all(value, is_password_key(key))
     return shown
 
 
@@ -725,15 +777,18 @@ def _show_clear(value: Any) -> Any:
     return value
 
 
-def _mask_all(value: Any) -> Any:
-    """Every leaf masked: text as ``mask_secret``, numbers and flags as ``…``; None stays None."""
+def _mask_all(value: Any, password: bool = False) -> Any:
+    """Every leaf masked: text as ``mask_secret``, numbers and flags as ``…``; None stays None.
+
+    Under a password-like key (``password``: at this key or any above it) text is just ``…``.
+    """
     if value is None:
         return None
     if isinstance(value, dict):
-        return {name: _mask_all(item) for name, item in value.items()}
+        return {name: _mask_all(item, password or is_password_key(name)) for name, item in value.items()}
     if isinstance(value, (list, tuple)):
-        return [_mask_all(item) for item in value]
-    if isinstance(value, str):
+        return [_mask_all(item, password) for item in value]
+    if isinstance(value, str) and not password:
         return mask_secret(value)
     return MASK
 
@@ -762,8 +817,8 @@ def apply_config_edit(
     ``holds_mask``), unless it is the stored text at that place, or when a
     kept secret would be shown after the edit; ``DestinationChangedError`` when the place
     ``channel_type``'s dispatcher sends to changes, or an email channel turns
-    TLS off, and a stored secret would go with it (``None``: every destination
-    name counts); ``InvalidHeadersError`` for headers that can't be read or
+    TLS or its certificate check off, and a stored secret would go with it
+    (``None``: every destination name counts); ``InvalidHeadersError`` for headers that can't be read or
     that pick where the request lands; ``ChannelConfigError`` for a config too
     large (what is sent, or the result), a key that isn't a plain field name,
     or a Slack config with both ``url`` and ``webhook_url``.
