@@ -25,6 +25,8 @@ from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.benchmarks import get_all_benchmarks
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import (
+    AGENT_POLICIES,
+    UNKNOWN_POLICY_MESSAGE,
     AgentConfig,
     AgentConfigUpdate,
     AgentExecutionStats,
@@ -608,7 +610,9 @@ async def stop_agent(agent_id: str, user: UserResponse = Depends(require_operato
     response_model=AgentStatusEnvelope,
     summary="Update agent configuration",
     description="Update an agent's configuration for the caller's tenant: loop interval, "
-    "approval policy (``disabled`` stops it running), enabled flag and custom parameters. "
+    "policy (``require-approval``, ``auto-approve``, ``record-only``: keeps running but only "
+    "records what it would do; ``disabled`` stops it running), enabled flag and custom "
+    "parameters. Any other policy is a 422. "
     "Only the fields sent change; params merge key by key into the existing ones. "
     "Saved, so it survives restarts. Operator or admin.",
 )
@@ -631,13 +635,8 @@ async def update_config(
             status_code=422,
             detail="loop_interval_seconds must be between 10 and 3600",
         )
-    # Validate policy value
-    allowed_policies = {"auto-approve", "require-approval", "disabled"}
-    if config.policy not in allowed_policies:
-        raise HTTPException(
-            status_code=422,
-            detail=f"policy must be one of: {', '.join(sorted(allowed_policies))}",
-        )
+    if config.policy not in AGENT_POLICIES:
+        raise HTTPException(status_code=422, detail=UNKNOWN_POLICY_MESSAGE)
     await _save_settings(agent_id, config, user, f"Settings changed ({', '.join(changed_fields)})")
     return {"data": {"updated": True}, "error": None}
 

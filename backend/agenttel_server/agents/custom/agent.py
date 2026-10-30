@@ -351,7 +351,9 @@ class CustomAgent(BaseAgent):
         for v in violations:
             rule_key = f"{v['rule_name']}::{v['service']}::{v['operation']}"
             cooldown = timedelta(minutes=int(v.get("cooldown_minutes", 5)))
-            last_fired = self._last_fired.get(rule_key)
+            # Under record-only a cooldown of its own: an alert only recorded didn't fire.
+            cooldown_key = self.cadence_key(rule_key)
+            last_fired = self._last_fired.get(cooldown_key)
 
             if last_fired is not None and (now - last_fired) < cooldown:
                 logger.debug(
@@ -395,9 +397,10 @@ class CustomAgent(BaseAgent):
             )
             actions.append(action)
 
-            # Record firing
-            self._last_fired[rule_key] = now
-            self._fire_counts[rule_key] = self._fire_counts.get(rule_key, 0) + 1
+            # Record firing (an alert only recorded under record-only doesn't count as one)
+            self._last_fired[cooldown_key] = now
+            if not self.records_only_for_tenant:
+                self._fire_counts[rule_key] = self._fire_counts.get(rule_key, 0) + 1
 
         return actions
 
@@ -408,6 +411,9 @@ class CustomAgent(BaseAgent):
     async def act(self, action: AgentAction) -> AgentAction:
         """Execute action through the policy engine, audit, and notify."""
         decision = policy_engine.evaluate(action, self.config.policy)
+
+        if decision == PolicyDecision.RECORD_ONLY:
+            return await self.record_only(action)
 
         if decision == PolicyDecision.DENY:
             action.status = "denied"

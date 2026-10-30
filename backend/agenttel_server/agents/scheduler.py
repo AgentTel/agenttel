@@ -20,7 +20,7 @@ from typing import TYPE_CHECKING
 
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.core.audit import audit_logger
-from agenttel_server.models.agent import AgentAction, AgentStatus
+from agenttel_server.models.agent import RECORDED_ONLY_STATUS, AgentAction, AgentStatus
 
 if TYPE_CHECKING:
     from agenttel_server.agents.base import BaseAgent
@@ -135,7 +135,11 @@ class AgentScheduler:
                             continue  # Not yet time for this agent and tenant
                         self._last_run[key] = time.monotonic()
 
-                        actions = await agent.run_cycle()
+                        # An action only recorded (record-only) has its one audit row
+                        # already and must not read as done: no second row, no event.
+                        actions = [
+                            a for a in await agent.run_cycle() if a.status != RECORDED_ONLY_STATUS
+                        ]
                         await self._record_actions(agent, actions)
                         for action in actions:
                             await event_bus.publish(

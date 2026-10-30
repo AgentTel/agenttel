@@ -132,6 +132,12 @@ class SloAgent(BaseAgent):
 
     display_order = 10
     audits_own_actions = True  # act() and every execute path log (#198)
+    # Under record-only no proposal is saved and no re-check applied, so these would be
+    # decided again every run: their "would have" is spaced out instead (BaseAgent).
+    record_only_repeats = {
+        "propose_slo": ("service", "operation", "slo_type"),
+        "recheck_slo_proposals": (),
+    }
 
     def __init__(self, runtime=None) -> None:
         super().__init__(
@@ -757,7 +763,7 @@ class SloAgent(BaseAgent):
             burn_rate = float(budget.get("burn_rate", 0))
 
             alert = triggered[0]  # Highest severity
-            dedup_key = f"alert_fired_{slo_id}_{alert['severity']}"
+            dedup_key = self.cadence_key(f"alert_fired_{slo_id}_{alert['severity']}")
             last_fired = self.memory.get(dedup_key)
             if last_fired:
                 try:
@@ -836,7 +842,7 @@ class SloAgent(BaseAgent):
             if not existing:
                 continue
 
-            dedup_key = f"recommended_{existing.id}_{shift['metric']}_{shift['direction']}"
+            dedup_key = self.cadence_key(f"recommended_{existing.id}_{shift['metric']}_{shift['direction']}")
             last_made = self.memory.get(dedup_key)
             if last_made:
                 try:
@@ -1011,6 +1017,9 @@ class SloAgent(BaseAgent):
     async def act(self, action: AgentAction) -> AgentAction:
         """Execute action through policy engine and approval workflow."""
         decision = policy_engine.evaluate(action, self.config.policy)
+
+        if decision == PolicyDecision.RECORD_ONLY:
+            return await self.record_only(action)
 
         if decision == PolicyDecision.DENY:
             action.status = "denied"

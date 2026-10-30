@@ -7,22 +7,29 @@ import json
 import logging
 from abc import ABC, abstractmethod
 from collections import deque
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, ClassVar
 
 from agenttel_server.models.agent import (
+    RECORDED_ONLY_STATUS,
     AgentAction,
     AgentConfig,
     AgentInfo,
     AgentLogEntry,
+    AgentPolicy,
     AgentStatus,
     RateLimit,
 )
+from agenttel_server.platform.policy import RECORDED_ONLY_RESULT, records_only
 
 if TYPE_CHECKING:
     from agenttel_server.agents.runtime import AgentRuntime
 
 logger = logging.getLogger(__name__)
+
+# Agent memory written only under record-only starts with this, so it never stands for
+# something that happened (see BaseAgent.cadence_key and record_only_repeats).
+WOULD_HAVE_PREFIX = "would_have:"
 
 
 class BaseAgent(ABC):
@@ -36,8 +43,15 @@ class BaseAgent(ABC):
     display_order: ClassVar[int] = 100
     # True when act()/execute() write the audit entry for every action they return
     # (executed, denied, pending, failed). The scheduler then doesn't write a second
-    # one (#198); for other agents it writes the only one.
+    # one (#198); for other agents it writes the only one. (An action only recorded under
+    # record-only always gets its one row from record_only().)
     audits_own_actions: ClassVar[bool] = False
+    # Under record-only: action types the real agent wouldn't decide again for the same
+    # subject, because doing them changes what it sees (a proposal saved, a freeze
+    # recorded). Recording one doesn't change that, so its "would have" is written at
+    # most once per ``record_only_repeat_hours`` (a param, 24 by default) per subject.
+    # Maps each type to the params that name its subject.
+    record_only_repeats: ClassVar[dict[str, tuple[str, ...]]] = {}
 
     def __init__(
         self,
@@ -184,7 +198,72 @@ class BaseAgent(ABC):
         """Whether the current tenant's settings let this agent run:
         started, and its policy isn't ``disabled``."""
         config = self.config
-        return config.enabled and config.policy != "disabled"
+        return config.enabled and config.policy != AgentPolicy.DISABLED.value
+
+    @property
+    def records_only_for_tenant(self) -> bool:
+        """Whether the current tenant set this agent to record-only: it keeps observing
+        and reasoning, but only records the actions it would take."""
+        return self.config.policy == AgentPolicy.RECORD_ONLY.value
+
+    def cadence_key(self, key: str) -> str:
+        """The memory key a decision uses to space out repeats (e.g. one alert per window).
+
+        Under record-only it's a key of its own: an action only recorded must not hold
+        back the real one once the policy changes, nor count as having happened.
+        """
+        return f"{WOULD_HAVE_PREFIX}{key}" if self.records_only_for_tenant else key
+
+    async def record_only(self, action: AgentAction) -> AgentAction:
+        """Record an action the agent would have taken, without taking it (record-only).
+
+        Exactly one audit row, outcome ``skipped``, with the action's params (the same
+        service and operation a real run records). Nothing runs, nobody is asked, no
+        notification or action event goes out, and no state says it happened.
+        """
+        from agenttel_server.platform.audit import audit_logger
+
+        action.status = RECORDED_ONLY_STATUS
+        action.result = RECORDED_ONLY_RESULT
+        await audit_logger.log_action(
+            agent_id=self.id,
+            action_type=action.action_type,
+            description=action.description,
+            input_data=action.params,
+            output_data={"action_id": action.id, "result": action.result},
+            status=RECORDED_ONLY_STATUS,
+        )
+        return action
+
+    def _repeat_key(self, action: AgentAction) -> str | None:
+        """The memory key that spaces out this action's "would have" (record_only_repeats)."""
+        subject_params = self.record_only_repeats.get(action.action_type)
+        if subject_params is None or getattr(self, "memory", None) is None:
+            return None
+        subject = "|".join(str(action.params.get(p, "")) for p in subject_params)
+        return f"{WOULD_HAVE_PREFIX}{action.action_type}:{subject}"
+
+    def _recorded_recently(self, key: str, now: datetime) -> bool:
+        last = self.memory.get(key)  # type: ignore[attr-defined]
+        if not last:
+            return False
+        try:
+            hours = float(self.config.params.get("record_only_repeat_hours", 24))
+            return now - datetime.fromisoformat(str(last)) < timedelta(hours=hours)
+        except (TypeError, ValueError):
+            return False
+
+    async def _record_only_in_cycle(self, action: AgentAction) -> bool:
+        """Record a decided action the agent's policy only records; False when the same
+        "would have" was recorded recently (see record_only_repeats)."""
+        now = datetime.now(timezone.utc)
+        key = self._repeat_key(action)
+        if key is not None and self._recorded_recently(key, now):
+            return False
+        await self.record_only(action)
+        if key is not None:
+            await self.memory.set(key, now.isoformat())  # type: ignore[attr-defined]
+        return True
 
     @property
     def info(self) -> AgentInfo:
@@ -314,8 +393,10 @@ class BaseAgent(ABC):
 
             executed: list[AgentAction] = []
             for action in actions:
-                # Rate limiting check
-                if self._is_rate_limited(action.action_type):
+                recording_only = records_only(action.action_type, self.config.policy)
+
+                # Rate limiting check (an action only recorded uses none)
+                if not recording_only and self._is_rate_limited(action.action_type):
                     self._emit_log("warn", f"Action {action.action_type} rate-limited, skipping", action_type="act")
                     continue
 
@@ -326,8 +407,20 @@ class BaseAgent(ABC):
                     executed.append(action)
                     continue
 
+                # Record-only: written down, never run or asked about. Not returned (no
+                # action event, no second audit row) and not learnt from: nothing happened.
+                if recording_only:
+                    if await self._record_only_in_cycle(action):
+                        self._emit_log(
+                            "info", f"Recorded only: {action.action_type} — {action.description}",
+                            action_type="act",
+                        )
+                    continue
+
                 try:
                     result = await self.act(action)
+                    if result.status == RECORDED_ONLY_STATUS:
+                        continue  # act() recorded it only: nothing happened
                     self._append_action(result)
                     executed.append(result)
                     self._emit_log("info", f"Executed: {action.action_type}", action_type="act")
