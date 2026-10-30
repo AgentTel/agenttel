@@ -103,3 +103,64 @@ async def test_a_space_or_backslash_after_the_host_is_the_providers_business(cli
     answer = await client.put("/api/settings/llm", json={"base_url": sent})
     assert answer.status_code == 200, answer.text
     assert settings.llm_base_url == saved
+
+
+# --- what a form can send -------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("sent", "saved"), [
+    ("HTTPS://api.example.com/v1", "https://api.example.com/v1"), ("HtTp://api.example.com/v1", "http://api.example.com/v1"),
+    ("  HTTP://API.example.com/V1 ", "http://API.example.com/V1"),
+], ids=repr)
+async def test_a_schemes_case_doesnt_matter(client, sent, saved):
+    answer = await client.put("/api/settings/llm", json={"base_url": sent})
+    assert answer.status_code == 200, answer.text
+    assert settings.llm_base_url == saved
+
+
+@pytest.mark.parametrize("port", ["99999", "65536", "0"])
+async def test_a_port_out_of_range_is_refused(client, port):
+    answer = await client.put("/api/settings/llm", json={"base_url": f"http://x.example.com:{port}/v1"})
+    assert answer.status_code == 422, answer.text
+    assert answer.json()["error"]["code"] == "invalid_base_url"
+    assert settings.llm_base_url == ""
+
+
+@pytest.mark.parametrize("port", ["1", "443", "65535"])
+async def test_a_port_in_range_is_saved(client, port):
+    answer = await client.put("/api/settings/llm", json={"base_url": f"http://x.example.com:{port}/v1"})
+    assert answer.status_code == 200, answer.text
+
+
+@pytest.mark.parametrize(("sent", "saved"), [("gpt-4o\n", "gpt-4o"), ("\tgpt-4o ", "gpt-4o"), ("ft:gpt-4o:org::abc", "ft:gpt-4o:org::abc"), ("org/model:tag", "org/model:tag")], ids=repr)
+async def test_a_model_is_trimmed_before_it_is_checked(client, sent, saved):
+    answer = await client.put("/api/settings/llm", json={"model": sent})
+    assert answer.status_code == 200, answer.text
+    assert settings.llm_model == saved
+
+
+@pytest.mark.parametrize(("field", "value"), [("model", "gpt\n4o"), ("provider", "open\nai"), ("fallback_provider", "open\tai")], ids=repr)
+async def test_a_control_character_inside_a_value_is_still_refused(client, field, value):
+    answer = await client.put("/api/settings/llm", json={field: value})
+    assert answer.status_code == 422, answer.text
+    assert answer.json()["error"]["code"] == "invalid_llm_setting"
+
+
+@pytest.mark.parametrize("key", [
+    "sk-ant-…abcd", "sk-ant-abc\r\nX-Evil: 1", "a\u0000b", "a\tb", "abcdefgh...wxyz", "sk-abcde*****wxyz", "…", "kéy", "x" * 100_000, "x" * 4097,
+], ids=lambda one: repr(one)[:24])
+async def test_a_key_that_cant_be_one_is_refused_and_the_saved_key_stays(client, monkeypatch, key):
+    monkeypatch.setattr(settings, "llm_api_key", "the-saved-key")
+    answer = await client.put("/api/settings/llm", json={"api_key": key})
+    assert answer.status_code == 422, answer.text
+    assert answer.json()["error"]["code"] == "invalid_llm_setting"
+    assert answer.json()["error"]["field"] == "api_key"
+    assert settings.llm_api_key == "the-saved-key"
+    assert key[:20] not in answer.text
+
+
+@pytest.mark.parametrize("key", ["sk-ant-api03-abc_DEF-123", "ollama", "x" * 4096, "key.with.single.dots", "a*b"], ids=lambda one: one[:24])
+async def test_a_key_that_can_be_one_is_saved(client, key):
+    answer = await client.put("/api/settings/llm", json={"api_key": key})
+    assert answer.status_code == 200, answer.text
+    assert settings.llm_api_key == key

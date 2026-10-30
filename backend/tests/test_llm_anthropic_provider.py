@@ -41,6 +41,7 @@ def _response(*, stop_reason="end_turn", content=None, stop_details=None, model=
 def _provider(*, model: str = "", effort: str = "", response=None) -> tuple[AnthropicProvider, AsyncMock]:
     with patch("agenttel_server.platform.llm.anthropic.settings") as settings:
         settings.llm_api_key = "sk-ant-test"
+        settings.llm_base_url = ""
         settings.llm_model = model
         settings.llm_reasoning_effort = effort
         provider = AnthropicProvider()

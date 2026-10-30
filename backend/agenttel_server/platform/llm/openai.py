@@ -9,6 +9,7 @@ import openai
 
 from agenttel_server.config import settings
 from agenttel_server.platform.llm.base import LLMProvider, LLMResponse
+from agenttel_server.platform.llm.base_url import client_url
 
 logger = logging.getLogger(__name__)
 
@@ -19,9 +20,11 @@ class OpenAIProvider(LLMProvider):
     """GPT-4 via OpenAI API."""
 
     def __init__(self) -> None:
+        base_url, query = client_url(settings.llm_base_url)
         self._client = openai.AsyncOpenAI(
             api_key=settings.llm_api_key,
-            base_url=settings.llm_base_url or None,  # None = api.openai.com
+            base_url=base_url,  # None = api.openai.com
+            default_query=query,
         )
         self._model = settings.llm_model or DEFAULT_MODEL
 

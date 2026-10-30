@@ -52,5 +52,7 @@ def setup_logging(level: str = "INFO") -> None:
 
     # Quieten noisy third-party loggers
     logging.getLogger("uvicorn.access").setLevel(logging.WARNING)
-    logging.getLogger("httpx").setLevel(logging.WARNING)
-    logging.getLogger("httpcore").setLevel(logging.WARNING)
+    # These log each request's URL, and an LLM base URL can hold a gateway's key in its path or
+    # query. Current provider SDKs use httpx2; the SDKs' own loggers print the URL at DEBUG.
+    for name in ("httpx", "httpcore", "httpx2", "httpcore2", "openai", "anthropic"):
+        logging.getLogger(name).setLevel(logging.WARNING)

@@ -9,6 +9,7 @@ import anthropic
 
 from agenttel_server.config import settings
 from agenttel_server.platform.llm.base import LLMProvider, LLMRefusalError, LLMResponse
+from agenttel_server.platform.llm.base_url import client_url
 
 logger = logging.getLogger(__name__)
 
@@ -70,7 +71,14 @@ class AnthropicProvider(LLMProvider):
     """Claude via Anthropic API."""
 
     def __init__(self) -> None:
-        self._client = anthropic.AsyncAnthropic(api_key=settings.llm_api_key)
+        base_url, query = client_url(settings.llm_base_url)
+        if base_url is not None:  # never the URL itself: it can hold a gateway's key
+            logger.warning("The Anthropic provider sends the API key to the configured base URL, not to api.anthropic.com")
+        self._client = anthropic.AsyncAnthropic(
+            api_key=settings.llm_api_key,
+            base_url=base_url,  # None = api.anthropic.com, or ANTHROPIC_BASE_URL
+            default_query=query,
+        )
         self._model = settings.llm_model or DEFAULT_MODEL
         self._effort = _resolve_effort(settings.llm_reasoning_effort)
 
