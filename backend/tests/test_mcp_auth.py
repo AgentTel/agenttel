@@ -213,3 +213,33 @@ async def test_another_tenants_external_server_isnt_there(client, as_role):
         assert external_agent_connector.get_server("theirs") is server
     finally:
         external_agent_connector._servers.pop(server.name, None)
+
+
+@pytest.fixture
+def another_tenants_server():
+    from agenttel_server.mcp.external_agent import external_agent_connector
+    from agenttel_server.mcp.models import ExternalMcpServer
+
+    server = ExternalMcpServer(name="theirs", url="http://127.0.0.1:9/mcp", tenant_id="someone-else")
+    external_agent_connector._servers[server.name] = server
+    capability_registry.register_tools("external:theirs", [AgentTool(
+        name="their_private_tool", description="Called with their server's token",
+        input_schema=_Empty, output_schema=_Tenant, handler=_whoami,
+        when_to_use="tests", tags=["test"], version="1.0.0",
+    )])
+    yield
+    capability_registry.unregister_tools("external:theirs")
+    external_agent_connector._servers.pop(server.name, None)
+
+
+@pytest.mark.parametrize("name", ["external:theirs/their_private_tool", "their_private_tool"])
+async def test_another_tenants_external_tool_cant_be_called(client, as_role, another_tenants_server, name):
+    as_role(Role.ADMIN)
+    resp = await client.post("/mcp", json=_call(name))
+    assert resp.json()["error"]["message"] == f"Tool not found: {name}"
+
+
+async def test_another_tenants_external_tools_arent_listed(client, as_role, another_tenants_server):
+    as_role(Role.ADMIN)
+    tools = (await client.post("/mcp", json=TOOLS_LIST)).json()["result"]["tools"]
+    assert "their_private_tool" not in {t["name"] for t in tools}

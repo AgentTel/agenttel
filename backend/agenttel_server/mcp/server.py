@@ -9,7 +9,8 @@ JSON-RPC 2.0 methods:
 
 A tool that may change something needs an operator or admin (``can_write``): a write tool
 goes straight to its handler, and some are auto-approved by policy. An external server's
-tools say nothing about what they change, so they count as writes.
+tools say nothing about what they change, so they count as writes. They also belong to the
+tenant that registered the server: for anyone else they aren't there.
 """
 
 from __future__ import annotations
@@ -19,6 +20,7 @@ import logging
 from typing import Any
 
 from agenttel_server.agents.capabilities import capability_registry
+from agenttel_server.mcp.external_agent import external_agent_connector
 from agenttel_server.models.capabilities import ToolCallContext
 
 logger = logging.getLogger(__name__)
@@ -58,9 +60,13 @@ class McpJsonRpcHandler:
     def _handle_tools_list(
         self, req_id: Any, tenant_id: str,
     ) -> dict[str, Any]:
-        """Return all registered tools with MCP schemas."""
-        tools = capability_registry.list_all_tools()
-        tool_schemas = [t.to_mcp_schema() for t in tools]
+        """Return the tools this tenant can call, with MCP schemas."""
+        tool_schemas = [
+            t.to_mcp_schema()
+            for agent_id, tools in capability_registry._tools.items()
+            if not _other_tenants_server(agent_id, tenant_id)
+            for t in tools
+        ]
         return _jsonrpc_result(req_id, {"tools": tool_schemas})
 
     async def _handle_tools_call(
@@ -80,9 +86,9 @@ class McpJsonRpcHandler:
                 req_id, -32602, "Invalid params: 'name' is required",
             )
 
-        agent_id, resolved_name = _resolve_tool_name(tool_name)
+        agent_id, resolved_name = _resolve_tool_name(tool_name, tenant_id)
 
-        if agent_id is None:
+        if agent_id is None or _other_tenants_server(agent_id, tenant_id):
             return _jsonrpc_error(req_id, -32601, f"Tool not found: {tool_name}")
 
         if not can_write and not _only_reads(agent_id, resolved_name):
@@ -120,6 +126,14 @@ class McpJsonRpcHandler:
         return _jsonrpc_result(req_id, {"content": content, "isError": False})
 
 
+def _other_tenants_server(agent_id: str, tenant_id: str) -> bool:
+    """Whether these are an external server's tools, and another tenant registered it."""
+    if not agent_id.startswith("external:"):
+        return False
+    server = external_agent_connector.get_server(agent_id.removeprefix("external:"))
+    return server is not None and server.tenant_id != tenant_id
+
+
 def _only_reads(agent_id: str, tool_name: str) -> bool:
     """Whether this tool changes nothing. An unknown tool passes: calling it answers not found."""
     if agent_id.startswith("external:"):
@@ -128,7 +142,7 @@ def _only_reads(agent_id: str, tool_name: str) -> bool:
     return tool is None or tool.is_read_only()
 
 
-def _resolve_tool_name(tool_name: str) -> tuple[Any, str]:
+def _resolve_tool_name(tool_name: str, tenant_id: str) -> tuple[Any, str]:
     """Resolve a tool name to (agent_id, tool_name).
 
     Supports two formats:
@@ -141,6 +155,8 @@ def _resolve_tool_name(tool_name: str) -> tuple[Any, str]:
 
     # Scan all agents for this tool name
     for agent_id, tools in capability_registry._tools.items():
+        if _other_tenants_server(agent_id, tenant_id):
+            continue
         for t in tools:
             if t.name == tool_name:
                 return agent_id, tool_name
