@@ -1,7 +1,8 @@
 """Action gate: every agent action goes through the PolicyEngine before it runs.
 
-    agent tool ──► execute_or_propose(action_type, ...)
+    agent tool ──► execute_or_propose(action_type, ...)   (with the agent's saved policy)
                      ├─ PolicyEngine says auto-approve ──► run handler ──► audit log
+                     ├─ record-only ──► one audit row, outcome skipped; nothing runs, nobody asked
                      └─ otherwise ──► ApprovalRequest holding the action (platform/approval.py)
                                         ├─ approved (Approvals page or approve_and_execute)
                                         │    ──► the agent's executor ──► run_action ──► handler
@@ -88,13 +89,22 @@ async def execute_or_propose(
     reversible: bool = True,
     service: str = "",
 ) -> dict:
-    """Check PolicyEngine and either execute immediately or create approval proposal.
+    """Check PolicyEngine, with the agent's policy for the current tenant, and execute
+    the action, only record it, or create an approval proposal.
 
     Returns dict with:
     - executed=True, result={...} for auto-executed actions
+    - executed=False, recorded_only=True, message=... when the agent's policy is
+      record-only: one audit row (outcome skipped), no handler, no approval request
     - executed=False, proposal={ActionProposal} for approval-required actions
     """
-    from agenttel_server.platform.policy import PolicyDecision, policy_engine
+    from agenttel_server.models.agent import AgentPolicy
+    from agenttel_server.platform.policy import (
+        RECORDED_ONLY_RESULT,
+        PolicyDecision,
+        agent_policy,
+        policy_engine,
+    )
 
     action_id = str(uuid4())
 
@@ -111,15 +121,24 @@ async def execute_or_propose(
     try:
         evaluation = policy_engine.evaluate_full(
             action,
-            agent_default="require-approval",
+            agent_default=await agent_policy(agent_id),
             context={"risk_level": risk_level, "service": service},
         )
         decision = evaluation.decision
     except Exception:
         # If PolicyEngine fails, default to require-approval for safety
-        decision = "require-approval"
+        logger.warning("Policy check failed for %s; asking for approval", action_type, exc_info=True)
+        decision = AgentPolicy.REQUIRE_APPROVAL.value
 
-    if decision in ("auto-approve", PolicyDecision.AUTO_APPROVE.value if hasattr(PolicyDecision, 'AUTO_APPROVE') else "auto-approve"):
+    if decision == PolicyDecision.RECORD_ONLY.value:
+        await _record_only(action_id, action_type, agent_id, params, description, service)
+        return {
+            "executed": False,
+            "recorded_only": True,
+            "message": RECORDED_ONLY_RESULT,
+            "action_id": action_id,
+        }
+    if decision == PolicyDecision.AUTO_APPROVE.value:
         # Execute immediately
         result = await _execute_action(action_id, action_type, agent_id, params, context, description, service)
         return {
@@ -160,6 +179,36 @@ async def execute_or_propose(
             "proposal": proposal.model_dump(),
             "action_id": action_id,
         }
+
+
+def gate_message(result: dict, asking: str) -> str:
+    """What a tool says about an execute_or_propose result: the action's own message when
+    it ran, the record-only one when it was only recorded, else ``asking``."""
+    if result.get("executed"):
+        return str(result.get("result", {}).get("message", ""))
+    if result.get("recorded_only"):
+        return str(result.get("message", ""))
+    return asking
+
+
+async def _record_only(
+    action_id: str, action_type: str, agent_id: str, params: dict, description: str, service: str,
+) -> None:
+    """The one audit row of an action the agent only recorded: the params a real run
+    records, outcome skipped."""
+    from agenttel_server.models.agent import RECORDED_ONLY_STATUS
+    from agenttel_server.platform.audit import audit_logger
+    from agenttel_server.platform.policy import RECORDED_ONLY_RESULT
+
+    await audit_logger.log_action(
+        agent_id=agent_id,
+        action_type=action_type,
+        description=description,
+        input_data=params,
+        output_data={"action_id": action_id, "result": RECORDED_ONLY_RESULT},
+        status=RECORDED_ONLY_STATUS,
+        service=service or None,
+    )
 
 
 async def approve_and_execute(action_id: str, user_id: str = "user", comment: str = "Approved") -> dict:
