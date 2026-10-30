@@ -6,8 +6,9 @@ recipients, the SMTP host, ...) and the values of a few headers
 (``SAFE_HEADERS``). Every other value, at any depth and of any type, is masked:
 URLs as the registrable part of their host plus the last 4 characters
 (``example.com/…a1b2``; a few well-known shared hosts such as
-``hooks.slack.com`` whole; ``…`` when the host isn't a DNS name or a plain IP
-address), other text as its last 4 (``…a1b2``) or just ``…``.
+``hooks.slack.com`` whole; ``…`` when the host isn't a plain IP address,
+``localhost`` or a DNS name ending in a TLD-shaped label), other text as its
+last 4 (``…a1b2``) or just ``…``.
 A mask never holds whitespace, so a form that trims text sends it back as shown.
 An object key is saved and shown only as a plain field name (``is_field_name``);
 one saved before that rule is shown masked. Header names are always shown.
@@ -40,6 +41,7 @@ import ipaddress
 import json
 import logging
 import re
+import unicodedata
 from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlsplit
@@ -117,16 +119,25 @@ MAX_CONFIG_DEPTH = 16
 # What a mask looks like: "…", "…a1b2", or "example.com/…a1b2". Wider than what
 # mask_secret makes (never whitespace), so a mask an earlier build showed (a
 # tail or host with whitespace, an empty host) is still known for one. Where
-# config_display masks the value, text ending in one counts as a mask too, with
-# a scheme or a word before it ("https://hooks.slack.com/…a1b2", "Bearer …a1b2"):
+# config_display masks the value, text holding one counts as a mask too, with
+# anything before or after it ("https://hooks.slack.com/…a1b2/", "Bearer …a1b2,"):
 # see ``holds_mask`` and ``_is_mask_at``.
 _MASK_SHAPE = re.compile(r"(?:[^/]*/)?….{0,4}", re.DOTALL)
-_MASK_AT_END = re.compile(r"….{0,4}\Z", re.DOTALL)
+# "…" starting a token (at the start, or after whitespace or one of / = : " ' < ( [ { , ; _ -),
+# then at most 4 letters or digits, then the end or anything but a letter or digit.
+_MASK_TOKEN = re.compile(r"""(?:^|(?<=[\s/=:"'<(\[{,;_-]))…[^\W_]{0,4}(?![^\W_])""")
 
 # One label of a DNS name: letters, digits and -, 1 to 63 characters, not
 # starting or ending with - (punycode ``xn--`` labels are fine).
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _MAX_DNS_NAME = 253
+# The last label of a host that is shown: shaped like a top-level domain, 2 to 63
+# ASCII letters, or punycode (``xn--p1ai``). A label with a digit in it, or a
+# host of one label, may be the secret itself.
+_TLD = re.compile(r"[a-z]{2,63}|xn--[a-z0-9-]{1,59}")
+# Python's URL parser deletes these anywhere in a URL before it reads the host,
+# so the host it reads isn't the text that was saved.
+_DELETED_BY_URLSPLIT = frozenset("\t\r\n")
 
 # A plain field name: letters, digits, _ and -, starting with a letter or _.
 _FIELD_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_-]{0,31}")
@@ -261,11 +272,15 @@ def _has_space(text: str) -> bool:
 
 
 def _is_dns_name(host: str) -> bool:
-    """``hooks.slack.com``, ``xn--bcher-kva.example``: dot-separated DNS labels (one trailing dot allowed)."""
+    """``hooks.slack.com``, ``xn--bcher-kva.example``: dot-separated DNS labels (one trailing dot allowed),
+    at least two, the last shaped like a top-level domain (``_TLD``)."""
     name = host[:-1] if host.endswith(".") else host
+    labels = name.split(".")
     return (
         0 < len(name) <= _MAX_DNS_NAME
-        and all(_DNS_LABEL.fullmatch(label) is not None for label in name.split("."))
+        and len(labels) >= 2
+        and all(_DNS_LABEL.fullmatch(label) is not None for label in labels)
+        and _TLD.fullmatch(labels[-1]) is not None
     )
 
 
@@ -283,14 +298,24 @@ def _is_plain_ip(host: str) -> bool:
 def shown_host(value: object) -> str | None:
     """The part of an http(s) URL's host config_display shows, or None when it shows none.
 
-    Only a real host is shown: a DNS name (labels of letters, digits and ``-``)
-    or a plain IP address. None for text that isn't an http(s) URL, and for a
-    host that is anything else (``example.com;token=…``, ``a.example\\x``, an
-    IPv6 address with a scope id), since what follows the host's last dot may
-    be the secret itself.
+    Only a host that can't be a secret is shown: a plain IP address (no scope
+    id), ``localhost``, or a DNS name of at least two labels (letters, digits
+    and ``-``) whose last label is shaped like a top-level domain (2 to 63
+    letters, or punycode). None for text that isn't an http(s) URL, and for any
+    other host (``example.com;token=…``, ``a.example\\x``, ``api.example.com.9f8e…``,
+    a single label such as ``zqkvxmwplrt``, an IPv6 address with a scope id),
+    since what follows the host's last dot may be the secret itself. None too
+    for a URL holding a tab or line break (Python's parser deletes them, so the
+    host it reads isn't the saved text) or a host with anything but ASCII in it
+    (``.lower()`` turns the Kelvin sign into ``k``).
     """
-    host = url_host(value) if isinstance(value, str) else None
-    if not host or not (_is_plain_ip(host) or _is_dns_name(host)):
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    host = url_host(text)
+    if not host or any(c in _DELETED_BY_URLSPLIT for c in text) or not urlsplit(text).netloc.isascii():
+        return None
+    if not (_is_plain_ip(host) or host == "localhost" or _is_dns_name(host)):
         return None
     return display_host(host)
 
@@ -307,8 +332,8 @@ def mask_secret(value: str) -> str:
     A URL keeps the part of its host ``shown_host`` shows; any value keeps its
     last 4 characters when it is long enough that they give little away, so a
     person can tell two secrets apart. A mask never holds whitespace: a URL
-    whose host shows nothing (not a DNS name or a plain IP address) is just
-    ``…``, and a tail with whitespace in it is left out.
+    whose host shows nothing (one that could be the secret, see ``shown_host``)
+    is just ``…``, and a tail with whitespace in it is left out.
     """
     text = value.strip()
     if url_host(text) is not None:
@@ -333,14 +358,21 @@ def looks_like_mask(value: object) -> bool:
 
 
 def holds_mask(value: object) -> bool:
-    """Text ending in a mask, whatever is before it: ``https://hooks.slack.com/…a1b2``, ``Bearer …a1b2``, ``…a1b2``.
+    """Text holding a mask, whatever is around it: ``https://hooks.slack.com/…a1b2/``, ``Bearer …a1b2,``, ``…1b2#``.
 
-    That is ``…`` with at most 4 characters after it, whitespace around the
-    text aside. Checked only where config_display masks the value, so a name
-    such as ``Alerts…`` in a field shown in clear still saves; text with ``…``
-    earlier in it (``wait… then page``) is a value anywhere.
+    That is ``…`` starting a token (at the start, or after whitespace or one of
+    ``/ = : " ' < ( [ { , ; _ -``), then at most 4 letters or digits, then the
+    end or anything but a letter or digit. Unicode format characters (a
+    zero-width space, a byte-order mark) are dropped first, so they can't hide
+    the end of a mask. Checked only where config_display masks the value. Text
+    with ``…`` straight after a letter or digit (``Pages on-call…``,
+    ``Alerts…``, ``wait… then page``) is a value, and so is ``…`` followed by
+    5 or more letters or digits (``…abcde``).
     """
-    return isinstance(value, str) and _MASK_AT_END.search(value.strip()) is not None
+    if not isinstance(value, str):
+        return False
+    text = "".join(c for c in value if unicodedata.category(c) != "Cf")
+    return _MASK_TOKEN.search(text) is not None
 
 
 def uses_tls(config: dict[str, Any]) -> bool:
@@ -554,7 +586,7 @@ def new_config(config: dict[str, Any], channel_type: str | None = None) -> dict[
 
     A config copied from another channel's ``config_display`` holds masks, not
     secrets: raises ``MaskedSecretError`` for the first text shaped like a mask,
-    or ending in one where config_display would mask it (``_is_mask_at``);
+    or holding one where config_display would mask it (``_is_mask_at``);
     ``InvalidHeadersError`` for headers that can't be read; and
     ``ChannelConfigError`` for a config too large, a key that isn't a plain
     field name, or a Slack config with both ``url`` and ``webhook_url``.
@@ -704,10 +736,10 @@ def apply_config_edit(
     A value sent back exactly as it was shown, at the same place (same key,
     same header, same position), where it was shown masked, keeps the stored
     value. Raises ``MaskedSecretError`` when any other text shaped like a mask
-    is sent (copied from another place, or out of date), or text ending in a
-    mask where config_display masks the value (a scheme or a word before it),
-    unless it is the stored text at that place, or when a kept secret would be
-    shown after the edit; ``DestinationChangedError`` when the place
+    is sent (copied from another place, or out of date), or text holding a
+    mask where config_display masks the value (anything before or after it,
+    ``holds_mask``), unless it is the stored text at that place, or when a
+    kept secret would be shown after the edit; ``DestinationChangedError`` when the place
     ``channel_type``'s dispatcher sends to changes, or an email channel turns
     TLS off, and a stored secret would go with it (``None``: every destination
     name counts); ``InvalidHeadersError`` for headers that can't be read or
@@ -789,10 +821,10 @@ def _restore(value: Any, path: Path, current: dict, shown: dict, restored_at: li
 
 
 def _is_mask_at(view: dict, path: Path, leaf: Any) -> bool:
-    """``leaf`` is a mask at ``path``: shaped like one, or, where ``view`` (config_display) masks it, ending in one.
+    """``leaf`` is a mask at ``path``: shaped like one, or, where ``view`` (config_display) masks it, holding one.
 
-    So a mask with a scheme or a word before it (``https://hooks.slack.com/…a1b2``,
-    ``Bearer …a1b2``) is a mask wherever a secret is shown masked, while a
+    So a mask with something before or after it (``https://hooks.slack.com/…a1b2/``,
+    ``Bearer …a1b2,``) is a mask wherever a secret is shown masked, while a
     field shown in clear (``channel_name``) can still hold ``Alerts…``.
     """
     if not isinstance(leaf, str):
@@ -808,7 +840,7 @@ def _refuse_masks_left(
 ) -> None:
     """A mask left in what the edit sent wasn't restored: it was copied from another place, or is out of date.
 
-    Text shaped like a mask, ending in one where it would be shown masked, or
+    Text shaped like a mask, holding one where it would be shown masked, or
     equal to a stored secret's mask, is kept only when it is the stored text at
     that same place.
     """
