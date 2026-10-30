@@ -142,6 +142,8 @@ def llm_settings_kept(monkeypatch, isolated_test_tenant):
     for name in _LLM_FIELDS:
         monkeypatch.setattr(settings, name, getattr(settings, name))
     monkeypatch.setattr(settings, "llm_api_key", "")
+    monkeypatch.setattr(llm_base, "_provider", llm_base._provider)
+    monkeypatch.setattr(llm_base, "_provider_generation", llm_base._provider_generation)
     # A body that sets a key tests it: this provider answers no one.
     provider = AsyncMock()
     provider.complete = AsyncMock(side_effect=RuntimeError("no provider in this test"))
