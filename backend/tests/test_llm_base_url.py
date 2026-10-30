@@ -654,23 +654,24 @@ async def test_with_auth_off_the_install_reads_its_own_whole_base_url(client, mo
     assert (await client.get("/api/settings/llm")).json()["data"]["base_url"] == "https://llm.example.com/v1"
 
 
-async def test_the_settings_log_line_never_holds_a_login(
-    client, auth_on, fake_llm_server, llm_settings_restored, monkeypatch, caplog,
+@pytest.mark.parametrize("stored", ["https://svc:pw-in-row@llm.example.com/v1", "https://llm.example.com/t/pw-in-row/v1?key=pw-in-row"])
+async def test_the_settings_log_line_says_only_that_a_base_url_is_set(
+    client, auth_on, fake_llm_server, llm_settings_restored, monkeypatch, caplog, stored,
 ):
-    """A row saved before the check: what load_from_db logs at INFO."""
+    """A row saved before the check, or a key in the path or query: what load_from_db logs at INFO."""
     resp = await client.put(
         "/api/settings/llm", headers=await _signed_in(Role.ADMIN, PLATFORM_TENANT),
         json={"provider": "openai", "model": "m", "api_key": "a-key", "base_url": fake_llm_server.url},
     )
     assert resp.status_code == 200, resp.text
-    await storage.db.execute("UPDATE llm_settings SET base_url = $1 WHERE id = 1", ("https://svc:pw-in-row@llm.example.com/v1",))
+    await storage.db.execute("UPDATE llm_settings SET base_url = $1 WHERE id = 1", (stored,))
     await storage.db.commit()
 
     with caplog.at_level(logging.INFO, logger="agenttel_server.platform.llm.settings_store"):
         assert await LLMSettingsStore().load_from_db(storage.db) is True
 
-    assert "llm.example.com" in caplog.text
-    assert "pw-in-row" not in caplog.text
+    assert "base_url=(set)" in caplog.text
+    assert "pw-in-row" not in caplog.text and "llm.example.com" not in caplog.text
 
 
 async def test_a_base_url_with_a_broken_character_is_a_422(client, auth_on, llm_settings_restored):

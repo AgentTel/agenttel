@@ -33,7 +33,7 @@ from agenttel_server.auth.dependencies import (
 )
 from agenttel_server.auth.models import UserResponse
 from agenttel_server.config import settings
-from agenttel_server.llm.base import llm_configured, reset_provider
+from agenttel_server.llm.base import KNOWN_PROVIDERS, llm_configured, reset_provider
 from agenttel_server.platform.llm.base_url import clean_base_url, without_userinfo
 from agenttel_server.platform.llm.killswitch import get_killswitch
 from agenttel_server.platform.llm.resilience import classify_llm_error, llm_error_summary
@@ -46,6 +46,10 @@ router = APIRouter()
 
 _MAX_LLM_TEXT = 200  # longer than any provider or model name
 _LLM_TEXT_FIELDS = ("provider", "model", "fallback_provider")
+
+
+def _trimmed(value: str | None) -> str | None:
+    return None if value is None else value.strip()
 
 
 class LLMConfig(BaseModel):
@@ -140,9 +144,11 @@ def _llm_config_data(user: UserResponse) -> dict:
     "Update LLM provider, model, base URL, or API key. Changes take effect immediately. "
     "If the LLM killswitch was active and the new config passes a health check, "
     "the killswitch is automatically re-enabled. A base_url that doesn't parse, has no host, "
-    "holds a user name or password or has a non-ASCII host is a 422 `invalid_base_url`. "
-    "A provider, model or fallback_provider over 200 characters or holding a control character "
-    "is a 422 `invalid_llm_setting`, and nothing is changed.",
+    "holds a user name or password or has a non-ASCII host, a space or a backslash in its host "
+    "is a 422 `invalid_base_url`. A provider, model or fallback_provider over 200 characters or "
+    "holding a control character, or a provider or fallback_provider that isn't anthropic, openai "
+    "or gemini (fallback_provider may also be empty), is a 422 `invalid_llm_setting`, and nothing "
+    "is changed. The key and model are trimmed, and a blank key unsets the key.",
     response_model=LLMConfigResponse,
 )
 async def update_llm_config(
@@ -156,6 +162,15 @@ async def update_llm_config(
         value = getattr(body, field)
         if value is not None and not (len(value) <= _MAX_LLM_TEXT and value.isprintable()):
             return _refused("invalid_llm_setting", field, f"{field} must be plain text")
+    # What a paste leaves around a value isn't part of it, and a blank key is no key.
+    provider, model, fallback_provider = _trimmed(body.provider), _trimmed(body.model), _trimmed(body.fallback_provider)
+    api_key = _trimmed(body.api_key)
+    if provider is not None and provider not in KNOWN_PROVIDERS:
+        return _refused("invalid_llm_setting", "provider", "provider must be one of anthropic, openai or gemini")
+    if fallback_provider and fallback_provider not in KNOWN_PROVIDERS:
+        return _refused(
+            "invalid_llm_setting", "fallback_provider", "fallback_provider must be empty or one of anthropic, openai or gemini",
+        )
     base_url = body.base_url
     if base_url is not None:
         try:
@@ -170,24 +185,24 @@ async def update_llm_config(
     provider_changed = False
     toggle_changed = False
 
-    if body.provider is not None and body.provider != settings.llm_provider:
-        settings.llm_provider = body.provider
+    if provider is not None and provider != settings.llm_provider:
+        settings.llm_provider = provider
         provider_changed = True
 
-    if body.model is not None and body.model != settings.llm_model:
-        settings.llm_model = body.model
+    if model is not None and model != settings.llm_model:
+        settings.llm_model = model
         provider_changed = True
 
     if base_url is not None and base_url != settings.llm_base_url:
         settings.llm_base_url = base_url
         provider_changed = True
 
-    if body.api_key is not None and body.api_key != settings.llm_api_key:
-        settings.llm_api_key = body.api_key
+    if api_key is not None and api_key != settings.llm_api_key:
+        settings.llm_api_key = api_key
         provider_changed = True
 
-    if body.fallback_provider is not None and body.fallback_provider != settings.llm_fallback_provider:
-        settings.llm_fallback_provider = body.fallback_provider
+    if fallback_provider is not None and fallback_provider != settings.llm_fallback_provider:
+        settings.llm_fallback_provider = fallback_provider
         provider_changed = True
 
     if (

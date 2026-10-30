@@ -1,8 +1,9 @@
 """An LLM base_url: what can be saved, and what can be shown.
 
-``base_url`` decides where the install's API key is sent. ``clean_base_url`` is the
-check on what a person saves. A value from the environment or an older row never
-went through it, so ``without_userinfo`` is what lets one be shown or logged.
+``base_url`` decides where the install's API key is sent, and a gateway can take its
+key in the path or query, so only the platform admin reads it. ``clean_base_url`` is
+the check on what a person saves. A value from the environment or an older row never
+went through it, so ``without_userinfo`` is what lets one be shown to that admin.
 """
 
 from __future__ import annotations
@@ -29,13 +30,15 @@ def clean_base_url(value: str) -> str:
     except (httpx.InvalidURL, UnicodeError):
         raise ValueError("base_url isn't a valid URL") from None
     authority = _authority(url)
-    # Whoever may read base_url would read it, and "https://api.openai.com@host" is host.
+    # A login doesn't belong in a URL, and "https://api.openai.com@host" is host.
     if "@" in authority:
         raise ValueError("base_url can't carry a user name or password; put the key in api_key")
     if not parsed.raw_host:
         raise ValueError("base_url needs a host")
     if not authority.isascii():
         raise ValueError("base_url's host must be ASCII; write an international name in punycode (xn--)")
+    if any(char.isspace() or char == "\\" for char in authority):
+        raise ValueError("base_url's host can't hold a space or a backslash")
     return url.rstrip("/")
 
 
