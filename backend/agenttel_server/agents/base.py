@@ -26,6 +26,7 @@ from agenttel_server.platform.policy import RECORDED_ONLY_RESULT, records_only
 
 if TYPE_CHECKING:
     from agenttel_server.agents.runtime import AgentRuntime
+    from agenttel_server.models.events import AgentEvent
 
 logger = logging.getLogger(__name__)
 
@@ -282,6 +283,16 @@ class BaseAgent(ABC):
             return await self.act(action)
         finally:
             _saved_config_for_request.reset(token)
+
+    async def _publish_done(self, event: AgentEvent) -> None:
+        """Announce an action that's done and audited: an event that can't go out doesn't
+        change how the action ended (its one audit row already says)."""
+        from agenttel_server.agents.coordinator import coordinator
+
+        try:
+            await coordinator.publish_event(event)
+        except Exception:
+            logger.warning("Agent %s: failed to publish %s", self.id, event.event_type, exc_info=True)
 
     async def record_only(self, action: AgentAction) -> AgentAction:
         """Record an action the agent would have taken, without taking it (record-only).

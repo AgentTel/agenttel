@@ -468,22 +468,25 @@ class CustomAgent(BaseAgent):
             status="executed",
         )
 
-        await event_bus.publish(
-            "custom_agent_alert",
-            {
-                "agent_id": self.id,
-                "action_id": action.id,
-                "action_type": action.action_type,
-                "rule_name": action.params.get("rule_name", ""),
-                "service": action.params.get("service", ""),
-                "operation": action.params.get("operation", ""),
-                "severity": action.params.get("severity", "medium"),
-                "metric": action.params.get("metric", ""),
-                "value": action.params.get("value", 0),
-                "threshold": action.params.get("threshold", 0),
-            },
-            agent_id=self.id,
-        )
+        try:
+            await event_bus.publish(
+                "custom_agent_alert",
+                {
+                    "agent_id": self.id,
+                    "action_id": action.id,
+                    "action_type": action.action_type,
+                    "rule_name": action.params.get("rule_name", ""),
+                    "service": action.params.get("service", ""),
+                    "operation": action.params.get("operation", ""),
+                    "severity": action.params.get("severity", "medium"),
+                    "metric": action.params.get("metric", ""),
+                    "value": action.params.get("value", 0),
+                    "threshold": action.params.get("threshold", 0),
+                },
+                agent_id=self.id,
+            )
+        except Exception:
+            logger.warning("Agent %s: failed to publish alert event", self.id, exc_info=True)
 
         # Notify through configured channels
         await self._send_notifications(action)

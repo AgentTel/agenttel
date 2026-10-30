@@ -137,3 +137,43 @@ async def test_a_custom_agent_alert_is_audited_once():
 
     assert action.status == "executed"
     assert await _audited(agent.id) == Counter({("custom_alert", "errors high"): 1})
+
+
+async def test_a_custom_agent_alert_is_returned_and_audited_when_its_event_cant_go_out(monkeypatch):
+    """The row says executed, so the action is too: an event that can't go out doesn't undo it."""
+    from agenttel_server.agents.custom.agent import CustomAgent
+    from agenttel_server.ws.events import event_bus
+
+    async def down(*args, **kwargs):
+        raise RuntimeError("down")
+
+    monkeypatch.setattr(event_bus, "publish", down)
+    agent = CustomAgent({
+        "agent_id": f"custom-{uuid.uuid4().hex[:6]}",
+        "rules": [{"name": "errors", "metric": "error_rate", "condition": "gt", "threshold": 0.05}],
+    })
+    agent.status = AgentStatus.RUNNING
+    agent.config = AgentConfig(policy="auto-approve")
+    action = AgentAction(
+        id=str(uuid.uuid4()), agent_id=agent.id, action_type="custom_alert", description="errors high",
+        params={"rule_name": "errors", "service": "checkout", "operation": "POST /pay", "severity": "high"},
+    )
+
+    async def observe():
+        return {"seen": 1}
+
+    async def reason(observations):
+        return {}
+
+    async def decide(analysis):
+        return [action]
+
+    for name, fake in (("observe", observe), ("reason", reason), ("decide", decide)):
+        monkeypatch.setattr(agent, name, fake)
+
+    [returned] = await agent.run_cycle()
+    await AgentScheduler._record_actions(agent, [returned])
+
+    assert returned.status == "executed"
+    [row] = await audit_logger.list_entries(agent_id=agent.id)
+    assert (row.status, row.outcome, row.service, row.operation) == ("executed", "executed", "checkout", "POST /pay")
