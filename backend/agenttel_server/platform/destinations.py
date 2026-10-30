@@ -16,8 +16,12 @@ writing them (``2130706433``, ``0x7f.1``, ``0177.0.0.1``, ``127.0.0.1.``), local
 (``localhost``, ``*.localhost``, ...), and a name that resolves to any of them.
 
 A save never asks DNS, and a Test says the same for a name refused and a name that
-doesn't resolve (``UNDELIVERABLE_MESSAGE``). Otherwise anyone who can save a channel
-could use the answers to list the names on the install's internal DNS.
+doesn't resolve (``UNDELIVERABLE_MESSAGE``). A send retries both alike, so it takes as
+long for either. Otherwise anyone who can save a channel could use the answers, or the
+time they take, to list the names on the install's internal DNS.
+
+The install's own ``SMTP_HOST`` isn't checked (``install_mail_addresses``): the operator
+set it, and no tenant can change it. The connection to it stays pinned.
 
 ``NOTIFY_ALLOWED_PRIVATE_DESTINATIONS`` lets one install post to its own services: a
 comma-separated list of host names (matched whole, ignoring case; whatever they

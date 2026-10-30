@@ -19,7 +19,10 @@ DeliveryProblem = Literal[
 ]
 
 # These stay as they are on the next try: nothing was sent, and trying again sends nothing.
-_NOT_RETRIED: frozenset[DeliveryProblem | None] = frozenset({"no_mail_server", "not_allowed", "refused_name"})
+# A name refused for what it resolves to isn't here. It costs what a name that doesn't
+# resolve costs, so how long a send takes can't list the names on internal DNS. Each try
+# checks it again and connects to nothing refused.
+_NOT_RETRIED: frozenset[DeliveryProblem | None] = frozenset({"no_mail_server", "not_allowed"})
 
 
 @dataclass(frozen=True)
@@ -87,7 +90,7 @@ class BaseDispatcher(ABC):
         """Deliver with exponential backoff retry, and say what the last attempt did.
 
         Makes up to *max_retries* attempts with delays of 1s, 2s, 4s, ...
-        A destination this install doesn't send to, or no mail server, stops at
+        An address this install doesn't send to, or no mail server, stops at
         once: another try would be refused the same way.
         """
         outcome = DeliveryOutcome(delivered=False, problem="error")

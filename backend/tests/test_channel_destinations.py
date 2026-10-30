@@ -580,7 +580,7 @@ async def test_a_literal_address_still_gets_the_plain_refusal(client):
     assert (await client.post(f"{api}/{channel_id}/test")).json()["data"]["message"] == NOT_ALLOWED
 
 
-# -- A refused destination isn't retried --------------------------------------
+# -- What is refused for good isn't retried; a refused name costs what an unresolved one does -----
 
 
 @pytest.fixture
@@ -592,15 +592,11 @@ def no_wait(monkeypatch):
 
 @pytest.mark.parametrize(("channel_type", "config"), [
     ("webhook", {"url": "http://10.0.0.1/in"}),
-    ("webhook", {"url": "http://redis/in"}),
     ("slack", {"webhook_url": "http://169.254.169.254/in"}),
-    ("slack", {"webhook_url": "http://redis/in"}),
     ("email", {"smtp_host": "10.0.0.1"}),
-    ("email", {"smtp_host": "redis"}),
     ("email", {}),
 ])
-async def test_a_refused_destination_stops_at_once(answers, no_wait, channel_type, config):
-    answers["redis"] = ["172.18.0.5"]
+async def test_a_refused_address_or_no_mail_server_stops_at_once(no_wait, channel_type, config):
     channel = _channel(channel_type, config)
     dispatcher = notification_service._dispatchers[channel_type]
     with _no_connection(), patch.object(dispatcher, "deliver", wraps=dispatcher.deliver) as deliver:
@@ -609,8 +605,71 @@ async def test_a_refused_destination_stops_at_once(answers, no_wait, channel_typ
     no_wait.assert_not_awaited()
 
 
+@pytest.mark.parametrize(("channel_type", "config_for"), [
+    ("webhook", lambda name: {"url": f"http://{name}/in"}),
+    ("slack", lambda name: {"webhook_url": f"http://{name}/in"}),
+    ("email", lambda name: {"smtp_host": name}),
+])
+async def test_a_refused_name_and_an_unresolved_one_take_the_same_attempts_and_sleeps(
+    answers, no_wait, channel_type, config_for,
+):
+    """Else a digest's time would list internal names: the send waits on the retries."""
+    answers["redis"] = ["172.18.0.5"]
+    dispatcher = notification_service._dispatchers[channel_type]
+    taken = []
+    for name in ("redis", "nope"):
+        no_wait.reset_mock()
+        with (
+            _no_connection(),
+            patch.object(email_module, "PinnedSMTP", side_effect=AssertionError("connected")),
+            patch.object(dispatcher, "deliver", wraps=dispatcher.deliver) as deliver,
+        ):
+            assert await dispatcher.dispatch_with_retry(_channel(channel_type, config_for(name)), "a@b.c", "S", "B") is False
+        taken.append((deliver.await_count, [call.args for call in no_wait.await_args_list]))
+    assert taken[0] == taken[1] == (3, [(1,), (2,)])
+
+
+@pytest.mark.parametrize(("channel_type", "config"), [
+    ("webhook", {"url": "http://redis/in"}),
+    ("slack", {"webhook_url": "http://redis/in"}),
+    ("email", {"smtp_host": "redis"}),
+])
+async def test_each_attempt_at_a_refused_name_checks_it_again_and_connects_to_nothing(
+    answers, no_wait, monkeypatch, channel_type, config,
+):
+    answers["redis"] = ["172.18.0.5"]
+    looked_up: list[str] = []
+    real = destinations._lookup
+
+    def counting(host: str) -> list[str]:
+        looked_up.append(host)
+        return real(host)
+
+    monkeypatch.setattr(destinations, "_lookup", counting)
+    dispatcher = notification_service._dispatchers[channel_type]
+    with _no_connection(), patch.object(email_module, "PinnedSMTP", side_effect=AssertionError("connected")):
+        outcome = await dispatcher.deliver_with_retry(_channel(channel_type, config), "a@b.c", "S", "B")
+    assert (outcome.delivered, outcome.problem) == (False, "refused_name")
+    assert looked_up == ["redis"] * 3
+
+
+async def test_a_digest_takes_as_long_for_a_refused_name_as_for_an_unresolved_one(client, answers, no_wait):
+    answers["mail.internal"] = ["10.0.0.25"]
+    waits = []
+    for position, host in enumerate(("mail.internal", "nope.internal")):
+        channel = _channel("email", {"smtp_host": host, "to": "a@example.com"}).model_copy(update={"id": f"c{position}-{id(no_wait)}"})
+        await storage.save_channel(channel)
+        no_wait.reset_mock()
+        with patch.object(email_module, "PinnedSMTP", side_effect=AssertionError("connected")):
+            answer = await client.post("/api/digest/send", json={"recipients": ["a@example.com"]})
+        assert answer.status_code == 200
+        waits.append(no_wait.await_count)
+        await storage.delete_channel(channel.id)
+    assert waits == [2, 2]
+
+
 async def test_a_name_that_doesnt_resolve_is_still_retried(answers, no_wait):
-    """DNS can be down for a moment; a refusal stays one."""
+    """DNS can be down for a moment."""
     dispatcher = WebhookDispatcher()
     with _no_connection():
         assert await dispatcher.dispatch_with_retry(_channel("webhook", {"url": "http://nope/"}), "r", "S", "B") is False
