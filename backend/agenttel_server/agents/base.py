@@ -527,7 +527,7 @@ class BaseAgent(ABC):
         act(). Returns what happened: an action only recorded isn't in it."""
         executed: list[AgentAction] = []
         for action in actions:
-            recording_only = records_only(action.action_type, self.config.policy)
+            recording_only = records_only(action.action_type, self.config.policy, self.id)
 
             # Rate limiting check (an action only recorded uses none)
             if not recording_only and self._is_rate_limited(action.action_type):
