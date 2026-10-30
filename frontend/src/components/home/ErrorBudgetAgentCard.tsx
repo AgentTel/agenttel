@@ -2,19 +2,17 @@ import { Link } from 'react-router-dom'
 import { BarChart3 } from 'lucide-react'
 import type { AgentInfo, SloInfo } from '../../api/client'
 import { useLatestAgentAction } from '../../hooks/useAudit'
-import { formatSloTarget, formatWhen } from '../../lib/format'
+import { useSlos } from '../../hooks/useSlos'
+import { formatCountOf, formatSloTarget, formatWhen } from '../../lib/format'
 import { BudgetCell, STATUS_RANK } from '../../ui'
-import { AgentCard } from './AgentCard'
+import { AgentCard, CardFailed, CardLoading } from './AgentCard'
 
 export interface ErrorBudgetAgentCardProps {
   agent: AgentInfo
-  slos: SloInfo[]
 }
 
 /** How many SLO rows the card lists; the SLOs page has the rest. */
 const ROWS = 4
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
 
 /** Hours of history so far, of the 24 warming up takes. */
 export function warmingHours(until: string | null | undefined, now = Date.now()): number | null {
@@ -34,8 +32,11 @@ function target(slo: SloInfo): string {
  * exists, then each budget with the status the API gives it, worst first. No
  * deploy advice while budgets warm up: the first 24 h swing too much.
  */
-export function ErrorBudgetAgentCard({ agent, slos }: ErrorBudgetAgentCardProps) {
+export function ErrorBudgetAgentCard({ agent }: ErrorBudgetAgentCardProps) {
   const latest = useLatestAgentAction(agent.id)
+  // Shared with Home: one request. Loading and errors are said as such, never as "no budgets"
+  const query = useSlos({ refetchInterval: 30_000 })
+  const slos: SloInfo[] = query.data ?? []
   const warming = slos.filter(s => s.budget_warming_up)
   const until = warming.map(s => s.budget_warming_up_until).filter((t): t is string => !!t).sort().pop() ?? null
   const services = [...new Set(slos.map(s => s.service_name))]
@@ -44,7 +45,11 @@ export function ErrorBudgetAgentCard({ agent, slos }: ErrorBudgetAgentCardProps)
   )
 
   let body
-  if (!slos.length) {
+  if (query.isPending) {
+    body = <CardLoading label="Loading the budgets" />
+  } else if (!query.data) {
+    body = <CardFailed what="the budgets" onRetry={() => void query.refetch()} />
+  } else if (!slos.length) {
     body = (
       <>
         <p className="font-medium text-text">No budgets yet.</p>
@@ -57,7 +62,7 @@ export function ErrorBudgetAgentCard({ agent, slos }: ErrorBudgetAgentCardProps)
     body = (
       <>
         <p className="font-medium text-text">
-          Tracking {plural(slos.length, 'budget')} on {services.length === 1 ? services[0] : plural(services.length, 'service')}
+          Tracking {formatCountOf(slos.length, 'budget')} on {services.length === 1 ? services[0] : formatCountOf(services.length, 'service')}
           {warming.length === slos.length ? ', warming up.' : '.'}
         </p>
         <ul className="mt-2.5">

@@ -12,9 +12,6 @@ export interface AgentCardProps {
   icon: React.ComponentType<{ className?: string }>
   status: 'running' | 'idle' | 'error' | 'stopped' | 'learning'
   detailPath: string
-  /** Kept for the cards that still pass it; Home no longer draws a sparkline (A18). */
-  sparklineData?: number[]
-  sparklineColor?: string
   latestAction?: string
   latestActionTime?: string
   alertText?: string | null
@@ -29,7 +26,8 @@ const STATUS: Record<AgentCardProps['status'], { label: string; dot: string }> =
   learning: { label: 'Learning', dot: 'bg-accent' },
   idle: { label: 'Idle', dot: 'bg-text-3' },
   stopped: { label: 'Stopped', dot: 'bg-text-3' },
-  error: { label: 'Error', dot: 'bg-bad' },
+  // Neutral, with the words: red means SLO state only (DS1)
+  error: { label: 'Stopped on an error', dot: 'bg-text-3' },
 }
 
 const EDGE: Record<NonNullable<AgentCardProps['cardState']>, string> = {
@@ -64,7 +62,7 @@ export function AgentCard({
     <section aria-label={agentName} className={cn('rounded-token border border-line bg-surface px-4 py-3.5 text-[13px]', EDGE[cardState])}>
       <div className="flex items-center gap-2">
         <Icon className="h-4 w-4 flex-none text-text-2" aria-hidden="true" />
-        <h3 className="min-w-0 truncate text-sm font-semibold text-text">{agentName}</h3>
+        <h2 className="min-w-0 truncate text-sm font-semibold text-text">{agentName}</h2>
         <span className="ml-auto inline-flex flex-none items-center gap-1.5 text-xs text-text-3">
           <span aria-hidden="true" className={cn('h-2 w-2 rounded-full', s.dot)} />
           {s.label}
@@ -115,5 +113,31 @@ export function AgentCard({
         <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
       </Link>
     </section>
+  )
+}
+
+/** A card's body while its data loads: never "none" or zero before the answer is in. */
+export function CardLoading({ label }: { label: string }) {
+  return (
+    <div aria-busy="true" aria-label={label} className="space-y-2">
+      <div className="h-3.5 w-3/5 animate-pulse rounded bg-surface-2" />
+      <div className="h-3 w-4/5 animate-pulse rounded bg-surface-2" />
+    </div>
+  )
+}
+
+/** A card's body when its data couldn't load: says so, with a way to try again. */
+export function CardFailed({ what, onRetry }: { what: string; onRetry: () => void }) {
+  return (
+    <p className="flex flex-wrap items-center gap-x-2 text-text-2">
+      Couldn&apos;t load {what}.
+      <button
+        type="button"
+        onClick={onRetry}
+        className="text-accent-text hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+      >
+        Try again
+      </button>
+    </p>
   )
 }

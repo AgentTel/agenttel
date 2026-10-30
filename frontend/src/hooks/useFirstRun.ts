@@ -6,21 +6,33 @@ import { useTelemetryVerification } from './useOnboarding'
 /**
  * Where a new install is (mock 1), from what the server sees:
  *
- *   waiting ──first span──▶ arriving ──proposals──▶ proposed ──first SLO──▶ warming ──24 h of data──▶ done
+ *   waiting ──first span──▶ arriving ──proposals──▶ proposed ──first SLO──▶ warming ──a measured budget──▶ done
  *
- * Home shows the setup checklist until `done`, then its tabs.
+ * Home shows the setup checklist until `done`, then its tabs. Setup never goes
+ * backwards: see `useFirstRun`.
  */
 export type SetupStage = 'waiting' | 'arriving' | 'proposed' | 'warming' | 'done'
 
+const ORDER: SetupStage[] = ['waiting', 'arriving', 'proposed', 'warming', 'done']
+
+/** A budget that's been measured and is past its first 24 h: this install has finished setting up. */
+export function hasSettledBudget(slos: SloInfo[]): boolean {
+  return slos.some(s => !!s.budget_computed_at && !s.budget_warming_up)
+}
+
 export function setupStage(v: TelemetryVerification, slos: SloInfo[]): SetupStage {
+  // Done for good: a new SLO warming up later doesn't put an install back into setup
+  if (hasSettledBudget(slos)) return 'done'
+  // SLOs, none settled: warming up, or not measured yet (the checklist says which)
+  if (slos.length > 0) return 'warming'
   if (!v.first_span_at) return 'waiting'
-  if (slos.length > 0) {
-    // A budget not measured yet is still on its way to its first 24 h
-    if (slos.some(s => s.budget_warming_up) || slos.every(s => !s.budget_computed_at)) return 'warming'
-    return 'done'
-  }
   if (v.checklist.slos_proposed || (v.pending_proposals ?? 0) > 0) return 'proposed'
   return 'arriving'
+}
+
+/** The later of two stages. */
+export function furthest(a: SetupStage, b: SetupStage): SetupStage {
+  return ORDER.indexOf(a) >= ORDER.indexOf(b) ? a : b
 }
 
 /** When the last warming-up budget gets its 24 h, from the SLO list (or the checklist's own answer). */
@@ -33,16 +45,26 @@ export function warmingUntil(v: TelemetryVerification | undefined, slos: SloInfo
 
 /**
  * The checklist's data and the stage it puts Home in; `stage` is null until both
- * answers are in. Polls every 5 seconds while setting up, every 30 once done.
+ * answers are in.
+ *
+ * The stage only moves forward while Home is open: an answer that looks earlier
+ * (verify-telemetry answering `first_span_at: null` after a failed read) never
+ * takes a set-up install back to "waiting", or makes a first-app key.
+ *
+ * Polls every 5 seconds until the first span, then every 30.
  */
 export function useFirstRun() {
   const slos = useSlos({ refetchInterval: 30_000 })
-  // The stage of the last answer sets the pace of the next poll
-  const [settled, setSettled] = useState(false)
-  const verify = useTelemetryVerification(true, settled ? 30_000 : 5_000)
+  const [waiting, setWaiting] = useState(true)
+  const verify = useTelemetryVerification(true, waiting ? 5_000 : 30_000)
   const v = verify.data
-  const stage = v && slos.data ? setupStage(v, slos.data) : null
-  useEffect(() => setSettled(stage === 'done'), [stage])
+  const [seen, setSeen] = useState<SetupStage | null>(null)
+  const derived = v && slos.data ? setupStage(v, slos.data) : null
+  const stage = derived && seen ? furthest(derived, seen) : derived
+  useEffect(() => {
+    if (stage && stage !== seen) setSeen(stage)
+    setWaiting(stage === null || stage === 'waiting')
+  }, [stage, seen])
   return {
     verify,
     slos,

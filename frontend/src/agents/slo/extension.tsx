@@ -5,8 +5,8 @@ import type { Extensions, HomeAgentCardProps } from '../../extensions/types'
 
 const SloAgentDetail = lazy(() => import('../../pages/SloAgentDetail').then(m => ({ default: m.SloAgentDetail })))
 
-function SloHomeCard({ agent, slos }: HomeAgentCardProps) {
-  return <SloAgentCard agent={agent} slos={slos} />
+function SloHomeCard({ agent }: HomeAgentCardProps) {
+  return <SloAgentCard agent={agent} />
 }
 
 export const sloExtension: Partial<Extensions> = {

@@ -3,12 +3,11 @@ import { Activity } from 'lucide-react'
 import { extensions } from '@extensions'
 import type { AgentInfo } from '../api/client'
 import { allAgentMeta } from '../agents/meta'
-import { useDecisionCount } from '../components/decisions'
+import { useDecisionQueue } from '../components/decisions'
 import { AgentCard } from '../components/home/AgentCard'
 import { HomeTabs } from '../components/home/HomeTabs'
 import { SetupPanel } from '../components/home/SetupPanel'
 import { StatusStrip } from '../components/home/StatusStrip'
-import type { HomeBudget } from '../extensions/types'
 import { useIncidentList } from '../extensions/data'
 import { useAgents } from '../hooks/useAgents'
 import { useFirstRun } from '../hooks/useFirstRun'
@@ -39,19 +38,8 @@ export function AgentHome() {
   const v = verify.data
   const sloList = useMemo(() => slos.data ?? [], [slos.data])
   const agentList = useMemo(() => byOrder(agents.data ?? []), [agents.data])
-  // The sidebar's count: one list of what waits for a person
-  const decisions = useDecisionCount()
-
-  // Extension cards read budgets from the SLO list: no request per SLO
-  const budgets = useMemo<HomeBudget[]>(
-    () =>
-      sloList.flatMap(s =>
-        s.budget_has_data && s.budget_remaining != null && s.burn_rate != null
-          ? [{ slo_id: s.id, remaining_pct: s.budget_remaining * 100, burn_rate: s.burn_rate, warming_up: s.budget_warming_up }]
-          : [],
-      ),
-    [sloList],
-  )
+  // The sidebar's count (useDecisionCount): one list of what waits for a person
+  const queue = useDecisionQueue()
 
   const failed = (verify.isError && !v) || (slos.isError && !slos.data)
   const setup = stage !== null && stage !== 'done'
@@ -80,7 +68,15 @@ export function AgentHome() {
       )}
 
       {stage && v ? (
-        <StatusStrip stage={stage} v={v} slos={sloList} agents={agentList} decisions={decisions} warmingUntil={warmingUntil} />
+        <StatusStrip
+          stage={stage}
+          v={v}
+          slos={sloList}
+          agents={agentList}
+          decisions={queue.isLoading ? null : queue.count}
+          decisionsFailed={queue.isError}
+          warmingUntil={warmingUntil}
+        />
       ) : (
         !failed && <div aria-busy="true" aria-label="Loading" className="h-[42px] animate-pulse rounded-token border border-line bg-surface" />
       )}
@@ -109,8 +105,6 @@ export function AgentHome() {
                   slos={sloList}
                   incidents={incidents.data ?? []}
                   healthScores={healthScores.data ?? []}
-                  budgets={budgets}
-                  sparklineData={[]}
                 />
               ) : (
                 <AgentCard

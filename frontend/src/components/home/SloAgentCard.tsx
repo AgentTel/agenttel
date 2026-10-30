@@ -1,44 +1,41 @@
 import { Link } from 'react-router-dom'
 import { Target } from 'lucide-react'
-import type { AgentInfo, SloInfo } from '../../api/client'
+import type { AgentInfo } from '../../api/client'
 import { useLatestAgentAction } from '../../hooks/useAudit'
-import { useTelemetryVerification } from '../../hooks/useOnboarding'
-import { AgentCard } from './AgentCard'
+import { useFirstRun } from '../../hooks/useFirstRun'
+import { formatCount, formatCountOf, formatNames } from '../../lib/format'
+import { AgentCard, CardFailed, CardLoading } from './AgentCard'
 
 export interface SloAgentCardProps {
   agent: AgentInfo
-  slos: SloInfo[]
-}
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
-
-/** "accounts and storefront", "a, b and 3 more" */
-function names(list: string[], max = 3): string {
-  if (list.length <= 1) return list.join('')
-  if (list.length > max) return `${list.slice(0, max).join(', ')} and ${list.length - max} more`
-  return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`
 }
 
 /**
  * The SLO agent on Home (mock 1, A18): what it will do before data arrives, what
  * it's studying, then the proposals waiting and how many services have an SLO.
+ * It reads the same stage as Home's checklist, so the two never disagree.
  */
-export function SloAgentCard({ agent, slos }: SloAgentCardProps) {
-  // Shared with Home's checklist, which sets the pace while setting up
-  const { data: v } = useTelemetryVerification(true, 30_000)
+export function SloAgentCard({ agent }: SloAgentCardProps) {
+  const { verify, slos: slosQuery, stage } = useFirstRun()
   const latest = useLatestAgentAction(agent.id)
-  const waiting = v?.pending_proposals ?? 0
-  const found = v?.services_found ?? v?.services_count ?? 0
-  const covered = new Set(slos.map(s => s.service_name))
-  const uncovered = (v?.service_names ?? []).filter(n => !covered.has(n))
-  const review = (
-    <Link to="/decisions" className="text-accent-text hover:underline">
-      Review
-    </Link>
-  )
+  const v = verify.data
+  const slos = slosQuery.data ?? []
 
   let body
-  if (!v || !v.first_span_at) {
+  if (!stage || !v) {
+    body =
+      verify.isPending || slosQuery.isPending ? (
+        <CardLoading label="Loading what the SLO Agent is doing" />
+      ) : (
+        <CardFailed
+          what="what this agent is doing"
+          onRetry={() => {
+            void verify.refetch()
+            void slosQuery.refetch()
+          }}
+        />
+      )
+  } else if (stage === 'waiting') {
     body = (
       <>
         <p className="font-medium text-text">Waiting for data.</p>
@@ -48,28 +45,39 @@ export function SloAgentCard({ agent, slos }: SloAgentCardProps) {
         </p>
       </>
     )
-  } else if (!slos.length && !waiting) {
+  } else if (stage === 'arriving') {
     body = (
       <>
-        <p className="font-medium text-text">Studying the traffic from {plural(found, 'service')}.</p>
+        <p className="font-medium text-text">Studying the traffic from {formatCountOf(v.services_found ?? v.services_count, 'service')}.</p>
         <p className="mt-0.5 text-text-2">First proposals in about 2 minutes.</p>
       </>
     )
   } else {
+    const waiting = v.pending_proposals ?? 0
+    // Counted from the server's totals; its list of names stops at ten, so names are for show
+    const found = v.services_found ?? v.services_count
+    const covered = new Set(slos.map(s => s.service_name))
+    const uncoveredCount = Math.max(0, found - covered.size)
+    const uncoveredNames = v.service_names.filter(n => !covered.has(n))
     const lead = slos.length
-      ? `${plural(slos.length, 'SLO')} on ${names([...covered])}${waiting ? ` · ${plural(waiting, 'proposal')} waiting.` : '.'}`
-      : `${plural(waiting, 'proposal')} ${waiting === 1 ? 'is' : 'are'} waiting for you.`
+      ? `${formatCountOf(slos.length, 'SLO')} on ${formatNames([...covered])}${waiting ? ` · ${formatCountOf(waiting, 'proposal')} waiting.` : '.'}`
+      : `${formatCountOf(waiting, 'proposal')} ${waiting === 1 ? 'is' : 'are'} waiting for you.`
     body = (
       <>
         <p className="font-medium text-text">
-          {lead} {waiting > 0 && review}
+          {lead}{' '}
+          {waiting > 0 && (
+            <Link to="/decisions" className="text-accent-text hover:underline">
+              Review
+            </Link>
+          )}
         </p>
         {found > 0 && (
           <div className="mt-3">
             <div className="mb-1.5 flex justify-between gap-2 text-[12.5px] text-text-2">
               <span>Services with an SLO</span>
               <b className="font-semibold tabular-nums text-text">
-                {covered.size} of {found}
+                {formatCount(covered.size)} of {formatCount(found)}
               </b>
             </div>
             <div
@@ -85,9 +93,9 @@ export function SloAgentCard({ agent, slos }: SloAgentCardProps) {
             <p className="mt-1.5 text-[12.5px] text-text-2">
               {covered.size === 0
                 ? 'None yet. The proposals waiting cover them.'
-                : uncovered.length
-                  ? `${names(uncovered)} ${uncovered.length === 1 ? 'has' : 'have'} none yet`
-                  : 'Every service has one.'}
+                : uncoveredCount === 0
+                  ? 'Every service has one.'
+                  : `${formatNames(uncoveredNames, { total: uncoveredCount })} ${uncoveredCount === 1 ? 'has' : 'have'} none yet`}
             </p>
           </div>
         )}

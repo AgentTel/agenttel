@@ -2,21 +2,24 @@ import { Fragment, useState, type ReactNode } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowRight, Check, X } from 'lucide-react'
 import type { AgentInfo, SloInfo, TelemetryVerification } from '../../api/client'
+import { useAuth } from '../../auth/useAuth'
 import type { SetupStage } from '../../hooks/useFirstRun'
-import { formatWhen } from '../../lib/format'
+import { formatCountOf, formatWhen } from '../../lib/format'
 import { cn } from '../../lib/utils'
 import { Coverage } from '../../ui'
 import { warmingHours } from './ErrorBudgetAgentCard'
 
 /** The "Setup complete" line stays this long after the first span: a day's warm-up, then a week. */
 const SETUP_LINE_MS = 8 * 86_400_000
-const HIDE_KEY = 'agenttel.home.setupLineHidden'
 
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
+/** Hidden per person: someone else signing in on this browser still sees it. */
+function hideKey(userId: string | undefined): string {
+  return `agenttel.home.setupLineHidden.${userId ?? 'local'}`
+}
 
-function readHidden(): boolean {
+function readHidden(key: string): boolean {
   try {
-    return localStorage.getItem(HIDE_KEY) === '1'
+    return localStorage.getItem(key) === '1'
   } catch {
     return false
   }
@@ -27,8 +30,10 @@ export interface StatusStripProps {
   v: TelemetryVerification
   slos: SloInfo[]
   agents: AgentInfo[]
-  /** Proposals and approvals waiting for someone. */
-  decisions: number
+  /** Proposals and approvals waiting for someone: the sidebar's count. Null while it loads. */
+  decisions: number | null
+  /** The decision queue couldn't load: say so, rather than leave it out. */
+  decisionsFailed: boolean
   warmingUntil: string | null
 }
 
@@ -37,26 +42,22 @@ export interface StatusStripProps {
  * data, receiving it, then services, SLOs, what waits for you and the warm-up;
  * once set up, a "Setup complete" line for a week.
  */
-export function StatusStrip({ stage, v, slos, agents, decisions, warmingUntil }: StatusStripProps) {
-  const [hidden, setHidden] = useState(readHidden)
+export function StatusStrip({ stage, v, slos, agents, decisions, decisionsFailed, warmingUntil }: StatusStripProps) {
+  const { user } = useAuth()
+  const key = hideKey(user?.id)
+  const [hidden, setHidden] = useState(() => readHidden(key))
   const running = agents.filter(a => a.status === 'running').length
   const failing = agents.filter(a => a.status === 'error').length
   const services = v.services_found ?? v.services_count
 
   const items: ReactNode[] = []
-  if (stage === 'waiting') {
+  // The one part that changes on its own: a live region of its own, not the whole line
+  if (stage === 'waiting' || stage === 'arriving') {
     items.push(
-      <Item key="state" strong>
-        <Dot className="bg-text-3 motion-safe:animate-pulse-dot" />
-        Waiting for data
-      </Item>,
-    )
-  } else if (stage === 'arriving') {
-    items.push(
-      <Item key="state" strong>
-        <Dot className="bg-ok" />
-        Receiving data
-      </Item>,
+      <span key="state" role="status" className="inline-flex items-center gap-1.5 whitespace-nowrap font-semibold text-text">
+        <Dot className={stage === 'waiting' ? 'bg-text-3 motion-safe:animate-pulse-dot' : 'bg-ok'} />
+        {stage === 'waiting' ? 'Waiting for data' : 'Receiving data'}
+      </span>,
     )
   }
 
@@ -66,7 +67,7 @@ export function StatusStrip({ stage, v, slos, agents, decisions, warmingUntil }:
       <span key="done" className="inline-flex h-[22px] items-center gap-1.5 rounded-full bg-ok-soft pl-2.5 pr-1 text-xs font-medium text-ok-text">
         <Check className="h-3.5 w-3.5" strokeWidth={2.6} aria-hidden="true" />
         <Coverage explanation={`First span ${formatWhen(v.first_span_at)}. This line hides itself a week after setup.`}>
-          Setup complete · {plural(services, 'service')} · {plural(slos.length, 'SLO')}
+          Setup complete · {formatCountOf(services, 'service')} · {formatCountOf(slos.length, 'SLO')}
         </Coverage>
         <button
           type="button"
@@ -74,7 +75,7 @@ export function StatusStrip({ stage, v, slos, agents, decisions, warmingUntil }:
           onClick={() => {
             setHidden(true)
             try {
-              localStorage.setItem(HIDE_KEY, '1')
+              localStorage.setItem(key, '1')
             } catch {
               // storage blocked: hidden until the next visit
             }
@@ -86,26 +87,30 @@ export function StatusStrip({ stage, v, slos, agents, decisions, warmingUntil }:
       </span>,
     )
   } else if (stage !== 'waiting') {
-    items.push(<Item key="services">{plural(services, 'service')}</Item>)
-    if (slos.length) items.push(<Item key="slos">{plural(slos.length, 'SLO')}</Item>)
+    items.push(<Item key="services">{formatCountOf(services, 'service')}</Item>)
+    if (slos.length) items.push(<Item key="slos">{formatCountOf(slos.length, 'SLO')}</Item>)
   }
 
-  if (decisions > 0) {
+  if (decisionsFailed) {
+    items.push(
+      <Link key="decisions" to="/decisions" className="whitespace-nowrap text-text-2 underline decoration-dotted hover:text-text">
+        decisions couldn&apos;t load
+      </Link>,
+    )
+  } else if (decisions) {
     items.push(
       <Link key="decisions" to="/decisions" className="whitespace-nowrap text-accent-text hover:underline">
-        {plural(decisions, 'decision')} waiting
+        {formatCountOf(decisions, 'decision')} waiting
       </Link>,
     )
   }
 
-  if (stage === 'warming') {
+  if (stage === 'warming' && warmingUntil) {
     const hours = warmingHours(warmingUntil)
     items.push(
       <Item key="warming">
         <Coverage
-          explanation={`Under 24 h of history a budget is shown, but drives no zone, warning or freeze.${
-            warmingUntil ? ` Zones start ${formatWhen(warmingUntil)}.` : ''
-          }`}
+          explanation={`Under 24 h of history a budget is shown, but drives no zone, warning or freeze. Zones start ${formatWhen(warmingUntil)}.`}
         >
           budgets warming up{hours != null ? ` (${Math.floor(hours)} of 24 h)` : ''}
         </Coverage>
@@ -116,14 +121,13 @@ export function StatusStrip({ stage, v, slos, agents, decisions, warmingUntil }:
   items.push(
     <Item key="agents">
       <Dot className={running ? 'bg-ok' : 'bg-text-3'} />
-      {running ? `${plural(running, 'agent')} running` : 'No agent running'}
-      {failing > 0 && <span className="text-bad-text">, {failing} stopped on an error</span>}
+      {running ? `${formatCountOf(running, 'agent')} running` : 'No agent running'}
+      {failing > 0 && <>, {formatCountOf(failing, 'agent')} stopped on an error</>}
     </Item>,
   )
 
   return (
-    <div
-      role="status"
+    <section
       aria-label="Status"
       className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1.5 rounded-token border border-line bg-surface px-3.5 py-2.5 text-[13px] text-text-2"
     >
@@ -143,12 +147,12 @@ export function StatusStrip({ stage, v, slos, agents, decisions, warmingUntil }:
         Report
         <ArrowRight className="h-3.5 w-3.5" aria-hidden="true" />
       </Link>
-    </div>
+    </section>
   )
 }
 
-function Item({ children, strong = false }: { children: ReactNode; strong?: boolean }) {
-  return <span className={cn('inline-flex items-center gap-1.5 whitespace-nowrap', strong && 'font-semibold text-text')}>{children}</span>
+function Item({ children }: { children: ReactNode }) {
+  return <span className={cn('inline-flex items-center gap-1.5 whitespace-nowrap')}>{children}</span>
 }
 
 function Dot({ className }: { className: string }) {

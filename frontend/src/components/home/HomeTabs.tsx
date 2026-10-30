@@ -1,21 +1,16 @@
 import { useEffect, useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useSearchParams } from 'react-router-dom'
 import type { SloInfo, TelemetryVerification } from '../../api/client'
 import { useRecentActions } from '../../hooks/useAudit'
 import { DecisionQueue, useDecisionQueue } from '../decisions'
-import { formatRate, formatSloTarget, formatWhen } from '../../lib/format'
-import { Button, BudgetCell, EmptyState, STATUS_RANK, Tabs, type TabItem } from '../../ui'
+import { formatNames, formatRate, formatSloTarget, formatWhen } from '../../lib/format'
+import { Button, BudgetCell, EmptyState, STATUS_RANK, Tabs, buttonClassName, type TabItem } from '../../ui'
 import { warmingHours } from './ErrorBudgetAgentCard'
 
 /** SLOs Observe lists before "All SLOs". */
 const OBSERVE_ROWS = 8
 /** Changelog entries Action shows. */
 const ACTION_ROWS = 20
-
-function names(list: string[]): string {
-  if (list.length <= 1) return list.join('')
-  return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`
-}
 
 /**
  * Home once set up (mock 1, design system navigation map): Decide (the one decision
@@ -26,12 +21,19 @@ export function HomeTabs({ v, slos }: { v: TelemetryVerification | undefined; sl
   // The same count as the sidebar's Decisions item (useDecisionCount)
   const queue = useDecisionQueue()
   const waiting = queue.count
-  // Opens on Decide when something waits, else Observe; settled once the queue loads,
-  // so deciding the last card doesn't move you off the tab. A ?tab= always wins.
+  const [params] = useSearchParams()
+  // Opens on Decide when something waits, or when the queue failed (it says so there),
+  // else Observe. Settled once the queue answers, so deciding the last card doesn't
+  // move you off the tab. A ?tab= always wins.
   const [opensOn, setOpensOn] = useState<'decide' | 'observe' | null>(null)
   useEffect(() => {
-    if (opensOn === null && !queue.isLoading) setOpensOn(waiting > 0 ? 'decide' : 'observe')
-  }, [opensOn, queue.isLoading, waiting])
+    if (opensOn === null && !queue.isLoading) setOpensOn(queue.isError || waiting > 0 ? 'decide' : 'observe')
+  }, [opensOn, queue.isLoading, queue.isError, waiting])
+
+  // Until then no tabs to click: a click on a default that's about to change would be lost
+  if (!opensOn && !params.get('tab')) {
+    return <div aria-busy="true" aria-label="Loading" className="h-48 animate-pulse rounded-token border border-line bg-surface" />
+  }
 
   const tabs: TabItem[] = [
     { id: 'decide', label: 'Decide', count: waiting || undefined },
@@ -39,7 +41,7 @@ export function HomeTabs({ v, slos }: { v: TelemetryVerification | undefined; sl
     { id: 'action', label: 'Action' },
   ]
   return (
-    <Tabs tabs={tabs} label="Home" defaultTab={opensOn ?? (waiting > 0 ? 'decide' : 'observe')}>
+    <Tabs tabs={tabs} label="Home" defaultTab={opensOn ?? 'decide'}>
       {active =>
         active === 'decide' ? <DecisionQueue /> : active === 'action' ? <ActionPanel /> : <ObservePanel v={v} slos={slos} />
       }
@@ -58,7 +60,7 @@ function ObservePanel({ v, slos }: { v: TelemetryVerification | undefined; slos:
         <p className="text-[13px] text-text-2">
           {sending.length ? (
             <>
-              Receiving data from {names(sending)}
+              Receiving data from {formatNames(sending, { max: 4 })}
               {v.spans_per_second != null && <> · spans: {formatRate(v.spans_per_second)} over the last 5 minutes</>}.
             </>
           ) : v.last_span_at ? (
@@ -72,10 +74,7 @@ function ObservePanel({ v, slos }: { v: TelemetryVerification | undefined; slos:
         <EmptyState
           title="No SLOs yet"
           action={
-            <Link
-              to="/decisions"
-              className="inline-flex h-control items-center rounded-lg border border-line-strong bg-surface px-3 text-[13px] font-medium text-text hover:bg-surface-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
-            >
+            <Link to="/decisions" className={buttonClassName()}>
               Open Decisions
             </Link>
           }
@@ -84,9 +83,9 @@ function ObservePanel({ v, slos }: { v: TelemetryVerification | undefined; slos:
         </EmptyState>
       ) : (
         <section aria-labelledby="observe-slos">
-          <h3 id="observe-slos" className="mb-1 text-[13px] font-semibold text-text">
+          <h2 id="observe-slos" className="mb-1 text-[13px] font-semibold text-text">
             SLOs, worst first
-          </h3>
+          </h2>
           <ul>
             {worstFirst.slice(0, OBSERVE_ROWS).map(slo => (
               <li key={slo.id} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 border-b border-line py-2 text-[13px] last:border-b-0">

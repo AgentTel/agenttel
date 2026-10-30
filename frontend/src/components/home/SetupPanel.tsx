@@ -5,24 +5,17 @@ import type { SloInfo, SloProposalInfo, TelemetryVerification } from '../../api/
 import { useAuth } from '../../auth/useAuth'
 import { useLLMStatus } from '../../contexts/LLMStatusContext'
 import { useFirstAppKey } from '../../hooks/useOnboarding'
-import { useSloProposals } from '../../hooks/useSlos'
+import { useAgents } from '../../hooks/useAgents'
+import { usePendingProposals } from '../decisions'
 import type { SetupStage } from '../../hooks/useFirstRun'
 import { copyWithToast } from '../../lib/clipboard'
-import { formatCount, formatRate, formatWhen } from '../../lib/format'
+import { formatCount, formatCountOf, formatNames, formatRate, formatWhen } from '../../lib/format'
 import { snippetParts, snippetText, KEY_PLACEHOLDER } from '../../lib/otlp-snippets'
 import { cn } from '../../lib/utils'
 import { Button, SetupChecklist, type SetupStep } from '../../ui'
 import { CheckedAgo, LiveLine } from '../connect/LiveLine'
 import { Snippet } from '../connect/Snippet'
 import { warmingHours } from './ErrorBudgetAgentCard'
-
-const plural = (n: number, one: string, many = `${one}s`) => `${n} ${n === 1 ? one : many}`
-
-function names(list: string[], max = 4): string {
-  if (list.length <= 1) return list.join('')
-  if (list.length > max) return `${list.slice(0, max).join(', ')} and ${list.length - max} more`
-  return `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`
-}
 
 /** "at_7c1e5a••••••••b52d": enough to recognise, not enough to use. */
 export function maskKey(key: string): string {
@@ -45,10 +38,17 @@ export interface SetupPanelProps {
 export function SetupPanel({ stage, v, slos, checkedAt, warmingUntil }: SetupPanelProps) {
   const navigate = useNavigate()
   const { mode } = useLLMStatus()
-  const proposals = useSloProposals({ refetchInterval: 30_000 })
-  const pending = (proposals.data ?? []).filter(p => p.status === 'pending')
+  // The decision queue's list: pending only, up to 200. Its counts show once it's in,
+  // and only when it holds every proposal the server counts
+  const proposals = usePendingProposals()
+  const agents = useAgents()
+  const pending = proposals.data ?? []
   const waiting = v.pending_proposals ?? pending.length
+  const complete = !!proposals.data && pending.length >= waiting
   const services = v.services_found ?? v.services_count
+  const measured = slos.some(s => !!s.budget_computed_at)
+  const notMeasured = stage === 'warming' && !measured && (!warmingUntil || Date.parse(warmingUntil) <= Date.now())
+  const sloAgent = (agents.data ?? []).find(a => a.id === 'slo-agent')
   const done = { waiting: 0, arriving: 2, proposed: 2, warming: 3 }[stage]
 
   const steps: SetupStep[] = []
@@ -71,7 +71,7 @@ export function SetupPanel({ stage, v, slos, checkedAt, warmingUntil }: SetupPan
   steps.push(
     stage === 'waiting'
       ? { id: 'services', title: 'Services found', state: 'todo', detail: 'Your services appear here within seconds of the first span.' }
-      : { id: 'services', title: `Services found: ${services}`, state: 'done', detail: names(v.service_names) },
+      : { id: 'services', title: `Services found: ${formatCount(services)}`, state: 'done', detail: formatNames(v.service_names, { max: 4, total: services }) },
   )
 
   if (stage === 'waiting') {
@@ -93,15 +93,17 @@ export function SetupPanel({ stage, v, slos, checkedAt, warmingUntil }: SetupPan
   } else if (stage === 'proposed') {
     steps.push({
       id: 'slos',
-      title: `${plural(waiting, 'SLO')} proposed for ${plural(new Set(pending.map(p => p.service_name)).size || services, 'service')}`,
+      title: complete
+        ? `${formatCountOf(waiting, 'SLO')} proposed for ${formatCountOf(new Set(pending.map(p => p.service_name)).size, 'service')}`
+        : `${formatCountOf(waiting, 'SLO')} proposed`,
       state: 'now',
-      detail: proposedLine(pending),
+      detail: complete ? proposedLine(pending) : undefined,
       aside: (
         <Button variant="primary" size="sm" onClick={() => navigate('/decisions')}>
           Review
         </Button>
       ),
-      body: pending.length ? <Split proposals={pending} /> : undefined,
+      body: complete && pending.length ? <Split proposals={pending} /> : undefined,
     })
   } else {
     steps.push({
@@ -124,7 +126,23 @@ export function SetupPanel({ stage, v, slos, checkedAt, warmingUntil }: SetupPan
     })
   }
 
-  if (stage === 'warming') {
+  if (notMeasured) {
+    // From the API's state: SLOs exist and none has a budget yet, past when one was due
+    steps.push({
+      id: 'budgets',
+      title: 'Budgets not measured yet',
+      state: 'now',
+      detail: (
+        <>
+          None of the SLOs has a measured budget yet. The SLO Agent measures them
+          {sloAgent ? <>; it&apos;s {sloAgent.status === 'running' ? 'running' : sloAgent.status === 'error' ? 'stopped on an error' : sloAgent.status}</> : ''}.{' '}
+          <Link to="/agents/slo-agent" className="text-accent-text hover:underline">
+            Open the SLO Agent
+          </Link>
+        </>
+      ),
+    })
+  } else if (stage === 'warming') {
     const hours = warmingHours(warmingUntil)
     steps.push({
       id: 'budgets',
@@ -201,7 +219,7 @@ function proposedLine(pending: SloProposalInfo[]): string {
   if (!pending.length) return 'Set from the traffic so far.'
   const operations = new Set(pending.map(p => `${p.service_name} ${p.operation_name}`)).size
   const newest = pending.map(p => p.created_at).sort().pop()
-  return `Targets for ${plural(operations, 'operation')}, set from the traffic so far. Proposed ${formatWhen(newest)}.`
+  return `Targets for ${formatCountOf(operations, 'operation')}, set from the traffic so far. Proposed ${formatWhen(newest)}.`
 }
 
 /** "6 checkout · 6 storefront · 4 accounts" */
@@ -298,7 +316,7 @@ function Connect({ v, checkedAt }: { v: TelemetryVerification; checkedAt: number
       {rejected && rejected.count > 0 ? (
         <LiveLine tone="bad">
           <span>
-            <b className="font-semibold text-text">{plural(rejected.count, 'request')} rejected</b> in the last {rejected.window_minutes}{' '}
+            <b className="font-semibold text-text">{formatCountOf(rejected.count, 'request')} rejected</b> in the last {rejected.window_minutes}{' '}
             minutes: unknown or revoked key. Copy the key above again.
           </span>
         </LiveLine>

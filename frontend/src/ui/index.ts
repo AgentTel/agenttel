@@ -2,7 +2,7 @@
  * The shared components every screen is built from (design system, Wave 1).
  * Screens import from here; the gallery at /dev/ui shows each one live.
  */
-export { Button, IconButton } from './Button'
+export { Button, IconButton, buttonClassName } from './Button'
 export type { ButtonProps, ButtonVariant, ButtonSize, IconButtonProps } from './Button'
 export { Chip, ModeChip, Count, Kbd } from './Chip'
 export type { AgentMode } from './Chip'
