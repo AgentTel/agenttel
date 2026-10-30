@@ -4,8 +4,10 @@ from __future__ import annotations
 
 import logging
 import time
+from urllib.parse import urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field, field_validator
 
 from agenttel_server.api.response_models import (
@@ -14,10 +16,11 @@ from agenttel_server.api.response_models import (
     LLMTestResponse,
     PreferencesResponse,
 )
-from agenttel_server.auth.dependencies import require_role
+from agenttel_server.auth.dependencies import get_current_user, require_role
 from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.config import settings
 from agenttel_server.llm.base import llm_configured, reset_provider
+from agenttel_server.platform.channel_secrets import shown_host
 from agenttel_server.platform.llm.killswitch import get_killswitch
 from agenttel_server.platform.llm.resilience import classify_llm_error
 from agenttel_server.platform.llm.status import llm_status
@@ -33,7 +36,9 @@ class LLMConfig(BaseModel):
 
     provider: str
     model: str
-    base_url: str  # OpenAI-compatible server; '' = api.openai.com
+    # OpenAI-compatible server; '' = api.openai.com. Whole only for an admin: others
+    # get its host, or None (_shown_base_url).
+    base_url: str | None
     api_key_set: bool  # never expose the actual key
     fallback_provider: str
     # Scope toggle — lets operators stop the background agents from consuming
@@ -68,19 +73,39 @@ class LLMConfigUpdate(BaseModel):
     description="Returns current LLM provider, model, whether an API key is configured, "
     "killswitch status, and `status`: whether agents use the model (`on`), run on rules "
     "(`rules`, no key) or are paused after a provider failure (`paused`, with a reason "
-    "code, a plain message and when the next try is). Read from memory: no provider call.",
+    "code, a plain message and when the next try is). `base_url` is whole only for an admin: "
+    "anyone else gets its host when that is safe to show, or null (always null in a read-only "
+    "demo). Read from memory: no provider call.",
     response_model=LLMConfigResponse,
 )
-async def get_llm_config() -> dict:
-    return {"data": _llm_config_data(), "error": None}
+async def get_llm_config(user: UserResponse = Depends(get_current_user)) -> dict:
+    return {"data": _llm_config_data(user), "error": None}
 
 
-def _llm_config_data() -> dict:
+def _shown_base_url(user: UserResponse) -> str | None:
+    """Admins see the whole base_url; anyone else its host when shown_host would show it, and a demo's visitors nothing."""
+    if user.role == Role.ADMIN:
+        return settings.llm_base_url
+    if settings.read_only_demo:
+        return None
+    return shown_host(settings.llm_base_url)
+
+
+def _has_userinfo(base_url: str) -> bool:
+    """A user name or password in the URL: it would go wherever the URL is shown or logged."""
+    try:
+        netloc = urlsplit(base_url).netloc
+    except ValueError:
+        netloc = base_url
+    return "@" in netloc
+
+
+def _llm_config_data(user: UserResponse) -> dict:
     """The LLM settings plus the killswitch and the status. Memory only: no provider call."""
     data = LLMConfig(
         provider=settings.llm_provider,
         model=settings.llm_model,
-        base_url=settings.llm_base_url,
+        base_url=_shown_base_url(user),
         api_key_set=bool(settings.llm_api_key),
         fallback_provider=settings.llm_fallback_provider,
         background_agents_enabled=settings.llm_background_agents_enabled,
@@ -99,14 +124,23 @@ def _llm_config_data() -> dict:
     summary="Update LLM configuration",
     description="Update LLM provider, model, base URL, or API key. Changes take effect immediately. "
     "If the LLM killswitch was active and the new config passes a health check, "
-    "the killswitch is automatically re-enabled.",
+    "the killswitch is automatically re-enabled. A base_url with a user name or password in it "
+    "is a 422 `invalid_base_url`.",
     response_model=LLMConfigResponse,
 )
 async def update_llm_config(
     body: LLMConfigUpdate,
     # Admins only: base_url decides where the API key is sent.
-    _user: UserResponse = Depends(require_role(Role.ADMIN)),
+    user: UserResponse = Depends(require_role(Role.ADMIN)),
 ) -> dict:
+    if body.base_url and _has_userinfo(body.base_url):
+        message = "base_url can't hold a user name or password: give the key as api_key"
+        return JSONResponse(status_code=422, content={
+            "data": None,
+            "error": {"code": "invalid_base_url", "message": message, "field": "base_url"},
+            "detail": message,
+        })
+
     # Track what changed so we can (a) decide whether to run the connection
     # test (only needed when provider/model/key changed) and (b) persist to
     # DB regardless. The background-agents toggle is cheap and must take
@@ -184,7 +218,7 @@ async def update_llm_config(
         except Exception as persist_exc:
             logger.warning("Failed to persist LLM settings to DB: %s", persist_exc)
 
-    data = _llm_config_data()
+    data = _llm_config_data(user)
     if reenable_error:
         data["reenable_error"] = reenable_error
     return {"data": data, "error": None}

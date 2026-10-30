@@ -163,3 +163,95 @@ async def test_only_admins_can_change_llm_settings(client):
         app.dependency_overrides.pop(get_current_user, None)
     assert resp.status_code == 403
     assert settings.llm_base_url != "https://attacker.test/v1"
+
+
+# --- who sees it, and what it can hold ------------------------------------------------
+
+
+@pytest.mark.parametrize("bad", [
+    "https://user:pw-not-real@llm.example.com/v1",
+    "https://user@llm.example.com/v1",
+    "http://:token@llm.example.com",
+    "https://u%40x:p@llm.example.com/v1",
+])
+async def test_a_base_url_cant_hold_a_user_name_or_password(client, llm_settings_restored, monkeypatch, bad):
+    monkeypatch.setattr(settings, "llm_base_url", "https://kept.example.com/v1")
+    message = "base_url can't hold a user name or password: give the key as api_key"
+
+    resp = await client.put("/api/settings/llm", json={"base_url": bad})
+
+    assert resp.status_code == 422
+    assert resp.json() == {
+        "data": None, "error": {"code": "invalid_base_url", "message": message, "field": "base_url"}, "detail": message,
+    }
+    assert "pw-not-real" not in resp.text
+    assert settings.llm_base_url == "https://kept.example.com/v1"
+
+
+async def test_an_at_sign_after_the_host_is_fine(client, llm_settings_restored):
+    resp = await client.put("/api/settings/llm", json={"base_url": "https://llm.example.com/@team/v1"})
+    assert resp.status_code == 200
+    assert settings.llm_base_url == "https://llm.example.com/@team/v1"
+
+
+def _as(role: Role):
+    def user() -> UserResponse:
+        return UserResponse(
+            id="u1", username="u1", email="u1@test.local", role=role, tenant_id="default",
+            created_at=datetime.now(timezone.utc).isoformat(),
+        )
+
+    app.dependency_overrides[get_current_user] = user
+
+
+@pytest.fixture
+def signed_in():
+    yield _as
+    app.dependency_overrides.pop(get_current_user, None)
+
+
+@pytest.mark.parametrize(("base_url", "shown"), [
+    ("https://llm.corp.example.com/v1/secret-path", "example.com"),
+    ("https://user:pw@llm.example.com/v1", "example.com"),
+    ("http://127.0.0.1:11434/v1", "127.0.0.1"),
+    ("http://ollama:11434/v1", None),  # a single label could be the secret
+    ("", None),
+])
+@pytest.mark.parametrize("role", [Role.VIEWER, Role.OPERATOR])
+async def test_anyone_but_an_admin_gets_only_its_host(client, signed_in, monkeypatch, role, base_url, shown):
+    monkeypatch.setattr(settings, "llm_base_url", base_url)
+    signed_in(role)
+
+    resp = await client.get("/api/settings/llm")
+
+    assert resp.status_code == 200
+    assert resp.json()["data"]["base_url"] == shown
+    for hidden in ("secret-path", "/v1", "pw"):
+        assert hidden not in str(resp.json()["data"]["base_url"])
+
+
+async def test_an_admin_gets_the_whole_base_url(client, signed_in, monkeypatch):
+    monkeypatch.setattr(settings, "llm_base_url", "https://llm.corp.example.com/v1/secret-path")
+    signed_in(Role.ADMIN)
+    assert (await client.get("/api/settings/llm")).json()["data"]["base_url"] == "https://llm.corp.example.com/v1/secret-path"
+
+
+@pytest.mark.parametrize(("role", "shown"), [
+    (Role.VIEWER, None),
+    (Role.OPERATOR, None),
+    (Role.ADMIN, "https://llm.example.com/v1"),
+])
+async def test_a_read_only_demo_shows_it_to_no_one_but_an_admin(client, signed_in, monkeypatch, role, shown):
+    monkeypatch.setattr(settings, "llm_base_url", "https://llm.example.com/v1")
+    monkeypatch.setattr(settings, "read_only_demo", True)
+    signed_in(role)
+    assert (await client.get("/api/settings/llm")).json()["data"]["base_url"] == shown
+
+
+@pytest.mark.parametrize("role", [Role.VIEWER, Role.ADMIN])
+async def test_whether_a_key_is_set_is_still_shown_to_anyone(client, signed_in, monkeypatch, role):
+    monkeypatch.setattr(settings, "llm_api_key", "sk-not-real-key")
+    signed_in(role)
+    resp = await client.get("/api/settings/llm")
+    assert resp.json()["data"]["api_key_set"] is True
+    assert "sk-not-real-key" not in resp.text
