@@ -44,6 +44,7 @@ def _budget(row: Any) -> SloBudget:
         status_reason=row["status_reason"],
         status_since=_dt(row["status_since"]),
         firing_alert=json.loads(row["firing_alert"]) if row["firing_alert"] else None,
+        burn_windows=json.loads(row["burn_windows"]) if row["burn_windows"] else None,
         sli=row["sli"],
         p99_ms=row["p99_ms"],
         exhaustion_hours=row["exhaustion_hours"],
@@ -379,8 +380,8 @@ class SloRepository:
             """INSERT INTO slo_budgets
                  (slo_id, budget_remaining, burn_rate, budget_minutes_remaining, computed_at, has_data,
                   covered_from, warming_up, warming_up_until, status, status_reason, status_since,
-                  firing_alert, sli, p99_ms, exhaustion_hours)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  firing_alert, burn_windows, sli, p99_ms, exhaustion_hours)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(slo_id) DO UPDATE SET
                  budget_remaining=excluded.budget_remaining,
                  burn_rate=excluded.burn_rate,
@@ -397,6 +398,7 @@ class SloRepository:
                  status=excluded.status,
                  status_reason=excluded.status_reason,
                  firing_alert=excluded.firing_alert,
+                 burn_windows=excluded.burn_windows,
                  sli=excluded.sli,
                  p99_ms=excluded.p99_ms,
                  exhaustion_hours=excluded.exhaustion_hours""",
@@ -414,6 +416,7 @@ class SloRepository:
                 budget.status_reason,
                 (budget.status_since or budget.computed_at).isoformat(),
                 json.dumps(budget.firing_alert) if budget.firing_alert else None,
+                json.dumps([w.model_dump() for w in budget.burn_windows]) if budget.burn_windows else None,
                 budget.sli,
                 budget.p99_ms,
                 budget.exhaustion_hours,

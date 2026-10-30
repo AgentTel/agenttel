@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from enum import Enum
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 
 class SloType(str, Enum):
@@ -27,6 +27,21 @@ class SloDefinition(BaseModel):
     # DB-driven on every save_slo (via NOW() in the upsert). None until persisted.
     updated_at: datetime | None = None
     created_by: str = "manual"  # "manual" or agent id
+
+
+class BurnWindow(BaseModel):
+    """One row of the multiwindow burn table, as the alerts read it (platform/slo/windows.py)."""
+
+    severity: str
+    long_window_hours: float
+    short_window_minutes: float
+    threshold: float  # the burn rate both windows must reach
+    # The share of this SLO's budget a burn at the threshold spends over the long window.
+    budget_consumed_pct: float
+    # None when the window had no requests: no data, not a burn of zero.
+    long_burn_rate: float | None
+    short_burn_rate: float | None
+    firing: bool
 
 
 class SloBudget(BaseModel):
@@ -59,6 +74,9 @@ class SloBudget(BaseModel):
     status_since: datetime | None = None
     # The most severe firing multiwindow burn alert, or None.
     firing_alert: dict[str, object] | None = None
+    # Every row of the burn table as of this measurement, so a row's firing always agrees
+    # with firing_alert. Availability SLOs only; None for latency and until measured.
+    burn_windows: list[BurnWindow] | None = None
     # Availability over the measured window (availability SLOs), the last hour's p99
     # (latency SLOs), and hours until the budget runs out at the last hour's burn.
     # None, never 0, when there's nothing to measure.
@@ -174,6 +192,45 @@ class CorrectionWindowCreate(BaseModel):
 
 
 # ── T3: Status History & Insights Models ──
+
+
+class SloSeriesBucket(BaseModel):
+    """One bucket of an SLO's chart series."""
+
+    start: datetime
+    total: float  # sum of span sampling weights
+    errors: float
+    sli: float | None  # availability in the bucket; None without requests, and for latency SLOs
+    burn_rate: float | None  # error ratio ÷ allowed ratio, or p99 ÷ target; None without requests
+    p99_ms: float | None  # from the store's histograms; None without requests
+
+
+class SloSeries(BaseModel):
+    """An SLO's chart series over a range (GET /api/slos/{id}/series)."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    slo_id: str
+    from_: datetime = Field(alias="from")
+    to: datetime
+    step_seconds: int
+    buckets: list[SloSeriesBucket]
+
+
+class BudgetHistoryPoint(BaseModel):
+    """An SLO's budget as of ``at``; None when its window had no requests ("No data")."""
+
+    at: datetime
+    budget_remaining: float | None
+
+
+class SloBudgetHistory(BaseModel):
+    """An SLO's budget over its window (GET /api/slos/{id}/budget-history), oldest first."""
+
+    slo_id: str
+    window_days: int
+    step_seconds: int
+    points: list[BudgetHistoryPoint]
 
 
 class StatusSegment(BaseModel):

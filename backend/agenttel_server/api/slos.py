@@ -7,7 +7,7 @@ import math
 from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Response
+from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from pydantic import BaseModel, ConfigDict, Field
 from ulid import ULID
 
@@ -18,11 +18,14 @@ from agenttel_server.agents.slo.budget import (
 )
 from agenttel_server.api.schemas import (
     SloBudgetEnvelope,
+    SloBudgetHistoryEnvelope,
     SloDetailEnvelope,
     SloListResponse,
     SloProposalEnvelope,
     SloProposalListResponse,
+    SloSeriesEnvelope,
 )
+from agenttel_server.api.time_range import requested_range
 from agenttel_server.auth.dependencies import get_current_user, require_operator
 from agenttel_server.auth.models import UserResponse
 from agenttel_server.core.audit import audit_logger
@@ -40,10 +43,16 @@ from agenttel_server.models.slo import (
 )
 from agenttel_server.models.telemetry_store import OperationKey
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.slo.charts import budget_history, chart_series, chart_step
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.proposals import headroom_pct, met_pct, proposal_risk
-from agenttel_server.platform.slo.reads import baseline_histories, burn_series, hourly_sli
-from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
+from agenttel_server.platform.slo.reads import baseline_histories, burn_series, sli_points
+from agenttel_server.platform.telemetry_store import (
+    TelemetryQueryLimitError,
+    TelemetryStoreUnavailableError,
+)
+from agenttel_server.platform.telemetry_store.series import HOUR
+from agenttel_server.platform.time_range import TimeRange, TimeRangeError, parse_time_range
 
 logger = logging.getLogger(__name__)
 
@@ -270,7 +279,12 @@ async def create_slo(
     response_model=SloBudgetEnvelope,
     summary="Get SLO error budget",
     description="Return the SLO definition together with its current error budget state, "
-    "including remaining budget and burn rate.",
+    "including remaining budget and burn rate. For an availability SLO `budget.burn_windows` "
+    "has the four rows of the multiwindow burn table, measured with `firing_alert`, so a row's "
+    "`firing` always agrees with it; a window without requests has a null burn rate and can't "
+    "fire. Null for a latency SLO. `budget` is null until measured or with no requests in the "
+    "window (\"No data\"). A read touches no telemetry: these are the figures saved by the last "
+    "measurement, as of `computed_at`.",
 )
 async def get_budget(slo_id: str) -> dict:
     slo = await storage.get_slo(slo_id)
@@ -646,37 +660,113 @@ async def list_proposals(
     ).model_dump()
 
 
+# ── Charts: the SLO page's series and budget over time ──
+
+
+@router.get(
+    "/{slo_id}/series",
+    response_model=SloSeriesEnvelope,
+    summary="Get an SLO's chart series",
+    description="Requests, errors, SLI, burn rate and p99 per bucket over the range (from/to or "
+    "window; the last hour by default, `to` alone gives the hour before it; [from, to) in UTC, at "
+    "most 90 days, else 422). Steps: 1h is 1m, 6h is 5m, 24h is 15m, 7d is 1h, 30d is 6h, 90d is "
+    "1d; any other range gets the finest of those keeping it to about 400 buckets, and a range "
+    "starting over 7 days ago has whole hours: `step_seconds` is the step used. Every bucket is "
+    "there, oldest first, aligned to the step: the first starts at or before `from`, the last is "
+    "still filling up when `to` is now. A bucket with no requests has null sli, burn_rate and "
+    "p99_ms. `sli` is availability, null for a latency SLO, whose burn_rate is p99 over target. "
+    "Correction windows stay in: this is what the service did. One telemetry read. 503 when the "
+    "telemetry store can't answer.",
+    responses={503: {"description": "Telemetry store unavailable"}},
+)
+async def get_slo_series(slo_id: str, time_range: TimeRange = Depends(requested_range)) -> dict:
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+    try:
+        series = await chart_series(get_tenant_id(), slo, time_range)
+    except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
+        raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
+    return {"data": series.model_dump(by_alias=True), "error": None}
+
+
+@router.get(
+    "/{slo_id}/budget-history",
+    response_model=SloBudgetHistoryEnvelope,
+    summary="Get an SLO's budget over its window",
+    description="The budget remaining as of each step over the SLO's window, oldest first, the "
+    "last point as of now with the same reads and rule as GET /api/slos/{id}/budget. Steps are "
+    "the series' (7d is 1h, 30d is 6h, 90d is 1d); `step_seconds` is the step used. Each point "
+    "is the rolling window ending at it, against the SLO's current target, correction windows "
+    "removed; a latency point is the hour before it, p99 against the target. A point whose "
+    "window had no requests is null (\"No data\"), never a full budget. Points read the "
+    "telemetry whenever the SLO was created, as the budget does. 503 when the telemetry store "
+    "can't answer.",
+    responses={503: {"description": "Telemetry store unavailable"}},
+)
+async def get_slo_budget_history(slo_id: str) -> dict:
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+    try:
+        history = await budget_history(get_tenant_id(), slo, datetime.now(timezone.utc))
+    except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
+        raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
+    return {"data": history.model_dump(), "error": None}
+
+
 # ── T5: Status History Endpoint ──
 
 
 VALID_PERIODS = {"7d": 7, "28d": 28, "30d": 30, "90d": 90}
+DEFAULT_PERIOD = "30d"
 
 
 @router.get(
     "/{slo_id}/status-history",
     summary="Get SLO status history",
-    description="Return status segments and summary for an SLO over a time period.",
+    description="Return status segments and summary for an SLO over a period (7d, 28d, 30d or "
+    "90d; 30d by default) or a range (from/to or window, at most 90 days; `to` alone gives the 7 "
+    "days before it; a bad range is a 422, and asking for both a period and a range too). Slices are "
+    "hourly, or the series' step for a range under 7 days, merged while the status holds, and "
+    "clipped to the range. Time without requests is in no segment and counts as no data.",
 )
 async def get_status_history(
     slo_id: str,
-    period: str = "30d",
+    period: str | None = Query(None, description="7d, 28d, 30d or 90d. Not with from, to or window."),
+    from_: str | None = Query(None, alias="from", description="Start: ISO 8601, or now-<n><m|h|d>."),
+    to: str | None = Query(None, description="End (exclusive): ISO 8601, now or now-<n><m|h|d>. Default now."),
+    window: str | None = Query(None, description="Shorthand for from=now-<window>&to=now."),
 ) -> dict:
-    if period not in VALID_PERIODS:
+    if period is not None and period not in VALID_PERIODS:
         raise HTTPException(status_code=400, detail=f"Invalid period: {period}. Valid: {list(VALID_PERIODS.keys())}")
+
+    now = datetime.now(timezone.utc)
+    ranged = from_ is not None or to is not None or window is not None
+    if period is not None and ranged:
+        raise HTTPException(status_code=422, detail="give either period or a range (from, to, window), not both")
+    if ranged:
+        try:
+            time_range = parse_time_range(from_, to, window, now=now, default_window="7d")
+        except TimeRangeError as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from None
+        start, end = time_range.start, time_range.end
+        step = min(chart_step(end - start), HOUR)
+    else:
+        start, end = now - timedelta(days=VALID_PERIODS[period or DEFAULT_PERIOD]), now
+        step = HOUR
 
     slo = await storage.get_slo(slo_id)
     if slo is None:
         raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
 
-    period_days = VALID_PERIODS[period]
-    # Hourly SLI from the telemetry store; hours without requests count as no data.
-    now = datetime.now(timezone.utc)
+    # SLI from the telemetry store; slices without requests count as no data.
     try:
-        sli_data = await hourly_sli(get_tenant_id(), slo, now - timedelta(days=period_days), now)
-    except TelemetryStoreUnavailableError:
+        sli_data, step = await sli_points(get_tenant_id(), slo, start, end, step)
+    except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
         raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
 
-    result = compute_status_history(slo, sli_data, period_days)
+    result = compute_status_history(slo, sli_data, start, end, step)
     return {"data": result.model_dump(), "error": None, "meta": {"timestamp": datetime.now(timezone.utc).isoformat()}}
 
 

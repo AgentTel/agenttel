@@ -254,13 +254,15 @@ def compute_recovery_scenario(
 def compute_status_history(
     slo: SloDefinition,
     sli_data_points: list[dict],
-    period_days: int = 30,
+    period_start: datetime,
+    period_end: datetime,
+    step: timedelta = timedelta(hours=1),
 ) -> StatusHistoryResponse:
-    """Compute status history segments for an SLO over a period."""
-    now = datetime.now(timezone.utc)
-    period_start = now - timedelta(days=period_days)
-    period_end = now
+    """Status segments for an SLO over [period_start, period_end) from its SLI per ``step``.
 
+    A segment is clipped to the range. Time without requests is in no segment and counts
+    as no data, so neighbouring segments merge only when nothing lies between them.
+    """
     if not sli_data_points:
         segment = StatusSegment(
             start=period_start, end=period_end, status="no_data", avg_sli=None,
@@ -279,7 +281,8 @@ def compute_status_history(
             ts = datetime.fromisoformat(str(dp.get("timestamp", "")))
         except (ValueError, TypeError):
             continue
-        if ts < period_start:
+        start, end = max(ts, period_start), min(ts + step, period_end)
+        if end <= start:
             continue
 
         # The shared slice rule (platform/slo/status.py): by burn rate for availability,
@@ -292,22 +295,21 @@ def compute_status_history(
             actual = sli_value
             status = latency_slice_status(actual, slo.target)
 
-        segments.append(StatusSegment(
-            start=ts, end=ts + timedelta(hours=1), status=status, avg_sli=round(actual, 4),
-        ))
+        segments.append(StatusSegment(start=start, end=end, status=status, avg_sli=round(actual, 4)))
 
-    # Merge consecutive same-status segments
+    # Merge touching same-status segments; a merged segment's SLI is the mean of its slices'.
     merged: list[StatusSegment] = []
+    slices: list[list[float]] = []
     for seg in segments:
-        if merged and merged[-1].status == seg.status:
-            sli_avg = None
-            if merged[-1].avg_sli is not None and seg.avg_sli is not None:
-                sli_avg = round((merged[-1].avg_sli + seg.avg_sli) / 2, 4)
+        if merged and merged[-1].status == seg.status and merged[-1].end == seg.start:
+            slices[-1].append(seg.avg_sli or 0.0)
             merged[-1] = StatusSegment(
-                start=merged[-1].start, end=seg.end, status=seg.status, avg_sli=sli_avg,
+                start=merged[-1].start, end=seg.end, status=seg.status,
+                avg_sli=round(sum(slices[-1]) / len(slices[-1]), 4),
             )
         else:
             merged.append(seg)
+            slices.append([seg.avg_sli or 0.0])
 
     if not merged:
         merged = [StatusSegment(

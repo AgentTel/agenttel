@@ -12,6 +12,7 @@ counts for ``windows.py`` to turn into burn rates and budgets.
            (without_corrections, which the Report's range counts use too)
     burn_series(tenant, slos, start, end, step) ──▶ {slo_id: [{burn_rate, timestamp}]}
     budget_series(tenant, slos, now)            ──▶ hourly burn + rolling budget, last day
+    sli_points(tenant, slo, start, end, step)   ──▶ an SLO's status history, per step
     baseline_histories(tenant, keys, now)       ──▶ 14 days of hourly readings
 """
 
@@ -106,14 +107,13 @@ async def burn_series(
     return result
 
 
-async def hourly_sli(
-    tenant_id: str, slo: SloDefinition, start: datetime, end: datetime,
-) -> list[dict[str, object]]:
-    """An SLO's SLI per hour, oldest first, for its status history: the error
-    rate for availability, the p99 (as ``sli``) for latency. Hours without
-    requests are left out."""
-    hour = timedelta(hours=1)
-    series = (await _series(tenant_id, [slo_key(slo)], floor_to(start, hour), end, hour)).get(slo_key(slo))
+async def sli_points(
+    tenant_id: str, slo: SloDefinition, start: datetime, end: datetime, step: timedelta,
+) -> tuple[list[dict[str, object]], timedelta]:
+    """An SLO's SLI per step, oldest first, for its status history, and the step the store
+    used (it may round up): the error rate for availability, the p99 (as ``sli``) for
+    latency. Steps without requests are left out."""
+    series = (await _series(tenant_id, [slo_key(slo)], floor_to(start, step), end, step)).get(slo_key(slo))
     points: list[dict[str, object]] = []
     for b in series.buckets if series else []:
         if b.total <= 0:
@@ -123,7 +123,7 @@ async def hourly_sli(
                 points.append({"sli": b.latency_p99_ms, "timestamp": b.start.isoformat()})
         else:
             points.append({"error_rate": b.errors / b.total, "timestamp": b.start.isoformat()})
-    return points
+    return points, series.step if series else step
 
 
 async def budget_series(

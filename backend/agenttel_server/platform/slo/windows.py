@@ -118,36 +118,59 @@ def needed_windows(windows: Iterable[BurnAlertWindow]) -> set[timedelta]:
     return {w for row in windows for w in (row.long, row.short)}
 
 
+@dataclass(frozen=True)
+class BurnRow:
+    """One row of the table as measured. A burn rate is None when its window had no requests."""
+
+    window: BurnAlertWindow
+    long_burn: float | None
+    short_burn: float | None
+    firing: bool
+
+
+def burn_rows(
+    counts_by_window: Mapping[timedelta, SliCounts],
+    target: float,
+    windows: Iterable[BurnAlertWindow],
+) -> list[BurnRow]:
+    """Every row of the table with its burn rates and whether it fires: its long and
+    short windows both burn at or above the threshold.
+
+    A window with no requests (or missing counts) has no burn rate and can't fire: no
+    data is not an outage. Rows keep the table's order (most severe first).
+    """
+    rows: list[BurnRow] = []
+    for row in windows:
+        long_counts = counts_by_window.get(row.long)
+        short_counts = counts_by_window.get(row.short)
+        long_burn = burn_rate(long_counts, target) if long_counts is not None else None
+        short_burn = burn_rate(short_counts, target) if short_counts is not None else None
+        firing = (
+            long_burn is not None and short_burn is not None
+            and long_burn >= row.threshold and short_burn >= row.threshold
+        )
+        rows.append(BurnRow(window=row, long_burn=long_burn, short_burn=short_burn, firing=firing))
+    return rows
+
+
 def burn_alerts(
     counts_by_window: Mapping[timedelta, SliCounts],
     target: float,
     windows: Iterable[BurnAlertWindow],
 ) -> list[dict[str, object]]:
-    """Rows whose long and short windows both burn at or above the threshold.
-
-    A window with no requests (or missing counts) can't fire: no data is not
-    an outage. Rows keep the table's order (most severe first).
-    """
-    fired: list[dict[str, object]] = []
-    for row in windows:
-        long_counts = counts_by_window.get(row.long)
-        short_counts = counts_by_window.get(row.short)
-        if long_counts is None or short_counts is None:
-            continue
-        long_burn = burn_rate(long_counts, target)
-        short_burn = burn_rate(short_counts, target)
-        if long_burn is None or short_burn is None:
-            continue
-        if long_burn >= row.threshold and short_burn >= row.threshold:
-            fired.append({
-                "severity": row.severity,
-                "threshold": row.threshold,
-                "long_window_hours": row.long.total_seconds() / 3600,
-                "short_window_minutes": row.short.total_seconds() / 60,
-                "long_burn_rate": long_burn,
-                "short_burn_rate": short_burn,
-            })
-    return fired
+    """The rows of ``burn_rows`` that fire, as alerts."""
+    return [
+        {
+            "severity": row.window.severity,
+            "threshold": row.window.threshold,
+            "long_window_hours": row.window.long.total_seconds() / 3600,
+            "short_window_minutes": row.window.short.total_seconds() / 60,
+            "long_burn_rate": row.long_burn,
+            "short_burn_rate": row.short_burn,
+        }
+        for row in burn_rows(counts_by_window, target, windows)
+        if row.firing
+    ]
 
 
 def hours_until_exhausted(remaining: float | None, burn: float | None, window_days: int) -> float | None:

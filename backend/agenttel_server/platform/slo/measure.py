@@ -10,6 +10,8 @@
         slo_status ─────▶ budget.status + status_reason + firing_alert: one word
                           for every screen (status.py); the saved row keeps
                           status_since while the status holds
+        burn_window_table ▶ budget.burn_windows: every row of the alert table, from
+                          the same rows the alerts come from (availability SLOs)
 
 Shared by the SLO agent (which saves the budgets each run), the Error Budget
 agent and the SLO API, so all three agree on one budget.
@@ -20,7 +22,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
+from agenttel_server.models.slo import BurnWindow, SloBudget, SloDefinition, SloType
 from agenttel_server.platform.benchmarks import BURN_RATE_ALERT_WINDOWS
 from agenttel_server.platform.slo.reads import CURRENT, SloReading, read_slos
 from agenttel_server.platform.slo.status import slo_status
@@ -30,6 +32,7 @@ from agenttel_server.platform.slo.windows import (
     budget_remaining,
     burn_alerts,
     burn_rate,
+    burn_rows,
     error_ratio,
     hours_until_exhausted,
     latency_budget_remaining,
@@ -118,6 +121,29 @@ def window_alerts(slo: SloDefinition, reading: SloReading, budget: SloBudget) ->
     return fired
 
 
+def burn_window_table(slo: SloDefinition, reading: SloReading, budget: SloBudget) -> list[BurnWindow] | None:
+    """Every row of the alert table for an availability SLO, None for a latency SLO or
+    no data. A row fires when the alert does: these are the rows ``window_alerts`` reads,
+    and nothing fires while warming up, as ``firing_alert`` doesn't."""
+    if slo.slo_type != SloType.AVAILABILITY or not budget.has_data:
+        return None
+    window = timedelta(days=slo.window_days)
+    return [
+        BurnWindow(
+            severity=row.window.severity,
+            long_window_hours=row.window.long.total_seconds() / 3600,
+            short_window_minutes=row.window.short.total_seconds() / 60,
+            threshold=row.window.threshold,
+            # At 30 days this is the table's own 2, 5, 10 and 10 %; a shorter window spends more.
+            budget_consumed_pct=round(row.window.threshold * (row.window.long / window) * 100, 2),
+            long_burn_rate=round(row.long_burn, 4) if row.long_burn is not None else None,
+            short_burn_rate=round(row.short_burn, 4) if row.short_burn is not None else None,
+            firing=row.firing and not budget.warming_up,
+        )
+        for row in burn_rows(reading.by_window, slo.target, ALERT_WINDOWS)
+    ]
+
+
 @dataclass
 class SloStatus:
     """An SLO's budget and burn alerts as of one read."""
@@ -159,6 +185,7 @@ async def measure_slos(
             "status_reason": status_reason(status, budget, alerts),
             "status_since": budget.computed_at,
             "firing_alert": alerts[0] if alerts and status != "warming_up" else None,
+            "burn_windows": burn_window_table(slo, reading, budget),
         })
         statuses[slo.id] = SloStatus(budget=budget, alerts=alerts, corrections_removed=reading.corrections_removed)
     return statuses

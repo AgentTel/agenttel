@@ -558,6 +558,14 @@ export const api = {
   // ─── v2: SLO Agent V2 APIs ───
   getSloStatusHistory: (sloId: string, period = '30d') =>
     request<StatusHistoryResponse>(`/slos/${sloId}/status-history?period=${period}`),
+  /** The status history over a range rather than a period. */
+  getSloStatusHistoryInRange: (sloId: string, range?: TimeRangeParams) =>
+    request<StatusHistoryResponse>(`/slos/${sloId}/status-history${rangeQuery(range)}`),
+  /** Requests, errors, SLI, burn rate and p99 per bucket over a range. */
+  getSloSeries: (sloId: string, range?: TimeRangeParams) =>
+    request<SloSeries>(`/slos/${sloId}/series${rangeQuery(range)}`),
+  /** The budget over the SLO's window; the last point is as of now. */
+  getSloBudgetHistory: (sloId: string) => request<SloBudgetHistory>(`/slos/${sloId}/budget-history`),
   getSloCorrectionWindows: (sloId: string) =>
     request<CorrectionWindowInfo[]>(`/slos/${sloId}/correction-windows`),
   createCorrectionWindow: (sloId: string, body: CorrectionWindowCreateBody) =>
@@ -963,6 +971,8 @@ export interface SloBudgetInfo {
     status_reason?: SloStatusReason | null
     status_since?: string | null
     firing_alert?: FiringBurnAlert | null
+    /** Every row of the burn table, measured with firing_alert. Availability SLOs only; null for latency. */
+    burn_windows?: BurnWindow[] | null
     /** Availability over the measured window (availability SLOs). */
     sli?: number | null
     /** The last hour's p99 (latency SLOs). */
@@ -970,6 +980,51 @@ export interface SloBudgetInfo {
     /** Hours until the budget runs out at the last hour's burn; null when it isn't burning. */
     exhaustion_hours?: number | null
   } | null
+}
+
+/** One row of the multiwindow burn table (GET /slos/{id}/budget). */
+export interface BurnWindow {
+  severity: string
+  long_window_hours: number
+  short_window_minutes: number
+  /** The burn rate both windows must reach. */
+  threshold: number
+  /** The share of this SLO's budget a burn at the threshold spends over the long window. */
+  budget_consumed_pct: number
+  /** Null when the window had no requests: no data, not a burn of zero. */
+  long_burn_rate: number | null
+  short_burn_rate: number | null
+  firing: boolean
+}
+
+/** One bucket of GET /slos/{id}/series. */
+export interface SloSeriesBucket {
+  start: string
+  total: number
+  errors: number
+  /** Availability in the bucket; null without requests and for latency SLOs. */
+  sli: number | null
+  /** Error ratio over the allowed ratio, or p99 over the target; null without requests. */
+  burn_rate: number | null
+  p99_ms: number | null
+}
+
+/** GET /slos/{id}/series: the first bucket starts at or before `from`; the last is still filling up when `to` is now. */
+export interface SloSeries {
+  slo_id: string
+  from: string
+  to: string
+  /** The step used: a range starting over 7 days ago has whole hours. */
+  step_seconds: number
+  buckets: SloSeriesBucket[]
+}
+
+/** GET /slos/{id}/budget-history: oldest first, the last point as of now. Null is "No data", never a full budget. */
+export interface SloBudgetHistory {
+  slo_id: string
+  window_days: number
+  step_seconds: number
+  points: { at: string; budget_remaining: number | null }[]
 }
 
 export type SloProposalStatus = 'pending' | 'approved' | 'rejected' | 'snoozed'
