@@ -18,6 +18,7 @@ from agenttel_server.api.schemas import (
 from agenttel_server.auth.dependencies import get_current_user
 from agenttel_server.auth.models import UserResponse
 from agenttel_server.data.storage import storage
+from agenttel_server.middleware.read_only_demo import hide_channel_config
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
 from agenttel_server.platform.channel_secrets import (
@@ -57,12 +58,15 @@ class UpdateChannelBody(BaseModel):
 
 
 def channel_view(channel: NotificationChannel) -> dict:
-    """A channel as the API returns it: secrets masked, never the stored values."""
+    """A channel as the API returns it: secrets masked, never the stored values.
+
+    A read-only demo shows no config at all (hide_channel_config).
+    """
     data = channel.model_dump(exclude={"config"})
     masked = mask_config(channel.config, channel.channel_type)
     data["config_display"] = masked
     data["config"] = masked  # deprecated alias: older clients read config
-    return data
+    return hide_channel_config(data)
 
 
 def channel_config_error(exc: ChannelConfigError) -> JSONResponse:

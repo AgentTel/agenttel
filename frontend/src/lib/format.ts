@@ -26,6 +26,16 @@ export function formatSloTarget(sloType: string, target: number): string {
   return `${Number(target.toFixed(2))} ms`
 }
 
+/**
+ * A target exactly as set, and no longer than it needs to be: "99.9%", "98.31%",
+ * "99.999%" for availability (from the API's 0–1 fraction), "725 ms", "0.33 ms"
+ * for latency. Unlike formatSloTarget, 99.999% never reads "100.00%".
+ */
+export function formatTarget(sloType: string, target: number): string {
+  if (sloType === 'availability') return `${Number((target * 100).toFixed(3))}%`
+  return `${Number(target.toFixed(2))} ms`
+}
+
 /** A measured SLI value (a baseline, the current SLI) in its SLO's unit: "99.93%", "0.3 ms". */
 export function formatSloValue(sloType: string, value: number): string {
   if (sloType === 'availability') return `${(value * 100).toFixed(2)}%`
@@ -195,6 +205,30 @@ export function formatWhen(iso: string | null | undefined, now: Date = new Date(
   if (then.isSame(at.add(1, 'day'), 'day')) return `tomorrow · ${clock}`
   if (then.isSame(at, 'year')) return `${then.format('D MMM')} · ${clock}`
   return then.format('D MMM YYYY')
+}
+
+/**
+ * When a status began, for "since when" next to a status: "since 13:42 (47 min)",
+ * "since yesterday 09:15 (29 h)", "since 21 Oct, 14:02 (8 days)". A dash when there's
+ * no valid time.
+ */
+export function formatSince(iso: string | null | undefined, now: Date = new Date()): string {
+  if (!iso) return '—'
+  const then = dayjs(iso)
+  if (!then.isValid()) return '—'
+  const at = dayjs(now)
+  const clock = then.format('HH:mm')
+  const when = then.isSame(at, 'day')
+    ? clock
+    : then.isSame(at.subtract(1, 'day'), 'day')
+      ? `yesterday ${clock}`
+      : then.isSame(at, 'year')
+        ? `${then.format('D MMM')}, ${clock}`
+        : then.format('D MMM YYYY')
+  const minutes = Math.max(0, Math.round(at.diff(then) / 60_000))
+  const hours = Math.round(minutes / 60)
+  const ago = minutes < 60 ? `${minutes} min` : hours < 48 ? `${hours} h` : `${Math.round(hours / 24)} days`
+  return `since ${when} (${ago})`
 }
 
 /** "4.5 days", "1 day", "18 hours", "40 minutes": how much history there is. */

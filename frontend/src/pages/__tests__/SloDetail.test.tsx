@@ -1,69 +1,210 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent } from '../../test/utils';
-import type { SloInfo } from '../../api/client';
+import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
+import type { SloBudgetInfo, SloInfo, StatusHistoryResponse } from '@/api/client'
+import { WriteAccessProvider } from '@/ui'
 
-// The SLO page's "Modify Target" dialog saves through useEditSloTarget, which
-// sends the reason the API requires (it sent none before, so every save failed).
+// The SLO page (mock 3): the answer row from the API's status, the status bar and
+// charts over the top bar's range, and Modify target in the SLO's own unit.
 
-const latencySlo: SloInfo = {
-  id: 'slo-lat',
-  name: 'Checkout latency',
+const NOW = Date.now()
+const H = 3_600_000
+
+const checkout: SloInfo = {
+  id: 'slo-1',
+  name: 'checkout-availability',
   service_name: 'checkout',
-  operation_name: 'POST /pay',
-  slo_type: 'latency',
-  target: 200,
+  operation_name: 'POST /checkout',
+  slo_type: 'availability',
+  target: 0.9789,
   window_days: 30,
-};
+  created_by: 'slo-agent',
+}
 
-const mutate = vi.fn();
+const mutate = vi.fn()
+let budgetResult: { data?: SloBudgetInfo; isLoading: boolean; isError: boolean; error?: Error | null; refetch: () => void }
+let history: StatusHistoryResponse
 
-vi.mock('react-router-dom', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('react-router-dom')>()),
-  useParams: () => ({ sloId: 'slo-lat' }),
-}));
-vi.mock('../../hooks/useSlos', () => ({
-  useSlos: () => ({ data: [latencySlo], isLoading: false, isError: false }),
-  useSloBudget: () => ({ data: { slo: latencySlo, budget: null }, isLoading: false }),
-}));
-vi.mock('../../hooks/useSloAgent', () => ({
-  useEditSloTarget: () => ({ mutate, isPending: false }),
-}));
-vi.mock('../../hooks/useMetrics', () => ({
-  useTimeseries: () => ({ data: [], isLoading: false }),
-}));
-vi.mock('../../hooks/useAgentInsights', () => ({
-  useAgentInsights: () => ({ data: undefined, isLoading: false }),
-}));
-vi.mock('../../extensions/data', () => ({
-  hasIncidents: () => false,
-  useIncidentList: () => ({ data: [], isLoading: false }),
-}));
-vi.mock('../../contexts/ThemeContext', () => ({
-  useTheme: () => ({ resolvedTheme: 'light' }),
-}));
-vi.mock('echarts-for-react/lib/core', () => ({ default: () => null }));
+vi.mock('@/hooks/useSlos', () => ({
+  useSloBudget: () => budgetResult,
+  useSloStatusHistory: () => ({ data: history, isLoading: false, isError: false, refetch: vi.fn() }),
+}))
+vi.mock('@/hooks/useSloAgent', () => ({ useEditSloTarget: () => ({ mutate, isPending: false }) }))
+vi.mock('@/hooks/useDeployments', () => ({ useDeployments: () => ({ data: [] }) }))
+vi.mock('@/hooks/useMetrics', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/hooks/useMetrics')>()),
+  useRangeTimeseries: () => ({ data: [], isLoading: false }),
+}))
+vi.mock('@/contexts/ThemeContext', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }))
+vi.mock('echarts-for-react/lib/core', () => ({ default: () => null }))
 
-import { SloDetail } from '../SloDetail';
+import { SloDetail } from '../SloDetail'
 
-describe('SLO page: Modify Target', () => {
-  beforeEach(() => mutate.mockClear());
+function withBudget(budget: SloBudgetInfo['budget'], slo: SloInfo = checkout) {
+  budgetResult = { data: { slo, budget }, isLoading: false, isError: false, refetch: vi.fn() }
+}
 
-  it('saves a latency target in ms with a reason', () => {
-    render(<SloDetail />);
-    fireEvent.click(screen.getByRole('button', { name: /modify target/i }));
-    fireEvent.change(screen.getByLabelText(/new target/i), { target: { value: '300' } });
-    fireEvent.click(screen.getByRole('button', { name: /save target/i }));
+function Where() {
+  const { search } = useLocation()
+  return <span data-testid="search">{search}</span>
+}
 
-    expect(mutate).toHaveBeenCalledTimes(1);
-    expect(mutate.mock.calls[0][0]).toEqual({
-      sloId: 'slo-lat',
-      body: { target: 300, reason: 'Changed on the SLO page' },
-    });
-  });
+function renderPage({ url = '/slos/slo-1', role = 'operator' }: { url?: string; role?: string } = {}) {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={client}>
+      <WriteAccessProvider readOnlyDemo={false} role={role}>
+        <MemoryRouter initialEntries={[url]}>
+          <Routes>
+            <Route path="/slos/:sloId" element={<><SloDetail /><Where /></>} />
+          </Routes>
+        </MemoryRouter>
+      </WriteAccessProvider>
+    </QueryClientProvider>,
+  )
+}
 
-  it('says "No data" when there is no budget to report, not "Loading..."', () => {
-    render(<SloDetail />);  // the budget query returned budget: null (no requests in the window)
-    expect(screen.getAllByText('No data')).toHaveLength(3);
-    expect(screen.queryByText('Loading...')).not.toBeInTheDocument();
-  });
-});
+beforeEach(() => {
+  mutate.mockClear()
+  history = {
+    slo_id: 'slo-1',
+    period_start: new Date(NOW - 30 * 24 * H).toISOString(),
+    period_end: new Date(NOW).toISOString(),
+    segments: [{ start: new Date(NOW - 48 * H).toISOString(), end: new Date(NOW).toISOString(), status: 'healthy', avg_sli: 0.995 }],
+    summary: { healthy_pct: 7, at_risk_pct: 0, breached_pct: 0, no_data_pct: 93, warning_pct: 0, critical_pct: 0 },
+  }
+  withBudget({
+    budget_remaining: 0.749,
+    burn_rate: 0.17,
+    sli: 0.9947,
+    status: 'healthy',
+    status_reason: 'within_target',
+    covered_from: new Date(NOW - 4.5 * 24 * H).toISOString(),
+    exhaustion_hours: null,
+  })
+})
+
+describe('SLO page', () => {
+  it('titles the SLO by operation and type, and answers first', () => {
+    renderPage()
+    expect(screen.getByRole('heading', { level: 1, name: 'POST /checkout availability' })).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'checkout' })).toHaveAttribute('href', '/services/checkout')
+    expect(screen.getByText('97.89% availability · 30-day rolling · created by the SLO agent')).toBeInTheDocument()
+
+    const answer = screen.getByRole('region', { name: 'Answer' })
+    expect(within(answer).getByText('Healthy')).toBeInTheDocument()
+    expect(within(answer).getByText('SLI, 30-day window')).toBeInTheDocument()
+    expect(within(answer).getByText('99.47%')).toBeInTheDocument()
+    expect(within(answer).getByText('74.9%')).toBeInTheDocument()
+    expect(within(answer).getByText('Measured over the last 4.5 of 30 days')).toBeInTheDocument()
+    expect(within(answer).getByText('Burn, last 1 h')).toBeInTheDocument()
+    expect(within(answer).getByText('Runs out: not at this rate')).toBeInTheDocument()
+    expect(within(answer).getByText('Healthy: the SLI is above target and no burn-rate alert is firing.')).toBeInTheDocument()
+  })
+
+  it('shows No data with no budget, never a full one', () => {
+    withBudget(null)
+    renderPage()
+    const answer = screen.getByRole('region', { name: 'Answer' })
+    expect(within(answer).getAllByText('No data').length).toBeGreaterThan(0)
+    expect(within(answer).getByText('Not measured')).toBeInTheDocument()
+    expect(within(answer).queryByText(/100(\.0)?%/)).not.toBeInTheDocument()
+    expect(screen.getByText(/^Nothing called POST \/checkout on checkout in the SLO window/)).toBeInTheDocument()
+  })
+
+  it('opens at the 24 hours while warming up, and says when warnings start', () => {
+    withBudget({
+      budget_remaining: 0.96,
+      burn_rate: 0.09,
+      sli: 0.9975,
+      status: 'warming_up',
+      warming_up: true,
+      warming_up_until: new Date(NOW + 15 * H).toISOString(),
+    })
+    renderPage()
+    expect(screen.getByText('Last 24 hours')).toBeInTheDocument()
+    expect(screen.getByText('Runs out: too early to say')).toBeInTheDocument()
+    expect(screen.getByText(/^9 of 24 h of history/)).toBeInTheDocument()
+  })
+
+  it('opens at the SLO window, and the status bar zooms the range', async () => {
+    renderPage()
+    expect(screen.getByText('Status · Last 30 days')).toBeInTheDocument()
+    const bar = screen.getByRole('group', { name: 'POST /checkout availability status, Last 30 days' })
+    const cells = within(bar).getAllByRole('button')
+    expect(cells).toHaveLength(60)
+    await userEvent.click(cells[59]!)
+    const search = new URLSearchParams(screen.getByTestId('search').textContent ?? '')
+    expect(search.get('from')).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+    expect(search.get('to')).toMatch(/^\d{4}-\d{2}-\d{2}T/)
+  })
+
+  it('follows a range in the URL', () => {
+    renderPage({ url: '/slos/slo-1?from=now-6h&to=now' })
+    expect(screen.getByText('Status · Last 6 hours')).toBeInTheDocument()
+  })
+
+  it('shows a latency SLO as p99 against its target, with no budget', () => {
+    history.segments = [
+      { start: new Date(NOW - 10 * H).toISOString(), end: new Date(NOW - 8 * H).toISOString(), status: 'at_risk', avg_sli: 800 },
+      { start: new Date(NOW - 8 * H).toISOString(), end: new Date(NOW).toISOString(), status: 'healthy', avg_sli: 600 },
+    ]
+    withBudget({ budget_remaining: 0.9, burn_rate: 0.91, p99_ms: 659, status: 'healthy' }, { ...checkout, slo_type: 'latency', target: 725 })
+    renderPage()
+    expect(screen.getByRole('heading', { level: 1, name: 'POST /checkout latency' })).toBeInTheDocument()
+    expect(screen.getByText('659 ms')).toBeInTheDocument()
+    expect(screen.getByText('Within target · 66 ms to spare')).toBeInTheDocument()
+    expect(screen.getByText('of 10 h')).toBeInTheDocument()
+    // Three real cells: no placeholder for what latency SLOs don't measure yet
+    expect(screen.queryByText(/not for latency/i)).not.toBeInTheDocument()
+    const row = screen.getByRole('region', { name: 'Answer' }).firstElementChild as HTMLElement
+    expect(row.style.getPropertyValue('--metric-cols')).toBe('3')
+  })
+
+  it('saves a new availability target as a fraction, with a default reason', async () => {
+    renderPage()
+    await userEvent.click(screen.getByRole('button', { name: 'Modify target' }))
+    const dialog = screen.getByRole('dialog', { name: 'Modify target' })
+    const field = within(dialog).getByLabelText('New availability target')
+    expect(field).toHaveValue('97.89')
+    await userEvent.clear(field)
+    await userEvent.type(field, '0.99')
+    expect(within(dialog).getByRole('alert')).toHaveTextContent('That looks like a fraction.')
+    expect(within(dialog).getByRole('button', { name: 'Save target' })).toBeDisabled()
+    await userEvent.clear(field)
+    await userEvent.type(field, '99.5')
+    expect(within(dialog).getByText(/99\.50% allows 0\.5% of requests to fail: about 4 h of full outage in 30 days\./)).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Save target' }))
+    expect(mutate).toHaveBeenCalledWith(
+      { sloId: 'slo-1', body: { target: 0.995, reason: 'Changed on the SLO page' } },
+      expect.anything(),
+    )
+  })
+
+  it('explains to a viewer instead of opening Modify target', async () => {
+    renderPage({ role: 'viewer' })
+    await userEvent.click(screen.getByRole('button', { name: 'Modify target' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.getByRole('status')).toHaveTextContent("Modify target isn't available.")
+  })
+
+  it('says when an SLO is not found, and when it could not load', () => {
+    budgetResult = { isLoading: false, isError: true, error: new Error('SLO slo-9 not found'), refetch: vi.fn() }
+    const { unmount } = renderPage()
+    expect(screen.getByText('SLO not found')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'All SLOs' })).toHaveAttribute('href', '/slos')
+    unmount()
+    budgetResult = { isLoading: false, isError: true, error: new Error('API error: 503'), refetch: vi.fn() }
+    renderPage()
+    expect(screen.getByText("Couldn't load this SLO")).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+  })
+
+  it('shows a loading state, not an empty page', () => {
+    budgetResult = { isLoading: true, isError: false, refetch: vi.fn() }
+    renderPage()
+    expect(screen.getByLabelText('Loading the SLO')).toHaveAttribute('aria-busy', 'true')
+  })
+})

@@ -17,29 +17,10 @@ vi.mock('../../api/client', async (importOriginal) => {
 });
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
-import { StepMeetAgents } from '../Onboarding';
 import { AgentDetailRouter } from '../AgentDetailRouter';
 import { CoverageGapsCard } from '../../components/feed/CoverageGapsCard';
 
 beforeEach(() => vi.clearAllMocks());
-
-describe('Onboarding: Meet your agents', () => {
-  it('saves every agent with the policy values the API accepts', async () => {
-    const onNext = vi.fn();
-    render(<StepMeetAgents onNext={onNext} onSkip={vi.fn()} />);
-    fireEvent.click(screen.getByText('Start with these settings'));
-    await waitFor(() => expect(onNext).toHaveBeenCalled());
-    expect(patchAgentConfig).toHaveBeenCalledWith('slo-agent', { policy: 'require-approval' });
-    expect(patchAgentConfig).toHaveBeenCalledWith('error-budget-agent', { policy: 'require-approval' });
-  });
-
-  it('saves Disabled instead of skipping it', async () => {
-    render(<StepMeetAgents onNext={vi.fn()} onSkip={vi.fn()} />);
-    fireEvent.click(screen.getAllByLabelText('Disabled')[0]);
-    fireEvent.click(screen.getByText('Start with these settings'));
-    await waitFor(() => expect(patchAgentConfig).toHaveBeenCalledWith('slo-agent', { policy: 'disabled' }));
-  });
-});
 
 describe('Coverage gaps: Set up now', () => {
   it('queues an SLO analysis for the service', async () => {

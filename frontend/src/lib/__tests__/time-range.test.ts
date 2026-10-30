@@ -1,22 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import {
-  DAY,
-  HOUR,
-  MINUTE,
-  TYPING_HINT,
-  absoluteLabel,
-  absoluteParams,
-  effectiveRange,
-  paramsError,
-  parseTimeParam,
-  parseTypedRange,
-  presetFor,
-  rangeError,
-  rangeLabel,
-  relativeFrom,
-  resolveRange,
-  toParam,
-} from '../time-range'
+import { DAY, HOUR, MINUTE, TYPING_HINT, absoluteLabel, absoluteParams, effectiveRange, paramsError, parseTimeParam, parseTypedRange, presetFor, rangeError, rangeLabel, relativeFrom, resolveRange, toParam, shortRangeLabel } from '../time-range'
 
 // Local time, as people type and read it: Thursday Oct 29 2026, 14:23:10
 const NOW = new Date(2026, 9, 29, 14, 23, 10)
@@ -223,5 +206,15 @@ describe('helpers', () => {
   it('resolves relative params for an endpoint that reads only ISO', () => {
     expect(absoluteParams('now-7d', 'now', NOW)).toEqual({ from: toParam(ago(7 * DAY)), to: toParam(NOW) })
     expect(absoluteParams('2026-10-20T00:00:00Z', 'now', NOW).from).toBe('2026-10-20T00:00:00Z')
+  })
+})
+
+describe('shortRangeLabel', () => {
+  it('says a live range in a few characters, and a fixed one as Range', () => {
+    expect(shortRangeLabel('now-6h', 'now')).toBe('6h')
+    expect(shortRangeLabel('now-30d', 'now')).toBe('30d')
+    expect(shortRangeLabel('now-90m', 'now')).toBe('90m')
+    expect(shortRangeLabel('2026-10-20T00:00:00Z', '2026-10-22T00:00:00Z')).toBe('Range')
+    expect(shortRangeLabel('now-2d', 'now-1d')).toBe('Range')
   })
 })

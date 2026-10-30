@@ -11,8 +11,15 @@ export function FirstRunSection() {
           label="Setup"
           steps={[
             { id: 'span', title: 'First span received', detail: 'checkout, 2 minutes ago', state: 'done' },
-            { id: 'services', title: 'Services appear', detail: 'About 10 s after the first span', state: 'now' },
-            { id: 'slos', title: 'SLOs proposed', detail: 'About 2 minutes of traffic', state: 'todo' },
+            { id: 'services', title: 'Services appear', detail: 'About 10 s after the first span', state: 'done' },
+            {
+              id: 'slos',
+              title: '16 SLOs proposed for 3 services',
+              detail: 'Proposed 15:50',
+              state: 'now',
+              aside: <Button size="sm" variant="primary">Review</Button>,
+              body: <p className="text-[13px] text-text-2">An availability and a p99 latency target for each of 8 operations.</p>,
+            },
             { id: 'budgets', title: 'Budgets measured', detail: 'Warming up for the first 24 h', state: 'todo' },
           ]}
         />

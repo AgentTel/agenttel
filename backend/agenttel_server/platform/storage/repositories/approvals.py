@@ -6,7 +6,7 @@ import json
 from datetime import datetime
 from typing import Any
 
-from agenttel_server.models.approval import ApprovalRequest, ApprovalStatus
+from agenttel_server.models.approval import ApprovalCount, ApprovalRequest, ApprovalStatus
 
 
 def _dt(val: str | None) -> datetime | None:
@@ -190,6 +190,25 @@ class ApprovalRepository:
         async with db.execute(sql, params) as cur:
             row = await cur.fetchone()
         return row[0] if row else 0
+
+    async def count_by_action(
+        self, db: Any, tenant_id: str, start: datetime, end: datetime,
+    ) -> list[ApprovalCount]:
+        """Requests created in [start, end), counted by agent, action type and status now."""
+        async with db.execute(
+            """SELECT agent_id, action_type, status, COUNT(*) AS n FROM approvals
+               WHERE tenant_id = ? AND created_at::timestamptz >= ?::timestamptz
+                 AND created_at::timestamptz < ?::timestamptz
+               GROUP BY agent_id, action_type, status""",
+            (tenant_id, start, end),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [
+            ApprovalCount(
+                agent_id=r["agent_id"], action_type=r["action_type"], status=ApprovalStatus(r["status"]), count=r["n"],
+            )
+            for r in rows
+        ]
 
     def _row_to_approval(self, r: Any) -> ApprovalRequest:
         return ApprovalRequest(

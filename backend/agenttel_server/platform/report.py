@@ -1,0 +1,526 @@
+"""The Report: every SLO's result over a range, read from the telemetry store (GET /api/report).
+
+    storage (8 calls, whatever the number of SLOs and services):
+        list_services · list_operations · list_slos · get_all_slo_budgets ·
+        list_slo_proposals (all) · count_approvals(pending) ·
+        correction windows ending after min(from, to − longest window) ·
+        SLO edits since `from` (pages of 1,000)
+    telemetry store (batched, ≤ 1,000 keys a call):
+        R1 sli_window(SLO keys, from, to) ──▶ requests, errors, the range p99
+           (+ one read per correction window inside the range: availability counts)
+        R2 slo_series(from, to, 1 h) ──────▶ latency hours over target, the last hour with requests
+        R3 slo_series(day of from, to, 1 d) ▶ days[]
+        R4 read_slos(availability, now=to) ─▶ the window budget's counts at `to`
+                                               (budget_used_in_range; covered_from without a
+                                               saved budget with data)
+        R5 summaries_over(services, strict) ▶ services[] and covered_from
+
+    result ─▶ no_data: no requests in the measured span [max(from, covered_from), to)
+              warming_up: requests, and the history start is later than to − 24 h
+              availability: met when sli ≥ target; latency: met when the range p99 ≤ target
+              (the backtest's tolerance, proposals.hour_met)
+
+A read writes nothing. Nothing here imports an agent.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+
+from agenttel_server.models.audit import AuditEntry, AuditQuery
+from agenttel_server.models.report import (
+    NotCounted,
+    ProposalCohort,
+    ProposalSubject,
+    Report,
+    ReportDay,
+    ReportNote,
+    ReportService,
+    ReportSlo,
+    ReportSummary,
+    SloResult,
+    SloResults,
+)
+from agenttel_server.models.service import SERVICE_STATUSES, Operation, Service, ServiceSummary
+from agenttel_server.models.slo import (
+    CorrectionWindow,
+    SloBudget,
+    SloDefinition,
+    SloProposal,
+    SloType,
+)
+from agenttel_server.models.telemetry_store import SliBucket, SliSeries
+from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.service_summary import (
+    _history_start,
+    slo_slice_status,
+    summaries_over,
+)
+from agenttel_server.platform.slo.measure import WARMUP
+from agenttel_server.platform.slo.proposals import hour_met
+from agenttel_server.platform.slo.reads import (
+    SloReading,
+    read_slos,
+    sli_window,
+    slo_key,
+    slo_series,
+    without_corrections,
+)
+from agenttel_server.platform.slo.status import slo_status
+from agenttel_server.platform.slo.windows import error_ratio
+from agenttel_server.platform.storage import storage
+from agenttel_server.platform.telemetry_store.series import floor_to, to_utc
+from agenttel_server.platform.time_range import TimeRange
+
+HOUR = timedelta(hours=1)
+DAY = timedelta(days=1)
+# No requests for this long: the SLO or service is quiet (quiet_since), and a range whose
+# last request is this long before `to` gets the no_requests_after note.
+QUIET = timedelta(hours=24)
+# The audit rows that change an SLO's target or window: a person's edit and the SLO agent's.
+EDIT_ACTIONS = ("slo_target_edited", "adjust_slo_target")
+EDIT_PAGE = 1000
+
+# slos[]: the order the page shows them. Missed first, then not counted, then met.
+RESULT_ORDER: tuple[SloResult, ...] = ("missed", "warming_up", "no_data", "met")
+
+
+async def build_report(time_range: TimeRange, *, now: datetime | None = None) -> Report:
+    """The Report over ``time_range``.
+
+    Raises TelemetryStoreUnavailableError (or TelemetryQueryLimitError) when the store
+    can't answer one of its reads; a tenant with no services and no SLOs reads nothing
+    from the store.
+    """
+    now = now or datetime.now(timezone.utc)
+    start, end = time_range.start, time_range.end
+    tenant_id = get_tenant_id()
+
+    services = await storage.list_services()
+    operations = await storage.list_operations()
+    all_slos = await storage.list_slos()
+    budgets = await storage.get_all_slo_budgets()
+    proposals = await storage.list_slo_proposals()
+    pending_approvals = await storage.count_approvals(status="pending")
+
+    # services[] is about now: built from every SLO, including those created after `to`.
+    summaries = await summaries_over(
+        services, time_range, now=now, slos=all_slos, budgets=budgets, proposals=proposals,
+        with_health=False, strict=True,
+    )
+    covered_from = summaries.window_start if summaries.window_start and summaries.window_start > start else None
+
+    day_starts = _day_starts(start, end)
+    slos = [slo for slo in all_slos if to_utc(slo.created_at) < end]
+    rows = await _slo_rows(
+        tenant_id, slos, time_range, now, day_starts,
+        services={s.name: s for s in services},
+        operations={(op.service_name, op.name): op for op in operations},
+        budgets=budgets,
+    ) if slos else []
+    rows.sort(key=_slo_order)
+
+    results: dict[str, SloResults] = {}
+    for row in rows:
+        counts = results.setdefault(row.service, SloResults())
+        setattr(counts, row.result, getattr(counts, row.result) + 1)
+    service_rows = [
+        _service_row(svc, summaries.by_name[svc.name], results.get(svc.name, SloResults()), now)
+        for svc in services
+        if svc.first_seen is None or to_utc(svc.first_seen) < end
+    ]
+    service_rows.sort(key=lambda r: (SERVICE_STATUSES.index(r.status) if r.status in SERVICE_STATUSES
+                                     else len(SERVICE_STATUSES), r.name))
+
+    return Report(
+        from_=start,
+        to=end,
+        covered_from=covered_from,
+        days=[day.date().isoformat() for day in day_starts],
+        summary=_summary(rows, service_rows, proposals, pending_approvals, time_range),
+        slos=rows,
+        services=service_rows,
+    )
+
+
+def _day_starts(start: datetime, end: datetime) -> list[datetime]:
+    """The UTC midnights of the calendar days [start, end) touches."""
+    days, day = [], floor_to(start, DAY)
+    while day < end:
+        days.append(day)
+        day += DAY
+    return days
+
+
+def _slo_order(row: ReportSlo) -> tuple:
+    return (RESULT_ORDER.index(row.result), row.service, row.operation or "", row.type.value, row.slo_id)
+
+
+# --- slos[] -----------------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Edit:
+    """One change to an SLO's target or window, from the audit log."""
+
+    at: datetime
+    target_changed: bool
+    previous_target: float | None
+    window_changed: bool
+    previous_window_days: int | None
+
+
+async def _slo_rows(
+    tenant_id: str,
+    slos: Sequence[SloDefinition],
+    time_range: TimeRange,
+    now: datetime,
+    day_starts: Sequence[datetime],
+    *,
+    services: Mapping[str, Service],
+    operations: Mapping[tuple[str, str], Operation],
+    budgets: Mapping[str, SloBudget],
+) -> list[ReportSlo]:
+    start, end = time_range.start, time_range.end
+    longest = max(timedelta(days=slo.window_days) for slo in slos)
+    corrections = await storage.list_correction_windows_ending_after(min(start, end - longest))
+    corrections_of: dict[str, list[CorrectionWindow]] = {}
+    for correction in corrections:
+        corrections_of.setdefault(correction.slo_id, []).append(correction)
+    edits = await _edits_since(start)
+
+    keys = [slo_key(slo) for slo in slos]
+    measured = await sli_window(tenant_id, keys, start, end)  # R1
+    hourly = await slo_series(tenant_id, slos, start, end, HOUR)  # R2
+    daily = await slo_series(tenant_id, slos, day_starts[0], end, DAY)  # R3
+    availability = [slo for slo in slos if slo.slo_type == SloType.AVAILABILITY]
+    readings = await read_slos(tenant_id, availability, end, (), corrections=corrections)  # R4
+
+    rows = []
+    for slo in slos:
+        service = services.get(slo.service_name)
+        last_seen = _last_seen(slo, service, operations)
+        rows.append(await _slo_row(
+            tenant_id, slo, time_range, now, day_starts,
+            service=service,
+            last_seen=last_seen,
+            saved=budgets.get(slo.id),
+            bucket=measured.get(slo_key(slo)),
+            hourly=hourly.get(slo.id),
+            daily=daily.get(slo.id),
+            reading=readings.get(slo.id),
+            corrections=corrections_of.get(slo.id, []),
+            edits=edits.get(slo.id, []),
+        ))
+    return rows
+
+
+async def _slo_row(
+    tenant_id: str,
+    slo: SloDefinition,
+    time_range: TimeRange,
+    now: datetime,
+    day_starts: Sequence[datetime],
+    *,
+    service: Service | None,
+    last_seen: datetime | None,
+    saved: SloBudget | None,
+    bucket: SliBucket | None,
+    hourly: SliSeries | None,
+    daily: SliSeries | None,
+    reading: SloReading | None,
+    corrections: Sequence[CorrectionWindow],
+    edits: Sequence[_Edit],
+) -> ReportSlo:
+    start, end = time_range.start, time_range.end
+    is_latency = slo.slo_type == SloType.LATENCY
+    window = timedelta(days=slo.window_days)
+
+    # The measured span's counts (R1). Availability: correction windows removed, as the
+    # budget does. Latency keeps them: a range p99 can't be recomputed without them.
+    errors: float | None = None
+    ratio: float | None = None  # availability: errors ÷ requests
+    p99: float | None = None  # latency
+    if is_latency:
+        requests = bucket.total if bucket else 0.0
+        p99 = bucket.latency_p99_ms if bucket and bucket.total > 0 else None
+        has_requests = p99 is not None
+    else:
+        counts, _ = await without_corrections(tenant_id, slo, bucket, corrections, start, end)
+        requests, errors = counts.total, counts.errors
+        ratio = error_ratio(counts)
+        has_requests = ratio is not None
+
+    # History start, as the status bar has it (service_summary._history_start) with the
+    # saved budget; without a saved budget with data, R4's reading at `to` stands in.
+    basis = saved if saved is not None and saved.has_data else None
+    if basis is None and reading is not None:
+        basis = SloBudget(slo_id=slo.id, budget_remaining=1.0, burn_rate=0.0, covered_from=reading.covered_from)
+    history_start = _history_start(service or Service(name=slo.service_name), basis)
+    warm_until = history_start + WARMUP if history_start is not None else None
+
+    result: SloResult
+    if not has_requests:
+        result = "no_data"
+    elif history_start is not None and history_start > end - WARMUP:
+        result = "warming_up"
+    else:
+        reading_now = {"latency_p99_ms": p99} if is_latency else {"error_rate": ratio}
+        result = "missed" if hour_met(slo.slo_type, slo.target, reading_now) is False else "met"
+
+    # R2: the UTC hours touching the span that had requests (correction windows kept).
+    hours_measured = hours_over = 0
+    last_hour: datetime | None = None
+    for hour in hourly.buckets if hourly else []:
+        if hour.total <= 0:
+            continue
+        last_hour = hour.start
+        hours_measured += 1
+        if is_latency and hour_met(SloType.LATENCY, slo.target, {"latency_p99_ms": hour.latency_p99_ms}) is False:
+            hours_over += 1
+
+    # R3: each UTC day's real status, and whether it was in the first 24 h of history.
+    by_day = {b.start: b for b in daily.buckets} if daily else {}
+    days = []
+    for day in day_starts:
+        found = by_day.get(day)
+        if found is None:
+            days.append(ReportDay(status="no_data", warming_up=False))
+            continue
+        days.append(ReportDay(
+            status=slo_slice_status(slo, found, day, None),  # the slice rule, no warm-up override
+            warming_up=found.total > 0 and warm_until is not None and day < warm_until,
+        ))
+
+    # The share of the window budget at `to` that errors inside the range spent (R4 for the
+    # window; the range's own errors when the range fits in the window, else the window's).
+    budget_used: float | None = None
+    if not is_latency and reading is not None and reading.slo_window.total > 0 and slo.target < 1.0:
+        spent = errors if start >= end - window else reading.slo_window.errors
+        budget_used = round((spent or 0.0) / ((1.0 - slo.target) * reading.slo_window.total), 4)
+
+    has_budget = saved is not None and saved.has_data
+    first_seen = to_utc(service.first_seen) if service is not None and service.first_seen is not None else None
+    return ReportSlo(
+        slo_id=slo.id,
+        service=slo.service_name,
+        operation=slo.operation_name or None,
+        type=slo.slo_type,
+        target=slo.target,
+        window_days=slo.window_days,
+        created_at=slo.created_at,
+        result=result,
+        requests=round(requests, 3),
+        errors=round(errors, 3) if errors is not None else None,
+        sli=round(1.0 - ratio, 6) if ratio is not None else None,
+        p99_ms=round(p99, 2) if p99 is not None else None,
+        hours_over_target=hours_over if is_latency else None,
+        hours_measured=hours_measured if is_latency else None,
+        budget_used_in_range=budget_used,
+        budget_left_now=saved.budget_remaining if saved is not None and has_budget and not is_latency else None,
+        status_now=(saved.status or slo_status(saved)) if saved is not None and has_budget else "no_data",
+        status_since=saved.status_since if saved is not None else None,
+        status_reason=saved.status_reason if saved is not None else None,
+        burn_rate_now=saved.burn_rate if saved is not None and has_budget else None,
+        p99_ms_now=saved.p99_ms if saved is not None and has_budget and is_latency else None,
+        warming_up_until=saved.warming_up_until if saved is not None else None,
+        quiet_since=_quiet_since(last_seen, now),
+        days=days,
+        note=_note(
+            slo, time_range, has_requests=has_requests, first_seen=first_seen, last_seen=last_seen,
+            last_hour=last_hour, edits=edits,
+        ),
+    )
+
+
+def _last_seen(
+    slo: SloDefinition, service: Service | None, operations: Mapping[tuple[str, str], Operation],
+) -> datetime | None:
+    """The SLO's last request: its operation's last_seen, or its service's for a service-wide SLO."""
+    if slo.operation_name:
+        found = operations.get((slo.service_name, slo.operation_name))
+        seen = found.last_seen if found is not None else None
+    else:
+        seen = service.last_seen if service is not None else None
+    return to_utc(seen) if seen is not None else None
+
+
+def _quiet_since(last_seen: datetime | None, now: datetime) -> datetime | None:
+    return last_seen if last_seen is not None and last_seen <= now - QUIET else None
+
+
+def _note(
+    slo: SloDefinition,
+    time_range: TimeRange,
+    *,
+    has_requests: bool,
+    first_seen: datetime | None,
+    last_seen: datetime | None,
+    last_hour: datetime | None,
+    edits: Sequence[_Edit],
+) -> ReportNote | None:
+    """The first note that applies, in NoteCode's order (models/report.py)."""
+    start, end = time_range.start, time_range.end
+    if first_seen is not None and first_seen >= end:
+        return ReportNote(code="first_span_after_range", at=first_seen)
+    if not has_requests:
+        # The last request before the range; unknown when the operation sent again after it.
+        return ReportNote(code="no_requests_since", at=last_seen if last_seen is not None and last_seen < start else None)
+    changed = _edit_note(edits)
+    if changed is not None:
+        return changed
+    if first_seen is not None and start <= first_seen < end:
+        return ReportNote(code="first_span", at=first_seen)
+    cutoff = end - QUIET
+    if last_seen is not None and start <= last_seen < end:
+        if last_seen <= cutoff:
+            return ReportNote(code="no_requests_after", at=last_seen)
+    elif last_hour is not None and last_hour + HOUR <= cutoff:
+        # It sent again after `to`: the start of its last hour with requests in the range.
+        return ReportNote(code="no_requests_after", at=last_hour)
+    created = to_utc(slo.created_at)
+    if start <= created < end:
+        return ReportNote(code="created_in_range", at=created)
+    return None
+
+
+def _edit_note(edits: Sequence[_Edit]) -> ReportNote | None:
+    """target_changed (the first target edit, the target the range started with, and the
+    window it started with when that changed too), else window_changed."""
+    targets = [e for e in edits if e.target_changed]
+    windows = [e for e in edits if e.window_changed]
+    if targets:
+        return ReportNote(
+            code="target_changed", at=targets[0].at, previous_target=targets[0].previous_target,
+            previous_window_days=windows[0].previous_window_days if windows else None,
+        )
+    if windows:
+        return ReportNote(code="window_changed", at=windows[0].at, previous_window_days=windows[0].previous_window_days)
+    return None
+
+
+async def _edits_since(start: datetime) -> dict[str, list[_Edit]]:
+    """Every executed change to an SLO's target or window since ``start`` (after `to` too:
+    the measurement uses today's values), oldest first, by SLO id. One query for up to
+    1,000 rows; pending, failed and decision rows are dropped."""
+    query = AuditQuery(action_types=EDIT_ACTIONS, start=start)
+    entries: list[AuditEntry] = []
+    after = None
+    while True:
+        page = await storage.query_audit_entries(query, limit=EDIT_PAGE, after=after)
+        entries.extend(page.entries)
+        if page.next_key is None:
+            break
+        after = page.next_key
+
+    by_slo: dict[str, list[_Edit]] = {}
+    for entry in sorted(entries, key=lambda e: (e.timestamp, e.id)):
+        if entry.status != "executed":
+            continue
+        edit = _edit(entry)
+        if edit is not None:
+            by_slo.setdefault(edit[0], []).append(edit[1])
+    return by_slo
+
+
+def _number(value: object) -> float | None:
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def _edit(entry: AuditEntry) -> tuple[str, _Edit] | None:
+    """(slo_id, the change) from a slo_target_edited row (PATCH /api/slos/{id}) or an
+    adjust_slo_target run row (whose handler's details carry the target before and after)."""
+    data = entry.input_data
+    slo_id = data.get("slo_id")
+    if not isinstance(slo_id, str) or not slo_id:
+        return None
+    if entry.action_type == "adjust_slo_target":
+        details = entry.output_data.get("details")
+        details = details if isinstance(details, dict) else {}
+        previous, new = _number(details.get("previous_target")), _number(details.get("new_target", data.get("new_target")))
+        previous_window = new_window = None
+    else:
+        previous, new = _number(data.get("previous_target")), _number(data.get("new_target"))
+        previous_window, new_window = _number(data.get("previous_window_days")), _number(data.get("new_window_days"))
+    window_changed = previous_window is not None and new_window is not None and previous_window != new_window
+    # Agent edits recorded before the handler kept the previous target count as a change.
+    target_changed = previous is None or new is None or previous != new
+    if not target_changed and not window_changed:
+        return None
+    return slo_id, _Edit(
+        at=to_utc(entry.timestamp),
+        target_changed=target_changed,
+        previous_target=previous,
+        window_changed=window_changed,
+        previous_window_days=int(previous_window) if window_changed and previous_window is not None else None,
+    )
+
+
+# --- services[] and the summary --------------------------------------------------------------
+
+
+def _service_row(service: Service, summary: ServiceSummary, results: SloResults, now: datetime) -> ReportService:
+    last_seen = to_utc(service.last_seen) if service.last_seen is not None else None
+    return ReportService(
+        name=summary.name,
+        status=summary.status,
+        status_since=summary.status_since,
+        from_=summary.from_,
+        to=summary.to,
+        window=summary.window,
+        requests_per_second=summary.requests_per_second,
+        error_rate=summary.error_rate,
+        p50_ms=summary.p50_ms,
+        p99_ms=summary.p99_ms,
+        slo_counts=summary.slo_counts,
+        pending_proposals=summary.pending_proposals,
+        first_seen=service.first_seen,
+        last_seen=summary.last_seen,
+        quiet_since=_quiet_since(last_seen, now),
+        slo_results=results,
+    )
+
+
+_PROPOSAL_STATUS = {"approved": "accepted", "pending": "waiting", "snoozed": "snoozed", "rejected": "dismissed"}
+
+
+def _summary(
+    rows: Sequence[ReportSlo],
+    service_rows: Sequence[ReportService],
+    proposals: Sequence[SloProposal],
+    pending_approvals: int,
+    time_range: TimeRange,
+) -> ReportSummary:
+    by_result = Counter(row.result for row in rows)
+    pending = [p for p in proposals if p.status == "pending"]
+    subjects = Counter((p.service_name, p.operation_name, p.slo_type) for p in pending)
+    cohort = ProposalCohort()
+    for proposal in proposals:
+        if not time_range.start <= to_utc(proposal.created_at) < time_range.end:
+            continue
+        cohort.made += 1
+        bucket = _PROPOSAL_STATUS.get(proposal.status)
+        if bucket is not None:
+            setattr(cohort, bucket, getattr(cohort, bucket) + 1)
+    return ReportSummary(
+        slos=len(rows),
+        met=by_result["met"],
+        missed=by_result["missed"],
+        not_counted=[
+            NotCounted(slo_id=row.slo_id, reason=row.result)
+            for row in rows if row.result in ("warming_up", "no_data")
+        ],
+        services=len(service_rows),
+        pending_proposals=len(pending),
+        pending_proposal_subjects=[
+            ProposalSubject(service=service, operation=operation, type=slo_type, count=count)
+            for (service, operation, slo_type), count in sorted(
+                subjects.items(), key=lambda item: (item[0][0], item[0][1], item[0][2].value),
+            )
+        ],
+        pending_approvals=pending_approvals,
+        proposals=cohort,
+    )

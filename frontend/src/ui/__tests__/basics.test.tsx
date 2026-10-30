@@ -105,6 +105,20 @@ describe('Metric', () => {
     expect(screen.getByText('Within target')).toBeInTheDocument()
   })
 
+  it('has one column per cell, so a row never shows an empty slot', () => {
+    const { container } = render(
+      <MetricRow>
+        <Metric label="Status" value="Healthy" />
+        <>
+          <Metric label="p99, last hour" value="659 ms" />
+          {null}
+          <Metric label="Hours over target, 30-day window" value="0" />
+        </>
+      </MetricRow>,
+    )
+    expect((container.firstChild as HTMLElement).style.getPropertyValue('--metric-cols')).toBe('3')
+  })
+
   it('gives the coverage explanation to keyboard and screen reader users', () => {
     render(<Coverage explanation="The store holds 4.5 days.">Measured over the last 4.5 of 30 days</Coverage>)
     const note = screen.getByText('Measured over the last 4.5 of 30 days')

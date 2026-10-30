@@ -277,7 +277,24 @@ type SeriesOption = LineSeriesOption | ScatterSeriesOption
  * missing buckets break the line and are hatched, and a bucket that hasn't finished
  * yet is drawn dashed, because its value will still move.
  */
-export function buildTimeChartOption(data: TimeChartData, palette: ChartPalette): TimeChartOption {
+/** About one date label per this many pixels of chart. */
+const PX_PER_TICK = 100
+
+/**
+ * How many x-axis ticks to ask for at this width. ECharts picks the interval from the
+ * whole chart and then hides labels that collide, which spaces a narrow chart's dates
+ * unevenly; asking for fewer keeps them evenly spaced.
+ */
+export function tickCount(widthPx: number | undefined): number | undefined {
+  if (!widthPx) return undefined
+  return Math.max(2, Math.min(8, Math.floor(widthPx / PX_PER_TICK)))
+}
+
+export function buildTimeChartOption(
+  data: TimeChartData,
+  palette: ChartPalette,
+  layout: { widthPx?: number } = {},
+): TimeChartOption {
   const from = toMs(data.from)
   const to = toMs(data.to)
   const now = data.now ?? Date.now()
@@ -447,6 +464,7 @@ export function buildTimeChartOption(data: TimeChartData, palette: ChartPalette)
     },
     xAxis: {
       type: 'time',
+      splitNumber: tickCount(layout.widthPx),
       min: from,
       max: to,
       axisLine: { lineStyle: { color: palette.line } },
@@ -510,13 +528,15 @@ export function TimeChart({
   now,
 }: TimeChartProps) {
   const palette = useChartPalette()
+  const [figure, setFigure] = useState<HTMLElement | null>(null)
+  const widthPx = useWidth(figure)
   const empty = useMemo(() => !hasChartData({ series, from, to, bucketMs }), [series, from, to, bucketMs])
   const option = useMemo(
     () =>
       empty
         ? null
-        : buildTimeChartOption({ series, from, to, bucketMs, target, deploys, formatValue, yMin, yMax, now }, palette),
-    [empty, series, from, to, bucketMs, target, deploys, formatValue, yMin, yMax, now, palette],
+        : buildTimeChartOption({ series, from, to, bucketMs, target, deploys, formatValue, yMin, yMax, now }, palette, { widthPx }),
+    [empty, series, from, to, bucketMs, target, deploys, formatValue, yMin, yMax, now, palette, widthPx],
   )
 
   if (!option) {
@@ -530,8 +550,22 @@ export function TimeChart({
   }
 
   return (
-    <figure role="img" aria-label={label} className={cn('min-w-0', className)}>
+    <figure ref={setFigure} role="img" aria-label={label} className={cn('min-w-0', className)}>
       <ReactEChartsCore echarts={echarts} option={option} notMerge lazyUpdate style={{ width: '100%', height }} />
     </figure>
   )
+}
+
+/** The element's width, to the nearest 20 px; 0 until measured (and without ResizeObserver). */
+function useWidth(el: HTMLElement | null): number {
+  const [width, setWidth] = useState(0)
+  useEffect(() => {
+    if (!el || typeof ResizeObserver === 'undefined') return
+    const round = (w: number) => Math.round(w / 20) * 20
+    setWidth(round(el.getBoundingClientRect().width))
+    const observer = new ResizeObserver(entries => setWidth(round(entries[0]?.contentRect.width ?? 0)))
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [el])
+  return width
 }
