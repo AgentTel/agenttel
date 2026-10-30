@@ -14,9 +14,10 @@ in reads them, never the key.
 from __future__ import annotations
 
 import logging
+import re
 import time
-from urllib.parse import urlsplit
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
@@ -65,11 +66,25 @@ class LLMConfigUpdate(BaseModel):
         if v is None:
             return None
         v = v.strip()
-        if v and not v.startswith(("http://", "https://")):
+        if not v:
+            return v
+        if not v.startswith(("http://", "https://")):
             raise ValueError("base_url must start with http:// or https://")
+        # Parsed as the provider's client will parse it. Its message repeats the input.
+        try:
+            url = httpx.URL(v)
+        except httpx.InvalidURL:
+            raise ValueError("base_url isn't a valid URL") from None
+        # The text before the path, as typed: url.host can't be used for this, because
+        # the client puts a non-ASCII host into punycode and shows only some of it back.
+        authority = re.split(r"[/?#]", v.split("//", 1)[1], maxsplit=1)[0]
         # Anyone signed in reads base_url, and "https://api.openai.com@host" is host.
-        if "@" in urlsplit(v).netloc:
+        if "@" in authority:
             raise ValueError("base_url can't carry a user name or password; put the key in api_key")
+        if not url.raw_host:
+            raise ValueError("base_url needs a host")
+        if not authority.isascii():
+            raise ValueError("base_url's host must be ASCII; write an international name in punycode (xn--)")
         return v.rstrip("/")
 
 

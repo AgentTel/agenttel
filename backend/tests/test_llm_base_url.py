@@ -330,8 +330,65 @@ async def test_a_base_url_with_a_user_name_or_password_is_refused(
     assert (settings.llm_provider, settings.llm_base_url) == ("anthropic", "")
 
 
-async def test_an_at_sign_after_the_host_is_not_a_user_name(client, llm_settings_restored, monkeypatch, as_platform_admin):
+@pytest.mark.parametrize(("bad", "why"), [
+    # A password read as part of the path, because the host is empty.
+    ("https:///user:s3cretpw@gateway.test/v1", "needs a host"),
+    ("https://", "needs a host"),
+    ("https:///", "needs a host"),
+    ("http://?@x", "needs a host"),
+    ("http://#x", "needs a host"),
+    ("https://:443/v1", "needs a host"),
+    # User names and passwords in every form the client's parser accepts.
+    ("https://@gateway.test/v1", "user name or password"),
+    ("https://:s3cretpw@gateway.test/v1", "user name or password"),
+    ("https://a:b:c@gateway.test/v1", "user name or password"),
+    ("https://a@b@gateway.test/v1", "user name or password"),
+    ("https://user\\@gateway.test/v1", "user name or password"),
+    ("https://@/v1", "user name or password"),
+    # What the client's parser refuses.
+    ("https://gateway.test:port/v1", "valid URL"),
+    ("https://[::1", "valid URL"),
+    ("https://gate\tway.test/v1", "valid URL"),
+    ("https://gate\nway.test/v1", "valid URL"),
+    ("https://user\uff20gateway.test/v1", "valid URL"),
+    ("https://gateway\uff0ftest/v1", "valid URL"),
+    # Hosts that read as another host. The client would send them as punycode.
+    ("https://ex\u00e4mple.test/v1", "must be ASCII"),
+    ("https://www.ex\u00e4mple.test/v1", "must be ASCII"),
+    ("https://\u0430pi.openai.com/v1", "must be ASCII"),
+])
+async def test_a_base_url_that_isnt_a_plain_host_is_refused(
+    client, auth_on, fake_llm_server, llm_settings_restored, monkeypatch, bad, why,
+):
+    monkeypatch.setattr(settings, "llm_provider", "anthropic")
+    monkeypatch.setattr(settings, "llm_base_url", "")
+    platform_admin = await _signed_in(Role.ADMIN, PLATFORM_TENANT)
+
+    resp = await client.put(
+        "/api/settings/llm", headers=platform_admin,
+        json={"provider": "openai", "model": "llama3.1:8b", "api_key": INSTALL_KEY, "base_url": bad},
+    )
+
+    assert resp.status_code == 422, resp.text
+    assert why in resp.text
+    assert fake_llm_server.requests == []
+    assert (settings.llm_provider, settings.llm_base_url) == ("anthropic", "")
+    saved = await client.get("/api/settings/llm", headers=platform_admin)
+    assert saved.json()["data"]["base_url"] == ""
+
+
+@pytest.mark.parametrize(("sent", "saved"), [
+    ("https://gateway.test/@team/v1", "https://gateway.test/@team/v1"),
+    ("https://gateway.test/v1?team=@ops", "https://gateway.test/v1?team=@ops"),
+    ("https://gateway.test/caf\u00e9/v1", "https://gateway.test/caf\u00e9/v1"),
+    ("https://xn--exmple-cua.test/v1/", "https://xn--exmple-cua.test/v1"),
+    ("http://ollama:11434/v1", "http://ollama:11434/v1"),
+    ("http://127.0.0.1:11434/v1", "http://127.0.0.1:11434/v1"),
+    ("http://[::1]:11434/v1", "http://[::1]:11434/v1"),
+])
+async def test_what_a_plain_host_can_look_like(client, llm_settings_restored, monkeypatch, as_platform_admin, sent, saved):
+    """An "@" or non-ASCII text after the host, an ASCII punycode host and IP addresses are all fine."""
     monkeypatch.setattr(settings, "llm_api_key", "")  # no key: no connection test
-    resp = await client.put("/api/settings/llm", json={"base_url": "https://gateway.test/@team/v1"})
+    resp = await client.put("/api/settings/llm", json={"base_url": sent})
     assert resp.status_code == 200, resp.text
-    assert settings.llm_base_url == "https://gateway.test/@team/v1"
+    assert settings.llm_base_url == saved
