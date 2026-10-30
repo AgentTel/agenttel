@@ -170,3 +170,11 @@ body {
     transition-duration: 0.01ms !important;
   }
 }
+
+/* Printing ("Save as PDF" on the Report, mock 8): the page alone, without the app around it */
+@media print {
+  body { background: #fff; }
+  .sidebar-content { margin: 0 !important; }
+  .sidebar-content > main { max-width: none; padding: 0; }
+  [data-print='hide'], [data-sonner-toaster] { display: none !important; }
+}

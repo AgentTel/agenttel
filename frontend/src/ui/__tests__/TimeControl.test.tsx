@@ -2,8 +2,8 @@ import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router-dom'
-import { TimeRangeProvider } from '@/contexts/TimeRangeContext'
-import { TYPING_HINT } from '@/lib/time-range'
+import { TimeRangeProvider, useTimeRangeDefault } from '@/contexts/TimeRangeContext'
+import { TYPING_HINT, lastWeekUtc, pagePreset, type PagePreset } from '@/lib/time-range'
 import { TimeControl } from '../TimeControl'
 
 function Search() {
@@ -14,6 +14,29 @@ function renderAt(url = '/') {
   return render(
     <MemoryRouter initialEntries={[url]}>
       <TimeRangeProvider>
+        <TimeControl />
+        <Search />
+      </TimeRangeProvider>
+    </MemoryRouter>,
+  )
+}
+
+const REPORT: PagePreset[] = [
+  pagePreset('now-7d'),
+  pagePreset('now-30d'),
+  { label: 'Last week', hint: 'Mon–Sun', range: lastWeekUtc },
+]
+
+function ReportPage() {
+  useTimeRangeDefault('now-7d', { presets: REPORT })
+  return null
+}
+
+function renderReport(url = '/report') {
+  return render(
+    <MemoryRouter initialEntries={[url]}>
+      <TimeRangeProvider>
+        <ReportPage />
         <TimeControl />
         <Search />
       </TimeRangeProvider>
@@ -107,5 +130,26 @@ describe('TimeControl', () => {
     await userEvent.keyboard('{Escape}')
     expect(screen.queryByRole('dialog')).toBeNull()
     expect(trigger()).toHaveFocus()
+  })
+
+  it("offers a page's own presets instead of the usual ones", async () => {
+    renderReport()
+    expect(trigger()).toHaveAccessibleName('Time range: Last 7 days, live')
+    await userEvent.click(trigger())
+    const presets = screen.getAllByRole('button', { pressed: false }).concat(screen.getAllByRole('button', { pressed: true }))
+    expect(presets.map(b => b.getAttribute('aria-pressed') === 'true' ? `[${b.textContent}]` : b.textContent).sort())
+      .toEqual(['Last 30 days30d', 'Last weekMon–Sun', '[Last 7 days7d]'])
+    expect(screen.queryByRole('button', { name: 'Last 1 hour' })).toBeNull()
+
+    // Thu 29 Oct 2026: last week is Mon 19 to Mon 26, as UTC dates
+    await userEvent.click(screen.getByRole('button', { name: 'Last week' }))
+    expect(search()).toBe('?from=2026-10-19&to=2026-10-26')
+    expect(trigger()).toHaveAccessibleName('Time range: Last week, paused')
+  })
+
+  it('marks a page preset from the URL', async () => {
+    renderReport('/report?from=2026-10-19&to=2026-10-26')
+    await userEvent.click(trigger())
+    expect(screen.getByRole('button', { name: 'Last week' })).toHaveAttribute('aria-pressed', 'true')
   })
 })

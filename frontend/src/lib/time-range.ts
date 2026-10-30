@@ -41,6 +41,48 @@ export const PRESETS: Preset[] = [
 
 export const TYPING_HINT = 'Try 15m, 3h, 2d, or Oct 20 - Oct 22.'
 
+/**
+ * A page's own list for the time control, in place of PRESETS: the Report offers
+ * Last 7 days, Last 30 days and Last week. `range` reads the clock, so "Last week"
+ * stays the week before this one.
+ */
+export interface PagePreset {
+  label: string
+  /** Beside the label, as a preset's shortcut is: "7d", "Mon–Sun". */
+  hint: string
+  range: (now: Date) => { from: string; to: string }
+}
+
+/** One of PRESETS as a page's choice: it ends now. */
+export function pagePreset(from: string): PagePreset {
+  const preset = PRESETS.find(p => p.from === from)
+  if (!preset) throw new Error(`${from} isn't one of the presets`)
+  return { label: preset.label, hint: preset.shortcut, range: () => ({ from: preset.from, to: NOW }) }
+}
+
+/**
+ * Monday to Monday of the last whole week, in UTC, as bare dates (the API reads a date
+ * as midnight UTC, and the Report's days are UTC days). `to` is exclusive: Sunday counts.
+ */
+export function lastWeekUtc(now: Date): { from: string; to: string } {
+  const today = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())
+  const sinceMonday = (now.getUTCDay() + 6) % 7
+  const thisMonday = today - sinceMonday * DAY
+  const date = (ms: number) => new Date(ms).toISOString().slice(0, 10)
+  return { from: date(thisMonday - 7 * DAY), to: date(thisMonday) }
+}
+
+/** The page preset a range is: relative ones by duration (1d is 24h), others exactly. */
+export function pagePresetFor(presets: readonly PagePreset[], from: string, to: string, now: Date): PagePreset | null {
+  const fromOffset = relativeOffset(from)
+  return presets.find(p => {
+    const r = p.range(now)
+    const rOffset = relativeOffset(r.from)
+    if (rOffset != null && relativeOffset(r.to) === 0) return fromOffset === rOffset && relativeOffset(to) === 0
+    return r.from === from && r.to === to
+  }) ?? null
+}
+
 const RELATIVE = /^now(?:-(\d+)([mhd]))?$/
 const UNIT_MS: Record<string, number> = { m: MINUTE, h: HOUR, d: DAY }
 

@@ -8,6 +8,7 @@ import { FeedbackSection } from './FeedbackSection'
 import { FirstRunSection } from './FirstRunSection'
 import { FormsSection } from './FormsSection'
 import { ReadOnlySection } from './ReadOnlySection'
+import { ReportSection } from './ReportSection'
 import { TableSection } from './TableSection'
 import { TabsSection } from './TabsSection'
 import { TimeSection } from './TimeSection'
@@ -56,6 +57,12 @@ export const SECTIONS: GallerySection[] = [
     title: 'Tabs',
     lede: 'The tab is kept in the URL. Under 560 px the row scrolls sideways instead of wrapping.',
     Component: TabsSection,
+  },
+  {
+    id: 'report',
+    title: 'Day strip',
+    lede: 'When something went wrong over a range, without a chart: one cell per UTC day, the day’s status. Warming-up days in the warming-up colour; no requests hatched. Read-only; the status bar is the interactive one.',
+    Component: ReportSection,
   },
   {
     id: 'decision',
