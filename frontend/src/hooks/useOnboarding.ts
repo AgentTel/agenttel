@@ -12,6 +12,9 @@ export function useTelemetryVerification(enabled: boolean, intervalMs = 5000) {
     enabled,
     refetchInterval: enabled ? intervalMs : false,
     staleTime: 3000,
+    // A failed check (503 telemetry_check_unavailable) shows at once, not after about
+    // 19 s of default retries; the next poll tries again anyway
+    retry: false,
   })
 }
 
