@@ -10,6 +10,7 @@ its key is sent: only the platform admin changes or tests them.
 from __future__ import annotations
 
 import json
+import logging
 import threading
 import uuid
 from dataclasses import dataclass, field
@@ -282,7 +283,7 @@ async def test_with_auth_off_the_install_is_its_own_platform_admin(client, llm_s
     assert settings.llm_background_agents_enabled is False
 
 
-async def test_the_platform_admin_changes_and_tests_them_and_any_admin_reads_them(
+async def test_the_platform_admin_changes_and_tests_them_and_another_tenants_admin_reads_only_the_host(
     client, auth_on, fake_llm_server, llm_settings_restored, monkeypatch, isolated_test_tenant,
 ):
     monkeypatch.setattr(settings, "llm_provider", "anthropic")
@@ -302,11 +303,11 @@ async def test_the_platform_admin_changes_and_tests_them_and_any_admin_reads_the
     # The saved key went to the server the platform admin chose: the change's own test, then Test.
     assert [r["headers"]["authorization"] for r in fake_llm_server.requests] == [f"Bearer {INSTALL_KEY}"] * 2
 
-    # Another tenant's admin still reads the settings, never the key.
+    # Another tenant's admin still reads the settings, but only the host and never the key.
     tenant_admin = await _signed_in(Role.ADMIN, isolated_test_tenant)
     read = await client.get("/api/settings/llm", headers=tenant_admin)
     assert read.status_code == 200
-    assert read.json()["data"]["base_url"] == fake_llm_server.url
+    assert read.json()["data"]["base_url"] == "127.0.0.1"
     assert read.json()["data"]["api_key_set"] is True
     assert INSTALL_KEY not in read.text
 
@@ -347,6 +348,10 @@ async def test_a_base_url_with_a_user_name_or_password_is_refused(
     ("https://a@b@gateway.test/v1", "user name or password"),
     ("https://user\\@gateway.test/v1", "user name or password"),
     ("https://@/v1", "user name or password"),
+    # A credential that only looks like part of the path, or that the client can't read as a login.
+    ("http:///u:s3cretpw@h.example.com", "needs a host"),
+    ("http://u:s3cretpw\uff20h.example.com/", "valid URL"),
+    ("http://u:s3cretpw%40h.example.com/", "valid URL"),
     # What the client's parser refuses.
     ("https://gateway.test:port/v1", "valid URL"),
     ("https://[::1", "valid URL"),
@@ -372,7 +377,11 @@ async def test_a_base_url_that_isnt_a_plain_host_is_refused(
     )
 
     assert resp.status_code == 422, resp.text
-    assert why in resp.text
+    assert resp.json()["error"]["code"] == "invalid_base_url"
+    assert resp.json()["error"]["field"] == "base_url"
+    assert why in resp.json()["error"]["message"]
+    assert resp.json()["detail"] == resp.json()["error"]["message"]
+    assert "s3cretpw" not in resp.text  # never repeated back
     assert fake_llm_server.requests == []
     assert (settings.llm_provider, settings.llm_base_url) == ("anthropic", "")
     saved = await client.get("/api/settings/llm", headers=platform_admin)
@@ -405,9 +414,9 @@ async def test_what_a_plain_host_can_look_like(client, llm_settings_restored, mo
     "http://:token@llm.example.com",
     "https://u%40x:p@llm.example.com/v1",
 ])
-async def test_a_base_url_cant_hold_a_user_name_or_password(client, llm_settings_restored, monkeypatch, bad):
+async def test_a_base_url_cant_hold_a_user_name_or_password(client, llm_settings_restored, monkeypatch, as_platform_admin, bad):
     monkeypatch.setattr(settings, "llm_base_url", "https://kept.example.com/v1")
-    message = "base_url can't hold a user name or password: give the key as api_key"
+    message = "base_url can't carry a user name or password; put the key in api_key"
 
     resp = await client.put("/api/settings/llm", json={"base_url": bad})
 
@@ -419,7 +428,7 @@ async def test_a_base_url_cant_hold_a_user_name_or_password(client, llm_settings
     assert settings.llm_base_url == "https://kept.example.com/v1"
 
 
-async def test_an_at_sign_after_the_host_is_fine(client, llm_settings_restored):
+async def test_an_at_sign_after_the_host_is_fine(client, llm_settings_restored, as_platform_admin):
     resp = await client.put("/api/settings/llm", json={"base_url": "https://llm.example.com/@team/v1"})
     assert resp.status_code == 200
     assert settings.llm_base_url == "https://llm.example.com/@team/v1"
@@ -447,6 +456,7 @@ def signed_in():
     ("http://127.0.0.1:11434/v1", "127.0.0.1"),
     ("http://ollama:11434/v1", None),  # a single label could be the secret
     ("", None),
+    ("http:///u:pw@h.example.com", None),  # no host: all of it reads as a path
 ])
 @pytest.mark.parametrize("role", [Role.VIEWER, Role.OPERATOR])
 async def test_anyone_but_an_admin_gets_only_its_host(client, signed_in, monkeypatch, role, base_url, shown):
@@ -461,7 +471,7 @@ async def test_anyone_but_an_admin_gets_only_its_host(client, signed_in, monkeyp
         assert hidden not in str(resp.json()["data"]["base_url"])
 
 
-async def test_an_admin_gets_the_whole_base_url(client, signed_in, monkeypatch):
+async def test_the_platform_admin_gets_the_whole_base_url(client, signed_in, monkeypatch):
     monkeypatch.setattr(settings, "llm_base_url", "https://llm.corp.example.com/v1/secret-path")
     signed_in(Role.ADMIN)
     assert (await client.get("/api/settings/llm")).json()["data"]["base_url"] == "https://llm.corp.example.com/v1/secret-path"
@@ -472,9 +482,10 @@ async def test_an_admin_gets_the_whole_base_url(client, signed_in, monkeypatch):
     (Role.OPERATOR, None),
     (Role.ADMIN, "https://llm.example.com/v1"),
 ])
-async def test_a_read_only_demo_shows_it_to_no_one_but_an_admin(client, signed_in, monkeypatch, role, shown):
+async def test_a_read_only_demo_shows_it_to_no_one_but_the_platform_admin(client, signed_in, monkeypatch, role, shown):
     monkeypatch.setattr(settings, "llm_base_url", "https://llm.example.com/v1")
     monkeypatch.setattr(settings, "read_only_demo", True)
+    monkeypatch.setattr(settings, "auth_enabled", True)
     signed_in(role)
     assert (await client.get("/api/settings/llm")).json()["data"]["base_url"] == shown
 
@@ -486,3 +497,111 @@ async def test_whether_a_key_is_set_is_still_shown_to_anyone(client, signed_in, 
     resp = await client.get("/api/settings/llm")
     assert resp.json()["data"]["api_key_set"] is True
     assert "sk-not-real-key" not in resp.text
+
+
+# --- only the platform admin reads the whole base_url, and nobody reads a login -------------------
+
+WITH_LOGIN = "https://svc:pw-in-env@llm-gateway.corp.example.com/team-a/v1"
+
+
+async def test_another_tenants_admin_gets_only_the_host_of_the_install_base_url(
+    client, auth_on, monkeypatch, isolated_test_tenant,
+):
+    """The setting is one row for the install, and an admin of another tenant isn't its admin."""
+    monkeypatch.setattr(settings, "llm_base_url", WITH_LOGIN)
+    resp = await client.get("/api/settings/llm", headers=await _signed_in(Role.ADMIN, isolated_test_tenant))
+    assert resp.status_code == 200
+    assert resp.json()["data"]["base_url"] == "example.com"
+    assert "pw-in-env" not in resp.text and "team-a" not in resp.text
+
+
+async def test_whoever_signs_up_gets_only_the_host_of_the_install_base_url(client, auth_on, monkeypatch):
+    """Sign-up makes every new user the admin of their own new tenant."""
+    monkeypatch.setattr(settings, "llm_base_url", WITH_LOGIN)
+    monkeypatch.setattr(settings, "signup_enabled", True)
+    name = f"u{uuid.uuid4().hex[:10]}"
+    signup = await client.post("/api/auth/signup", json={
+        "name": name, "email": f"{name}@test.local", "password": "a-test-password-1",
+        "company_name": f"org-{name}",
+    })
+    assert signup.status_code in (200, 201), signup.text
+    token = signup.json()["access_token"]
+
+    resp = await client.get("/api/settings/llm", headers={"Authorization": f"Bearer {token}"})
+
+    assert resp.json()["data"]["base_url"] == "example.com"
+    assert "pw-in-env" not in resp.text
+
+
+@pytest.mark.parametrize(("base_url", "shown"), [
+    (WITH_LOGIN, "https://llm-gateway.corp.example.com/team-a/v1"),
+    ("https://user@llm.example.com/v1", "https://llm.example.com/v1"),
+    ("https://:token-in-env@llm.example.com", "https://llm.example.com"),
+    ("https://a@b@llm.example.com/v1?x=@y", "https://llm.example.com/v1?x=@y"),
+    ("http://[::1]:11434/v1", "http://[::1]:11434/v1"),
+    ("https://llm.example.com/@team/v1", "https://llm.example.com/@team/v1"),
+    ("", ""),
+    # Nothing a provider could use: whatever it holds could be the password.
+    ("http:///u:pw-in-env@h.example.com", None),
+    ("http://u:pw-in-env\uff20h.example.com/", None),
+    ("http://u:pw-in-env%40h.example.com/", None),
+    ("not a url pw-in-env", None),
+])
+async def test_the_platform_admin_never_reads_a_login_from_the_env_or_an_old_row(client, signed_in, monkeypatch, base_url, shown):
+    monkeypatch.setattr(settings, "llm_base_url", base_url)
+    signed_in(Role.ADMIN)
+    resp = await client.get("/api/settings/llm")
+    assert resp.json()["data"]["base_url"] == shown
+    assert "pw-in-env" not in resp.text and "token-in-env" not in resp.text
+
+
+@pytest.mark.parametrize("role", [Role.ADMIN, Role.VIEWER])
+async def test_a_read_only_demo_with_auth_off_shows_no_one(client, signed_in, monkeypatch, role):
+    """With auth off the default user is an admin: an anonymous visitor would read the whole URL."""
+    monkeypatch.setattr(settings, "llm_base_url", "https://proxy.corp.example.com/team-a/v1")
+    monkeypatch.setattr(settings, "read_only_demo", True)
+    monkeypatch.setattr(settings, "auth_enabled", False)
+    signed_in(role)
+    assert (await client.get("/api/settings/llm")).json()["data"]["base_url"] is None
+
+
+async def test_the_platform_admin_reads_it_in_a_demo_with_auth_on_and_a_visitor_doesnt(client, auth_on, monkeypatch):
+    monkeypatch.setattr(settings, "llm_base_url", "https://proxy.corp.example.com/team-a/v1")
+    monkeypatch.setattr(settings, "read_only_demo", True)
+    platform_admin = await _signed_in(Role.ADMIN, PLATFORM_TENANT)
+    assert (await client.get("/api/settings/llm", headers=platform_admin)).json()["data"]["base_url"] == (
+        "https://proxy.corp.example.com/team-a/v1"
+    )
+    assert (await client.get("/api/settings/llm")).json()["data"]["base_url"] is None
+
+
+async def test_with_auth_off_the_install_reads_its_own_whole_base_url(client, monkeypatch, as_platform_admin):
+    monkeypatch.setattr(settings, "llm_base_url", "https://llm.example.com/v1")
+    assert (await client.get("/api/settings/llm")).json()["data"]["base_url"] == "https://llm.example.com/v1"
+
+
+async def test_the_settings_log_line_never_holds_a_login(
+    client, auth_on, fake_llm_server, llm_settings_restored, monkeypatch, caplog,
+):
+    """A row saved before the check: what load_from_db logs at INFO."""
+    resp = await client.put(
+        "/api/settings/llm", headers=await _signed_in(Role.ADMIN, PLATFORM_TENANT),
+        json={"provider": "openai", "model": "m", "api_key": "a-key", "base_url": fake_llm_server.url},
+    )
+    assert resp.status_code == 200, resp.text
+    await storage.db.execute("UPDATE llm_settings SET base_url = $1 WHERE id = 1", ("https://svc:pw-in-row@llm.example.com/v1",))
+    await storage.db.commit()
+
+    with caplog.at_level(logging.INFO, logger="agenttel_server.platform.llm.settings_store"):
+        assert await LLMSettingsStore().load_from_db(storage.db) is True
+
+    assert "llm.example.com" in caplog.text
+    assert "pw-in-row" not in caplog.text
+
+
+async def test_a_base_url_with_a_broken_character_is_a_422(client, auth_on, llm_settings_restored):
+    resp = await client.put(
+        "/api/settings/llm", headers={**await _signed_in(Role.ADMIN, PLATFORM_TENANT), "Content-Type": "application/json"},
+        content=b'{"base_url": "https://gateway.test/\\ud800"}',
+    )
+    assert resp.status_code == 422, resp.text

@@ -12,6 +12,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from agenttel_server.config import PLACEHOLDER_SECRETS, settings
 from agenttel_server.platform import secret_box
+from agenttel_server.platform.llm.base_url import without_userinfo
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +94,7 @@ class LLMSettingsStore:
                 "background_agents_enabled=%s",
                 provider,
                 model or "(default)",
-                base_url or "(default)",
+                (without_userinfo(base_url) or "(unreadable)") if base_url else "(default)",
                 fallback_provider or "(none)",
                 background_agents_enabled,
             )

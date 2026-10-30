@@ -14,12 +14,11 @@ in reads them, never the key.
 from __future__ import annotations
 
 import logging
-import re
 import time
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, field_validator
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from agenttel_server.api.response_models import (
     BusinessValueResponse,
@@ -27,11 +26,17 @@ from agenttel_server.api.response_models import (
     LLMTestResponse,
     PreferencesResponse,
 )
-from agenttel_server.auth.dependencies import get_current_user, require_platform_admin
-from agenttel_server.auth.models import Role, UserResponse
+from agenttel_server.auth.dependencies import (
+    get_current_user,
+    is_platform_admin,
+    require_platform_admin,
+)
+from agenttel_server.auth.models import UserResponse
 from agenttel_server.config import settings
 from agenttel_server.llm.base import llm_configured, reset_provider
 from agenttel_server.platform.channel_secrets import shown_host
+from agenttel_server.platform.llm.base import redact_llm_key
+from agenttel_server.platform.llm.base_url import clean_base_url, without_userinfo
 from agenttel_server.platform.llm.killswitch import get_killswitch
 from agenttel_server.platform.llm.resilience import classify_llm_error
 from agenttel_server.platform.llm.status import llm_status
@@ -47,8 +52,8 @@ class LLMConfig(BaseModel):
 
     provider: str
     model: str
-    # OpenAI-compatible server; '' = api.openai.com. Whole only for an admin: others
-    # get its host, or None (_shown_base_url).
+    # OpenAI-compatible server; '' = api.openai.com. Whole only for the platform admin:
+    # others get its host, or None (_shown_base_url).
     base_url: str | None
     api_key_set: bool  # never expose the actual key
     fallback_provider: str
@@ -67,33 +72,6 @@ class LLMConfigUpdate(BaseModel):
     fallback_provider: str | None = None
     background_agents_enabled: bool | None = None
 
-    @field_validator("base_url")
-    @classmethod
-    def _http_url(cls, v: str | None) -> str | None:
-        if v is None:
-            return None
-        v = v.strip()
-        if not v:
-            return v
-        if not v.startswith(("http://", "https://")):
-            raise ValueError("base_url must start with http:// or https://")
-        # Parsed as the provider's client will parse it. Its message repeats the input.
-        try:
-            url = httpx.URL(v)
-        except httpx.InvalidURL:
-            raise ValueError("base_url isn't a valid URL") from None
-        # The text before the path, as typed: url.host can't be used for this, because
-        # the client puts a non-ASCII host into punycode and shows only some of it back.
-        authority = re.split(r"[/?#]", v.split("//", 1)[1], maxsplit=1)[0]
-        # Anyone signed in reads base_url, and "https://api.openai.com@host" is host.
-        if "@" in authority:
-            raise ValueError("base_url can't carry a user name or password; put the key in api_key")
-        if not url.raw_host:
-            raise ValueError("base_url needs a host")
-        if not authority.isascii():
-            raise ValueError("base_url's host must be ASCII; write an international name in punycode (xn--)")
-        return v.rstrip("/")
-
 
 @router.get(
     "/llm",
@@ -101,9 +79,10 @@ class LLMConfigUpdate(BaseModel):
     description="Returns current LLM provider, model, whether an API key is configured, "
     "killswitch status, and `status`: whether agents use the model (`on`), run on rules "
     "(`rules`, no key) or are paused after a provider failure (`paused`, with a reason "
-    "code, a plain message and when the next try is). `base_url` is whole only for an admin: "
-    "anyone else gets its host when that is safe to show, or null (always null in a read-only "
-    "demo). Read from memory: no provider call.",
+    "code, a plain message and when the next try is). `base_url` is whole only for the platform "
+    "admin, and never holds a user name or password: anyone else gets its host when that is safe "
+    "to show, or null. In a read-only demo it is null unless auth is on and the caller is the "
+    "platform admin. Read from memory: no provider call.",
     response_model=LLMConfigResponse,
 )
 async def get_llm_config(user: UserResponse = Depends(get_current_user)) -> dict:
@@ -111,12 +90,16 @@ async def get_llm_config(user: UserResponse = Depends(get_current_user)) -> dict
 
 
 def _shown_base_url(user: UserResponse) -> str | None:
-    """Admins see the whole base_url; anyone else its host when shown_host would show it, and a demo's visitors nothing."""
-    if user.role == Role.ADMIN:
-        return settings.llm_base_url
-    if settings.read_only_demo:
+    """The platform admin reads the base_url without any login in it; anyone else its host when shown_host shows it.
+
+    It is one setting for the whole install, so a tenant's admin isn't its admin. In
+    a read-only demo only a platform admin who really signed in reads it: with auth
+    off, every anonymous visitor is the default admin.
+    """
+    platform_admin = is_platform_admin(user)
+    if settings.read_only_demo and not (settings.auth_enabled and platform_admin):
         return None
-    return shown_host(settings.llm_base_url)
+    return without_userinfo(settings.llm_base_url) if platform_admin else shown_host(settings.llm_base_url)
 
 
 def _llm_config_data(user: UserResponse) -> dict:
@@ -145,7 +128,7 @@ def _llm_config_data(user: UserResponse) -> dict:
     "Update LLM provider, model, base URL, or API key. Changes take effect immediately. "
     "If the LLM killswitch was active and the new config passes a health check, "
     "the killswitch is automatically re-enabled. A base_url that doesn't parse, has no host, "
-    "holds a user name or password or has a non-ASCII host is a 422.",
+    "holds a user name or password or has a non-ASCII host is a 422 `invalid_base_url`.",
     response_model=LLMConfigResponse,
 )
 async def update_llm_config(
@@ -153,6 +136,18 @@ async def update_llm_config(
     # The install's settings, and base_url decides where its API key is sent.
     user: UserResponse = Depends(require_platform_admin),
 ) -> dict:
+    base_url = body.base_url
+    if base_url is not None:
+        try:
+            base_url = clean_base_url(base_url)
+        except ValueError as exc:
+            message = str(exc)
+            return JSONResponse(status_code=422, content={
+                "data": None,
+                "error": {"code": "invalid_base_url", "message": message, "field": "base_url"},
+                "detail": message,
+            })
+
     # Track what changed so we can (a) decide whether to run the connection
     # test (only needed when provider/model/key changed) and (b) persist to
     # DB regardless. The background-agents toggle is cheap and must take
@@ -168,8 +163,8 @@ async def update_llm_config(
         settings.llm_model = body.model
         provider_changed = True
 
-    if body.base_url is not None and body.base_url != settings.llm_base_url:
-        settings.llm_base_url = body.base_url
+    if base_url is not None and base_url != settings.llm_base_url:
+        settings.llm_base_url = base_url
         provider_changed = True
 
     if body.api_key is not None and body.api_key != settings.llm_api_key:
@@ -219,7 +214,7 @@ async def update_llm_config(
         except Exception as exc:
             # The provider's text goes to the log; the response gets a plain sentence.
             _, reenable_error = classify_llm_error(exc)
-            logger.warning("LLM config test failed after update: %s", exc)
+            logger.warning("LLM config test failed after update: %s", redact_llm_key(str(exc)))
 
     # Persist on any change (toggle-only updates included). save_to_db is
     # idempotent; writing the same row twice is harmless.
@@ -303,7 +298,7 @@ async def test_llm_connection(
     except Exception as exc:
         # The provider's own text goes to the log only: it can echo request
         # details, and the UI shows this answer as it is.
-        logger.warning("LLM connection test failed: %s", exc)
+        logger.warning("LLM connection test failed: %s", redact_llm_key(str(exc)))
         reason, message = classify_llm_error(exc)
         return {
             "data": {
