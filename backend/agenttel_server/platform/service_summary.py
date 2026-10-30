@@ -249,7 +249,6 @@ async def summarize_services(
     time_range: TimeRange,
     *,
     scores: Mapping[str, HealthScore] | None = None,
-    now: datetime | None = None,
     slos: Sequence[SloDefinition] | None = None,
     budgets: Mapping[str, SloBudget] | None = None,
     proposals: Sequence[SloProposal] | None = None,
@@ -264,10 +263,10 @@ async def summarize_services(
     the tenant, when the caller has read them (only the pending proposals count); what
     isn't given is read here. ``strict``: raise TelemetryStoreUnavailableError (or
     TelemetryQueryLimitError) when the store can't answer, instead of unknown numbers.
-    A range ending after ``now`` is read up to now.
+    A range ending in the future is read up to now.
     """
     return (await summaries_over(
-        services, time_range, scores=scores, now=now, slos=slos, budgets=budgets, proposals=proposals,
+        services, time_range, scores=scores, slos=slos, budgets=budgets, proposals=proposals,
         with_health=with_health, strict=strict,
     )).by_name
 
