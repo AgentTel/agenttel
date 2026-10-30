@@ -9,6 +9,7 @@ counts for ``windows.py`` to turn into burn rates and budgets.
         └─ sli_window(tenant, keys, now − W, now)   once per distinct window W
            (SLO window, last hour, each alert window's long and short)
         └─ sli_window over each correction window   subtracted from the SLO window
+           (without_corrections, which the Report's range counts use too)
     burn_series(tenant, slos, start, end, step) ──▶ {slo_id: [{burn_rate, timestamp}]}
     budget_series(tenant, slos, now)            ──▶ hourly burn + rolling budget, last day
     baseline_histories(tenant, keys, now)       ──▶ 14 days of hourly readings
@@ -20,7 +21,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 
-from agenttel_server.models.slo import SloDefinition, SloType
+from agenttel_server.models.slo import CorrectionWindow, SloDefinition, SloType
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSeries
 from agenttel_server.platform.slo.windows import (
     Counts,
@@ -210,14 +211,44 @@ class SloReading:
 CURRENT = timedelta(hours=1)
 
 
+async def without_corrections(
+    tenant_id: str,
+    slo: SloDefinition,
+    whole: SliBucket | None,
+    corrections: Iterable[CorrectionWindow],
+    start: datetime,
+    end: datetime,
+) -> tuple[Counts, int]:
+    """An SLO's counts over [start, end) (``whole``, read by the caller) with the parts of
+    its correction windows inside that span removed, and how many were removed.
+
+    One read per correction window that overlaps the span (usually none).
+    """
+    key = slo_key(slo)
+    excluded: list[Counts] = []
+    for correction in corrections:
+        if correction.slo_id != slo.id:
+            continue
+        lo, hi = max(correction.start, start), min(correction.end, end)
+        if hi > lo:
+            excluded.append(_counts((await sli_window(tenant_id, [key], lo, hi)).get(key)))
+    return without(_counts(whole), excluded), len(excluded)
+
+
 async def read_slos(
     tenant_id: str,
     slos: Sequence[SloDefinition],
     now: datetime,
     alert_windows: Iterable[timedelta],
+    *,
+    corrections: Sequence[CorrectionWindow] | None = None,
 ) -> dict[str, SloReading]:
     """Counts for every SLO of a tenant: its SLO window, the last hour and each
-    alert window, in one batched call per distinct window."""
+    alert window, in one batched call per distinct window.
+
+    ``corrections``: the correction windows ending after the start of the longest SLO
+    window, when the caller has read them; read here otherwise (one query).
+    """
     from agenttel_server.platform.storage import storage
 
     if not slos:
@@ -228,32 +259,32 @@ async def read_slos(
     buckets = {w: await sli_window(tenant_id, keys, now - w, now) for w in sorted(windows)}
 
     # Correction windows of every SLO in one query, from the start of the longest window.
-    corrections: dict[str, list] = {}
-    longest = max(timedelta(days=slo.window_days) for slo in slos)
-    for correction in await storage.list_correction_windows_ending_after(now - longest):
-        corrections.setdefault(correction.slo_id, []).append(correction)
+    if corrections is None:
+        longest = max(timedelta(days=slo.window_days) for slo in slos)
+        corrections = await storage.list_correction_windows_ending_after(now - longest)
+    by_slo: dict[str, list[CorrectionWindow]] = {}
+    for correction in corrections:
+        by_slo.setdefault(correction.slo_id, []).append(correction)
 
     readings: dict[str, SloReading] = {}
     for slo in slos:
         key = slo_key(slo)
         window = timedelta(days=slo.window_days)
         window_start = now - window
-        excluded: list[Counts] = []
-        for correction in corrections.get(slo.id, []):
-            start, end = max(correction.start, window_start), min(correction.end, now)
-            if end > start:
-                excluded.append(_counts((await sli_window(tenant_id, [key], start, end)).get(key)))
         whole = buckets[window].get(key)
+        counts, removed = await without_corrections(
+            tenant_id, slo, whole, by_slo.get(slo.id, []), window_start, now,
+        )
         covered_from = whole.start if whole and whole.start > window_start else None
         readings[slo.id] = SloReading(
-            slo_window=without(_counts(whole), excluded),
+            slo_window=counts,
             current=_counts(buckets[CURRENT].get(key)),
             by_window={w: _counts(buckets[w].get(key)) for w in alert_windows},
             p99_by_window=(
                 {w: (b.latency_p99_ms if (b := buckets[w].get(key)) else None) for w in alert_windows | {CURRENT}}
                 if slo.slo_type == SloType.LATENCY else {}
             ),
-            corrections_removed=len(excluded),
+            corrections_removed=removed,
             covered_from=covered_from,
         )
     return readings

@@ -343,6 +343,36 @@ class ServiceRepository:
         )
         await db.commit()
 
+    async def list_operations(self, db: Any, tenant_id: str) -> list[Operation]:
+        """Every operation of the tenant in one query, by service and name.
+
+        The operations table's own columns only: unlike ``get_operations``, the latest
+        metric values aren't overlaid, so read this for names, kinds and last_seen.
+        """
+        async with db.execute(
+            "SELECT * FROM operations WHERE tenant_id = ? ORDER BY service_name, name", (tenant_id,),
+        ) as cur:
+            rows = await cur.fetchall()
+        result = []
+        for r in rows:
+            rd = dict(r)
+            result.append(Operation(
+                name=r["name"],
+                service_name=r["service_name"],
+                latency_p50_ms=r["latency_p50_ms"],
+                latency_p99_ms=r["latency_p99_ms"],
+                error_rate=r["error_rate"],
+                throughput_rpm=r["throughput_rpm"],
+                last_seen=_dt(r["last_seen"]),
+                retryable=bool(rd.get("retryable", 0)),
+                idempotent=bool(rd.get("idempotent", 0)),
+                fallback_available=bool(rd.get("fallback_available", 0)),
+                escalation_level=rd.get("escalation_level", "standard"),
+                runbook_url=rd.get("runbook_url"),
+                span_kind=rd.get("span_kind") or "",
+            ))
+        return result
+
     async def get_operations(
         self, db: Any, tenant_id: str, service_name: str
     ) -> list[Operation]:

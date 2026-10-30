@@ -569,6 +569,7 @@ async def patch_slo_target(
         raise HTTPException(status_code=422, detail="window_days must be one of: 7, 28, 30, 90")
 
     previous_target = slo.target
+    previous_window_days = slo.window_days
 
     # Impact forecast: replay the SLO window's hourly burn against the new target
     now = datetime.now(timezone.utc)
@@ -590,12 +591,17 @@ async def patch_slo_target(
     # Recalculate budget against the new target
     await _measure_and_save(slo)
 
-    # Audit
+    # Audit (a window change too: the Report's window_changed note reads it)
+    edit: dict[str, object] = {
+        "slo_id": slo_id, "previous_target": previous_target, "new_target": body.target, "reason": body.reason,
+    }
+    if slo.window_days != previous_window_days:
+        edit.update(previous_window_days=previous_window_days, new_window_days=slo.window_days)
     await audit_logger.log_action(
         agent_id="user",
         action_type="slo_target_edited",
         description=f"SLO {slo.name} target changed from {previous_target} to {body.target}: {body.reason}",
-        input_data={"slo_id": slo_id, "previous_target": previous_target, "new_target": body.target, "reason": body.reason},
+        input_data=edit,
         status="executed",
         person=user.username,
         service=slo.service_name,
