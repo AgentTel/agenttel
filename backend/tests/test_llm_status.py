@@ -15,6 +15,7 @@ import asyncio
 import json
 import logging
 import threading
+import time
 import traceback
 from datetime import datetime, timedelta, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -766,6 +767,13 @@ async def test_a_settings_row_that_wont_save_logs_only_its_type(client, llm_sett
         assert (await client.put("/api/settings/llm", json={"background_agents_enabled": False})).status_code == 200
     assert "Failed to persist LLM settings to DB: ValueError" in caplog.text
     assert _KEY not in caplog.text
+
+
+def test_redact_stays_fast_on_a_long_body():
+    """A provider's error body is whatever it sends: no pattern here may go over it again from every position."""
+    started = time.monotonic()
+    redact_llm_key("x" * 300_000)
+    assert time.monotonic() - started < 1
 
 
 def test_redact_takes_out_a_masked_key_of_any_shape():

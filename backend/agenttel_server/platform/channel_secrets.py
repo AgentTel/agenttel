@@ -126,7 +126,7 @@ ROUTING_HEADERS = frozenset({
 _TRIMMED_KEYS = frozenset({"url", "webhook_url", "smtp_host"})
 
 # Where an email channel keeps who it mails, in the order they are read. ``address`` is
-# what the Settings form saves; the Monitor form saves ``to`` or ``recipients``.
+# what the Settings form saves; the other channel form saves ``to`` or ``recipients``.
 EMAIL_RECIPIENT_KEYS = ("recipients", "to", "address")
 
 # The largest config a channel can save, on create and edit.

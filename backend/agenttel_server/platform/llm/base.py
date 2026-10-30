@@ -47,7 +47,7 @@ def llm_configured() -> bool:
 # stars (OpenAI's "sk-abcde*****wxyz"), and anything else shaped like one. A shorter
 # configured key is a placeholder (Ollama takes "ollama").
 _KEY_SHAPED = re.compile(r"\bsk-[A-Za-z0-9_\-]{3,}")
-_KEY_MASKED = re.compile(r"[^\s'\":,]*\*{3,}[^\s'\":,.]*")
+_KEY_MASKED = re.compile(r"[^\s'\":,]{0,64}\*{3,}[^\s'\":,.]{0,64}")  # bounded: an error body can be any length
 _SHORTEST_REAL_KEY = 8
 _MAX_CAUSES_SCRUBBED = 6
 
