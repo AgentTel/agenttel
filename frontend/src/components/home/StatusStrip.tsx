@@ -32,7 +32,7 @@ export interface StatusStripProps {
   agents: AgentInfo[]
   /** Proposals and approvals waiting for someone: the sidebar's count. Null while it loads. */
   decisions: number | null
-  /** The decision queue couldn't load: say so, rather than leave it out. */
+  /** All or part of the decision queue couldn't load: say so, rather than leave it out or undercount. */
   decisionsFailed: boolean
   warmingUntil: string | null
 }
