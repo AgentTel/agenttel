@@ -14,6 +14,17 @@ describe('localInputToIso', () => {
   })
 })
 
+describe('formatTarget', () => {
+  it('shows a target exactly as set, without trailing zeros', async () => {
+    const { formatTarget } = await import('../format')
+    expect(formatTarget('availability', 0.999)).toBe('99.9%')
+    expect(formatTarget('availability', 0.9831)).toBe('98.31%')
+    expect(formatTarget('availability', 0.99999)).toBe('99.999%')
+    expect(formatTarget('latency', 725)).toBe('725 ms')
+    expect(formatTarget('latency', 0.33)).toBe('0.33 ms')
+  })
+})
+
 describe('formatSloTarget', () => {
   it('reads availability as a percentage and latency as milliseconds', async () => {
     const { formatSloTarget } = await import('../format')
@@ -211,6 +222,24 @@ describe('formatWhen', () => {
     expect(formatWhen(null, now)).toBe('—')
     expect(formatWhen('', now)).toBe('—')
     expect(formatWhen('not a date', now)).toBe('—')
+  })
+})
+
+describe('formatSince', () => {
+  const now = new Date(2026, 9, 29, 15, 30) // Thu 29 Oct 2026, 15:30 local
+
+  it('says when the status began, then for how long', async () => {
+    const { formatSince } = await import('../format')
+    expect(formatSince(local(2026, 10, 29, 14, 43), now)).toBe('since 14:43 (47 min)')
+    expect(formatSince(local(2026, 10, 28, 9, 15), now)).toBe('since yesterday 09:15 (30 h)')
+    expect(formatSince(local(2026, 10, 21, 14, 2), now)).toBe('since 21 Oct, 14:02 (8 days)')
+    expect(formatSince(local(2025, 10, 21, 14, 2), now)).toBe('since 21 Oct 2025 (373 days)')
+  })
+
+  it('shows a dash for no time', async () => {
+    const { formatSince } = await import('../format')
+    expect(formatSince(null, now)).toBe('—')
+    expect(formatSince('not a date', now)).toBe('—')
   })
 })
 

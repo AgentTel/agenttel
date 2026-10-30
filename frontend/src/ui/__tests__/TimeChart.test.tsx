@@ -2,16 +2,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { CSSProperties } from 'react'
 import { ThemeProvider, useTheme } from '@/contexts/ThemeContext'
-import {
-  TimeChart,
-  buildTimeChartOption,
-  gapRanges,
-  hasChartData,
-  yBounds,
-  type ChartPalette,
-  type ChartPoint,
-  type TimeChartData,
-} from '../TimeChart'
+import { TimeChart, buildTimeChartOption, gapRanges, hasChartData, yBounds, type ChartPalette, type ChartPoint, type TimeChartData, tickCount } from '../TimeChart'
 
 // The chart itself draws on a canvas jsdom doesn't have: capture the option instead
 const charts = vi.hoisted(() => ({ options: [] as unknown[] }))
@@ -366,5 +357,15 @@ describe('TimeChart', () => {
     })
     await waitFor(() => expect(latest().series[0].lineStyle.color).toBe('#222222'))
     expect(latest().xAxis.axisLine.lineStyle.color).toBe('#bbbbbb')
+  })
+})
+
+describe('tickCount', () => {
+  it('asks a narrow chart for fewer ticks, so its dates stay evenly spaced', () => {
+    expect(tickCount(330)).toBe(3)
+    expect(tickCount(160)).toBe(2)
+    expect(tickCount(1400)).toBe(8)
+    expect(tickCount(undefined)).toBeUndefined()
+    expect(tickCount(0)).toBeUndefined()
   })
 })

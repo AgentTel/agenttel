@@ -624,6 +624,26 @@ class TestHealthAPI:
         assert len(data) >= 1
 
     @pytest.mark.asyncio
+    async def test_reading_the_score_records_nothing_and_the_trend_is_the_workers(
+        self, client, monkeypatch, isolated_test_tenant,
+    ):
+        """The page asks every 15 s: a read that saved a snapshot added a row each time.
+        The trend is what the worker's hourly pass records."""
+        await _create_service("svc-a")
+        await _create_operation("svc-a", "op1")
+        for _ in range(3):
+            assert (await client.get("/api/health/services/svc-a")).status_code == 200
+        assert (await client.get("/api/health/services/svc-a/trend?hours=1")).json()["data"] == []
+
+        async def only_this_tenant():
+            return [isolated_test_tenant]
+
+        monkeypatch.setattr(storage, "list_active_tenant_ids", only_this_tenant)
+        await health_scorer.snapshot_all_tenants()  # the worker's hourly pass
+        [point] = (await client.get("/api/health/services/svc-a/trend?hours=1")).json()["data"]
+        assert 0 <= point["overall_score"] <= 100
+
+    @pytest.mark.asyncio
     async def test_get_trend_not_found(self, client):
         resp = await client.get("/api/health/services/nope/trend")
         assert resp.status_code == 404

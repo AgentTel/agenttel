@@ -1,0 +1,140 @@
+"""What the agents and people did in a range, counted (GET /api/audit/summary).
+
+    storage.audit_activity(from, to) ──────▶ actions carried out or refused: by actor, type,
+                                              outcome and subject (pending rows and approval
+                                              decisions left out, unless a decision is the only
+                                              record of its run: audit_facts.counts_as_action)
+    storage.count_approvals_by_action(...) ─▶ requests created in the range, by status now
+            │
+            ▼
+    one group per actor and action label (synonym types merge: "Recorded a freeze")
+        count = executed + failed + denied; approvals.asked = approved + rejected + waiting_now
+        routine types left out and counted, unless asked for
+
+Asking is counted only from the approvals table, so the agent loop (which writes a pending
+row) and the action gate (which doesn't) count the same way.
+"""
+
+from __future__ import annotations
+
+from collections import Counter
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+
+from agenttel_server.models.approval import ApprovalCount, ApprovalStatus
+from agenttel_server.models.audit import (
+    ActivityAgent,
+    ActivityApprovals,
+    ActivityGroup,
+    ActivityOutcomes,
+    ActivitySubject,
+    AuditActivityCount,
+)
+from agenttel_server.platform.audit_facts import LEGACY_PERSON_AGENT_ID
+from agenttel_server.platform.audit_labels import (
+    SYSTEM_ACTOR_LABELS,
+    action_label,
+    is_routine,
+    label_for_actor,
+)
+
+MAX_SUBJECTS = 5
+
+_APPROVAL_FIELDS = {
+    ApprovalStatus.APPROVED: "approved",
+    ApprovalStatus.REJECTED: "rejected",
+    ApprovalStatus.PENDING: "waiting_now",
+}
+
+
+@dataclass
+class _Group:
+    actor_kind: str
+    actor: str
+    label: str
+    types: set[str] = field(default_factory=set)
+    outcomes: ActivityOutcomes = field(default_factory=ActivityOutcomes)
+    approvals: ActivityApprovals = field(default_factory=ActivityApprovals)
+    subjects: Counter[tuple[str, str | None]] = field(default_factory=Counter)
+
+    @property
+    def count(self) -> int:
+        return self.outcomes.executed + self.outcomes.failed + self.outcomes.denied
+
+
+def summarize_activity(
+    activity: Sequence[AuditActivityCount],
+    approvals: Sequence[ApprovalCount],
+    agents: Sequence[ActivityAgent],
+    agent_names: Mapping[str, str],
+    *,
+    include_routine: bool = False,
+) -> tuple[list[ActivityGroup], int]:
+    """The groups in the order the page shows them, and how many routine actions were
+    left out (0 with ``include_routine``).
+
+    ``agents``: every registered agent in display order; ``agent_names`` their names by id.
+    A group is kept when it counts an action or an approval request.
+    """
+    groups: dict[tuple[str, str, str], _Group] = {}
+
+    def group(actor_kind: str, actor: str, action_type: str) -> _Group:
+        label = action_label(action_type)
+        found = groups.setdefault((actor_kind, actor, label), _Group(actor_kind, actor, label))
+        found.types.add(action_type)
+        return found
+
+    for row in activity:
+        found = group(row.actor_kind, row.actor, row.action_type)
+        setattr(found.outcomes, row.outcome, getattr(found.outcomes, row.outcome) + row.count)
+        if row.service:
+            found.subjects[(row.service, row.operation)] += row.count
+
+    for row in approvals:
+        name = _APPROVAL_FIELDS.get(row.status)
+        if name is None:  # expired: nothing sets it
+            continue
+        found = group("agent", row.agent_id, row.action_type)
+        setattr(found.approvals, name, getattr(found.approvals, name) + row.count)
+        found.approvals.asked += row.count
+
+    order = {agent.actor: i for i, agent in enumerate(agents)}
+    result: list[tuple[tuple, ActivityGroup]] = []
+    routine_left_out = 0
+    for found in groups.values():
+        routine = all(is_routine(t) for t in found.types)
+        if routine and not include_routine:
+            routine_left_out += found.count
+            continue
+        if found.count <= 0 and found.approvals.asked <= 0:
+            continue
+        actor_label = label_for_actor(found.actor_kind, found.actor, agent_names)
+        top = sorted(found.subjects.items(), key=lambda item: (-item[1], item[0][0], item[0][1] or ""))
+        view = ActivityGroup(
+            actor_kind=found.actor_kind,
+            actor=found.actor,
+            actor_label=actor_label,
+            action_label=found.label,
+            action_types=sorted(found.types),
+            routine=routine,
+            count=found.count,
+            outcomes=found.outcomes,
+            approvals=found.approvals,
+            subjects=[ActivitySubject(service=s, operation=o) for (s, o), _ in top[:MAX_SUBJECTS]],
+            subjects_total=len(found.subjects),
+        )
+        result.append(((*_actor_rank(found, actor_label, order), found.actor, -found.count, found.label), view))
+    result.sort(key=lambda item: item[0])
+    return [view for _, view in result], routine_left_out
+
+
+def _actor_rank(found: _Group, actor_label: str, order: Mapping[str, int]) -> tuple:
+    """Registered agents in display order, then other agents, then AgentTel, then people
+    (the unnamed "Someone" last)."""
+    if found.actor_kind == "person":
+        return (3, found.actor == LEGACY_PERSON_AGENT_ID, actor_label.lower())
+    if found.actor in order:
+        return (0, order[found.actor], "")
+    if found.actor in SYSTEM_ACTOR_LABELS:
+        return (2, False, actor_label.lower())
+    return (1, False, actor_label.lower())

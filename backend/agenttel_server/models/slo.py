@@ -105,6 +105,17 @@ class SloProposal(BaseModel):
     met_pct: float | None = None  # share of past hours within the target; None without a full hour
     # A person set the target (PATCH): re-checks refresh the evidence but keep it.
     target_edited: bool = False
+    # Who last changed its status, and when: a person's username (accept, snooze,
+    # dismiss, restore), or AGENT_DECIDER when the agent did (the daily re-check
+    # bringing a snoozed proposal back). None until its status first changes.
+    decided_by: str | None = None
+    decided_at: datetime | None = None
+    # The SLO its accept created (accept, accept-all); None otherwise.
+    slo_id: str | None = None
+
+
+# decided_by on a proposal whose status the agent changed itself.
+AGENT_DECIDER = "agent"
 
 
 # ── T1: Composite SLO Models ──
