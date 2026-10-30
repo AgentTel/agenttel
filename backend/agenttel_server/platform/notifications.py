@@ -15,7 +15,7 @@ from agenttel_server.models.notification import (
     NotificationChannel,
     NotificationRecord,
 )
-from agenttel_server.platform.channel_secrets import mask_config, shown_host
+from agenttel_server.platform.channel_secrets import mask_config, readable_config, shown_host
 from agenttel_server.platform.dispatchers.base import DeliveryOutcome
 from agenttel_server.platform.dispatchers.email import EmailDispatcher
 from agenttel_server.platform.dispatchers.slack import SlackDispatcher
@@ -195,7 +195,7 @@ def _shown_host(url: Any) -> str | None:
 
 def _target_name(channel: NotificationChannel) -> str:
     """Where a channel sends, as config_display shows it: the Slack channel or recipient in clear, else the host."""
-    config = channel.config
+    config = readable_config(channel.config, channel.channel_type)
     if channel.channel_type == "slack":
         return _shown_recipient(channel) or _shown_host(config.get("webhook_url")) or "Slack"
     if channel.channel_type == "email":

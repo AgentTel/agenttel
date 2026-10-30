@@ -164,9 +164,10 @@ async def get_channel(channel_id: str) -> dict:
     "webhook's url, Slack's webhook_url, email's smtp_host or smtp_port, where a missing or "
     "null one means localhost:587, or turning email's use_tls off) is a 422 "
     "``destination_changed``: send the full values. A Host or other routing header is a 422 "
-    "``invalid_headers``; a key that isn't a plain field name, or a config over 64 KB, 1000 "
-    "values or 16 levels, a 422 ``invalid_config``. The 422 body is "
-    "``{data: null, error: {code, message, field}, detail}``.",
+    "``invalid_headers``; a key that isn't a plain field name, a config over 64 KB, 1000 "
+    "values or 16 levels, or a Slack config with both url and webhook_url, a 422 "
+    "``invalid_config``. On a Slack channel, url is webhook_url when that isn't sent too. The "
+    "422 body is ``{data: null, error: {code, message, field}, detail}``.",
 )
 async def update_channel(channel_id: str, body: UpdateChannelBody) -> dict:
     channel = await storage.get_channel(channel_id)

@@ -7,6 +7,7 @@ import logging
 import httpx
 
 from agenttel_server.models.notification import NotificationChannel
+from agenttel_server.platform.channel_secrets import readable_config
 from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOutcome
 
 logger = logging.getLogger(__name__)
@@ -31,7 +32,8 @@ class SlackDispatcher(BaseDispatcher):
         subject: str,
         body: str,
     ) -> DeliveryOutcome:
-        webhook_url = channel.config.get("webhook_url")
+        # Only webhook_url: a Slack channel saved with url (as Settings did) reads it as webhook_url.
+        webhook_url = readable_config(channel.config, "slack").get("webhook_url")
         if not webhook_url:
             logger.error(
                 "Slack channel %s missing 'webhook_url' in config", channel.id

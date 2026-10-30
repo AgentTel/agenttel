@@ -20,6 +20,10 @@ A header that picks where the request lands (``Host``, ``X-Forwarded-Host``,
 
 A config holds at most 64 KB, 1000 values and 16 levels.
 
+A Slack channel sends to ``webhook_url``. A ``url`` without one (what Settings
+saves) is read and saved as ``webhook_url``; a config with both is refused, and
+one saved before that rule sends to ``webhook_url`` and ignores ``url``.
+
 An edit (``apply_config_edit``) can send a mask back exactly as it was shown,
 at the same place, to keep the stored secret: the form never had the real
 value. A mask is never restored anywhere else, never where the edit would show
@@ -34,10 +38,13 @@ from __future__ import annotations
 import contextlib
 import ipaddress
 import json
+import logging
 import re
 from collections.abc import Iterator
 from typing import Any
 from urllib.parse import urlsplit
+
+logger = logging.getLogger(__name__)
 
 MASK = "…"
 
@@ -480,13 +487,62 @@ def _check_field_names(value: Any, path: Path) -> None:
             _check_field_names(item, (*path, i))
 
 
-def normalize_config(config: dict[str, Any]) -> dict[str, Any]:
-    """``config`` with every headers key as a map, and only plain field names. Used on every write.
+_SLACK_URL = "url"
+_SLACK_WEBHOOK_URL = "webhook_url"
+_BOTH_SLACK_URLS = (
+    f"{_SLACK_URL}: a Slack channel sends only to {_SLACK_WEBHOOK_URL}; "
+    f"give the webhook URL once, as {_SLACK_WEBHOOK_URL}"
+)
+_warned: set[str] = set()  # what was logged already, so a message read on every request is logged once
 
-    Raises ``InvalidHeadersError`` for headers that can't be read or that pick
-    where the request lands, and ``ChannelConfigError`` for another key.
+
+def _warn_once(what: str, message: str) -> None:
+    if what not in _warned:
+        _warned.add(what)
+        logger.warning(message)
+
+
+def _given(value: Any) -> bool:
+    return value is not None and value != ""
+
+
+def _slack_webhook_url(config: dict[str, Any], channel_type: str | None, *, saved: bool) -> dict[str, Any]:
+    """A Slack config with its ``url`` as ``webhook_url``, the one key the Slack dispatcher reads.
+
+    Settings saved a Slack channel's webhook as ``url``, so it never delivered.
+    A ``url`` with no ``webhook_url`` (missing, null or empty) is renamed, in
+    its place; a ``url`` that is null or empty beside a ``webhook_url`` is
+    dropped. Both given is a ``ChannelConfigError`` (``invalid_config``) on a
+    write; reading a config ``saved`` before that rule keeps ``webhook_url``,
+    ignores ``url`` and logs it once.
+    """
+    if channel_type != "slack" or _SLACK_URL not in config:
+        return config
+    url_given, webhook_url_given = _given(config[_SLACK_URL]), _given(config.get(_SLACK_WEBHOOK_URL))
+    if url_given and webhook_url_given and not saved:
+        raise ChannelConfigError(_SLACK_URL, _BOTH_SLACK_URLS)
+    if webhook_url_given:
+        if url_given:
+            _warn_once("slack-url", (
+                "A Slack channel has both webhook_url and url saved: it sends to webhook_url and "
+                "ignores url. Saving the channel again removes url."
+            ))
+        return {key: value for key, value in config.items() if key != _SLACK_URL}
+    return {
+        (_SLACK_WEBHOOK_URL if key == _SLACK_URL else key): value
+        for key, value in config.items() if key != _SLACK_WEBHOOK_URL
+    }
+
+
+def normalize_config(config: dict[str, Any], channel_type: str | None = None) -> dict[str, Any]:
+    """``config`` as it is saved: only plain field names, every headers key as a map, Slack's ``url`` as ``webhook_url``.
+
+    Used on every write. Raises ``InvalidHeadersError`` for headers that can't
+    be read or that pick where the request lands, and ``ChannelConfigError``
+    for another key or a Slack config with both ``url`` and ``webhook_url``.
     """
     _check_field_names(config, ())
+    config = _slack_webhook_url(config, channel_type, saved=False)
     return {
         key: normalize_headers(value, key) if is_headers_key(key) else value
         for key, value in config.items()
@@ -494,17 +550,17 @@ def normalize_config(config: dict[str, Any]) -> dict[str, Any]:
 
 
 def new_config(config: dict[str, Any], channel_type: str | None = None) -> dict[str, Any]:
-    """A new channel's config to save: headers as maps, and no mask in place of a value.
+    """A new channel's config to save: as ``normalize_config`` saves it, and no mask in place of a value.
 
     A config copied from another channel's ``config_display`` holds masks, not
     secrets: raises ``MaskedSecretError`` for the first text shaped like a mask,
     or ending in one where config_display would mask it (``_is_mask_at``);
     ``InvalidHeadersError`` for headers that can't be read; and
-    ``ChannelConfigError`` for a config too large or a key that isn't a plain
-    field name.
+    ``ChannelConfigError`` for a config too large, a key that isn't a plain
+    field name, or a Slack config with both ``url`` and ``webhook_url``.
     """
     check_config_size(config)
-    config = normalize_config(config)
+    config = normalize_config(config, channel_type)
     view = _mask_values(config, channel_type)
     for path, leaf in _leaves(config, ()):
         if _is_mask_at(view, path, leaf):
@@ -512,14 +568,16 @@ def new_config(config: dict[str, Any], channel_type: str | None = None) -> dict[
     return config
 
 
-def _readable(config: dict[str, Any]) -> dict[str, Any]:
-    """A stored config with its headers as maps where they can be read; other shapes stay as stored.
+def readable_config(config: dict[str, Any], channel_type: str | None = None) -> dict[str, Any]:
+    """A stored config as it is shown, edited and sent.
 
-    Configs saved before headers had one form may hold other shapes. Those that
-    can't be read as headers are shown fully masked and never sent.
+    Headers are maps where they can be read; other shapes stay as stored.
+    Configs saved before headers had one form may hold other shapes, and those
+    that can't be read as headers are shown fully masked and never sent. A
+    Slack ``url`` is read as ``webhook_url``, and ignored beside one.
     """
     readable = {}
-    for key, value in config.items():
+    for key, value in _slack_webhook_url(config, channel_type, saved=True).items():
         readable[key] = value
         if is_headers_key(key):
             with contextlib.suppress(InvalidHeadersError):
@@ -574,7 +632,7 @@ def _hide_keys(value: Any, path: Path) -> Any:
 def _mask_values(config: dict[str, Any], channel_type: str | None = None) -> dict[str, Any]:
     """``mask_config`` with the stored keys kept: what an edit's masks are matched against, place by place."""
     shown: dict[str, Any] = {}
-    for key, value in _readable(config).items():
+    for key, value in readable_config(config, channel_type).items():
         if is_headers_key(key) and isinstance(value, dict) and _is_header_map(value):
             shown[key] = {
                 name: text if name.lower() in SAFE_HEADERS else mask_secret(text)
@@ -654,13 +712,17 @@ def apply_config_edit(
     TLS off, and a stored secret would go with it (``None``: every destination
     name counts); ``InvalidHeadersError`` for headers that can't be read or
     that pick where the request lands; ``ChannelConfigError`` for a config too
-    large (what is sent, or the result) or a key that isn't a plain field
-    name.
+    large (what is sent, or the result), a key that isn't a plain field name,
+    or a Slack config with both ``url`` and ``webhook_url``.
+
+    On a Slack channel, ``url`` is ``webhook_url`` when that isn't sent too, in
+    the stored config and in ``update`` (``{"url": null}`` removes the webhook).
     """
     check_config_size(update)
+    update = _slack_webhook_url(update, channel_type, saved=False)
     sent = {key: value for key, value in update.items() if not (partial and value is None)}
-    sent = normalize_config(sent)
-    current = _readable(stored)
+    sent = normalize_config(sent, channel_type)
+    current = readable_config(stored, channel_type)
     shown = _mask_values(current, channel_type)
 
     restored_at: list[Path] = []
