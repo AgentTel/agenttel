@@ -1482,6 +1482,8 @@ export interface AuthStatus {
   read_only_demo: boolean
   /** QUICKSTART_URL: where the demo's "run it yourself" link points; null when unset. */
   quickstart_url: string | null
+  /** The install's own tenant has yet to see a span. False in a read-only demo and when the server can't tell. */
+  first_run: boolean
 }
 
 // Team
