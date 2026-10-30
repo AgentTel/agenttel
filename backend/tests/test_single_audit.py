@@ -1,6 +1,7 @@
 """Each agent action is audited once (#198).
 
-    agent.run_cycle() ──▶ act()/execute() ──▶ audit entry (agents with audits_own_actions)
+    agent.run_cycle() ──▶ act()/execute() ──▶ audit entry (agents with audits_own_actions:
+                                                the SLO, Error Budget and custom agents)
     scheduler._record_actions() ──▶ audit entry only for agents that don't audit their own
 
 Before, the scheduler logged every action a cycle returned and the SLO and Error
@@ -116,3 +117,23 @@ async def test_an_action_the_agent_cant_carry_out_is_audited_once(audits_own):
 
     assert action.status == "failed"
     assert await _audited(agent.id) == Counter({("no_such_action", "impossible"): 1})
+
+
+async def test_a_custom_agent_alert_is_audited_once():
+    from agenttel_server.agents.custom.agent import CustomAgent
+
+    agent = CustomAgent({
+        "agent_id": f"custom-{uuid.uuid4().hex[:6]}",
+        "rules": [{"name": "errors", "metric": "error_rate", "condition": "gt", "threshold": 0.05}],
+    })
+    agent.config = AgentConfig(policy="auto-approve")
+    action = AgentAction(
+        id=str(uuid.uuid4()), agent_id=agent.id, action_type="custom_alert", description="errors high",
+        params={"rule_name": "errors", "service": "checkout", "operation": "POST /pay", "severity": "high"},
+    )
+
+    action = await agent.act(action)
+    await AgentScheduler._record_actions(agent, [action])
+
+    assert action.status == "executed"
+    assert await _audited(agent.id) == Counter({("custom_alert", "errors high"): 1})
