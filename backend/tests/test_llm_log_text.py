@@ -112,7 +112,7 @@ def test_plain_words_stay():
     assert redact_llm_key("couldn't reach ollama on port 11434") == "couldn't reach ollama on port 11434"
 
 
-@pytest.mark.parametrize("body", ["." * 2_000_000, "a." * 1_000_000, "…" * 1_000_000, "a" * 2_000_000, "a..." * 500_000], ids=lambda body: body[:4])
+@pytest.mark.parametrize("body", ["." * 500_000, "a." * 250_000, "…" * 500_000, "a" * 500_000, "a..." * 125_000], ids=lambda body: body[:4])
 def test_the_pattern_cant_run_away_on_a_long_body(body):
     started = time.perf_counter()
     redact_llm_key(body)

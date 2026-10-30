@@ -295,15 +295,19 @@ class LLMKillswitch:
                 self._first_failed_at = _as_datetime(row[4])
                 self._probing = False
 
-                if self._disabled and (self._reason_code is None or self._reason not in _SENTENCES):
+                raw_text_kept = not self._disabled and bool(self._reason)  # nothing shows it, but it stays in Postgres
+                if not self._disabled:
+                    self._reason = ""
+                if raw_text_kept or (self._disabled and (self._reason_code is None or self._reason not in _SENTENCES)):
                     # Saved before reason codes, or by a caller that passed raw text: the
                     # reason column may hold the provider's error. Keep only a plain sentence.
-                    from agenttel_server.platform.llm.resilience import classify_llm_error
+                    if self._disabled:
+                        if self._reason_code is None:
+                            from agenttel_server.platform.llm.resilience import classify_llm_error
 
-                    if self._reason_code is None:
-                        self._reason_code, self._reason = classify_llm_error(RuntimeError(self._reason))
-                    self._reason_code, self._reason = _plain_reason(self._reason_code, self._reason)
-                    self._first_failed_at = self._first_failed_at or self._disabled_at
+                            self._reason_code, self._reason = classify_llm_error(RuntimeError(self._reason))
+                        self._reason_code, self._reason = _plain_reason(self._reason_code, self._reason)
+                        self._first_failed_at = self._first_failed_at or self._disabled_at
                     # And write it back: that text can echo the API key, and shouldn't stay in Postgres.
                     try:
                         await self._persist_to_db()

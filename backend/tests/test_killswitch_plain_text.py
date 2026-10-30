@@ -176,6 +176,20 @@ async def test_a_row_saved_with_raw_text_is_rewritten_whatever_its_code(code):
         await LLMKillswitch()._persist_to_db()
 
 
+async def test_a_row_thats_not_disabled_doesnt_keep_raw_text():
+    db = storage.db
+    await db.execute(
+        "UPDATE llm_killswitch SET disabled=false, reason=$1, reason_code=NULL, disabled_at=NULL, first_failed_at=NULL WHERE id=1",
+        (RAW,),
+    )
+    await db.commit()
+    ks = LLMKillswitch()
+    await ks.load_from_db(db)
+    assert ks.reason == ""
+    row = await (await db.execute("SELECT reason FROM llm_killswitch WHERE id=1")).fetchone()
+    assert row[0] == ""
+
+
 def test_the_error_a_gated_call_raises_is_plain():
     ks = LLMKillswitch()
     ks.trip("quota", RAW)
