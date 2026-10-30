@@ -467,6 +467,44 @@ describe('Error Budget agent page: the verdict, exactly', () => {
     expect(await answer()).toHaveTextContent('Safe to deploy all 2 services')
   })
 
+  it('names the tightest service when all are safe, not the first by name', async () => {
+    setup({
+      eb: ebInsights({
+        service_budgets: [
+          budget({ service: 'accounts', min_budget_remaining: 90 }),
+          budget({ service: 'checkout', min_budget_remaining: 40 }),
+          budget({ service: 'storefront', min_budget_remaining: 70 }),
+        ],
+      }),
+      slos: [
+        slo({ id: 'slo-a', service_name: 'accounts', budget_remaining: 0.9 }),
+        slo({ id: 'slo-c', service_name: 'checkout', budget_remaining: 0.4 }),
+        slo({ id: 'slo-s', service_name: 'storefront', budget_remaining: 0.7 }),
+      ],
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    expect(verdict).toHaveTextContent('Safe to deploy all 3 services')
+    expect(verdict).toHaveTextContent('tightest is checkout: 40.0% of budget left')
+  })
+
+  it('answers for the service with the least left when several share the worst zone', async () => {
+    setup({
+      eb: ebInsights({
+        service_budgets: [
+          budget({ service: 'accounts', zone: 'orange', min_budget_remaining: 20 }),
+          budget({ service: 'storefront', zone: 'orange', min_budget_remaining: 12 }),
+        ],
+      }),
+      slos: [
+        slo({ id: 'slo-a', service_name: 'accounts', budget_remaining: 0.2 }),
+        slo({ id: 'slo-s', service_name: 'storefront', budget_remaining: 0.12 }),
+      ],
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    expect(await answer()).toHaveTextContent('Deploy fixes only to storefront')
+  })
+
   it('says it could not load, rather than showing empty budgets, when the SLOs fail', async () => {
     const calls = setup()
     calls.slos.mockRejectedValue(new Error('down'))

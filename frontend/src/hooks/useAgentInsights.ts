@@ -10,12 +10,12 @@ export function useAgentInsights(agentId: string) {
   })
 }
 
-export function useErrorBudgetAgentInsights(agentId: string) {
+export function useErrorBudgetAgentInsights(agentId: string, options?: { refetchInterval?: number }) {
   return useQuery({
     queryKey: ['agent-insights', 'error-budget', agentId],
     queryFn: () => api.getErrorBudgetAgentInsights(agentId),
     enabled: !!agentId,
-    refetchInterval: 15_000,
+    refetchInterval: options?.refetchInterval ?? 15_000,
   })
 }
 
