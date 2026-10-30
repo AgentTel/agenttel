@@ -196,11 +196,27 @@ class CustomAgent(BaseAgent):
 
         # Internal state
         self.memory = AgentMemory(agent_id)
-        self._last_fired: dict[str, datetime] = {}  # rule_key -> last fire time
-        self._fire_counts: dict[str, int] = {}       # rule_key -> total fire count
-        self._false_positives: dict[str, int] = {}   # rule_key -> FP count
+        # Per tenant: one agent object serves them all, and a firing in one is nothing to another.
+        self._last_fired_by_tenant: dict[str, dict[str, datetime]] = {}
+        self._fire_counts_by_tenant: dict[str, dict[str, int]] = {}
+        self._false_positives_by_tenant: dict[str, dict[str, int]] = {}
 
         coordinator.register_handler(self.id, self.handle_message)
+
+    @property
+    def _last_fired(self) -> dict[str, datetime]:
+        """The current tenant's: rule_key -> last fire time."""
+        return self._last_fired_by_tenant.setdefault(self._get_tenant_id(), {})
+
+    @property
+    def _fire_counts(self) -> dict[str, int]:
+        """The current tenant's: rule_key -> total fire count."""
+        return self._fire_counts_by_tenant.setdefault(self._get_tenant_id(), {})
+
+    @property
+    def _false_positives(self) -> dict[str, int]:
+        """The current tenant's: rule_key -> FP count."""
+        return self._false_positives_by_tenant.setdefault(self._get_tenant_id(), {})
 
     # ----- config helpers ---------------------------------------------------
 
