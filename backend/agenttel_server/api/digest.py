@@ -10,11 +10,13 @@ import logging
 from datetime import datetime, timedelta, timezone
 from html import escape
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from pydantic import BaseModel, Field
 
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.api.response_models import DigestPreviewResponse, DigestSendResponse
+from agenttel_server.auth.dependencies import require_role
+from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.core.health import health_scorer
 from agenttel_server.data.storage import storage
 
@@ -146,9 +148,13 @@ async def _build_digest_content() -> dict:
     response_model=DigestSendResponse,
     summary="Send weekly digest",
     description="Trigger delivery of the weekly reliability digest to specified recipients. "
-    "If no recipients are provided, the digest is generated but not delivered.",
+    "If no recipients are provided, the digest is generated but not delivered. "
+    "``recipients_count`` counts the recipients it was delivered to. Admins only: it mails "
+    "the addresses given through the channels the admin set up.",
 )
-async def send_digest(body: DigestSendBody | None = None) -> dict:
+async def send_digest(
+    body: DigestSendBody | None = None, _user: UserResponse = Depends(require_role(Role.ADMIN)),
+) -> dict:
     recipients = body.recipients if body and body.recipients else []
     content = await _build_digest_content()
 
@@ -159,13 +165,14 @@ async def send_digest(body: DigestSendBody | None = None) -> dict:
             from agenttel_server.core.notifications import notification_service
 
             for recipient in recipients:
-                await notification_service.send(
+                record = await notification_service.send(
                     channel_type="email",
                     recipient=recipient,
                     subject=content["subject"],
                     body=content["body_text"],
                 )
-                delivered_count += 1
+                if record.status == "sent":
+                    delivered_count += 1
         except Exception:
             logger.warning("Failed to deliver digest to some recipients", exc_info=True)
 
