@@ -8,7 +8,7 @@
 
 Written with every entry. Rows from before these columns existed get the same
 facts from the same function: once, from the storage bootstrap (only rows still
-NULL), and on read until then.
+NULL), and on read until then. Their "skipped" meant a duplicate (unfilled_row_status).
 
 Writers give ``person=`` for a person's own action, and may give service,
 operation, outcome_detail and approved_by outright; anything they leave out is
@@ -22,6 +22,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 
+from agenttel_server.models.agent import RECORDED_ONLY_STATUS
 from agenttel_server.models.audit import ActorKind, AuditOutcome
 
 # The agent_id the API wrote for a person's own actions before it recorded who.
@@ -118,6 +119,17 @@ def audit_facts(
         outcome_detail=outcome_detail,
         approved_by=approved_by,
     )
+
+
+def unfilled_row_status(status: str) -> str:
+    """The status to derive an old row's facts from, for a row whose facts are still NULL.
+
+    Every row written since these columns exist has its facts, so a row without them
+    predates record-only: "skipped" on it can only be what a duplicate of an open incident
+    used to say, so it reads "Duplicate", never "Would have …". The row's status stays as
+    it was written.
+    """
+    return "duplicate" if status.strip().lower() == RECORDED_ONLY_STATUS else status
 
 
 def outcome_of(status: str, output_data: Mapping[str, object]) -> AuditOutcome:
