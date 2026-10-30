@@ -131,10 +131,12 @@ _MASK_TOKEN = re.compile(r"""(?:^|(?<=[\s/=:"'<(\[{,;_-]))…[^\W_]{0,4}(?![^\W_
 # starting or ending with - (punycode ``xn--`` labels are fine).
 _DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 _MAX_DNS_NAME = 253
-# The last label of a host that is shown: shaped like a top-level domain, 2 to 63
-# ASCII letters, or punycode (``xn--p1ai``). A label with a digit in it, or a
-# host of one label, may be the secret itself.
-_TLD = re.compile(r"[a-z]{2,63}|xn--[a-z0-9-]{1,59}")
+# The last label of a host that is shown: a top-level domain on this list, or
+# punycode (``xn--p1ai``). Deny by default: a letters-only label that isn't a
+# known TLD (``api.example.com.zqkvxmwplrt``), a label with a digit in it, or a
+# host of one label may be the secret itself, so the host shows nothing.
+_PUNYCODE_TLD = re.compile(r"xn--[a-z0-9-]{1,59}")
+_SHOWN_TLDS = frozenset(["com", "net", "org", "io", "dev", "ai", "app", "co", "me", "info", "biz", "xyz", "cloud", "tech", "run", "sh", "so", "to", "gg", "tv", "cc", "fm", "ly", "site", "online", "store", "shop", "live", "page", "tools", "services", "systems", "network", "digital", "host", "space", "website", "team", "works", "today", "zone", "link", "click", "one", "top", "world", "global", "group", "inc", "ltd", "company", "solutions", "software", "studio", "email", "chat", "aws", "gov", "edu", "mil", "int", "us", "uk", "eu", "de", "fr", "nl", "be", "ch", "at", "se", "no", "dk", "fi", "es", "it", "pt", "pl", "cz", "ie", "in", "jp", "cn", "kr", "au", "nz", "ca", "br", "mx", "ar", "za", "sg", "hk", "tw", "il", "tr", "ru", "ua", "ro", "gr", "hu", "bg", "hr", "sk", "si", "lt", "lv", "ee", "lu", "is", "example", "test", "invalid", "local", "internal", "lan", "home", "corp"])
 # Python's URL parser deletes these anywhere in a URL before it reads the host,
 # so the host it reads isn't the text that was saved.
 _DELETED_BY_URLSPLIT = frozenset("\t\r\n")
@@ -273,14 +275,14 @@ def _has_space(text: str) -> bool:
 
 def _is_dns_name(host: str) -> bool:
     """``hooks.slack.com``, ``xn--bcher-kva.example``: dot-separated DNS labels (one trailing dot allowed),
-    at least two, the last shaped like a top-level domain (``_TLD``)."""
+    at least two, the last a known top-level domain (``_SHOWN_TLDS``) or punycode."""
     name = host[:-1] if host.endswith(".") else host
     labels = name.split(".")
     return (
         0 < len(name) <= _MAX_DNS_NAME
         and len(labels) >= 2
         and all(_DNS_LABEL.fullmatch(label) is not None for label in labels)
-        and _TLD.fullmatch(labels[-1]) is not None
+        and (labels[-1] in _SHOWN_TLDS or _PUNYCODE_TLD.fullmatch(labels[-1]) is not None)
     )
 
 
@@ -300,10 +302,11 @@ def shown_host(value: object) -> str | None:
 
     Only a host that can't be a secret is shown: a plain IP address (no scope
     id), ``localhost``, or a DNS name of at least two labels (letters, digits
-    and ``-``) whose last label is shaped like a top-level domain (2 to 63
-    letters, or punycode). None for text that isn't an http(s) URL, and for any
-    other host (``example.com;token=…``, ``a.example\\x``, ``api.example.com.9f8e…``,
-    a single label such as ``zqkvxmwplrt``, an IPv6 address with a scope id),
+    and ``-``) whose last label is a known top-level domain (``_SHOWN_TLDS``) or
+    punycode. None for text that isn't an http(s) URL, and for any other host
+    (``example.com;token=…``, ``a.example\\x``, ``api.example.com.9f8e…``,
+    ``api.example.com.zqkvxmwplrt``, a single label such as ``zqkvxmwplrt``, an
+    IPv6 address with a scope id),
     since what follows the host's last dot may be the secret itself. None too
     for a URL holding a tab or line break (Python's parser deletes them, so the
     host it reads isn't the saved text) or a host with anything but ASCII in it
@@ -362,17 +365,35 @@ def holds_mask(value: object) -> bool:
 
     That is ``…`` starting a token (at the start, or after whitespace or one of
     ``/ = : " ' < ( [ { , ; _ -``), then at most 4 letters or digits, then the
-    end or anything but a letter or digit. Unicode format characters (a
-    zero-width space, a byte-order mark) are dropped first, so they can't hide
-    the end of a mask. Checked only where config_display masks the value. Text
+    end or anything but a letter or digit. Characters Unicode marks as default
+    ignorable (a zero-width space, a byte-order mark, a Hangul filler, a
+    variation selector) are dropped first, so they can't hide either end of a
+    mask. Checked only where config_display masks the value. Text
     with ``…`` straight after a letter or digit (``Pages on-call…``,
     ``Alerts…``, ``wait… then page``) is a value, and so is ``…`` followed by
     5 or more letters or digits (``…abcde``).
     """
     if not isinstance(value, str):
         return False
-    text = "".join(c for c in value if unicodedata.category(c) != "Cf")
+    text = "".join(c for c in value if not _is_default_ignorable(c))
     return _MASK_TOKEN.search(text) is not None
+
+
+# Unicode's Default_Ignorable_Code_Point ranges that aren't format characters (Cf):
+# combining grapheme joiner, Hangul fillers, Khmer vowel inherents, Mongolian and
+# other variation selectors, and the unassigned ignorables.
+_IGNORABLE_RANGES = (
+    (0x034F, 0x034F), (0x115F, 0x1160), (0x17B4, 0x17B5), (0x180B, 0x180F),
+    (0x2060, 0x206F), (0x3164, 0x3164), (0xFE00, 0xFE0F), (0xFFA0, 0xFFA0),
+    (0xFFF0, 0xFFF8), (0xE0000, 0xE0FFF),
+)
+
+
+def _is_default_ignorable(c: str) -> bool:
+    if unicodedata.category(c) == "Cf":
+        return True
+    code = ord(c)
+    return any(low <= code <= high for low, high in _IGNORABLE_RANGES)
 
 
 def uses_tls(config: dict[str, Any]) -> bool:
