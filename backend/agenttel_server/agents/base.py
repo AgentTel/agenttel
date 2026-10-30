@@ -218,23 +218,15 @@ class BaseAgent(ABC):
         )
 
     def _get_tenant_id(self) -> str:
-        """Return the tenant_id this agent should operate under.
+        """Return the tenant_id this agent should operate under: the one in context, always.
 
-        Priority: config.params['tenant_id'] > current ContextVar > DEFAULT_TENANT_ID.
         The scheduler sets the ContextVar before calling run_cycle() so that
-        agents process each active tenant in turn.
+        agents process each active tenant in turn. Nothing in a tenant's settings
+        can name another tenant.
         """
-        if hasattr(self, "config") and self.config.params:
-            tid = self.config.params.get("tenant_id")
-            if tid:
-                return str(tid)
-        # Respect tenant context already set by scheduler
-        from agenttel_server.platform.context import DEFAULT_TENANT_ID, get_tenant_id
+        from agenttel_server.platform.context import get_tenant_id
 
-        current = get_tenant_id()
-        if current and current != DEFAULT_TENANT_ID:
-            return current
-        return DEFAULT_TENANT_ID
+        return get_tenant_id()
 
     async def run_cycle(self) -> list[AgentAction]:
         """Execute one observe → reason → decide → act cycle.
