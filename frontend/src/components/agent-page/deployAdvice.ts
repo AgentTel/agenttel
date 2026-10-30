@@ -1,0 +1,92 @@
+import type { ErrorBudgetServiceStatus, SloInfo } from '@/api/client'
+import { formatBudgetLeft, formatBurn, formatHours } from '@/lib/format'
+import type { VerdictTone } from './Verdict'
+
+/**
+ * "Can I deploy?": one rule, from the Error Budget agent's zones, for its page and
+ * its card on Home. The zone comes from the API; nothing here judges a budget.
+ */
+export type Zone = ErrorBudgetServiceStatus['zone']
+
+/** The agent's zone for a service, said as deploy advice: safe, with care, fixes only, hold (DS6: nuance in the verb). */
+const ADVICE: Record<Zone, { tone: VerdictTone; say: (service: string) => string }> = {
+  green: { tone: 'ok', say: s => `Safe to deploy ${s}` },
+  yellow: { tone: 'warn', say: s => `Deploy ${s} with care` },
+  orange: { tone: 'warn', say: s => `Deploy fixes only to ${s}` },
+  red: { tone: 'bad', say: s => `Hold deploys to ${s}` },
+}
+
+const ZONE_RANK: Record<Zone, number> = { green: 0, yellow: 1, orange: 2, red: 3 }
+
+export function zoneOf(s: ErrorBudgetServiceStatus): Zone {
+  return s.is_frozen ? 'red' : s.zone
+}
+
+/** Services the agent has judged, the one that needs care first. */
+export function worstFirst(budgets: ErrorBudgetServiceStatus[]): ErrorBudgetServiceStatus[] {
+  return [...budgets].sort((a, b) => ZONE_RANK[zoneOf(b)] - ZONE_RANK[zoneOf(a)] || a.service.localeCompare(b.service))
+}
+
+/** What sets a service's budget, as the agent counts it: measured, not warming up. */
+function counts(slo: SloInfo) {
+  return slo.budget_status !== 'no_data' && slo.budget_status !== 'warming_up' && !slo.budget_warming_up && slo.budget_remaining != null
+}
+
+/** A service's budget is its tightest SLO's: the one with the least left, of those that count. */
+export function tightest(slos: SloInfo[], service: string) {
+  return slos.filter(s => s.service_name === service && counts(s)).sort((a, b) => (a.budget_remaining ?? 1) - (b.budget_remaining ?? 1))[0]
+}
+
+/**
+ * When the budget runs out, from the API's exhaustion hours: "won't run out this
+ * window", "runs out in about 10 h at this burn", "budget spent". Latency SLOs have
+ * no exhaustion hours: their budget is the p99 against the target.
+ */
+function runsOut(slo: SloInfo | undefined): string | null {
+  if (!slo) return null
+  if ((slo.budget_remaining ?? 1) <= 0 || slo.budget_status_reason === 'budget_spent') return 'budget spent'
+  if (slo.slo_type !== 'availability') {
+    if (slo.burn_rate == null) return null
+    return `p99 at ${formatBurn(slo.burn_rate)} its target · last hour`
+  }
+  const hours = slo.budget_exhaustion_hours
+  if (hours == null) return "isn't burning"
+  if (hours > slo.window_days * 24) return "won't run out this window"
+  return `runs out in about ${formatHours(hours)} at this burn`
+}
+
+export interface DeployAnswer {
+  tone: VerdictTone
+  /** "Safe to deploy checkout", "Hold deploys to checkout", "Safe to deploy all 3 services". */
+  headline: string
+  /** Every service judged is safe. */
+  allSafe: boolean
+  /** The service that sets the answer. */
+  worst: ErrorBudgetServiceStatus
+  /** Its tightest SLO, when the SLO list has it. */
+  slo: SloInfo | undefined
+  /** "76.3% of budget left", then when it runs out. */
+  facts: string[]
+}
+
+/**
+ * The answer, from services worst first (`worstFirst`); null when the agent has judged
+ * none, as while every budget warms up: no budget, no verdict (A3).
+ */
+export function deployAnswer(budgets: ErrorBudgetServiceStatus[], slos: SloInfo[]): DeployAnswer | null {
+  const worst = budgets[0]
+  if (!worst) return null
+  const zone = zoneOf(worst)
+  const allSafe = budgets.every(b => zoneOf(b) === 'green')
+  const slo = tightest(slos, worst.service)
+  // The same number as the service's budget cell: its tightest SLO's, formatted the same way
+  const left = slo ? formatBudgetLeft(slo.budget_remaining) : formatBudgetLeft(worst.min_budget_remaining / 100)
+  return {
+    tone: ADVICE[zone].tone,
+    headline: allSafe && budgets.length > 1 ? `Safe to deploy all ${budgets.length} services` : ADVICE[zone].say(worst.service),
+    allSafe,
+    worst,
+    slo,
+    facts: [`${left} of budget left`, runsOut(slo)].filter((f): f is string => !!f),
+  }
+}
