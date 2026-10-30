@@ -2,6 +2,7 @@
 
     agent tool ──► execute_or_propose(action_type, ...)   (with the agent's saved policy)
                      ├─ PolicyEngine says auto-approve ──► run handler ──► audit log
+                     ├─ the policy can't be read ──► PolicyUnreadable: the tool call fails, nobody asked
                      ├─ record-only ──► one audit row, outcome skipped; nothing runs, nobody asked
                      └─ otherwise ──► ApprovalRequest holding the action (platform/approval.py)
                                         ├─ approved (Approvals page or approve_and_execute)
@@ -30,6 +31,14 @@ logger = logging.getLogger(__name__)
 ActionHandler = Callable[[dict, ToolCallContext, str], Awaitable[dict]]
 
 _HANDLERS: dict[str, ActionHandler] = {}
+
+
+class PolicyUnreadable(RuntimeError):
+    """The agent's saved policy couldn't be read. It may be record-only, where nobody is asked and
+    nothing runs, so the gate neither asks nor runs: the tool call fails and its answer says why."""
+
+    def __init__(self, agent_id: str) -> None:
+        super().__init__(f"The policy of {agent_id} couldn't be read, so nothing was done and nobody was asked")
 
 
 class ActionProposal(BaseModel):
@@ -97,6 +106,8 @@ async def execute_or_propose(
     - executed=False, recorded_only=True, message=... when the agent's policy is
       record-only: one audit row (outcome skipped), no handler, no approval request
     - executed=False, proposal={ActionProposal} for approval-required actions
+
+    Raises PolicyUnreadable when the agent's policy can't be read.
     """
     from agenttel_server.models.agent import AgentPolicy
     from agenttel_server.platform.policy import (
@@ -104,6 +115,7 @@ async def execute_or_propose(
         PolicyDecision,
         agent_policy,
         policy_engine,
+        records_only,
     )
 
     action_id = str(uuid4())
@@ -117,18 +129,28 @@ async def execute_or_propose(
         params=params,
     )
 
+    try:
+        policy = await agent_policy(agent_id)
+    except Exception as exc:
+        logger.warning("Couldn't read the policy of %s for %s", agent_id, action_type, exc_info=True)
+        raise PolicyUnreadable(agent_id) from exc
+
     # Check policy
     try:
         evaluation = policy_engine.evaluate_full(
             action,
-            agent_default=await agent_policy(agent_id),
+            agent_default=policy,
             context={"risk_level": risk_level, "service": service},
         )
         decision = evaluation.decision
     except Exception:
-        # If PolicyEngine fails, default to require-approval for safety
+        # If PolicyEngine fails, default to require-approval for safety. Under record-only nobody
+        # is asked, whatever else fails.
         logger.warning("Policy check failed for %s; asking for approval", action_type, exc_info=True)
-        decision = AgentPolicy.REQUIRE_APPROVAL.value
+        decision = (
+            PolicyDecision.RECORD_ONLY.value if records_only(action_type, policy, agent_id)
+            else AgentPolicy.REQUIRE_APPROVAL.value
+        )
 
     if decision == PolicyDecision.RECORD_ONLY.value:
         await record_action_only(action_id, action_type, agent_id, params, description, service)
