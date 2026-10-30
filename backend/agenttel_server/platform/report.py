@@ -255,8 +255,12 @@ async def _slo_row(
         ratio = error_ratio(counts)
         has_requests = ratio is not None
 
-    # History start, as the status bar has it (service_summary._history_start).
+    # History start, as the status bar has it (service_summary._history_start), or later
+    # when the SLO's own traffic began later, as its budget has it.
     history_start = _history_start(service or Service(name=slo.service_name))
+    if saved is not None and saved.warming_up_until is not None:
+        own_start = to_utc(saved.warming_up_until) - WARMUP
+        history_start = max(history_start, own_start) if history_start is not None else own_start
     warm_until = history_start + WARMUP if history_start is not None else None
 
     result: SloResult
@@ -326,7 +330,9 @@ async def _slo_row(
         warming_up_until=saved.warming_up_until if saved is not None else None,
         quiet_since=_quiet_since(last_seen, now),
         days=days,
-        note=_note(
+        # A row that reads warming_up mustn't read as nothing wrong while an alert fires.
+        note=ReportNote(code="alert_firing", at=None) if result == "warming_up" and has_budget and saved.firing_alert
+        else _note(
             slo, time_range, has_requests=has_requests, first_seen=first_seen, last_seen=last_seen,
             last_hour=last_hour, edits=edits,
         ),

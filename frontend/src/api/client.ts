@@ -756,11 +756,11 @@ export interface AgentAction {
   tenant_id: string | null
 }
 
-/** A service's status: the worst of its SLOs' (breached > at_risk > healthy > warming_up > no_data), or no_slo. */
-export type ServiceStatus = 'breached' | 'at_risk' | 'healthy' | 'warming_up' | 'no_data' | 'no_slo'
+/** A service's status: the worst of its SLOs' (breached > at_risk > stale > healthy > warming_up > no_data), or no_slo. */
+export type ServiceStatus = 'breached' | 'at_risk' | 'stale' | 'healthy' | 'warming_up' | 'no_data' | 'no_slo'
 
 /** An SLO's status, as counted in ServiceInfo.slo_counts. */
-export type SloStatus = 'breached' | 'at_risk' | 'healthy' | 'warming_up' | 'no_data'
+export type SloStatus = 'breached' | 'at_risk' | 'stale' | 'healthy' | 'warming_up' | 'no_data'
 
 /** The app-wide range as useTimeRange() gives it: the params, not resolved instants. */
 export type TimeRangeParams = Pick<SummaryRange, 'from' | 'to'>
@@ -885,6 +885,8 @@ export interface SloInfo {
   budget_warming_up?: boolean
   /** When warming up ends: zones, warnings and freezes start then. */
   budget_warming_up_until?: string | null
+  /** Set while the last measurement failed, from when: the figures are as of budget_computed_at. */
+  budget_stale_since?: string | null
   /** One status for every screen, served by the API. */
   budget_status?: SloStatusCode
   budget_status_reason?: SloStatusReason | null
@@ -896,10 +898,10 @@ export interface SloInfo {
   budget_exhaustion_hours?: number | null
 }
 
-/** healthy; at_risk: a burn alert firing or under 20% of the budget left; breached: the budget is spent. */
-export type SloStatusCode = 'healthy' | 'at_risk' | 'breached' | 'warming_up' | 'no_data'
+/** healthy; at_risk: a burn alert firing or under 20% of the budget left; breached: the budget is spent; stale: its last measurement failed, and it last read healthy or warming up. */
+export type SloStatusCode = 'healthy' | 'at_risk' | 'breached' | 'stale' | 'warming_up' | 'no_data'
 export type SloStatusReason =
-  | 'within_target' | 'alert_firing' | 'low_budget' | 'budget_spent' | 'warming_up' | 'no_requests'
+  | 'within_target' | 'alert_firing' | 'low_budget' | 'budget_spent' | 'warming_up' | 'no_requests' | 'not_measured'
 
 export interface FiringBurnAlert {
   severity: string
@@ -909,6 +911,8 @@ export interface FiringBurnAlert {
   long_burn_rate: number
   short_burn_rate: number
   projected_exhaustion_hours?: number | null
+  /** False when the fastest row fired on a real outage before its long window was fully held. */
+  covered?: boolean
 }
 
 export interface SloListPaginationMeta {
@@ -919,11 +923,13 @@ export interface SloListPaginationMeta {
 }
 
 export interface SloListSummary {
-  /** Counts by status: healthy + at_risk + breached + warming_up + no_data = the filtered total. */
+  /** Counts by status: healthy + at_risk + breached + stale + warming_up + no_data = the filtered total. */
   healthy: number
   at_risk?: number
   breached?: number
   warming_up?: number
+  /** Their last measurement failed, and they last read healthy or warming up. */
+  stale?: number
   /** No budget measured, or no requests in the window. */
   no_data: number
   /** Old: SLOs with burn_rate > 1. Kept for one release. */
@@ -976,10 +982,16 @@ export interface SloBudgetInfo {
     burn_windows?: BurnWindow[] | null
     /** Availability over the measured window (availability SLOs). */
     sli?: number | null
-    /** The last hour's p99 (latency SLOs). */
+    /** The last hour's p99, or in a quiet hour that of the most recent hour with requests in the last 72 (latency SLOs). */
     p99_ms?: number | null
+    /** When the hour p99_ms comes from began; null while it's the last hour's. */
+    p99_at?: string | null
     /** Hours until the budget runs out at the last hour's burn; null when it isn't burning. */
     exhaustion_hours?: number | null
+    /** A low budget spent by too few requests to act on: shown, but it drives no zone, warning or freeze. */
+    low_traffic?: boolean
+    /** Set while the last measurement failed, from when: the figures are as of computed_at. */
+    stale_since?: string | null
   } | null
 }
 
@@ -995,10 +1007,12 @@ export interface BurnWindow {
   /** Null when the window had no requests: no data, not a burn of zero. */
   long_burn_rate: number | null
   short_burn_rate: number | null
-  /** Burns both windows over the threshold, with its long window fully held. Warming up doesn't stop it. */
+  /** Burns both windows over the threshold on enough failed requests, with its long window fully held. Warming up doesn't stop it. The fastest row alone can also fire with covered false, on a real outage. */
   firing: boolean
-  /** False while the long window isn't fully held (the store's start, retention, a new service): the rates are over what's held, and the row can't fire. */
+  /** False while the long window isn't fully held (the store's start, retention, an SLO whose own traffic is newer): the rates are over what's held, and only the fastest row can fire, on a real outage. */
   covered: boolean
+  /** False while its windows hold too few failed requests to act on (under 5 in the long, 2 in the short): the rates show, and the row can't fire. */
+  enough_traffic?: boolean
 }
 
 /** One bucket of GET /slos/{id}/series. */
@@ -1833,6 +1847,7 @@ export type ReportSloResult = 'met' | 'missed' | 'warming_up' | 'no_data'
 export type ReportDayStatus = 'healthy' | 'at_risk' | 'breached' | 'no_data'
 /** When several apply, the first in this order wins. */
 export type ReportNoteCode =
+  | 'alert_firing' // still warming up, and a burn alert is firing now
   | 'first_span_after_range' // the service's first span is after `to`; at = first_seen
   | 'no_requests_since' // no requests in the range; at = the last request before `from`, or null
   | 'target_changed' // at = the first edit; previous_target = the target at `from`

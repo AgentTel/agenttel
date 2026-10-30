@@ -24,6 +24,8 @@ from agenttel_server.platform.telemetry.derive import derive_pass
 from agenttel_server.platform.telemetry.ingestion import telemetry_ingestion
 from agenttel_server.platform.telemetry.sketch_aggregator import sketch_aggregator
 from agenttel_server.platform.telemetry.sketches import sketch_store
+from agenttel_server.platform.telemetry_store import telemetry_store
+from tests.sli_traffic import write_history
 
 
 @pytest.fixture(autouse=True)
@@ -74,6 +76,7 @@ async def _service_past_warming_up() -> None:
     """A row fires once its long window is held, and ingest would date a new service to these
     spans, so it has days of history. Warming up itself wouldn't stop these alerts."""
     await storage.save_service(Service(name="inventory-service", first_seen=datetime.now(timezone.utc) - timedelta(days=3)))
+    await write_history(telemetry_store, "inventory-service", "GET /api/inventory")
 
 
 def _spike_span(duration_ms: float, recorded_at: str) -> dict:

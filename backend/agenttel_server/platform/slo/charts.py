@@ -45,6 +45,7 @@ from agenttel_server.platform.slo.reads import (
     correction_parts,
     counted_range,
     covered_from,
+    is_cut_short,
     read_slos,
     slo_series,
 )
@@ -124,8 +125,8 @@ async def budget_history(tenant_id: str, slo: SloDefinition, now: datetime) -> S
     None ("No data") only when its window has no requests left to count.
 
     Store reads: one for the past points, two for the point as of now (the SLO window and
-    the last hour; a latency SLO also reads the quiet-hour windows), and two per correction
-    window. Raises
+    the last hour; a latency SLO in a quiet hour reads its recent hours too), and two per
+    correction window. Raises
     ``TelemetryStoreUnavailableError`` when the store can't answer.
     """
     from agenttel_server.platform.storage import storage
@@ -181,7 +182,7 @@ def _rolling_points(
         if not now - window < at < now:
             continue
         lo = at - window
-        partial = held_from is not None and lo < held_from
+        partial = held_from is not None and is_cut_short(held_from, lo)
         cut_short = cut_short or partial
         if first_held is not None:
             lo = max(lo, first_held)
@@ -212,7 +213,7 @@ def _latency_points(
     cut_short = False
     first_held = floor_to(held_from, HOUR) if held_from is not None else None
     for lo, at in spans:
-        partial = held_from is not None and lo < held_from
+        partial = held_from is not None and is_cut_short(held_from, lo)
         cut_short = cut_short or partial
         if first_held is not None:
             lo = max(lo, first_held)

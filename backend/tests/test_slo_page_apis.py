@@ -24,7 +24,7 @@ from agenttel_server.platform.context import get_tenant_id, set_tenant_id
 from agenttel_server.platform.slo.charts import MAX_BUCKETS, chart_step
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.telemetry_store.series import HOUR, floor_to
-from tests.sli_traffic import write_traffic
+from tests.sli_traffic import write_history, write_traffic
 
 SERVICE, OPERATION = "checkout", "POST /pay"
 
@@ -72,6 +72,7 @@ def store_reads(memory_telemetry_store, monkeypatch) -> list[str]:
 async def test_burn_windows_have_every_row_with_hand_computed_rates(client, memory_telemetry_store):
     await _old_service()
     slo = await _slo()
+    await write_history(memory_telemetry_store)
     # In the last 5 minutes: 1,000 requests, 20 errors. Earlier in the hour: 9,000 requests, 0 errors.
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, errors=20, at=_ago(minutes=2))
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=9000, at=_ago(minutes=40))
@@ -102,6 +103,7 @@ async def test_burn_windows_have_every_row_with_hand_computed_rates(client, memo
 async def test_a_row_fires_exactly_when_the_real_alert_does(client, memory_telemetry_store):
     await _old_service()
     slo = await _slo()
+    await write_history(memory_telemetry_store)
     for minutes in range(2, 60, 5):  # 2 % errors all hour: 20x everywhere
         await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, errors=20, at=_ago(minutes=minutes))
 

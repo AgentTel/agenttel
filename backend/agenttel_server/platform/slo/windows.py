@@ -16,6 +16,10 @@ Correction windows are removed by subtracting the buckets wholly inside them
 from the window's bucket (``without``), so what they cover counts neither as
 requests nor as errors, and nothing outside them is removed.
 
+A row fires on enough failed requests (MIN_LONG_ERRORS, MIN_SHORT_ERRORS), since one failure
+on a quiet service can burn at any rate, and when its long window is fully held. The fastest
+row has one exception, for a real outage in a window that's only partly held (``may_fire_early``).
+
     sli_series(step = W) ─▶ one bucket per window ─┬─▶ burn_rate(bucket, target)
                                                    ├─▶ budget_remaining(bucket, target)
                                                    └─▶ burn_alerts({W: bucket}, target)
@@ -35,6 +39,17 @@ class SliCounts(Protocol):
 
     total: float
     errors: float
+
+
+# Failed requests a row's windows need before it can fire, however fast they burn.
+MIN_LONG_ERRORS = 5.0
+MIN_SHORT_ERRORS = 2.0
+# Requests a latency row's windows need: the p99 of a few requests is just the slowest of them.
+MIN_LONG_LATENCY_REQUESTS = 20.0
+MIN_SHORT_LATENCY_REQUESTS = 5.0
+# The fastest row can fire before its long window is held, after this much of it at this volume.
+EARLY_FIRE_HELD = timedelta(minutes=15)
+EARLY_FIRE_REQUESTS = 100.0
 
 
 @dataclass(frozen=True)
@@ -150,13 +165,33 @@ def needed_windows(windows: Iterable[BurnAlertWindow]) -> set[timedelta]:
 @dataclass(frozen=True)
 class BurnRow:
     """One row of the table as measured. A burn rate is None when its window had no requests.
-    ``covered``: the row's long window is fully held, so it's allowed to fire."""
+    ``covered``: the row's long window is fully held. ``enough_traffic``: its windows hold
+    enough failed requests to act on. It fires with both, or early (``may_fire_early``)."""
 
     window: BurnAlertWindow
     long_burn: float | None
     short_burn: float | None
     firing: bool
     covered: bool = True
+    enough_traffic: bool = True
+
+
+def enough_errors(long_counts: SliCounts | None, short_counts: SliCounts | None) -> bool:
+    """Whether a row's windows hold enough failed requests to fire on."""
+    return (
+        long_counts is not None and short_counts is not None
+        and long_counts.errors >= MIN_LONG_ERRORS and short_counts.errors >= MIN_SHORT_ERRORS
+    )
+
+
+def may_fire_early(row: BurnAlertWindow, counts: SliCounts | None, target: float, held: timedelta) -> bool:
+    """A row whose long window is only partly held can still fire on a real outage: at least
+    EARLY_FIRE_HELD held at EARLY_FIRE_REQUESTS or more, burning fast enough that the row's
+    whole share of the budget (threshold × long window) is already spent in what's held."""
+    if counts is None or not EARLY_FIRE_HELD <= held < row.long or counts.total < EARLY_FIRE_REQUESTS:
+        return False
+    burn = burn_rate(counts, target)
+    return burn is not None and burn * (held / row.long) >= row.threshold
 
 
 def burn_rows(
@@ -164,10 +199,12 @@ def burn_rows(
     target: float,
     windows: Iterable[BurnAlertWindow],
     covered: Collection[timedelta] | None = None,
+    early: Collection[timedelta] = (),
 ) -> list[BurnRow]:
     """Every row of the table with its burn rates and whether it fires: its long window is
-    fully held (in ``covered``; None means all are) and its long and short windows both burn
-    at or above the threshold.
+    fully held (in ``covered``; None means all are, ``early`` lists any let through before
+    that), its long and short windows both burn at or above the threshold, and they hold
+    enough failed requests.
 
     A window with no requests (or missing counts) has no burn rate and can't fire: no
     data is not an outage. Nor can a row whose long window isn't held: minutes of data
@@ -180,11 +217,15 @@ def burn_rows(
         long_burn = burn_rate(long_counts, target) if long_counts is not None else None
         short_burn = burn_rate(short_counts, target) if short_counts is not None else None
         held = covered is None or row.long in covered
+        enough = enough_errors(long_counts, short_counts)
         firing = (
-            held and long_burn is not None and short_burn is not None
+            (held or row.long in early) and enough
+            and long_burn is not None and short_burn is not None
             and long_burn >= row.threshold and short_burn >= row.threshold
         )
-        rows.append(BurnRow(window=row, long_burn=long_burn, short_burn=short_burn, firing=firing, covered=held))
+        rows.append(BurnRow(
+            window=row, long_burn=long_burn, short_burn=short_burn, firing=firing, covered=held, enough_traffic=enough,
+        ))
     return rows
 
 
@@ -193,6 +234,7 @@ def burn_alerts(
     target: float,
     windows: Iterable[BurnAlertWindow],
     covered: Collection[timedelta] | None = None,
+    early: Collection[timedelta] = (),
 ) -> list[dict[str, object]]:
     """The rows of ``burn_rows`` that fire, as alerts."""
     return [
@@ -203,8 +245,9 @@ def burn_alerts(
             "short_window_minutes": row.window.short.total_seconds() / 60,
             "long_burn_rate": row.long_burn,
             "short_burn_rate": row.short_burn,
+            "covered": row.covered,
         }
-        for row in burn_rows(counts_by_window, target, windows, covered)
+        for row in burn_rows(counts_by_window, target, windows, covered, early)
         if row.firing
     ]
 

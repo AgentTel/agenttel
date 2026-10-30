@@ -7,6 +7,8 @@ An SLO now:   no_data     no requests in the window
               breached    the budget is spent
               at_risk     a burn alert is firing, or under LOW_BUDGET of the budget is left
               healthy     otherwise
+              stale       its last measurement failed and it read healthy or warming_up: not
+                          known to be either (a known breach or risk keeps its word)
 A slice of history, by its burn: up to 1x healthy, up to BREACHED_BURN at_risk, above it
 breached; a latency slice by p99 against the target: over it at_risk, at twice it breached
 (the latency budget is spent at 2x, as in measure.window_budget).
@@ -22,7 +24,9 @@ from agenttel_server.platform.slo.windows import SliCounts, burn_rate, latency_b
 LOW_BUDGET = 0.20
 BREACHED_BURN = 10.0
 # Worst first: a service shows its worst SLO's status.
-SEVERITY = ("breached", "at_risk", "healthy", "warming_up", "no_data")
+SEVERITY = ("breached", "at_risk", "stale", "healthy", "warming_up", "no_data")
+# The statuses a failed measurement can't vouch for.
+STALE_OVER = ("healthy", "warming_up")
 
 
 def slo_status(budget: SloBudget, alerts: Sequence[object] = ()) -> str:

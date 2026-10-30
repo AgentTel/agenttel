@@ -56,6 +56,8 @@ from agenttel_server.platform.telemetry_store.series import (
     SliCell,
     assemble_series,
     assemble_window,
+    ceil_to,
+    first_by_key,
     floor_to,
     join_inside,
     plan_inside,
@@ -147,12 +149,14 @@ class MemoryTelemetryStore(TelemetryStore):
         self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, *, with_p50: bool = False,
     ) -> dict[OperationKey, SliSeries]:
         services = {k.service_name for k in keys}
+        # A bucket retention cut through reads as empty on every store, whatever it still holds.
+        held = ceil_to(self._horizon, plan.resolution) if self._horizon is not None else None
         cells: dict[CellKey, SliCell] = {}
         for span in self._spans.get(tenant_id, []):
             if span.service_name not in services:
                 continue
             bucket = plan.bucket_of(span.end_time)
-            if bucket is None:
+            if bucket is None or (held is not None and floor_to(span.end_time, plan.resolution) < held):
                 continue
             cell = cells.setdefault((span.service_name, span.operation_name, bucket), SliCell())
             cell.total += span.sample_weight
@@ -195,6 +199,22 @@ class MemoryTelemetryStore(TelemetryStore):
         self._check()
         check_keys(keys)
         return join_inside(keys, [self._series(tenant_id, keys, plan) for plan in plan_inside(start, end)])
+
+    async def sli_first_request(
+        self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
+    ) -> dict[OperationKey, datetime | None]:
+        self._check()
+        check_keys(keys)
+        start, end = to_utc(start), to_utc(end)
+        if self._horizon is not None:
+            start = max(start, self._horizon)
+        firsts: dict[tuple[str, str], datetime] = {}
+        for span in self._spans.get(tenant_id, []):
+            when = to_utc(span.end_time)
+            if start <= when < end:
+                pair = (span.service_name, span.operation_name)
+                firsts[pair] = min(firsts.get(pair, when), floor_to(when, MINUTE))
+        return first_by_key(keys, firsts)
 
     async def history_start(self, tenant_id: str) -> datetime | None:
         self._check()

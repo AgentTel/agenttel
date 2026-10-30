@@ -42,9 +42,13 @@ class BurnWindow(BaseModel):
     long_burn_rate: float | None
     short_burn_rate: float | None
     firing: bool
-    # Whether the long window is fully held: by the store, and since the service was first
-    # seen. A row that isn't shows its rates over what's held but can't fire.
+    # Whether the long window is fully held: by the store, and since the SLO's own first
+    # request. A row that isn't shows its rates over what's held and can't fire, but for the
+    # fastest row on a real outage: 15 minutes held, 100 requests, its budget share spent.
     covered: bool = True
+    # Whether its windows hold enough failed requests to act on (at least 5 in the long window,
+    # 2 in the short). A row without them shows its rates and can't fire.
+    enough_traffic: bool = True
 
 
 class SloBudget(BaseModel):
@@ -64,16 +68,16 @@ class SloBudget(BaseModel):
     # (shorter retention, or a store started inside the window): the budget
     # covers this time to now, not the whole window. None: the whole window.
     covered_from: datetime | None = None
-    # True while the SLO has under 24 hours of history (from the later of the
-    # store's start and the service's first sighting, never retention): the budget is
-    # measured and shown, but drives no zone changes, budget warnings or freezes (#199).
-    # Burn alerts don't wait for it: a row fires once its own long window is fully held.
+    # True while the SLO has under 24 hours of history (from the latest of the store's start,
+    # the service's first sighting and the SLO's own first request, never retention): the
+    # budget is measured and shown, but drives no zone changes, budget warnings or freezes
+    # (#199). Burn alerts don't wait for it: a row fires once its own long window is fully held.
     warming_up: bool = False
     # When warming up ends (history start + 24 h), for "warnings start at 14:20 tomorrow".
     warming_up_until: datetime | None = None
-    # One status for every screen (platform/slo/status.py): healthy, at_risk, breached,
-    # warming_up or no_data, with why (within_target, alert_firing, low_budget,
-    # budget_spent, warming_up, no_requests). status_since is when it last changed:
+    # One status for every screen (platform/slo/status.py): healthy, at_risk, breached, stale,
+    # warming_up or no_data, with why (within_target, alert_firing, low_budget, budget_spent,
+    # warming_up, no_requests, not_measured). status_since is when it last changed:
     # the saved row keeps it while the status holds. None until measured.
     status: str | None = None
     status_reason: str | None = None
@@ -91,6 +95,22 @@ class SloBudget(BaseModel):
     sli: float | None = None
     p99_ms: float | None = None
     exhaustion_hours: float | None = None
+    # Latency SLOs in a quiet hour: when the hour p99_ms comes from began. None while it's
+    # the last hour's.
+    p99_at: datetime | None = None
+    # A low budget spent by too few requests to act on (under 5 failures, or a latency SLO's
+    # hour of under 20 requests): shown, but it drives no zone, warning or freeze.
+    low_traffic: bool = False
+    # Set while the last measurement failed, from when: these are older figures, as of
+    # computed_at, and a status that was healthy or warming_up reads stale meanwhile.
+    stale_since: datetime | None = None
+
+    @property
+    def drives_zones(self) -> bool:
+        """Whether this budget can set a zone, warn or freeze: it has data, has its first day
+        of history, enough requests behind it, and isn't a p99 from before the last hour."""
+        quiet_p99 = self.p99_ms is not None and self.burn_rate is None
+        return self.has_data and not self.warming_up and not self.low_traffic and not quiet_p99
 
 
 class ProposalRisk(str, Enum):

@@ -84,7 +84,8 @@ async def _measure_and_save(slo: SloDefinition) -> SloBudget:
     fail the request.
 
     Then the last saved budget stays, as it does for an agent run, rather than "No data" over a
-    real figure; the SLO agent's next run measures it. An SLO with none saved starts as "No data".
+    real figure, and it says it's stale; the SLO agent's next run measures it. An SLO with
+    none saved starts as "No data".
     """
     try:
         status = (await measure_slos(get_tenant_id(), [slo])).get(slo.id)
@@ -94,6 +95,7 @@ async def _measure_and_save(slo: SloDefinition) -> SloBudget:
     if status is None:
         saved = await storage.get_slo_budget(slo.id)
         if saved is not None:
+            await storage.mark_slo_budgets_stale([slo.id], datetime.now(timezone.utc))
             return saved
     budget = status.budget if status is not None else _no_data_budget(slo)
     await storage.save_slo_budget(budget)
@@ -211,7 +213,7 @@ async def list_slos(
     Filters (server-side): service_name, slo_type, search (name OR service_name).
     Sort: any of `name`, `service_name`, `slo_type`, `target`, `created_at`,
     `burn_rate`, `budget_remaining`, `budget_minutes_remaining`. The default is status
-    (`breached`, `at_risk`, `healthy`, `warming_up`, `no_data`), then `burn_rate` desc
+    (`breached`, `at_risk`, `stale`, `healthy`, `warming_up`, `no_data`), then `burn_rate` desc
     and `created_at` desc, so degraded SLOs surface on page 1 even with no burn rate.
     Pagination: `limit` (default 50, max 200) + `offset`.
 
@@ -266,8 +268,12 @@ def _check_window(window_days: int) -> None:
         raise HTTPException(status_code=422, detail="window_days must be one of: 7, 28, 30, 90")
 
 
-# Stripped first: a name of spaces is empty.
-_SloName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1)]
+# Stripped first: a name of spaces is empty. An operation's name can be blank (the whole
+# service); the lengths are well over any real name, and well under what a store can be
+# asked for: a read with a 150,000-character name fails.
+MAX_NAME_LENGTH = 512
+_SloName = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_NAME_LENGTH)]
+_OperationName = Annotated[str, StringConstraints(strip_whitespace=True, max_length=MAX_NAME_LENGTH)]
 
 
 class CreateSloRequest(BaseModel):
@@ -280,7 +286,7 @@ class CreateSloRequest(BaseModel):
     """
     name: _SloName
     service_name: _SloName
-    operation_name: str | None = None
+    operation_name: _OperationName | None = None
     slo_type: SloType
     target: float
     window_days: int = 30
@@ -293,7 +299,8 @@ class CreateSloRequest(BaseModel):
     description="Create a new SLO definition for a service or operation and measure its budget. "
     "`target` is a fraction strictly between 0 and 1 for availability, at least 0.001 ms for "
     "latency; `window_days` is 7, 28, 30 or 90; `name` and `service_name` are stripped and can't "
-    "be empty (else 422). "
+    "be empty (else 422); `operation_name` is stripped, and blank means the whole service; "
+    "each is at most 512 characters (else 422). "
     "The server assigns a ULID; any client-supplied `id` is ignored so all "
     "SLO ids share one format (#61). `created_by` is set to the authenticated "
     "user (#62), not whatever the client sent. If measuring fails the budget starts as "
@@ -309,7 +316,7 @@ async def create_slo(
         id=str(ULID()),
         name=body.name,
         service_name=body.service_name,
-        operation_name=body.operation_name,
+        operation_name=body.operation_name or None,
         slo_type=body.slo_type,
         target=body.target,
         window_days=body.window_days,
@@ -326,13 +333,19 @@ async def create_slo(
     summary="Get SLO error budget",
     description="Return the SLO definition together with its current error budget state, "
     "including remaining budget and burn rate. A latency SLO keeps its budget and `p99_ms` through "
-    "an hour without requests, from the most recent p99 read, with `burn_rate` null. For an availability SLO `budget.burn_windows` "
-    "has the four rows of the multiwindow burn table, measured with `firing_alert`, so a row's "
-    "`firing` always agrees with it; a window without requests has a null burn rate and can't "
-    "fire, nor can a row whose long window isn't fully held (`covered` false). Rates and `firing` "
-    "have correction windows removed. Null for a latency SLO. `budget` is null until measured or with no requests in the "
-    "window (\"No data\"). A read touches no telemetry: these are the figures saved by the last "
-    "measurement, as of `computed_at`.",
+    "a quiet hour, from the most recent hour with requests in the last 72 (`p99_at` says when), "
+    "with `burn_rate` null; such a p99 sets no zone and no freeze. For an availability SLO "
+    "`budget.burn_windows` has the four rows of the multiwindow burn table, measured with "
+    "`firing_alert`, so a row's `firing` always agrees with it; a window without requests has a "
+    "null burn rate and can't fire, nor can a row with too few failed requests (`enough_traffic` "
+    "false, under 5 in the long window or 2 in the short) or whose long window isn't fully held by "
+    "the store and the SLO's own traffic (`covered` false). The fastest row alone can fire with "
+    "`covered` false, on a real outage: 15 minutes held, 100 requests, its share of the budget "
+    "already spent. Rates and `firing` have correction windows removed. Null for a latency SLO. "
+    "`budget` is null until measured, with no requests in the window, or for a latency SLO with "
+    "none in the last 72 hours (\"No data\"). A read touches no telemetry: these are the figures "
+    "saved by the last measurement, as of `computed_at`; `stale_since` is set while the last "
+    "measurement failed, and a healthy or warming_up status then reads `stale`.",
 )
 async def get_budget(slo_id: str) -> dict:
     slo = await storage.get_slo(slo_id)
@@ -737,8 +750,11 @@ async def list_proposals(
     "the range: buckets before it are deleted history, not hours without requests. `sli` is "
     "availability, null for a latency SLO, whose burn_rate is p99 over target. Correction windows "
     "stay in: this is what the service did. One telemetry read. 503 when the telemetry store "
-    "can't answer.",
-    responses={503: {"description": "Telemetry store unavailable"}},
+    "can't answer, 422 when it refuses the read as too costly.",
+    responses={
+        422: {"description": "The range is bad, or too costly for the telemetry store"},
+        503: {"description": "Telemetry store unavailable"},
+    },
 )
 async def get_slo_series(slo_id: str, time_range: TimeRange = Depends(requested_range)) -> dict:
     slo = await storage.get_slo(slo_id)
@@ -746,7 +762,7 @@ async def get_slo_series(slo_id: str, time_range: TimeRange = Depends(requested_
         raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
     try:
         series = await chart_series(get_tenant_id(), slo, time_range)
-    except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
+    except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
         raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
     return {"data": series.model_dump(by_alias=True), "error": None}
 
@@ -765,11 +781,13 @@ async def get_slo_series(slo_id: str, time_range: TimeRange = Depends(requested_
     "count is null (\"No data\"), never a full budget. `covered_from` is set when the store holds "
     "less than some point needs: such a point has `partial` true and is computed over what's "
     "held, as the last point is; a null with `partial` true is history running out, not a quiet "
-    "window. When today's window is cut short `covered_from` is that budget's own. Points read the telemetry whenever the SLO was created, "
-    "as the budget does. 422 for a saved SLO whose window_days can't be read (PATCH can repair "
-    "it). 503 when the telemetry store can't answer.",
+    "window. Under an hour missing isn't cut short: a store starts at a whole hour. When today's "
+    "window is cut short `covered_from` is that budget's own. Points read the telemetry whenever "
+    "the SLO was created, as the budget does. 422 for a saved SLO whose window_days can't be read "
+    "(PATCH can repair it), or when the telemetry store refuses the read as too costly. 503 when "
+    "it can't answer.",
     responses={
-        422: {"description": "The SLO's saved window_days can't be read"},
+        422: {"description": "The SLO's saved window_days can't be read, or the read is too costly"},
         503: {"description": "Telemetry store unavailable"},
     },
 )
@@ -784,7 +802,7 @@ async def get_slo_budget_history(slo_id: str) -> dict:
         )
     try:
         history = await budget_history(get_tenant_id(), slo, datetime.now(timezone.utc))
-    except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
+    except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
         raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
     return {"data": history.model_dump(), "error": None}
 
@@ -808,7 +826,10 @@ DEFAULT_PERIOD = "30d"
     "A merged availability segment's `avg_sli` is good requests over all its requests; a merged "
     "latency segment's is the mean of its slices' p99. Time without requests is in no segment "
     "and counts as no data. `covered_from` is set when the store holds only part of the range: "
-    "time before it is in no segment either and counts as `summary.not_held_pct`, not as no data.",
+    "time before it is in no segment either and counts as `summary.not_held_pct`, not as no data. "
+    "Correction windows stay in: this is what the service did, so it can read breached over an "
+    "outage the budget has corrected out. 503 when the telemetry store can't answer, 422 when it "
+    "refuses the read as too costly.",
 )
 async def get_status_history(
     slo_id: str,
@@ -843,7 +864,7 @@ async def get_status_history(
     try:
         sli_data, step, (start, end) = await sli_points(get_tenant_id(), slo, start, end, step, now)
         held_from = await covered_from(start, now)
-    except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
+    except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
         raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
 
     result = compute_status_history(slo, sli_data, start, end, step, held_from)
@@ -965,8 +986,11 @@ async def patch_slo_target(
     "/{slo_id}/correction-windows",
     status_code=201,
     summary="Create correction window",
-    description="Create a correction window for an SLO, excluding a time range from budget calculations. "
-    "Operator or admin: it changes what counts against the budget.",
+    description="Create a correction window for an availability SLO, excluding a time range from "
+    "its budget, burn rates and alerts. Whole minutes inside the range are removed; `/series` and "
+    "`/status-history` keep the traffic. A latency SLO is a 422: its budget is a p99, which can't "
+    "have a time range removed. A window overlapping one of the SLO's is a 422, however close "
+    "together the requests. Operator or admin: it changes what counts against the budget.",
 )
 async def create_correction_window(
     slo_id: str,
@@ -978,6 +1002,11 @@ async def create_correction_window(
         raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
 
     # Validation
+    if slo.slo_type == SloType.LATENCY:
+        raise HTTPException(
+            status_code=422,
+            detail="A latency SLO's budget is a p99, which can't have a time range removed",
+        )
     if body.end <= body.start:
         raise HTTPException(status_code=422, detail="end must be after start")
 
@@ -991,10 +1020,6 @@ async def create_correction_window(
     if body.start < now - timedelta(days=90):
         raise HTTPException(status_code=422, detail="start cannot be more than 90 days in the past")
 
-    # Check overlap
-    if await storage.correction_window_overlaps(slo_id, body.start, body.end):
-        raise HTTPException(status_code=422, detail="Overlaps with existing correction window")
-
     window = CorrectionWindow(
         id=str(ULID()),
         slo_id=slo_id,
@@ -1003,7 +1028,9 @@ async def create_correction_window(
         reason=body.reason,
         created_by=user.username,
     )
-    await storage.create_correction_window(window)
+    # Checked and saved under one lock, so a double click can't save it twice.
+    if not await storage.create_correction_window_if_free(window):
+        raise HTTPException(status_code=422, detail="Overlaps with existing correction window")
 
     # Recalculate budget with the new correction window excluded
     await _measure_and_save(slo)

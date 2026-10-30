@@ -304,8 +304,9 @@ def _summary(segments: Sequence[StatusSlice], seconds: float) -> dict[str, float
     spent = dict.fromkeys(SERVICE_STATUSES, 0.0)
     for seg in segments:
         spent[seg.status] += (seg.end - seg.start).total_seconds()
+    # A slice of history has a burn or it doesn't: "stale" is only ever now.
     return {f"{status}_pct": round(100.0 * spent[status] / seconds, 1) if seconds > 0 else 0.0
-            for status in SERVICE_STATUSES}
+            for status in SERVICE_STATUSES if status != "stale"}
 
 
 async def status_history(service: Service, time_range: TimeRange, slices: int) -> ServiceStatusHistory:

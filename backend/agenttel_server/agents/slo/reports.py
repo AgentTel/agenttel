@@ -12,6 +12,13 @@ from agenttel_server.platform.slo.windows import burn_or_none
 logger = logging.getLogger(__name__)
 
 
+def meets_target(budget: dict) -> bool:
+    """Whether an SLO is meeting its target: budget left over its window, and not burning it
+    faster than allowed in the last hour (a quiet hour has no burn to hold against it)."""
+    burn = burn_or_none(budget.get("burn_rate"))
+    return float(budget.get("budget_remaining", 0)) > 0 and (burn is None or burn <= 1.0)
+
+
 async def generate_compliance_report(
     memory: AgentMemory,
     budgets: list[dict],
@@ -25,14 +32,11 @@ async def generate_compliance_report(
     if not budgets:
         return None
 
-    # Meeting the target by the last hour's burn; with no requests in that hour an SLO
-    # counts neither way, as one with no data doesn't.
-    measured = [b for b in budgets if b.get("burn_rate") is not None]
+    # A budget still warming up counts neither way: it can't be a breach yet.
+    measured = [b for b in budgets if not b.get("warming_up")]
     total_slos = len(measured)
-    slos_meeting_target = sum(
-        1 for b in measured if float(b["burn_rate"]) <= 1.0
-    )
-    # None, not 0 %, when no SLO had requests in the last hour: nothing was measured.
+    slos_meeting_target = sum(1 for b in measured if meets_target(b))
+    # None, not 0 %, when every SLO is still warming up: nothing was measured.
     compliance_pct = round(slos_meeting_target / total_slos * 100, 1) if total_slos > 0 else None
 
     # Per-service breakdown
@@ -55,8 +59,9 @@ async def generate_compliance_report(
     service_breakdown: list[dict] = []
     for svc, svc_budgets in sorted(services_map.items()):
         burn_rates = [float(b["burn_rate"]) for b in svc_budgets if b.get("burn_rate") is not None]
-        slo_count = len(burn_rates)
-        meeting_count = sum(1 for rate in burn_rates if rate <= 1.0)
+        counted = [b for b in svc_budgets if not b.get("warming_up")]
+        slo_count = len(counted)
+        meeting_count = sum(1 for b in counted if meets_target(b))
         remaining = [float(b.get("budget_remaining", 0)) for b in svc_budgets]
         svc_compliance = round(meeting_count / slo_count * 100, 1) if slo_count > 0 else None
 

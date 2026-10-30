@@ -13,7 +13,9 @@ The Error Budget agent, its insights and the forecast and what-if endpoints all
 read service budgets through here, so they agree. SLOs with no data are left
 out: a service whose SLOs saw no requests has no budget, not a full one. So are
 budgets still warming up (under 24 h of history, #199): they swing too much to
-set a zone, a warning or a freeze.
+set a zone, a warning or a freeze. So are a p99 from before the last hour and a low
+budget spent by too few requests (SloBudget.drives_zones): old news and one failure
+aren't a reason to stop deploys.
 """
 
 from __future__ import annotations
@@ -51,11 +53,11 @@ class ServiceBudget:
 def summarize(
     slos: Iterable[SloDefinition], budgets: Mapping[str, SloBudget],
 ) -> dict[str, ServiceBudget]:
-    """Per-service budgets from SLO budgets; SLOs without data, or warming up, don't count."""
+    """Per-service budgets from SLO budgets, from those that can drive a zone."""
     by_service: dict[str, list[tuple[SloDefinition, SloBudget]]] = {}
     for slo in slos:
         budget = budgets.get(slo.id)
-        if budget is not None and budget.has_data and not budget.warming_up:
+        if budget is not None and budget.drives_zones:
             by_service.setdefault(slo.service_name, []).append((slo, budget))
 
     result: dict[str, ServiceBudget] = {}

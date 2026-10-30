@@ -61,12 +61,24 @@ async def write_traffic(
     await store.write_spans(tenant_id or get_tenant_id(), spans)
 
 
-async def seed_operation(service: str = SERVICE, operation: str = OPERATION) -> None:
-    """A discovered service and operation, so the SLO agent's observe() has work.
+async def write_history(store, service: str = SERVICE, operation: str = OPERATION) -> None:
+    """Long past traffic for an operation, with too little weight to change any figure: its
+    budgets are past warming up and its burn rows are covered, which go by its first request."""
+    await write_traffic(store, service, operation, requests=1e-6, at=datetime.now(timezone.utc) - timedelta(days=5))
 
-    The service was first seen a month ago, so its budgets are past warming up (#199).
+
+async def seed_operation(service: str = SERVICE, operation: str = OPERATION, *, history: bool = True) -> None:
+    """A discovered service and operation with a history, so the SLO agent's observe() has work.
+
+    The service was first seen a month ago and the operation has days of traffic, so its
+    budgets are past warming up (#199). ``history=False`` leaves out the traffic, for a test
+    that counts the hours behind an operation's numbers itself.
     """
+    from agenttel_server.platform.telemetry_store import telemetry_store
+
     now = datetime.now(timezone.utc)
+    if history:
+        await write_history(telemetry_store, service, operation)
     await storage.save_service(Service(name=service, tier="critical", first_seen=now - timedelta(days=30), last_seen=now))
     await storage.save_operation(Operation(name=operation, service_name=service, last_seen=now))
     await storage.record_metrics(service, operation, {"error_rate": 0.001, "latency_p99_ms": 100.0, "throughput_rpm": 600.0})

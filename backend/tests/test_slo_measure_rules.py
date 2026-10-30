@@ -34,7 +34,6 @@ from agenttel_server.models.slo import (
     SloType,
 )
 from agenttel_server.models.telemetry_store import RetentionSettings, SpanRecord
-from agenttel_server.platform.benchmarks import BURN_RATE_ALERT_WINDOWS
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.charts import budget_history
 from agenttel_server.platform.slo.measure import measure_slos, window_budget
@@ -49,7 +48,7 @@ from agenttel_server.platform.telemetry_store.clickhouse.store import _map_error
 from agenttel_server.platform.telemetry_store.postgres import PostgresTelemetryStore
 from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, floor_to, plan_inside
 from agenttel_server.platform.time_range import TimeRangeError, parse_time_range
-from tests.sli_traffic import OPERATION, SERVICE, write_traffic
+from tests.sli_traffic import OPERATION, SERVICE, write_history, write_traffic
 
 
 def _now() -> datetime:
@@ -108,7 +107,7 @@ async def test_a_row_with_its_long_window_held_fires_while_the_budget_warms_up(
 ):
     await _service(first_seen=_ago(hours=6, minutes=5))
     slo = await _slo()
-    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=5000, at=_ago(hours=5))
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=5000, at=_ago(hours=6, minutes=2))
     await _outage(memory_telemetry_store)
 
     status = (await measure_slos(get_tenant_id(), [slo]))[slo.id]
@@ -230,6 +229,7 @@ async def test_a_warming_alert_isnt_a_breach_to_learn_from(memory_telemetry_stor
 async def test_a_spent_budget_past_warm_up_is_a_breach_to_learn_from(memory_telemetry_store, heuristic_slo_agent):
     await _service(first_seen=_ago(days=400))
     await _slo()
+    await write_history(memory_telemetry_store)
     await _outage(memory_telemetry_store)
 
     await heuristic_slo_agent.run_cycle()
@@ -571,14 +571,17 @@ async def test_a_point_cut_short_is_computed_over_whats_held_and_says_so(memory_
 
     assert history.covered_from is not None
     past = history.points[:-1]
-    assert past and all(p.partial for p in past)
+    # Retention equal to the window: only under an hour is missing from the newest point.
+    cut_short = past[:-1] if raw_days == window else past
+    assert cut_short and all(p.partial for p in cut_short)
     # Null only with nothing in its window yet: before the oldest held traffic, which starts within 7 hours.
     held = datetime.fromisoformat(str(history.covered_from))
     before = [p for p in past if p.at <= held]
     after = [p for p in past if p.at > held + timedelta(hours=7)]
     assert all(p.budget_remaining is None for p in before)
     assert after and all(p.budget_remaining is not None for p in after)
-    assert history.points[-1].partial and history.points[-1].budget_remaining is not None
+    assert history.points[-1].partial is (raw_days != window)
+    assert history.points[-1].budget_remaining is not None
 
 
 async def test_only_the_points_cut_short_are_marked(memory_telemetry_store):
@@ -674,6 +677,7 @@ async def test_a_latency_slo_keeps_its_budget_and_alerts_through_a_quiet_hour(me
 async def test_a_quiet_hour_doesnt_flip_a_latency_slos_status(memory_telemetry_store, heuristic_slo_agent):
     await _service(first_seen=_ago(days=400))
     slo = await _slo(SloType.LATENCY, 300.0)
+    await write_history(memory_telemetry_store)
     for minutes in range(1, 600, 30):
         await write_traffic(
             memory_telemetry_store, SERVICE, OPERATION, requests=1000, latency_ms=2000.0, at=_ago(minutes=minutes),
@@ -716,14 +720,6 @@ async def test_budget_history_keeps_the_latency_last_point_through_a_quiet_hour(
     budget = (await measure_slos(get_tenant_id(), [slo], now))[slo.id].budget
 
     assert history.points[-1].budget_remaining == budget.budget_remaining == 0.0
-
-
-def test_the_quiet_hour_windows_are_the_tables_own():
-    from agenttel_server.platform.slo.reads import QUIET_WINDOWS
-
-    table = {timedelta(hours=row["long_window_hours"]) for row in BURN_RATE_ALERT_WINDOWS}
-    table |= {timedelta(minutes=row["short_window_minutes"]) for row in BURN_RATE_ALERT_WINDOWS}
-    assert set(QUIET_WINDOWS) == {w for w in table if w > CURRENT}
 
 
 async def test_a_window_with_no_requests_still_reads_as_no_data_for_latency(memory_telemetry_store):

@@ -64,6 +64,7 @@ async def test_a_service_first_seen_hours_ago_warms_up(memory_telemetry_store):
 async def test_a_service_with_days_of_history_doesnt(memory_telemetry_store):
     service = await _service(first_seen=_ago(days=3))
     slo = await _slo(service)
+    await write_traffic(memory_telemetry_store, service, OPERATION, requests=1, at=_ago(days=2))
     await write_traffic(memory_telemetry_store, service, OPERATION, requests=1000, errors=5)
 
     budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget

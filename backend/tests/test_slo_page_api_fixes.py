@@ -45,7 +45,7 @@ from agenttel_server.platform.slo.charts import budget_history
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.telemetry_store.series import HOUR, floor_to
 from agenttel_server.platform.time_range import TimeRangeError, parse_time, parse_time_range
-from tests.sli_traffic import write_traffic
+from tests.sli_traffic import write_history, write_traffic
 
 SERVICE, OPERATION = "checkout", "POST /pay"
 SIX_HOURS = timedelta(hours=6)
@@ -243,7 +243,8 @@ async def test_the_series_says_when_retention_removed_part_of_the_range(client, 
 
 
 @pytest.mark.parametrize(("first_seen_minutes", "fires", "warming"), [
-    (30, False, True),  # half an hour of a new service isn't an hour's burn
+    (10, False, True),  # ten minutes of a new service aren't an hour's burn
+    (30, True, True),  # half an hour of a real outage: the fastest row fires early
     (120, True, True),  # the hour row is held, though the budget still warms up
     (24 * 60 * 30, True, False),
 ])
@@ -252,6 +253,7 @@ async def test_the_firing_flag_and_the_agents_alert_agree(
 ):
     await storage.save_service(Service(name=SERVICE, first_seen=_ago(minutes=first_seen_minutes)))
     slo = await _slo()
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, at=_ago(minutes=first_seen_minutes - 1))
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, errors=500, at=_ago(minutes=3))
 
     observations = await heuristic_slo_agent.observe()
@@ -268,6 +270,7 @@ async def test_the_firing_flag_and_the_agents_alert_agree(
 async def test_a_warming_budget_alerts_with_its_flag_in_the_action(memory_telemetry_store, heuristic_slo_agent):
     await storage.save_service(Service(name=SERVICE, first_seen=_ago(hours=2)))
     slo = await _slo()
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, at=_ago(minutes=119))
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, errors=500, at=_ago(minutes=3))
 
     status = (await measure_slos(get_tenant_id(), [slo]))[slo.id]
@@ -329,6 +332,7 @@ async def test_a_real_alert_in_a_quiet_hour_runs_through_the_agent(memory_teleme
     """The 72 h/6 h and 24 h/2 h rows can fire with nothing in the last hour: the alert
     has to say so, not crash on float(None) or say 0.0x."""
     slo = await _quiet_budget(memory_telemetry_store)
+    await write_history(memory_telemetry_store)
     # 2 % errors is 20x at 99.9 %, inside the 72 h / 6 h row and with a quiet last hour.
     observations = await heuristic_slo_agent.observe()
     budgets = [b for b in observations["budgets"] if b["slo_id"] == slo.id]
@@ -347,7 +351,7 @@ async def test_a_real_alert_in_a_quiet_hour_runs_through_the_agent(memory_teleme
     await heuristic_slo_agent.learn([executed])
 
 
-async def test_the_compliance_report_counts_a_quiet_slo_neither_way():
+async def test_the_compliance_report_judges_a_quiet_slo_by_its_budget():
     budgets = [
         {"slo_id": "a", "slo_name": "a", "service": "s", "burn_rate": 0.5, "budget_remaining": 0.9},
         {"slo_id": "b", "slo_name": "b", "service": "s", "burn_rate": 3.0, "budget_remaining": 0.8},
@@ -357,8 +361,8 @@ async def test_the_compliance_report_counts_a_quiet_slo_neither_way():
 
     report = await generate_compliance_report(AgentMemory("slo-agent-test"), budgets)
 
-    assert report["total_slos"] == 2
-    assert report["slos_meeting_target"] == 1
+    assert report["total_slos"] == 3
+    assert report["slos_meeting_target"] == 2
     assert report["service_breakdown"][0]["worst_burn_rate"] == 3.0
     quiet = next(r for r in report["top_risks"] if r["slo_id"] == "q")
     assert quiet["burn_rate"] is None
@@ -371,10 +375,10 @@ async def test_the_compliance_report_with_only_quiet_slos_has_no_worst_burn():
         {"slo_id": "q", "slo_name": "q", "service": "s", "burn_rate": None, "budget_remaining": 0.1},
     ])
 
-    assert report["total_slos"] == 0
-    assert report["compliance_pct"] is None  # nothing measured is not 0 % compliance
+    assert report["total_slos"] == 1
+    assert report["compliance_pct"] == 100.0  # budget left over its window
     assert report["service_breakdown"][0]["worst_burn_rate"] is None
-    assert report["service_breakdown"][0]["compliance_pct"] is None
+    assert report["service_breakdown"][0]["compliance_pct"] == 100.0
 
 
 def test_correlation_skips_a_quiet_budget():
@@ -783,6 +787,7 @@ async def test_a_rate_just_under_the_threshold_doesnt_read_as_at_it(client, memo
 async def test_a_firing_rows_rate_reads_at_or_over_its_threshold(client, memory_telemetry_store):
     await _old_service()
     slo = await _slo()
+    await write_history(memory_telemetry_store)
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=100_000, errors=1_440, at=_ago(minutes=2))
     await _measure_and_save(slo)
 

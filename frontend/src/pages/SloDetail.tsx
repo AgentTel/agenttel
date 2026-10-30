@@ -56,6 +56,7 @@ const DOT: Record<SloStatusCode, string> = {
   healthy: 'bg-ok',
   at_risk: 'bg-warn',
   breached: 'bg-bad',
+  stale: 'bg-nodata',
   warming_up: 'bg-wu',
   no_data: 'bg-nodata',
 }
@@ -152,11 +153,11 @@ function SloPage({
       {status === 'no_data' && (
         <Card className="border-l-[3px] border-l-nodata">
           <p className="text-[13px] font-semibold text-text">
-            {kind === 'latency' ? 'No requests in the last hour' : `No requests in ${slo.window_days} days`}
+            {kind === 'latency' ? 'No requests in the last 72 hours' : `No requests in ${slo.window_days} days`}
           </p>
           <p className="mt-1 max-w-[62ch] text-[13px] text-text-2">
             Nothing called {slo.operation_name || slo.service_name} on {slo.service_name}
-            {kind === 'latency' ? ' in the last hour' : ' in the SLO window'}, so there is nothing to measure and nothing
+            {kind === 'latency' ? ' in the last 72 hours' : ' in the SLO window'}, so there is nothing to measure and nothing
             alerts. If the route was renamed, the SLO agent proposes an SLO for the new one once it sees traffic.
           </p>
         </Card>
