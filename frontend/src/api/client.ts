@@ -1637,12 +1637,17 @@ export interface LlmDailyCost {
 }
 
 // Onboarding / Telemetry Verification
+/**
+ * GET /onboarding/verify-telemetry. When the services can't be read it's a 503
+ * (`telemetry_check_unavailable`), never an empty answer. A null below means that read
+ * failed, not "none", and `unreadable` names it.
+ */
 export interface TelemetryVerification {
   checklist: {
-    api_key_created: boolean
+    api_key_created: boolean | null
     telemetry_received: boolean
     services_discovered: boolean
-    slos_proposed: boolean
+    slos_proposed: boolean | null
   }
   services_count: number
   service_names: string[]
@@ -1651,7 +1656,8 @@ export interface TelemetryVerification {
     metrics_total: number
     logs_total: number
   }
-  all_steps_complete: boolean
+  /** Null when only a step that couldn't be read could still be unfinished. */
+  all_steps_complete: boolean | null
   tenant_id: string
   /** Where apps send OTLP (OTEL_EXPORTER_OTLP_ENDPOINT). */
   otlp_endpoint?: string
@@ -1663,11 +1669,13 @@ export interface TelemetryVerification {
   spans_per_second?: number | null
   services_sending?: string[] | null
   services_found?: number
-  pending_proposals?: number
-  slo_count?: number
+  pending_proposals?: number | null
+  slo_count?: number | null
   budgets_warming_until?: string | null
   /** Ingest keys turned away in the last 5 minutes, server-wide. Platform admins only, else null. */
   rejected_recent?: RejectedIngestKeys | null
+  /** Reads that failed: "keys" (api_key_created), "slos" (slos_proposed, pending_proposals, slo_count). */
+  unreadable: ('keys' | 'slos')[]
 }
 
 export interface RejectedIngestKeys {

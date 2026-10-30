@@ -48,8 +48,8 @@ export function warmingUntil(v: TelemetryVerification | undefined, slos: SloInfo
  * answers are in.
  *
  * The stage only moves forward while Home is open: an answer that looks earlier
- * (verify-telemetry answering `first_span_at: null` after a failed read) never
- * takes a set-up install back to "waiting", or makes a first-app key.
+ * (`first_span_at: null` after the services were cleared, say) never takes a set-up
+ * install back to "waiting", or makes a first-app key.
  *
  * Polls every 5 seconds until the first span, then every 30.
  */
