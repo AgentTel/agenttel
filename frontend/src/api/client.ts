@@ -392,14 +392,11 @@ export const api = {
     request<{ deleted: string }>(`/notifications/channels/${id}`, { method: 'DELETE' }),
 
   // Metrics
-  getMetricsSummary: (service: string) => request<MetricsSummary>(`/metrics/${service}/summary`),
   getTimeseries: (service: string, operation: string, metric: string, start: string, end: string, resolution?: string) =>
     request<TimeseriesPoint[]>(`/metrics/${service}/timeseries?metric=${metric}&operation=${encodeURIComponent(operation)}&start=${start}&end=${end}${resolution ? `&resolution=${resolution}` : ''}`),
 
   // Health
   getHealthScores: () => request<HealthScore[]>('/health/scores'),
-  getHealthScore: (service: string) => request<HealthScoreDetail>(`/health/services/${service}`),
-  getHealthTrend: (service: string, hours: number) => request<HealthTrendPoint[]>(`/health/services/${service}/trend?hours=${hours}`),
 
   // Settings
   getLLMConfig: () => request<LLMConfig>('/settings/llm'),
@@ -1138,12 +1135,6 @@ export interface NotificationChannel {
   created_at?: string
 }
 
-export interface MetricsSummary {
-  service_name: string
-  window: string
-  operations: Record<string, Record<string, { min: number; max: number; avg: number; sum: number; count: number }>>
-}
-
 export interface TimeseriesPoint {
   timestamp: string
   value: number
@@ -1151,16 +1142,6 @@ export interface TimeseriesPoint {
 
 export interface HealthScore {
   service_name: string
-  overall_score: number
-  status: string
-  computed_at: string
-}
-
-export interface HealthScoreDetail extends HealthScore {
-  components: Record<string, { name: string; score: number; weight: number; details: Record<string, unknown> }>
-}
-
-export interface HealthTrendPoint {
   overall_score: number
   status: string
   computed_at: string

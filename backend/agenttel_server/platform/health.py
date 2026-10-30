@@ -10,23 +10,11 @@ Computes a weighted health score (0-100) for each service by combining:
 
 from __future__ import annotations
 
-import asyncio
-import json
-import logging
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 
 from pydantic import BaseModel, Field
 
 from agenttel_server.data.storage import storage
-from agenttel_server.platform import prometheus
-from agenttel_server.platform.context import get_tenant_id, set_tenant_id
-
-logger = logging.getLogger(__name__)
-
-# The worker records every service's health score this often, so the Report's
-# trend has real history (#197); the first record is a few minutes after start.
-SNAPSHOT_INTERVAL_SEC = 3600
-FIRST_SNAPSHOT_DELAY_SEC = 120
 
 # ---------------------------------------------------------------------------
 # Weight configuration
@@ -383,50 +371,6 @@ class ServiceHealthScorer:
         for svc in services:
             result[svc.name] = await self.compute_score(svc.name)
         return result
-
-    async def get_health_trend(
-        self, service_name: str, hours: int = 24
-    ) -> list[dict]:
-        """Retrieve health score snapshots over the given time window."""
-        since = (datetime.now(timezone.utc) - timedelta(hours=hours)).isoformat()
-        return await storage.get_health_trend(service_name, since)
-
-    async def save_snapshot(self, health: HealthScore) -> None:
-        """Persist a health score snapshot for trend tracking."""
-        components_json = {
-            name: comp.model_dump() for name, comp in health.components.items()
-        }
-        await storage.save_health_score(
-            service_name=health.service_name,
-            overall_score=health.overall_score,
-            status=health.status,
-            components=json.dumps(components_json),
-            computed_at=health.computed_at,
-        )
-
-
-    async def snapshot_all_tenants(self) -> None:
-        """Record every service's health score, tenant by tenant (the worker's hourly pass)."""
-        caller = get_tenant_id()
-        try:
-            with prometheus.background_pass("health_snapshots"):
-                for tenant_id in await storage.list_active_tenant_ids():
-                    set_tenant_id(tenant_id)
-                    try:
-                        for score in (await self.compute_all_scores()).values():
-                            await self.save_snapshot(score)
-                    except Exception:
-                        logger.warning("health snapshots skipped tenant %s", tenant_id, exc_info=True)
-        except Exception:
-            logger.warning("health snapshots could not list tenants", exc_info=True)
-        finally:
-            set_tenant_id(caller)
-
-    async def run_snapshot_loop(self) -> None:
-        await asyncio.sleep(FIRST_SNAPSHOT_DELAY_SEC)
-        while True:
-            await self.snapshot_all_tenants()
-            await asyncio.sleep(SNAPSHOT_INTERVAL_SEC)
 
 
 # Singleton
