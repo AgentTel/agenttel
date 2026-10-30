@@ -91,6 +91,14 @@ vi.mock('@/api/client', async importOriginal => {
     },
   }
 })
+vi.mock('@/components/decisions', () => ({
+  DecisionQueue: ({ service, empty }: { service?: string; empty?: import('react').ReactNode }) => (
+    <div data-testid="queue">
+      queue for {service}
+      {empty}
+    </div>
+  ),
+}))
 vi.mock('@/contexts/ThemeContext', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }))
 vi.mock('echarts-for-react/lib/core', () => ({ default: () => null }))
 
@@ -156,8 +164,11 @@ describe('Service page', () => {
 
   it('lists decisions and what the agents did for this service', async () => {
     renderAt()
-    expect(screen.getByText('The SLO agent has 1 proposal for checkout waiting on you.')).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Review in Decisions' })).toHaveAttribute('href', '/decisions')
+    // The one decision queue, filtered to this service, with its own empty line
+    const queue = screen.getByTestId('queue')
+    expect(queue).toHaveTextContent('queue for checkout')
+    expect(within(queue).getByText('Nothing needs you for checkout.')).toBeInTheDocument()
+    expect(within(queue).getByRole('link', { name: 'All decisions' })).toHaveAttribute('href', '/decisions')
     expect(await screen.findByText(/Raised a burn-rate alert: POST \/payments at 6\.2×/)).toBeInTheDocument()
   })
 
@@ -236,16 +247,13 @@ describe('Service page', () => {
     expect(screen.queryByText(/No SLO yet/)).not.toBeInTheDocument()
     expect(screen.getByRole('tab', { name: /SLOs/ })).toHaveTextContent('SLOs2')
     expect(screen.getByText('1 at risk · 1 healthy')).toBeInTheDocument()
-    expect(screen.getByText('Checking for decisions…')).toBeInTheDocument()
   })
 
-  it('says when the SLOs or decisions failed to load, instead of "none"', async () => {
+  it('says when the SLOs failed to load, instead of "none"', () => {
     slosResult = { isLoading: false, isError: true, refetch: vi.fn() }
-    proposalsResult = { isLoading: false, isError: true }
     renderAt('/services/checkout?tab=slos')
     expect(screen.getByText("Couldn't load SLOs")).toBeInTheDocument()
-    await userEvent.click(screen.getByRole('tab', { name: /Overview/ }))
-    expect(screen.getByText("Couldn't load the decisions waiting for this service.")).toBeInTheDocument()
+    expect(screen.queryByText(/No SLOs for checkout/)).not.toBeInTheDocument()
   })
 
   it('shows an idle operation as —, not 0 ms, and says when each was measured', async () => {

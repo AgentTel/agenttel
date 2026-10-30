@@ -12,6 +12,7 @@ import {
   type TopologyNode,
   type SpanInfo,
 } from '@/api/client'
+import { DecisionQueue } from '@/components/decisions'
 import { useSetPageLabel } from '@/components/layout/PageTitleContext'
 import { healthBreakdown, serviceVerdict, sloCount, windowPhrase } from '@/components/services/serviceText'
 import { statusOf, useSloColumns } from '@/components/slo/sloColumns'
@@ -226,7 +227,7 @@ function ServicePage({ service, range }: { service: ServiceDetailInfo; range: Ti
           ) : tab === 'dependencies' ? (
             <DependenciesTab name={name} />
           ) : (
-            <OverviewTab service={service} hasSlos={count > 0} pending={pending} proposalsFailed={proposals.isError} range={range} />
+            <OverviewTab service={service} hasSlos={count > 0} range={range} />
           )
         }
       </Tabs>
@@ -239,15 +240,10 @@ function ServicePage({ service, range }: { service: ServiceDetailInfo; range: Ti
 function OverviewTab({
   service,
   hasSlos,
-  pending,
-  proposalsFailed,
   range,
 }: {
   service: ServiceDetailInfo
   hasSlos: boolean
-  /** Null while the proposals load or after they failed. */
-  pending: number | null
-  proposalsFailed: boolean
   range: TimeRangeValue
 }) {
   const { name } = service
@@ -302,20 +298,18 @@ function OverviewTab({
         <h2 id="decisions-title" className="text-[15px] font-semibold text-text">
           Decisions for {name}
         </h2>
-        <Card className="flex flex-wrap items-center justify-between gap-3 text-[13px]">
-          <span className="text-text-2">
-            {pending == null
-              ? proposalsFailed
-                ? "Couldn't load the decisions waiting for this service."
-                : 'Checking for decisions…'
-              : pending
-                ? `The SLO agent has ${pending} ${pending === 1 ? 'proposal' : 'proposals'} for ${name} waiting on you.`
-                : `Nothing needs you for ${name}.`}
-          </span>
-          <Link to="/decisions" className="font-medium text-accent-text hover:underline">
-            {pending ? 'Review in Decisions' : 'All decisions'}
-          </Link>
-        </Card>
+        {/* The same cards and verbs as Decisions, filtered to this service */}
+        <DecisionQueue
+          service={name}
+          empty={
+            <Card className="flex flex-wrap items-center justify-between gap-3 text-[13px]">
+              <span className="text-text-2">Nothing needs you for {name}.</span>
+              <Link to="/decisions" className="font-medium text-accent-text hover:underline">
+                All decisions
+              </Link>
+            </Card>
+          }
+        />
       </section>
 
       {idle ? (
