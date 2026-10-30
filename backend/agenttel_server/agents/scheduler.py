@@ -19,12 +19,10 @@ import time
 from typing import TYPE_CHECKING
 
 from agenttel_server.agents.registry import agent_registry
-from agenttel_server.core.audit import audit_logger
 from agenttel_server.models.agent import RECORDED_ONLY_STATUS, AgentAction, AgentStatus
 
 if TYPE_CHECKING:
     from agenttel_server.agents.base import BaseAgent
-from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
 
@@ -141,19 +139,7 @@ class AgentScheduler:
                             a for a in await agent.run_cycle() if a.status != RECORDED_ONLY_STATUS
                         ]
                         await self._record_actions(agent, actions)
-                        for action in actions:
-                            await event_bus.publish(
-                                "action_executed",
-                                {
-                                    "action_id": action.id,
-                                    "action_type": action.action_type,
-                                    "description": action.description,
-                                    "status": action.status,
-                                    "result": action.result,
-                                    "tenant_id": tenant_id,
-                                },
-                                agent_id=agent.id,
-                            )
+                        await agent.announce_actions(actions, tenant_id)
                     except Exception:
                         logger.exception(
                             "Scheduler error for agent %s tenant %s",
@@ -172,17 +158,7 @@ class AgentScheduler:
     @staticmethod
     async def _record_actions(agent: BaseAgent, actions: list[AgentAction]) -> None:
         """Audit what a cycle did, once: agents that audit their own actions already have (#198)."""
-        if agent.audits_own_actions:
-            return
-        for action in actions:
-            await audit_logger.log_action(
-                agent_id=agent.id,
-                action_type=action.action_type,
-                description=action.description,
-                input_data=action.params,
-                output_data={"result": action.result},
-                status=action.status,
-            )
+        await agent.audit_actions(actions)
 
     @property
     def is_running(self) -> bool:

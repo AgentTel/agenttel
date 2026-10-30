@@ -492,45 +492,7 @@ class BaseAgent(ABC):
             actions = await self.decide(analysis)
             self._emit_log("info", f"Decided on {len(actions)} action(s)", action_type="decide")
 
-            executed: list[AgentAction] = []
-            for action in actions:
-                recording_only = records_only(action.action_type, self.config.policy)
-
-                # Rate limiting check (an action only recorded uses none)
-                if not recording_only and self._is_rate_limited(action.action_type):
-                    self._emit_log("warn", f"Action {action.action_type} rate-limited, skipping", action_type="act")
-                    continue
-
-                # Dry-run mode
-                if self._dry_run_mode:
-                    action.status = "dry_run"
-                    self._emit_log("info", f"Dry-run: {action.action_type} — {action.description}", action_type="act")
-                    executed.append(action)
-                    continue
-
-                # Record-only: written down, never run or asked about. Not returned (no
-                # action event, no second audit row) and not learnt from: nothing happened.
-                if recording_only:
-                    if await self._record_only_in_cycle(action):
-                        self._emit_log(
-                            "info", f"Recorded only: {action.action_type} — {action.description}",
-                            action_type="act",
-                        )
-                    continue
-
-                try:
-                    result = await self.act(action)
-                    if result.status == RECORDED_ONLY_STATUS:
-                        continue  # act() recorded it only: nothing happened
-                    self._append_action(result)
-                    executed.append(result)
-                    self._emit_log("info", f"Executed: {action.action_type}", action_type="act")
-                except Exception:
-                    logger.warning(
-                        "Agent %s action '%s' failed, skipping",
-                        self.id, action.action_type, exc_info=True,
-                    )
-                    self._emit_log("warn", f"Action {action.action_type} failed", action_type="act")
+            executed = await self.act_on_decided(actions)
 
             self.last_run = datetime.now(timezone.utc)
             self._consecutive_failures = 0
@@ -559,6 +521,111 @@ class BaseAgent(ABC):
                 )
                 self.status = AgentStatus.ERROR
             return []
+
+    async def act_on_decided(self, actions: list[AgentAction]) -> list[AgentAction]:
+        """Do with what decide() returned what a cycle does: rate limits, dry run, record-only,
+        act(). Returns what happened: an action only recorded isn't in it."""
+        executed: list[AgentAction] = []
+        for action in actions:
+            recording_only = records_only(action.action_type, self.config.policy)
+
+            # Rate limiting check (an action only recorded uses none)
+            if not recording_only and self._is_rate_limited(action.action_type):
+                self._emit_log("warn", f"Action {action.action_type} rate-limited, skipping", action_type="act")
+                continue
+
+            # Dry-run mode
+            if self._dry_run_mode:
+                action.status = "dry_run"
+                self._emit_log("info", f"Dry-run: {action.action_type} — {action.description}", action_type="act")
+                executed.append(action)
+                continue
+
+            # Record-only: written down, never run or asked about. Not returned (no
+            # action event, no second audit row) and not learnt from: nothing happened.
+            if recording_only:
+                if await self._record_only_in_cycle(action):
+                    self._emit_log(
+                        "info", f"Recorded only: {action.action_type} — {action.description}",
+                        action_type="act",
+                    )
+                continue
+
+            try:
+                result = await self.act(action)
+                if result.status == RECORDED_ONLY_STATUS:
+                    continue  # act() recorded it only: nothing happened
+                self._append_action(result)
+                executed.append(result)
+                self._emit_log("info", f"Executed: {action.action_type}", action_type="act")
+            except Exception:
+                logger.warning(
+                    "Agent %s action '%s' failed, skipping",
+                    self.id, action.action_type, exc_info=True,
+                )
+                self._emit_log("warn", f"Action {action.action_type} failed", action_type="act")
+        return executed
+
+    async def run_reactive_cycle(self) -> list[AgentAction]:
+        """A cycle an event set off, outside the schedule: observe, reason, decide and act,
+        with every action treated as the scheduled cycle treats it.
+
+        decide() stamps what it decided (a warning sent, a count reset), so throwing its
+        actions away would hold back the next real one, and lose its record under
+        record-only. An agent that isn't running for this tenant doesn't react.
+        """
+        if self.status != AgentStatus.RUNNING or not self.runs_for_tenant:
+            return []
+        memory = getattr(self, "memory", None)
+        if memory is not None and hasattr(memory, "ensure_loaded"):
+            await memory.ensure_loaded()
+
+        observations = await self.observe()
+        if not observations:
+            return []
+        analysis = await self.reason(observations)
+        if not analysis:
+            return []
+        executed = await self.act_on_decided(await self.decide(analysis))
+        await self.learn(executed)
+        await self.audit_actions(executed)
+        await self.announce_actions(executed)
+        return executed
+
+    async def audit_actions(self, actions: list[AgentAction]) -> None:
+        """A cycle's actions' audit rows, once: agents that audit their own already have (#198)."""
+        if self.audits_own_actions:
+            return
+        from agenttel_server.platform.audit import audit_logger
+
+        for action in actions:
+            await audit_logger.log_action(
+                agent_id=self.id,
+                action_type=action.action_type,
+                description=action.description,
+                input_data=action.params,
+                output_data={"result": action.result},
+                status=action.status,
+            )
+
+    async def announce_actions(self, actions: list[AgentAction], tenant_id: str | None = None) -> None:
+        """The action event of each of a cycle's actions."""
+        from agenttel_server.platform.context import get_tenant_id
+        from agenttel_server.ws.events import event_bus
+
+        for action in actions:
+            await event_bus.publish(
+                "action_executed",
+                {
+                    "action_id": action.id,
+                    "action_type": action.action_type,
+                    "description": action.description,
+                    "status": action.status,
+                    "result": action.result,
+                    "tenant_id": tenant_id or get_tenant_id(),
+                },
+                agent_id=self.id,
+            )
 
     @abstractmethod
     async def observe(self) -> dict[str, object]:
