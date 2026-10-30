@@ -48,29 +48,49 @@ function refresh(qc: QueryClient, queue: string, others: string[]) {
 }
 
 /**
- * Accepts each proposal, every request in the same tick: a page that's closing
- * sends nothing after its first round of requests. A changed target needs its PATCH
- * before the accept, so that pair can still lose its accept if the tab closes
- * (the API is getting accept-with-target to make it one request).
+ * Accepts each proposal in one request, a changed target included, every request in
+ * the same tick: a page that's closing sends nothing after its first round.
  */
 function acceptEach(proposals: SloProposalInfo[], changes: TargetChanges) {
   return Promise.allSettled(
     proposals.map(p => {
       const target = changes[p.id]
-      return target != null && target !== p.proposed_target
-        ? api.updateProposal(p.id, target, SEND).then(() => api.acceptProposal(p.id, undefined, SEND))
-        : api.acceptProposal(p.id, undefined, SEND)
+      return api.acceptProposal(p.id, target != null && target !== p.proposed_target ? target : undefined, SEND)
     }),
   )
 }
 
-/** Says what was created when some failed; rethrows when none was, so a refusal reads as one. */
+/** Someone decided it first: the API answers 400 "Proposal is approved" (or rejected, snoozed). */
+function decidedAs(err: unknown): string | null {
+  const match = err instanceof Error ? /^Proposal is (approved|rejected|snoozed)$/.exec(err.message) : null
+  if (!match) return null
+  return { approved: 'accepted', rejected: 'turned down', snoozed: 'snoozed' }[match[1] as 'approved' | 'rejected' | 'snoozed']
+}
+
+/** Snooze and dismiss: a proposal someone already decided says so, not "Proposal is approved". */
+function alreadyDecided(where: string) {
+  return (err: unknown): never => {
+    const already = decidedAs(err)
+    if (already) throw new DecisionFailed(`Someone already decided this${where}`, `It was ${already} first, so nothing changed.`)
+    throw err
+  }
+}
+
+/**
+ * Says what was created when some failed. When none was, a refusal or "someone
+ * decided it first" reads as itself; anything else is rethrown for the card's headline.
+ */
 function partial(results: PromiseSettledResult<unknown>[], proposals: SloProposalInfo[], where: string, changes: TargetChanges = {}) {
   const failed = proposals.filter((_, i) => results[i]!.status === 'rejected')
   if (!failed.length) return
   const first = (results.find(r => r.status === 'rejected') as PromiseRejectedResult).reason
-  if (failed.length === proposals.length || first instanceof AccessError) throw first
-  const reason = first instanceof Error && first.message ? `: ${first.message}` : ''
+  if (first instanceof AccessError) throw first
+  const already = decidedAs(first)
+  if (failed.length === proposals.length) {
+    if (already) throw new DecisionFailed(`Someone already decided this${where}`, `It was ${already} first, so nothing changed.`)
+    throw first
+  }
+  const reason = already ? `: someone already ${already === 'accepted' ? 'accepted' : 'decided'} it` : first instanceof Error && first.message ? `: ${first.message}` : ''
   throw new DecisionFailed(
     `Created ${proposals.length - failed.length} of ${sloCount(proposals.length)}${where}`,
     `Couldn't create ${failed.map(p => targetPhrase(p, changes)).join(', ')}${reason}`,
@@ -131,7 +151,7 @@ export function useDecisionActions() {
           ids: item.proposals.map(p => p.id),
           run: () =>
             Promise.all(item.proposals.map(p => api.snoozeProposal(p.id, SNOOZE_DAYS, SEND)))
-              .then(() => undefined)
+              .then(() => undefined, alreadyDecided(` for ${opLabel(item)}`))
               .finally(proposalsDone),
           done: `Snoozed until ${formatWhen(until)}.`,
           detail: `The ${agentName(item.agentId)} asks again then, with the targets re-checked.`,
@@ -145,7 +165,7 @@ export function useDecisionActions() {
           ids: item.proposals.map(p => p.id),
           run: () =>
             Promise.all(item.proposals.map(p => api.dismissProposal(p.id, SEND)))
-              .then(() => undefined)
+              .then(() => undefined, alreadyDecided(` for ${opLabel(item)}`))
               .finally(proposalsDone),
           done: `The ${agentName(item.agentId)} won't propose these SLOs for ${opLabel(item)} again.`,
           detail: 'You can still create one by hand.',
