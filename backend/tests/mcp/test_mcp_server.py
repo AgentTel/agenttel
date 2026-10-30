@@ -83,7 +83,7 @@ def _rpc_request(method: str, params: dict | None = None, req_id: int = 1) -> di
 async def test_tools_list(handler: McpJsonRpcHandler) -> None:
     """tools/list returns all registered tools with MCP schemas."""
     body = _rpc_request("tools/list")
-    resp = await handler.handle(body, TENANT_ID)
+    resp = await handler.handle(body, TENANT_ID, can_write=True)
 
     assert resp["jsonrpc"] == "2.0"
     assert resp["id"] == 1
@@ -109,7 +109,7 @@ async def test_tools_call_success(handler: McpJsonRpcHandler) -> None:
         "name": "get_health",
         "arguments": {"service": "api-gateway"},
     })
-    resp = await handler.handle(body, TENANT_ID)
+    resp = await handler.handle(body, TENANT_ID, can_write=True)
 
     assert resp["jsonrpc"] == "2.0"
     assert "result" in resp
@@ -131,7 +131,7 @@ async def test_tools_call_unknown_tool(handler: McpJsonRpcHandler) -> None:
         "name": "nonexistent_tool",
         "arguments": {},
     })
-    resp = await handler.handle(body, TENANT_ID)
+    resp = await handler.handle(body, TENANT_ID, can_write=True)
 
     assert "error" in resp
     assert resp["error"]["code"] == -32601
@@ -142,7 +142,7 @@ async def test_tools_call_unknown_tool(handler: McpJsonRpcHandler) -> None:
 async def test_tools_call_missing_name(handler: McpJsonRpcHandler) -> None:
     """tools/call without 'name' param returns error code -32602."""
     body = _rpc_request("tools/call", {"arguments": {"service": "x"}})
-    resp = await handler.handle(body, TENANT_ID)
+    resp = await handler.handle(body, TENANT_ID, can_write=True)
 
     assert "error" in resp
     assert resp["error"]["code"] == -32602
@@ -153,7 +153,7 @@ async def test_tools_call_missing_name(handler: McpJsonRpcHandler) -> None:
 async def test_invalid_jsonrpc(handler: McpJsonRpcHandler) -> None:
     """Request missing jsonrpc field returns -32600 Invalid Request."""
     body = {"method": "tools/list", "id": 1}
-    resp = await handler.handle(body, TENANT_ID)
+    resp = await handler.handle(body, TENANT_ID, can_write=True)
 
     assert "error" in resp
     assert resp["error"]["code"] == -32600
@@ -163,7 +163,7 @@ async def test_invalid_jsonrpc(handler: McpJsonRpcHandler) -> None:
 async def test_unknown_method(handler: McpJsonRpcHandler) -> None:
     """Unknown method returns -32601 Method not found."""
     body = _rpc_request("resources/list")
-    resp = await handler.handle(body, TENANT_ID)
+    resp = await handler.handle(body, TENANT_ID, can_write=True)
 
     assert "error" in resp
     assert resp["error"]["code"] == -32601
@@ -177,7 +177,7 @@ async def test_tools_call_agent_slash_format(handler: McpJsonRpcHandler) -> None
         "name": f"{AGENT_ID}/get_health",
         "arguments": {"service": "payments"},
     })
-    resp = await handler.handle(body, TENANT_ID)
+    resp = await handler.handle(body, TENANT_ID, can_write=True)
 
     assert "result" in resp
     assert resp["result"]["isError"] is False
@@ -193,7 +193,7 @@ async def test_tenant_id_passed_to_context(handler: McpJsonRpcHandler) -> None:
         "name": "get_health",
         "arguments": {"service": "billing"},
     })
-    await handler.handle(body, TENANT_ID)
+    await handler.handle(body, TENANT_ID, can_write=True)
 
     assert len(_captured_contexts) == 1
     ctx = _captured_contexts[0]

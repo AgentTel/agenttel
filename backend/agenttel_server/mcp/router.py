@@ -3,6 +3,9 @@
 POST /mcp        -- JSON-RPC 2.0 handler (tools/list, tools/call)
 GET  /mcp/docs   -- Tool documentation (human-readable JSON)
 GET  /mcp/health -- Health check
+
+All three answer for the caller's tenant: the built-in agents' tools and its own external
+servers', never another tenant's, not even a count.
 """
 
 from __future__ import annotations
@@ -17,6 +20,7 @@ from agenttel_server.agents.capabilities import capability_registry
 from agenttel_server.auth.dependencies import get_current_user
 from agenttel_server.auth.models import ROLE_RANK, Role, UserResponse
 from agenttel_server.mcp.server import McpJsonRpcHandler, _jsonrpc_error
+from agenttel_server.models.capabilities import EXTERNAL_AGENT_PREFIX
 from agenttel_server.platform.context import get_tenant_id
 
 logger = logging.getLogger(__name__)
@@ -59,8 +63,9 @@ async def mcp_docs() -> dict[str, Any]:
     when_to_use guidance, tags, examples, and call format.
     """
     agents_doc: dict[str, Any] = {}
+    visible = capability_registry.tools_by_agent(get_tenant_id())
 
-    for agent_id, tools in capability_registry._tools.items():
+    for agent_id, tools in visible.items():
         agent_tools = []
         for tool in tools:
             doc = tool.to_mcp_schema()
@@ -82,7 +87,7 @@ async def mcp_docs() -> dict[str, Any]:
             }
             agent_tools.append(doc)
 
-        is_external = agent_id.startswith("external:")
+        is_external = agent_id.startswith(EXTERNAL_AGENT_PREFIX)
         agents_doc[agent_id] = {
             "agent_id": agent_id,
             "is_external": is_external,
@@ -90,11 +95,10 @@ async def mcp_docs() -> dict[str, Any]:
             "tools": agent_tools,
         }
 
-    all_tools = capability_registry.list_all_tools()
     return {
         "data": {
             "protocol": "MCP/JSON-RPC 2.0",
-            "total_tools": len(all_tools),
+            "total_tools": sum(len(tools) for tools in visible.values()),
             "total_agents": len(agents_doc),
             "agents": agents_doc,
             "usage": {
@@ -124,13 +128,12 @@ async def mcp_docs() -> dict[str, Any]:
 @router.get("/mcp/health")
 async def mcp_health() -> dict[str, Any]:
     """MCP server health check."""
-    tools = capability_registry.list_all_tools()
-    agents = list(capability_registry._tools.keys())
+    visible = capability_registry.tools_by_agent(get_tenant_id())
     return {
         "data": {
             "status": "ok",
-            "tools_registered": len(tools),
-            "agents_connected": len(agents),
+            "tools_registered": sum(len(tools) for tools in visible.values()),
+            "agents_connected": len(visible),
             "protocol": "MCP/JSON-RPC 2.0",
         },
         "error": None,

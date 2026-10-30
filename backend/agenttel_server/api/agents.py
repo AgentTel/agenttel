@@ -156,9 +156,11 @@ async def get_aggregated_insights(
     description="Return capabilities (tools) registered by all agents, grouped by agent.",
 )
 async def list_all_capabilities() -> dict:
-    """List capabilities (tools) registered by all agents."""
+    """List capabilities (tools) registered by all agents, and the tenant's own external servers."""
+    from agenttel_server.platform.context import get_tenant_id
+
     result = []
-    for agent_id, tools in capability_registry._tools.items():
+    for agent_id, tools in capability_registry.tools_by_agent(get_tenant_id()).items():
         result.append({
             "agent_id": agent_id,
             "agent_name": agent_id.replace("-", " ").title(),
@@ -1215,7 +1217,9 @@ async def error_budget_treemap(service: str | None = Query(None)) -> dict:
 )
 async def get_agent_capabilities(agent_id: str) -> dict:
     """List capabilities (tools) registered by a specific agent."""
-    tools = capability_registry.get_tools(agent_id=agent_id)
+    from agenttel_server.platform.context import get_tenant_id
+
+    tools = capability_registry.get_tools(agent_id=agent_id, tenant_id=get_tenant_id())
     if not tools:
         raise HTTPException(status_code=404, detail=f"No capabilities found for agent '{agent_id}'")
     return {

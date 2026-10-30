@@ -7,10 +7,10 @@ JSON-RPC 2.0 methods:
   tools/list   -> returns all tools with MCP schemas
   tools/call   -> validates input, invokes tool, returns result
 
-A tool that may change something needs an operator or admin (``can_write``): a write tool
-goes straight to its handler, and some are auto-approved by policy. An external server's
-tools say nothing about what they change, so they count as writes. They also belong to the
-tenant that registered the server: for anyone else they aren't there.
+A viewer may call only what the read list names (``plugins.viewer_tools()``): a tool's READ
+tag is its default, and says nothing about spending LLM tokens, so a tool nobody listed
+fails closed. Anything else needs an operator or admin (``can_write``). An external server's
+tools belong to the tenant that registered it: for anyone else they aren't there.
 """
 
 from __future__ import annotations
@@ -20,8 +20,8 @@ import logging
 from typing import Any
 
 from agenttel_server.agents.capabilities import capability_registry
-from agenttel_server.mcp.external_agent import external_agent_connector
 from agenttel_server.models.capabilities import ToolCallContext
+from agenttel_server.plugins import viewer_tools
 
 logger = logging.getLogger(__name__)
 
@@ -29,17 +29,20 @@ logger = logging.getLogger(__name__)
 class McpJsonRpcHandler:
     """Handles JSON-RPC 2.0 requests for MCP protocol."""
 
-    async def handle(self, body: dict[str, Any], tenant_id: str, can_write: bool = False) -> dict[str, Any]:
+    async def handle(self, body: Any, tenant_id: str, can_write: bool = False) -> dict[str, Any]:
         """Process a single JSON-RPC 2.0 request.
 
         Args:
-            body: Parsed JSON-RPC request body
+            body: Parsed JSON-RPC request body: a request is an object, and batches aren't supported
             tenant_id: Authenticated tenant (from auth middleware)
-            can_write: The caller's role may call tools that change something (default: it may not)
+            can_write: The caller's role may call any tool (default: only the read list)
 
         Returns:
             JSON-RPC 2.0 response dict (always includes jsonrpc, id)
         """
+        if not isinstance(body, dict):
+            return _jsonrpc_error(None, -32600, "Invalid Request: expected a JSON object")
+
         if body.get("jsonrpc") != "2.0":
             return _jsonrpc_error(
                 body.get("id"), -32600, "Invalid Request: missing jsonrpc 2.0",
@@ -63,8 +66,7 @@ class McpJsonRpcHandler:
         """Return the tools this tenant can call, with MCP schemas."""
         tool_schemas = [
             t.to_mcp_schema()
-            for agent_id, tools in capability_registry._tools.items()
-            if not _other_tenants_server(agent_id, tenant_id)
+            for tools in capability_registry.tools_by_agent(tenant_id).values()
             for t in tools
         ]
         return _jsonrpc_result(req_id, {"tools": tool_schemas})
@@ -78,20 +80,27 @@ class McpJsonRpcHandler:
             name: str -- tool name ("agent_id/tool_name" or just "tool_name")
             arguments: dict -- tool input params
         """
+        if not isinstance(params, dict):
+            return _jsonrpc_error(req_id, -32602, "Invalid params: expected an object")
+
         tool_name = params.get("name")
         tool_args = params.get("arguments", {})
 
-        if not tool_name:
+        if not tool_name or not isinstance(tool_name, str):
             return _jsonrpc_error(
                 req_id, -32602, "Invalid params: 'name' is required",
             )
 
+        if not isinstance(tool_args, dict):
+            return _jsonrpc_error(req_id, -32602, "Invalid params: 'arguments' must be an object")
+
         agent_id, resolved_name = _resolve_tool_name(tool_name, tenant_id)
 
-        if agent_id is None or _other_tenants_server(agent_id, tenant_id):
+        # Another tenant's tool and one that doesn't exist get the same answer.
+        if agent_id is None or capability_registry.get_tool(agent_id, resolved_name, tenant_id) is None:
             return _jsonrpc_error(req_id, -32601, f"Tool not found: {tool_name}")
 
-        if not can_write and not _only_reads(agent_id, resolved_name):
+        if not can_write and (agent_id, resolved_name) not in viewer_tools():
             return _jsonrpc_error(req_id, -32000, "Requires role: operator, admin")
 
         context = ToolCallContext(
@@ -126,37 +135,19 @@ class McpJsonRpcHandler:
         return _jsonrpc_result(req_id, {"content": content, "isError": False})
 
 
-def _other_tenants_server(agent_id: str, tenant_id: str) -> bool:
-    """Whether these are an external server's tools, and another tenant registered it."""
-    if not agent_id.startswith("external:"):
-        return False
-    server = external_agent_connector.get_server(agent_id.removeprefix("external:"))
-    return server is not None and server.tenant_id != tenant_id
-
-
-def _only_reads(agent_id: str, tool_name: str) -> bool:
-    """Whether this tool changes nothing. An unknown tool passes: calling it answers not found."""
-    if agent_id.startswith("external:"):
-        return False
-    tool = next((t for t in capability_registry.get_tools(agent_id) if t.name == tool_name), None)
-    return tool is None or tool.is_read_only()
-
-
 def _resolve_tool_name(tool_name: str, tenant_id: str) -> tuple[Any, str]:
     """Resolve a tool name to (agent_id, tool_name).
 
     Supports two formats:
     - "agent_id/tool_name" -> direct lookup
-    - "tool_name" -> scan all agents, return first match
+    - "tool_name" -> scan this tenant's agents, the built-in ones first, return first match
     """
     if "/" in tool_name:
         parts = tool_name.split("/", 1)
         return parts[0], parts[1]
 
     # Scan all agents for this tool name
-    for agent_id, tools in capability_registry._tools.items():
-        if _other_tenants_server(agent_id, tenant_id):
-            continue
+    for agent_id, tools in capability_registry.tools_by_agent(tenant_id).items():
         for t in tools:
             if t.name == tool_name:
                 return agent_id, tool_name

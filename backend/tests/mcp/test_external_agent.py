@@ -135,7 +135,7 @@ def _make_server(name: str = "test_server") -> ExternalMcpServer:
 
 def _cleanup(agent_id: str) -> None:
     """Remove tools from capability_registry."""
-    capability_registry.unregister_tools(agent_id)
+    capability_registry.unregister_tools(agent_id, tenant_id="default")
 
 
 # ---------------------------------------------------------------------------
@@ -170,7 +170,7 @@ async def test_connect_discovers_tools() -> None:
         assert "list_releases" in tool_names
 
         # Verify registered in capability_registry
-        registered = capability_registry.get_tools(agent_id)
+        registered = capability_registry.get_tools(agent_id, tenant_id="default")
         assert len(registered) == 2
         registered_names = [t.name for t in registered]
         assert "get_deploy_status" in registered_names
@@ -255,16 +255,16 @@ async def test_disconnect_unregisters() -> None:
             await connector.connect(server)
 
         # Verify tools are registered
-        assert len(capability_registry.get_tools(agent_id)) == 2
+        assert len(capability_registry.get_tools(agent_id, tenant_id="default")) == 2
 
         # Disconnect
-        await connector.disconnect(server.name)
+        await connector.disconnect(server.name, server.tenant_id)
 
         # Verify tools are gone
-        assert len(capability_registry.get_tools(agent_id)) == 0
+        assert len(capability_registry.get_tools(agent_id, tenant_id="default")) == 0
 
         # Verify server is removed from connector
-        assert connector.get_server(server.name) is None
+        assert connector.get_server(server.name, server.tenant_id) is None
 
     finally:
         _cleanup(agent_id)
@@ -295,7 +295,7 @@ async def test_connect_failure_sets_error_status() -> None:
                 await connector.connect(server)
 
         # Server should be stored with ERROR status
-        stored = connector.get_server(server.name)
+        stored = connector.get_server(server.name, server.tenant_id)
         assert stored is not None
         assert stored.status == ExternalMcpServerStatus.ERROR
         assert stored.last_error is not None
@@ -327,7 +327,7 @@ async def test_list_servers() -> None:
             await connector.connect(server1)
             await connector.connect(server2)
 
-        servers = connector.list_servers()
+        servers = connector.list_servers("default")
         assert len(servers) == 2
         server_names = [s.name for s in servers]
         assert "server_a" in server_names
@@ -360,7 +360,7 @@ async def test_rediscover_detects_schema_change(caplog: pytest.LogCaptureFixture
             await connector.connect(server)
 
         # Verify v1 tools
-        registered_v1 = capability_registry.get_tools(agent_id)
+        registered_v1 = capability_registry.get_tools(agent_id, tenant_id="default")
         assert len(registered_v1) == 2
 
         # Phase 2: rediscover with v2 tools (version + schema change)
@@ -374,7 +374,7 @@ async def test_rediscover_detects_schema_change(caplog: pytest.LogCaptureFixture
                 instance.__aexit__ = AsyncMock(return_value=False)
                 MockClient.return_value = instance
 
-                new_schemas = await connector.rediscover(server.name)
+                new_schemas = await connector.rediscover(server.name, server.tenant_id)
 
         # Verify new tools discovered
         assert len(new_schemas) == 2

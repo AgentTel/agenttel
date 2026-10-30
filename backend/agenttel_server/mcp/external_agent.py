@@ -9,6 +9,10 @@ Flow:
 2. Call tools/list to discover available tools
 3. For each tool: create a proxy handler and register in capability_registry
 4. Proxy handler makes tools/call to external server on invocation
+
+A server belongs to the tenant that registered it: it is kept by (tenant, name), so two
+tenants can use one name, and its tools are registered for that tenant alone. Its tools
+say nothing about what they change, so they count as writes.
 """
 
 from __future__ import annotations
@@ -23,16 +27,29 @@ import httpx
 from agenttel_server.agents.capabilities import capability_registry
 from agenttel_server.config import settings
 from agenttel_server.mcp.models import ExternalMcpServer, ExternalMcpServerStatus, McpToolSchema
-from agenttel_server.models.capabilities import AgentTool, ToolCallContext
+from agenttel_server.models.capabilities import (
+    EXTERNAL_AGENT_PREFIX,
+    AgentTool,
+    ToolCallContext,
+    ToolSideEffect,
+)
 
 logger = logging.getLogger(__name__)
+
+# The exception's own text can hold the URL, its token or an internal address: it goes to
+# the log, and the listing says this.
+_CONNECT_FAILED = "Couldn't connect to the server or read its tools"
+
+
+def _agent_id(server_name: str) -> str:
+    return f"{EXTERNAL_AGENT_PREFIX}{server_name}"
 
 
 class ExternalAgentConnector:
     """Manages connections to external MCP servers."""
 
     def __init__(self) -> None:
-        self._servers: dict[str, ExternalMcpServer] = {}
+        self._servers: dict[tuple[str, str], ExternalMcpServer] = {}
 
     async def connect(self, server: ExternalMcpServer) -> list[McpToolSchema]:
         """Connect to external MCP server and discover tools.
@@ -40,7 +57,7 @@ class ExternalAgentConnector:
         Returns list of discovered tool schemas.
         Raises on connection failure (caller handles).
         """
-        agent_id = f"external:{server.name}"
+        agent_id = _agent_id(server.name)
         discovered: list[McpToolSchema] = []
 
         try:
@@ -67,8 +84,8 @@ class ExternalAgentConnector:
 
         except Exception as e:
             server.status = ExternalMcpServerStatus.ERROR
-            server.last_error = str(e)
-            self._servers[server.name] = server
+            server.last_error = _CONNECT_FAILED
+            self._servers[(server.tenant_id, server.name)] = server
             logger.error(
                 "Failed to connect to external MCP server '%s': %s",
                 server.name, e,
@@ -100,15 +117,16 @@ class ExternalAgentConnector:
                 version=tool_schema.version,
                 tags=["external", server.name],
                 timeout_seconds=settings.mcp_external_timeout_seconds,
+                side_effects=ToolSideEffect.WRITE,
             ))
 
-        capability_registry.register_tools(agent_id, agent_tools)
+        capability_registry.register_tools(agent_id, agent_tools, tenant_id=server.tenant_id)
 
         server.status = ExternalMcpServerStatus.CONNECTED
         server.tools_discovered = len(discovered)
         server.last_connected_at = datetime.now(timezone.utc)
         server.last_error = None
-        self._servers[server.name] = server
+        self._servers[(server.tenant_id, server.name)] = server
 
         logger.info(
             "Connected to external MCP server '%s' — discovered %d tools: %s",
@@ -116,25 +134,24 @@ class ExternalAgentConnector:
         )
         return discovered
 
-    async def disconnect(self, server_name: str) -> None:
-        """Disconnect from external MCP server and unregister tools."""
-        agent_id = f"external:{server_name}"
-        capability_registry.unregister_tools(agent_id)
-        server = self._servers.pop(server_name, None)
+    async def disconnect(self, server_name: str, tenant_id: str) -> None:
+        """Disconnect this tenant's external MCP server and unregister its tools."""
+        capability_registry.unregister_tools(_agent_id(server_name), tenant_id=tenant_id)
+        server = self._servers.pop((tenant_id, server_name), None)
         if server:
             server.status = ExternalMcpServerStatus.DISCONNECTED
         logger.info("Disconnected from external MCP server '%s'", server_name)
 
-    async def rediscover(self, server_name: str) -> list[McpToolSchema]:
-        """Re-discover tools from an already connected server.
+    async def rediscover(self, server_name: str, tenant_id: str) -> list[McpToolSchema]:
+        """Re-discover tools from this tenant's already connected server.
 
         Detects version changes, schema changes, and removed tools.
         """
-        server = self._servers.get(server_name)
+        server = self._servers.get((tenant_id, server_name))
         if not server:
             raise ValueError(f"Server '{server_name}' not registered")
 
-        old_tools = capability_registry.get_tools(f"external:{server_name}")
+        old_tools = capability_registry.get_tools(_agent_id(server_name), tenant_id=tenant_id)
         old_schemas = {t.name: t.to_mcp_schema() for t in old_tools}
 
         new_schemas = await self.connect(server)
@@ -184,13 +201,13 @@ class ExternalAgentConnector:
 
         return new_schemas
 
-    def list_servers(self) -> list[ExternalMcpServer]:
-        """Return all registered external servers."""
-        return list(self._servers.values())
+    def list_servers(self, tenant_id: str) -> list[ExternalMcpServer]:
+        """Return this tenant's registered external servers."""
+        return [s for s in self._servers.values() if s.tenant_id == tenant_id]
 
-    def get_server(self, name: str) -> ExternalMcpServer | None:
-        """Return a specific external server by name."""
-        return self._servers.get(name)
+    def get_server(self, name: str, tenant_id: str) -> ExternalMcpServer | None:
+        """Return this tenant's server with this name."""
+        return self._servers.get((tenant_id, name))
 
 
 def _auth_headers(token: str) -> dict[str, str]:

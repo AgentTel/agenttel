@@ -221,7 +221,7 @@ async def test_delete_server_removes_it() -> None:
     assert body["data"]["name"] == "deploy_server"
     assert body["data"]["status"] == "removed"
 
-    mock_disconnect.assert_awaited_once_with("deploy_server")
+    mock_disconnect.assert_awaited_once_with("deploy_server", get_tenant_id())
 
 
 @pytest.mark.asyncio

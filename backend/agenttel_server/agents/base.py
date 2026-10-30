@@ -544,7 +544,7 @@ class BaseAgent(ABC):
         """
         from agenttel_server.agents.capabilities import capability_registry
 
-        return capability_registry.find_tools(need=need, agent_id=agent_id)
+        return capability_registry.find_tools(need=need, agent_id=agent_id, tenant_id=self._get_tenant_id())
 
     def start(self) -> None:
         self.status = AgentStatus.RUNNING

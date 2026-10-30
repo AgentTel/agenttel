@@ -24,7 +24,7 @@ class ExternalMcpServer(BaseModel):
 
     name: str = Field(
         ..., min_length=1, max_length=100,
-        description="Unique server name (used as agent_id prefix)",
+        description="Server name, unique within its tenant (used as agent_id prefix)",
     )
     url: str = Field(..., description="MCP server base URL")
     auth_token: str = Field(default="", description="Bearer token for auth")
