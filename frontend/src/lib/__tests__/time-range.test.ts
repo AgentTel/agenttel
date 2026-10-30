@@ -263,3 +263,11 @@ describe('page presets', () => {
     expect(() => pagePreset('now-2d')).toThrow()
   })
 })
+
+describe('bare-date ranges', () => {
+  it('names them by their UTC days, since the API reads a date as UTC midnight', () => {
+    expect(rangeLabel('2026-10-19', '2026-10-26', NOW)).toBe('Oct 19 – Oct 25 UTC')
+    expect(rangeLabel('2026-10-19', '2026-10-20', NOW)).toBe('Oct 19 UTC')
+    expect(rangeLabel('2025-12-29', '2026-01-05', NOW)).toBe('Dec 29, 2025 – Jan 4 UTC')
+  })
+})

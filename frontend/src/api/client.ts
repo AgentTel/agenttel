@@ -855,6 +855,8 @@ export interface SloInfo {
   window_days: number
   /** "slo-agent" for an accepted proposal, else the person who created it. */
   created_by?: string
+  /** When the SLO was created (ISO). */
+  created_at?: string
   // Optional budget enrichment (populated by GET /api/slos via LEFT JOIN).
   // null when the SLO Agent has not yet computed a budget for this SLO.
   burn_rate?: number | null

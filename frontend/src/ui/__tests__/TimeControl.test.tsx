@@ -152,4 +152,10 @@ describe('TimeControl', () => {
     await userEvent.click(trigger())
     expect(screen.getByRole('button', { name: 'Last week' })).toHaveAttribute('aria-pressed', 'true')
   })
+
+  it('names a matched page preset on a phone too, rather than "Range"', () => {
+    renderReport('/report?from=2026-10-19&to=2026-10-26')
+    const phone = trigger().querySelector('.sm\\:hidden')
+    expect(phone).toHaveTextContent('Last week')
+  })
 })

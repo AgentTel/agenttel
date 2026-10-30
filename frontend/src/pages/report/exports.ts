@@ -20,14 +20,23 @@ import {
   verdict,
   type DidLine,
   type NeedsItem,
+  type NowFacts,
 } from './words'
 
+/** A UTC midnight as a bare date ("2026-10-19"), which the API and the time control read as UTC. */
+function pinned(iso: string): string {
+  const d = new Date(iso)
+  const midnight = d.getUTCHours() === 0 && d.getUTCMinutes() === 0 && d.getUTCSeconds() === 0 && d.getUTCMilliseconds() === 0
+  return midnight ? d.toISOString().slice(0, 10) : iso
+}
+
 /**
- * The page's URL with the range pinned to the instants the report covered, so a
- * forwarded "Last 7 days" still shows the week the sender saw.
+ * The page's URL with the range pinned to what the report covered, so a forwarded
+ * "Last 7 days" still shows the week the sender saw. Whole UTC days stay dates, so the
+ * time control names them "Oct 19 – Oct 25 UTC" anywhere in the world.
  */
 export function reportLink(origin: string, report: Pick<ReportResponse, 'from' | 'to'>): string {
-  const sp = new URLSearchParams({ from: report.from, to: report.to })
+  const sp = new URLSearchParams({ from: pinned(report.from), to: pinned(report.to) })
   return `${origin}/report?${sp.toString()}`
 }
 
@@ -49,19 +58,23 @@ function serviceRow(s: ReportService): string[] {
   ]
 }
 
-/** The page as Markdown: the verdict, Needs you, SLO results, services and what the agents did. */
+/**
+ * The page as Markdown: the verdict, Needs you, SLO results, services and what the
+ * agents did. Days and times are UTC, as on the page.
+ */
 export function reportMarkdown(
   report: ReportResponse,
   needs: NeedsItem[],
   did: DidLine[],
   link: string,
+  options: { now?: NowFacts; auditFailed?: boolean } = {},
 ): string {
   const e = mdEscape
   const row = (cells: string[]) => `| ${cells.map(e).join(' | ')} |`
-  const lines: string[] = [`# Reliability report: ${e(spanLabel(report.from, report.to))}`, '']
-  const cov = coverageText(report)
+  const lines: string[] = [`# Reliability report: ${e(spanLabel(report.from, report.to))} (UTC)`, '']
+  const cov = coverageText(report, options.now?.firstDataAt)
   if (cov) lines.push(`_${e(cov.text)}_`, '')
-  lines.push(`**${e(plain(verdict(report)))}**`, '')
+  lines.push(`**${e(plain(verdict(report, options.now)))}**`, '')
   lines.push(tally(report).map(t => `${t.count} ${e(t.label)}`).join(' · '), '')
 
   lines.push('## Needs you (as of now)', '')
@@ -90,8 +103,9 @@ export function reportMarkdown(
     lines.push('')
   }
 
-  if (did.length) {
+  if (did.length || options.auditFailed) {
     lines.push('## What the agents did', '')
+    if (options.auditFailed) lines.push('_The agents’ counts couldn’t load._')
     for (const d of did) lines.push(`- **${e(d.who)}:** ${e(plain(d.parts))}`)
     lines.push('')
   }

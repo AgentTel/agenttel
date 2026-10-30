@@ -231,8 +231,25 @@ export function absoluteLabel(start: Date, end: Date, now: Date): string {
   return `${day(s)}, ${s.format('HH:mm')} – ${day(e)}, ${e.format('HH:mm')}`
 }
 
+const BARE_DATE = /^\d{4}-\d{2}-\d{2}$/
+
+/**
+ * "Oct 19 – Oct 25 UTC" for a range given as bare dates, which the API reads as UTC
+ * midnights (the Report's "Last week"): in local time it would start at 05:30 in India.
+ */
+function utcDaysLabel(from: string, to: string, now: Date): string {
+  const start = Date.parse(`${from}T00:00:00Z`)
+  const last = Date.parse(`${to}T00:00:00Z`) - DAY
+  const year = (ms: number) => new Date(ms).getUTCFullYear()
+  const day = (ms: number) => new Intl.DateTimeFormat('en-US', {
+    month: 'short', day: 'numeric', timeZone: 'UTC', ...(year(ms) !== now.getUTCFullYear() ? { year: 'numeric' } : {}),
+  }).format(new Date(ms))
+  return last <= start ? `${day(start)} UTC` : `${day(start)} – ${day(last)} UTC`
+}
+
 /** What the control's button says: Last 1 hour, Last 3 hours, Oct 20 – Oct 22. */
 export function rangeLabel(from: string, to: string, now: Date): string {
+  if (BARE_DATE.test(from.trim()) && BARE_DATE.test(to.trim())) return utcDaysLabel(from.trim(), to.trim(), now)
   const fromOffset = relativeOffset(from)
   const toOffset = relativeOffset(to)
   if (fromOffset != null && toOffset === 0) {

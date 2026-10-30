@@ -23,4 +23,20 @@ describe('DayStrip', () => {
     expect(cells[2]).toHaveClass('bg-bad')
     expect(cells[2]).toHaveAttribute('title', '22 Oct: Breached')
   })
+
+  it('shows a week per cell past a month, so 90 days never collapse to nothing', () => {
+    const long = Array.from({ length: 91 }, (_, i) => ({ label: `d${i + 1}`, status: (i === 50 ? 'breached' : 'healthy') as 'breached' | 'healthy' }))
+    const { container } = render(<DayStrip label="x" days={long} />)
+    const cells = container.querySelectorAll('i')
+    expect(cells).toHaveLength(13)
+    expect(cells[7]).toHaveClass('bg-bad') // days 50–56 hold the breach
+    expect(cells[7]).toHaveAttribute('title', 'd50 – d56: Breached')
+    expect(screen.getByRole('img').getAttribute('aria-label')).toMatch(/^x, week by week\. d1 – d7: Healthy/)
+  })
+
+  it('narrows the gaps as cells multiply, and drops them in print', () => {
+    const month = Array.from({ length: 30 }, (_, i) => ({ label: `d${i}`, status: 'healthy' as const }))
+    render(<DayStrip label="m" days={month} />)
+    expect(screen.getByRole('img')).toHaveClass('gap-px', 'print:gap-0')
+  })
 })
