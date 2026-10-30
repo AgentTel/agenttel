@@ -122,6 +122,13 @@ ROUTING_HEADERS = frozenset({
     "x-original-url", "x-rewrite-url",
 })
 
+# Where a pasted space or line break would make another, broken destination: trimmed on save.
+_TRIMMED_KEYS = frozenset({"url", "webhook_url", "smtp_host"})
+
+# Where an email channel keeps who it mails, in the order they are read. ``address`` is
+# what the Settings form saves; the Monitor form saves ``to`` or ``recipients``.
+EMAIL_RECIPIENT_KEYS = ("recipients", "to", "address")
+
 # The largest config a channel can save, on create and edit.
 MAX_CONFIG_BYTES = 64 * 1024  # serialized as JSON
 MAX_CONFIG_VALUES = 1000  # every value at any depth: text, numbers, flags, objects and lists
@@ -654,14 +661,23 @@ def _slack_webhook_url(config: dict[str, Any], channel_type: str | None, *, save
     }
 
 
+def _trimmed_destinations(config: dict[str, Any]) -> dict[str, Any]:
+    """``config`` with what is pasted into a form trimmed: ``url``, ``webhook_url`` and ``smtp_host``."""
+    return {
+        key: value.strip() if isinstance(value, str) and key.lower() in _TRIMMED_KEYS else value
+        for key, value in config.items()
+    }
+
+
 def normalize_config(config: dict[str, Any], channel_type: str | None = None) -> dict[str, Any]:
-    """``config`` as it is saved: only plain field names, every headers key as a map, Slack's ``url`` as ``webhook_url``.
+    """``config`` as it is saved: only plain field names, every headers key as a map, Slack's ``url`` as ``webhook_url``, a pasted destination trimmed.
 
     Used on every write. Raises ``InvalidHeadersError`` for headers that can't
     be read or that pick where the request lands, and ``ChannelConfigError``
     for another key or a Slack config with both ``url`` and ``webhook_url``.
     """
     _check_field_names(config, ())
+    config = _trimmed_destinations(config)
     config = _slack_webhook_url(config, channel_type, saved=False)
     return {
         key: normalize_headers(value, key) if is_headers_key(key) else value
@@ -842,7 +858,7 @@ def apply_config_edit(
     the stored config and in ``update`` (``{"url": null}`` removes the webhook).
     """
     check_config_size(update)
-    update = _slack_webhook_url(update, channel_type, saved=False)
+    update = _slack_webhook_url(_trimmed_destinations(update), channel_type, saved=False)
     sent = {key: value for key, value in update.items() if not (partial and value is None)}
     sent = normalize_config(sent, channel_type)
     current = readable_config(stored, channel_type)
@@ -857,6 +873,7 @@ def apply_config_edit(
         result.update(sent)
     else:
         result = sent
+    result = _trimmed_destinations(result)  # one saved with a space in it before this rule, left out of the edit
 
     _refuse_secrets_for_new_destination(current, shown, result, set(sent), restored_at, channel_type)
     _refuse_restored_secrets_shown(result, shown, restored_at, channel_type)
@@ -961,14 +978,14 @@ def _refuse_masks_left(
 
 
 def _same_destination(before: Any, after: Any) -> bool:
-    """Equal, or the same number or text either way (a form sends the port 587 back as "587")."""
+    """Equal, or the same number or text either way (a form sends the port 587 back as "587"; spaces around it mean nothing)."""
     if before == after:
         return True
     texts = (str, int, float)
     return (
         isinstance(before, texts) and isinstance(after, texts)
         and not isinstance(before, bool) and not isinstance(after, bool)
-        and str(before) == str(after)
+        and str(before).strip() == str(after).strip()
     )
 
 

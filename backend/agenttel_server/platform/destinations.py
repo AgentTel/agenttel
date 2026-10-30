@@ -371,7 +371,11 @@ def check_destinations(config: Mapping[str, Any], channel_type: str | None = Non
             continue
         try:
             if name in _URL_KEYS:
-                _check_saved_host(_url_host(value))
+                try:
+                    host = _url_host(value)
+                except DestinationRefusedError:
+                    raise ChannelConfigError(key, f"{key} must be an http:// or https:// URL") from None
+                _check_saved_host(host)
             elif name in _HOST_KEYS:
                 _check_saved_host(value)
         except DestinationRefusedError as exc:

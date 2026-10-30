@@ -324,10 +324,6 @@ def _assert_refused(resp: httpx.Response, field: str, *absent: str) -> None:
     ("webhook", {"url": "http://[::ffff:10.0.0.1]/in"}, "url"),
     ("webhook", {"url": "http://localhost./in"}, "url"),
     ("webhook", {"url": "http://user:pw@10.0.0.1/in"}, "url"),
-    ("webhook", {"url": "ftp://files.example.com/in"}, "url"),
-    ("webhook", {"url": "file:///etc/passwd"}, "url"),
-    ("webhook", {"url": "not a url"}, "url"),
-    ("webhook", {"url": ["http://example.com"]}, "url"),
     ("slack", {"webhook_url": "http://10.0.0.1/services/x"}, "webhook_url"),
     ("slack", {"url": "http://10.0.0.1/services/x"}, "webhook_url"),
     ("email", {"smtp_host": "127.0.0.1"}, "smtp_host"),
@@ -403,6 +399,102 @@ async def test_the_install_allowlist_lets_a_channel_save_an_internal_destination
     allow("10.0.0.0/8,mail.corp.example")
     await _saved_channel(client, api, "webhook", {"url": "http://10.1.2.3/in"})
     await _saved_channel(client, api, "email", {"smtp_host": "mail.corp.example"})
+
+
+# -- What gets pasted --------------------------------------------------------
+
+
+_URL_FIELDS = [("webhook", "url"), ("slack", "webhook_url"), ("slack", "url")]
+
+
+@pytest.mark.parametrize("api", CHANNEL_APIS)
+@pytest.mark.parametrize(("channel_type", "key"), _URL_FIELDS)
+@pytest.mark.parametrize("pasted", [
+    "  https://hooks.example.com/in",
+    "https://hooks.example.com/in  ",
+    "  https://hooks.example.com/in  ",
+    "https://hooks.example.com/in\n",
+    "\thttps://hooks.example.com/in\r\n",
+])
+async def test_a_pasted_url_is_saved_trimmed(client, api, channel_type, key, pasted):
+    channel_id = await _saved_channel(client, api, channel_type, {key: pasted})
+    field = "webhook_url" if channel_type == "slack" else key
+    assert await _stored_config(api, channel_id) == {field: "https://hooks.example.com/in"}
+
+
+@pytest.mark.parametrize("api", CHANNEL_APIS)
+@pytest.mark.parametrize("pasted", ["  mail.example.com", "mail.example.com  ", "mail.example.com\n"])
+async def test_a_pasted_mail_server_is_saved_trimmed(client, api, pasted):
+    channel_id = await _saved_channel(client, api, "email", {"smtp_host": pasted})
+    assert (await _stored_config(api, channel_id))["smtp_host"] == "mail.example.com"
+
+
+@pytest.mark.parametrize("api", CHANNEL_APIS)
+@pytest.mark.parametrize(("channel_type", "key"), _URL_FIELDS)
+async def test_an_edit_trims_too(client, api, channel_type, key):
+    channel_id = await _saved_channel(client, api, channel_type, {key: "https://hooks.example.com/in"})
+    edited = await client.patch(f"{api}/{channel_id}", json={"config": {key: " https://hooks.example.com/other\n"}})
+    assert edited.status_code == 200, edited.text
+    field = "webhook_url" if channel_type == "slack" else key
+    assert (await _stored_config(api, channel_id))[field] == "https://hooks.example.com/other"
+
+
+@pytest.mark.parametrize("api", CHANNEL_APIS)
+async def test_a_url_saved_with_spaces_before_is_cleaned_by_the_next_edit(client, api):
+    channel_id = await _saved_channel(client, api, "webhook", {"url": "https://hooks.example.com/in"})
+    await _store_as_is(api, channel_id, {"url": " https://hooks.example.com/in\n", "name": "a"})
+    edited = await client.patch(f"{api}/{channel_id}", json={"config": {"url": " https://hooks.example.com/in\n", "name": "b"}})
+    assert edited.status_code == 200, edited.text
+    assert await _stored_config(api, channel_id) == {"url": "https://hooks.example.com/in", "name": "b"}
+
+
+@pytest.mark.parametrize("api", CHANNEL_APIS)
+@pytest.mark.parametrize(("channel_type", "key"), [("webhook", "url"), ("slack", "webhook_url")])
+@pytest.mark.parametrize("value", [
+    "hooks.example.com/in", "  hooks.example.com/in  ", "ftp://hooks.example.com/in", "file:///etc/passwd", "mailto:a@example.com",
+    "not a url", "https://", "//hooks.example.com/in", 7, True, ["https://hooks.example.com/in"], {"a": 1},
+])
+async def test_what_isnt_an_http_url_says_so(client, api, channel_type, key, value):
+    answer = await _post(client, api, channel_type, {key: value})
+    assert answer.status_code == 422, answer.text
+    message = f"{key} must be an http:// or https:// URL"
+    assert answer.json()["error"] == {"code": "invalid_config", "message": message, "field": key}
+    assert answer.json()["detail"] == message
+
+
+@pytest.mark.parametrize("api", CHANNEL_APIS)
+async def test_an_edit_says_so_too(client, api):
+    channel_id = await _saved_channel(client, api, "webhook", {"url": "https://hooks.example.com/in"})
+    answer = await client.patch(f"{api}/{channel_id}", json={"config": {"url": "hooks.example.com/in"}})
+    assert answer.status_code == 422
+    assert answer.json()["error"]["code"] == "invalid_config"
+    assert await _stored_config(api, channel_id) == {"url": "https://hooks.example.com/in"}
+
+
+@pytest.mark.parametrize("api", CHANNEL_APIS)
+@pytest.mark.parametrize("url", ["http://localhost:9000/hook", " http://10.0.0.5/hook ", "http://127.0.0.1/\n", "http://169.254.169.254/"])
+async def test_a_real_address_or_local_name_stays_not_allowed(client, api, url):
+    answer = await _post(client, api, "webhook", {"url": url})
+    assert answer.status_code == 422
+    assert answer.json()["error"]["code"] == "destination_not_allowed"
+
+
+@pytest.mark.parametrize("api", CHANNEL_APIS)
+@pytest.mark.parametrize(("channel_type", "key"), [("webhook", "url"), ("slack", "webhook_url"), ("email", "smtp_host")])
+@pytest.mark.parametrize("blank", ["", "   ", "\n"])
+async def test_a_blank_destination_saves_and_is_empty(client, api, channel_type, key, blank):
+    channel_id = await _saved_channel(client, api, channel_type, {key: blank})
+    assert (await _stored_config(api, channel_id))[key] == ""
+
+
+@pytest.mark.parametrize("api", CHANNEL_APIS)
+async def test_a_masked_url_with_spaces_around_it_still_keeps_the_stored_one(client, api):
+    secret = "https://hooks.example.com/services/T0ABC/B0DEF/abcdefghijkl"
+    channel_id = await _saved_channel(client, api, "webhook", {"url": secret})
+    shown = (await client.get(f"{api}/{channel_id}")).json()["data"]["config_display"]["url"]
+    edited = await client.patch(f"{api}/{channel_id}", json={"config": {"url": f" {shown}\n", "name": "b"}})
+    assert edited.status_code == 200, edited.text
+    assert (await _stored_config(api, channel_id))["url"] == secret
 
 
 @pytest.mark.parametrize("api", CHANNEL_APIS)
