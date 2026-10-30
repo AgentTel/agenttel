@@ -32,6 +32,12 @@ const SIZE: Record<ButtonSize, string> = {
   sm: 'h-[26px] rounded-md px-[9px] text-xs',
 }
 
+/** A button's classes, for a link that should look like one ("Open Decisions"). */
+export function buttonClassName(variant: ButtonVariant = 'secondary', size: ButtonSize = 'md'): string {
+  // A link has no :enabled state: its hover applies always
+  return cn(BASE, VARIANT[variant].replace(/enabled:hover:/g, 'hover:'), SIZE[size])
+}
+
 export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   /** One primary per view; secondary is the default. */
   variant?: ButtonVariant

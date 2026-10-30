@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { localInputToIso } from '../format'
+import { formatCountOf, formatNames, localInputToIso } from '../format'
 
 describe('localInputToIso', () => {
   it('turns a datetime-local value (local time) into a UTC timestamp', () => {
@@ -288,5 +288,30 @@ describe('formatCoverage', () => {
     // 29.98 days reads "30 of 30": nothing worth saying
     expect(formatCoverage(ago(29.98 * 24), 30, now)).toBeNull()
     expect(formatCoverage('not a date', 30, now)).toBeNull()
+  })
+})
+
+describe('formatCountOf', () => {
+  it('names what it counts, in the singular for one, with the compact count', () => {
+    expect(formatCountOf(1, 'service')).toBe('1 service')
+    expect(formatCountOf(3, 'SLO')).toBe('3 SLOs')
+    expect(formatCountOf(1234, 'service')).toBe('1.2k services')
+    expect(formatCountOf(2, 'more', 'more')).toBe('2 more')
+  })
+})
+
+describe('formatNames', () => {
+  it('reads as a sentence', () => {
+    expect(formatNames([])).toBe('')
+    expect(formatNames(['checkout'])).toBe('checkout')
+    expect(formatNames(['checkout', 'search'])).toBe('checkout and search')
+    expect(formatNames(['a', 'b', 'c'])).toBe('a, b and c')
+  })
+
+  it('counts the rest, including names a capped list left out', () => {
+    expect(formatNames(['a', 'b', 'c', 'd', 'e'])).toBe('a, b, c and 2 more')
+    // The server lists 10 of 15 services: "and 12 more", not "and 7 more"
+    expect(formatNames(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'], { total: 15 })).toBe('a, b, c and 12 more')
+    expect(formatNames(['a', 'b'], { total: 4 })).toBe('a, b and 2 more')
   })
 })

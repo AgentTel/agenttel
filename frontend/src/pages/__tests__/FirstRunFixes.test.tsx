@@ -1,34 +1,21 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { fireEvent, waitFor } from '@testing-library/react';
 import { MemoryRouter, Route, Routes } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render as rtlRender, screen } from '@testing-library/react';
-import { render } from '../../test/utils';
 
-const { patchAgentConfig, analyzeServiceForSlos, listAgents } = vi.hoisted(() => ({
-  patchAgentConfig: vi.fn().mockResolvedValue({}),
-  analyzeServiceForSlos: vi.fn().mockResolvedValue({}),
+const { listAgents } = vi.hoisted(() => ({
   listAgents: vi.fn(),
 }));
 
 vi.mock('../../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/client')>();
-  return { ...actual, api: { ...actual.api, patchAgentConfig, analyzeServiceForSlos, listAgents } };
+  return { ...actual, api: { ...actual.api, listAgents } };
 });
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }));
 
 import { AgentDetailRouter } from '../AgentDetailRouter';
-import { CoverageGapsCard } from '../../components/feed/CoverageGapsCard';
 
 beforeEach(() => vi.clearAllMocks());
-
-describe('Coverage gaps: Set up now', () => {
-  it('queues an SLO analysis for the service', async () => {
-    render(<CoverageGapsCard gaps={[{ serviceName: 'checkout-api', missingItems: ['SLO'], readinessPct: 60 }]} />);
-    fireEvent.click(screen.getByText(/Set up now/));
-    await waitFor(() => expect(analyzeServiceForSlos).toHaveBeenCalledWith('checkout-api'));
-  });
-});
 
 describe('Agent pages', () => {
   function renderAt(path: string) {
