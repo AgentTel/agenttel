@@ -5,10 +5,11 @@ import { api, type AgentInfo, type ErrorBudgetServiceStatus, type SloInfo } from
 import { useErrorBudgetAgentInsights } from '../hooks/useAgentInsights'
 import { useServices } from '../hooks/useServices'
 import { useSlos } from '../hooks/useSlos'
-import { formatBudgetLeft, formatBurn, formatCoverage, formatHours, formatWhen } from '../lib/format'
+import { formatBurn, formatCoverage, formatHours, formatWhen } from '../lib/format'
 import { AgentPage } from '../components/agent-page/AgentPage'
 import { BudgetRow, sloLabel, sloTargetText } from '../components/agent-page/BudgetRow'
-import { NextStep, Verdict, type VerdictTone } from '../components/agent-page/Verdict'
+import { NextStep, Verdict } from '../components/agent-page/Verdict'
+import { deployAnswer, tightest, worstFirst, zoneOf } from '../components/agent-page/deployAdvice'
 import { useDecisionActions } from '../components/decisions/useDecisionActions'
 import { useDecisionQueue, type ApprovalItem } from '../components/decisions/useDecisionQueue'
 import { Banner } from '@/ui/Banner'
@@ -20,16 +21,6 @@ import { toastDone, toastFailed } from '@/ui/toast'
 const AGENT_ID = 'error-budget-agent'
 /** The one request "Record freeze" approves. An override (`override_deployment_freeze`) lets deploys through: never this. */
 const FREEZE_REQUEST = 'enforce_deployment_freeze'
-type Zone = ErrorBudgetServiceStatus['zone']
-
-/** The agent's zone for a service, said as deploy advice: safe, with care, fixes only, hold (DS6: nuance in the verb). */
-const ADVICE: Record<Zone, { tone: VerdictTone; say: (service: string) => string }> = {
-  green: { tone: 'ok', say: s => `Safe to deploy ${s}` },
-  yellow: { tone: 'warn', say: s => `Deploy ${s} with care` },
-  orange: { tone: 'warn', say: s => `Deploy fixes only to ${s}` },
-  red: { tone: 'bad', say: s => `Hold deploys to ${s}` },
-}
-const ZONE_RANK: Record<Zone, number> = { green: 0, yellow: 1, orange: 2, red: 3 }
 
 /**
  * The agent's thresholds, from its params as `_classify_zone` reads them (numbers or
@@ -53,38 +44,6 @@ function thresholds(agent: AgentInfo) {
     /** After Not now, the agent asks again this many hours later if a freeze is still needed. */
     reaskHours: param('freeze_reask_hours', 6),
   }
-}
-
-function zoneOf(s: ErrorBudgetServiceStatus): Zone {
-  return s.is_frozen ? 'red' : s.zone
-}
-
-/** What sets a service's budget, as the agent counts it: measured, not warming up. */
-function counts(slo: SloInfo) {
-  return slo.budget_status !== 'no_data' && slo.budget_status !== 'warming_up' && !slo.budget_warming_up && slo.budget_remaining != null
-}
-
-/** A service's budget is its tightest SLO's: the one with the least left, of those that count. */
-function tightest(slos: SloInfo[], service: string) {
-  return slos.filter(s => s.service_name === service && counts(s)).sort((a, b) => (a.budget_remaining ?? 1) - (b.budget_remaining ?? 1))[0]
-}
-
-/**
- * When the budget runs out, from the API's exhaustion hours: "won't run out this
- * window", "runs out in about 10 h at this burn", "budget spent". Latency SLOs have
- * no exhaustion hours: their budget is the p99 against the target.
- */
-function runsOut(slo: SloInfo | undefined): string | null {
-  if (!slo) return null
-  if ((slo.budget_remaining ?? 1) <= 0 || slo.budget_status_reason === 'budget_spent') return 'budget spent'
-  if (slo.slo_type !== 'availability') {
-    if (slo.burn_rate == null) return null
-    return `p99 at ${formatBurn(slo.burn_rate)} its target · last hour`
-  }
-  const hours = slo.budget_exhaustion_hours
-  if (hours == null) return "isn't burning"
-  if (hours > slo.window_days * 24) return "won't run out this window"
-  return `runs out in about ${formatHours(hours)} at this burn`
 }
 
 function freezeAsks(items: ReturnType<typeof useDecisionQueue>['items'], service: string) {
@@ -162,7 +121,7 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
     )
   }
 
-  const budgets = [...insights.data.service_budgets].sort((a, b) => ZONE_RANK[zoneOf(b)] - ZONE_RANK[zoneOf(a)] || a.service.localeCompare(b.service))
+  const budgets = worstFirst(insights.data.service_budgets)
   const warming = insights.data.warming_up_services ?? []
   const allSlos = slos.data
   const noBudget = (services.data ?? []).filter(s => s.status === 'no_slo')
@@ -309,7 +268,8 @@ function DeployVerdict({
       </Verdict>
     )
   }
-  if (budgets.length === 0) {
+  const answer = deployAnswer(budgets, slos)
+  if (!answer) {
     return (
       <Verdict
         question="Can I deploy?"
@@ -324,15 +284,9 @@ function DeployVerdict({
   }
 
   // Warming services aren't in service_budgets: they get no advice yet (#199)
-  const worst = budgets[0]!
-  const zone = zoneOf(worst)
+  const { worst, slo, allSafe, headline, tone } = answer
   const others = budgets.slice(1)
-  const allSafe = budgets.every(b => zoneOf(b) === 'green')
-  const slo = tightest(slos, worst.service)
-  const headline = allSafe && budgets.length > 1 ? `Safe to deploy all ${budgets.length} services` : ADVICE[zone].say(worst.service)
-  // The same number as the service's budget cell: its tightest SLO's, formatted the same way
-  const left = slo ? formatBudgetLeft(slo.budget_remaining) : formatBudgetLeft(worst.min_budget_remaining / 100)
-  const facts = [`${left} of budget left`, runsOut(slo)].filter((f): f is string => !!f)
+  const facts = [...answer.facts]
   if (others.length && !allSafe) {
     const safe = others.filter(b => zoneOf(b) === 'green').length
     facts.push(safe === others.length ? `${safe} other service${safe === 1 ? '' : 's'} safe` : `${others.length} other service${others.length === 1 ? '' : 's'} listed below`)
@@ -345,7 +299,7 @@ function DeployVerdict({
       : undefined
 
   return (
-    <Verdict question="Can I deploy?" tone={ADVICE[zone].tone} headline={headline} facts={facts} detail={detail} staleSince={staleSince}>
+    <Verdict question="Can I deploy?" tone={tone} headline={headline} facts={facts} detail={detail} staleSince={staleSince}>
       <FreezeActions budget={worst} ask={freezeAsks(queue, worst.service)} lift={lift} reaskHours={reaskHours} />
       {children}
     </Verdict>

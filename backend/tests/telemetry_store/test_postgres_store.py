@@ -136,3 +136,18 @@ async def test_sampling_weights_keep_double_precision(_pg_storage):
     key = OperationKey("svc", "op")
     [bucket] = (await store.sli_series(tenant, [key], end, end + MINUTE, MINUTE))[key].buckets
     assert bucket.total == weight
+
+
+async def test_history_starts_inside_retention_even_before_the_old_spans_are_deleted(_pg_storage):
+    store = PostgresTelemetryStore(_pg_storage, build_index=False, retention_days=7)
+    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    now = datetime.now(timezone.utc)
+    fresh = now - timedelta(hours=1)
+    for end in (now - timedelta(days=8), fresh):
+        await store.write_spans(tenant, [SpanRecord(
+            trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], parent_span_id="",
+            service_name="svc", operation_name="op", start_time=end, end_time=end, duration_ms=1.0,
+            attributes={}, resource_attributes={},
+        )])
+
+    assert await store.history_start(tenant) == fresh

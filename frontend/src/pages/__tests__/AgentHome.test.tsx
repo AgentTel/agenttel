@@ -56,6 +56,7 @@ const AUDIT: AuditEntryInfo[] = [
 const api = vi.hoisted(() => ({
   verifyTelemetry: vi.fn(), listSlos: vi.fn(), listAgents: vi.fn(), listServices: vi.fn(), listApprovals: vi.fn(),
   listProposals: vi.fn(), listProposalsByStatus: vi.fn(), listAuditPage: vi.fn(), createFirstAppKey: vi.fn(), getHealthScores: vi.fn(),
+  getErrorBudgetAgentInsights: vi.fn(),
 }))
 vi.mock('@/api/client', async importOriginal => {
   const actual = await importOriginal<typeof import('@/api/client')>()
@@ -111,6 +112,7 @@ beforeEach(() => {
   api.listProposalsByStatus.mockResolvedValue([])
   api.listAuditPage.mockResolvedValue(page(AUDIT))
   api.getHealthScores.mockResolvedValue([])
+  api.getErrorBudgetAgentInsights.mockResolvedValue({ service_budgets: [], warming_up_services: [] })
   api.createFirstAppKey.mockResolvedValue({
     id: 'k', name: 'first-app', key_prefix: 'at_7c1e5a90d', raw_key: RAW, revealable_until: later(3_600_000),
     last_used_at: null, otlp_endpoint: ENDPOINT, created: true,
@@ -189,7 +191,7 @@ describe('Home on first run', () => {
     api.verifyTelemetry.mockResolvedValue(ARRIVING)
     const { queryClient } = renderHome()
     expect(await screen.findByText('Services found: 3')).toBeInTheDocument()
-    // verify-telemetry answers first_span_at: null when a read fails on the server
+    // an answer that looks earlier than what Home has already seen
     api.verifyTelemetry.mockResolvedValue({ ...WAITING })
     await act(() => queryClient.refetchQueries({ queryKey: ['onboarding', 'verify-telemetry'] }))
     expect(screen.getByText('2 of 4 done')).toBeInTheDocument()
@@ -337,7 +339,7 @@ describe('Home once set up', () => {
     api.listApprovals.mockRejectedValue(new Error('502'))
     renderHome()
     expect(await screen.findByRole('tab', { name: /Decide/ })).toHaveAttribute('aria-selected', 'true')
-    expect(within(strip()).getByRole('link', { name: "decisions couldn't load" })).toHaveAttribute('href', '/decisions')
+    expect(await within(strip()).findByRole('link', { name: "decisions couldn't load" })).toHaveAttribute('href', '/decisions')
   })
 
   it('stays on Decide when the last decision leaves the queue', async () => {
@@ -380,5 +382,108 @@ describe('Home once set up', () => {
     expect(within(ebCard).getByRole('heading', { level: 2, name: 'Error Budget Agent' })).toBeInTheDocument()
     await waitFor(() => expect(within(ebCard).getByText('Tracking 2 budgets on checkout.')).toBeInTheDocument())
     expect(within(ebCard).getAllByRole('listitem')[0]).toHaveTextContent('breached')
+  })
+})
+
+describe("Home's deploy advice, the agent page's answer", () => {
+  const budget = (over = {}) => ({
+    service: 'checkout', slo_count: 1, min_budget_remaining: 96, avg_budget_remaining: 96, max_burn_rate: 0.2,
+    zone: 'green', is_frozen: false, ...over,
+  })
+  const insights = (service_budgets: object[], warming_up_services: string[] = []) =>
+    api.getErrorBudgetAgentInsights.mockResolvedValue({ service_budgets, warming_up_services })
+
+  beforeEach(() => {
+    api.verifyTelemetry.mockResolvedValue(SET_UP)
+    api.listSlos.mockResolvedValue([slo({ budget_exhaustion_hours: 9000 })])
+  })
+
+  it('says it is safe to deploy, with the budget left and when it runs out', async () => {
+    insights([budget()])
+    renderHome()
+    const ebCard = await card('Error Budget Agent')
+    const answer = await within(ebCard).findByText('Safe to deploy checkout')
+    expect(answer.className).toContain('text-ok-text')
+    expect(answer.parentElement).toHaveTextContent("96.0% of budget left · won't run out this window")
+  })
+
+  it('says to hold deploys from the agent\'s zone, or from a recorded freeze', async () => {
+    insights([budget({ zone: 'red', min_budget_remaining: 4 })])
+    const first = renderHome()
+    const answer = await within(await card('Error Budget Agent')).findByText('Hold deploys to checkout')
+    expect(answer.className).toContain('text-bad-text')
+    first.unmount()
+
+    insights([budget({ zone: 'green', is_frozen: true })])
+    renderHome()
+    expect(await within(await card('Error Budget Agent')).findByText('Hold deploys to checkout')).toBeInTheDocument()
+  })
+
+  it('answers for the worst service when they differ', async () => {
+    insights([budget({ service: 'accounts' }), budget({ zone: 'orange' })])
+    renderHome()
+    expect(await within(await card('Error Budget Agent')).findByText('Deploy fixes only to checkout')).toBeInTheDocument()
+  })
+
+  it('names the tightest service when all are safe, not the first by name', async () => {
+    api.listSlos.mockResolvedValue([
+      slo({ id: 'a', service_name: 'accounts', budget_remaining: 0.9 }),
+      slo({ id: 'c', service_name: 'checkout', budget_remaining: 0.4, budget_exhaustion_hours: 9000 }),
+      slo({ id: 's', service_name: 'storefront', budget_remaining: 0.7 }),
+    ])
+    insights([
+      budget({ service: 'accounts', min_budget_remaining: 90 }),
+      budget({ service: 'checkout', min_budget_remaining: 40 }),
+      budget({ service: 'storefront', min_budget_remaining: 70 }),
+    ])
+    renderHome()
+    const answer = await within(await card('Error Budget Agent')).findByText('Safe to deploy all 3 services')
+    expect(answer.parentElement).toHaveTextContent("tightest is checkout: 40.0% of budget left · won't run out this window")
+  })
+
+  it('answers for the service with the least left when several share the worst zone', async () => {
+    insights([
+      budget({ service: 'accounts', zone: 'orange', min_budget_remaining: 20 }),
+      budget({ service: 'storefront', zone: 'orange', min_budget_remaining: 12 }),
+    ])
+    renderHome()
+    expect(await within(await card('Error Budget Agent')).findByText('Deploy fixes only to storefront')).toBeInTheDocument()
+  })
+
+  it('gives no advice while every budget warms up', async () => {
+    api.listSlos.mockResolvedValue(WARMING_SLOS)
+    insights([], ['checkout'])
+    renderHome()
+    const ebCard = await card('Error Budget Agent')
+    expect(await within(ebCard).findByText(/No zones, warnings or deploy advice until/)).toBeInTheDocument()
+    expect(within(ebCard).queryByText(/deploy checkout/i)).not.toBeInTheDocument()
+  })
+
+  it('says which services have no advice yet when only some warm up', async () => {
+    api.listSlos.mockResolvedValue([slo({ budget_exhaustion_hours: 9000 }), slo({ id: 'new', service_name: 'search', budget_warming_up: true, budget_status: 'warming_up', budget_warming_up_until: later(3_600_000) })])
+    insights([budget()], ['search'])
+    renderHome()
+    const ebCard = await card('Error Budget Agent')
+    const answer = await within(ebCard).findByText('Safe to deploy checkout')
+    expect(answer.parentElement).toHaveTextContent('1 warming up, no advice yet')
+    expect(within(ebCard).queryByText(/No zones, warnings or deploy advice until/)).not.toBeInTheDocument()
+  })
+
+  it('gives no advice from a stopped agent, or when the agent\'s answer can\'t load', async () => {
+    insights([budget()])
+    api.listAgents.mockResolvedValue([agent('slo-agent', 'SLO Agent'), { ...agent('error-budget-agent', 'Error Budget Agent'), status: 'stopped' }])
+    const first = renderHome()
+    const stopped = await card('Error Budget Agent')
+    await within(stopped).findByText('Tracking 1 budget on checkout.')
+    await waitFor(() => expect(api.getErrorBudgetAgentInsights).toHaveBeenCalled())
+    expect(within(stopped).queryByText(/Safe to deploy/)).not.toBeInTheDocument()
+    first.unmount()
+
+    api.listAgents.mockResolvedValue([agent('slo-agent', 'SLO Agent'), agent('error-budget-agent', 'Error Budget Agent')])
+    api.getErrorBudgetAgentInsights.mockRejectedValue(new Error('502'))
+    renderHome()
+    const failed = await card('Error Budget Agent')
+    expect(await within(failed).findByText('Tracking 1 budget on checkout.')).toBeInTheDocument()
+    expect(within(failed).queryByText(/Safe to deploy|Hold deploys/)).not.toBeInTheDocument()
   })
 })

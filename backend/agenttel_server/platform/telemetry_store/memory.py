@@ -173,6 +173,11 @@ class MemoryTelemetryStore(TelemetryStore):
             histogram.add(cell.latency, span.duration_ms, span.sample_weight)
         return assemble_window(plan, keys, cells, with_p50=with_p50)
 
+    async def history_start(self, tenant_id: str) -> datetime | None:
+        self._check()
+        ends = (to_utc(s.end_time) for s in self._spans.get(tenant_id, []))
+        return min((end for end in ends if self._horizon is None or end >= self._horizon), default=None)
+
     async def get_trace(self, tenant_id: str, trace_id: str) -> list[SpanRecord]:
         self._check()
         seen: set[str] = set()
