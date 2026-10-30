@@ -7,6 +7,7 @@ import json
 import logging
 from abc import ABC, abstractmethod
 from collections import deque
+from contextvars import ContextVar
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, ClassVar
 
@@ -30,6 +31,12 @@ logger = logging.getLogger(__name__)
 # Agent memory written only under record-only starts with this, so it never stands for
 # something that happened (see BaseAgent.cadence_key and record_only_repeats).
 WOULD_HAVE_PREFIX = "would_have:"
+
+# While a person's request runs through an agent (BaseAgent.act_for_person): that agent's
+# settings as the tenant saved them, read from storage. (agent id, settings)
+_saved_config_for_request: ContextVar[tuple[str, AgentConfig] | None] = ContextVar(
+    "saved_config_for_request", default=None,
+)
 
 
 class BaseAgent(ABC):
@@ -181,6 +188,9 @@ class BaseAgent(ABC):
         """
         from agenttel_server.platform.context import get_tenant_id
 
+        saved = _saved_config_for_request.get()
+        if saved is not None and saved[0] == self.id:
+            return saved[1]
         return self._config_by_tenant.get(get_tenant_id(), self.default_config)
 
     @config.setter
@@ -213,6 +223,22 @@ class BaseAgent(ABC):
         back the real one once the policy changes, nor count as having happened.
         """
         return f"{WOULD_HAVE_PREFIX}{key}" if self.records_only_for_tenant else key
+
+    async def act_for_person(self, action: AgentAction) -> AgentAction:
+        """Hand a person's request to the agent (e.g. asking to override a freeze).
+
+        It's decided with the agent's settings as the tenant saved them, read from
+        storage as the action gate reads them, not with this process's copy (an api
+        process doesn't reload saved settings, so its copy can be stale).
+        """
+        from agenttel_server.platform.policy import saved_agent_config
+
+        saved = await saved_agent_config(self.id)
+        token = _saved_config_for_request.set((self.id, saved or self.default_config))
+        try:
+            return await self.act(action)
+        finally:
+            _saved_config_for_request.reset(token)
 
     async def record_only(self, action: AgentAction) -> AgentAction:
         """Record an action the agent would have taken, without taking it (record-only).
