@@ -8,6 +8,11 @@ import httpx
 
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.platform.channel_secrets import readable_config
+from agenttel_server.platform.destinations import (
+    DestinationRefusedError,
+    check_url,
+    delivery_client,
+)
 from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOutcome
 
 logger = logging.getLogger(__name__)
@@ -45,7 +50,8 @@ class SlackDispatcher(BaseDispatcher):
             payload["channel"] = recipient
 
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            await check_url(webhook_url)  # nothing is sent, not even a probe; the connection checks again
+            async with delivery_client() as client:
                 resp = await client.post(webhook_url, json=payload)
 
             if resp.is_success:
@@ -58,6 +64,9 @@ class SlackDispatcher(BaseDispatcher):
                 channel.id,
             )
             return DeliveryOutcome(delivered=False, status_code=resp.status_code, problem="http")
+        except DestinationRefusedError:
+            logger.warning("Slack channel %s: this install doesn't send to its webhook; not sending", channel.id)
+            return DeliveryOutcome(delivered=False, problem="not_allowed")
         except httpx.TimeoutException:
             logger.error("Slack dispatch timed out for channel %s", channel.id)
             return DeliveryOutcome(delivered=False, problem="timeout")

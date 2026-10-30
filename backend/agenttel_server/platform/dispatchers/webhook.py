@@ -12,6 +12,11 @@ import httpx
 
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.platform.channel_secrets import InvalidHeadersError, sendable_headers
+from agenttel_server.platform.destinations import (
+    DestinationRefusedError,
+    check_url,
+    delivery_client,
+)
 from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOutcome
 
 logger = logging.getLogger(__name__)
@@ -19,6 +24,11 @@ logger = logging.getLogger(__name__)
 
 class WebhookDispatcher(BaseDispatcher):
     """Sends notifications via HTTP webhook (POST JSON)."""
+
+    @staticmethod
+    def _not_allowed(channel: NotificationChannel) -> DeliveryOutcome:
+        logger.warning("Webhook channel %s: this install doesn't send to its url; not sending", channel.id)
+        return DeliveryOutcome(delivered=False, problem="not_allowed")
 
     async def dispatch(
         self,
@@ -43,6 +53,11 @@ class WebhookDispatcher(BaseDispatcher):
                 "Webhook channel %s missing 'url' in config", channel.id
             )
             return DeliveryOutcome(delivered=False, problem="no_target")
+
+        try:
+            await check_url(url)  # nothing is sent, not even a probe; the connection checks again
+        except DestinationRefusedError:
+            return self._not_allowed(channel)
 
         try:
             # Never a Host or other routing header from config: httpx sets Host from the url.
@@ -72,7 +87,7 @@ class WebhookDispatcher(BaseDispatcher):
             headers["X-AgentTel-Signature"] = sig
 
         try:
-            async with httpx.AsyncClient(timeout=10.0) as client:
+            async with delivery_client() as client:
                 resp = await client.post(url, json=payload, headers=headers)
 
             if resp.is_success:
@@ -85,6 +100,8 @@ class WebhookDispatcher(BaseDispatcher):
                 channel.id,
             )
             return DeliveryOutcome(delivered=False, status_code=resp.status_code, problem="http")
+        except DestinationRefusedError:
+            return self._not_allowed(channel)
         except httpx.TimeoutException:
             logger.error("Webhook dispatch timed out for channel %s", channel.id)
             return DeliveryOutcome(delivered=False, problem="timeout")

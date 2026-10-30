@@ -237,7 +237,7 @@ class TestEmailDispatcher:
             },
         )
 
-        with patch("agenttel_server.core.dispatchers.email.smtplib.SMTP") as mock_smtp_cls:
+        with patch("agenttel_server.platform.dispatchers.email.PinnedSMTP") as mock_smtp_cls:
             mock_server = MagicMock()
             mock_smtp_cls.return_value.__enter__ = MagicMock(return_value=mock_server)
             mock_smtp_cls.return_value.__exit__ = MagicMock(return_value=False)
@@ -260,7 +260,7 @@ class TestEmailDispatcher:
             config={"smtp_host": "bad-host", "smtp_port": 587, "use_tls": False},
         )
 
-        with patch("agenttel_server.core.dispatchers.email.smtplib.SMTP") as mock_smtp_cls:
+        with patch("agenttel_server.platform.dispatchers.email.PinnedSMTP") as mock_smtp_cls:
             mock_smtp_cls.side_effect = smtplib.SMTPConnectError(421, b"Connection refused")
 
             result = await dispatcher.dispatch(
@@ -280,7 +280,7 @@ class TestEmailDispatcher:
             },
         )
 
-        with patch("agenttel_server.core.dispatchers.email.smtplib.SMTP") as mock_smtp_cls:
+        with patch("agenttel_server.platform.dispatchers.email.PinnedSMTP") as mock_smtp_cls:
             mock_server = MagicMock()
             mock_smtp_cls.return_value.__enter__ = MagicMock(return_value=mock_server)
             mock_smtp_cls.return_value.__exit__ = MagicMock(return_value=False)
@@ -303,7 +303,7 @@ class TestEmailDispatcher:
             },
         )
 
-        with patch("agenttel_server.core.dispatchers.email.smtplib.SMTP") as mock_smtp_cls:
+        with patch("agenttel_server.platform.dispatchers.email.PinnedSMTP") as mock_smtp_cls:
             mock_server = MagicMock()
             mock_smtp_cls.return_value.__enter__ = MagicMock(return_value=mock_server)
             mock_smtp_cls.return_value.__exit__ = MagicMock(return_value=False)

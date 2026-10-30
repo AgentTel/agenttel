@@ -91,6 +91,10 @@ DISPATCHER_DEFAULTS: dict[str, dict[str, Any]] = {
 # (``uses_tls``). Turning it off sends the SMTP login in clear: as much a new
 # destination for a kept password as a new mail server.
 TLS_KEY = "use_tls"
+# The email dispatcher checks the mail server's certificate unless ``verify_ssl``
+# is explicitly false (``verifies_tls``). Turning that off lets anyone on the way
+# read the login, so it counts the same.
+VERIFY_TLS_KEY = "verify_ssl"
 # For any other channel type: every name a destination goes by.
 DESTINATION_KEYS = frozenset({"url", "webhook_url", "endpoint", "host", "smtp_host", "smtp_port"})
 
@@ -433,6 +437,12 @@ def _is_default_ignorable(c: str) -> bool:
 def uses_tls(config: dict[str, Any]) -> bool:
     """Whether the email dispatcher starts TLS: ``use_tls`` as it reads it, on when missing."""
     return bool(config.get(TLS_KEY, True))
+
+
+def verifies_tls(config: dict[str, Any]) -> bool:
+    """Whether the email dispatcher checks the mail server's certificate: on unless explicitly false or ``"false"``."""
+    value = config.get(VERIFY_TLS_KEY, True)
+    return not (value is False or (isinstance(value, str) and value.strip().lower() == "false"))
 
 
 # ---------------------------------------------------------------------------
@@ -849,6 +859,18 @@ def apply_config_edit(
     return result
 
 
+def changed_config_keys(
+    stored: dict[str, Any], updated: dict[str, Any], channel_type: str | None = None,
+) -> list[str]:
+    """The top-level keys an edit changed, for the audit log: never a value, and a key that isn't a plain name as ``…``."""
+    before = readable_config(stored, channel_type)
+    keys = {
+        key for key in (*before, *updated)
+        if key not in before or key not in updated or before[key] != updated[key]
+    }
+    return sorted({key if is_field_name(key) else MASK for key in keys})
+
+
 def _at(value: Any, path: Path) -> tuple[bool, Any]:
     """``(found, value)`` at ``path`` (dict keys and list positions)."""
     for part in path:
@@ -957,7 +979,8 @@ def _refuse_secrets_for_new_destination(
     null or empty, so removing a mail server other than that is a new
     destination. Turning email's TLS off (``use_tls`` from on, the default, to
     a false value, as ``uses_tls`` reads it) is one too: the login would go in
-    clear. Any other destination removed is no new destination; one set again
+    clear. So is turning its certificate check off (``verify_ssl`` to false, as
+    ``verifies_tls`` reads it): the login would go to whoever answers. Any other destination removed is no new destination; one set again
     later is. Every stored secret kept, by leaving its key out or sending its
     mask back, is carried, whatever it holds (a URL too); only the new
     destination's own value isn't. Linear in the size of the config.
@@ -976,6 +999,8 @@ def _refuse_secrets_for_new_destination(
     }
     if channel_type == "email" and uses_tls(current) and not uses_tls(result):
         changed.add(TLS_KEY)  # not where() above: it would read False as missing, so as on
+    if channel_type == "email" and verifies_tls(current) and not verifies_tls(result):
+        changed.add(VERIFY_TLS_KEY)
     if not changed:
         return
     restored_under: dict[str | int, Path] = {}  # the first restored path under each top-level key

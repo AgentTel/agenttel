@@ -15,22 +15,30 @@ from agenttel_server.api.schemas import (
     NotificationChannelListResponse,
     NotificationListResponse,
 )
-from agenttel_server.auth.dependencies import get_current_user
-from agenttel_server.auth.models import UserResponse
+from agenttel_server.auth.dependencies import get_current_user, require_role
+from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.data.storage import storage
 from agenttel_server.middleware.read_only_demo import hide_channel_config
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
+from agenttel_server.platform.audit import audit_logger
+from agenttel_server.platform.audit_labels import ACTION_LABELS
 from agenttel_server.platform.channel_secrets import (
     ChannelConfigError,
     apply_config_edit,
+    changed_config_keys,
     mask_config,
     new_config,
 )
+from agenttel_server.platform.destinations import check_destinations
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+# Changing a channel needs an admin: where it sends decides where incident data
+# goes, as base_url does for the LLM key. Reads stay open to anyone signed in, masked.
+channel_admin = require_role(Role.ADMIN)
 
 
 # ------------------------------------------------------------------
@@ -73,8 +81,9 @@ def channel_config_error(exc: ChannelConfigError) -> JSONResponse:
     """The 422 for a channel config that can't be saved, on both channel APIs.
 
     ``error.code`` is ``masked_secret``, ``destination_changed``,
-    ``invalid_headers`` or ``invalid_config``; ``error.field`` the dotted path;
-    ``error.message`` and ``detail`` the same plain sentence.
+    ``destination_not_allowed``, ``invalid_headers`` or ``invalid_config``;
+    ``error.field`` the dotted path; ``error.message`` and ``detail`` the same
+    plain sentence.
     """
     message = str(exc)
     return JSONResponse(status_code=422, content={
@@ -82,6 +91,49 @@ def channel_config_error(exc: ChannelConfigError) -> JSONResponse:
         "error": {"code": exc.code, "message": message, "field": exc.field},
         "detail": message,
     })
+
+
+async def new_channel_config(config: dict, channel_type: str) -> dict:
+    """A new channel's config to save, on both channel APIs: readable, no mask, and a destination this install sends to."""
+    saved = new_config(config, channel_type)
+    await check_destinations(saved, channel_type)
+    return saved
+
+
+async def edited_channel_config(stored: dict, update: dict, *, partial: bool, channel_type: str | None) -> dict:
+    """The config to save for an edit, on both channel APIs: ``apply_config_edit``, and a destination this install sends to."""
+    saved = apply_config_edit(stored, update, partial=partial, channel_type=channel_type)
+    await check_destinations(saved, channel_type)
+    return saved
+
+
+_SHOWN_CHANNEL_TYPES = frozenset({"slack", "email", "webhook", "in_app", "pagerduty"})
+
+
+async def audit_channel_action(
+    user: UserResponse,
+    action_type: str,
+    channel_id: str,
+    channel_type: str | None,
+    *,
+    changed: list[str] | None = None,
+    status: str = "executed",
+) -> None:
+    """Record a person's change to a channel, on both channel APIs. Which keys changed, never a value."""
+    kind = channel_type if channel_type in _SHOWN_CHANNEL_TYPES else "other"
+    description = f"{ACTION_LABELS[action_type]} ({kind})"
+    input_data: dict[str, object] = {"channel_id": channel_id, "channel_type": kind}
+    if changed is not None:
+        description = f"{description}: {', '.join(changed)}"
+        input_data["changed_keys"] = changed
+    await audit_logger.log_action(
+        agent_id="notification-channels",
+        action_type=action_type,
+        description=description,
+        input_data=input_data,
+        status=status,
+        person=user.username,
+    )
 
 
 # ------------------------------------------------------------------
@@ -125,11 +177,11 @@ async def list_channels(
     "/channels",
     response_model=NotificationChannelEnvelope,
     summary="Create a notification channel",
-    description="Configure a new notification channel (slack, email, webhook, or in_app).",
+    description="Configure a new notification channel (slack, email, webhook, or in_app). Admins only.",
 )
-async def create_channel(body: CreateChannelBody) -> dict:
+async def create_channel(body: CreateChannelBody, user: UserResponse = Depends(channel_admin)) -> dict:
     try:
-        config = new_config(body.config, body.channel_type)
+        config = await new_channel_config(body.config, body.channel_type)
     except ChannelConfigError as exc:
         return channel_config_error(exc)
     channel = NotificationChannel(
@@ -139,6 +191,9 @@ async def create_channel(body: CreateChannelBody) -> dict:
         config=config,
     )
     await storage.save_channel(channel)
+    await audit_channel_action(
+        user, action_type="add_notification_channel", channel_id=channel.id, channel_type=channel.channel_type,
+    )
     return {"data": channel_view(channel)}
 
 
@@ -167,30 +222,43 @@ async def get_channel(channel_id: str) -> dict:
     "``https://`` or ``Bearer `` where the value is shown masked) is a 422 ``masked_secret``, "
     "and keeping a stored secret while changing where the channel's dispatcher sends (a "
     "webhook's url, Slack's webhook_url, email's smtp_host or smtp_port, where a missing or "
-    "null one means localhost:587, or turning email's use_tls off) is a 422 "
-    "``destination_changed``: send the full values. A Host or other routing header is a 422 "
-    "``invalid_headers``; a key that isn't a plain field name, a config over 64 KB, 1000 "
-    "values or 16 levels, or a Slack config with both url and webhook_url, a 422 "
-    "``invalid_config``. On a Slack channel, url is webhook_url when that isn't sent too. The "
-    "422 body is ``{data: null, error: {code, message, field}, detail}``.",
+    "null one means localhost:587, or turning email's use_tls or verify_ssl off) is a 422 "
+    "``destination_changed``: send the full values. A destination on a private or internal "
+    "address is a 422 ``destination_not_allowed``. A Host or other routing header, or a header "
+    "name that isn't an RFC 7230 token, is a 422 ``invalid_headers``; a key that isn't a plain "
+    "field name, a config over 64 KB, 1000 values or 16 levels, or a Slack config with both "
+    "url and webhook_url, a 422 ``invalid_config``. On a Slack channel, url is webhook_url "
+    "when that isn't sent too. The 422 body is ``{data: null, error: {code, message, field}, "
+    "detail}``. Admins only.",
 )
-async def update_channel(channel_id: str, body: UpdateChannelBody) -> dict:
+async def update_channel(
+    channel_id: str, body: UpdateChannelBody, user: UserResponse = Depends(channel_admin),
+) -> dict:
     channel = await storage.get_channel(channel_id)
     if channel is None:
         raise HTTPException(status_code=404, detail=f"Channel {channel_id} not found")
     changes: dict = {}
+    changed: list[str] = []
     if body.enabled is not None:
         changes["enabled"] = body.enabled
+        if body.enabled != channel.enabled:
+            changed.append("enabled")
     if body.config is not None:
         try:
-            changes["config"] = apply_config_edit(
+            changes["config"] = await edited_channel_config(
                 channel.config, body.config, partial=True, channel_type=channel.channel_type,
             )
         except ChannelConfigError as exc:
             return channel_config_error(exc)
+        changed += changed_config_keys(channel.config, changes["config"], channel.channel_type)
     if changes:
         channel = channel.model_copy(update=changes)
         await storage.save_channel(channel)
+    if changed:
+        await audit_channel_action(
+            user, action_type="change_notification_channel", channel_id=channel_id,
+            channel_type=channel.channel_type, changed=changed,
+        )
     return {"data": channel_view(channel)}
 
 
@@ -198,12 +266,17 @@ async def update_channel(channel_id: str, body: UpdateChannelBody) -> dict:
     "/channels/{channel_id}",
     response_model=dict,
     summary="Delete a notification channel",
-    description="Remove a notification channel by its ID.",
+    description="Remove a notification channel by its ID. Admins only.",
 )
-async def delete_channel(channel_id: str) -> dict:
+async def delete_channel(channel_id: str, user: UserResponse = Depends(channel_admin)) -> dict:
+    channel = await storage.get_channel(channel_id)
     deleted = await storage.delete_channel(channel_id)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Channel {channel_id} not found")
+    await audit_channel_action(
+        user, action_type="remove_notification_channel", channel_id=channel_id,
+        channel_type=channel.channel_type if channel else None,
+    )
     return {"data": {"deleted": channel_id}}
 
 
@@ -218,12 +291,13 @@ async def delete_channel(channel_id: str) -> dict:
     description="Send one test message through the channel. Answers "
     "``{delivered, message}``: whether it arrived and, in plain words, what happened "
     "(\"Delivered to #reliability\", \"Slack said the webhook is gone (404)\"). "
-    "Never the receiver's response body or the channel's URL. The channel keeps the "
-    "outcome: every channel response carries ``last_test_status`` (``delivered`` or "
-    "``failed``) and ``last_test_at`` (ISO-8601, UTC).",
+    "Never the receiver's response body or the channel's URL. A destination on a private or "
+    "internal address gets \"This destination isn't allowed\" and is never contacted. The "
+    "channel keeps the outcome: every channel response carries ``last_test_status`` "
+    "(``delivered`` or ``failed``) and ``last_test_at`` (ISO-8601, UTC). Admins only.",
     response_model=dict,
 )
-async def test_channel(channel_id: str) -> dict:
+async def test_channel(channel_id: str, user: UserResponse = Depends(channel_admin)) -> dict:
     target = await storage.get_channel(channel_id)
     if target is None:
         raise HTTPException(status_code=404, detail=f"Channel {channel_id} not found")
@@ -239,6 +313,10 @@ async def test_channel(channel_id: str) -> dict:
         data = {"delivered": result.delivered, "message": result.message}
     await storage.record_channel_test(
         channel_id, "delivered" if data["delivered"] else "failed", datetime.now(timezone.utc).isoformat(),
+    )
+    await audit_channel_action(
+        user, action_type="test_notification_channel", channel_id=channel_id,
+        channel_type=target.channel_type, status="executed" if data["delivered"] else "failed",
     )
     return {"data": {**data, "channel_id": channel_id}, "error": None}
 

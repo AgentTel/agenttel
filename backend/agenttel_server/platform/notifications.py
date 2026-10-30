@@ -16,6 +16,7 @@ from agenttel_server.models.notification import (
     NotificationRecord,
 )
 from agenttel_server.platform.channel_secrets import mask_config, readable_config, shown_host
+from agenttel_server.platform.destinations import NOT_ALLOWED_MESSAGE
 from agenttel_server.platform.dispatchers.base import DeliveryOutcome
 from agenttel_server.platform.dispatchers.email import EmailDispatcher
 from agenttel_server.platform.dispatchers.slack import SlackDispatcher
@@ -205,6 +206,8 @@ def _target_name(channel: NotificationChannel) -> str:
 
 def describe_test(channel: NotificationChannel, outcome: DeliveryOutcome) -> str:
     """One sentence on a test delivery, e.g. "Delivered to #reliability"."""
+    if outcome.problem == "not_allowed":  # never probed: no detail about the destination
+        return NOT_ALLOWED_MESSAGE
     target = _target_name(channel)
     if outcome.delivered:
         return f"Delivered to {target}"
