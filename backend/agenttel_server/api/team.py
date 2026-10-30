@@ -12,7 +12,8 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, Field
 
-from agenttel_server.auth.dependencies import get_current_user, require_role
+from agenttel_server.auth.dependencies import DEMO_VIEWER_ID, get_current_user, require_role
+from agenttel_server.auth.errors import ForbiddenRole
 from agenttel_server.auth.models import Role, UserCreate, UserResponse
 from agenttel_server.auth.storage import auth_storage
 from agenttel_server.platform.secrets_bootstrap import generate_password
@@ -43,7 +44,13 @@ class TeammateSummary(BaseModel):
 
 @router.get("/users")
 async def list_teammates(user: UserResponse = Depends(get_current_user)) -> dict:
-    """The caller's tenant's users. Admins get each whole; other roles a summary."""
+    """The caller's tenant's users. Admins get each whole; other roles a summary.
+
+    A read-only demo's anonymous visitor isn't a teammate: the team's names and
+    emails stay private (the demo hides Team).
+    """
+    if user.id == DEMO_VIEWER_ID:
+        raise ForbiddenRole("Requires a signed-in account")
     users = await auth_storage.list_users(user.tenant_id)
     if user.role == Role.ADMIN:
         data = [u.model_dump() for u in users]
