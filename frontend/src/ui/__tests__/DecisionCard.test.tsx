@@ -88,4 +88,16 @@ describe('SetupChecklist', () => {
     expect(items[1]).toHaveTextContent('In progress')
     expect(items[2]).toHaveTextContent('Not started')
   })
+
+  it("shows a step's action beside its title and what it asks under it", () => {
+    render(
+      <SetupChecklist
+        label="Setup"
+        steps={[{ id: 'a', title: 'SLOs proposed', state: 'now', aside: <button type="button">Review</button>, body: <p>Copy this</p> }]}
+      />,
+    )
+    const item = screen.getByRole('listitem')
+    expect(item).toContainElement(screen.getByRole('button', { name: 'Review' }))
+    expect(item).toHaveTextContent('Copy this')
+  })
 })
