@@ -262,6 +262,11 @@ class LLMKillswitch:
 
                     self._reason_code, self._reason = classify_llm_error(RuntimeError(self._reason))
                     self._first_failed_at = self._first_failed_at or self._disabled_at
+                    # And write it back: that text can echo the API key, and shouldn't stay in Postgres.
+                    try:
+                        await self._persist_to_db()
+                    except Exception as exc:
+                        logger.warning("Could not rewrite the stored LLM killswitch reason: %s", type(exc).__name__)
 
                 if self._disabled:
                     logger.warning(

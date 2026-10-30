@@ -280,6 +280,65 @@ async def test_a_successful_probe_clears_the_stored_killswitch(llm_key):
         await LLMKillswitch()._persist_to_db()  # writes the cleared state back
 
 
+async def _store_old_reason(old: str) -> None:
+    await storage.db.execute(
+        "UPDATE llm_killswitch SET disabled = true, reason = $1, disabled_at = $2, "
+        "reason_code = NULL, first_failed_at = NULL WHERE id = 1",
+        (old, datetime.now(timezone.utc)),
+    )
+    await storage.db.commit()
+
+
+async def _stored_reason() -> tuple:
+    async with storage.db.execute("SELECT reason, reason_code, first_failed_at FROM llm_killswitch WHERE id = 1") as cur:
+        return tuple(await cur.fetchone())
+
+
+async def test_an_old_reason_is_written_back_so_the_echoed_key_doesnt_stay_in_postgres():
+    await _store_old_reason(f"All LLM providers exhausted: Error code: 401 - Incorrect API key provided: {RAW_PROVIDER_TEXT}")
+    try:
+        restored = LLMKillswitch()
+        await restored.load_from_db(storage.db)
+        reason, reason_code, first_failed_at = await _stored_reason()
+        assert reason == "The provider rejected the API key"
+        assert reason_code == "invalid_key"
+        assert first_failed_at == restored.first_failed_at
+        assert RAW_PROVIDER_TEXT not in reason
+    finally:
+        await LLMKillswitch()._persist_to_db()
+
+
+async def test_a_failed_write_back_logs_and_doesnt_stop_startup(monkeypatch, caplog):
+    await _store_old_reason(f"Error code: 401 - {RAW_PROVIDER_TEXT}")
+    try:
+        restored = LLMKillswitch()
+        monkeypatch.setattr(restored, "_persist_to_db", AsyncMock(side_effect=RuntimeError(RAW_PROVIDER_TEXT)))
+        with caplog.at_level(logging.INFO, logger="agenttel_server"):
+            await restored.load_from_db(storage.db)
+        assert restored.status()["disabled"] is True
+        assert restored.reason == "The provider rejected the API key"
+        assert restored.reason_code == "invalid_key"
+        assert "Could not rewrite the stored LLM killswitch reason: RuntimeError" in caplog.text
+        assert RAW_PROVIDER_TEXT not in caplog.text
+    finally:
+        await LLMKillswitch()._persist_to_db()
+
+
+async def test_a_row_with_a_reason_code_isnt_written_back(monkeypatch):
+    ks = LLMKillswitch()
+    ks.trip("quota", FAILURE_MESSAGES[LlmFailureReason.QUOTA])
+    await ks._persist_to_db()
+    try:
+        restored = LLMKillswitch()
+        write = AsyncMock()
+        monkeypatch.setattr(restored, "_persist_to_db", write)
+        await restored.load_from_db(storage.db)
+        assert restored.reason_code == "quota"
+        write.assert_not_awaited()
+    finally:
+        await LLMKillswitch()._persist_to_db()
+
+
 async def test_a_reason_saved_before_reason_codes_is_shown_as_a_plain_sentence():
     old = f"All LLM providers exhausted: AuthenticationError: Error code: 401 - {RAW_PROVIDER_TEXT}"
     await storage.db.execute(
