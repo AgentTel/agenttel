@@ -71,6 +71,7 @@ class NotificationRecord(BaseModel):
     event_type: InboxEventType = "system"
     severity: InboxSeverity = "info"
     link: str = ""  # an app path, e.g. /slos/{id}
+    note: str | None = None  # what a sent record leaves unsaid: an address left out, for one
 
 
 class SlackChannelConfig(BaseModel):

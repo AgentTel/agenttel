@@ -133,6 +133,9 @@ EMAIL_RECIPIENT_KEYS = ("recipients", "to", "address")
 _PLAIN_ADDRESS = re.compile(r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]+@[A-Za-z0-9._-]+")
 _MAX_ADDRESS_LENGTH = 254  # RFC 5321
 _ADDRESS_SEPARATORS = re.compile(r"[,;]")
+# A sender: an address, or a simple name and an address. Nothing that has to be quoted or encoded.
+SENDER_KEY = "from_address"
+_NAMED_SENDER = re.compile(r"([A-Za-z0-9._'&-][A-Za-z0-9 ._'&-]{0,63})\s*<([^<>]*)>")
 
 # The largest config a channel can save, on create and edit.
 MAX_CONFIG_BYTES = 64 * 1024  # serialized as JSON
@@ -469,6 +472,8 @@ _HEADER_FORMS = (
 
 
 _NOT_A_HEADER_NAME = "a header name can hold only letters, digits and ! # $ % & ' * + - . ^ _ ` | ~"
+_NOT_A_HEADER_VALUE = "a header value can't hold a line break or other control character"
+_LINE_AND_CONTROL_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 
 
 def normalize_headers(value: Any, field: str = "headers", *, saved: bool = False) -> dict[str, str]:
@@ -480,12 +485,14 @@ def normalize_headers(value: Any, field: str = "headers", *, saved: bool = False
     name (names ignore case), or a value that is a list or an object, raises
     ``InvalidHeadersError``. ``None`` is no headers.
 
-    A header that picks where the request lands (``is_routing_header``), or a
-    name that isn't an RFC 7230 token (``is_header_name``), is refused too,
-    unless ``saved``: reading headers saved before those rules. Routing headers
-    are shown masked and never sent, and a channel with a name that isn't a
-    token doesn't send (``sendable_headers``). A name that isn't a token is
-    never repeated in an error: the header goes by its position.
+    A value is trimmed: a paste can leave a line break around it. A header that
+    picks where the request lands (``is_routing_header``), a name that isn't an
+    RFC 7230 token (``is_header_name``), or a control character inside a value,
+    is refused too, unless ``saved``: reading headers saved before those rules.
+    Routing headers are shown masked and never sent, and a channel with a name
+    that isn't a token or a value that can't go on the wire doesn't send
+    (``sendable_headers``). A name that isn't a token is never repeated in an
+    error, nor is a value: the header goes by its position.
     """
     if value is None:
         return {}
@@ -519,7 +526,11 @@ def normalize_headers(value: Any, field: str = "headers", *, saved: bool = False
         if not saved and not token:
             raise InvalidHeadersError(where, f"{where}: {_NOT_A_HEADER_NAME}")
         seen.add(name.lower())
-        headers[name] = _header_text(item, f"{field}.{name}" if token else where)
+        place = f"{field}.{name}" if token else where
+        text = _header_text(item, place).strip()
+        if not saved and _holds_control_character(text):
+            raise InvalidHeadersError(where, f"{place}: {_NOT_A_HEADER_VALUE}")
+        headers[name] = text
     return headers
 
 
@@ -528,14 +539,22 @@ def sendable_headers(value: Any) -> dict[str, str]:
 
     httpx sets Host from the URL. Raises ``InvalidHeadersError`` for headers
     that can't be read, or a name saved before only tokens could be: it can't go
-    on the wire, and leaving it out could drop the channel's credential.
+    on the wire, and leaving it out could drop the channel's credential. The same
+    for a value with a control character or non-ASCII text, which the HTTP client
+    would refuse, quoting it.
     """
     headers = normalize_headers(value, saved=True)
     sendable = {name: text for name, text in headers.items() if not is_routing_header(name)}
-    for i, name in enumerate(sendable):
+    for i, (name, text) in enumerate(sendable.items()):
         if not is_header_name(name):
             raise InvalidHeadersError(f"headers[{i}]", f"headers[{i}]: {_NOT_A_HEADER_NAME}")
+        if _holds_control_character(text) or not text.isascii():
+            raise InvalidHeadersError(f"headers[{i}]", f"headers[{i}]: {_NOT_A_HEADER_VALUE}")
     return sendable
+
+
+def _holds_control_character(text: str) -> bool:
+    return any(unicodedata.category(char) in _LINE_AND_CONTROL_CATEGORIES for char in text)
 
 
 def _header_pair(item: Any, where: str) -> tuple[Any, Any, str]:
@@ -687,16 +706,43 @@ def is_plain_address(value: object) -> bool:
 def email_addresses(value: Any) -> list[Any]:
     """What a recipient field names, one entry per address: text split at commas and semicolons, a list flattened.
 
-    Spaces around an address are dropped and empty entries left out. Anything else
+    Each goes through ``tidy_address`` and empty entries are left out. Anything else
     stays as it is, for ``is_plain_address`` to refuse.
     """
     addresses: list[Any] = []
     for item in value if isinstance(value, (list, tuple)) else [value]:
         if isinstance(item, str):
-            addresses.extend(part.strip(" ") for part in _ADDRESS_SEPARATORS.split(item) if part.strip(" "))
+            addresses.extend(tidy_address(part) for part in _ADDRESS_SEPARATORS.split(item) if part.strip())
         else:
             addresses.append(item)
     return addresses
+
+
+def tidy_address(text: str) -> str:
+    """An address as it is checked and sent: what a paste left around it gone, and a Unicode domain in punycode.
+
+    What can't be converted stays as it is, for ``is_plain_address`` to refuse.
+    """
+    address = text.strip()
+    local, at, domain = address.rpartition("@")
+    if not at or domain.isascii():
+        return address
+    try:
+        return f"{local}@{domain.encode('idna').decode('ascii')}"
+    except UnicodeError:
+        return address
+
+
+def clean_sender(value: object) -> str | None:
+    """A channel's sender as it is saved and sent: ``a@example.com`` or ``Name <a@example.com>``. None when it can't be used."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    named = _NAMED_SENDER.fullmatch(text)
+    address = tidy_address(named[2] if named else text)
+    if not is_plain_address(address):
+        return None
+    return f"{named[1].strip()} <{address}>" if named else address
 
 
 def _checked_recipients(config: dict[str, Any], channel_type: str | None) -> dict[str, Any]:
@@ -704,6 +750,15 @@ def _checked_recipients(config: dict[str, Any], channel_type: str | None) -> dic
     if channel_type != "email":
         return config
     checked = dict(config)
+    if SENDER_KEY in config:
+        sender = config[SENDER_KEY]
+        if sender is None or (isinstance(sender, str) and not sender.strip()):
+            del checked[SENDER_KEY]  # blank is the default sender
+        else:
+            cleaned = clean_sender(sender)
+            if cleaned is None:
+                raise ChannelConfigError(SENDER_KEY, f"{SENDER_KEY} must be one plain email address, or a name and address like Alerts <team@example.com>")
+            checked[SENDER_KEY] = cleaned
     for key in EMAIL_RECIPIENT_KEYS:
         value = config.get(key)
         if value is None or value == "":

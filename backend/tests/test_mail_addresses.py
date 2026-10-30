@@ -39,6 +39,9 @@ NOT_PLAIN = [
     "é@example.com", "a@éxample.com", "ａ@example.com", "a＠example.com", "a‮@example.com", "a\x7f@example.com",
     "a" * 300 + "@example.com",
 ]
+# Tidied into a plain address before the check: what a paste leaves around one, and a Unicode domain.
+TIDIED = ["a@example.com\n", "\na@example.com", "a@example.com\r", "a@éxample.com"]
+REFUSED = [address for address in NOT_PLAIN if address not in TIDIED]
 PLAIN = ["a@example.com", "first.last+tag@sub.example.co.uk", "ops_team-1@example.com", "a@localhost", "A@EXAMPLE.COM"]
 
 
@@ -69,7 +72,7 @@ def test_only_text_is_an_address(value):
 # --- the digest ------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("address", [*NOT_PLAIN, "a@example.com, b@example.com", "a@example.com;b@example.com", "", " "], ids=lambda one: repr(one)[:40])
+@pytest.mark.parametrize("address", [*REFUSED, "a@example.com, b@example.com", "a@example.com;b@example.com", "", " "], ids=lambda one: repr(one)[:40])
 async def test_the_digest_refuses_it_and_sends_to_no_one(client, monkeypatch, address):
     send = AsyncMock()
     monkeypatch.setattr(core_service, "send", send)
@@ -103,7 +106,7 @@ async def test_a_digest_address_with_spaces_around_it_is_sent_without_them(clien
 
 @pytest.mark.parametrize("api", APIS)
 @pytest.mark.parametrize("key", RECIPIENT_KEYS)
-@pytest.mark.parametrize("address", NOT_PLAIN, ids=lambda one: repr(one)[:40])
+@pytest.mark.parametrize("address", REFUSED, ids=lambda one: repr(one)[:40])
 async def test_a_channel_cant_save_it(client, api, key, address):
     answer = await client.post(api, json=_body(api, {key: address}))
     assert answer.status_code == 422, answer.text
@@ -229,3 +232,205 @@ async def test_the_address_in_a_refusal_is_never_repeated(client):
     answer = await client.post(CORE, content=json.dumps({"channel_type": "email", "config": {"to": "SECRETMARK@example.com NOTIFY=NEVER"}}), headers={"content-type": "application/json"})
     assert answer.status_code == 422
     assert "SECRETMARK" not in answer.text
+
+
+# --- what a paste leaves, and an international domain -----------------------------------
+
+
+@pytest.mark.parametrize(("sent", "plain"), [
+    ("a@x.com\n", "a@x.com"), ("a@x.com\t", "a@x.com"), (" a@x.com", "a@x.com"), (" a@x.com\r\n", "a@x.com"),
+    ("a@bücher.example", "a@xn--bcher-kva.example"), ("a@xn--bcher-kva.example", "a@xn--bcher-kva.example"),
+    ("first.last+tag@sub.example.co.uk", "first.last+tag@sub.example.co.uk"), ("a@example.photography", "a@example.photography"),
+], ids=repr)
+def test_an_address_is_tidied_before_the_check(sent, plain):
+    assert channel_secrets.email_addresses(sent) == [plain]
+    assert channel_secrets.is_plain_address(plain) is True
+
+
+@pytest.mark.parametrize("sent", [
+    "a@exa\tmple.com", "a@bücher.example\r\nBcc: e@x.com", "é@example.com", "a‮@example.com", "a@" + "ü" * 80 + ".example",
+    "a@ü\nü.example", "a@bücher..example",
+], ids=repr)
+def test_what_stays_refused_after_it(sent):
+    assert not all(channel_secrets.is_plain_address(one) for one in channel_secrets.email_addresses(sent))
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize("key", RECIPIENT_KEYS)
+async def test_a_channel_saves_the_tidied_form(client, api, key):
+    answer = await client.post(api, json=_body(api, {key: "a@bücher.example\n"}))
+    assert answer.status_code in (200, 201), answer.text
+    assert answer.json()["data"]["config_display"][key] == "a@xn--bcher-kva.example"
+
+
+@pytest.mark.parametrize("sent", ["a@x.com\n", "a@x.com\t", " a@x.com", "a@bücher.example"], ids=repr)
+async def test_the_digest_takes_the_tidied_form(client, monkeypatch, sent):
+    send = AsyncMock(return_value=NotificationRecord(
+        id=str(uuid.uuid4()), channel_type="email", recipient="r", subject="S", body="B", status="sent",
+    ))
+    monkeypatch.setattr(core_service, "send", send)
+    answer = await client.post("/api/digest/send", json={"recipients": [sent]})
+    assert answer.status_code == 200, answer.text
+    assert send.await_args.kwargs["recipient"] == channel_secrets.email_addresses(sent)[0]
+
+
+@pytest.mark.parametrize("row", ["a@x.com\n", " a@x.com\t"], ids=repr)
+async def test_an_older_row_with_a_paste_left_in_it_still_sends(relay, row):
+    channel = NotificationChannel(id="c1", channel_type="email", config={"to": row})
+    outcome = await EmailDispatcher().deliver(channel, "ops-team", "S", "B")
+    assert outcome.delivered is True
+    assert _rcpts(relay) == _addressed("a@x.com")
+
+
+# --- the sender ----------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize("sender", ["alerts@example.com", "Alerts <alerts@example.com>", "AgentTel Alerts <alerts@example.com>", "  alerts@example.com\n"], ids=repr)
+async def test_a_sender_can_be_an_address_or_a_simple_name_and_address(client, api, sender):
+    answer = await client.post(api, json=_body(api, {"to": "a@example.com", "from_address": sender}))
+    assert answer.status_code in (200, 201), answer.text
+    assert answer.json()["data"]["config_display"]["from_address"] == sender.strip()
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize("sender", [
+    5, True, ["x@y.com"], {"a": "b"}, "not an address", "t@x.com\r\nBcc: e@x.com", "t@x.com\nX: y", "A\r\nBcc: e@x.com <t@x.com>",
+    "<t@x.com>", "A <t@x.com", "A <t@x.com> B", "A, B <t@x.com>", "A <t@x.com>, C <d@x.com>", '"A" <t@x.com>', "A <B <t@x.com>>", "é <t@x.com>",
+    "t@x.com NOTIFY=NEVER", "A <t@x.com\u0000>", "A" * 80 + " <t@x.com>",
+], ids=lambda one: repr(one)[:30])
+async def test_a_sender_that_cant_be_used_is_refused_on_save(client, api, sender):
+    answer = await client.post(api, json=_body(api, {"to": "a@example.com", "from_address": sender}))
+    assert answer.status_code == 422, answer.text
+    assert answer.json()["error"]["code"] == "invalid_config"
+    assert answer.json()["error"]["field"] == "from_address"
+    assert "e@x.com" not in answer.text
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize("blank", ["", "   ", None], ids=repr)
+async def test_a_blank_sender_on_save_is_the_default_sender(client, api, blank):
+    answer = await client.post(api, json=_body(api, {"to": "a@example.com", "from_address": blank}))
+    assert answer.status_code in (200, 201), answer.text
+    assert "from_address" not in answer.json()["data"]["config_display"]
+
+
+def _sender_of(relay) -> str:
+    return next(line for line in relay.envelope if line.upper().startswith("MAIL"))
+
+
+def _own_mail_server(relay, sender: object) -> dict:
+    return {"to": "a@example.com", "smtp_host": "own.test", "smtp_port": relay.port, "use_tls": False, "from_address": sender}
+
+
+@pytest.fixture
+def own_mail_server(monkeypatch, answers):
+    from agenttel_server.config import settings
+    from agenttel_server.platform import destinations
+
+    answers["own.test"] = ["127.0.0.1"]
+    monkeypatch.setattr(settings, "notify_allowed_private_destinations", "own.test")
+    destinations._parse_allowlist.cache_clear()
+    yield
+    destinations._parse_allowlist.cache_clear()
+
+
+@pytest.mark.parametrize("blank", ["", "   ", None], ids=repr)
+async def test_an_older_row_with_a_blank_sender_gets_the_default(relay, own_mail_server, blank):
+    outcome = await EmailDispatcher().deliver(
+        NotificationChannel(id="c1", channel_type="email", config=_own_mail_server(relay, blank)), "ops-team", "S", "B",
+    )
+    assert outcome.delivered is True
+    assert "agenttel@localhost" in _sender_of(relay)
+
+
+async def test_an_older_row_with_a_name_and_address_sends_from_the_address(relay, own_mail_server):
+    outcome = await EmailDispatcher().deliver(
+        NotificationChannel(id="c1", channel_type="email", config=_own_mail_server(relay, "Alerts <alerts@example.com>")), "ops-team", "S", "B",
+    )
+    assert outcome.delivered is True
+    assert "<alerts@example.com>" in _sender_of(relay)
+    assert "From: Alerts <alerts@example.com>" in relay.delivered[0]
+
+
+@pytest.mark.parametrize("sender", [5, ["x@y.com"], "t@x.com\r\nBcc: e@x.com", "not an address"], ids=repr)
+async def test_an_older_row_with_a_bad_sender_says_so_and_sends_nothing(client, relay, own_mail_server, sender):
+    channel_id = str(uuid.uuid4())
+    await storage.save_channel(NotificationChannel(id=channel_id, channel_type="email", config=_own_mail_server(relay, sender)))
+    answer = await client.post(f"{CORE}/{channel_id}/test")
+    assert answer.json()["data"]["delivered"] is False
+    assert answer.json()["data"]["message"] == "This channel's sender can't be used: save it again"
+    assert relay.envelope == []
+
+
+async def test_a_bad_sender_isnt_retried(relay, own_mail_server, monkeypatch):
+    from agenttel_server.platform.dispatchers import base as dispatchers_base
+
+    sleep = AsyncMock()
+    monkeypatch.setattr(dispatchers_base.asyncio, "sleep", sleep)
+    channel = NotificationChannel(id="c1", channel_type="email", config=_own_mail_server(relay, 5))
+
+    outcome = await EmailDispatcher().deliver_with_retry(channel, "ops-team", "S", "B")
+
+    assert outcome.problem == "bad_sender"
+    sleep.assert_not_awaited()
+
+
+async def test_the_operators_sender_isnt_held_to_the_channels_rule(relay, monkeypatch):
+    from agenttel_server.config import settings
+
+    monkeypatch.setattr(settings, "smtp_from", "Zoë's Alerts <alerts@example.com>")
+    outcome = await EmailDispatcher().deliver(NotificationChannel(id="c1", channel_type="email", config={"to": "a@example.com"}), "ops-team", "S", "B")
+    assert outcome.delivered is True
+    assert "<alerts@example.com>" in _sender_of(relay)
+
+
+# --- an older row where only some of it can be used ---------------------------------------
+
+
+OLDER_ROWS = [
+    ({"to": "a@x.com,Team <b@x.com>"}, ["a@x.com"]),
+    ({"to": "a@x.com, b@x.com, Team <c@x.com>"}, ["a@x.com", "b@x.com"]),
+    ({"recipients": ["a@x.com", "Team <b@x.com>"]}, ["a@x.com"]),
+]
+
+
+@pytest.mark.parametrize(("config", "used"), OLDER_ROWS, ids=lambda one: repr(one)[:40])
+async def test_an_agents_send_says_what_was_left_out_on_the_record(relay, config, used):
+    await storage.save_channel(NotificationChannel(id=str(uuid.uuid4()), channel_type="email", config=config))
+
+    record = await notification_service.send("email", "ops-team", "S", "B")
+
+    assert record.status == "sent"
+    assert _rcpts(relay) == _addressed(*used)
+    assert record.note == "1 address on this channel isn't one plain address and was left out"
+    assert "Team" not in record.note
+    saved = await storage.list_notifications(limit=50)
+    assert next(one for one in saved if one.id == record.id).note == record.note
+
+
+async def test_a_record_with_nothing_left_out_has_no_note(relay):
+    await storage.save_channel(NotificationChannel(id=str(uuid.uuid4()), channel_type="email", config={"to": "a@x.com"}))
+    record = await notification_service.send("email", "ops-team", "S", "B")
+    assert record.status == "sent"
+    assert record.note is None
+
+
+async def test_a_test_names_only_the_addresses_it_used(client, relay):
+    channel_id = str(uuid.uuid4())
+    await storage.save_channel(NotificationChannel(id=channel_id, channel_type="email", config={"to": "a@x.com,Team <b@x.com>"}))
+
+    answer = await client.post(f"{CORE}/{channel_id}/test")
+
+    assert answer.json()["data"]["delivered"] is True
+    assert answer.json()["data"]["message"] == "Delivered to a@x.com (1 address left out)"
+    assert _rcpts(relay) == _addressed("a@x.com")
+
+
+async def test_a_test_to_a_row_with_two_good_addresses_names_both(client, relay):
+    channel_id = str(uuid.uuid4())
+    await storage.save_channel(NotificationChannel(id=channel_id, channel_type="email", config={"to": "a@x.com, b@x.com"}))
+
+    answer = await client.post(f"{CORE}/{channel_id}/test")
+
+    assert answer.json()["data"]["message"] == "Delivered to a@x.com, b@x.com"

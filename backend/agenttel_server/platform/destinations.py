@@ -32,7 +32,8 @@ out the full limit.
 
 The install's own ``SMTP_HOST`` isn't checked (``install_mail_addresses``): the operator
 set it, and no tenant can change it. The connection to it stays pinned. Only the
-install's own tenant sends through it (``dispatchers/email.py``).
+install's own tenant sends through it (``dispatchers/email.py``), and another tenant can't
+reach it by naming it, under any name or address (``names_install_mail``, ``reaches_install_mail``).
 
 ``NOTIFY_ALLOWED_PRIVATE_DESTINATIONS`` lets one install post to its own services: a
 comma-separated list of host names (matched whole, ignoring case; whatever they
@@ -346,6 +347,32 @@ def install_mail_addresses(host: str) -> list[str]:
     if not addresses:
         raise OSError(f"no address for {name}")
     return addresses
+
+
+def names_install_mail(host: str) -> bool:
+    """Whether ``host`` is written as the install's ``SMTP_HOST``. Asks no DNS."""
+    relay = settings.smtp_host.strip()
+    return bool(relay) and _plain_host(host) == _plain_host(relay)
+
+
+def _machine(text: str) -> IpAddress | str:
+    """Where an address leads: any loopback or unspecified address is this machine, IPv4 inside IPv6 the IPv4 it is."""
+    address = ipaddress.ip_address(text.partition("%")[0])
+    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
+        address = address.ipv4_mapped
+    return "this machine" if address.is_loopback or address.is_unspecified else address
+
+
+def reaches_install_mail(addresses: list[str]) -> bool:
+    """Whether any of ``addresses`` is one the install's ``SMTP_HOST`` resolves to. Blocks on DNS: for a worker thread.
+
+    ``OSError`` when ``SMTP_HOST`` doesn't resolve right now: the caller can't tell, so it doesn't send.
+    """
+    relay = settings.smtp_host.strip()
+    if not relay:
+        return False
+    relay_machines = {_machine(text) for text in within_lookup_limit(install_mail_addresses, relay)}
+    return any(_machine(text) in relay_machines for text in addresses)
 
 
 def within_lookup_limit(lookup: Callable[[str], list[str]], host: str) -> list[str]:

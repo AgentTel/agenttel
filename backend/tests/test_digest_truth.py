@@ -8,14 +8,22 @@
 
 from __future__ import annotations
 
+import socket
+import threading
 import uuid
+from email import message_from_string
 from unittest.mock import AsyncMock
 
 import pytest
 
+from agenttel_server.config import settings
 from agenttel_server.core.notifications import notification_service
-from agenttel_server.models.notification import NotificationRecord
+from agenttel_server.data.storage import storage
+from agenttel_server.models.notification import NotificationChannel, NotificationRecord
+from agenttel_server.platform import destinations
 from agenttel_server.platform.dispatchers import base as dispatchers_base
+from agenttel_server.platform.dispatchers import email as email_module
+from agenttel_server.platform.dispatchers.email import EmailDispatcher
 
 CORE = "/api/notifications/channels"
 SEND = "/api/digest/send"
@@ -28,7 +36,9 @@ def _this_tests_tenant_is_the_installs(install_tenant):
 
 @pytest.fixture
 def no_wait(monkeypatch):
-    monkeypatch.setattr(dispatchers_base.asyncio, "sleep", AsyncMock())
+    sleep = AsyncMock()
+    monkeypatch.setattr(dispatchers_base.asyncio, "sleep", sleep)
+    return sleep
 
 
 def _record(channel_type: str, status: str) -> NotificationRecord:
@@ -102,3 +112,161 @@ async def test_the_list_is_capped_at_50(client, monkeypatch, count, status):
     answer = await client.post(SEND, json={"recipients": [f"r{i}@example.com" for i in range(count)]})
     assert answer.status_code == status
     assert send.await_count == (count if status == 200 else 0)
+
+
+# --- a mail server that stays silent ------------------------------------------------------
+
+
+class _Silent:
+    """Accepts a connection and never answers."""
+
+    def __init__(self) -> None:
+        self._sock = socket.create_server(("127.0.0.1", 0))
+        self.port = self._sock.getsockname()[1]
+        self._held: list[socket.socket] = []
+        self.accepted = 0
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self) -> None:
+        while True:
+            try:
+                conn, _ = self._sock.accept()
+            except OSError:
+                return
+            self.accepted += 1
+            self._held.append(conn)
+
+    def stop(self) -> None:
+        self._sock.close()
+        for conn in self._held:
+            conn.close()
+
+
+@pytest.fixture
+def silent_server(monkeypatch, no_mail_settings, no_wait):
+    server = _Silent()
+    monkeypatch.setattr(email_module, "_SMTP_TIMEOUT_SECONDS", 0.2)
+    monkeypatch.setattr(settings, "notify_allowed_private_destinations", "127.0.0.1")
+    destinations._parse_allowlist.cache_clear()
+    yield server
+    server.stop()
+    destinations._parse_allowlist.cache_clear()
+
+
+def _silent_config(server: _Silent) -> dict:
+    return {"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": False, "to": "x@example.com"}
+
+
+async def test_a_silent_mail_server_stops_the_digest_after_the_first_recipient(client, silent_server):
+    await client.post(CORE, json={"channel_type": "email", "config": _silent_config(silent_server)})
+    recipients = [f"r{i}@example.com" for i in range(5)]
+
+    answer = await client.post(SEND, json={"recipients": recipients})
+
+    assert answer.status_code == 200, answer.text
+    data = answer.json()["data"]
+    assert (data["status"], data["recipients_count"], data["requested_count"], data["not_tried_count"]) == ("generated", 0, 5, 4)
+    assert data["message"] == "A mail server didn't answer in time, so 4 of 5 recipients weren't tried"
+    assert silent_server.accepted == 3  # the first recipient's own tries, and no more
+
+
+async def test_another_channel_still_serves_the_rest_when_one_goes_silent(client, relay, silent_server):
+    await client.post(CORE, json={"channel_type": "email", "config": _silent_config(silent_server)})
+    await client.post(CORE, json={"channel_type": "email", "config": {"to": "x@example.com"}})
+    recipients = ["a@example.com", "b@example.com", "c@example.com"]
+
+    answer = await client.post(SEND, json={"recipients": recipients})
+
+    data = answer.json()["data"]
+    assert (data["status"], data["recipients_count"], data["requested_count"], data["not_tried_count"]) == ("sent", 3, 3, 0)
+    assert data["message"] is None
+    assert silent_server.accepted == 3  # given up on after the first recipient
+    assert len(relay.delivered) == 3
+
+
+async def test_a_refused_recipient_isnt_a_reason_to_stop(client, relay, no_wait):
+    await client.post(CORE, json={"channel_type": "email", "config": {"to": "x@example.com"}})
+
+    answer = await client.post(SEND, json={"recipients": ["a@example.com", "b@example.com"]})
+
+    data = answer.json()["data"]
+    assert (data["status"], data["recipients_count"], data["requested_count"], data["not_tried_count"], data["message"]) == ("sent", 2, 2, 0, None)
+
+
+async def test_the_answer_says_how_many_of_the_recipients_it_reached(client, monkeypatch):
+    records = iter([_record("email", "sent"), _record("email", "failed")])
+    monkeypatch.setattr(notification_service, "send", AsyncMock(side_effect=lambda **kwargs: next(records)))
+
+    answer = await client.post(SEND, json={"recipients": ["a@example.com", "b@example.com"]})
+
+    data = answer.json()["data"]
+    assert (data["status"], data["recipients_count"], data["requested_count"], data["not_tried_count"]) == ("sent", 1, 2, 0)
+    assert data["message"] == "Delivered to 1 of 2 recipients"
+
+
+async def test_no_recipients_says_nothing_was_sent(client):
+    data = (await client.post(SEND)).json()["data"]
+    assert (data["status"], data["recipients_count"], data["requested_count"], data["not_tried_count"]) == ("generated", 0, 0, 0)
+    assert data["message"] == "No recipients were given, so nothing was sent"
+
+
+async def test_no_email_channel_says_nothing_was_sent(client, relay):
+    data = (await client.post(SEND, json={"recipients": ["a@example.com"]})).json()["data"]
+    assert data["message"] == "Delivered to 0 of 1 recipients"
+
+
+async def test_a_silent_mail_server_is_a_timeout_in_a_test_too(client, silent_server):
+    saved = await client.post(CORE, json={"channel_type": "email", "config": _silent_config(silent_server)})
+    answer = await client.post(f"{CORE}/{saved.json()['data']['id']}/test")
+    assert answer.json()["data"]["delivered"] is False
+    assert answer.json()["data"]["message"] == "The mail server didn't answer in time"
+
+
+# --- what isn't a delivery failure ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(("subject", "sent_as"), [
+    ("x\r\nBcc: e@x.com", "x Bcc: e@x.com"), ("x\r\n\r\nInjected body", "x Injected body"), ("x\nX-Foo bar", "x X-Foo bar"),
+    ("x y z\x0bw\x0cv\x85u", "x y z w v u"), ("\r\nx\r\n", "x"),
+], ids=repr)
+async def test_a_subjects_line_breaks_collapse_and_the_alert_goes(relay, no_wait, subject, sent_as):
+    await storage.save_channel(NotificationChannel(id=str(uuid.uuid4()), channel_type="email", config={"to": "a@example.com"}))
+
+    record = await notification_service.send("email", "ops-team", subject, "B")
+
+    assert record.status == "sent"
+    no_wait.assert_not_awaited()
+    message = message_from_string(relay.delivered[0].replace("\r\n", "\n"))
+    assert message["Subject"] == sent_as
+    assert message["Bcc"] is None and message["X-Foo"] is None
+
+
+@pytest.mark.parametrize(("subject", "body"), [("\ud800 lone", "B"), ("S", "\ud800 lone"), ("a\x00b", "c\x00d")], ids=repr)
+async def test_text_postgres_cant_hold_doesnt_raise_out_of_send(relay, no_wait, subject, body):
+    await storage.save_channel(NotificationChannel(id=str(uuid.uuid4()), channel_type="email", config={"to": "a@example.com"}))
+
+    record = await notification_service.send("email", "ops-team", subject, body)
+
+    assert record.status == "sent"
+    saved = await storage.list_notifications(limit=50)
+    assert next(one for one in saved if one.id == record.id).status == "sent"
+    no_wait.assert_not_awaited()
+    assert len(relay.delivered) == 1
+
+
+@pytest.mark.parametrize(("subject", "body"), [("\ud800 lone", "B"), ("S", "\ud800 lone")], ids=repr)
+async def test_a_message_that_cant_be_built_isnt_retried(relay, no_wait, subject, body):
+    """The dispatcher on its own, for a caller that didn't go through send()."""
+    channel = NotificationChannel(id="c1", channel_type="email", config={"to": "a@example.com"})
+
+    outcome = await EmailDispatcher().deliver_with_retry(channel, "ops-team", subject, body)
+
+    assert (outcome.delivered, outcome.problem) == (False, "bad_message")
+    no_wait.assert_not_awaited()
+    assert relay.envelope == []
+
+
+async def test_a_channel_with_no_address_isnt_retried(no_wait, relay):
+    outcome = await EmailDispatcher().deliver_with_retry(NotificationChannel(id="c1", channel_type="email", config={}), "ops-team", "S", "B")
+    assert outcome.problem == "no_target"
+    no_wait.assert_not_awaited()
