@@ -12,9 +12,12 @@ The provider's own error text is logged, never returned.
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import threading
 import traceback
 from datetime import datetime, timedelta, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest.mock import AsyncMock
 
 import httpx
@@ -633,3 +636,140 @@ async def test_a_batch_request_keeps_the_key_out_of_its_result_and_the_log(insta
     request = await analyzer.get_result(request_id)
     assert request.status == "failed"
     assert _KEY not in str(request.result)
+
+
+# ---------------------------------------------------------------------------
+# A provider can echo the key masked: the first 8 characters and the last 4
+# ---------------------------------------------------------------------------
+
+_MASKED_KEYS = ["sk-INSTALLKEY-abcdefghijklmnop-LAST", "AIzaINSTALLKEYabcdefghijklmnopLAST"]
+
+
+def _masked(key: str) -> str:
+    return f"{key[:8]}*****{key[-4:]}"
+
+
+@pytest.fixture
+def masking_provider():
+    """A local stand-in for the provider: every call answers what OpenAI does for a bad key, with the key masked."""
+    class Answer(BaseHTTPRequestHandler):
+        def log_message(self, *args) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            self.rfile.read(int(self.headers.get("content-length") or 0))
+            key = (self.headers.get("authorization") or "").replace("Bearer ", "")
+            body = json.dumps({"error": {"message": f"Incorrect API key provided: {_masked(key)}."}}).encode()
+            self.send_response(401)
+            self.send_header("content-length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Answer)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{server.server_address[1]}"
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.fixture
+def key_and_provider(request, masking_provider, llm_settings_restored, monkeypatch):
+    key = request.param
+    monkeypatch.setattr(settings, "llm_provider", "openai")
+    monkeypatch.setattr(settings, "llm_model", "m")
+    monkeypatch.setattr(settings, "llm_api_key", key)
+    monkeypatch.setattr(settings, "llm_base_url", masking_provider)
+    monkeypatch.setattr(settings, "llm_fallback_provider", "")
+    get_killswitch().reset()
+    llm_base.reset_provider()
+    yield key
+    get_killswitch().reset()
+    llm_base.reset_provider()
+
+
+def _assert_no_masked_key(caplog, key: str) -> None:
+    logged = caplog.text + " ".join(record.getMessage() for record in caplog.records)
+    assert "*****" not in logged
+    assert key[:8] not in logged
+    assert key[-4:] not in logged
+
+
+@pytest.mark.parametrize("key_and_provider", _MASKED_KEYS, indirect=True)
+async def test_a_call_that_fails_logs_no_masked_key(key_and_provider, caplog):
+    with caplog.at_level(logging.INFO):
+        with pytest.raises(Exception) as raised:
+            await llm_base.get_provider().complete("s", "u")
+        log_llm_fallback(logging.getLogger("agenttel_server.test"), "fell back", raised.value)
+    await asyncio.sleep(0)
+    _assert_no_masked_key(caplog, key_and_provider)
+    assert "LLM killswitch ACTIVATED (invalid_key)" in caplog.text
+    assert "AuthenticationError (401)" in caplog.text
+
+
+@pytest.mark.parametrize("key_and_provider", _MASKED_KEYS, indirect=True)
+async def test_test_connection_logs_no_masked_key(client, key_and_provider, caplog):
+    with caplog.at_level(logging.INFO):
+        answer = await client.post("/api/settings/llm/test")
+    assert answer.json()["data"]["reason"] == "invalid_key"
+    assert "*****" not in answer.text
+    _assert_no_masked_key(caplog, key_and_provider)
+    assert "LLM connection test failed: AuthenticationError (401)" in caplog.text
+
+
+@pytest.mark.parametrize("key_and_provider", _MASKED_KEYS, indirect=True)
+async def test_a_save_logs_no_masked_key(client, key_and_provider, caplog):
+    with caplog.at_level(logging.INFO):
+        answer = await client.put("/api/settings/llm", json={"model": "another-model"})
+    assert answer.json()["data"]["reenable_error"] == "The provider rejected the API key"
+    assert "*****" not in answer.text
+    _assert_no_masked_key(caplog, key_and_provider)
+    assert "LLM config test failed after update: AuthenticationError (401)" in caplog.text
+
+
+@pytest.mark.parametrize("key", _MASKED_KEYS)
+async def test_the_log_lines_after_retries_name_the_type_and_status_and_no_body(llm_key, monkeypatch, caplog, key):
+    monkeypatch.setattr(settings, "llm_api_key", key)
+    body = f"Incorrect API key provided: {_masked(key)}. {RAW_PROVIDER_TEXT}"
+    provider = _failing_provider(_ProviderError(body, status_code=500))
+    fallback = _failing_provider(_ProviderError(body, status_code=503))
+    get_killswitch().reset()
+    with caplog.at_level(logging.INFO):
+        with pytest.raises(RuntimeError):
+            current = llm_base.get_provider_generation()
+            await ResilientLLMProvider(provider, fallback, config=_fast_config(), generation=current).complete("s", "u")
+    _assert_no_masked_key(caplog, key)
+    assert RAW_PROVIDER_TEXT not in caplog.text
+    assert "LLM call failed after 1 attempts: _ProviderError (500)" in caplog.text
+    assert "Fallback LLM provider also failed: _ProviderError (503)" in caplog.text
+    assert "LLM killswitch ACTIVATED (other) — agents are running on heuristics only: _ProviderError (503)" in caplog.text
+    get_killswitch().reset()
+
+
+async def test_an_error_with_no_status_logs_only_its_type(llm_key, caplog):
+    get_killswitch().reset()
+    with caplog.at_level(logging.INFO):
+        with pytest.raises(RuntimeError):
+            await ResilientLLMProvider(_failing_provider(ValueError("no status here")), config=_fast_config()).complete("s", "u")
+    assert "LLM call failed after 1 attempts: ValueError\n" in caplog.text + "\n"
+    assert "no status here" not in caplog.text
+    get_killswitch().reset()
+
+
+async def test_a_settings_row_that_wont_save_logs_only_its_type(client, llm_settings_restored, monkeypatch, caplog):
+    """asyncpg's error can quote the value it couldn't encode."""
+    from agenttel_server.platform.llm import settings_store
+
+    store = settings_store.get_settings_store()
+    monkeypatch.setattr(store, "save_to_db", AsyncMock(side_effect=ValueError(f"invalid input: {_KEY}")))
+    monkeypatch.setattr(settings, "llm_api_key", "")
+    with caplog.at_level(logging.INFO):
+        assert (await client.put("/api/settings/llm", json={"background_agents_enabled": False})).status_code == 200
+    assert "Failed to persist LLM settings to DB: ValueError" in caplog.text
+    assert _KEY not in caplog.text
+
+
+def test_redact_takes_out_a_masked_key_of_any_shape():
+    for key in _MASKED_KEYS:
+        assert "*****" not in redact_llm_key(f"Incorrect API key provided: {_masked(key)}.")
+        assert key[-4:] not in redact_llm_key(f"key {_masked(key)}.")
+    assert redact_llm_key("sk-proj-****************abcd is bad") == "… is bad"

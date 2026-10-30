@@ -19,7 +19,6 @@ from agenttel_server.platform.llm.base import (
     LLMProvider,
     LLMRefusalError,
     LLMResponse,
-    redact_llm_key,
     scrub_llm_error,
 )
 
@@ -337,7 +336,7 @@ class ResilientLLMProvider(LLMProvider):
                     logger.error(
                         "LLM call failed after %d attempts: %s",
                         self._config.max_retries,
-                        redact_llm_key(str(exc)),
+                        llm_error_summary(exc),
                     )
 
         # Primary exhausted — try fallback if available
@@ -361,7 +360,7 @@ class ResilientLLMProvider(LLMProvider):
                 return response
             except Exception as fallback_exc:
                 scrub_llm_error(fallback_exc)
-                logger.error("Fallback LLM provider also failed: %s", redact_llm_key(str(fallback_exc)))
+                logger.error("Fallback LLM provider also failed: %s", llm_error_summary(fallback_exc))
                 last_exception = fallback_exc
 
         # Everything failed — activate killswitch so subsequent calls
@@ -371,9 +370,8 @@ class ResilientLLMProvider(LLMProvider):
         self._metrics.total_latency_ms += elapsed_ms
         self._record_usage(self._primary, elapsed_ms)  # one row for the call, not one per retry
 
-        # The provider's own error text goes to the log only; the killswitch,
-        # the API and the raised error carry a reason code and a plain sentence.
-        exc_detail = redact_llm_key(f"{type(last_exception).__name__}: {last_exception}") if last_exception else "unknown"
+        # The killswitch, the API and the raised error carry a reason code and a
+        # plain sentence; these lines the error's type and status.
         reason_code, message = classify_llm_error(last_exception)
 
         # Only trip the killswitch if this provider is still current.
@@ -389,7 +387,7 @@ class ResilientLLMProvider(LLMProvider):
                 logger.error(
                     "LLM killswitch ACTIVATED (%s) — agents are running on heuristics only: %s",
                     reason_code,
-                    exc_detail,
+                    llm_error_summary(last_exception),
                 )
                 asyncio.get_event_loop().create_task(ks._persist_and_broadcast(message))
             except Exception:
@@ -461,6 +459,17 @@ _UNREACHABLE_HINTS = (
 )
 # "Error code: 401", "status 429", "status_code=402": SDKs that wrap a response put it in the text.
 _STATUS_IN_TEXT = re.compile(r"(?:error code|status(?:[ _]code)?)\W{0,3}([1-5]\d\d)\b")
+
+
+def llm_error_summary(exc: BaseException | None) -> str:
+    """What these log lines say about a provider's error: its type and status (``AuthenticationError (401)``).
+
+    Never its text: a provider can echo the key in any form, whole or masked.
+    """
+    if exc is None:
+        return "unknown"
+    status = _status_code(exc, _error_text(exc))
+    return type(exc).__name__ if status is None else f"{type(exc).__name__} ({status})"
 
 
 def classify_llm_error(exc: BaseException | None) -> tuple[str, str]:

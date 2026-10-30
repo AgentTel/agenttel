@@ -43,9 +43,11 @@ def llm_configured() -> bool:
 
 
 # A provider's error body can repeat the key it was sent. What it says stays in the
-# log, for whoever debugs it, without the key: the configured one, and anything else
-# shaped like one. A shorter configured key is a placeholder (Ollama takes "ollama").
+# log, for whoever debugs it, without the key: the configured one, one masked with
+# stars (OpenAI's "sk-abcde*****wxyz"), and anything else shaped like one. A shorter
+# configured key is a placeholder (Ollama takes "ollama").
 _KEY_SHAPED = re.compile(r"\bsk-[A-Za-z0-9_\-]{3,}")
+_KEY_MASKED = re.compile(r"[^\s'\":,]*\*{3,}[^\s'\":,.]*")
 _SHORTEST_REAL_KEY = 8
 _MAX_CAUSES_SCRUBBED = 6
 
@@ -55,7 +57,7 @@ def redact_llm_key(text: str) -> str:
     key = settings.llm_api_key
     if key and len(key) >= _SHORTEST_REAL_KEY:
         text = text.replace(key, "…")
-    return _KEY_SHAPED.sub("…", text)
+    return _KEY_SHAPED.sub("…", _KEY_MASKED.sub("…", text))
 
 
 def scrub_llm_error(exc: BaseException) -> None:

@@ -35,10 +35,9 @@ from agenttel_server.auth.models import UserResponse
 from agenttel_server.config import settings
 from agenttel_server.llm.base import llm_configured, reset_provider
 from agenttel_server.platform.channel_secrets import shown_host
-from agenttel_server.platform.llm.base import redact_llm_key
 from agenttel_server.platform.llm.base_url import clean_base_url, without_userinfo
 from agenttel_server.platform.llm.killswitch import get_killswitch
-from agenttel_server.platform.llm.resilience import classify_llm_error
+from agenttel_server.platform.llm.resilience import classify_llm_error, llm_error_summary
 from agenttel_server.platform.llm.status import llm_status
 from agenttel_server.platform.llm.usage_tracker import note_llm_success
 
@@ -226,9 +225,9 @@ async def update_llm_config(
                 await ks.enable()  # a no-op when nothing failed
                 reset_provider()
         except Exception as exc:
-            # The provider's text goes to the log; the response gets a plain sentence.
+            # The response gets a plain sentence, and the log the error's type and status.
             _, reenable_error = classify_llm_error(exc)
-            logger.warning("LLM config test failed after update: %s", redact_llm_key(str(exc)))
+            logger.warning("LLM config test failed after update: %s", llm_error_summary(exc))
 
     # Persist on any change (toggle-only updates included). save_to_db is
     # idempotent; writing the same row twice is harmless.
@@ -237,7 +236,8 @@ async def update_llm_config(
             from agenttel_server.platform.llm.settings_store import get_settings_store
             await get_settings_store().save_to_db()
         except Exception as persist_exc:
-            logger.warning("Failed to persist LLM settings to DB: %s", persist_exc)
+            # Only the type: a database error can quote the value it couldn't encode.
+            logger.warning("Failed to persist LLM settings to DB: %s", type(persist_exc).__name__)
 
     data = _llm_config_data(user)
     if reenable_error:
@@ -310,9 +310,9 @@ async def test_llm_connection(
             "error": None,
         }
     except Exception as exc:
-        # The provider's own text goes to the log only: it can echo request
+        # The provider's own text goes nowhere: it can echo the key and request
         # details, and the UI shows this answer as it is.
-        logger.warning("LLM connection test failed: %s", redact_llm_key(str(exc)))
+        logger.warning("LLM connection test failed: %s", llm_error_summary(exc))
         reason, message = classify_llm_error(exc)
         return {
             "data": {
