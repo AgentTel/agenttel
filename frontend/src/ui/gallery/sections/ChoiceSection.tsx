@@ -1,7 +1,8 @@
 import { useState } from 'react'
 import { Button } from '../../Button'
 import { Dialog } from '../../Dialog'
-import { FilterChips, Segmented } from '../../Toggle'
+import { FilterChips } from '../../FilterChips'
+import { Segmented } from '../../Segmented'
 import { Demo, Row } from '../Demo'
 
 export function ChoiceSection() {

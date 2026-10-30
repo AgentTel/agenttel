@@ -252,8 +252,8 @@ describe('DecisionQueue: deciding', () => {
     expect(calls.accept).not.toHaveBeenCalled()
     await undoPasses()
     expect(calls.accept.mock.calls).toEqual([
-      ['pay-a', { keepalive: true }],
-      ['pay-l', { keepalive: true }],
+      ['pay-a', undefined, { keepalive: true }],
+      ['pay-l', undefined, { keepalive: true }],
     ])
   })
 
