@@ -131,7 +131,7 @@ async def execute_or_propose(
         decision = AgentPolicy.REQUIRE_APPROVAL.value
 
     if decision == PolicyDecision.RECORD_ONLY.value:
-        await _record_only(action_id, action_type, agent_id, params, description, service)
+        await record_action_only(action_id, action_type, agent_id, params, description, service)
         return {
             "executed": False,
             "recorded_only": True,
@@ -191,7 +191,7 @@ def gate_message(result: dict, asking: str) -> str:
     return asking
 
 
-async def _record_only(
+async def record_action_only(
     action_id: str, action_type: str, agent_id: str, params: dict, description: str, service: str,
 ) -> None:
     """The one audit row of an action the agent only recorded: the params a real run
