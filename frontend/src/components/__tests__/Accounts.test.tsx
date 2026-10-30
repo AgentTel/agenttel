@@ -46,27 +46,48 @@ describe('Settings → Team', () => {
     const user = userEvent.setup()
     render(<TeamSettings />)
 
-    await user.type(await screen.findByLabelText('Username'), 'sam')
+    await user.click(await screen.findByRole('button', { name: 'Add teammate' }))
+    await user.type(screen.getByLabelText('Username'), 'sam')
     await user.type(screen.getByLabelText('Email'), 'sam@t.test')
     await user.selectOptions(screen.getByLabelText('Role'), 'operator')
     await user.click(screen.getByRole('button', { name: 'Add teammate' }))
 
     await waitFor(() => expect(addTeammate).toHaveBeenCalledWith({ username: 'sam', email: 'sam@t.test', role: 'operator' }))
     expect(await screen.findByText('Gen3rated-Passw0rd-x')).toBeInTheDocument()
-    expect(screen.getByText(/won't be shown again/)).toBeInTheDocument()
+    expect(screen.getByText(/be shown again/)).toBeInTheDocument()
   })
 
   it('deactivates teammates but never yourself', async () => {
     listTeam.mockResolvedValue([member('me', 'admin', { role: 'admin' }), member('u2', 'sam')])
     deactivateTeammate.mockResolvedValue({ deactivated: true })
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
     const user = userEvent.setup()
     render(<TeamSettings />)
 
     const buttons = await screen.findAllByRole('button', { name: 'Deactivate' })
     expect(buttons).toHaveLength(1) // only sam's row
     await user.click(buttons[0]!)
+    // It asks in the row first, and Cancel backs out
+    expect(deactivateTeammate).not.toHaveBeenCalled()
+    await user.click(screen.getByRole('button', { name: 'Cancel' }))
+    await user.click(screen.getByRole('button', { name: 'Deactivate' }))
+    await user.click(screen.getByRole('button', { name: 'Deactivate sam' }))
     await waitFor(() => expect(deactivateTeammate).toHaveBeenCalledWith('u2'))
+  })
+
+  it('says so when the team fails to load, and tries again', async () => {
+    listTeam.mockRejectedValueOnce(new Error('API error: 500')).mockResolvedValue([member('me', 'admin', { role: 'admin' })])
+    const user = userEvent.setup()
+    render(<TeamSettings />)
+
+    await user.click(await screen.findByRole('button', { name: 'Try again' }))
+    expect(await screen.findByRole('table', { name: 'Team' })).toBeInTheDocument()
+  })
+
+  it('explains the three roles', async () => {
+    listTeam.mockResolvedValue([])
+    render(<TeamSettings />)
+    expect(screen.getByText('Sees everything, changes nothing.')).toBeInTheDocument()
+    expect(screen.getByText('Also manages settings and the team.')).toBeInTheDocument()
   })
 })
 

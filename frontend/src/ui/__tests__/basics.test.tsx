@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { Button, IconButton } from '../Button'
+import { Button, IconButton, buttonClassName } from '../Button'
 import { ModeChip, Count } from '../Chip'
 import { StatusPill } from '../Pill'
 import { BudgetCell } from '../BudgetCell'
@@ -138,5 +138,16 @@ describe('Banner and SectionHeader', () => {
     render(<SectionHeader as="h3" title="Burn alerts" actions={<button type="button">Edit</button>} />)
     expect(screen.getByRole('heading', { level: 3, name: 'Burn alerts' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Edit' })).toBeInTheDocument()
+  })
+})
+
+describe('buttonClassName', () => {
+  it('gives a link the button look, with hover that works without :enabled', () => {
+    render(<a href="/decisions" className={buttonClassName()}>Open Decisions</a>)
+    const link = screen.getByRole('link', { name: 'Open Decisions' })
+    expect(link.className).toContain('h-control')
+    expect(link.className).toContain('hover:bg-surface-2')
+    expect(link.className).not.toContain('enabled:')
+    expect(buttonClassName('primary', 'sm')).toContain('bg-accent')
   })
 })

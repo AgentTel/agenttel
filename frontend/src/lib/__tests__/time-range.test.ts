@@ -1,5 +1,26 @@
 import { describe, it, expect } from 'vitest'
-import { DAY, HOUR, MINUTE, TYPING_HINT, absoluteLabel, absoluteParams, effectiveRange, paramsError, parseTimeParam, parseTypedRange, presetFor, rangeError, rangeLabel, relativeFrom, resolveRange, toParam, shortRangeLabel } from '../time-range'
+import {
+  DAY,
+  HOUR,
+  MINUTE,
+  TYPING_HINT,
+  absoluteLabel,
+  absoluteParams,
+  effectiveRange,
+  lastWeekUtc,
+  pagePreset,
+  pagePresetFor,
+  paramsError,
+  parseTimeParam,
+  parseTypedRange,
+  presetFor,
+  rangeError,
+  rangeLabel,
+  relativeFrom,
+  resolveRange,
+  shortRangeLabel,
+  toParam,
+} from '../time-range'
 
 // Local time, as people type and read it: Thursday Oct 29 2026, 14:23:10
 const NOW = new Date(2026, 9, 29, 14, 23, 10)
@@ -216,5 +237,37 @@ describe('shortRangeLabel', () => {
     expect(shortRangeLabel('now-90m', 'now')).toBe('90m')
     expect(shortRangeLabel('2026-10-20T00:00:00Z', '2026-10-22T00:00:00Z')).toBe('Range')
     expect(shortRangeLabel('now-2d', 'now-1d')).toBe('Range')
+  })
+})
+
+describe('page presets', () => {
+  it('last week is Monday to Monday in UTC, whatever the day this week', () => {
+    expect(lastWeekUtc(new Date(Date.UTC(2026, 9, 29, 14, 0)))).toEqual({ from: '2026-10-19', to: '2026-10-26' })
+    // Monday just after midnight UTC: the week that just ended
+    expect(lastWeekUtc(new Date(Date.UTC(2026, 9, 26, 0, 5)))).toEqual({ from: '2026-10-19', to: '2026-10-26' })
+    // Sunday late: still the week before
+    expect(lastWeekUtc(new Date(Date.UTC(2026, 10, 1, 23, 59)))).toEqual({ from: '2026-10-19', to: '2026-10-26' })
+    // Across a year
+    expect(lastWeekUtc(new Date(Date.UTC(2027, 0, 6)))).toEqual({ from: '2026-12-28', to: '2027-01-04' })
+  })
+
+  it('finds the preset a range is: relative ones by duration, others exactly', () => {
+    const presets = [pagePreset('now-7d'), { label: 'Last week', hint: 'Mon–Sun', range: lastWeekUtc }]
+    expect(pagePresetFor(presets, 'now-168h', 'now', NOW)?.label).toBe('Last 7 days')
+    expect(pagePresetFor(presets, '2026-10-19', '2026-10-26', NOW)?.label).toBe('Last week')
+    expect(pagePresetFor(presets, '2026-10-12', '2026-10-19', NOW)).toBeNull()
+    expect(pagePresetFor(presets, 'now-7d', 'now-1d', NOW)).toBeNull()
+  })
+
+  it("won't make a page preset of a range that isn't one", () => {
+    expect(() => pagePreset('now-2d')).toThrow()
+  })
+})
+
+describe('bare-date ranges', () => {
+  it('names them by their UTC days, since the API reads a date as UTC midnight', () => {
+    expect(rangeLabel('2026-10-19', '2026-10-26', NOW)).toBe('Oct 19 – Oct 25 UTC')
+    expect(rangeLabel('2026-10-19', '2026-10-20', NOW)).toBe('Oct 19 UTC')
+    expect(rangeLabel('2025-12-29', '2026-01-05', NOW)).toBe('Dec 29, 2025 – Jan 4 UTC')
   })
 })

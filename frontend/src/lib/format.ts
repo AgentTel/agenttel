@@ -155,6 +155,24 @@ export function formatCount(n: number | null | undefined): string {
   return compact(Math.round(n))
 }
 
+/** A count and what it counts: "1 service", "3 SLOs", "12.4k spans". */
+export function formatCountOf(n: number, one: string, many = `${one}s`): string {
+  return `${formatCount(n)} ${n === 1 ? one : many}`
+}
+
+/**
+ * Names in a sentence: "checkout", "checkout and search", "a, b, c and 12 more".
+ * `total` is how many there are when `names` is a capped list (the server sends
+ * ten), so "and N more" counts them all.
+ */
+export function formatNames(names: string[], { max = 3, total = names.length }: { max?: number; total?: number } = {}): string {
+  const shown = names.slice(0, max)
+  const more = Math.max(0, total - shown.length)
+  if (more > 0) return shown.length ? `${shown.join(', ')} and ${formatCount(more)} more` : formatCountOf(more, 'more', 'more')
+  if (shown.length <= 1) return shown.join('')
+  return `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`
+}
+
 /**
  * Requests or errors per unit of time, from a per-second rate, in the unit that
  * reads best: "1.2k/s", "12.4/s", "3.2/min" under one a second, "4.5/h" under
@@ -205,6 +223,18 @@ export function formatWhen(iso: string | null | undefined, now: Date = new Date(
   if (then.isSame(at.add(1, 'day'), 'day')) return `tomorrow · ${clock}`
   if (then.isSame(at, 'year')) return `${then.format('D MMM')} · ${clock}`
   return then.format('D MMM YYYY')
+}
+
+/** A day as the heading of a dated list: "Today · Thu 29 Oct", "Yesterday · Wed 28 Oct", "Mon 26 Oct". */
+export function formatDayHeading(iso: string | null | undefined, now: Date = new Date()): string {
+  if (!iso) return '—'
+  const day = dayjs(iso)
+  if (!day.isValid()) return '—'
+  const at = dayjs(now)
+  const base = day.format(day.isSame(at, 'year') ? 'ddd D MMM' : 'ddd D MMM YYYY')
+  if (day.isSame(at, 'day')) return `Today · ${base}`
+  if (day.isSame(at.subtract(1, 'day'), 'day')) return `Yesterday · ${base}`
+  return base
 }
 
 /**

@@ -1,54 +1,107 @@
-import { useMemo } from 'react'
-import { Target, Check } from 'lucide-react'
-import { AgentCard } from './AgentCard'
-import type { HomeBudget } from '../../extensions/types'
-import { cn } from '../../lib/utils'
-import type { AgentInfo, SloInfo, ServiceInfo } from '../../api/client'
+import { Link } from 'react-router-dom'
+import { Target } from 'lucide-react'
+import type { AgentInfo } from '../../api/client'
+import { useLatestAgentAction } from '../../hooks/useAudit'
+import { useFirstRun } from '../../hooks/useFirstRun'
+import { formatCount, formatCountOf, formatNames } from '../../lib/format'
+import { AgentCard, CardFailed, CardLoading } from './AgentCard'
 
 export interface SloAgentCardProps {
   agent: AgentInfo
-  slos: SloInfo[]
-  services: ServiceInfo[]
-  budgets?: HomeBudget[]
-  pendingProposals?: number
-  sparklineData?: number[]
 }
 
-export function SloAgentCard({ agent, slos, services, budgets = [], pendingProposals, sparklineData }: SloAgentCardProps) {
-  const totalServices = services.length
-  const servicesWithSlos = new Set(slos.map(s => s.service_name)).size
-  const coveragePct = useMemo(
-    () => totalServices > 0 ? Math.round((servicesWithSlos / totalServices) * 100) : 0,
-    [servicesWithSlos, totalServices],
-  )
-  const fullCoverage = coveragePct === 100 && totalServices > 0
+/**
+ * The SLO agent on Home (mock 1, A18): what it will do before data arrives, what
+ * it's studying, then the proposals waiting and how many services have an SLO.
+ * It reads the same stage as Home's checklist, so the two never disagree.
+ */
+export function SloAgentCard({ agent }: SloAgentCardProps) {
+  const { verify, slos: slosQuery, stage } = useFirstRun()
+  const latest = useLatestAgentAction(agent.id)
+  const v = verify.data
+  const slos = slosQuery.data ?? []
 
-  // Derive card state from budget burn rates
-  // Warming-up budgets have no zone yet, so they never raise the card's state.
-  const zoned = useMemo(() => budgets.filter(b => !b.warming_up), [budgets])
-  const dangerCount = useMemo(
-    () => zoned.filter(b => b.remaining_pct < 15 || b.burn_rate > 1.5).length,
-    [zoned],
-  )
-  const tightCount = useMemo(
-    () => zoned.filter(b => b.remaining_pct >= 15 && b.remaining_pct < 50 && b.burn_rate <= 1.5).length,
-    [zoned],
-  )
-
-  let cardState: 'normal' | 'alert' | 'combat' = 'normal'
-  let alertText: string | null = null
-  if (dangerCount > 0) {
-    cardState = 'combat'
-    alertText = `${dangerCount} SLO${dangerCount > 1 ? 's' : ''} burning fast`
-  } else if (tightCount > 0) {
-    cardState = 'alert'
-    alertText = `${tightCount} SLO${tightCount > 1 ? 's' : ''} with tight budget`
-  } else if (pendingProposals && pendingProposals > 0) {
-    alertText = `${pendingProposals} proposal${pendingProposals > 1 ? 's' : ''} awaiting approval`
+  let body
+  if (!stage || !v) {
+    body =
+      verify.isPending || slosQuery.isPending ? (
+        <CardLoading label="Loading what the SLO Agent is doing" />
+      ) : (
+        <CardFailed
+          what="what this agent is doing"
+          onRetry={() => {
+            void verify.refetch()
+            void slosQuery.refetch()
+          }}
+        />
+      )
+  } else if (stage === 'waiting') {
+    body = (
+      <>
+        <p className="font-medium text-text">Waiting for data.</p>
+        <p className="mt-0.5 text-text-2">
+          Once spans arrive, this agent measures each operation&apos;s errors and p99 latency, then proposes a starting SLO for it.
+          That usually takes about 2 minutes.
+        </p>
+      </>
+    )
+  } else if (stage === 'arriving') {
+    body = (
+      <>
+        <p className="font-medium text-text">Studying the traffic from {formatCountOf(v.services_found ?? v.services_count, 'service')}.</p>
+        <p className="mt-0.5 text-text-2">First proposals in about 2 minutes.</p>
+      </>
+    )
+  } else {
+    const waiting = v.pending_proposals ?? 0
+    // Counted from the server's totals; its list of names stops at ten, so names are for show
+    const found = v.services_found ?? v.services_count
+    const covered = new Set(slos.map(s => s.service_name))
+    const uncoveredCount = Math.max(0, found - covered.size)
+    const uncoveredNames = v.service_names.filter(n => !covered.has(n))
+    const lead = slos.length
+      ? `${formatCountOf(slos.length, 'SLO')} on ${formatNames([...covered])}${waiting ? ` · ${formatCountOf(waiting, 'proposal')} waiting.` : '.'}`
+      : `${formatCountOf(waiting, 'proposal')} ${waiting === 1 ? 'is' : 'are'} waiting for you.`
+    body = (
+      <>
+        <p className="font-medium text-text">
+          {lead}{' '}
+          {waiting > 0 && (
+            <Link to="/decisions" className="text-accent-text hover:underline">
+              Review
+            </Link>
+          )}
+        </p>
+        {found > 0 && (
+          <div className="mt-3">
+            <div className="mb-1.5 flex justify-between gap-2 text-[12.5px] text-text-2">
+              <span>Services with an SLO</span>
+              <b className="font-semibold tabular-nums text-text">
+                {formatCount(covered.size)} of {formatCount(found)}
+              </b>
+            </div>
+            <div
+              role="progressbar"
+              aria-label="Services with an SLO"
+              aria-valuemin={0}
+              aria-valuemax={found}
+              aria-valuenow={covered.size}
+              className="h-1.5 overflow-hidden rounded-full bg-surface-2"
+            >
+              <div className="h-full rounded-full bg-accent" style={{ width: `${Math.min(1, covered.size / found) * 100}%` }} />
+            </div>
+            <p className="mt-1.5 text-[12.5px] text-text-2">
+              {covered.size === 0
+                ? 'None yet. The proposals waiting cover them.'
+                : uncoveredCount === 0
+                  ? 'Every service has one.'
+                  : `${formatNames(uncoveredNames, { total: uncoveredCount })} ${uncoveredCount === 1 ? 'has' : 'have'} none yet`}
+            </p>
+          </div>
+        )}
+      </>
+    )
   }
-
-  const latest = agent.recent_actions?.[0]
-  const status = agent.status as 'running' | 'idle' | 'error' | 'stopped'
 
   return (
     <AgentCard
@@ -56,42 +109,12 @@ export function SloAgentCard({ agent, slos, services, budgets = [], pendingPropo
       agentName="SLO Agent"
       agentShortName="SLO"
       icon={Target}
-      status={status}
+      status={agent.status as 'running' | 'idle' | 'error' | 'stopped'}
       detailPath={`/agents/${agent.id}`}
-      sparklineData={sparklineData}
-      sparklineColor="#3b82f6"
-      latestAction={latest?.description}
-      latestActionTime={latest?.created_at}
-      alertText={alertText}
-      cardState={cardState}
+      latestAction={latest ? `${latest.action_label ?? latest.description}${latest.service ? ` · ${latest.service}` : ''}` : undefined}
+      latestActionTime={latest?.timestamp}
     >
-      {/* Scope line — above key visual */}
-      <p className="text-xs text-[var(--color-text-tertiary)] mt-1">
-        Managing {slos.length} SLO{slos.length !== 1 ? 's' : ''} across {totalServices} service{totalServices !== 1 ? 's' : ''}
-      </p>
-
-      {/* Key Visual — Coverage bar */}
-      <div className="mt-2">
-        <div className="flex items-center justify-between text-xs mb-1">
-          <span className="text-[var(--color-text-tertiary)]">Service coverage</span>
-          <span className="font-medium text-[var(--color-text-primary)]">{coveragePct}%</span>
-        </div>
-        <div className="h-1.5 rounded-full bg-[var(--color-bg-tertiary)] overflow-hidden">
-          <div
-            className={cn(
-              'h-full rounded-full transition-all duration-500',
-              fullCoverage ? 'bg-[var(--color-severity-ok)]' : 'bg-primary-500',
-            )}
-            style={{ width: `${coveragePct}%` }}
-          />
-        </div>
-        {fullCoverage && (
-          <p className="mt-1 text-xs text-[var(--color-severity-ok)] font-medium flex items-center gap-1">
-            <Check className="w-3 h-3" />
-            All services have SLOs
-          </p>
-        )}
-      </div>
+      {body}
     </AgentCard>
   )
 }
