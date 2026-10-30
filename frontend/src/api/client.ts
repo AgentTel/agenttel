@@ -57,7 +57,7 @@ export class AccessError extends Error {
 
 /**
  * A value the server refused, naming the field it belongs to (422 with an error code:
- * masked_secret, destination_changed, destination_not_allowed, invalid_headers…), so a form can show the
+ * masked_secret, destination_changed, destination_not_allowed, invalid_headers, invalid_base_url…), so a form can show the
  * message on that input. `field` is a dotted path such as "headers.Authorization".
  */
 export class FieldError extends Error {
@@ -614,7 +614,7 @@ export const api = {
   deleteNotificationChannel: (id: string) =>
     request<{ deleted: string }>(`/notification-channels/${id}`, { method: 'DELETE' }),
   testNotificationChannelV2: (id: string) =>
-    request<{ status: string; message?: string; latency_ms?: number; tested_at?: string }>(`/notification-channels/${id}/test`, { method: 'POST' }),
+    request<NotificationChannelTestResult>(`/notification-channels/${id}/test`, { method: 'POST' }),
 
   // ─── v2: Notification Routing ───
   listNotificationRoutingRules: () =>
@@ -1151,7 +1151,7 @@ export interface NotificationChannel {
    * host plus the last 4 characters when the path, query and fragment have 12 or
    * more ("example.com/…a1b2"; shared hosts such as "hooks.slack.com" whole; "…"
    * when the host could be the secret: not an IP address, localhost or a DNS name
-   * ending in a known top-level domain), URLs of other schemes and values under
+   * ending in a known top-level domain), anything else with a scheme and values under
    * password-like keys as "…", tokens, keys and header values as "…a1b2" or "…".
    * Values are JSON: headers are a map of names to values. The stored secrets
    * are never returned. For email, a missing or null smtp_host or smtp_port
@@ -1543,8 +1543,9 @@ export interface LLMConfig {
   provider: string
   model: string
   /**
-   * OpenAI-compatible server (Ollama, vLLM, LM Studio); '' = api.openai.com. Whole only
-   * for an admin: anyone else gets its host, or null (always null in a read-only demo).
+   * OpenAI-compatible server (Ollama, vLLM, LM Studio); '' = api.openai.com. Whole only for
+   * the platform admin, and never with a user name or password in it: anyone else gets its
+   * host, or null. In a read-only demo, null unless auth is on and it is the platform admin.
    */
   base_url: string | null
   api_key_set: boolean
@@ -2336,9 +2337,17 @@ export interface NotificationChannelDetail {
   config: Record<string, string>
   /** The config with secrets masked; the stored secrets are never returned. */
   config_display?: Record<string, string>
-  last_test_status: string | null
+  /** `not_sent`: its Test found nothing to refuse, and sent nothing. `failed`: it would be refused. */
+  last_test_status: 'not_sent' | 'failed' | null
   last_test_at: string | null
   created_at: string
+}
+
+/** This API's Test checks a channel as a send would, and sends nothing. */
+export interface NotificationChannelTestResult {
+  status: 'not_sent' | 'failed'
+  message: string
+  tested_at: string
 }
 
 export interface CreateNotificationChannelBody {
