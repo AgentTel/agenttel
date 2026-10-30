@@ -14,11 +14,15 @@ Which mail server, in this order:
 Any other tenant, and a send with no tenant in context, gets the last line unless its
 channel has an smtp_host of its own: otherwise any tenant's admin could mail any address
 through the operator's relay, with their own text in a service name. Addresses are a
-tenant's to choose, so filtering them can't close that.
+tenant's to choose, so filtering them can't close that. Its own smtp_host can't be the
+relay either, under any name or address: NOTIFY_ALLOWED_PRIVATE_DESTINATIONS may allow the
+relay's address for the install's own services, and a relay that trusts by network would
+take the tenant's mail. That answer is "This destination isn't allowed".
 
 Who it goes to: the address the caller named (a digest, a Test), or the channel's own
 when the caller named a role (agents send to "ops-team"). Every address is checked here
-too, since older rows exist: one that isn't plain isn't sent to.
+too, since older rows exist: one that isn't plain isn't sent to, and the outcome says how
+many were left out. A channel's sender is checked the same way; blank is the default.
 """
 
 from __future__ import annotations
@@ -29,7 +33,9 @@ import smtplib
 import socket
 import ssl
 from dataclasses import dataclass
+from email.errors import MessageError
 from email.mime.text import MIMEText
+from email.utils import parseaddr
 from time import monotonic
 from typing import Any
 
@@ -37,6 +43,8 @@ from agenttel_server.config import settings
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.platform.channel_secrets import (
     EMAIL_RECIPIENT_KEYS,
+    SENDER_KEY,
+    clean_sender,
     email_addresses,
     is_plain_address,
     trimmed,
@@ -48,6 +56,8 @@ from agenttel_server.platform.destinations import (
     DestinationRefusedError,
     allowed_addresses,
     install_mail_addresses,
+    names_install_mail,
+    reaches_install_mail,
     within_lookup_limit,
 )
 from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOutcome, refused
@@ -104,7 +114,8 @@ class _MailServer:
     host: str
     port: Any
     addresses: list[str]  # checked, or the server's own: what the connection is pinned to
-    config: dict[str, Any]  # the TLS flags, login and sender to use with it
+    config: dict[str, Any]  # the TLS flags and login to use with it
+    sender: str
 
 
 def _install_mail_server(host: str) -> _MailServer:
@@ -118,8 +129,33 @@ def _install_mail_server(host: str) -> _MailServer:
         "use_tls": settings.smtp_use_tls,
         "username": settings.smtp_user,
         "password": settings.smtp_password,
-        "from_address": settings.smtp_from or _DEFAULT_SENDER,
-    })
+    }, settings.smtp_from or _DEFAULT_SENDER)
+
+
+def _channels_sender(channel: NotificationChannel) -> str:
+    """Who a channel's own mail server sends as. Blank is the default. Raises ``_NotSendingError``: older rows weren't checked on save."""
+    value = channel.config.get(SENDER_KEY)
+    if value is None or (isinstance(value, str) and not value.strip()):
+        return _DEFAULT_SENDER
+    sender = clean_sender(value)
+    if sender is None:
+        logger.warning("Email channel %s: its sender can't be used; not sending", channel.id)
+        raise _NotSendingError(DeliveryOutcome(delivered=False, problem="bad_sender"))
+    return sender
+
+
+def _channels_mail_addresses(host: str, *, own: bool) -> list[str]:
+    """The addresses to connect to for a channel's mail server. Blocks on DNS.
+
+    Another tenant's own mail server can't be the install's: see the top of this file.
+    """
+    tenant_is_named = own and not is_install_tenant()
+    if tenant_is_named and names_install_mail(host):
+        raise DestinationRefusedError
+    addresses = within_lookup_limit(allowed_addresses, host)
+    if tenant_is_named and reaches_install_mail(addresses):
+        raise DestinationRefusedError
+    return addresses
 
 
 def _mail_server(channel: NotificationChannel) -> _MailServer:
@@ -142,7 +178,7 @@ def _mail_server(channel: NotificationChannel) -> _MailServer:
     try:
         if not isinstance(host, str):
             raise DestinationRefusedError
-        return _MailServer(host, config.get("smtp_port") or 587, within_lookup_limit(allowed_addresses, host), config)
+        return _MailServer(host, config.get("smtp_port") or 587, _channels_mail_addresses(host, own=bool(own)), config, _channels_sender(channel))
     except DestinationRefusedError as exc:
         if not own:
             logger.warning("Email channel %s: no mail server is set; not sending", channel.id)
@@ -163,6 +199,27 @@ def _named_addresses(channel: NotificationChannel, recipient: str) -> list[Any]:
         if value:
             return email_addresses(value)
     return []
+
+
+def _one_line(subject: str) -> str:
+    """A subject on one line: a header can't hold a break, and a custom rule's name can reach this."""
+    return " ".join(line.strip() for line in subject.splitlines() if line.strip())
+
+
+def _message(subject: str, body: str, sender: str, to_addresses: list[str]) -> str:
+    """The message as it goes out. Raises ``ValueError`` or ``MessageError`` for text that can't be encoded."""
+    subject = _one_line(subject)
+    subject.encode("utf-8"), body.encode("utf-8")  # half a surrogate pair goes no further
+    msg = MIMEText(body)
+    msg["Subject"] = subject
+    msg["From"] = sender
+    msg["To"] = ", ".join(to_addresses)
+    return msg.as_string()
+
+
+def _timed_out(exc: Exception) -> bool:
+    """smtplib reports a read that timed out as ``SMTPServerDisconnected``, raised while handling the timeout."""
+    return isinstance(exc, TimeoutError) or isinstance(exc.__context__, TimeoutError)
 
 
 class EmailDispatcher(BaseDispatcher):
@@ -214,27 +271,29 @@ class EmailDispatcher(BaseDispatcher):
             logger.warning("Email channel %s has no address saved; not sending", channel.id)
             return DeliveryOutcome(delivered=False, problem="no_target")
         to_addresses = list(dict.fromkeys(one for one in named if is_plain_address(one)))
-        if len(to_addresses) < len(set(map(str, named))):
+        left_out = len(set(map(str, named))) - len(to_addresses)
+        if left_out:
             logger.warning("Email channel %s: leaving out an address that isn't one plain address", channel.id)
         if not to_addresses:
             return DeliveryOutcome(delivered=False, problem="bad_address")
 
-        config = mail.config
-        msg = MIMEText(body)
-        msg["Subject"] = subject
-        msg["From"] = config.get("from_address", _DEFAULT_SENDER)
-        msg["To"] = ", ".join(to_addresses)
+        try:
+            message = _message(subject, body, mail.sender, to_addresses)
+        except (ValueError, MessageError) as exc:  # nothing was sent, and another try can't build it either
+            logger.error("Email channel %s: the message can't be built: %s", channel.id, type(exc).__name__)
+            return DeliveryOutcome(delivered=False, problem="bad_message")
 
+        config = mail.config
         try:
             with PinnedSMTP(mail.host, mail.port, mail.addresses, _SMTP_TIMEOUT_SECONDS) as server:
                 if uses_tls(config):  # as the channel edit check reads it: turning it off is a new destination
                     server.starttls(context=_tls_context(config))
                 if config.get("username"):
                     server.login(config["username"], config["password"])
-                server.sendmail(msg["From"], to_addresses, msg.as_string())
+                server.sendmail(parseaddr(mail.sender)[1] or mail.sender, to_addresses, message)
             logger.info("Email dispatch succeeded for channel %s", channel.id)
-            return DeliveryOutcome(delivered=True)
+            return DeliveryOutcome(delivered=True, sent_to=tuple(to_addresses), left_out=left_out)
         except Exception as exc:
             # Only the type: a certificate error names the mail server, which can be the server's own.
             logger.error("Email dispatch failed for channel %s: %s", channel.id, type(exc).__name__)
-            return DeliveryOutcome(delivered=False, problem="error")
+            return DeliveryOutcome(delivered=False, problem="timeout" if _timed_out(exc) else "error")

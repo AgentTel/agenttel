@@ -113,9 +113,9 @@ class WebhookDispatcher(BaseDispatcher):
         except httpx.TimeoutException:
             logger.error("Webhook dispatch timed out for channel %s", channel.id)
             return DeliveryOutcome(delivered=False, problem="timeout")
-        except httpx.TransportError as e:
-            logger.error("Webhook dispatch couldn't connect for channel %s: %s", channel.id, e)
+        except httpx.TransportError as e:  # only the type: its message can quote a header, which can be a secret
+            logger.error("Webhook dispatch couldn't connect for channel %s: %s", channel.id, type(e).__name__)
             return DeliveryOutcome(delivered=False, problem="unreachable")
         except Exception as e:
-            logger.exception("Webhook dispatch failed for channel %s: %s", channel.id, e)
+            logger.error("Webhook dispatch failed for channel %s: %s", channel.id, type(e).__name__)
             return DeliveryOutcome(delivered=False, problem="error")

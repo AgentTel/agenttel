@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 
 class IngestKey(BaseModel):
@@ -27,7 +27,7 @@ class IngestKeyCreate(BaseModel):
     name: str
     client_name: str = ""
     environment: str = ""
-    rate_limit_rpm: int = 10000
+    rate_limit_rpm: int = Field(10000, ge=0, le=2**31 - 1)  # an INTEGER column
 
 
 class IngestKeyResponse(BaseModel):

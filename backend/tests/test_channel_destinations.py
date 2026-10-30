@@ -519,14 +519,14 @@ async def test_a_config_with_a_broken_character_is_a_422_on_create_and_edit(clie
         headers={"Content-Type": "application/json"},
     )
     assert created.status_code == 422, created.text
-    assert (created.json()["error"]["code"], created.json()["error"]["field"]) == ("invalid_config", "config")
+    assert created.json()["error"]["code"] == "invalid_input"
 
     channel_id = await _saved_channel(client, api, "webhook", {"url": "https://hooks.example.com/in"})
     edited = await client.patch(
         f"{api}/{channel_id}", content=b'{"config": ' + raw + b"}", headers={"Content-Type": "application/json"},
     )
     assert edited.status_code == 422, edited.text
-    assert edited.json()["error"]["code"] == "invalid_config"
+    assert edited.json()["error"]["code"] == "invalid_input"
     assert await _stored_config(api, channel_id) == {"url": "https://hooks.example.com/in"}
 
 
@@ -536,7 +536,7 @@ async def test_a_config_with_a_broken_character_is_a_422_on_create_and_edit(clie
 ])
 async def test_a_broken_character_in_the_name_or_type_is_a_422_too(client, api, body):
     resp = await client.post(api, content=body, headers={"Content-Type": "application/json"})
-    assert (resp.status_code, resp.json()["error"]["code"]) == (422, "invalid_config"), resp.text
+    assert (resp.status_code, resp.json()["error"]["code"]) == (422, "invalid_input"), resp.text
 
 
 async def test_a_broken_character_in_a_new_name_is_a_422(client):
@@ -545,7 +545,7 @@ async def test_a_broken_character_in_a_new_name_is_a_422(client):
     resp = await client.patch(
         f"{api}/{channel_id}", content=b'{"name": "\\ud800"}', headers={"Content-Type": "application/json"},
     )
-    assert (resp.status_code, resp.json()["error"]["code"]) == (422, "invalid_config"), resp.text
+    assert (resp.status_code, resp.json()["error"]["code"]) == (422, "invalid_input"), resp.text
 
 
 # ---------------------------------------------------------------------------

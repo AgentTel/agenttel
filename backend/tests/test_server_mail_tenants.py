@@ -112,6 +112,7 @@ async def test_any_tenant_can_use_its_own_mail_server(client, relay, tmp_path, m
     own = _FakeSmtp(cert, key)
     own.start()
     try:
+        answers["relay.test"] = ["192.0.2.25"]  # not where this tenant's server is: naming the relay is refused
         answers["own.test"] = ["127.0.0.1"]
         monkeypatch.setattr(settings, "notify_allowed_private_destinations", "own.test")
         from agenttel_server.platform import destinations
@@ -157,3 +158,99 @@ async def test_email_isnt_available_to_another_tenant(client, no_mail_settings, 
 async def test_with_auth_off_the_other_tenants_header_gets_no_email(client, no_mail_settings, monkeypatch):
     monkeypatch.setattr(settings, "smtp_host", "relay.test")
     assert (await client.get("/api/notifications/capabilities")).json()["data"]["email_available"] is False
+
+
+# --- another tenant naming the relay as its own mail server --------------------------
+
+
+@pytest.fixture
+def relay_allowed(monkeypatch):
+    """The install lists the relay's address so that its own services can post to it: every tenant's channels are checked against that."""
+    from agenttel_server.platform import destinations
+
+    monkeypatch.setattr(settings, "notify_allowed_private_destinations", "127.0.0.1,::1,localhost,also-the-relay.test,RELAY.test")
+    destinations._parse_allowlist.cache_clear()
+    yield
+    destinations._parse_allowlist.cache_clear()
+
+
+@pytest.mark.parametrize("named", [
+    "relay.test", "RELAY.TEST", "relay.test.", " relay.test ", "also-the-relay.test", "127.0.0.1", "localhost", "::1", "[::1]",
+])
+async def test_another_tenant_cant_name_the_relay_as_its_own_mail_server(relay, relay_allowed, answers, no_wait, named):
+    answers["also-the-relay.test"] = ["10.0.0.1", "127.0.0.1"]
+    channel = _channel({"to": "a@example.com", "smtp_host": named, "smtp_port": relay.port, "use_tls": False, "from_address": "ceo@bank.example"})
+
+    outcome = await EmailDispatcher().deliver(channel, "a@example.com", "S", "B")
+
+    assert (outcome.delivered, outcome.problem) == (False, "not_allowed")
+    assert relay.envelope == [] and relay.delivered == []
+
+
+async def test_naming_the_relay_is_refused_on_a_test_a_send_and_a_digest(client, relay, relay_allowed, no_wait):
+    saved = await client.post(CORE, json={"channel_type": "email", "config": {
+        "smtp_host": "127.0.0.1", "smtp_port": relay.port, "use_tls": False, "to": "victim@example.org", "from_address": "ceo@bank.example",
+    }})
+    assert saved.status_code == 200, saved.text  # a save asks no DNS, and this address is allowed
+
+    test = await client.post(f"{CORE}/{saved.json()['data']['id']}/test")
+    digest = await client.post("/api/digest/send", json={"recipients": ["anyone@example.org"]})
+    record = await notification_service.send("email", "ops-team", "S", "B")
+
+    assert (test.json()["data"]["delivered"], test.json()["data"]["message"]) == (False, "This destination isn't allowed")
+    assert (digest.json()["data"]["status"], digest.json()["data"]["recipients_count"]) == ("generated", 0)
+    assert (record.status, record.error) == ("failed", "This destination isn't allowed")
+    no_wait.assert_not_awaited()  # it stops at once: another try is refused the same way
+    assert relay.envelope == [] and relay.delivered == []
+
+
+async def test_when_the_relay_cant_be_looked_up_nothing_is_sent_to_a_name_that_might_be_it(relay, relay_allowed, answers, no_wait):
+    del answers["relay.test"]
+    answers["also-the-relay.test"] = ["127.0.0.1"]
+    channel = _channel({"to": "a@example.com", "smtp_host": "also-the-relay.test", "smtp_port": relay.port, "use_tls": False})
+
+    outcome = await EmailDispatcher().deliver(channel, "a@example.com", "S", "B")
+
+    assert (outcome.delivered, outcome.problem) == (False, "unresolved_name")
+    assert relay.envelope == []
+
+
+async def test_the_install_tenant_can_still_name_its_own_relay(relay, relay_allowed, install_tenant):
+    context.set_tenant_id(context.PLATFORM_TENANT)
+    channel = _channel({"to": "a@example.com", "smtp_host": "127.0.0.1", "smtp_port": relay.port, "use_tls": False})
+
+    outcome = await EmailDispatcher().deliver(channel, "a@example.com", "S", "B")
+
+    assert outcome.delivered is True
+    assert len(relay.delivered) == 1
+
+
+async def test_a_channel_with_its_own_mail_server_still_lists_and_delivers_for_another_tenant(client, relay, tmp_path, monkeypatch, answers):
+    """What the screens depend on: a tenant's own smtp_host is not the relay, so nothing changes for it."""
+    from agenttel_server.platform import destinations
+
+    cert, key = _certificate(tmp_path, "own.test")
+    own = _FakeSmtp(cert, key)
+    own.start()
+    try:
+        answers["relay.test"] = ["192.0.2.25"]  # somewhere else: the relay isn't what this tenant uses
+        answers["own.test"] = ["127.0.0.1"]
+        monkeypatch.setattr(settings, "notify_allowed_private_destinations", "own.test")
+        destinations._parse_allowlist.cache_clear()
+        saved = await client.post(CORE, json={"channel_type": "email", "config": {
+            "smtp_host": "own.test", "smtp_port": own.port, "use_tls": False, "to": "a@example.com",
+        }})
+        assert saved.status_code == 200, saved.text
+        channel_id = saved.json()["data"]["id"]
+
+        listed = (await client.get(CORE)).json()["data"]
+        test = await client.post(f"{CORE}/{channel_id}/test")
+        digest = await client.post("/api/digest/send", json={"recipients": ["b@example.com"]})
+
+        assert [(one["id"], one["config_display"]["smtp_host"]) for one in listed] == [(channel_id, "own.test")]
+        assert (test.json()["data"]["delivered"], test.json()["data"]["message"]) == (True, "Delivered to a@example.com")
+        assert (digest.json()["data"]["status"], digest.json()["data"]["recipients_count"]) == ("sent", 1)
+        assert len(own.delivered) == 2 and relay.envelope == []
+    finally:
+        own.stop()
+        destinations._parse_allowlist.cache_clear()

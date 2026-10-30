@@ -32,6 +32,8 @@ logger = logging.getLogger(__name__)
 
 NO_MAIL_SERVER_MESSAGE = "No mail server is set for this channel"
 BAD_ADDRESS_MESSAGE = "This channel's address can't be used: save it again"
+BAD_SENDER_MESSAGE = "This channel's sender can't be used: save it again"
+BAD_MESSAGE_MESSAGE = "This message holds text that can't be sent"
 
 
 class NotificationService:
@@ -62,6 +64,7 @@ class NotificationService:
         severity: InboxSeverity = "info",
         link: str = "",
         once: bool = False,
+        given_up: set[str] | None = None,
     ) -> NotificationRecord:
         """Send a notification and persist the delivery record.
 
@@ -75,8 +78,14 @@ class NotificationService:
         if any channel delivered it, and the person gets one copy. Otherwise any
         channel failing marks the record failed.
 
-        ``event_type``, ``severity`` and ``link`` are what the inbox shows.
+        ``given_up`` is for a caller sending to many people: a channel that timed out
+        joins it, and is skipped for as long as the caller keeps passing that set, so a
+        mail server that stays silent costs one person's wait, not everyone's.
+
+        ``event_type``, ``severity`` and ``link`` are what the inbox shows. Text Postgres
+        can't hold (half a surrogate pair, a NUL) doesn't stop the alert: it is replaced.
         """
+        recipient, subject, body, link = _storable(recipient), _storable(subject), _storable(body), _storable(link)
         channels = await storage.list_channels()
         matched = [
             ch for ch in channels
@@ -85,18 +94,24 @@ class NotificationService:
 
         status = "sent"
         error: str | None = None
+        left_out = 0
 
         if matched:
             # Dispatch through every matching enabled channel.
             # If *any* channel dispatch fails, mark the overall record as failed.
             for ch in matched:
+                if given_up is not None and ch.id in given_up:
+                    continue
                 outcome = await self._dispatch(ch, recipient, subject, body)
+                left_out += outcome.left_out
                 if outcome.delivered and once:
                     status, error = "sent", None
                     break
                 if not outcome.delivered:
                     status = "failed"
                     error = error or describe_test(ch, outcome)
+                    if given_up is not None and outcome.problem == "timeout":
+                        given_up.add(ch.id)
         elif channel_type != "in_app":
             logger.info("No enabled '%s' channel configured; delivering in the app", channel_type)
             channel_type = "in_app"
@@ -112,6 +127,7 @@ class NotificationService:
             event_type=event_type,
             severity=severity,
             link=link,
+            note=_left_out_note(left_out),
         )
         await storage.save_notification(record)
 
@@ -124,6 +140,13 @@ class NotificationService:
             record.status,
         )
         return record
+
+    async def has_channel_left(self, channel_type: str, given_up: set[str]) -> bool:
+        """Whether an enabled channel of this type isn't in ``given_up`` (see ``send``)."""
+        return any(
+            ch.channel_type == channel_type and ch.enabled and ch.id not in given_up
+            for ch in await storage.list_channels()
+        )
 
     async def test_channel(self, channel: NotificationChannel) -> ChannelTestResult:
         """Send one test message through a channel and say, in plain words, what happened.
@@ -178,6 +201,20 @@ class NotificationService:
 class ChannelTestResult:
     delivered: bool
     message: str  # plain words for the person who pressed Test
+
+
+def _storable(text: str) -> str:
+    """``text`` as Postgres can hold it and a message can carry it."""
+    return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
+
+
+def _left_out_note(count: int) -> str | None:
+    """What a record says when a message reached only some of a channel's addresses. Never the addresses: they can hold anything."""
+    if not count:
+        return None
+    if count == 1:
+        return "1 address on this channel isn't one plain address and was left out"
+    return f"{count} addresses on this channel aren't one plain address and were left out"
 
 
 def _recipient(channel: NotificationChannel) -> tuple[tuple[str | int, ...], Any]:
@@ -239,9 +276,16 @@ def describe_test(channel: NotificationChannel, outcome: DeliveryOutcome) -> str
         return NO_MAIL_SERVER_MESSAGE
     if outcome.problem == "bad_address":
         return BAD_ADDRESS_MESSAGE
+    if outcome.problem == "bad_sender":
+        return BAD_SENDER_MESSAGE
+    if outcome.problem == "bad_message":
+        return BAD_MESSAGE_MESSAGE
     target = _target_name(channel)
     if outcome.delivered:
-        return f"Delivered to {target}"
+        if not outcome.sent_to:
+            return f"Delivered to {target}"
+        left_out = f" ({outcome.left_out} address{'es' if outcome.left_out > 1 else ''} left out)" if outcome.left_out else ""
+        return f"Delivered to {', '.join(outcome.sent_to)}{left_out}"
 
     is_slack = channel.channel_type == "slack"
     who = "Slack" if is_slack else target
@@ -252,7 +296,7 @@ def describe_test(channel: NotificationChannel, outcome: DeliveryOutcome) -> str
     if outcome.problem == "bad_config":
         return "This channel's headers can't be read: save them again as header names and values"
     if outcome.problem == "timeout":
-        return f"{who} didn't answer in time"
+        return f"{'The mail server' if channel.channel_type == 'email' else who} didn't answer in time"
     if outcome.problem == "unreachable":
         return f"Couldn't reach {who}"
     if outcome.problem == "http" and code is not None:

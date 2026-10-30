@@ -165,8 +165,8 @@ class NotificationRepository:
         await db.execute(
             """INSERT INTO notification_history
                  (id, tenant_id, channel_type, recipient, subject, body, status, created_at,
-                  event_type, severity, link)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                  event_type, severity, link, note)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 record.id,
                 tenant_id,
@@ -179,6 +179,7 @@ class NotificationRepository:
                 record.event_type,
                 record.severity,
                 record.link,
+                record.note,
             ),
         )
         await db.commit()
@@ -249,6 +250,7 @@ class NotificationRepository:
             event_type=r["event_type"],
             severity=r["severity"],
             link=r["link"],
+            note=r["note"],
         )
 
     # -- In-app inbox (the bell) -------------------------------------------------------

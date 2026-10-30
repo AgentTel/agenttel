@@ -217,3 +217,21 @@ async def test_reset_password_command(client, auth_on, capsys):
 async def test_reset_password_for_an_unknown_user(auth_on, capsys):
     assert await reset_password("nobody-by-this-name") == 1
     assert "No user called" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(("local", "kept"), [("o1", "o1-"), ("o", "o-"), ("a" * 120, "a" * 40)])
+async def test_signup_derives_a_valid_username_from_any_email(client, auth_on, monkeypatch, local, kept):
+    from agenttel_server.api import auth as auth_api
+
+    monkeypatch.setattr(settings, "signup_enabled", True)
+    auth_api._signup_attempts.clear()
+    email = f"{local}@{uuid.uuid4().hex[:8]}.example.com"
+
+    answer = await client.post("/api/auth/signup", json={
+        "name": "A Person", "email": email, "password": "a-long-enough-password", "company_name": f"Co {uuid.uuid4().hex[:8]}",
+    })
+
+    assert answer.status_code == 201, answer.text
+    username = JWTManager(settings.jwt_secret_key).verify_token(answer.json()["access_token"])["username"]
+    assert username.startswith(kept)
+    assert 3 <= len(username) <= 50

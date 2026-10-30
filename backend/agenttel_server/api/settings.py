@@ -14,6 +14,7 @@ in reads them, never the key.
 from __future__ import annotations
 
 import logging
+import re
 import time
 
 from fastapi import APIRouter, Depends, HTTPException
@@ -47,10 +48,17 @@ router = APIRouter()
 
 _MAX_LLM_TEXT = 200  # longer than any provider or model name
 _LLM_TEXT_FIELDS = ("provider", "model", "fallback_provider")
+_MAX_API_KEY = 4096  # longer than any provider's key, gateway tokens included
+_MASKED_KEY = re.compile(r"…|\.{3}|\*{3}")  # what a screen or a provider's error shows of a key
 
 
 def _trimmed(value: str | None) -> str | None:
     return None if value is None else value.strip()
+
+
+def _can_be_a_key(key: str) -> bool:
+    """Plain ASCII of a reasonable length, not what a screen shows of a key. Header values can't hold anything else."""
+    return len(key) <= _MAX_API_KEY and key.isascii() and key.isprintable() and _MASKED_KEY.search(key) is None
 
 
 class LLMConfig(BaseModel):
@@ -145,11 +153,13 @@ def _llm_config_data(user: UserResponse) -> dict:
     "Update LLM provider, model, base URL, or API key. Changes take effect immediately. "
     "If the LLM killswitch was active and the new config passes a health check, "
     "the killswitch is automatically re-enabled. A base_url that doesn't parse, has no host, "
-    "holds a user name or password or has a non-ASCII host, a space or a backslash in its host "
-    "is a 422 `invalid_base_url`. A provider, model or fallback_provider over 200 characters or "
-    "holding a control character, or a provider or fallback_provider that isn't anthropic, openai "
-    "or gemini (fallback_provider may also be empty), is a 422 `invalid_llm_setting`, and nothing "
-    "is changed. The key and model are trimmed, and a blank key unsets the key.",
+    "holds a user name or password or a fragment, has a query that gives a key twice, a port out of "
+    "range, or a non-ASCII host, a space or a backslash in its host is a 422 `invalid_base_url`. A "
+    "provider, model or fallback_provider over 200 characters or holding a control character, a "
+    "provider or fallback_provider that isn't anthropic, openai or gemini (fallback_provider may also "
+    "be empty), or an api_key that holds a control character or non-ASCII text, is a masked key or is "
+    "over 4096 characters, is a 422 `invalid_llm_setting`, and nothing is changed. All of them are "
+    "trimmed first, and a blank key unsets the key.",
     response_model=LLMConfigResponse,
 )
 async def update_llm_config(
@@ -159,13 +169,16 @@ async def update_llm_config(
 ) -> dict:
     # Checked before anything is assigned: these are shown to everyone, and one that
     # can't be rendered would make GET /llm a 500 for all of them.
-    for field in _LLM_TEXT_FIELDS:
-        value = getattr(body, field)
-        if value is not None and not (len(value) <= _MAX_LLM_TEXT and value.isprintable()):
-            return _refused("invalid_llm_setting", field, f"{field} must be plain text")
     # What a paste leaves around a value isn't part of it, and a blank key is no key.
     provider, model, fallback_provider = _trimmed(body.provider), _trimmed(body.model), _trimmed(body.fallback_provider)
     api_key = _trimmed(body.api_key)
+    for field, value in zip(_LLM_TEXT_FIELDS, (provider, model, fallback_provider), strict=True):
+        if value is not None and not (len(value) <= _MAX_LLM_TEXT and value.isprintable()):
+            return _refused("invalid_llm_setting", field, f"{field} must be plain text")
+    if api_key and not _can_be_a_key(api_key):
+        return _refused(
+            "invalid_llm_setting", "api_key", f"api_key must be the key itself: plain text, not a masked key, at most {_MAX_API_KEY} characters",
+        )
     if provider is not None and provider not in KNOWN_PROVIDERS:
         return _refused("invalid_llm_setting", "provider", "provider must be one of anthropic, openai or gemini")
     if fallback_provider and fallback_provider not in KNOWN_PROVIDERS:

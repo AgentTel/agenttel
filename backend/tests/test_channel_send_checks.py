@@ -9,18 +9,24 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import socket
 import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from typing import Any
+from unittest.mock import AsyncMock
 
+import httpx
 import pytest
 
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.platform import context, destinations
+from agenttel_server.platform.dispatchers import slack as slack_module
+from agenttel_server.platform.dispatchers import webhook as webhook_module
 from agenttel_server.platform.dispatchers.email import EmailDispatcher
 from agenttel_server.platform.dispatchers.slack import SlackDispatcher
 from agenttel_server.platform.dispatchers.webhook import WebhookDispatcher
@@ -186,3 +192,154 @@ async def test_names_that_hang_dont_use_up_the_threads_the_rest_of_the_app_runs_
     finally:
         hanging_lookup.set()
         await asyncio.gather(*checks, return_exceptions=True)
+
+
+# --- a header value, and what the dispatchers log --------------------------------------
+
+
+class _HeaderHook:
+    """A webhook on loopback that records the headers it got."""
+
+    def __init__(self) -> None:
+        hook = self
+        self.headers: list[dict[str, str]] = []
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_POST(self):  # noqa: N802 - http.server's naming
+                self.rfile.read(int(self.headers["Content-Length"]))
+                hook.headers.append({name.lower(): value for name, value in self.headers.items()})
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            def log_message(self, *args):
+                pass
+
+        self._server = HTTPServer(("127.0.0.1", 0), Handler)
+        self.url = f"http://127.0.0.1:{self._server.server_address[1]}/hook"
+        threading.Thread(target=self._server.serve_forever, daemon=True).start()
+
+    def stop(self) -> None:
+        self._server.shutdown()
+        self._server.server_close()
+
+
+@pytest.fixture
+def header_hook(monkeypatch):
+    monkeypatch.setattr(settings, "notify_allowed_private_destinations", "127.0.0.1")
+    destinations._parse_allowlist.cache_clear()
+    one = _HeaderHook()
+    yield one
+    one.stop()
+    destinations._parse_allowlist.cache_clear()
+
+
+CONTROL_INSIDE = ["Bearer HDRSECRET\r\nX-Evil: 1", "Bearer HDRSECRET\nX-Evil: 1", "Bearer\x00HDRSECRET", "Bearer\tHDRSECRET", "Bearer\x7fHDRSECRET", "Bearer\x85HDRSECRET"]
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize("value", ["Bearer HDRSECRET\r\n", "\tBearer HDRSECRET ", "\nBearer HDRSECRET\n"], ids=repr)
+async def test_what_a_paste_leaves_around_a_header_value_is_trimmed_on_save(client, header_hook, api, value):
+    answer = await client.post(api, json={"name": "n", "channel_type": "webhook", "config": {"url": header_hook.url, "headers": {"Authorization": value}}})
+    assert answer.status_code in (200, 201), answer.text
+    channel_id = answer.json()["data"]["id"]
+    if api == APIS[0]:
+        stored = await storage.get_channel(channel_id)
+        assert stored.config["headers"]["Authorization"] == "Bearer HDRSECRET"
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize("form", ["map", "pairs"])
+@pytest.mark.parametrize("value", CONTROL_INSIDE, ids=repr)
+async def test_a_control_character_inside_a_header_value_is_refused_on_save(client, header_hook, api, form, value):
+    headers = {"Authorization": value} if form == "map" else [["Authorization", value]]
+    answer = await client.post(api, json={"name": "n", "channel_type": "webhook", "config": {"url": header_hook.url, "headers": headers}})
+    assert answer.status_code == 422, answer.text
+    assert answer.json()["error"]["code"] == "invalid_headers"
+    assert "HDRSECRET" not in answer.text
+
+
+@pytest.mark.parametrize("value", [*CONTROL_INSIDE, "Bearer HDRSECRETé"], ids=repr)
+async def test_an_older_row_whose_header_cant_be_sent_is_bad_config_and_sends_nothing(client, header_hook, caplog, value):
+    channel_id = str(uuid.uuid4())
+    await storage.save_channel(NotificationChannel(
+        id=channel_id, channel_type="webhook", config={"url": header_hook.url, "headers": {"Authorization": value}},
+    ))
+    with caplog.at_level(logging.DEBUG):
+        answer = await client.post(f"/api/notifications/channels/{channel_id}/test")
+    assert answer.json()["data"]["delivered"] is False
+    assert answer.json()["data"]["message"] == "This channel's headers can't be read: save them again as header names and values"
+    assert header_hook.headers == []
+    assert "HDRSECRET" not in caplog.text
+
+
+async def test_an_older_row_with_a_line_break_around_a_header_value_still_sends(header_hook):
+    channel = NotificationChannel(id="c1", channel_type="webhook", config={"url": header_hook.url, "headers": {"Authorization": "Bearer HDRSECRET\r\n"}})
+
+    outcome = await WebhookDispatcher().deliver(channel, "r", "S", "B")
+
+    assert outcome.delivered is True
+    assert header_hook.headers[0]["authorization"] == "Bearer HDRSECRET"
+
+
+async def test_bad_headers_arent_retried(header_hook, monkeypatch):
+    from agenttel_server.platform.dispatchers import base as dispatchers_base
+
+    sleep = AsyncMock()
+    monkeypatch.setattr(dispatchers_base.asyncio, "sleep", sleep)
+    channel = NotificationChannel(id="c1", channel_type="webhook", config={"url": header_hook.url, "headers": {"Authorization": "a\nb"}})
+
+    outcome = await WebhookDispatcher().deliver_with_retry(channel, "r", "S", "B")
+
+    assert outcome.problem == "bad_config"
+    sleep.assert_not_awaited()
+
+
+def _channel_for(kind: str) -> tuple[Any, NotificationChannel]:
+    if kind == "webhook":
+        return WebhookDispatcher(), NotificationChannel(id="c1", channel_type="webhook", config={"url": "http://127.0.0.1:9/hook"})
+    return SlackDispatcher(), NotificationChannel(id="c1", channel_type="slack", config={"webhook_url": "http://127.0.0.1:9/hook"})
+
+
+@pytest.mark.parametrize("kind", ["webhook", "slack"])
+@pytest.mark.parametrize("error", [httpx.ConnectError("HDRSECRET"), httpx.LocalProtocolError("Illegal header value b'HDRSECRET'"), RuntimeError("HDRSECRET")], ids=lambda one: type(one).__name__)
+async def test_a_dispatcher_logs_the_errors_type_never_its_text(monkeypatch, caplog, kind, error):
+    """httpx's message for a bad header quotes the header, which can be the channel's secret."""
+    module = webhook_module if kind == "webhook" else slack_module
+
+    class Failing:
+        async def __aenter__(self):
+            raise error
+
+        async def __aexit__(self, *args):
+            return False
+
+    monkeypatch.setattr(settings, "notify_allowed_private_destinations", "127.0.0.1")
+    destinations._parse_allowlist.cache_clear()
+    monkeypatch.setattr(module, "delivery_client", Failing)
+    dispatcher, channel = _channel_for(kind)
+    try:
+        with caplog.at_level(logging.DEBUG):
+            outcome = await dispatcher.deliver(channel, "r", "S", "B")
+    finally:
+        destinations._parse_allowlist.cache_clear()
+    assert outcome.delivered is False
+    assert "HDRSECRET" not in caplog.text
+    assert type(error).__name__ in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)
+
+
+async def test_a_dispatcher_that_raises_is_logged_by_type_too(caplog, monkeypatch):
+    from agenttel_server.platform.dispatchers import base as dispatchers_base
+
+    monkeypatch.setattr(dispatchers_base.asyncio, "sleep", AsyncMock())
+    dispatcher = WebhookDispatcher()
+    monkeypatch.setattr(dispatcher, "deliver", AsyncMock(side_effect=RuntimeError("HDRSECRET")))
+    channel = NotificationChannel(id="c1", channel_type="webhook", config={"url": "https://example.com/x"})
+
+    with caplog.at_level(logging.DEBUG):
+        outcome = await dispatcher.deliver_with_retry(channel, "r", "S", "B")
+
+    assert outcome.problem == "error"
+    assert "HDRSECRET" not in caplog.text
+    assert all(record.exc_info is None for record in caplog.records)

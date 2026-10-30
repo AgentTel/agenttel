@@ -14,15 +14,17 @@ from agenttel_server.platform.destinations import DestinationRefusedError
 logger = logging.getLogger(__name__)
 
 DeliveryProblem = Literal[
-    "no_target", "no_mail_server", "bad_address", "not_allowed", "refused_name", "unresolved_name",
-    "bad_config", "http", "timeout", "unreachable", "error",
+    "no_target", "no_mail_server", "bad_address", "bad_sender", "bad_message", "not_allowed", "refused_name",
+    "unresolved_name", "bad_config", "http", "timeout", "unreachable", "error",
 ]
 
 # These stay as they are on the next try: nothing was sent, and trying again sends nothing.
 # A name refused for what it resolves to isn't here. It costs what a name that doesn't
 # resolve costs, so how long a send takes can't list the names on internal DNS. Each try
 # checks it again and connects to nothing refused.
-_NOT_RETRIED: frozenset[DeliveryProblem | None] = frozenset({"no_mail_server", "bad_address", "not_allowed"})
+_NOT_RETRIED: frozenset[DeliveryProblem | None] = frozenset({
+    "no_target", "no_mail_server", "bad_address", "bad_sender", "bad_message", "bad_config", "not_allowed",
+})
 
 
 @dataclass(frozen=True)
@@ -32,6 +34,8 @@ class DeliveryOutcome:
     delivered: bool
     status_code: int | None = None  # the receiver's HTTP status, when it answered
     problem: DeliveryProblem | None = None  # why it wasn't delivered
+    sent_to: tuple[str, ...] = ()  # the addresses a message actually went to, when the dispatcher knows them
+    left_out: int = 0  # addresses this channel names that the message didn't go to
 
 
 def refused(exc: DestinationRefusedError) -> DeliveryOutcome:
@@ -90,8 +94,9 @@ class BaseDispatcher(ABC):
         """Deliver with exponential backoff retry, and say what the last attempt did.
 
         Makes up to *max_retries* attempts with delays of 1s, 2s, 4s, ...
-        An address this install doesn't send to, or no mail server, stops at
-        once: another try would be refused the same way.
+        What isn't a failure to deliver stops at once (an address this install doesn't
+        send to, no mail server, a message that can't be built): another try would
+        end the same way.
         """
         outcome = DeliveryOutcome(delivered=False, problem="error")
         for attempt in range(1, max_retries + 1):
@@ -109,12 +114,13 @@ class BaseDispatcher(ABC):
                 )
             except Exception as e:
                 outcome = DeliveryOutcome(delivered=False, problem="error")
-                logger.exception(
+                # Only the type, and no trace: an HTTP or mail error can quote a header or a login.
+                logger.error(
                     "Dispatch attempt %d/%d raised for channel %s: %s",
                     attempt,
                     max_retries,
                     channel.id,
-                    e,
+                    type(e).__name__,
                 )
 
             if attempt < max_retries:

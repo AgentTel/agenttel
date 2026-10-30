@@ -19,7 +19,7 @@ from agenttel_server.auth.dependencies import require_role
 from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.core.health import health_scorer
 from agenttel_server.data.storage import storage
-from agenttel_server.platform.channel_secrets import is_plain_address
+from agenttel_server.platform.channel_secrets import is_plain_address, tidy_address
 
 logger = logging.getLogger(__name__)
 
@@ -41,10 +41,10 @@ class DigestSendBody(BaseModel):
     @classmethod
     def _plain_addresses(cls, recipients: list[str]) -> list[str]:
         """Each one plain address, each once. The message doesn't repeat what was sent."""
-        trimmed = [recipient.strip(" ") for recipient in recipients]
-        if not all(is_plain_address(recipient) for recipient in trimmed):
+        tidied = [tidy_address(recipient) for recipient in recipients]
+        if not all(is_plain_address(recipient) for recipient in tidied):
             raise ValueError("each recipient must be one plain email address, like team@example.com")
-        return list(dict.fromkeys(trimmed))
+        return list(dict.fromkeys(tidied))
 
 
 async def _build_digest_content() -> dict:
@@ -156,6 +156,17 @@ async def _build_digest_content() -> dict:
     }
 
 
+def _what_happened(delivered: int, requested: int, not_tried: int) -> str | None:
+    """A plain sentence when not everyone got the digest."""
+    if not requested:
+        return "No recipients were given, so nothing was sent"
+    if not_tried:
+        return f"A mail server didn't answer in time, so {not_tried} of {requested} recipients weren't tried"
+    if delivered < requested:
+        return f"Delivered to {delivered} of {requested} recipients"
+    return None
+
+
 @router.post(
     "/send",
     response_model=DigestSendResponse,
@@ -165,7 +176,10 @@ async def _build_digest_content() -> dict:
     f"At most {MAX_RECIPIENTS}, each one plain address, or the answer is a 422. Each recipient gets "
     "one copy, through the first email channel that delivers it. ``recipients_count`` counts the "
     "recipients an email reached, and ``status`` is ``sent`` only when there are any: otherwise "
-    "``generated``. Admins only: it mails the addresses given through the channels the admin set up.",
+    "``generated``. ``requested_count`` is how many different addresses were asked for. A channel "
+    "that times out isn't used again for this request, and when none is left the rest aren't tried: "
+    "``not_tried_count`` says how many. ``message`` is a plain sentence when not everyone got it, "
+    "otherwise null. Admins only: it mails the addresses given through the channels the admin set up.",
 )
 async def send_digest(
     body: DigestSendBody | None = None, _user: UserResponse = Depends(require_role(Role.ADMIN)),
@@ -174,10 +188,15 @@ async def send_digest(
     content = await _build_digest_content()
 
     delivered_count = 0
+    not_tried_count = 0
     if recipients:
         from agenttel_server.core.notifications import notification_service
 
-        for recipient in recipients:
+        given_up: set[str] = set()  # channels that timed out: one silent mail server costs one wait
+        for position, recipient in enumerate(recipients):
+            if given_up and not await notification_service.has_channel_left("email", given_up):
+                not_tried_count = len(recipients) - position
+                break
             try:
                 record = await notification_service.send(
                     channel_type="email",
@@ -185,6 +204,7 @@ async def send_digest(
                     subject=content["subject"],
                     body=content["body_text"],
                     once=True,
+                    given_up=given_up,
                 )
             except Exception as exc:  # the rest still go. Only the type: a mail error can quote a login
                 logger.warning("Failed to deliver the digest to a recipient: %s", type(exc).__name__)
@@ -197,6 +217,9 @@ async def send_digest(
         "data": {
             "status": "sent" if delivered_count > 0 else "generated",
             "recipients_count": delivered_count,
+            "requested_count": len(recipients),
+            "not_tried_count": not_tried_count,
+            "message": _what_happened(delivered_count, len(recipients), not_tried_count),
             "subject": content["subject"],
         },
         "error": None,
