@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 
 from fastapi import APIRouter, HTTPException, Query
 
@@ -14,7 +15,10 @@ from agenttel_server.api.response_models import (
 )
 from agenttel_server.core.health import health_scorer
 from agenttel_server.data.storage import storage
+from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.plugins import loaded_plugins
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -23,10 +27,15 @@ router = APIRouter()
     "/detail",
     response_model=dict,
     summary="Detailed platform health (requires auth)",
-    description="Returns full internal diagnostics: DB tables, Redis, LLM, agents, ingestion stats.",
+    description="Returns full internal diagnostics: DB tables, Redis, LLM, agents, ingestion stats, "
+    "and when the caller's telemetry history starts.",
 )
 async def health_detail() -> dict:
-    """Authenticated detailed health check with full internal diagnostics."""
+    """Authenticated detailed health check with full internal diagnostics.
+
+    ``history_from``: when the caller's tenant's telemetry history starts, null when it
+    has none or the store can't answer.
+    """
     from agenttel_server.agents.registry import agent_registry
     from agenttel_server.agents.scheduler import agent_scheduler
     from agenttel_server.config import settings
@@ -74,6 +83,14 @@ async def health_detail() -> dict:
     except Exception as exc:
         telemetry = {"status": "unavailable", "backend": settings.telemetry_store, "detail": str(exc)}
 
+    history_from = None
+    if telemetry["status"] == "connected":
+        try:
+            start = await telemetry_store.history_start(get_tenant_id())
+            history_from = start.isoformat() if start is not None else None
+        except Exception:
+            logger.warning("Telemetry history start unavailable for /api/health/detail", exc_info=True)
+
     from agenttel_server.platform.llm.base import llm_configured
     from agenttel_server.platform.llm.killswitch import get_killswitch
 
@@ -95,6 +112,7 @@ async def health_detail() -> dict:
         "status": "ok" if db_ok and not llm_down and telemetry["status"] == "connected" else "degraded",
         "version": __version__,
         "telemetry_store": telemetry,
+        "history_from": history_from,
         "database": {
             "status": "connected" if db_ok else "unavailable",
             "backend": settings.storage_backend,

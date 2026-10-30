@@ -1521,6 +1521,8 @@ export interface HealthDetail {
   version: string
   database: { status: string; backend: string }
   telemetry_store: { status: string; backend: string }
+  /** When the caller's telemetry history starts (ISO UTC); null when it has none or the store can't answer. */
+  history_from: string | null
 }
 
 /** POST /settings/llm/test: a test prompt to the saved provider. */
