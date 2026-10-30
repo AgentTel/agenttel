@@ -549,15 +549,18 @@ class BaseAgent(ABC):
                         "info", f"Recorded only: {action.action_type} — {action.description}",
                         action_type="act",
                     )
+                await self.action_handled(action)
                 continue
 
             try:
                 result = await self.act(action)
-                if result.status == RECORDED_ONLY_STATUS:
-                    continue  # act() recorded it only: nothing happened
+                if result.status == RECORDED_ONLY_STATUS:  # act() recorded it only: nothing happened
+                    await self.action_handled(result)
+                    continue
                 self._append_action(result)
                 executed.append(result)
                 self._emit_log("info", f"Executed: {action.action_type}", action_type="act")
+                await self.action_handled(result)
             except Exception:
                 logger.warning(
                     "Agent %s action '%s' failed, skipping",
@@ -565,6 +568,15 @@ class BaseAgent(ABC):
                 )
                 self._emit_log("warn", f"Action {action.action_type} failed", action_type="act")
         return executed
+
+    async def action_handled(self, action: AgentAction) -> None:
+        """A decided action has its row: it ran, it's waiting for approval, or it's only
+        recorded. Not called in a dry run, or when something stopped it before its row.
+
+        Where a stamp goes when a lost row couldn't be made up for: one stamped earlier, in
+        observe() or decide(), is gone with the row if the cycle stops in between, and a dry run
+        would use it up. Override it for such a stamp.
+        """
 
     async def run_reactive_cycle(self) -> list[AgentAction]:
         """A cycle an event set off, outside the schedule: observe, reason, decide and act,
