@@ -7,7 +7,7 @@ import { useLLMStatus } from '../../contexts/LLMStatusContext'
 import { useFirstAppKey } from '../../hooks/useOnboarding'
 import { useAgents } from '../../hooks/useAgents'
 import { usePendingProposals } from '../decisions'
-import type { SetupStage } from '../../hooks/useFirstRun'
+import { proposalsUnknown, waitingProposals, type SetupStage } from '../../hooks/useFirstRun'
 import { copyWithToast } from '../../lib/clipboard'
 import { formatCount, formatCountOf, formatNames, formatRate, formatWhen } from '../../lib/format'
 import { snippetParts, snippetText, KEY_PLACEHOLDER } from '../../lib/otlp-snippets'
@@ -43,8 +43,8 @@ export function SetupPanel({ stage, v, slos, checkedAt, warmingUntil }: SetupPan
   const proposals = usePendingProposals()
   const agents = useAgents()
   const pending = proposals.data ?? []
-  const waiting = v.pending_proposals ?? pending.length
-  const complete = !!proposals.data && pending.length >= waiting
+  const waiting = waitingProposals(v, proposals.data)
+  const complete = !!proposals.data && waiting != null && pending.length >= waiting
   const services = v.services_found ?? v.services_count
   const measured = slos.some(s => !!s.budget_computed_at)
   const notMeasured = stage === 'warming' && !measured && (!warmingUntil || Date.parse(warmingUntil) <= Date.now())
@@ -81,7 +81,9 @@ export function SetupPanel({ stage, v, slos, checkedAt, warmingUntil }: SetupPan
       id: 'slos',
       title: 'SLOs proposed',
       state: 'now',
-      detail: 'The SLO Agent is studying the traffic. Proposals usually arrive within 2 minutes.',
+      detail: proposalsUnknown(v)
+        ? "Couldn't load whether any are proposed. This list tries again by itself."
+        : 'The SLO Agent is studying the traffic. Proposals usually arrive within 2 minutes.',
       body:
         v.spans_per_second != null ? (
           <LiveLine tone="ok">
@@ -93,11 +95,14 @@ export function SetupPanel({ stage, v, slos, checkedAt, warmingUntil }: SetupPan
   } else if (stage === 'proposed') {
     steps.push({
       id: 'slos',
-      title: complete
-        ? `${formatCountOf(waiting, 'SLO')} proposed for ${formatCountOf(new Set(pending.map(p => p.service_name)).size, 'service')}`
-        : `${formatCountOf(waiting, 'SLO')} proposed`,
+      title:
+        waiting == null
+          ? 'SLOs proposed'
+          : complete
+            ? `${formatCountOf(waiting, 'SLO')} proposed for ${formatCountOf(new Set(pending.map(p => p.service_name)).size, 'service')}`
+            : `${formatCountOf(waiting, 'SLO')} proposed`,
       state: 'now',
-      detail: complete ? proposedLine(pending) : undefined,
+      detail: waiting == null ? "Couldn't load how many." : complete ? proposedLine(pending) : undefined,
       aside: (
         <Button variant="primary" size="sm" onClick={() => navigate('/decisions')}>
           Review
@@ -113,7 +118,8 @@ export function SetupPanel({ stage, v, slos, checkedAt, warmingUntil }: SetupPan
       detail: (
         <>
           {formatCount(slos.length)} accepted
-          {waiting > 0 && (
+          {waiting == null && <> · couldn&apos;t load how many still wait</>}
+          {waiting != null && waiting > 0 && (
             <>
               {' '}· {formatCount(waiting)} still waiting ·{' '}
               <Link to="/decisions" className="text-accent-text hover:underline">
