@@ -41,6 +41,9 @@ describe('formatSloTarget', () => {
   it('reads availability as a percentage and latency as milliseconds', async () => {
     const { formatSloTarget } = await import('../format')
     expect(formatSloTarget('availability', 0.999)).toBe('99.90%')
+    expect(formatSloTarget('availability', 0.9995)).toBe('99.95%')
+    expect(formatSloTarget('availability', 0.99999)).toBe('99.999%')
+    expect(formatSloTarget('availability', 1)).toBe('100.00%')
     expect(formatSloTarget('latency', 300)).toBe('300 ms')
     expect(formatSloTarget('latency', 12.5)).toBe('12.5 ms')
     expect(formatSloTarget('latency', 0.33)).toBe('0.33 ms')
