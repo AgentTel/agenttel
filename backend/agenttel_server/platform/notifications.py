@@ -15,7 +15,12 @@ from agenttel_server.models.notification import (
     NotificationChannel,
     NotificationRecord,
 )
-from agenttel_server.platform.channel_secrets import mask_config, readable_config, shown_host
+from agenttel_server.platform.channel_secrets import (
+    EMAIL_RECIPIENT_KEYS,
+    mask_config,
+    readable_config,
+    shown_host,
+)
 from agenttel_server.platform.destinations import NOT_ALLOWED_MESSAGE, UNDELIVERABLE_MESSAGE
 from agenttel_server.platform.dispatchers.base import DeliveryOutcome
 from agenttel_server.platform.dispatchers.email import EmailDispatcher
@@ -171,7 +176,7 @@ def _recipient(channel: NotificationChannel) -> tuple[tuple[str | int, ...], Any
         key = "channel_name" if config.get("channel_name") else "channel"
         return (key,), config.get(key)
     if channel.channel_type == "email":
-        key = "recipients" if config.get("recipients") else "to"
+        key = next((name for name in EMAIL_RECIPIENT_KEYS if config.get(name)), EMAIL_RECIPIENT_KEYS[0])
         value = config.get(key)
         if isinstance(value, (list, tuple)):
             return ((key, 0), value[0]) if value else ((key,), None)

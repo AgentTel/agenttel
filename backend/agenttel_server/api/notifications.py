@@ -17,6 +17,7 @@ from agenttel_server.api.schemas import (
 )
 from agenttel_server.auth.dependencies import get_current_user, require_role
 from agenttel_server.auth.models import Role, UserResponse
+from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
 from agenttel_server.middleware.read_only_demo import hide_channel_config
 from agenttel_server.models.notification import NotificationChannel
@@ -333,6 +334,24 @@ async def test_channel(channel_id: str, user: UserResponse = Depends(channel_adm
         channel_type=target.channel_type, status="executed" if data["delivered"] else "failed",
     )
     return {"data": {**data, "channel_id": channel_id}, "error": None}
+
+
+# ------------------------------------------------------------------
+# What this install can send
+# ------------------------------------------------------------------
+
+
+@router.get(
+    "/capabilities",
+    summary="What this install can send",
+    description="``email_available`` is true when the server has a mail server of its own "
+    "(``SMTP_HOST``), so a screen can offer email. False in a read-only demo. It says nothing "
+    "about the mail server itself.",
+    response_model=dict,
+)
+async def get_capabilities(_user: UserResponse = Depends(get_current_user)) -> dict:
+    email_available = bool(settings.smtp_host.strip()) and not settings.read_only_demo
+    return {"data": {"email_available": email_available}, "error": None}
 
 
 # ------------------------------------------------------------------

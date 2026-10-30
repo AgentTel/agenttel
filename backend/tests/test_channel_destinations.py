@@ -1206,6 +1206,7 @@ class _FakeSmtp(threading.Thread):
         self.port = self._sock.getsockname()[1]
         self.tls_used = False
         self.auth_lines: list[str] = []
+        self.envelope: list[str] = []  # MAIL FROM and RCPT TO, as sent
         self.delivered: list[str] = []
 
     def run(self) -> None:
@@ -1242,6 +1243,8 @@ class _FakeSmtp(threading.Thread):
                 self.auth_lines.append(command)
                 conn.sendall(b"235 ok\r\n")
             elif verb in ("MAIL", "RCPT", "RSET", "NOOP"):
+                if verb in ("MAIL", "RCPT"):
+                    self.envelope.append(command)
                 conn.sendall(b"250 ok\r\n")
             elif verb == "DATA":
                 conn.sendall(b"354 go\r\n")

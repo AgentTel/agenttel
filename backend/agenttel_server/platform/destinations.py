@@ -264,20 +264,24 @@ def _lookup(host: str) -> list[str]:
     return list(dict.fromkeys(str(info[4][0]) for info in infos))
 
 
+def _known_address(name: str) -> IpAddress | None:
+    """What ``name`` is without asking DNS: the address it is written as, or a local name's. None for any other name."""
+    literal = _literal_address(name)
+    if literal is not None:
+        return literal
+    # RFC 6761: never a question for DNS, and always loopback.
+    local = _LOCAL_NAMES.get(name) or ("127.0.0.1" if name.endswith(".localhost") else None)
+    return None if local is None else ipaddress.ip_address(local)
+
+
 def _known_addresses(name: str) -> list[str] | None:
-    """What ``name`` is without asking DNS: the address it is written as, or a local name's. None for any other name.
+    """``_known_address`` as a list, or None for a name to ask DNS about.
 
     Raises ``DestinationRefusedError`` when that is internal and this install hasn't allowed it.
     """
-    literal = _literal_address(name)
-    if literal is not None:
-        known = literal
-    else:
-        # RFC 6761: never a question for DNS, and always loopback.
-        local = _LOCAL_NAMES.get(name) or ("127.0.0.1" if name.endswith(".localhost") else None)
-        if local is None:
-            return None
-        known = ipaddress.ip_address(local)
+    known = _known_address(name)
+    if known is None:
+        return None
     allowed_hosts, allowed_networks = _parse_allowlist(settings.notify_allowed_private_destinations)
     if name not in allowed_hosts and _is_internal(known) and not _install_allows(known, allowed_networks):
         raise DestinationRefusedError
@@ -309,6 +313,22 @@ def allowed_addresses(host: str) -> list[str]:
             raise DestinationRefusedError(after_lookup=True) from exc
         if _is_internal(address) and not _install_allows(address, allowed_networks):
             raise DestinationRefusedError(after_lookup=True)
+    return addresses
+
+
+def install_mail_addresses(host: str) -> list[str]:
+    """The addresses to connect to for the install's own ``SMTP_HOST``. Blocks on DNS: for a worker thread.
+
+    Nothing is refused for being internal: the operator set it. ``OSError`` when the
+    name doesn't resolve, ``DestinationRefusedError`` when it can't be read as a host.
+    """
+    name = _plain_host(host)
+    known = _known_address(name)
+    if known is not None:
+        return [str(known)]
+    addresses = _lookup(name)
+    if not addresses:
+        raise OSError(f"no address for {name}")
     return addresses
 
 
@@ -362,7 +382,9 @@ def check_destinations(config: Mapping[str, Any], channel_type: str | None = Non
     for another type) that are given. Only addresses and local names: a name is
     looked up at send, never here, since the answer would say which internal names
     exist. A missing mail server isn't checked either: it is the dispatcher's
-    default, localhost:587, and the send checks that.
+    default, localhost:587, and the send checks that. What isn't an http(s) URL
+    where one belongs is a ``ChannelConfigError``: it says what to type, not that the
+    place is refused.
     """
     destinations = DISPATCHER_DESTINATIONS.get(channel_type or "", DESTINATION_KEYS)
     for key, value in readable_config(dict(config), channel_type).items():
