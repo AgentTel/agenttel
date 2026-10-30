@@ -137,8 +137,8 @@ class AuditRepository:
     async def audit_activity(
         self, db: Any, tenant_id: str, start: datetime, end: datetime,
     ) -> list[AuditActivityCount]:
-        """Rows in [start, end) that stand for an action carried out or refused, grouped by
-        actor, action type, outcome, service and operation (audit_facts.counts_as_action).
+        """Rows in [start, end) that stand for an action carried out, refused or only recorded,
+        grouped by actor, action type, outcome, service and operation (audit_facts.counts_as_action).
 
         One grouped query over the rows with facts (idx_audit_tenant_time), and one read of
         the rows still missing them (before the start-up backfill reaches them), whose facts
@@ -150,7 +150,7 @@ class AuditRepository:
                 FROM audit_entries
                 WHERE tenant_id = ? AND timestamp >= ? AND timestamp < ?
                   AND actor_kind IS NOT NULL
-                  AND outcome IN ('executed', 'failed', 'denied')
+                  AND outcome IN ('executed', 'failed', 'denied', 'skipped')
                   AND NOT ({_DECISION} AND NOT {_STANDS_IN_FOR_RUN})
                 GROUP BY actor_kind, actor, action_type, outcome, service, operation""",
             (tenant_id, lo, hi, NOT_RUNNING_SUFFIX),
