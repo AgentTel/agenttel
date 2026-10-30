@@ -1089,7 +1089,7 @@ class SloAgent(BaseAgent):
             if action.action_type == "propose_slo":
                 action = await execute_slo_proposal(self.id, self.memory, action)
                 if action.status == "executed":
-                    await coordinator.publish_event(AgentEvent(
+                    await self._publish_done(AgentEvent(
                         event_type=EventType.SLO_PROPOSED,
                         source_agent=self.id,
                         data={
@@ -1136,6 +1136,7 @@ class SloAgent(BaseAgent):
                 action_type=action.action_type,
                 description=action.description,
                 input_data=action.params,
+                output_data={"result": action.result},
                 status="failed",
             )
             return action
