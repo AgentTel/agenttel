@@ -1,5 +1,6 @@
 import { createContext, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useNavigate, useLocation } from 'react-router-dom'
+import { sendHeld } from '../components/decisions/held'
 
 const TOKEN_KEY = 'agenttel_token'
 
@@ -142,6 +143,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, [])
 
   const logout = useCallback(() => {
+    // Decisions still inside their Undo window go now, while the token still works:
+    // their first requests start before it's cleared
+    void sendHeld()
     localStorage.removeItem(TOKEN_KEY)
     setToken(null)
     navigate('/', { replace: true })

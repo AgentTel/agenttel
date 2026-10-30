@@ -19,7 +19,7 @@ import { Banner } from '@/ui/Banner'
 import { DEFAULT_QUICKSTART_URL, WriteAccessProvider } from '@/ui/WriteAccess'
 
 const AgentHome = lazy(() => import('./pages/AgentHome').then(m => ({ default: m.AgentHome })))
-const Approvals = lazy(() => import('./pages/Approvals').then(m => ({ default: m.Approvals })))
+const Decisions = lazy(() => import('./pages/Decisions').then(m => ({ default: m.Decisions })))
 const Slos = lazy(() => import('./pages/Slos').then(m => ({ default: m.Slos })))
 const SettingsPage = lazy(() => import('./pages/Settings').then(m => ({ default: m.Settings })))
 const AgentDetail = lazy(() => import('./pages/AgentDetailRouter').then(m => ({ default: m.AgentDetailRouter })))
@@ -135,7 +135,7 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
                       <Route path="/services/:serviceName" element={<ServiceDetail />} />
                       <Route path="/slos" element={<Slos />} />
                       <Route path="/slos/:sloId" element={<SloDetail />} />
-                      <Route path="/decisions" element={<Approvals />} />
+                      <Route path="/decisions" element={<Decisions />} />
                       <Route path="/settings" element={<Navigate to="/settings/general" replace />} />
                       <Route path="/settings/:section" element={<SettingsPage />} />
                       <Route path="/agents/:agentId" element={<AgentDetail />} />

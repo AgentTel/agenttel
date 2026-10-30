@@ -1,0 +1,584 @@
+import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter } from 'react-router-dom'
+import { Toaster } from 'sonner'
+import type { ReactNode } from 'react'
+import { AccessError, api, type AgentInfo, type ApprovalInfo, type SloProposalInfo } from '../../../api/client'
+import { WriteAccessProvider } from '@/ui/WriteAccess'
+import { DecisionQueue, QueueEmpty } from '../DecisionQueue'
+import { REPEAT_MS, UNDO_MS, sendHeld } from '../held'
+import { useDecisionCount } from '../useDecisionQueue'
+
+function proposal(over: Partial<SloProposalInfo>): SloProposalInfo {
+  return {
+    id: 'p',
+    agent_id: 'slo-agent',
+    service_name: 'checkout',
+    operation_name: 'POST /payments',
+    slo_type: 'availability',
+    proposed_target: 0.999,
+    reasoning: 'Measured 99.98% over 4 days.',
+    observed_baseline: 0.9998,
+    headroom_pct: 0,
+    created_at: '2026-10-25T10:00:00Z',
+    status: 'pending',
+    data_hours: 108,
+    provisional: false,
+    risk: 'roomy',
+    met_pct: 99.4,
+    rechecked_at: '2026-10-29T06:00:00Z',
+    ...over,
+  }
+}
+
+const PROPOSALS: SloProposalInfo[] = [
+  proposal({ id: 'pay-a' }),
+  proposal({ id: 'pay-l', slo_type: 'latency', proposed_target: 725, observed_baseline: 659, risk: 'tight', met_pct: 96 }),
+  proposal({ id: 'qa-a', service_name: 'fastapi-qa', operation_name: 'POST /api/checkout', risk: 'risky', data_hours: 3, provisional: true }),
+]
+
+const APPROVAL: ApprovalInfo = {
+  id: 'ap-1',
+  agent_id: 'error-budget-agent',
+  action_type: 'freeze_deploys',
+  description: 'Freeze deploys to checkout',
+  reasoning: 'Budget 8% left, burning 6x over the last hour.',
+  risk_level: 'high',
+  status: 'pending',
+  created_at: '2026-10-29T14:02:00Z',
+  params: { service: 'checkout' },
+}
+
+const AGENTS = [
+  { id: 'slo-agent', name: 'SLO Agent', status: 'running', last_run: new Date().toISOString() },
+  { id: 'error-budget-agent', name: 'Error Budget Agent', status: 'running', last_run: new Date().toISOString() },
+] as unknown as AgentInfo[]
+
+function setup({ proposals = PROPOSALS, approvals = [] as ApprovalInfo[] } = {}) {
+  return {
+    listProposals: vi.spyOn(api, 'listProposalsByStatus').mockResolvedValue(proposals),
+    listApprovals: vi.spyOn(api, 'listApprovals').mockResolvedValue(approvals),
+    agents: vi.spyOn(api, 'listAgents').mockResolvedValue(AGENTS),
+    accept: vi.spyOn(api, 'acceptProposal').mockResolvedValue({}),
+    update: vi.spyOn(api, 'updateProposal').mockResolvedValue(proposals[0]!),
+    snooze: vi.spyOn(api, 'snoozeProposal').mockResolvedValue(proposals[0]!),
+    dismiss: vi.spyOn(api, 'dismissProposal').mockResolvedValue(proposals[0]!),
+    resolve: vi.spyOn(api, 'resolveApproval').mockResolvedValue({ ...APPROVAL, status: 'approved', execution_status: 'executed' }),
+  }
+}
+
+/** The sidebar's count, beside the queue: both read the same list. */
+function Count() {
+  return <output aria-label="Waiting count">{useDecisionCount()}</output>
+}
+
+function renderQueue(ui: ReactNode = <DecisionQueue tools />, access: { role?: string | null; readOnlyDemo?: boolean } = {}) {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  const view = render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter>
+        <WriteAccessProvider readOnlyDemo={access.readOnlyDemo ?? false} role={access.role ?? 'operator'}>
+          {ui}
+          <Count />
+          <Toaster />
+        </WriteAccessProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+  return { ...view, qc }
+}
+
+const card = (name: string) => screen.getByRole('article', { name })
+const PAY = 'checkout · POST /payments'
+const QA = 'fastapi-qa · POST /api/checkout'
+const user = () => userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+/** The toast's Undo window, and the moment after it closes. */
+const undoPasses = () => act(() => vi.advanceTimersByTimeAsync(UNDO_MS + 100))
+/** Past the double-click guard, before the next decision. */
+const pause = () => act(() => vi.advanceTimersByTimeAsync(REPEAT_MS))
+
+/** A fetch whose answers wait until `release()`: what a closing page sends is what left first. */
+function holdFetch() {
+  let release = () => {}
+  const gate = new Promise<void>(resolve => {
+    release = resolve
+  })
+  const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(() => gate.then(() => new Response(JSON.stringify({ data: {}, error: null }))))
+  return { fetch, release: () => act(async () => {
+    release()
+    await vi.advanceTimersByTimeAsync(100)
+  }) }
+}
+
+function hidePage() {
+  Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+  document.dispatchEvent(new Event('visibilitychange'))
+  delete (document as { visibilityState?: unknown }).visibilityState
+}
+
+beforeAll(() => {
+  // jsdom has no pointer capture; the toast's swipe handling calls it when Undo is pressed
+  Element.prototype.setPointerCapture ??= () => {}
+  Element.prototype.releasePointerCapture ??= () => {}
+  Element.prototype.hasPointerCapture ??= () => false
+})
+
+// Each test's clock starts an hour after the last one's, so the double-click guard
+// never sees the previous test's decision as a moment ago
+let clock = Date.now()
+beforeEach(() => {
+  clock += 3_600_000
+  vi.useFakeTimers({ shouldAdvanceTime: true, now: clock })
+})
+
+afterEach(async () => {
+  // Send anything still held, so no test leaks into the next
+  await act(async () => {
+    void sendHeld()
+    await vi.advanceTimersByTimeAsync(UNDO_MS + 100)
+  })
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+describe('DecisionQueue: what it shows', () => {
+  it('shows one card per operation, with targets in their own units and the risk words', async () => {
+    setup()
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    expect(pay).toHaveTextContent('SLO Agent')
+    expect(pay).toHaveTextContent('creates 2 SLOs')
+    expect(pay).toHaveTextContent('99.9% of requests succeed (measured 99.98%)')
+    expect(pay).toHaveTextContent('p99 under 725 ms (measured 659 ms)')
+    expect(within(pay).getByText('Roomy')).toBeInTheDocument()
+    expect(within(pay).getByText('Tight')).toBeInTheDocument()
+    expect(card(QA)).toHaveTextContent('creates 1 SLO')
+    expect(screen.getByText(/3 proposals on 2 operations/)).toBeInTheDocument()
+  })
+
+  it('keeps the evidence one click away', async () => {
+    setup()
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    await user().click(within(pay).getByRole('button', { name: 'Evidence' }))
+    expect(pay).toHaveTextContent('4 d 12 h of traffic')
+    expect(pay).toHaveTextContent('Within 725 ms in 96% of past hours')
+    expect(pay).toHaveTextContent('Measured 99.98% over 4 days.')
+  })
+
+  it('filters by service and risk, and bulk accept follows the filter', async () => {
+    setup()
+    renderQueue()
+    await screen.findByRole('article', { name: PAY })
+    const u = user()
+    await u.click(within(screen.getByRole('group', { name: 'Service' })).getByRole('button', { name: 'fastapi-qa' }))
+    expect(screen.queryByRole('article', { name: PAY })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Accept 1…' })).toBeInTheDocument()
+    await u.click(within(screen.getByRole('group', { name: 'Risk' })).getByRole('button', { name: 'Roomy' }))
+    expect(screen.getByText('Nothing matches these filters.')).toBeInTheDocument()
+  })
+
+  it('filters to one agent or one service for agent and service pages', async () => {
+    setup({ approvals: [APPROVAL] })
+    renderQueue(<DecisionQueue agentId="error-budget-agent" />)
+    expect(await screen.findByRole('article', { name: 'Freeze deploys to checkout' })).toBeInTheDocument()
+    expect(screen.queryByRole('article', { name: PAY })).not.toBeInTheDocument()
+    expect(screen.queryByRole('group', { name: 'Service' })).not.toBeInTheDocument()
+  })
+
+  it('shows the service filter alone', async () => {
+    setup({ approvals: [APPROVAL] })
+    renderQueue(<DecisionQueue service="fastapi-qa" />)
+    expect(await screen.findByRole('article', { name: QA })).toBeInTheDocument()
+    expect(screen.getAllByRole('article')).toHaveLength(1)
+  })
+
+  it('shows a loading state, then the empty state', async () => {
+    setup({ proposals: [], approvals: [] })
+    renderQueue(<DecisionQueue tools empty={<QueueEmpty />} />)
+    expect(screen.getByRole('status', { name: 'Loading decisions' })).toBeInTheDocument()
+    expect(await screen.findByText('Nothing needs you right now')).toBeInTheDocument()
+    expect(await screen.findByText('SLO Agent')).toBeInTheDocument()
+  })
+
+  it('says when it could not load, with a retry', async () => {
+    const calls = setup()
+    calls.listProposals.mockRejectedValue(new Error('down'))
+    calls.listApprovals.mockRejectedValue(new Error('down'))
+    renderQueue()
+    expect(await screen.findByText("Couldn't load the decisions.")).toBeInTheDocument()
+    calls.listProposals.mockResolvedValue(PROPOSALS)
+    calls.listApprovals.mockResolvedValue([])
+    await user().click(screen.getByRole('button', { name: 'Try again' }))
+    await waitFor(() => expect(screen.getByRole('article', { name: PAY })).toBeInTheDocument())
+  })
+
+  it('shows what loaded when one source fails', async () => {
+    const calls = setup()
+    calls.listApprovals.mockRejectedValue(new Error('down'))
+    renderQueue()
+    expect(await screen.findByText("Couldn't load agent requests.")).toBeInTheDocument()
+    expect(await screen.findByRole('article', { name: PAY })).toBeInTheDocument()
+  })
+
+  it('keeps the cards, and an open edit, when a refresh fails', async () => {
+    const calls = setup()
+    const { qc } = renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    const u = user()
+    await u.click(within(pay).getByRole('button', { name: 'Change target' }))
+    await u.clear(within(pay).getByLabelText('Availability'))
+    await u.type(within(pay).getByLabelText('Availability'), '99.5')
+    calls.listProposals.mockRejectedValue(new Error('down'))
+    await act(() => qc.refetchQueries({ queryKey: ['proposals'] }))
+    expect(await screen.findByText("Couldn't refresh the queue.")).toBeInTheDocument()
+    expect(within(card(PAY)).getByLabelText('Availability')).toHaveValue('99.5')
+  })
+})
+
+describe('DecisionQueue: deciding', () => {
+  it('takes an accepted card out at once and creates its SLOs once the toast goes, with keepalive', async () => {
+    const calls = setup()
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    expect(screen.getByRole('status', { name: 'Waiting count' })).toHaveTextContent('3')
+    await user().click(within(pay).getByRole('button', { name: 'Accept' }))
+    expect(screen.queryByRole('article', { name: PAY })).not.toBeInTheDocument()
+    // The sidebar's count drops while it's held, too
+    expect(screen.getByRole('status', { name: 'Waiting count' })).toHaveTextContent('1')
+    expect(await screen.findByText('Created 2 SLOs for checkout · POST /payments.')).toBeInTheDocument()
+    expect(calls.accept).not.toHaveBeenCalled()
+    await undoPasses()
+    expect(calls.accept.mock.calls).toEqual([
+      ['pay-a', { keepalive: true }],
+      ['pay-l', { keepalive: true }],
+    ])
+  })
+
+  it('keeps a held card out of the queue across a refetch', async () => {
+    setup()
+    const { qc } = renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    await user().click(within(pay).getByRole('button', { name: 'Accept' }))
+    await act(() => qc.refetchQueries({ queryKey: ['proposals'] }))
+    expect(screen.queryByRole('article', { name: PAY })).not.toBeInTheDocument()
+  })
+
+  it('brings the card back on Undo, focuses it, and sends nothing', async () => {
+    const calls = setup()
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    await user().click(within(pay).getByRole('button', { name: 'Accept' }))
+    await user().click(await screen.findByRole('button', { name: 'Undo' }))
+    const back = await screen.findByRole('article', { name: PAY })
+    await waitFor(() => expect(back.closest('li')).toHaveFocus())
+    await undoPasses()
+    expect(calls.accept).not.toHaveBeenCalled()
+  })
+
+  it('says "Already sent" for an Undo that comes too late', async () => {
+    setup()
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    await user().click(within(pay).getByRole('button', { name: 'Accept' }))
+    const undo = await screen.findByRole('button', { name: 'Undo' })
+    act(() => hidePage())
+    fireEvent.click(undo)
+    expect(await screen.findByText('Already sent')).toBeInTheDocument()
+  })
+
+  it('ignores a second decision straight after one, and a held Enter stops at the next card', async () => {
+    const calls = setup()
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    const u = user()
+    within(pay).getByRole('button', { name: 'Accept' }).focus()
+    await u.keyboard('{Enter>4/}')
+    // Focus is on the next card, not its Accept, so the held key went no further
+    await waitFor(() => expect(card(QA).closest('li')).toHaveFocus())
+    // The double click's second half, landing on the card that slid up
+    await u.click(within(card(QA)).getByRole('button', { name: 'Accept' }))
+    expect(card(QA)).toBeInTheDocument()
+    await undoPasses()
+    expect(calls.accept.mock.calls.map(c => c[0])).toEqual(['pay-a', 'pay-l'])
+  })
+
+  it('focuses the queue once the last card is decided', async () => {
+    setup({ proposals: [PROPOSALS[2]!] })
+    renderQueue()
+    const qa = await screen.findByRole('article', { name: QA })
+    await user().click(within(qa).getByRole('button', { name: 'Accept' }))
+    await waitFor(() => expect(screen.getByRole('group', { name: 'Decision queue' })).toHaveFocus())
+  })
+
+  it('snoozes for 7 days or dismisses from Not now', async () => {
+    const calls = setup()
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    const u = user()
+    await u.click(within(pay).getByRole('button', { name: 'Not now' }))
+    await u.click(await screen.findByRole('menuitem', { name: 'Ask again in 7 days' }))
+    expect(await screen.findByText(/^Snoozed until/)).toBeInTheDocument()
+    await pause()
+    await u.click(within(card(QA)).getByRole('button', { name: 'Not now' }))
+    await u.click(await screen.findByRole('menuitem', { name: "Don't propose this again" }))
+    await undoPasses()
+    expect(calls.snooze.mock.calls).toEqual([
+      ['pay-a', 7, { keepalive: true }],
+      ['pay-l', 7, { keepalive: true }],
+    ])
+    expect(calls.dismiss.mock.calls.map(c => c[0])).toEqual(['qa-a'])
+  })
+
+  it('approves, or rejects with its own button, an agent request', async () => {
+    const calls = setup({ proposals: [], approvals: [APPROVAL, { ...APPROVAL, id: 'ap-2', description: 'Lift the freeze on checkout' }] })
+    renderQueue()
+    const freeze = await screen.findByRole('article', { name: 'Freeze deploys to checkout' })
+    expect(freeze).toHaveTextContent('Error Budget Agent')
+    expect(freeze).toHaveTextContent('high risk')
+    expect(within(freeze).queryByRole('button', { name: 'Not now' })).not.toBeInTheDocument()
+    const u = user()
+    await u.click(within(freeze).getByRole('button', { name: 'Approve' }))
+    await pause()
+    await u.click(within(card('Lift the freeze on checkout')).getByRole('button', { name: 'Reject' }))
+    await undoPasses()
+    expect(calls.resolve.mock.calls).toEqual([
+      ['ap-1', true, undefined, { keepalive: true }],
+      ['ap-2', false, undefined, { keepalive: true }],
+    ])
+  })
+
+  it("says so when an approved action didn't run", async () => {
+    const calls = setup({ proposals: [], approvals: [APPROVAL] })
+    calls.resolve.mockResolvedValue({ ...APPROVAL, status: 'approved', execution_status: 'failed', execution_result: 'No pipeline configured' })
+    renderQueue()
+    const freeze = await screen.findByRole('article', { name: 'Freeze deploys to checkout' })
+    await user().click(within(freeze).getByRole('button', { name: 'Approve' }))
+    await undoPasses()
+    expect(await screen.findByText("Approved, but the Error Budget Agent couldn't do it")).toBeInTheDocument()
+    expect(screen.getByText('No pipeline configured')).toBeInTheDocument()
+  })
+
+  it.each([
+    ['accept', 'Accept', null, "Couldn't create the SLOs for checkout · POST /payments"],
+    ['snooze', 'Not now', 'Ask again in 7 days', "Couldn't snooze the proposals for checkout · POST /payments"],
+    ['dismiss', 'Not now', "Don't propose this again", "Couldn't turn down the proposals for checkout · POST /payments"],
+  ] as const)('brings the card back and says why when %s fails', async (call, button, item, headline) => {
+    const calls = setup()
+    calls[call].mockRejectedValue(new Error('Proposal is approved'))
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    const u = user()
+    await u.click(within(pay).getByRole('button', { name: button }))
+    if (item) await u.click(await screen.findByRole('menuitem', { name: item }))
+    await undoPasses()
+    expect(await screen.findByText(headline)).toBeInTheDocument()
+    expect(await screen.findByRole('article', { name: PAY })).toBeInTheDocument()
+  })
+
+  it('brings a request back when approving fails', async () => {
+    const calls = setup({ proposals: [], approvals: [APPROVAL] })
+    calls.resolve.mockRejectedValue(new Error('down'))
+    renderQueue()
+    await user().click(within(await screen.findByRole('article', { name: 'Freeze deploys to checkout' })).getByRole('button', { name: 'Approve' }))
+    await undoPasses()
+    expect(await screen.findByText("Couldn't approve the request")).toBeInTheDocument()
+    expect(await screen.findByRole('article', { name: 'Freeze deploys to checkout' })).toBeInTheDocument()
+  })
+
+  it('says what was created when only some of a card went through', async () => {
+    const calls = setup()
+    calls.accept.mockImplementation(async id => {
+      if (id === 'pay-l') throw new Error('Proposal is rejected')
+      return {}
+    })
+    renderQueue()
+    await user().click(within(await screen.findByRole('article', { name: PAY })).getByRole('button', { name: 'Accept' }))
+    await undoPasses()
+    expect(await screen.findByText('Created 1 of 2 SLOs for checkout · POST /payments')).toBeInTheDocument()
+    expect(screen.getByText("Couldn't create p99 under 725 ms: Proposal is rejected")).toBeInTheDocument()
+  })
+
+  it('says a refused write plainly', async () => {
+    const calls = setup()
+    calls.accept.mockRejectedValue(new AccessError('forbidden_role', 'Operators and admins only.'))
+    renderQueue()
+    await user().click(within(await screen.findByRole('article', { name: PAY })).getByRole('button', { name: 'Accept' }))
+    await undoPasses()
+    expect(await screen.findByText("You can't change this")).toBeInTheDocument()
+  })
+})
+
+describe('DecisionQueue: leaving the page', () => {
+  it('sends every request at once on pagehide, before any answer comes back', async () => {
+    const calls = setup()
+    calls.accept.mockRestore()
+    const { fetch, release } = holdFetch()
+    renderQueue()
+    await user().click(within(await screen.findByRole('article', { name: PAY })).getByRole('button', { name: 'Accept' }))
+    expect(fetch).not.toHaveBeenCalled()
+    window.dispatchEvent(new Event('pagehide'))
+    // Straight after the event: a closing page sends nothing later
+    expect(fetch.mock.calls.map(([url]) => String(url))).toEqual([
+      expect.stringContaining('/slos/proposals/pay-a/accept'),
+      expect.stringContaining('/slos/proposals/pay-l/accept'),
+    ])
+    for (const [, init] of fetch.mock.calls) expect(init).toMatchObject({ method: 'POST', keepalive: true })
+    await release()
+  })
+
+  it('sends a changed target and the other accept at once when the page is hidden', async () => {
+    const calls = setup()
+    calls.accept.mockRestore()
+    calls.update.mockRestore()
+    const { fetch, release } = holdFetch()
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    const u = user()
+    await u.click(within(pay).getByRole('button', { name: 'Change target' }))
+    await u.clear(within(pay).getByLabelText('Availability'))
+    await u.type(within(pay).getByLabelText('Availability'), '99.5{Enter}')
+    hidePage()
+    expect(fetch.mock.calls.map(([url, init]) => `${init?.method} ${String(url).replace(/^.*\/api/, '')}`)).toEqual([
+      'PATCH /slos/proposals/pay-a',
+      'POST /slos/proposals/pay-l/accept',
+    ])
+    for (const [, init] of fetch.mock.calls) expect(init).toMatchObject({ keepalive: true })
+    await release()
+    // Once the PATCH is answered, its accept follows
+    expect(fetch.mock.calls.map(([url]) => String(url))).toContainEqual(expect.stringContaining('/slos/proposals/pay-a/accept'))
+  })
+})
+
+describe('DecisionQueue: Change target', () => {
+  it('takes a target in percent, checks it, and accepts with Enter', async () => {
+    const calls = setup()
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    const u = user()
+    await u.click(within(pay).getByRole('button', { name: 'Change target' }))
+    const field = within(pay).getByLabelText('Availability')
+    expect(field).toHaveFocus()
+    expect(field).toHaveValue('99.9')
+
+    await u.clear(field)
+    await u.type(field, '0.995')
+    expect(field).toHaveAttribute('aria-invalid', 'true')
+    expect(pay).toHaveTextContent('That looks like a fraction. Did you mean 99.5%?')
+    expect(within(pay).getByRole('button', { name: 'Accept these targets' })).toBeDisabled()
+
+    await u.clear(field)
+    await u.type(field, '99.5')
+    expect(pay).toHaveTextContent('Allows 0.5% of requests to fail')
+    expect(pay).toHaveTextContent('Changed from the proposal.')
+    await u.keyboard('{Enter}')
+    expect(await screen.findByText('Created 2 SLOs for checkout · POST /payments: 99.5% succeed, p99 under 725 ms.')).toBeInTheDocument()
+    await undoPasses()
+    expect(calls.update.mock.calls).toEqual([['pay-a', 0.995, { keepalive: true }]])
+    expect(calls.accept.mock.calls.map(c => c[0]).sort()).toEqual(['pay-a', 'pay-l'])
+  })
+
+  it('reads "1,500" as 1500 ms, not 1.5', async () => {
+    const calls = setup()
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    const u = user()
+    await u.click(within(pay).getByRole('button', { name: 'Change target' }))
+    const field = within(pay).getByLabelText('Latency, p99 under')
+    await u.clear(field)
+    await u.type(field, '1,500')
+    expect(field).toHaveAttribute('aria-invalid', 'false')
+    await u.keyboard('{Enter}')
+    await undoPasses()
+    expect(calls.update.mock.calls).toEqual([['pay-l', 1500, { keepalive: true }]])
+  })
+
+  it('warns when a latency target is below what was measured, and Escape returns to Change target', async () => {
+    setup()
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    const u = user()
+    await u.click(within(pay).getByRole('button', { name: 'Change target' }))
+    const field = within(pay).getByLabelText('Latency, p99 under')
+    await u.clear(field)
+    await u.type(field, '600')
+    expect(pay).toHaveTextContent("That's below the measured p99 (659 ms), so it would start out breached.")
+    await u.keyboard('{Escape}')
+    expect(within(pay).queryByLabelText('Latency, p99 under')).not.toBeInTheDocument()
+    await waitFor(() => expect(within(pay).getByRole('button', { name: 'Change target' })).toHaveFocus())
+  })
+})
+
+describe('DecisionQueue: Accept N…', () => {
+  it('asks first, leaves risky ones unticked, and gives focus back on Cancel', async () => {
+    const calls = setup()
+    renderQueue()
+    await screen.findByRole('article', { name: PAY })
+    const u = user()
+    const open = screen.getByRole('button', { name: 'Accept 3…' })
+    await u.click(open)
+    const dialog = await screen.findByRole('dialog', { name: 'Accept 3 proposals?' })
+    expect(within(dialog).getByRole('checkbox', { name: QA })).not.toBeChecked()
+    expect(within(dialog).getByRole('checkbox', { name: PAY })).toBeChecked()
+    await u.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(open).toHaveFocus())
+
+    await pause()
+    await u.click(open)
+    await u.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Create 2 SLOs' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    await undoPasses()
+    expect(calls.accept.mock.calls.map(c => c[0])).toEqual(['pay-a', 'pay-l'])
+  })
+
+  it('says what was created when only some went through', async () => {
+    const calls = setup()
+    calls.accept.mockImplementation(async id => {
+      if (id === 'qa-a') throw new Error('Proposal is rejected')
+      return {}
+    })
+    renderQueue()
+    await screen.findByRole('article', { name: PAY })
+    const u = user()
+    await u.click(screen.getByRole('button', { name: 'Accept 3…' }))
+    const dialog = await screen.findByRole('dialog')
+    await u.click(within(dialog).getByRole('checkbox', { name: QA }))
+    await u.click(within(dialog).getByRole('button', { name: 'Create 3 SLOs' }))
+    await undoPasses()
+    expect(await screen.findByText('Created 2 of 3 SLOs')).toBeInTheDocument()
+    expect(screen.getByText("Couldn't create 99.9% succeed: Proposal is rejected")).toBeInTheDocument()
+  })
+})
+
+describe('DecisionQueue: read-only', () => {
+  it.each([
+    ['a viewer', { role: 'viewer' }, 'You have view-only access.'],
+    ['the live demo', { readOnlyDemo: true }, 'This is a read-only demo.'],
+  ] as const)('explains every action to %s and sends nothing', async (_who, access, why) => {
+    const calls = setup({ approvals: [APPROVAL] })
+    renderQueue(<DecisionQueue tools />, access)
+    const pay = await screen.findByRole('article', { name: PAY })
+    const freeze = card('Freeze deploys to checkout')
+    const u = user()
+    const tries = [
+      within(pay).getByRole('button', { name: 'Accept' }),
+      within(pay).getByRole('button', { name: 'Change target' }),
+      within(pay).getByRole('button', { name: 'Not now' }),
+      within(freeze).getByRole('button', { name: 'Approve' }),
+      within(freeze).getByRole('button', { name: 'Reject' }),
+      screen.getByRole('button', { name: 'Accept 3…' }),
+    ]
+    for (const button of tries) {
+      await u.click(button)
+      expect(await screen.findByText(new RegExp(why.replace('.', '\\.')))).toBeInTheDocument()
+      await u.keyboard('{Escape}')
+    }
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(within(pay).queryByLabelText('Availability')).not.toBeInTheDocument()
+    await undoPasses()
+    for (const call of [calls.accept, calls.snooze, calls.dismiss, calls.resolve, calls.update]) expect(call).not.toHaveBeenCalled()
+  })
+})
