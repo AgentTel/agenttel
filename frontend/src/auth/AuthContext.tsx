@@ -21,6 +21,8 @@ export interface AuthContextValue {
   readOnlyDemo: boolean
   /** Where "Run it yourself in 5 minutes" goes; null for the default. */
   quickstartUrl: string | null
+  /** The install has yet to see a span (and isn't a read-only demo); false when the server can't tell. */
+  firstRun: boolean
   login: (username: string, password: string) => Promise<void>
   signup: (name: string, email: string, password: string, company: string) => Promise<void>
   logout: () => void
@@ -74,6 +76,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [signupEnabled, setSignupEnabled] = useState(false)
   const [readOnlyDemo, setReadOnlyDemo] = useState(false)
   const [quickstartUrl, setQuickstartUrl] = useState<string | null>(null)
+  const [firstRun, setFirstRun] = useState(false)
 
   const user = useMemo(() => (token ? decodeJwtPayload(token) : null), [token])
   const isAuthenticated = user !== null
@@ -89,6 +92,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
           setSignupEnabled(body.data?.signup_enabled ?? false)
           setReadOnlyDemo(body.data?.read_only_demo ?? false)
           setQuickstartUrl(body.data?.quickstart_url ?? null)
+          setFirstRun(body.data?.first_run ?? false)
         }
       })
       .catch(() => {
@@ -159,10 +163,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     signupEnabled,
     readOnlyDemo,
     quickstartUrl,
+    firstRun,
     login,
     signup,
     logout,
-  }), [user, token, isAuthenticated, authEnabled, signupEnabled, readOnlyDemo, quickstartUrl, login, signup, logout])
+  }), [user, token, isAuthenticated, authEnabled, signupEnabled, readOnlyDemo, quickstartUrl, firstRun, login, signup, logout])
 
   return <AuthContext.Provider value={value}>{children}</AuthContext.Provider>
 }

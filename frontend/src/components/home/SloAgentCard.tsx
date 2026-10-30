@@ -2,8 +2,9 @@ import { Link } from 'react-router-dom'
 import { Target } from 'lucide-react'
 import type { AgentInfo } from '../../api/client'
 import { useLatestAgentAction } from '../../hooks/useAudit'
-import { useFirstRun } from '../../hooks/useFirstRun'
+import { proposalsUnknown, useFirstRun, waitingProposals } from '../../hooks/useFirstRun'
 import { formatCount, formatCountOf, formatNames } from '../../lib/format'
+import { usePendingProposals } from '../decisions'
 import { AgentCard, CardFailed, CardLoading } from './AgentCard'
 
 export interface SloAgentCardProps {
@@ -18,6 +19,7 @@ export interface SloAgentCardProps {
 export function SloAgentCard({ agent }: SloAgentCardProps) {
   const { verify, slos: slosQuery, stage } = useFirstRun()
   const latest = useLatestAgentAction(agent.id)
+  const proposals = usePendingProposals()
   const v = verify.data
   const slos = slosQuery.data ?? []
 
@@ -49,24 +51,30 @@ export function SloAgentCard({ agent }: SloAgentCardProps) {
     body = (
       <>
         <p className="font-medium text-text">Studying the traffic from {formatCountOf(v.services_found ?? v.services_count, 'service')}.</p>
-        <p className="mt-0.5 text-text-2">First proposals in about 2 minutes.</p>
+        <p className="mt-0.5 text-text-2">
+          {proposalsUnknown(v) ? "Couldn't load whether it has proposed any yet." : 'First proposals in about 2 minutes.'}
+        </p>
       </>
     )
   } else {
-    const waiting = v.pending_proposals ?? 0
+    const waiting = waitingProposals(v, proposals.data)
     // Counted from the server's totals; its list of names stops at ten, so names are for show
     const found = v.services_found ?? v.services_count
     const covered = new Set(slos.map(s => s.service_name))
     const uncoveredCount = Math.max(0, found - covered.size)
     const uncoveredNames = v.service_names.filter(n => !covered.has(n))
     const lead = slos.length
-      ? `${formatCountOf(slos.length, 'SLO')} on ${formatNames([...covered])}${waiting ? ` · ${formatCountOf(waiting, 'proposal')} waiting.` : '.'}`
-      : `${formatCountOf(waiting, 'proposal')} ${waiting === 1 ? 'is' : 'are'} waiting for you.`
+      ? `${formatCountOf(slos.length, 'SLO')} on ${formatNames([...covered])}${
+          waiting == null ? " · couldn't load the proposals." : waiting ? ` · ${formatCountOf(waiting, 'proposal')} waiting.` : '.'
+        }`
+      : waiting == null
+        ? "Couldn't load the proposals."
+        : `${formatCountOf(waiting, 'proposal')} ${waiting === 1 ? 'is' : 'are'} waiting for you.`
     body = (
       <>
         <p className="font-medium text-text">
           {lead}{' '}
-          {waiting > 0 && (
+          {waiting != null && waiting > 0 && (
             <Link to="/decisions" className="text-accent-text hover:underline">
               Review
             </Link>
@@ -92,7 +100,9 @@ export function SloAgentCard({ agent }: SloAgentCardProps) {
             </div>
             <p className="mt-1.5 text-[12.5px] text-text-2">
               {covered.size === 0
-                ? 'None yet. The proposals waiting cover them.'
+                ? waiting
+                  ? 'None yet. The proposals waiting cover them.'
+                  : 'None yet.'
                 : uncoveredCount === 0
                   ? 'Every service has one.'
                   : `${formatNames(uncoveredNames, { total: uncoveredCount })} ${uncoveredCount === 1 ? 'has' : 'have'} none yet`}

@@ -75,8 +75,7 @@ function Where() {
   return <span data-testid="where">{l.pathname + l.search}</span>
 }
 
-function renderHome(route = '/') {
-  const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+function renderHome(route = '/', queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })) {
   const { readOnlyDemo, user } = auth.value
   const view = render(
     <QueryClientProvider client={queryClient}>
@@ -97,6 +96,13 @@ function renderHome(route = '/') {
 const strip = () => screen.getByRole('region', { name: 'Status' })
 const card = (name: string) => screen.findByRole('region', { name })
 const never = () => new Promise<never>(() => {})
+/** Fetch again and let the answer reach the page: React Query tells React a tick after the fetch resolves. */
+async function refetchVerify(queryClient: QueryClient) {
+  await act(async () => {
+    await queryClient.refetchQueries({ queryKey: ['onboarding', 'verify-telemetry'] })
+    await new Promise(resolve => setTimeout(resolve, 10))
+  })
+}
 const page = (data: AuditEntryInfo[]) => ({ data, meta: { total: data.length, limit: 20, offset: 0, has_more: false, next_cursor: null } })
 
 beforeEach(() => {
@@ -193,7 +199,8 @@ describe('Home on first run', () => {
     expect(await screen.findByText('Services found: 3')).toBeInTheDocument()
     // an answer that looks earlier than what Home has already seen
     api.verifyTelemetry.mockResolvedValue({ ...WAITING })
-    await act(() => queryClient.refetchQueries({ queryKey: ['onboarding', 'verify-telemetry'] }))
+    await refetchVerify(queryClient)
+    expect(queryClient.getQueryData<TelemetryVerification>(['onboarding', 'verify-telemetry'])?.first_span_at).toBeNull()
     expect(screen.getByText('2 of 4 done')).toBeInTheDocument()
     expect(screen.queryByText('Send telemetry', { selector: 'b' })).toBeInTheDocument()
     expect(screen.queryByLabelText('Ingest key')).not.toBeInTheDocument()
@@ -342,6 +349,13 @@ describe('Home once set up', () => {
     expect(await within(strip()).findByRole('link', { name: "decisions couldn't load" })).toHaveAttribute('href', '/decisions')
   })
 
+  it('says decisions couldn\'t load when only the proposals fail, rather than nothing waiting', async () => {
+    api.listProposalsByStatus.mockRejectedValue(new Error('502'))
+    renderHome()
+    expect(await screen.findByRole('tab', { name: /Decide/ })).toHaveAttribute('aria-selected', 'true')
+    expect(await within(strip()).findByRole('link', { name: "decisions couldn't load" })).toBeInTheDocument()
+  })
+
   it('stays on Decide when the last decision leaves the queue', async () => {
     api.listProposalsByStatus.mockResolvedValue([proposal('checkout', 0)])
     const { queryClient } = renderHome()
@@ -382,6 +396,99 @@ describe('Home once set up', () => {
     expect(within(ebCard).getByRole('heading', { level: 2, name: 'Error Budget Agent' })).toBeInTheDocument()
     await waitFor(() => expect(within(ebCard).getByText('Tracking 2 budgets on checkout.')).toBeInTheDocument())
     expect(within(ebCard).getAllByRole('listitem')[0]).toHaveTextContent('breached')
+  })
+})
+
+describe('Home when the server can only partly answer (#285)', () => {
+  // keys or SLO tables unreadable: those fields are null, which is no answer
+  const SLOS_UNREADABLE = {
+    checklist: { ...ARRIVING.checklist, slos_proposed: null },
+    pending_proposals: null,
+    slo_count: null,
+    all_steps_complete: null,
+    unreadable: ['slos' as const],
+  }
+
+  it('shows a failed check at once: the query does not retry', async () => {
+    api.verifyTelemetry.mockRejectedValue(new Error('503 telemetry_check_unavailable'))
+    // The app's default: three retries, about 19 s before the failed state. The first
+    // retry alone would wait a second, longer than findByText does
+    const queryClient = new QueryClient()
+    renderHome('/', queryClient)
+    expect(await screen.findByText("Part of Home couldn't load.")).toBeInTheDocument()
+    expect(queryClient.getQueryCache().find({ queryKey: ['onboarding', 'verify-telemetry'] })?.options.retry).toBe(false)
+    expect(api.createFirstAppKey).not.toHaveBeenCalled()
+    queryClient.clear()
+  })
+
+  it('keeps the last stage, and makes no key, when a later check fails', async () => {
+    api.verifyTelemetry.mockResolvedValue(ARRIVING)
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderHome('/', queryClient)
+    expect(await screen.findByText('Services found: 3')).toBeInTheDocument()
+    api.verifyTelemetry.mockRejectedValue(new Error('503 telemetry_check_unavailable'))
+    await refetchVerify(queryClient)
+    expect(queryClient.getQueryState(['onboarding', 'verify-telemetry'])?.status).toBe('error')
+    expect(screen.getByText('2 of 4 done')).toBeInTheDocument()
+    expect(screen.getByText('Services found: 3')).toBeInTheDocument()
+    expect(api.createFirstAppKey).not.toHaveBeenCalled()
+  })
+
+  it('does not take a null for an answer when working out the stage', () => {
+    expect(setupStage({ ...ARRIVING, ...SLOS_UNREADABLE }, [])).toBe('arriving')
+    expect(setupStage({ ...SET_UP, ...SLOS_UNREADABLE }, SLOS)).toBe('done')
+    expect(setupStage({ ...SET_UP, ...SLOS_UNREADABLE }, WARMING_SLOS)).toBe('warming')
+  })
+
+  it('says it can\'t tell about proposals, rather than "studying" or none, on first load', async () => {
+    api.verifyTelemetry.mockResolvedValue({ ...ARRIVING, ...SLOS_UNREADABLE })
+    api.listProposalsByStatus.mockRejectedValue(new Error('502'))
+    renderHome()
+    expect(await screen.findByText(/Couldn't load whether any are proposed/)).toBeInTheDocument()
+    expect(screen.queryByText(/The SLO Agent is studying the traffic/)).not.toBeInTheDocument()
+    expect(screen.getByText('2 of 4 done')).toBeInTheDocument()
+    expect(await screen.findByText(/Couldn't load whether it has proposed any yet/)).toBeInTheDocument()
+    expect(screen.queryByText('First proposals in about 2 minutes.')).not.toBeInTheDocument()
+  })
+
+  it('stays on proposed when the count goes null, using the queue\'s list if it has one', async () => {
+    api.verifyTelemetry.mockResolvedValue({ ...PROPOSED, pending_proposals: 2 })
+    api.listProposalsByStatus.mockResolvedValue([proposal('checkout', 0), proposal('checkout', 1)])
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderHome('/', queryClient)
+    expect(await screen.findByText(/SLOs proposed for 1 service/)).toBeInTheDocument()
+    api.verifyTelemetry.mockResolvedValue({ ...PROPOSED, ...SLOS_UNREADABLE })
+    await refetchVerify(queryClient)
+    expect(queryClient.getQueryData<TelemetryVerification>(['onboarding', 'verify-telemetry'])?.pending_proposals).toBeNull()
+    expect(screen.getByText('2 SLOs proposed for 1 service')).toBeInTheDocument()
+    expect(within(await card('SLO Agent')).getByText(/2 proposals are waiting for you/)).toBeInTheDocument()
+  })
+
+  it('says couldn\'t load, never zero, when neither the count nor the list can be read', async () => {
+    api.verifyTelemetry.mockResolvedValue(PROPOSED)
+    api.listProposalsByStatus.mockRejectedValue(new Error('502'))
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    renderHome('/', queryClient)
+    expect(await screen.findByText('16 SLOs proposed')).toBeInTheDocument()
+    api.verifyTelemetry.mockResolvedValue({ ...PROPOSED, ...SLOS_UNREADABLE })
+    await refetchVerify(queryClient)
+    const step = screen.getByText("Couldn't load how many.").closest('li')!
+    expect(step).toHaveTextContent('SLOs proposed')
+    expect(step).not.toHaveTextContent('0 SLOs')
+    expect(step).toHaveAttribute('aria-current', 'step')
+    const sloCard = await card('SLO Agent')
+    expect(within(sloCard).getByText(/Couldn't load the proposals/)).toBeInTheDocument()
+    expect(within(sloCard).queryByText(/0 proposals/)).not.toBeInTheDocument()
+    expect(within(sloCard).queryByText(/The proposals waiting cover them/)).not.toBeInTheDocument()
+  })
+
+  it('never reads "none waiting" from a null once SLOs exist', async () => {
+    api.verifyTelemetry.mockResolvedValue({ ...SET_UP, ...SLOS_UNREADABLE })
+    api.listSlos.mockResolvedValue(WARMING_SLOS)
+    api.listProposalsByStatus.mockRejectedValue(new Error('502'))
+    renderHome()
+    expect(await screen.findByText(/couldn't load how many still wait/)).toBeInTheDocument()
+    expect(within(await card('SLO Agent')).getByText(/couldn't load the proposals/)).toBeInTheDocument()
   })
 })
 

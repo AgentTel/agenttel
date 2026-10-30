@@ -22,13 +22,13 @@ export function HomeTabs({ v, slos }: { v: TelemetryVerification | undefined; sl
   const queue = useDecisionQueue()
   const waiting = queue.count
   const [params] = useSearchParams()
-  // Opens on Decide when something waits, or when the queue failed (it says so there),
+  // Opens on Decide when something waits, or when part of the queue failed (it says so there),
   // else Observe. Settled once the queue answers, so deciding the last card doesn't
   // move you off the tab. A ?tab= always wins.
   const [opensOn, setOpensOn] = useState<'decide' | 'observe' | null>(null)
   useEffect(() => {
-    if (opensOn === null && !queue.isLoading) setOpensOn(queue.isError || waiting > 0 ? 'decide' : 'observe')
-  }, [opensOn, queue.isLoading, queue.isError, waiting])
+    if (opensOn === null && !queue.isLoading) setOpensOn(queue.failed.length > 0 || waiting > 0 ? 'decide' : 'observe')
+  }, [opensOn, queue.isLoading, queue.failed.length, waiting])
 
   // Until then no tabs to click: a click on a default that's about to change would be lost
   if (!opensOn && !params.get('tab')) {

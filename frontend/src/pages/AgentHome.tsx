@@ -74,7 +74,7 @@ export function AgentHome() {
           slos={sloList}
           agents={agentList}
           decisions={queue.isLoading ? null : queue.count}
-          decisionsFailed={queue.isError}
+          decisionsFailed={queue.failed.length > 0}
           warmingUntil={warmingUntil}
         />
       ) : (

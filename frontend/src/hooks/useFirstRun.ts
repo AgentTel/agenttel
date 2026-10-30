@@ -20,12 +20,26 @@ export function hasSettledBudget(slos: SloInfo[]): boolean {
   return slos.some(s => !!s.budget_computed_at && !s.budget_warming_up)
 }
 
+/**
+ * Proposals waiting: the server's count, else the queue's list. Null when neither
+ * could be read: "couldn't load", never none.
+ */
+export function waitingProposals(v: TelemetryVerification, pending: unknown[] | undefined): number | null {
+  return v.pending_proposals ?? pending?.length ?? null
+}
+
+/** The server couldn't read the SLO tables, so it can't say whether anything is proposed. */
+export function proposalsUnknown(v: TelemetryVerification): boolean {
+  return v.checklist.slos_proposed == null
+}
+
 export function setupStage(v: TelemetryVerification, slos: SloInfo[]): SetupStage {
   // Done for good: a new SLO warming up later doesn't put an install back into setup
   if (hasSettledBudget(slos)) return 'done'
   // SLOs, none settled: warming up, or not measured yet (the checklist says which)
   if (slos.length > 0) return 'warming'
   if (!v.first_span_at) return 'waiting'
+  // A null (a failed read) is no answer: it never moves the stage, and the checklist says so
   if (v.checklist.slos_proposed || (v.pending_proposals ?? 0) > 0) return 'proposed'
   return 'arriving'
 }
