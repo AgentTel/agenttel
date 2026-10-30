@@ -10,17 +10,22 @@ import logging
 from datetime import datetime, timedelta, timezone
 from html import escape
 
-from fastapi import APIRouter
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field, field_validator
 
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.api.response_models import DigestPreviewResponse, DigestSendResponse
+from agenttel_server.auth.dependencies import require_role
+from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.core.health import health_scorer
 from agenttel_server.data.storage import storage
+from agenttel_server.platform.channel_secrets import is_plain_address
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+MAX_RECIPIENTS = 50
 
 
 class DigestSendBody(BaseModel):
@@ -28,8 +33,18 @@ class DigestSendBody(BaseModel):
 
     recipients: list[str] = Field(
         default_factory=list,
-        description="Email addresses to send the digest to",
+        max_length=MAX_RECIPIENTS,
+        description=f"Email addresses to send the digest to: at most {MAX_RECIPIENTS}, each one plain address",
     )
+
+    @field_validator("recipients", mode="after")
+    @classmethod
+    def _plain_addresses(cls, recipients: list[str]) -> list[str]:
+        """Each one plain address, each once. The message doesn't repeat what was sent."""
+        trimmed = [recipient.strip(" ") for recipient in recipients]
+        if not all(is_plain_address(recipient) for recipient in trimmed):
+            raise ValueError("each recipient must be one plain email address, like team@example.com")
+        return list(dict.fromkeys(trimmed))
 
 
 async def _build_digest_content() -> dict:
@@ -146,28 +161,37 @@ async def _build_digest_content() -> dict:
     response_model=DigestSendResponse,
     summary="Send weekly digest",
     description="Trigger delivery of the weekly reliability digest to specified recipients. "
-    "If no recipients are provided, the digest is generated but not delivered.",
+    "If no recipients are provided, the digest is generated but not delivered. "
+    f"At most {MAX_RECIPIENTS}, each one plain address, or the answer is a 422. Each recipient gets "
+    "one copy, through the first email channel that delivers it. ``recipients_count`` counts the "
+    "recipients an email reached, and ``status`` is ``sent`` only when there are any: otherwise "
+    "``generated``. Admins only: it mails the addresses given through the channels the admin set up.",
 )
-async def send_digest(body: DigestSendBody | None = None) -> dict:
+async def send_digest(
+    body: DigestSendBody | None = None, _user: UserResponse = Depends(require_role(Role.ADMIN)),
+) -> dict:
     recipients = body.recipients if body and body.recipients else []
     content = await _build_digest_content()
 
-    # If notification service is available, attempt delivery
     delivered_count = 0
     if recipients:
-        try:
-            from agenttel_server.core.notifications import notification_service
+        from agenttel_server.core.notifications import notification_service
 
-            for recipient in recipients:
-                await notification_service.send(
+        for recipient in recipients:
+            try:
+                record = await notification_service.send(
                     channel_type="email",
                     recipient=recipient,
                     subject=content["subject"],
                     body=content["body_text"],
+                    once=True,
                 )
+            except Exception as exc:  # the rest still go. Only the type: a mail error can quote a login
+                logger.warning("Failed to deliver the digest to a recipient: %s", type(exc).__name__)
+                continue
+            # With no email channel the record is the inbox's, as sent: no email went anywhere.
+            if record.channel_type == "email" and record.status == "sent":
                 delivered_count += 1
-        except Exception:
-            logger.warning("Failed to deliver digest to some recipients", exc_info=True)
 
     return {
         "data": {

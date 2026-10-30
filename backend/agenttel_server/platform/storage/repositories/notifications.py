@@ -34,10 +34,12 @@ class NotificationRepository:
     async def save_channel(
         self, db: Any, tenant_id: str, channel: NotificationChannel
     ) -> None:
+        # The last Test is kept only by record_channel_test, so an edit saved
+        # while a Test runs doesn't put back the one before it.
         await db.execute(
             """INSERT INTO notification_channels
-                 (id, tenant_id, channel_type, enabled, config, created_at)
-               VALUES (?, ?, ?, ?, ?, ?)
+                 (id, tenant_id, channel_type, enabled, config, created_at, last_test_status, last_test_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  channel_type=excluded.channel_type,
                  enabled=excluded.enabled,
@@ -49,9 +51,23 @@ class NotificationRepository:
                 1 if channel.enabled else 0,
                 json.dumps(channel.config),
                 channel.created_at,
+                channel.last_test_status,
+                channel.last_test_at,
             ),
         )
         await db.commit()
+
+    async def record_channel_test(
+        self, db: Any, tenant_id: str, channel_id: str, status: str, tested_at: str,
+    ) -> bool:
+        async with db.execute(
+            """UPDATE notification_channels SET last_test_status = ?, last_test_at = ?
+               WHERE tenant_id = ? AND id = ?""",
+            (status, tested_at, tenant_id, channel_id),
+        ) as cur:
+            updated = cur.rowcount > 0
+        await db.commit()
+        return updated
 
     async def list_channels(
         self,
@@ -134,6 +150,8 @@ class NotificationRepository:
             channel_type=r["channel_type"],
             enabled=bool(r["enabled"]),
             config=json.loads(r["config"]),
+            last_test_status=r["last_test_status"],
+            last_test_at=r["last_test_at"],
             created_at=r["created_at"],
         )
 

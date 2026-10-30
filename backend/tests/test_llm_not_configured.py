@@ -95,7 +95,7 @@ def test_a_switched_off_llm_logs_at_debug(caplog):
         log_llm_fallback(log, "LLM analysis failed", RuntimeError("HTTP 500"))
 
     assert [(r.levelno, r.exc_info is not None) for r in caplog.records] == [
-        (logging.DEBUG, False), (logging.DEBUG, False), (logging.WARNING, True),
+        (logging.DEBUG, False), (logging.DEBUG, False), (logging.WARNING, False),
     ]
 
 

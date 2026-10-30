@@ -1,4 +1,15 @@
-"""Settings API — platform configuration endpoints."""
+"""Settings API — platform configuration endpoints.
+
+The LLM settings are one row for the whole install, whichever tenant asks, and
+``base_url`` decides where the install's API key is sent. So only the platform
+admin (an admin of the install's own tenant) changes or tests them; anyone signed
+in reads them, never the key.
+
+    GET  /llm          anyone signed in (the key is never in the answer)
+    PUT  /llm          the platform admin
+    POST /llm/test     the platform admin
+    /business-value, /preferences   per tenant, not built yet (501)
+"""
 
 from __future__ import annotations
 
@@ -6,7 +17,8 @@ import logging
 import time
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, field_validator
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
 from agenttel_server.api.response_models import (
     BusinessValueResponse,
@@ -14,14 +26,31 @@ from agenttel_server.api.response_models import (
     LLMTestResponse,
     PreferencesResponse,
 )
-from agenttel_server.auth.dependencies import require_role
+from agenttel_server.auth.dependencies import (
+    get_current_user,
+    is_platform_admin,
+    require_platform_admin,
+    require_role,
+)
 from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.config import settings
-from agenttel_server.llm.base import llm_configured, reset_provider
+from agenttel_server.llm.base import KNOWN_PROVIDERS, llm_configured, reset_provider
+from agenttel_server.platform.llm.base_url import clean_base_url, without_userinfo
+from agenttel_server.platform.llm.killswitch import get_killswitch
+from agenttel_server.platform.llm.resilience import classify_llm_error, llm_error_summary
+from agenttel_server.platform.llm.status import llm_status
+from agenttel_server.platform.llm.usage_tracker import note_llm_success
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+_MAX_LLM_TEXT = 200  # longer than any provider or model name
+_LLM_TEXT_FIELDS = ("provider", "model", "fallback_provider")
+
+
+def _trimmed(value: str | None) -> str | None:
+    return None if value is None else value.strip()
 
 
 class LLMConfig(BaseModel):
@@ -29,7 +58,10 @@ class LLMConfig(BaseModel):
 
     provider: str
     model: str
-    base_url: str  # OpenAI-compatible server; '' = api.openai.com
+    # OpenAI-compatible server; '' = api.openai.com. A gateway can take its key in
+    # the path or query, so only the platform admin reads it (_shown_base_url).
+    base_url: str | None
+    base_url_set: bool
     api_key_set: bool  # never expose the actual key
     fallback_provider: str
     # Scope toggle — lets operators stop the background agents from consuming
@@ -47,56 +79,105 @@ class LLMConfigUpdate(BaseModel):
     fallback_provider: str | None = None
     background_agents_enabled: bool | None = None
 
-    @field_validator("base_url")
-    @classmethod
-    def _http_url(cls, v: str | None) -> str | None:
-        if v is None:
-            return None
-        v = v.strip()
-        if v and not v.startswith(("http://", "https://")):
-            raise ValueError("base_url must start with http:// or https://")
-        return v.rstrip("/")
-
 
 @router.get(
     "/llm",
     summary="Get LLM configuration",
     description="Returns current LLM provider, model, whether an API key is configured, "
-    "and killswitch status.",
+    "killswitch status, and `status`: whether agents use the model (`on`), run on rules "
+    "(`rules`, no key) or are paused after a provider failure (`paused`, with a reason "
+    "code, a plain message and when the next try is). `base_url` is only for the platform "
+    "admin, and never holds a user name or password: it is null for anyone else, since a gateway "
+    "can take its key in the path or query, and `base_url_set` says whether one is saved. In a "
+    "read-only demo it is null unless auth is on and the caller is the platform admin. Read from "
+    "memory: no provider call.",
     response_model=LLMConfigResponse,
 )
-async def get_llm_config() -> dict:
-    from agenttel_server.platform.llm.killswitch import get_killswitch
+async def get_llm_config(user: UserResponse = Depends(get_current_user)) -> dict:
+    return {"data": _llm_config_data(user), "error": None}
 
-    ks = get_killswitch()
+
+def _refused(code: str, field: str, message: str) -> JSONResponse:
+    return JSONResponse(status_code=422, content={
+        "data": None,
+        "error": {"code": code, "message": message, "field": field},
+        "detail": message,
+    })
+
+
+def _shown_base_url(user: UserResponse) -> str | None:
+    """The platform admin reads the base_url without any login in it; anyone else None.
+
+    It is one setting for the whole install, and a gateway can take its key in the path
+    or query, so a tenant's admin doesn't read it. In a read-only demo only a platform
+    admin who really signed in reads it: with auth off, every anonymous visitor is the
+    default admin.
+    """
+    if not is_platform_admin(user) or (settings.read_only_demo and not settings.auth_enabled):
+        return None
+    return without_userinfo(settings.llm_base_url)
+
+
+def _llm_config_data(user: UserResponse) -> dict:
+    """The LLM settings plus the killswitch and the status. Memory only: no provider call."""
     data = LLMConfig(
         provider=settings.llm_provider,
         model=settings.llm_model,
-        base_url=settings.llm_base_url,
+        base_url=_shown_base_url(user),
+        base_url_set=bool(settings.llm_base_url),
         api_key_set=bool(settings.llm_api_key),
         fallback_provider=settings.llm_fallback_provider,
         background_agents_enabled=settings.llm_background_agents_enabled,
     ).model_dump()
-    data["llm_disabled"] = ks.is_disabled
-    data["llm_disabled_reason"] = ks.reason
-    data["llm_disabled_at"] = ks.disabled_at.isoformat() if ks.disabled_at else None
-    return {"data": data, "error": None}
+    # status() has no side effects; is_disabled would consume the cooldown probe.
+    killswitch = get_killswitch().status()
+    data["llm_disabled"] = killswitch["disabled"]
+    data["llm_disabled_reason"] = killswitch["reason"]  # the plain sentence, never the provider's text
+    data["llm_disabled_at"] = killswitch["disabled_at"]
+    data["status"] = llm_status().model_dump(mode="json")
+    return data
 
 
 @router.put(
     "/llm",
     summary="Update LLM configuration",
-    description="Update LLM provider, model, base URL, or API key. Changes take effect immediately. "
+    description="Platform admin only: the settings are the whole install's. "
+    "Update LLM provider, model, base URL, or API key. Changes take effect immediately. "
     "If the LLM killswitch was active and the new config passes a health check, "
-    "the killswitch is automatically re-enabled.",
+    "the killswitch is automatically re-enabled. A base_url that doesn't parse, has no host, "
+    "holds a user name or password or has a non-ASCII host, a space or a backslash in its host "
+    "is a 422 `invalid_base_url`. A provider, model or fallback_provider over 200 characters or "
+    "holding a control character, or a provider or fallback_provider that isn't anthropic, openai "
+    "or gemini (fallback_provider may also be empty), is a 422 `invalid_llm_setting`, and nothing "
+    "is changed. The key and model are trimmed, and a blank key unsets the key.",
     response_model=LLMConfigResponse,
 )
 async def update_llm_config(
     body: LLMConfigUpdate,
-    # Admins only: base_url decides where the API key is sent.
-    _user: UserResponse = Depends(require_role(Role.ADMIN)),
+    # The install's settings, and base_url decides where its API key is sent.
+    user: UserResponse = Depends(require_platform_admin),
 ) -> dict:
-    from agenttel_server.platform.llm.killswitch import get_killswitch
+    # Checked before anything is assigned: these are shown to everyone, and one that
+    # can't be rendered would make GET /llm a 500 for all of them.
+    for field in _LLM_TEXT_FIELDS:
+        value = getattr(body, field)
+        if value is not None and not (len(value) <= _MAX_LLM_TEXT and value.isprintable()):
+            return _refused("invalid_llm_setting", field, f"{field} must be plain text")
+    # What a paste leaves around a value isn't part of it, and a blank key is no key.
+    provider, model, fallback_provider = _trimmed(body.provider), _trimmed(body.model), _trimmed(body.fallback_provider)
+    api_key = _trimmed(body.api_key)
+    if provider is not None and provider not in KNOWN_PROVIDERS:
+        return _refused("invalid_llm_setting", "provider", "provider must be one of anthropic, openai or gemini")
+    if fallback_provider and fallback_provider not in KNOWN_PROVIDERS:
+        return _refused(
+            "invalid_llm_setting", "fallback_provider", "fallback_provider must be empty or one of anthropic, openai or gemini",
+        )
+    base_url = body.base_url
+    if base_url is not None:
+        try:
+            base_url = clean_base_url(base_url)
+        except ValueError as exc:
+            return _refused("invalid_base_url", "base_url", str(exc))
 
     # Track what changed so we can (a) decide whether to run the connection
     # test (only needed when provider/model/key changed) and (b) persist to
@@ -105,24 +186,24 @@ async def update_llm_config(
     provider_changed = False
     toggle_changed = False
 
-    if body.provider is not None and body.provider != settings.llm_provider:
-        settings.llm_provider = body.provider
+    if provider is not None and provider != settings.llm_provider:
+        settings.llm_provider = provider
         provider_changed = True
 
-    if body.model is not None and body.model != settings.llm_model:
-        settings.llm_model = body.model
+    if model is not None and model != settings.llm_model:
+        settings.llm_model = model
         provider_changed = True
 
-    if body.base_url is not None and body.base_url != settings.llm_base_url:
-        settings.llm_base_url = body.base_url
+    if base_url is not None and base_url != settings.llm_base_url:
+        settings.llm_base_url = base_url
         provider_changed = True
 
-    if body.api_key is not None and body.api_key != settings.llm_api_key:
-        settings.llm_api_key = body.api_key
+    if api_key is not None and api_key != settings.llm_api_key:
+        settings.llm_api_key = api_key
         provider_changed = True
 
-    if body.fallback_provider is not None and body.fallback_provider != settings.llm_fallback_provider:
-        settings.llm_fallback_provider = body.fallback_provider
+    if fallback_provider is not None and fallback_provider != settings.llm_fallback_provider:
+        settings.llm_fallback_provider = fallback_provider
         provider_changed = True
 
     if (
@@ -152,16 +233,19 @@ async def update_llm_config(
 
             raw_provider = _create_provider(settings.llm_provider)
             if raw_provider is None:
-                raise ValueError(f"Unknown provider: {settings.llm_provider}")
-            await raw_provider.complete("You are a test assistant.", "Respond with exactly: OK", max_tokens=10)
-            # Test passed — clear killswitch (if active) and reset provider
-            if ks.is_disabled:
-                await ks.enable()
-                logger.info("LLM killswitch re-enabled after config update")
-            reset_provider()
+                reenable_error = f"Unknown provider: {settings.llm_provider}"
+            else:
+                await raw_provider.complete("You are a test assistant.", "Respond with exactly: OK", max_tokens=10)
+                note_llm_success()
+                # Test passed — clear killswitch (if active) and reset provider
+                if ks.status()["disabled"]:
+                    logger.info("LLM killswitch re-enabled after config update")
+                await ks.enable()  # a no-op when nothing failed
+                reset_provider()
         except Exception as exc:
-            reenable_error = str(exc)
-            logger.warning("LLM config test failed after update: %s", exc)
+            # The response gets a plain sentence, and the log the error's type and status.
+            _, reenable_error = classify_llm_error(exc)
+            logger.warning("LLM config test failed after update: %s", llm_error_summary(exc))
 
     # Persist on any change (toggle-only updates included). save_to_db is
     # idempotent; writing the same row twice is harmless.
@@ -170,19 +254,10 @@ async def update_llm_config(
             from agenttel_server.platform.llm.settings_store import get_settings_store
             await get_settings_store().save_to_db()
         except Exception as persist_exc:
-            logger.warning("Failed to persist LLM settings to DB: %s", persist_exc)
+            # Only the type: a database error can quote the value it couldn't encode.
+            logger.warning("Failed to persist LLM settings to DB: %s", type(persist_exc).__name__)
 
-    data = LLMConfig(
-        provider=settings.llm_provider,
-        model=settings.llm_model,
-        base_url=settings.llm_base_url,
-        api_key_set=bool(settings.llm_api_key),
-        fallback_provider=settings.llm_fallback_provider,
-        background_agents_enabled=settings.llm_background_agents_enabled,
-    ).model_dump()
-    data["llm_disabled"] = ks.is_disabled
-    data["llm_disabled_reason"] = ks.reason
-    data["llm_disabled_at"] = ks.disabled_at.isoformat() if ks.disabled_at else None
+    data = _llm_config_data(user)
     if reenable_error:
         data["reenable_error"] = reenable_error
     return {"data": data, "error": None}
@@ -196,14 +271,18 @@ async def update_llm_config(
 @router.post(
     "/llm/test",
     summary="Test LLM connection",
-    description="Send a test prompt to the configured LLM provider and return "
+    description="Platform admin only. Send a test prompt to the configured LLM provider and return "
     "latency, model, and success/failure status.",
     response_model=LLMTestResponse,
 )
-async def test_llm_connection() -> dict:
+async def test_llm_connection(
+    # Sends the install's API key, and a pass turns the LLM back on for everyone.
+    _user: UserResponse = Depends(require_platform_admin),
+) -> dict:
     if not llm_configured():
+        message = "No LLM API key configured"
         return {
-            "data": {"success": False, "error": "No LLM API key configured"},
+            "data": {"success": False, "error": message, "message": message, "reason": None},
             "error": None,
         }
     try:
@@ -213,7 +292,12 @@ async def test_llm_connection() -> dict:
 
         raw_provider = _create_provider(settings.llm_provider)
         if raw_provider is None:
-            raise ValueError(f"Unknown provider: {settings.llm_provider}")
+            message = f"Unknown provider: {settings.llm_provider}"
+            return {
+                "data": {"success": False, "error": message, "message": message, "reason": None,
+                         "provider": settings.llm_provider, "model": settings.llm_model},
+                "error": None,
+            }
 
         start = time.monotonic()
         response = await raw_provider.complete(
@@ -222,13 +306,14 @@ async def test_llm_connection() -> dict:
             max_tokens=10,
         )
         elapsed_ms = round((time.monotonic() - start) * 1000, 1)
+        note_llm_success()
 
-        # If killswitch was active and test passed, re-enable LLM
-        from agenttel_server.platform.llm.killswitch import get_killswitch
-
+        # The test passed: clear the killswitch (also a cooldown probe still in
+        # flight; a no-op when nothing failed) and rebuild the provider if it was off.
         ks = get_killswitch()
-        if ks.is_disabled:
-            await ks.enable()
+        was_disabled = ks.status()["disabled"]
+        await ks.enable()
+        if was_disabled:
             reset_provider()
             logger.info("LLM killswitch re-enabled after successful connection test")
 
@@ -243,10 +328,16 @@ async def test_llm_connection() -> dict:
             "error": None,
         }
     except Exception as exc:
+        # The provider's own text goes nowhere: it can echo the key and request
+        # details, and the UI shows this answer as it is.
+        logger.warning("LLM connection test failed: %s", llm_error_summary(exc))
+        reason, message = classify_llm_error(exc)
         return {
             "data": {
                 "success": False,
-                "error": str(exc),
+                "error": message,  # kept for older clients; the same plain sentence
+                "message": message,
+                "reason": reason,
                 "provider": settings.llm_provider,
                 "model": settings.llm_model,
             },

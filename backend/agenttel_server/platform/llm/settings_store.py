@@ -93,7 +93,7 @@ class LLMSettingsStore:
                 "background_agents_enabled=%s",
                 provider,
                 model or "(default)",
-                base_url or "(default)",
+                "(set)" if base_url else "(default)",  # a gateway can take its key in the path or query
                 fallback_provider or "(none)",
                 background_agents_enabled,
             )

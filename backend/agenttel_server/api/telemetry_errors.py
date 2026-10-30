@@ -4,13 +4,14 @@
     TelemetryQueryLimitError ────────▶ 422 (the query was too expensive; narrow it)
     TelemetryRequestError ───────────▶ 400 (over a limit, or a bad range)
     an ingest body that fails validation ──▶ 400, as OTLP/HTTP requires (not retried);
-                                             FastAPI's 422 on every other route
+                                             FastAPI's 422 on every other route, without
+                                             what was sent
 """
 
 from __future__ import annotations
 
 from fastapi import FastAPI, Request
-from fastapi.exception_handlers import request_validation_exception_handler
+from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 
@@ -44,9 +45,20 @@ async def _bad_request(request: Request, exc: Exception) -> JSONResponse:
     return _error(400, str(exc))
 
 
+def _without_input(error: dict) -> dict:
+    """A validation error without ``input``: half a surrogate pair or NaN there can't be rendered, and it can hold a password."""
+    shown = {key: value for key, value in error.items() if key != "input"}
+    shown["loc"] = [  # a key in the body can be half a surrogate pair too
+        part.encode("utf-8", "replace").decode() if isinstance(part, str) else part for part in error.get("loc", ())
+    ]
+    return shown
+
+
 async def _invalid_body(request: Request, exc: RequestValidationError) -> JSONResponse:
     if not request.url.path.startswith(INGEST_PATH_PREFIXES):
-        return await request_validation_exception_handler(request, exc)
+        return JSONResponse(
+            status_code=422, content={"detail": jsonable_encoder([_without_input(error) for error in exc.errors()])},
+        )
     errors = exc.errors()
     first = errors[0] if errors else {}
     where = ".".join(str(part) for part in first.get("loc", ()))

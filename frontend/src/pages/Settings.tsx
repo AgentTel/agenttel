@@ -138,6 +138,16 @@ function LLMTab() {
 // Notification Channels Section
 // ---------------------------------------------------------------------------
 
+/** The config to show: config_display (secrets masked), or config from an older server. */
+function shownConfig(ch: NotificationChannel): Record<string, unknown> {
+  return ch.config_display ?? ch.config ?? {}
+}
+
+/** Headers and lists come as JSON values; masked secrets are already strings. */
+function configValue(value: unknown): string {
+  return typeof value === 'string' ? value : JSON.stringify(value)
+}
+
 function NotificationChannelsSection() {
   const [channels, setChannels] = useState<NotificationChannel[]>([])
   const [loading, setLoading] = useState(true)
@@ -272,13 +282,13 @@ function NotificationChannelsSection() {
                     )}
                   </div>
                 </div>
-                {/* Show config values */}
-                {Object.keys(ch.config).length > 0 && (
+                {/* Show config values, secrets masked */}
+                {Object.keys(shownConfig(ch)).length > 0 && (
                   <div className="mt-3 ml-5 space-y-1">
-                    {Object.entries(ch.config).map(([key, value]) => (
+                    {Object.entries(shownConfig(ch)).map(([key, value]) => (
                       <div key={key} className="text-xs">
                         <span className="text-surface-500">{key}: </span>
-                        <span className="text-surface-700 font-mono">{value}</span>
+                        <span className="text-surface-700 font-mono">{configValue(value)}</span>
                       </div>
                     ))}
                   </div>
