@@ -1,0 +1,505 @@
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { MemoryRouter, Route, Routes } from 'react-router-dom'
+import { Toaster } from 'sonner'
+import { extensions } from '@extensions'
+import type { ReactNode } from 'react'
+import {
+  api,
+  type AgentInfo,
+  type ApprovalInfo,
+  type AuditEntryInfo,
+  type ErrorBudgetAgentInsights,
+  type ErrorBudgetServiceStatus,
+  type ServiceInfo,
+  type SloAgentInsights,
+  type SloInfo,
+  type SloProposalInfo,
+} from '../../api/client'
+import { WriteAccessProvider } from '@/ui/WriteAccess'
+import { UNDO_MS } from '../../components/decisions/held'
+import { AgentDetail } from '../AgentDetail'
+import { ErrorBudgetAgentDetail } from '../ErrorBudgetAgentDetail'
+import { SloAgentDetail } from '../SloAgentDetail'
+
+const NOW = new Date().toISOString()
+
+function agent(over: Partial<AgentInfo>): AgentInfo {
+  return {
+    id: 'slo-agent',
+    name: 'SLO Agent',
+    description: 'From the API',
+    status: 'running',
+    config: { loop_interval_seconds: 30, policy: 'require-approval', enabled: true, params: {} },
+    last_run: NOW,
+    last_heartbeat: null,
+    actions_today: 0,
+    execution_summary: null,
+    recent_actions: [],
+    ...over,
+  }
+}
+
+const AGENTS = [
+  agent({}),
+  agent({ id: 'error-budget-agent', name: 'Error Budget Agent' }),
+  agent({ id: 'plain-agent', name: 'Plain Agent', description: 'Does one thing' }),
+]
+
+function slo(over: Partial<SloInfo>): SloInfo {
+  return {
+    id: 'slo-1',
+    name: 'checkout-availability',
+    service_name: 'checkout',
+    operation_name: 'POST /checkout',
+    slo_type: 'availability',
+    target: 0.9789,
+    window_days: 30,
+    burn_rate: 0.197,
+    budget_remaining: 0.7614,
+    budget_status: 'healthy',
+    budget_exhaustion_hours: 2782.7,
+    budget_covered_from: null,
+    ...over,
+  }
+}
+
+const SLOS = [slo({}), slo({ id: 'slo-2', operation_name: 'GET /never', target: 0.99, budget_status: 'no_data', budget_remaining: null, burn_rate: null, budget_exhaustion_hours: null })]
+
+function budget(over: Partial<ErrorBudgetServiceStatus>): ErrorBudgetServiceStatus {
+  return { service: 'checkout', slo_count: 2, min_budget_remaining: 76.14, avg_budget_remaining: 76.14, max_burn_rate: 0.197, zone: 'green', is_frozen: false, ...over }
+}
+
+function ebInsights(over: Partial<ErrorBudgetAgentInsights> = {}): ErrorBudgetAgentInsights {
+  return {
+    agent: AGENTS[1]!,
+    summary: { total_services: 1, zone_counts: {}, frozen_services: 0, services_at_risk: 0, total_actions: 0 },
+    service_budgets: [budget({})],
+    warming_up_services: [],
+    recent_actions: [],
+    budget_snapshots: [],
+    burn_rate_trends: {},
+    freeze_history: {},
+    deploy_correlations: [],
+    incident_correlations: [],
+    ...over,
+  }
+}
+
+const sloInsights = {
+  agent: AGENTS[0]!,
+  summary: { total_services: 4, total_operations: 9, covered_operations: 1, uncovered_operations: 8, coverage_pct: 11.1, active_slos: 2, pending_proposals: 2, budgets_at_risk: 0 },
+  coverage: [
+    { service_name: 'checkout', tier: 'standard', coverage_pct: 33, operations: [{ name: 'POST /checkout', metrics: {}, slos: { availability: {}, latency: null } }, { name: 'POST /payments', metrics: {}, slos: { availability: null, latency: null } }] },
+  ],
+  proposals: [],
+  budgets: [],
+  benchmarks: { burn_rate_alert_windows: [{ severity: 'page', burn_rate: 14.4, description: 'over 1 hour and 5 minutes' }] },
+  alerts: [],
+  burn_sparklines: {},
+  recommendations: [],
+  incident_correlations: [],
+  latest_report: null,
+  report_history: [],
+} as unknown as SloAgentInsights
+
+const proposal = (over: Partial<SloProposalInfo>): SloProposalInfo => ({
+  id: 'p1', agent_id: 'slo-agent', service_name: 'checkout', operation_name: 'POST /payments', slo_type: 'availability',
+  proposed_target: 0.999, reasoning: '', observed_baseline: 0.9998, headroom_pct: 0, created_at: NOW, status: 'pending', risk: 'roomy', ...over,
+})
+
+const FREEZE: ApprovalInfo = {
+  id: 'ap-1', agent_id: 'error-budget-agent', action_type: 'enforce_deployment_freeze', description: 'Freeze deploys to checkout',
+  reasoning: '', risk_level: 'high', status: 'pending', created_at: NOW, params: { service: 'checkout' },
+}
+
+function entry(over: Partial<AuditEntryInfo>): AuditEntryInfo {
+  return {
+    id: 'a1', agent_id: 'slo-agent', action_type: 'accept_slo_proposal', description: 'Accepted the proposed availability SLO for checkout POST /checkout',
+    action_label: 'Accepted an SLO proposal', service: 'checkout', operation: 'POST /checkout',
+    status: 'executed', timestamp: NOW, actor_kind: 'person', actor_label: 'admin', input_data: { slo_id: 'slo-1' }, ...over,
+  }
+}
+
+function setup({
+  agents = AGENTS,
+  eb = ebInsights(),
+  approvals = [] as ApprovalInfo[],
+  proposals = [
+    proposal({}),
+    proposal({ id: 'p2', slo_type: 'latency', proposed_target: 725, observed_baseline: 659 }),
+    // POST /checkout already has an SLO: its latency proposal covers nothing new
+    proposal({ id: 'p3', operation_name: 'POST /checkout', slo_type: 'latency', proposed_target: 700, observed_baseline: 558 }),
+  ],
+  services = [{ name: 'accounts', tier: 'standard', first_seen: '', last_seen: '', status: 'no_slo', pending_proposals: 4 }] as ServiceInfo[],
+  audit = [] as AuditEntryInfo[],
+  slos = SLOS,
+} = {}) {
+  return {
+    agents: vi.spyOn(api, 'listAgents').mockResolvedValue(agents),
+    eb: vi.spyOn(api, 'getErrorBudgetAgentInsights').mockResolvedValue(eb),
+    slo: vi.spyOn(api, 'getAgentInsights').mockResolvedValue(sloInsights),
+    slos: vi.spyOn(api, 'listSlos').mockResolvedValue(slos),
+    budget: vi.spyOn(api, 'getSlobudget').mockImplementation(async id => ({ slo: SLOS[0]!, budget: { budget_remaining: 0.08, burn_rate: 7, firing_alert: id === 'slo-1' ? FIRING : null, status_since: NOW } })),
+    services: vi.spyOn(api, 'listServices').mockResolvedValue(services),
+    proposals: vi.spyOn(api, 'listProposalsByStatus').mockResolvedValue(proposals),
+    approvals: vi.spyOn(api, 'listApprovals').mockResolvedValue(approvals),
+    audit: vi.spyOn(api, 'listAuditPage').mockResolvedValue({ data: audit, meta: { total: audit.length, limit: 100, offset: 0, has_more: false, next_cursor: null } }),
+    stop: vi.spyOn(api, 'stopAgent').mockResolvedValue({} as never),
+    unfreeze: vi.spyOn(api, 'unfreezeService').mockResolvedValue({ service: 'checkout', frozen: false }),
+    resolve: vi.spyOn(api, 'resolveApproval').mockResolvedValue({ ...FREEZE, status: 'approved', execution_status: 'executed' }),
+  }
+}
+
+function renderAt(path: string, page: ReactNode, role = 'operator') {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(
+    <QueryClientProvider client={qc}>
+      <MemoryRouter initialEntries={[path]}>
+        <WriteAccessProvider readOnlyDemo={false} role={role}>
+          <Routes>
+            <Route path="/agents/:agentId" element={page} />
+          </Routes>
+          <Toaster />
+        </WriteAccessProvider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  )
+}
+
+const answer = () => screen.findByRole('region', { name: "The agent's answer" })
+
+const FIRING = { severity: 'page', long_window_hours: 6, short_window_minutes: 30, threshold: 6, long_burn_rate: 6.2, short_burn_rate: 7 }
+
+/** An override lets deploys through: the opposite of a freeze. */
+const OVERRIDE: ApprovalInfo = { ...FREEZE, id: 'ap-o', action_type: 'override_deployment_freeze', description: 'Override the freeze on checkout' }
+
+afterEach(() => {
+  vi.useRealTimers()
+  vi.restoreAllMocks()
+})
+
+describe('agent pages: the shell', () => {
+  it('has four tabs, with tabs another build registers before Settings, and a blue Decisions count', async () => {
+    setup()
+    renderAt('/agents/slo-agent', <SloAgentDetail />)
+    expect(await screen.findByRole('heading', { level: 1, name: 'SLO Agent' })).toBeInTheDocument()
+    await waitFor(() => expect(screen.getByRole('tab', { name: /Decisions/ })).toHaveTextContent('3'))
+    expect(screen.getAllByRole('tab').map(t => t.textContent?.replace(/\d+$/, ''))).toEqual([
+      'Overview',
+      'Decisions',
+      'Activity',
+      ...extensions.agentDetailTabs.map(t => t.label),
+      'Settings',
+    ])
+    expect(within(screen.getByRole('tab', { name: /Decisions/ })).getByText('3')).toHaveClass('bg-accent-soft', 'text-accent-text')
+  })
+
+  it('says it is running, when it last checked and what it watches', async () => {
+    setup()
+    renderAt('/agents/slo-agent', <SloAgentDetail />)
+    expect(await screen.findByText(/^Running$/)).toBeInTheDocument()
+    expect(screen.getByText(/^last check just now/)).toBeInTheDocument()
+    expect(await screen.findByText('watching 2 SLOs')).toBeInTheDocument()
+  })
+
+  it('greys the last answer while the agent is stopped', async () => {
+    setup({ agents: [agent({ status: 'stopped' }), ...AGENTS.slice(1)] })
+    renderAt('/agents/slo-agent', <SloAgentDetail />)
+    expect(await answer()).toHaveTextContent('Stopped. This is the answer from its last check')
+  })
+
+  it("shows the agent's slice of the decision queue", async () => {
+    setup()
+    renderAt('/agents/slo-agent?tab=decisions', <SloAgentDetail />)
+    expect(await screen.findByRole('article', { name: 'checkout · POST /payments' })).toBeInTheDocument()
+  })
+
+  it('lists what changed by day, for this agent or every agent', async () => {
+    const calls = setup({ audit: [entry({})] })
+    renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
+    const day = await screen.findByRole('region', { name: /^Today · / })
+    expect(day).toHaveTextContent('admin')
+    expect(day).toHaveTextContent('Accepted an SLO proposal')
+    expect(day).toHaveTextContent('checkout · POST /checkout')
+    expect(within(day).getByRole('link', { name: 'Open SLO' })).toHaveAttribute('href', '/slos/slo-1')
+    expect(screen.getByText('1 change in the last 7 days')).toBeInTheDocument()
+    expect(calls.audit).toHaveBeenLastCalledWith(expect.objectContaining({ agent: 'slo-agent', from: 'now-7d' }))
+    await userEvent.click(screen.getByRole('button', { name: 'Every agent' }))
+    await waitFor(() => expect(calls.audit).toHaveBeenLastCalledWith(expect.objectContaining({ agent: undefined })))
+    await userEvent.click(screen.getByRole('button', { name: '30 days' }))
+    await waitFor(() => expect(calls.audit).toHaveBeenLastCalledWith(expect.objectContaining({ from: 'now-30d' })))
+  })
+
+  it('says when nothing changed', async () => {
+    setup()
+    renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
+    expect(await screen.findByText('Nothing changed')).toBeInTheDocument()
+    expect(screen.getByText('No changes in the last 7 days')).toBeInTheDocument()
+  })
+
+  it('says how it decides, and asks before it stops', async () => {
+    const calls = setup()
+    renderAt('/agents/slo-agent?tab=settings', <SloAgentDetail />)
+    expect(await screen.findByText(/^Asks you first/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Change in Agent policies' })).toHaveAttribute('href', '/settings/policies')
+    expect(screen.getByText('Every 30 s')).toBeInTheDocument()
+    expect(await screen.findByText('Page at 14.4×: over 1 hour and 5 minutes')).toBeInTheDocument()
+    // The old config editor, with its ungated Enabled switch, is gone
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument()
+    expect(screen.queryByText('Agent Configuration')).not.toBeInTheDocument()
+    const stop = screen.getByRole('button', { name: 'Stop agent…' })
+    await userEvent.click(stop)
+    const confirm = screen.getByRole('group', { name: 'Stop the SLO Agent?' })
+    // The safe choice has focus; Cancel gives it back to Stop
+    expect(within(confirm).getByRole('button', { name: 'Cancel' })).toHaveFocus()
+    await userEvent.click(within(confirm).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.getByRole('button', { name: 'Stop agent…' })).toHaveFocus())
+    await userEvent.click(screen.getByRole('button', { name: 'Stop agent…' }))
+    expect(calls.stop).not.toHaveBeenCalled()
+    await userEvent.click(within(screen.getByRole('group', { name: 'Stop the SLO Agent?' })).getByRole('button', { name: 'Stop agent' }))
+    await waitFor(() => expect(calls.stop).toHaveBeenCalledWith('slo-agent'))
+  })
+
+  it('pages back through older changes', async () => {
+    const calls = setup({ audit: [entry({})] })
+    calls.audit.mockResolvedValueOnce({ data: [entry({})], meta: { total: 2, limit: 100, offset: 0, has_more: true, next_cursor: 'c2' } })
+    calls.audit.mockResolvedValueOnce({ data: [entry({ id: 'a2', action_label: 'Dismissed an SLO proposal' })], meta: { total: 2, limit: 100, offset: 0, has_more: false, next_cursor: null } })
+    renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
+    await userEvent.click(await screen.findByRole('button', { name: 'Show older changes' }))
+    expect(await screen.findByText('Dismissed an SLO proposal')).toBeInTheDocument()
+    expect(calls.audit).toHaveBeenLastCalledWith(expect.objectContaining({ cursor: 'c2' }))
+    expect(screen.queryByRole('button', { name: 'Show older changes' })).not.toBeInTheDocument()
+  })
+
+  it('explains instead of stopping for a viewer', async () => {
+    const calls = setup()
+    renderAt('/agents/slo-agent?tab=settings', <SloAgentDetail />, 'viewer')
+    await userEvent.click(await screen.findByRole('button', { name: 'Stop agent…' }))
+    expect(screen.getByRole('status')).toHaveTextContent("Stop agent… isn't available. You have view-only access.")
+    expect(screen.queryByRole('group', { name: /Stop the/ })).not.toBeInTheDocument()
+    expect(calls.stop).not.toHaveBeenCalled()
+  })
+})
+
+describe('SLO agent page', () => {
+  it('answers how much is covered, with what waits and the SLOs it watches', async () => {
+    setup()
+    renderAt('/agents/slo-agent', <SloAgentDetail />)
+    const verdict = await answer()
+    expect(verdict).toHaveTextContent('How much is covered?')
+    expect(verdict).toHaveTextContent('1 of 9 operations have an SLO')
+    await waitFor(() => expect(verdict).toHaveTextContent('3 proposals would cover 1 more'))
+    expect(within(verdict).getByRole('list', { name: 'Coverage by service' })).toHaveTextContent('checkout 1 of 2')
+    expect(within(verdict).getByRole('link', { name: 'Review' })).toHaveAttribute('href', '/agents/slo-agent?tab=decisions')
+    const watching = await screen.findByRole('list', { name: 'SLOs' })
+    expect(within(watching).getByRole('link', { name: 'checkout · POST /checkout' })).toHaveAttribute('href', '/slos/slo-1')
+    expect(watching).toHaveTextContent('0.2× burn · last hour')
+    expect(within(watching).getByText('No data')).toBeInTheDocument()
+  })
+})
+
+describe('SLO agent page: alerts and failures', () => {
+  it('shows only the burn alerts firing now, from the SLO API', async () => {
+    const calls = setup({ slos: [slo({ budget_status: 'at_risk', budget_status_reason: 'alert_firing', budget_remaining: 0.08 }), SLOS[1]!] })
+    // The agent's alert memory keeps old alerts: they aren't shown
+    calls.slo.mockResolvedValue({ ...sloInsights, alerts: [{ slo_id: 'old', slo_name: 'old', service: 'checkout', operation: 'GET /old' } as never] })
+    renderAt('/agents/slo-agent', <SloAgentDetail />)
+    const alerts = await screen.findAllByRole('heading', { name: 'Burn alert' })
+    expect(alerts).toHaveLength(1)
+    const card = alerts[0]!.closest('div.rounded-token') as HTMLElement
+    expect(card).toHaveTextContent('checkout · POST /checkout is burning 6.2× over 6 h and 7× over 30 min, with 8.0% of the budget left.')
+    expect(screen.queryByText(/GET \/old/)).not.toBeInTheDocument()
+  })
+
+  it("counts proposals, not an agent's requests, in what would be covered", async () => {
+    setup({ approvals: [{ ...FREEZE, agent_id: 'slo-agent' }] })
+    renderAt('/agents/slo-agent', <SloAgentDetail />)
+    const verdict = await answer()
+    await waitFor(() => expect(verdict).toHaveTextContent('3 proposals would cover 1 more'))
+    expect(verdict).toHaveTextContent('3 proposals waiting for you')
+  })
+
+  it('says it could not load the SLOs, rather than "No SLOs yet"', async () => {
+    const calls = setup()
+    calls.slos.mockRejectedValue(new Error('down'))
+    renderAt('/agents/slo-agent', <SloAgentDetail />)
+    expect(await screen.findByText("Couldn't load the SLOs.")).toBeInTheDocument()
+    expect(screen.queryByText(/No SLOs yet/)).not.toBeInTheDocument()
+  })
+})
+
+describe('Error Budget agent page', () => {
+  it('answers "Can I deploy?" from the agent\'s zone, with the budget and when it runs out', async () => {
+    setup()
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    expect(verdict).toHaveTextContent('Can I deploy?')
+    expect(verdict).toHaveTextContent('Safe to deploy checkout')
+    // The same figure as the budget cell below
+    expect(verdict).toHaveTextContent('76.1% of budget left')
+    expect(verdict).toHaveTextContent("won't run out this window")
+    const rows = await screen.findByRole('list', { name: 'Service budgets' })
+    expect(rows).toHaveTextContent('2 SLOs · budget from POST /checkout availability 97.89%')
+    expect(await screen.findByText(/no SLO · 4 proposals waiting/)).toBeInTheDocument()
+    expect(screen.getByText('No freezes recorded.')).toBeInTheDocument()
+  })
+
+  it('says hold, and records the freeze the agent asked for, with Undo', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    const calls = setup({ eb: ebInsights({ service_budgets: [budget({ zone: 'red', min_budget_remaining: 8.2 })] }), approvals: [FREEZE] })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    expect(verdict).toHaveTextContent('Hold deploys to checkout')
+    expect(verdict).toHaveTextContent('After Not now, it asks again in 6 h if the budget is still low.')
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    await user.click(await within(verdict).findByRole('button', { name: 'Record freeze' }))
+    await act(() => vi.advanceTimersByTimeAsync(UNDO_MS))
+    expect(calls.resolve).toHaveBeenCalledWith('ap-1', true, undefined, { keepalive: true })
+  })
+
+  it('lifts a recorded freeze, at the lift threshold from its params', async () => {
+    const calls = setup({
+      agents: [AGENTS[0]!, agent({ id: 'error-budget-agent', name: 'Error Budget Agent', config: { loop_interval_seconds: 30, policy: 'require-approval', enabled: true, params: { zone_orange_threshold: 0.2 } } })],
+      eb: ebInsights({ service_budgets: [budget({ zone: 'orange', is_frozen: true, min_budget_remaining: 18 })] }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    expect(verdict).toHaveTextContent('Hold deploys to checkout')
+    expect(verdict).toHaveTextContent('It lifts by itself once the budget is back above 25%.')
+    await userEvent.click(within(verdict).getByRole('button', { name: 'Lift freeze' }))
+    await waitFor(() => expect(calls.unfreeze).toHaveBeenCalledWith('checkout'))
+  })
+
+  it('gives no advice while budgets warm up', async () => {
+    setup({ eb: ebInsights({ service_budgets: [], warming_up_services: ['checkout'] }) })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    expect(verdict).toHaveTextContent('Budgets warming up')
+    expect(verdict).not.toHaveTextContent('Safe to deploy')
+  })
+
+  it('says when it could not load the budgets', async () => {
+    const calls = setup()
+    calls.eb.mockRejectedValue(new Error('down'))
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    expect(await screen.findByText("Couldn't load the budgets.")).toBeInTheDocument()
+  })
+})
+
+describe('Error Budget agent page: the verdict, exactly', () => {
+  it('never offers to approve an override as "Record freeze"', async () => {
+    setup({ eb: ebInsights({ service_budgets: [budget({ zone: 'red', is_frozen: true, min_budget_remaining: 6 })] }), approvals: [OVERRIDE] })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    await waitFor(() => expect(within(verdict).getByRole('button', { name: 'Lift freeze' })).toBeInTheDocument())
+    expect(within(verdict).queryByRole('button', { name: 'Record freeze' })).not.toBeInTheDocument()
+  })
+
+  it('refreshes the answer after a freeze decision', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: Date.now() + 86_400_000 })
+    const calls = setup({ eb: ebInsights({ service_budgets: [budget({ zone: 'red', min_budget_remaining: 8 })] }), approvals: [FREEZE] })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const before = calls.eb.mock.calls.length
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    await user.click(await within(await answer()).findByRole('button', { name: 'Not now' }))
+    await act(() => vi.advanceTimersByTimeAsync(UNDO_MS + 100))
+    expect(calls.resolve).toHaveBeenCalledWith('ap-1', false, undefined, { keepalive: true })
+    await waitFor(() => expect(calls.eb.mock.calls.length).toBeGreaterThan(before))
+  })
+
+  it('says a latency budget in p99 terms, and a spent budget as spent', async () => {
+    setup({
+      slos: [slo({ slo_type: 'latency', target: 725, burn_rate: 0.91, budget_exhaustion_hours: null, budget_remaining: 0.5 })],
+      eb: ebInsights({ service_budgets: [budget({ zone: 'yellow', min_budget_remaining: 50 })] }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    expect(verdict).toHaveTextContent('p99 at 0.91× its target · last hour')
+    expect(verdict).not.toHaveTextContent("isn't burning")
+  })
+
+  it('says a spent budget is spent, not that it runs out in a minute', async () => {
+    setup({
+      slos: [slo({ budget_remaining: 0, budget_status: 'breached', budget_status_reason: 'budget_spent', budget_exhaustion_hours: 0 })],
+      eb: ebInsights({ service_budgets: [budget({ zone: 'red', min_budget_remaining: 0 })] }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    expect(verdict).toHaveTextContent('budget spent')
+    expect(verdict).not.toHaveTextContent('runs out')
+  })
+
+  it("leaves a warming SLO out of a service's budget", async () => {
+    setup({
+      slos: [slo({}), slo({ id: 'slo-w', operation_name: 'POST /payments', budget_status: 'warming_up', budget_warming_up: true, budget_remaining: 0.2 })],
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    expect(verdict).toHaveTextContent('76.1% of budget left')
+    const rows = await screen.findByRole('list', { name: 'Service budgets' })
+    expect(rows).toHaveTextContent('budget from POST /checkout')
+  })
+
+  it('names the worst of several services, and counts only those with advice', async () => {
+    setup({
+      eb: ebInsights({
+        service_budgets: [budget({}), budget({ service: 'storefront', zone: 'orange', min_budget_remaining: 18 })],
+        warming_up_services: ['accounts'],
+      }),
+      slos: [slo({}), slo({ id: 'slo-s', service_name: 'storefront', operation_name: 'GET /products', budget_remaining: 0.18, budget_status: 'at_risk' })],
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    expect(verdict).toHaveTextContent('Deploy fixes only to storefront')
+    expect(verdict).toHaveTextContent('1 other service safe')
+    expect(verdict).toHaveTextContent('1 warming up, no advice yet')
+  })
+
+  it('says all services are safe without counting the warming ones', async () => {
+    setup({
+      eb: ebInsights({ service_budgets: [budget({}), budget({ service: 'storefront' })], warming_up_services: ['accounts'] }),
+      slos: [slo({}), slo({ id: 'slo-s', service_name: 'storefront', operation_name: 'GET /products' })],
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    expect(await answer()).toHaveTextContent('Safe to deploy all 2 services')
+  })
+
+  it('says it could not load, rather than showing empty budgets, when the SLOs fail', async () => {
+    const calls = setup()
+    calls.slos.mockRejectedValue(new Error('down'))
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    expect(await screen.findByText("Couldn't load the budgets.")).toBeInTheDocument()
+  })
+
+  it('says it could not load the services with no budget', async () => {
+    const calls = setup()
+    calls.services.mockRejectedValue(new Error('down'))
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    expect(await screen.findByText("Couldn't load which services have no budget yet.")).toBeInTheDocument()
+  })
+
+  it('reads its thresholds from params given as numeric strings, with the sustained-checks rule', async () => {
+    setup({
+      agents: [AGENTS[0]!, agent({ id: 'error-budget-agent', name: 'Error Budget Agent', config: { loop_interval_seconds: 30, policy: 'require-approval', enabled: true, params: { zone_orange_threshold: '0.15', freeze_sustained_cycles: '3' } } })],
+    })
+    renderAt('/agents/error-budget-agent?tab=settings', <ErrorBudgetAgentDetail />)
+    expect(await screen.findByText(/Under 15% for 3 checks in a row it asks you to record a freeze/)).toBeInTheDocument()
+    expect(screen.getByText(/back above 20%/)).toBeInTheDocument()
+  })
+})
+
+describe('an agent without its own page', () => {
+  it('uses the same shell, with whether it works and what waits', async () => {
+    setup()
+    renderAt('/agents/plain-agent', <AgentDetail />)
+    expect(await screen.findByRole('heading', { level: 1, name: 'Plain Agent' })).toBeInTheDocument()
+    expect(screen.getByText('Does one thing')).toBeInTheDocument()
+    const verdict = await answer()
+    expect(verdict).toHaveTextContent('Is it working?')
+    expect(verdict).toHaveTextContent('Running')
+    expect(within(verdict).getByRole('link', { name: 'See what it changed' })).toHaveAttribute('href', '/agents/plain-agent?tab=activity')
+  })
+})

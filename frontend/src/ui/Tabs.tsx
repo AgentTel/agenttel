@@ -14,8 +14,10 @@ export interface TabsProps {
   tabs: TabItem[]
   /** Names the tab list for screen readers: "Service sections". */
   label: string
-  /** The URL parameter that keeps the tab, so a link opens the same tab. The first tab leaves the URL clean. */
+  /** The URL parameter that keeps the tab, so a link opens the same tab. The default tab leaves the URL clean. */
   param?: string
+  /** The tab shown when the URL names none; the first by default. A page can pick it from its state (Home: Decide when something waits). */
+  defaultTab?: string
   /** The panel for the selected tab. */
   children: (active: string) => ReactNode
   className?: string
@@ -25,19 +27,20 @@ export interface TabsProps {
  * Tabs kept in the URL (?tab=slos). Arrow keys, Home and End move between tabs
  * and select them. On a narrow screen the row scrolls sideways instead of wrapping.
  */
-export function Tabs({ tabs, label, param = 'tab', children, className }: TabsProps) {
+export function Tabs({ tabs, label, param = 'tab', defaultTab, children, className }: TabsProps) {
   const [params, setParams] = useSearchParams()
   const base = useId()
   const refs = useRef<(HTMLButtonElement | null)[]>([])
 
   const requested = params.get(param)
-  const active = tabs.some(t => t.id === requested) ? requested! : tabs[0]?.id
+  const fallback = tabs.some(t => t.id === defaultTab) ? defaultTab : tabs[0]?.id
+  const active = tabs.some(t => t.id === requested) ? requested! : fallback
 
   const select = (index: number) => {
     const tab = tabs[index]
     if (!tab) return
     setParams(p => {
-      if (index === 0) p.delete(param)
+      if (tab.id === fallback) p.delete(param)
       else p.set(param, tab.id)
       return p
     })

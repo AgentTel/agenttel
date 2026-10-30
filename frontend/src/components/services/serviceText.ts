@@ -1,0 +1,123 @@
+import type { ServiceInfo, SloInfo } from '@/api/client'
+import { formatBudgetLeft, formatHours, formatMs, formatPercent, formatRate, formatWhen } from '@/lib/format'
+import { STATUS_LABEL, STATUS_RANK } from '@/ui'
+import { statusOf } from '../slo/sloColumns'
+import { sloKind, sloTargetText, sloTitle } from '../slo/sloText'
+
+/**
+ * The words on the service page (mock 5): one sentence that answers "is it OK, and if
+ * not, where", from the service summary and its SLOs as the API serves them.
+ */
+
+/** The health scorer's parts, in the order the breakdown lists them. */
+export const HEALTH_PARTS: { key: string; label: string }[] = [
+  { key: 'error_rate', label: 'Error rate' },
+  { key: 'latency', label: 'Latency' },
+  { key: 'throughput', label: 'Throughput' },
+  { key: 'slo_compliance', label: 'SLOs' },
+  { key: 'dependency_health', label: 'Dependencies' },
+]
+
+export function healthBreakdown(components: ServiceInfo['health_components']): { label: string; weight: number; score: number }[] {
+  if (!components) return []
+  const known = HEALTH_PARTS.filter(p => components[p.key]).map(p => ({ label: p.label, ...components[p.key]! }))
+  const other = Object.entries(components)
+    .filter(([key]) => !HEALTH_PARTS.some(p => p.key === key))
+    .map(([key, v]) => ({ label: key.replace(/_/g, ' '), ...v }))
+  return [...known, ...other]
+}
+
+/** The SLO that sets the service's status: the worst, then the one with the least budget left. */
+export function worstSlo(slos: SloInfo[]): SloInfo | null {
+  let worst: SloInfo | null = null
+  for (const slo of slos) {
+    if (!worst) worst = slo
+    else {
+      const d = STATUS_RANK[statusOf(slo)] - STATUS_RANK[statusOf(worst)]
+      if (d > 0 || (d === 0 && (slo.budget_remaining ?? 1) < (worst.budget_remaining ?? 1))) worst = slo
+    }
+  }
+  return worst
+}
+
+/** "the last 1 hour" from the top bar's label, for a sentence. */
+export function windowPhrase(rangeLabel: string): string {
+  return rangeLabel.startsWith('Last') ? `the ${rangeLabel.replace(/^Last/, 'last')}` : rangeLabel
+}
+
+/** How many SLOs the service has, from its summary: served even while the SLO list loads. */
+export function sloCount(service: Pick<ServiceInfo, 'slo_counts'>): number {
+  return Object.values(service.slo_counts ?? {}).reduce<number>((n, c) => n + (c ?? 0), 0)
+}
+
+/**
+ * The sentence under a service's status. `slos` is null while the SLO list loads or
+ * after it failed: the sentence then rests on the summary's own counts, never on an
+ * empty list (which would read "No SLO yet" beside a Breached pill).
+ */
+export function serviceVerdict(
+  service: ServiceInfo,
+  slos: SloInfo[] | null,
+  pendingProposals: number | null,
+  rangeLabel: string,
+  now: Date = new Date(),
+): string {
+  const window = windowPhrase(rangeLabel)
+  const status = service.status ?? 'no_data'
+  const traffic = `it served ${formatRate(service.requests_per_second)} with ${formatPercent(service.error_rate)} errors and a p99 of ${formatMs(service.p99_ms)}`
+
+  const count = slos ? slos.length : sloCount(service)
+
+  if (service.requests_per_second === 0) {
+    const last = service.last_seen ? ` Its last span arrived ${formatWhen(service.last_seen, now)}.` : ''
+    const idle = count ? ' Its SLOs measure nothing while it is idle, so they can\'t alert.' : ''
+    return `No requests in ${window}.${last}${idle}`
+  }
+  if (status === 'no_slo' || count === 0) {
+    const proposals = pendingProposals
+      ? ` The SLO agent has ${pendingProposals} ${pendingProposals === 1 ? 'proposal' : 'proposals'} for it waiting in Decisions.`
+      : ''
+    return `No SLO yet, so nothing here can be at risk. Over ${window} ${traffic}.${proposals}`
+  }
+  if (!slos) {
+    const counts = service.slo_counts ?? {}
+    const parts = (['breached', 'at_risk', 'warming_up', 'healthy', 'no_data'] as const)
+      .filter(k => counts[k])
+      .map(k => `${counts[k]} ${STATUS_LABEL[k].toLowerCase()}`)
+    return `Its ${count === 1 ? 'SLO' : `${count} SLOs`}: ${parts.join(' · ')}. Over ${window} ${traffic}.`
+  }
+
+  const worst = worstSlo(slos)!
+  const title = sloTitle(worst)
+  const latency = sloKind(worst) === 'latency'
+  switch (statusOf(worst)) {
+    case 'breached':
+      return latency
+        ? `${title} is breached: the last hour's p99 is far over its ${sloTargetText(worst)} target.`
+        : `${title} is breached: its error budget for the ${worst.window_days}-day window is spent.`
+    case 'at_risk': {
+      if (latency) return `${title} is at risk: the last hour's p99 is over its ${sloTargetText(worst)} target.`
+      const runsOut = worst.budget_exhaustion_hours != null ? `, and at this rate it runs out in ${formatHours(worst.budget_exhaustion_hours)}` : ''
+      return `${title} is at risk: ${formatBudgetLeft(worst.budget_remaining)} of its budget is left${runsOut}.`
+    }
+    case 'warming_up':
+      return `${service.name}'s SLOs are warming up: they are measured, but raise no warnings until they have 24 hours of history. Over ${window} ${traffic}.`
+    case 'healthy':
+      if (slos.length === 1) {
+        return latency
+          ? `Its one SLO is on target: ${title} is within ${sloTargetText(worst)}.`
+          : `Its one SLO is on target: ${title} has ${formatBudgetLeft(worst.budget_remaining)} of its budget left.`
+      }
+      {
+        const onTarget = slos.filter(s => statusOf(s) === 'healthy').length
+        const quiet = slos.length - onTarget
+        if (!quiet) return `All ${slos.length} of its SLOs are on target. Over ${window} ${traffic}.`
+        return (
+          `${onTarget} of its ${slos.length} SLOs ${onTarget === 1 ? 'is' : 'are'} on target; ` +
+          `${quiet} saw no requests in ${quiet === 1 ? 'its window' : 'their windows'}. Over ${window} ${traffic}.`
+        )
+      }
+    case 'no_data':
+      return `Its SLOs saw no requests in their windows, so they can't alert. Over ${window} ${traffic}.`
+  }
+}

@@ -7,7 +7,12 @@ import { snippetText, type SnippetPart } from '@/lib/otlp-snippets'
  * the key, the service name) are highlighted; long lines scroll inside the box,
  * never the page.
  */
-export function Snippet({ parts, label }: { parts: SnippetPart[]; label: string }) {
+export function Snippet({ parts, label, copyText }: {
+  parts: SnippetPart[]
+  label: string
+  /** What Copy copies, when the snippet shows something else (a masked key). */
+  copyText?: string
+}) {
   return (
     <div className="relative">
       <pre
@@ -37,7 +42,7 @@ export function Snippet({ parts, label }: { parts: SnippetPart[]; label: string 
         size="sm"
         className="absolute right-1.5 top-1.5"
         aria-label={`Copy the ${label}`}
-        onClick={() => void copyWithToast(snippetText(parts), label)}
+        onClick={() => void copyWithToast(copyText ?? snippetText(parts), label)}
       >
         Copy
       </Button>

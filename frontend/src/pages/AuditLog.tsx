@@ -3,6 +3,7 @@ import { useSearchParams } from 'react-router-dom'
 import type { AuditActorKind, AuditEntryInfo } from '../api/client'
 import { useAuditLog } from '../hooks/useAudit'
 import { formatCount, formatWhen } from '../lib/format'
+import { spanLabel } from './report/words'
 import { cn } from '../lib/utils'
 import { Button, DataTable, EmptyState, FilterChips, Pill, Tag } from '../ui'
 
@@ -102,17 +103,22 @@ const COLUMNS = [
 /**
  * Settings → Audit log (mock 6): what the agents and people did, newest first,
  * read-only. Routine bookkeeping (hourly reports, proposal re-checks) is hidden
- * unless asked for. The filters live in the URL: ?actor=agent&routine=1.
+ * unless asked for. The filters live in the URL: ?actor=agent&routine=1, and a range
+ * (?from=…&to=…, as the Report links here) narrows the log to it.
  */
 export function AuditLog() {
   const [params, setParams] = useSearchParams()
   const actorParam = params.get('actor')
   const actor: ActorFilter = actorParam === 'agent' || actorParam === 'person' ? actorParam : 'all'
   const includeRoutine = params.get('routine') === '1'
+  const from = params.get('from') ?? undefined
+  const to = params.get('to') ?? undefined
 
   const log = useAuditLog({
     actor: actor === 'all' ? undefined : actor,
     include_routine: includeRoutine || undefined,
+    from,
+    to,
     limit: PAGE_SIZE,
   })
   const entries = log.data?.pages.flatMap(p => p.data) ?? []
@@ -127,11 +133,23 @@ export function AuditLog() {
     }, { replace: true })
   }
 
-  const filtered = actor !== 'all' || includeRoutine
+  const filtered = actor !== 'all' || includeRoutine || !!from
+  const clearRange = () => setParams(prev => {
+    const next = new URLSearchParams(prev)
+    next.delete('from')
+    next.delete('to')
+    return next
+  }, { replace: true })
 
   return (
     <div className="space-y-3">
       <p className="text-[13px] text-text-2">Everything the agents and people did, newest first. Read-only.</p>
+      {from && (
+        <p className="text-xs text-text-2">
+          In the range {to ? spanLabel(from, to) : `since ${spanLabel(from, new Date().toISOString())}`} (UTC) ·{' '}
+          <button type="button" onClick={clearRange} className="text-accent-text hover:underline">Show all entries</button>
+        </p>
+      )}
 
       <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
         <FilterChips
