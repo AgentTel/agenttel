@@ -173,6 +173,10 @@ class MemoryTelemetryStore(TelemetryStore):
             histogram.add(cell.latency, span.duration_ms, span.sample_weight)
         return assemble_window(plan, keys, cells, with_p50=with_p50)
 
+    async def sli_window_start(self, start: datetime, end: datetime) -> datetime:
+        self._check()
+        return plan_window(start, end, now=self._now(), horizon=self._horizon).start
+
     async def history_start(self, tenant_id: str) -> datetime | None:
         self._check()
         ends = (to_utc(s.end_time) for s in self._spans.get(tenant_id, []))

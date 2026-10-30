@@ -64,9 +64,19 @@ def error_ratio(counts: SliCounts) -> float | None:
 def burn_rate(counts: SliCounts, target: float) -> float | None:
     """How fast the budget burns: 1.0 spends exactly the budget over the SLO window."""
     ratio = error_ratio(counts)
-    if ratio is None or target >= 1.0:
+    if ratio is None or not 0.0 < target < 1.0:  # a target out of range allows no ratio
         return None
     return ratio / (1.0 - target)
+
+
+def burn_or_none(value: object) -> float | None:
+    """A burn rate read from a dict or action params: None stays None, no rate is not zero."""
+    return None if value is None else float(value)  # type: ignore[arg-type]
+
+
+def burn_words(rate: float | None, digits: int = 1) -> str:
+    """A burn rate for a sentence: a quiet hour is said in words, never "0.0x" or "Nonex"."""
+    return "no requests in the last hour" if rate is None else f"{rate:.{digits}f}x"
 
 
 def budget_remaining(slo_window: SliCounts, target: float) -> float | None:
@@ -111,6 +121,15 @@ def alert_windows(table: Iterable[Mapping[str, object]]) -> list[BurnAlertWindow
         )
         for row in table
     ]
+
+
+def shown_burn(rate: float | None, threshold: float) -> float | None:
+    """A row's rate as displayed, to 4 places. One just under the threshold stays under it:
+    a rate that reads as at the threshold always fires, and one that fires always reads so."""
+    if rate is None:
+        return None
+    shown = round(rate, 4)
+    return round(threshold - 0.0001, 4) if rate < threshold <= shown else shown
 
 
 def needed_windows(windows: Iterable[BurnAlertWindow]) -> set[timedelta]:

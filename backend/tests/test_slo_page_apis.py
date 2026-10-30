@@ -317,7 +317,10 @@ async def test_the_series_defaults_to_the_last_hour(client, memory_telemetry_sto
     data = (await client.get(f"/api/slos/{slo.id}/series")).json()["data"]
 
     assert data["step_seconds"] == 60
-    assert datetime.fromisoformat(data["to"]) - datetime.fromisoformat(data["from"]) == HOUR
+    # What was counted: from the start of the first minute, so up to a minute more than the hour.
+    counted = datetime.fromisoformat(data["to"]) - datetime.fromisoformat(data["from"])
+    assert HOUR <= counted < HOUR + timedelta(minutes=1)
+    assert datetime.fromisoformat(data["from"]) == datetime.fromisoformat(data["buckets"][0]["start"])
     assert all(b["sli"] is None and b["burn_rate"] is None for b in data["buckets"])
 
 
@@ -582,10 +585,10 @@ async def test_touching_hours_merge_with_the_mean_of_their_sli(client, memory_te
     assert data["segments"][0]["avg_sli"] == 0.97
 
 
-async def test_a_range_clips_its_first_and_last_slices(client, memory_telemetry_store):
+async def test_an_old_range_counts_whole_hours_and_says_so(client, memory_telemetry_store):
     slo = await _slo()
     hour = _this_hour()
-    # Two hours of traffic; the range covers the last 30 minutes of one and first 30 of the next.
+    # Two hours of traffic; the range asks for the last 30 minutes of one and first 30 of the next.
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, at=hour - timedelta(days=8, minutes=50))
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, at=hour - timedelta(days=8) + timedelta(minutes=10))
     start, end = hour - timedelta(days=8, minutes=30), hour - timedelta(days=8) + timedelta(minutes=30)
@@ -594,7 +597,10 @@ async def test_a_range_clips_its_first_and_last_slices(client, memory_telemetry_
         "from": start.isoformat(), "to": end.isoformat(),
     })).json()["data"]
 
-    assert [(datetime.fromisoformat(s["start"]), datetime.fromisoformat(s["end"])) for s in data["segments"]] == [(start, end)]
+    # An old range has only whole hours: both come back, as period_start and period_end say.
+    counted = (hour - timedelta(days=8, hours=1), hour - timedelta(days=8) + HOUR)
+    assert (datetime.fromisoformat(data["period_start"]), datetime.fromisoformat(data["period_end"])) == counted
+    assert [(datetime.fromisoformat(s["start"]), datetime.fromisoformat(s["end"])) for s in data["segments"]] == [counted]
     assert data["summary"]["healthy_pct"] == 100.0
 
 

@@ -46,7 +46,12 @@ from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.charts import budget_history, chart_series, chart_step
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.proposals import headroom_pct, met_pct, proposal_risk
-from agenttel_server.platform.slo.reads import baseline_histories, burn_series, sli_points
+from agenttel_server.platform.slo.reads import (
+    baseline_histories,
+    burn_series,
+    sli_points,
+    slo_window,
+)
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
     TelemetryStoreUnavailableError,
@@ -59,7 +64,7 @@ logger = logging.getLogger(__name__)
 
 def _no_data_budget(slo: SloDefinition) -> SloBudget:
     """A "No data" budget: not measured yet, never a made-up full budget."""
-    return SloBudget(slo_id=slo.id, budget_remaining=1.0, burn_rate=0.0, has_data=False)
+    return SloBudget(slo_id=slo.id, budget_remaining=1.0, burn_rate=None, has_data=False)
 
 
 async def _measure_and_save(slo: SloDefinition) -> SloBudget:
@@ -78,8 +83,8 @@ async def _measure_and_save(slo: SloDefinition) -> SloBudget:
 
 
 async def _first_budget(slo: SloDefinition) -> None:
-    """The first budget of an SLO an accept just created. The accept is committed by
-    now, so nothing here fails the request: if measuring fails for any reason the
+    """The first budget of an SLO just created (POST, or an accept). The SLO is committed
+    by now, so nothing here fails the request: if measuring fails for any reason the
     budget is saved as "No data", and if saving fails too it is only logged. The SLO
     agent's next run measures it either way."""
     try:
@@ -231,13 +236,22 @@ async def list_slos(
     return body
 
 
+# The windows an SLO can have (POST and PATCH /api/slos, composites).
+VALID_WINDOW_DAYS = (7, 28, 30, 90)
+
+
+def _check_window(window_days: int) -> None:
+    if window_days not in VALID_WINDOW_DAYS:
+        raise HTTPException(status_code=422, detail="window_days must be one of: 7, 28, 30, 90")
+
+
 class CreateSloRequest(BaseModel):
     """Request body for POST /api/slos.
 
     `id` is intentionally absent — the server always assigns a ULID so all
     SLO ids share one format with the agent-accept path. See issue #61.
     Other fields mirror SloDefinition; created_at/updated_at/created_by are
-    server-managed.
+    server-managed. The target and window are checked in the route (else 422).
     """
     name: str
     service_name: str
@@ -251,15 +265,20 @@ class CreateSloRequest(BaseModel):
     "",
     response_model=SloDetailEnvelope,
     summary="Create an SLO",
-    description="Create a new SLO definition for a service or operation. "
+    description="Create a new SLO definition for a service or operation and measure its budget. "
+    "`target` is a fraction strictly between 0 and 1 for availability, milliseconds above 0 for "
+    "latency; `window_days` is 7, 28, 30 or 90 (else 422). "
     "The server assigns a ULID; any client-supplied `id` is ignored so all "
     "SLO ids share one format (#61). `created_by` is set to the authenticated "
-    "user (#62), not whatever the client sent.",
+    "user (#62), not whatever the client sent. If measuring fails the budget starts as "
+    "\"No data\" and the SLO agent's next run measures it.",
 )
 async def create_slo(
     body: CreateSloRequest,
     user: UserResponse = Depends(get_current_user),
 ) -> dict:
+    _check_target(body.slo_type, body.target)
+    _check_window(body.window_days)
     slo = SloDefinition(
         id=str(ULID()),
         name=body.name,
@@ -271,6 +290,7 @@ async def create_slo(
         created_by=user.username,
     )
     await storage.save_slo(slo)
+    await _first_budget(slo)
     return {"data": slo.model_dump(), "error": None}
 
 
@@ -671,12 +691,16 @@ async def list_proposals(
     "window; the last hour by default, `to` alone gives the hour before it; [from, to) in UTC, at "
     "most 90 days, else 422). Steps: 1h is 1m, 6h is 5m, 24h is 15m, 7d is 1h, 30d is 6h, 90d is "
     "1d; any other range gets the finest of those keeping it to about 400 buckets, and a range "
-    "starting over 7 days ago has whole hours: `step_seconds` is the step used. Every bucket is "
-    "there, oldest first, aligned to the step: the first starts at or before `from`, the last is "
-    "still filling up when `to` is now. A bucket with no requests has null sli, burn_rate and "
-    "p99_ms. `sli` is availability, null for a latency SLO, whose burn_rate is p99 over target. "
-    "Correction windows stay in: this is what the service did. One telemetry read. 503 when the "
-    "telemetry store can't answer.",
+    "starting over 7 days ago has whole hours: `step_seconds` is the step used. The response's "
+    "`from` and `to` are what was counted, which can be wider than asked: `from` is the first "
+    "bucket's start, `to` the asked end rounded up to the store's resolution (a minute, or an "
+    "hour for a range starting over 7 days ago), never past now. Every bucket is there, oldest "
+    "first; the last is still filling up when `to` is now. A bucket with no requests has null "
+    "sli, burn_rate and p99_ms. `covered_from` is set when the store's retention starts inside "
+    "the range: buckets before it are deleted history, not hours without requests. `sli` is "
+    "availability, null for a latency SLO, whose burn_rate is p99 over target. Correction windows "
+    "stay in: this is what the service did. One telemetry read. 503 when the telemetry store "
+    "can't answer.",
     responses={503: {"description": "Telemetry store unavailable"}},
 )
 async def get_slo_series(slo_id: str, time_range: TimeRange = Depends(requested_range)) -> dict:
@@ -698,16 +722,29 @@ async def get_slo_series(slo_id: str, time_range: TimeRange = Depends(requested_
     "last point as of now with the same reads and rule as GET /api/slos/{id}/budget. Steps are "
     "the series' (7d is 1h, 30d is 6h, 90d is 1d); `step_seconds` is the step used. Each point "
     "is the rolling window ending at it, against the SLO's current target, correction windows "
-    "removed; a latency point is the hour before it, p99 against the target. A point whose "
-    "window had no requests is null (\"No data\"), never a full budget. Points read the "
-    "telemetry whenever the SLO was created, as the budget does. 503 when the telemetry store "
-    "can't answer.",
-    responses={503: {"description": "Telemetry store unavailable"}},
+    "removed. A latency point is the worst hour of the step ending at it, p99 against the "
+    "target, so a breach anywhere in a step shows; one more point, just before the last, covers "
+    "the whole hours after the last step boundary. A point whose window had no requests is null "
+    "(\"No data\"), never a full budget. `covered_from` is set when the store holds less than "
+    "some point needs: a past point whose window starts before it is null too. The last point "
+    "keeps GET /budget's figure over what's held, and when today's window is cut short "
+    "`covered_from` is that budget's own. Points read the telemetry whenever the SLO was created, "
+    "as the budget does. 422 for a saved SLO whose window_days can't be read (PATCH can repair "
+    "it). 503 when the telemetry store can't answer.",
+    responses={
+        422: {"description": "The SLO's saved window_days can't be read"},
+        503: {"description": "Telemetry store unavailable"},
+    },
 )
 async def get_slo_budget_history(slo_id: str) -> dict:
     slo = await storage.get_slo(slo_id)
     if slo is None:
         raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+    if slo_window(slo) is None:
+        raise HTTPException(
+            status_code=422,
+            detail=f"This SLO's window_days ({slo.window_days}) can't be read: set one of 7, 28, 30, 90 with PATCH",
+        )
     try:
         history = await budget_history(get_tenant_id(), slo, datetime.now(timezone.utc))
     except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
@@ -728,8 +765,12 @@ DEFAULT_PERIOD = "30d"
     description="Return status segments and summary for an SLO over a period (7d, 28d, 30d or "
     "90d; 30d by default) or a range (from/to or window, at most 90 days; `to` alone gives the 7 "
     "days before it; a bad range is a 422, and asking for both a period and a range too). Slices are "
-    "hourly, or the series' step for a range under 7 days, merged while the status holds, and "
-    "clipped to the range. Time without requests is in no segment and counts as no data.",
+    "hourly, or the series' step for a range under 7 days, merged while the status holds. "
+    "`period_start` and `period_end` are what was counted, rounded out as /series rounds `from` "
+    "and `to`: a range starting over 7 days ago counts whole hours at both ends, never past now. "
+    "A merged availability segment's `avg_sli` is good requests over all its requests; a merged "
+    "latency segment's is the mean of its slices' p99. Time without requests is in no segment "
+    "and counts as no data.",
 )
 async def get_status_history(
     slo_id: str,
@@ -762,7 +803,7 @@ async def get_status_history(
 
     # SLI from the telemetry store; slices without requests count as no data.
     try:
-        sli_data, step = await sli_points(get_tenant_id(), slo, start, end, step)
+        sli_data, step, (start, end) = await sli_points(get_tenant_id(), slo, start, end, step, now)
     except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
         raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
 
@@ -795,18 +836,20 @@ async def patch_slo_target(
         if body.target <= 0:
             raise HTTPException(status_code=422, detail="Latency target must be positive")
 
-    if body.window_days is not None and body.window_days not in (7, 28, 30, 90):
-        raise HTTPException(status_code=422, detail="window_days must be one of: 7, 28, 30, 90")
+    if body.window_days is not None:
+        _check_window(body.window_days)
 
     previous_target = slo.target
     previous_window_days = slo.window_days
 
     # Impact forecast: replay the SLO window's hourly burn against the new target
     now = datetime.now(timezone.utc)
+    # A saved row with an unreadable window has no history to replay: this PATCH may be its repair.
+    window = slo_window(slo)
     try:
         burn_history = (await burn_series(
-            get_tenant_id(), [slo], now - timedelta(days=slo.window_days), now, timedelta(hours=1),
-        ))[slo.id]
+            get_tenant_id(), [slo], now - window, now, timedelta(hours=1),
+        ))[slo.id] if window else []
     except TelemetryStoreUnavailableError:
         burn_history = []
 
@@ -1003,8 +1046,7 @@ async def create_composite_slo(body: CompositeCreateBody) -> dict:
         raise HTTPException(status_code=422, detail=f"Weights must sum to 1.0 (got {weight_sum:.4f})")
 
     # Validate window_days
-    if body.window_days not in (7, 28, 30, 90):
-        raise HTTPException(status_code=422, detail="window_days must be one of: 7, 28, 30, 90")
+    _check_window(body.window_days)
 
     # Validate all child SLOs exist and belong to same service
     services_found: set[str] = set()

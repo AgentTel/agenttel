@@ -89,6 +89,8 @@ export function runsOutText(status: SloStatusCode, budget: Budget | null | undef
   if (!budget) return 'Runs out: nothing to project'
   if (status === 'warming_up') return 'Runs out: too early to say'
   if (status === 'breached' || budget.budget_remaining <= 0) return 'Runs out: already spent'
+  // No requests in the last hour: there is no rate, which isn't the same as a rate that spends nothing.
+  if (budget.burn_rate == null) return 'No requests in the last hour'
   const hours = budget.exhaustion_hours
   if (hours == null) return 'Runs out: not at this rate'
   if (hours > windowDays * 24) return `Runs out: not at this rate (about ${Math.round(hours / 24)} days)`

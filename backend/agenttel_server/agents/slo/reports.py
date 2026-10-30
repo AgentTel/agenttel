@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 
 from agenttel_server.agents.memory import AgentMemory
 from agenttel_server.data.storage import storage
+from agenttel_server.platform.slo.windows import burn_or_none
 
 logger = logging.getLogger(__name__)
 
@@ -24,13 +25,15 @@ async def generate_compliance_report(
     if not budgets:
         return None
 
-    total_slos = len(budgets)
+    # Meeting the target by the last hour's burn; with no requests in that hour an SLO
+    # counts neither way, as one with no data doesn't.
+    measured = [b for b in budgets if b.get("burn_rate") is not None]
+    total_slos = len(measured)
     slos_meeting_target = sum(
-        1 for b in budgets if float(b.get("burn_rate", 0)) <= 1.0
+        1 for b in measured if float(b["burn_rate"]) <= 1.0
     )
-    compliance_pct = round(
-        (slos_meeting_target / total_slos * 100) if total_slos > 0 else 0.0, 1
-    )
+    # None, not 0 %, when no SLO had requests in the last hour: nothing was measured.
+    compliance_pct = round(slos_meeting_target / total_slos * 100, 1) if total_slos > 0 else None
 
     # Per-service breakdown
     services_map: dict[str, list[dict]] = {}
@@ -45,23 +48,20 @@ async def generate_compliance_report(
         for svc_entry in previous_report.get("service_breakdown", []):
             svc_name = svc_entry.get("service", "")
             if svc_name:
-                prev_pct = svc_entry.get("compliance_pct", 0)
-                prev_service_compliance[svc_name] = float(prev_pct)
+                prev_pct = svc_entry.get("compliance_pct")
+                if prev_pct is not None:
+                    prev_service_compliance[svc_name] = float(prev_pct)
 
     service_breakdown: list[dict] = []
     for svc, svc_budgets in sorted(services_map.items()):
-        slo_count = len(svc_budgets)
-        meeting_count = sum(
-            1 for b in svc_budgets if float(b.get("burn_rate", 0)) <= 1.0
-        )
-        burn_rates = [float(b.get("burn_rate", 0)) for b in svc_budgets]
+        burn_rates = [float(b["burn_rate"]) for b in svc_budgets if b.get("burn_rate") is not None]
+        slo_count = len(burn_rates)
+        meeting_count = sum(1 for rate in burn_rates if rate <= 1.0)
         remaining = [float(b.get("budget_remaining", 0)) for b in svc_budgets]
-        svc_compliance = round(
-            (meeting_count / slo_count * 100) if slo_count > 0 else 0.0, 1
-        )
+        svc_compliance = round(meeting_count / slo_count * 100, 1) if slo_count > 0 else None
 
         prev_pct = prev_service_compliance.get(svc)
-        if prev_pct is not None:
+        if prev_pct is not None and svc_compliance is not None:
             trend = (
                 "improving"
                 if svc_compliance > prev_pct
@@ -75,7 +75,7 @@ async def generate_compliance_report(
             "slo_count": slo_count,
             "meeting_count": meeting_count,
             "compliance_pct": svc_compliance,
-            "worst_burn_rate": round(max(burn_rates), 2) if burn_rates else 0.0,
+            "worst_burn_rate": round(max(burn_rates), 2) if burn_rates else None,
             "avg_budget_remaining": round(
                 sum(remaining) / len(remaining), 4
             ) if remaining else 0.0,
@@ -92,7 +92,7 @@ async def generate_compliance_report(
             "slo_name": b.get("slo_name", ""),
             "service": b.get("service", ""),
             "operation": b.get("operation", ""),
-            "burn_rate": float(b.get("burn_rate", 0)),
+            "burn_rate": burn_or_none(b.get("burn_rate")),
             "budget_remaining": float(b.get("budget_remaining", 0)),
         }
         for b in top_risks

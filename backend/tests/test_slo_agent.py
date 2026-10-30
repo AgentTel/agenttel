@@ -26,12 +26,13 @@ async def _seed_service(
     name: str = "payment-service",
     tier: str = "critical",
     operations: list[tuple[str, dict[str, float]]] | None = None,
+    first_seen: datetime | None = None,
 ) -> None:
     """Seed a service with operations and metrics into storage."""
     svc = Service(
         name=name,
         tier=tier,
-        first_seen=datetime.now(timezone.utc),
+        first_seen=first_seen or datetime.now(timezone.utc),
         last_seen=datetime.now(timezone.utc),
     )
     await storage.save_service(svc)
@@ -98,7 +99,7 @@ async def test_observe_empty_storage():
 
 
 async def test_observe_includes_budget_for_existing_slo(memory_telemetry_store):
-    await _seed_service()
+    await _seed_service(first_seen=datetime.now(timezone.utc) - timedelta(days=3))  # past warming up: alerts fire
     await write_traffic(memory_telemetry_store, "payment-service", "POST /api/payments", requests=1000, errors=2)
     slo = SloDefinition(
         id="slo-1",

@@ -68,6 +68,11 @@ def compact_operations(operations: list[dict]) -> str:
     return "\n".join(rows)
 
 
+def _burn_cell(burn: object) -> str:
+    """A burn rate for a TSV cell; "-" without requests in the last hour, never 0."""
+    return "-" if burn is None else f"{float(burn):.4f}"  # type: ignore[arg-type]
+
+
 def compact_services(services: list[dict]) -> str:
     """Convert service summaries to compact TSV for LLM consumption."""
     if not services:
@@ -79,7 +84,7 @@ def compact_services(services: list[dict]) -> str:
             f"{svc.get('service', '')}\t"
             f"{svc.get('zone', 'green')}\t"
             f"{float(svc.get('min_budget_remaining', 1.0)):.4f}\t"
-            f"{float(svc.get('max_burn_rate', 0.0)):.4f}\t"
+            f"{_burn_cell(svc.get('max_burn_rate'))}\t"
             f"{int(svc.get('slo_count', 0))}"
         )
     return "\n".join(rows)

@@ -76,6 +76,7 @@ from agenttel_server.platform.service_summary import record_service_statuses
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.proposals import data_hours, history_start, met_pct, proposal_risk
 from agenttel_server.platform.slo.reads import baseline_histories
+from agenttel_server.platform.slo.windows import burn_or_none
 from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
 
 logger = logging.getLogger(__name__)
@@ -746,15 +747,17 @@ class SloAgent(BaseAgent):
 
         An alert fires when both its long and short window burn at or above
         the threshold (Google SRE workbook, ch. 5); the most severe one per
-        SLO is raised, at most once per long window.
+        SLO is raised, at most once per long window. Nothing fires while a
+        budget warms up, as the API's firing flags say.
         """
         actions: list[AgentAction] = []
         for budget in budgets:
             slo_id = str(budget.get("slo_id", ""))
             triggered = budget.get("burn_alerts") or []
-            if not slo_id or not triggered:
+            if not slo_id or not triggered or budget.get("warming_up"):
                 continue
-            burn_rate = float(budget.get("burn_rate", 0))
+            # The last hour's; None without requests in it, though a longer alert window can still fire.
+            burn_rate = burn_or_none(budget.get("burn_rate"))
 
             alert = triggered[0]  # Highest severity
             dedup_key = f"alert_fired_{slo_id}_{alert['severity']}"
@@ -795,7 +798,6 @@ class SloAgent(BaseAgent):
                         "short_avg_burn_rate": round(float(alert["short_burn_rate"]), 4),
                     },
                     "projected_exhaustion_hours": alert.get("projected_exhaustion_hours"),
-                    "warming_up": bool(budget.get("warming_up", False)),
                 },
             )
             actions.append(action)
@@ -996,8 +998,8 @@ class SloAgent(BaseAgent):
                     action_type="generate_slo_report",
                     description=(
                         f"SLO Compliance Report: "
-                        f"{report['slos_meeting_target']}/{report['total_slos']} "
-                        f"SLOs meeting target ({report['compliance_pct']}%)"
+                        f"{report['slos_meeting_target']}/{report['total_slos']} SLOs meeting target"
+                        + (f" ({report['compliance_pct']}%)" if report["compliance_pct"] is not None else "")
                     ),
                     params={"report": report},
                 )
@@ -1150,8 +1152,7 @@ class SloAgent(BaseAgent):
                 )
 
             # Track SLO breaches for learning
-            # A budget under 24 h of history isn't a breach to learn from (#199)
-            if action.action_type == "burn_rate_alert" and not action.params.get("warming_up"):
+            if action.action_type == "burn_rate_alert":
                 budget_remaining = float(action.params.get("budget_remaining", 1.0))
                 if budget_remaining <= 0:
                     track_slo_breach(
@@ -1160,7 +1161,7 @@ class SloAgent(BaseAgent):
                         breach_details={
                             "service": action.params.get("service", ""),
                             "operation": action.params.get("operation", ""),
-                            "burn_rate": action.params.get("burn_rate", 0),
+                            "burn_rate": burn_or_none(action.params.get("burn_rate")),
                             "budget_remaining": budget_remaining,
                             "slo_created_at": action.params.get("slo_created_at", ""),
                         },

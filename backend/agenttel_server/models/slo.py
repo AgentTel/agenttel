@@ -49,11 +49,13 @@ class SloBudget(BaseModel):
 
     slo_id: str
     budget_remaining: float  # 0.0 to 1.0
-    burn_rate: float  # 1.0 = nominal, >1 = burning fast
+    # The last hour's burn: 1.0 = nominal, >1 = burning fast. None without requests in that
+    # hour (or in the window, has_data False): no rate to report, never a rate of zero.
+    burn_rate: float | None = None
     budget_minutes_remaining: float = 0.0
     computed_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     # False when the SLO window had no requests: then there is no budget to
-    # report (budget_remaining stays 1.0, burn_rate 0.0) and nothing may alert.
+    # report (budget_remaining stays 1.0, burn_rate None) and nothing may alert.
     has_data: bool = True
     # Set when the telemetry store holds less history than the SLO window
     # (shorter retention, or a store started inside the window): the budget
@@ -61,7 +63,7 @@ class SloBudget(BaseModel):
     covered_from: datetime | None = None
     # True while the SLO has under 24 hours of history (from the later of the
     # store's start and the service's first sighting): the budget is measured
-    # and shown, but drives no zone changes, budget warnings or freezes (#199).
+    # and shown, but drives no zone changes, budget warnings, freezes or burn alerts (#199).
     warming_up: bool = False
     # When warming up ends (history start + 24 h), for "warnings start at 14:20 tomorrow".
     warming_up_until: datetime | None = None
@@ -160,7 +162,7 @@ class ChildBudgetEntry(BaseModel):
     slo_id: str
     weight: float
     budget_remaining: float
-    burn_rate: float
+    burn_rate: float | None  # None: no requests in the child's last hour
 
 
 class CompositeBudget(BaseModel):
@@ -211,14 +213,20 @@ class SloSeries(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     slo_id: str
+    # What was counted: the first bucket's start, and the requested end rounded up to the
+    # store's resolution (never past now). Whole hours for a range starting over 7 days ago.
     from_: datetime = Field(alias="from")
     to: datetime
     step_seconds: int
+    # Set when the store's retention starts inside the range: it holds nothing before this
+    # time, so older buckets are deleted history, not hours without requests.
+    covered_from: datetime | None = None
     buckets: list[SloSeriesBucket]
 
 
 class BudgetHistoryPoint(BaseModel):
-    """An SLO's budget as of ``at``; None when its window had no requests ("No data")."""
+    """An SLO's budget as of ``at``; None when its window had no requests ("No data"), or
+    when retention removed part of that window (``SloBudgetHistory.covered_from``)."""
 
     at: datetime
     budget_remaining: float | None
@@ -230,6 +238,10 @@ class SloBudgetHistory(BaseModel):
     slo_id: str
     window_days: int
     step_seconds: int
+    # Set when the store holds less than some point needs. A past point whose window starts
+    # before this is null. The last point still reports GET /budget's figure over what's
+    # held; when today's window is cut short this is that budget's covered_from.
+    covered_from: datetime | None = None
     points: list[BudgetHistoryPoint]
 
 

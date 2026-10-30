@@ -167,7 +167,7 @@ def track_slo_breach(
         "slo_id": slo_id,
         "service": breach_details.get("service", ""),
         "operation": breach_details.get("operation", ""),
-        "burn_rate": breach_details.get("burn_rate", 0),
+        "burn_rate": breach_details.get("burn_rate"),
         "budget_remaining": breach_details.get("budget_remaining", 0),
         "is_early_breach": is_early,
         "timestamp": now.isoformat(),

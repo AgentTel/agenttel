@@ -12,12 +12,14 @@ counts for ``windows.py`` to turn into burn rates and budgets.
            (without_corrections, which the Report's range counts use too)
     burn_series(tenant, slos, start, end, step) ──▶ {slo_id: [{burn_rate, timestamp}]}
     budget_series(tenant, slos, now)            ──▶ hourly burn + rolling budget, last day
-    sli_points(tenant, slo, start, end, step)   ──▶ an SLO's status history, per step
+    sli_points(tenant, slo, start, end, step, now) ──▶ an SLO's status history, per step,
+                                                       and the range the store counted
     baseline_histories(tenant, keys, now)       ──▶ 14 days of hourly readings
 """
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
@@ -33,7 +35,35 @@ from agenttel_server.platform.slo.windows import (
 )
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.base import MAX_KEYS_PER_CALL
-from agenttel_server.platform.telemetry_store.series import floor_to
+from agenttel_server.platform.telemetry_store.series import ceil_to, floor_to
+
+logger = logging.getLogger(__name__)
+
+# The longest SLO window read. POST and PATCH take 7, 28, 30 or 90 days; rows saved before
+# POST checked can hold anything, and an hourly read of a longer one goes over the store's
+# limit (MAX_BUCKETS_PER_KEY hours is 420 days) or isn't a date range at all.
+MAX_WINDOW_DAYS = 400
+
+
+def slo_window(slo: SloDefinition) -> timedelta | None:
+    """The SLO's window, or None for a saved row whose window_days can't be read."""
+    return timedelta(days=slo.window_days) if 0 < slo.window_days <= MAX_WINDOW_DAYS else None
+
+
+def counted_range(series: SliSeries | None, start: datetime, end: datetime, now: datetime) -> tuple[datetime, datetime]:
+    """The range a series read over [start, end) counted: from its first bucket's start, to
+    the end rounded up to the store's resolution (spans count by their floored time), and
+    never past now. A range starting over 7 days ago counts whole hours at both ends."""
+    if series is None or not series.buckets:
+        return start, end
+    return series.buckets[0].start, min(ceil_to(end, series.resolution), max(end, now))
+
+
+async def covered_from(start: datetime, now: datetime) -> datetime | None:
+    """When retention (or the store's own start) begins after ``start``, the oldest time the
+    store still holds; None when it holds everything from ``start`` on."""
+    held = await telemetry_store.sli_window_start(start, now)
+    return held if held > start else None
 
 
 def slo_key(slo: SloDefinition) -> OperationKey:
@@ -108,11 +138,12 @@ async def burn_series(
 
 
 async def sli_points(
-    tenant_id: str, slo: SloDefinition, start: datetime, end: datetime, step: timedelta,
-) -> tuple[list[dict[str, object]], timedelta]:
-    """An SLO's SLI per step, oldest first, for its status history, and the step the store
-    used (it may round up): the error rate for availability, the p99 (as ``sli``) for
-    latency. Steps without requests are left out."""
+    tenant_id: str, slo: SloDefinition, start: datetime, end: datetime, step: timedelta, now: datetime,
+) -> tuple[list[dict[str, object]], timedelta, tuple[datetime, datetime]]:
+    """An SLO's SLI per step, oldest first, for its status history; the step the store used
+    (it may round up) and the range it counted (``counted_range``). Availability has the
+    step's requests and errors with its error rate, latency the p99 (as ``sli``). Steps
+    without requests are left out."""
     series = (await _series(tenant_id, [slo_key(slo)], floor_to(start, step), end, step)).get(slo_key(slo))
     points: list[dict[str, object]] = []
     for b in series.buckets if series else []:
@@ -122,8 +153,10 @@ async def sli_points(
             if b.latency_p99_ms is not None:
                 points.append({"sli": b.latency_p99_ms, "timestamp": b.start.isoformat()})
         else:
-            points.append({"error_rate": b.errors / b.total, "timestamp": b.start.isoformat()})
-    return points, series.step if series else step
+            points.append({
+                "error_rate": b.errors / b.total, "total": b.total, "errors": b.errors, "timestamp": b.start.isoformat(),
+            })
+    return points, series.step if series else step, counted_range(series, start, end, now)
 
 
 async def budget_series(
@@ -145,7 +178,8 @@ async def budget_series(
     first_point = floor_to(now, hour) - (hours - 1) * hour
     by_window: dict[int, list[SloDefinition]] = {}
     for slo in slos:
-        by_window.setdefault(slo.window_days, []).append(slo)
+        if slo_window(slo) is not None:
+            by_window.setdefault(slo.window_days, []).append(slo)
 
     result: dict[str, list[dict[str, object]]] = {slo.id: [] for slo in slos}
     for window_days, group in by_window.items():
@@ -251,8 +285,15 @@ async def read_slos(
     """
     from agenttel_server.platform.storage import storage
 
+    # A saved row whose window can't be read reads as nothing served, and blocks no other SLO.
+    unreadable = [slo for slo in slos if slo_window(slo) is None]
+    readings: dict[str, SloReading] = {}
+    for slo in unreadable:
+        logger.warning("SLO %s has window_days %s, which can't be read: not measured", slo.id, slo.window_days)
+        readings[slo.id] = SloReading(slo_window=Counts(0.0, 0.0), current=Counts(0.0, 0.0))
+    slos = [slo for slo in slos if slo_window(slo) is not None]
     if not slos:
-        return {}
+        return readings
     alert_windows = set(alert_windows)
     keys = [slo_key(slo) for slo in slos]
     windows = alert_windows | {CURRENT} | {timedelta(days=slo.window_days) for slo in slos}
@@ -266,7 +307,6 @@ async def read_slos(
     for correction in corrections:
         by_slo.setdefault(correction.slo_id, []).append(correction)
 
-    readings: dict[str, SloReading] = {}
     for slo in slos:
         key = slo_key(slo)
         window = timedelta(days=slo.window_days)

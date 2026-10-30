@@ -6,7 +6,9 @@
 
     relative ──▶ now, now-<n>m, now-<n>h, now-<n>d
     rules ─────▶ from < to, at most 90 days, to no later than now (a client clock up to
-                 a minute ahead is allowed, and its to is read as now)
+                 a minute off is allowed either way: a to ahead of now is read as now, and
+                 a from exactly 90 days before the client's now still fits)
+    a value too large or too old for a date is a bad range, like any other
 
 The server, not the caller, picks the store's resolution for the range.
 """
@@ -36,6 +38,9 @@ class TimeRangeError(ValueError):
     """A range the API answers with 422."""
 
 
+_OUT_OF_RANGE = "is too far from now to be a time"
+
+
 @dataclass(frozen=True)
 class TimeRange:
     """[start, end) in UTC; ``window`` is the shorthand it was asked with, if any."""
@@ -55,7 +60,12 @@ def parse_time(value: str, now: datetime) -> datetime:
     relative = _RELATIVE.match(text)
     if relative:
         amount, unit = relative.groups()
-        return now if amount is None else now - timedelta(**{_UNITS[unit]: int(amount)})
+        if amount is None:
+            return now
+        try:
+            return now - timedelta(**{_UNITS[unit]: int(amount)})
+        except (OverflowError, ValueError):  # int() refuses a number of thousands of digits
+            raise TimeRangeError(f"{value[:40]!r} {_OUT_OF_RANGE}") from None
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
@@ -64,7 +74,10 @@ def parse_time(value: str, now: datetime) -> datetime:
         ) from None
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=timezone.utc)
-    return parsed.astimezone(timezone.utc)
+    try:
+        return parsed.astimezone(timezone.utc)
+    except OverflowError:  # 0001-01-01 at +14:00 is before the first date there is
+        raise TimeRangeError(f"{value[:40]!r} {_OUT_OF_RANGE}") from None
 
 
 def parse_time_range(
@@ -91,12 +104,15 @@ def parse_time_range(
         return TimeRange(start=now - WINDOWS[default_window], end=now, window=default_window)
 
     end = parse_time(to, now) if to is not None else now
-    start = parse_time(from_, now) if from_ is not None else end - WINDOWS[default_window]
+    try:
+        start = parse_time(from_, now) if from_ is not None else end - WINDOWS[default_window]
+    except OverflowError:  # the default window before a very old to
+        raise TimeRangeError(f"{to!r} {_OUT_OF_RANGE}") from None
     if end > now + CLOCK_SKEW:
         raise TimeRangeError("to is in the future")
     end = min(end, now)
     if start >= end:
         raise TimeRangeError("from must be before to")
-    if end - start > MAX_RANGE:
+    if end - start > MAX_RANGE + CLOCK_SKEW:
         raise TimeRangeError("a range covers at most 90 days")
     return TimeRange(start=start, end=end)

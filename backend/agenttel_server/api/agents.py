@@ -262,7 +262,7 @@ async def _slo_agent_insights(agent: object) -> dict:
                 "slo_id": row["avail_slo_id"],
                 "target": row["avail_target"],
                 "budget_remaining": b.budget_remaining if b else 1.0,
-                "burn_rate": b.burn_rate if b else 0.0,
+                "burn_rate": b.burn_rate if b else None,
             }
 
         lat_slo = None
@@ -272,7 +272,7 @@ async def _slo_agent_insights(agent: object) -> dict:
                 "slo_id": row["lat_slo_id"],
                 "target": row["lat_target"],
                 "budget_remaining": b.budget_remaining if b else 1.0,
-                "burn_rate": b.burn_rate if b else 0.0,
+                "burn_rate": b.burn_rate if b else None,
             }
 
         services_map[svc]["operations"].append({
@@ -330,7 +330,7 @@ async def _slo_agent_insights(agent: object) -> dict:
             "slo_type": slo.slo_type.value,
             "target": slo.target,
             "budget_remaining": budget.budget_remaining if budget else 1.0,
-            "burn_rate": budget.burn_rate if budget else 0.0,
+            "burn_rate": budget.burn_rate if budget else None,
             "budget_minutes_remaining": budget.budget_minutes_remaining if budget else 0.0,
             # No saved budget yet, or nothing served in the window: "No data", not a full budget.
             "has_data": bool(budget and budget.has_data),
@@ -683,7 +683,7 @@ async def generate_report(
             "slo_type": slo.slo_type.value,
             "target": slo.target,
             "budget_remaining": budget.budget_remaining if budget else 1.0,
-            "burn_rate": budget.burn_rate if budget else 0.0,
+            "burn_rate": budget.burn_rate if budget else None,
         })
 
     # Call the standalone report generator (Issue #16)

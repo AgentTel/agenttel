@@ -261,7 +261,10 @@ def compute_status_history(
     """Status segments for an SLO over [period_start, period_end) from its SLI per ``step``.
 
     A segment is clipped to the range. Time without requests is in no segment and counts
-    as no data, so neighbouring segments merge only when nothing lies between them.
+    as no data, so neighbouring segments merge only when nothing lies between them. A
+    merged availability segment's SLI is good requests over all requests in it, so a busy
+    hour weighs more than a quiet one; a merged latency segment's is the mean of its p99s,
+    since a p99 can't be recomputed from them.
     """
     if not sli_data_points:
         segment = StatusSegment(
@@ -276,6 +279,7 @@ def compute_status_history(
         )
 
     segments: list[StatusSegment] = []
+    weights: list[tuple[float, float]] = []
     for dp in sli_data_points:
         try:
             ts = datetime.fromisoformat(str(dp.get("timestamp", "")))
@@ -296,20 +300,25 @@ def compute_status_history(
             status = latency_slice_status(actual, slo.target)
 
         segments.append(StatusSegment(start=start, end=end, status=status, avg_sli=round(actual, 4)))
+        # What the merge below weighs: requests and errors for availability; a latency
+        # slice counts once, for the mean of its p99s.
+        weights.append(
+            (float(dp.get("total", 1.0)), float(dp.get("errors", sli_value)))  # type: ignore[arg-type]
+            if slo.slo_type == SloType.AVAILABILITY else (1.0, actual)
+        )
 
-    # Merge touching same-status segments; a merged segment's SLI is the mean of its slices'.
+    # Merge touching same-status segments; a merged segment's SLI comes from the summed counts.
     merged: list[StatusSegment] = []
-    slices: list[list[float]] = []
-    for seg in segments:
+    summed: list[tuple[float, float]] = []
+    for seg, (total, amount) in zip(segments, weights, strict=True):
         if merged and merged[-1].status == seg.status and merged[-1].end == seg.start:
-            slices[-1].append(seg.avg_sli or 0.0)
-            merged[-1] = StatusSegment(
-                start=merged[-1].start, end=seg.end, status=seg.status,
-                avg_sli=round(sum(slices[-1]) / len(slices[-1]), 4),
-            )
+            total, amount = summed[-1][0] + total, summed[-1][1] + amount
+            summed[-1] = (total, amount)
+            sli = 1.0 - amount / total if slo.slo_type == SloType.AVAILABILITY else amount / total
+            merged[-1] = StatusSegment(start=merged[-1].start, end=seg.end, status=seg.status, avg_sli=round(sli, 4))
         else:
             merged.append(seg)
-            slices.append([seg.avg_sli or 0.0])
+            summed.append((total, amount))
 
     if not merged:
         merged = [StatusSegment(

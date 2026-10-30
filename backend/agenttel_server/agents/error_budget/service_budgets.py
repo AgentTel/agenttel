@@ -36,11 +36,12 @@ class ServiceBudget:
     slo_count: int
     min_budget_remaining: float
     avg_budget_remaining: float
-    max_burn_rate: float
-    avg_burn_rate: float
+    # Over the SLOs with requests in the last hour; None when none had any: no rate, not zero.
+    max_burn_rate: float | None
+    avg_burn_rate: float | None
     # The SLO with the least budget left: it sets the zone and the forecast.
     tightest_slo_id: str
-    tightest_burn_rate: float
+    tightest_burn_rate: float | None
     window_days: int
     target: float
     # The latest covered_from of its SLOs: the shortest history any of them has.
@@ -60,15 +61,16 @@ def summarize(
     result: dict[str, ServiceBudget] = {}
     for service, pairs in by_service.items():
         tightest_slo, tightest = min(pairs, key=lambda p: p[1].budget_remaining)
+        burns = [b.burn_rate for _, b in pairs if b.burn_rate is not None]
         result[service] = ServiceBudget(
             service=service,
             slo_count=len(pairs),
             min_budget_remaining=round(tightest.budget_remaining, 4),
             avg_budget_remaining=round(sum(b.budget_remaining for _, b in pairs) / len(pairs), 4),
-            max_burn_rate=round(max(b.burn_rate for _, b in pairs), 4),
-            avg_burn_rate=round(sum(b.burn_rate for _, b in pairs) / len(pairs), 4),
+            max_burn_rate=round(max(burns), 4) if burns else None,
+            avg_burn_rate=round(sum(burns) / len(burns), 4) if burns else None,
             tightest_slo_id=tightest_slo.id,
-            tightest_burn_rate=round(tightest.burn_rate, 4),
+            tightest_burn_rate=round(tightest.burn_rate, 4) if tightest.burn_rate is not None else None,
             window_days=tightest_slo.window_days,
             target=tightest_slo.target,
             covered_from=max((b.covered_from for _, b in pairs if b.covered_from), default=None),

@@ -16,6 +16,7 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.slo import ProposalRisk, SloProposal, SloType
 from agenttel_server.platform.notifications import inbox_severity
+from agenttel_server.platform.slo.windows import burn_or_none, burn_words
 from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
@@ -128,6 +129,10 @@ async def execute_proposal_rechecks(
     return action
 
 
+def _burn_clause(burn_rate: float | None) -> str:
+    return burn_words(None) if burn_rate is None else f"{burn_rate:.1f}x burn rate"
+
+
 async def execute_burn_rate_alert(
     agent_id: str,
     memory: AgentMemory,
@@ -135,12 +140,14 @@ async def execute_burn_rate_alert(
 ) -> AgentAction:
     """Record a burn rate alert with severity-based notification channels."""
     severity = str(action.params.get("severity", "medium"))
+    # The last hour's burn; None without requests in it, though a longer window can still fire.
+    burn_rate = burn_or_none(action.params.get("burn_rate"))
     action.status = "executed"
     action.executed_at = datetime.now(timezone.utc)
     action.result = (
         f"Burn rate alert [{severity.upper()}] fired for SLO "
         f"{action.params.get('slo_name', 'unknown')}: "
-        f"{float(action.params.get('burn_rate', 0)):.1f}x burn rate, "
+        f"{_burn_clause(burn_rate)}, "
         f"{float(action.params.get('budget_remaining', 0)) * 100:.1f}% "
         f"budget remaining"
     )
@@ -169,7 +176,6 @@ async def execute_burn_rate_alert(
     # Severity-based notification channel
     channel = "slack" if severity in ("critical", "high") else "in_app"
     slo_name = action.params.get("slo_name", "unknown")
-    burn_rate = action.params.get("burn_rate", 0)
     budget_remaining = float(action.params.get("budget_remaining", 0)) * 100
     try:
         await notification_service.send(
@@ -177,7 +183,7 @@ async def execute_burn_rate_alert(
             recipient="ops-team",
             subject=f"SLO Budget Alert [{severity.upper()}]: {slo_name}",
             body=(
-                f"SLO '{slo_name}' burn rate is {burn_rate}x. "
+                f"SLO '{slo_name}': {_burn_clause(burn_rate)}. "
                 f"Budget remaining: {budget_remaining:.1f}%. "
                 f"Service: {action.params.get('service', '')}, "
                 f"operation: {action.params.get('operation', '')}."
