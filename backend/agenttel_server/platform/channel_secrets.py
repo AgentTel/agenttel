@@ -784,13 +784,16 @@ def tidy_address(text: str) -> str:
 
 
 def dns_name(name: str) -> str:
-    """A non-ASCII name as DNS reads it, or ``UnicodeError`` when converting it would name another domain.
+    """A non-ASCII name as DNS reads it, or ``UnicodeError`` when it can't be one or converting it would name another domain.
 
     Python's ``idna`` codec is IDNA2003, which maps ß to ss, ς to σ and drops the zero-width
     joiners. ``straße.de`` and ``strasse.de`` are separate domains, with separate owners.
-    A name too long for DNS is refused before anything is converted: IDNA takes seconds on 64 KB.
+    A name too long for DNS is refused before anything is converted, as typed and once normalized:
+    IDNA takes seconds on 64 KB, and a single character can normalize to 18.
     """
-    if len(name) > _MAX_DNS_NAME or _holds_idna_deviation(name):
+    if len(name) > _MAX_DNS_NAME or len(unicodedata.normalize("NFKC", name)) > _MAX_DNS_NAME:
+        raise UnicodeError("this name is too long for DNS")
+    if _holds_idna_deviation(name):
         raise UnicodeError("this name would be converted to another domain")
     return name.encode("idna").decode("ascii")
 

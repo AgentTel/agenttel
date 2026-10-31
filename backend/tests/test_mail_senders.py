@@ -7,6 +7,8 @@
 
 from __future__ import annotations
 
+import encodings.idna
+import json
 import logging
 import sys
 import uuid
@@ -14,15 +16,18 @@ from email import message_from_string
 from email.header import decode_header, make_header
 from email.utils import parseaddr
 from time import perf_counter
+from unittest.mock import MagicMock
 
 import pytest
 
 from agenttel_server.api.digest import DigestSendBody
+from agenttel_server.api.notifications import new_channel_config
 from agenttel_server.data.storage import storage
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.platform import channel_secrets, destinations
 from agenttel_server.platform import notifications as notifications_module
 from agenttel_server.platform.channel_secrets import (
+    ChannelConfigError,
     clean_sender,
     dns_name,
     is_plain_address,
@@ -136,6 +141,44 @@ def test_fifty_recipients_with_long_domains_are_refused_in_no_time():
     with pytest.raises(ValueError, match="plain email address"):
         DigestSendBody(recipients=["a@" + "\ufdfa" * 100000] * 50)
     assert perf_counter() - started < 0.5
+
+
+# Inside the 253 characters DNS allows, and 18 times that once normalized: the worst case for a name that passes a length check on what was typed.
+WORST_DOMAIN = "\ufdfa" * 250
+
+
+@pytest.mark.parametrize("name", [WORST_DOMAIN, ".".join(["\ufdfa" * 62] * 4)], ids=["one label", "four labels"])
+def test_a_name_too_long_once_normalized_is_refused_before_it_is_converted(monkeypatch, name):
+    converted = MagicMock(side_effect=encodings.idna.ToASCII)
+    monkeypatch.setattr(encodings.idna, "ToASCII", converted)
+
+    with pytest.raises(UnicodeError):
+        dns_name(name)
+    assert not is_plain_address(tidy_address(f"a@{name}"))
+    converted.assert_not_called()
+
+
+def test_a_digests_fifty_worst_domains_cost_next_to_nothing():
+    recipients = [f"{i}@{WORST_DOMAIN}" for i in range(50)]
+    started = perf_counter()
+    with pytest.raises(ValueError, match="plain email address"):
+        DigestSendBody(recipients=recipients)
+    assert perf_counter() - started < 0.1
+
+
+def test_a_channels_worst_domains_cost_next_to_nothing():
+    """Just under the 64 KB a config can hold, which counts them as what they are in UTF-8."""
+    to = ",".join(f"{i}@{WORST_DOMAIN}" for i in range(84))
+    assert len(json.dumps({"to": to}, ensure_ascii=False).encode()) < 65536
+    started = perf_counter()
+    with pytest.raises(ChannelConfigError):
+        new_channel_config({"to": to}, "email")
+    assert perf_counter() - started < 0.2
+
+
+@pytest.mark.parametrize(("name", "converted"), [("\ufb01.example", "fi.example"), ("bücher.example", "xn--bcher-kva.example")], ids=repr)
+def test_a_name_that_normalizes_a_little_still_converts(name, converted):
+    assert dns_name(name) == converted
 
 
 def test_a_long_host_is_refused_in_no_time():
