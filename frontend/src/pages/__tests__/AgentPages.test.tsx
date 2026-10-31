@@ -240,6 +240,16 @@ describe('agent pages: the shell', () => {
     expect(screen.getByText('No changes in the last 7 days')).toBeInTheDocument()
   })
 
+  it.each([
+    ['record-only', 'Off: record only'],
+    ['disabled', 'Off: not running'],
+  ] as const)('names the %s policy in its own words', async (policy, words) => {
+    const base = AGENTS[0]!
+    setup({ agents: [{ ...base, config: { ...base.config, policy } }] })
+    renderAt('/agents/slo-agent?tab=settings', <SloAgentDetail />)
+    expect(await screen.findByText(new RegExp(`^${words}`))).toBeInTheDocument()
+  })
+
   it('says how it decides, and asks before it stops', async () => {
     const calls = setup()
     renderAt('/agents/slo-agent?tab=settings', <SloAgentDetail />)

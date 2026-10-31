@@ -3,6 +3,7 @@
     a recipient refused, the others taken ──▶ the sentence and the record say so
     a stall on one recipient ───────────────▶ the others still go; two in a row gives up on the channel
     no answer at all, or a lookup that hangs ▶ gives up after the first recipient, and says why
+    a reply that never ends ────────────────▶ a try's own limit ends it, and it is a timeout
     a QUIT answered oddly ──────────────────▶ what was handed over stays delivered, once
     nothing tried, or a record that can't be saved ▶ neither changes what happened
 
@@ -11,11 +12,14 @@ The mail server here is a real socket on loopback.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import socket
+import ssl
 import threading
 import time
 import uuid
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -33,7 +37,9 @@ from agenttel_server.platform.channel_secrets import (
 )
 from agenttel_server.platform.dispatchers import base as dispatchers_base
 from agenttel_server.platform.dispatchers import email as email_module
+from agenttel_server.platform.dispatchers.base import DeliveryOutcome
 from agenttel_server.platform.notifications import notification_service
+from tests.test_channel_destinations import _certificate
 
 CORE = "/api/notifications/channels"
 SEND = "/api/digest/send"
@@ -162,6 +168,210 @@ async def test_every_address_refused_isnt_a_delivery(client, mail):
 
     assert answer.json()["data"]["delivered"] is False
     assert server.delivered == []
+
+
+# --- a mail server that keeps a reply going ---------------------------------------------------
+
+
+class _Dripping(_Smtp):
+    """Answers as ``_Smtp`` does until ``stage``, then sends reply lines one at a time, forever: each one resets a socket timeout."""
+
+    def __init__(self, stage: str, tls: ssl.SSLContext | None = None) -> None:
+        self.stage, self.tls = stage, tls
+        self._dripping: list[socket.socket] = []
+        self.lines_sent = 0
+        super().__init__()
+
+    def _drip(self, conn: socket.socket, line: bytes) -> None:
+        self._dripping.append(conn)
+        try:
+            while True:
+                conn.sendall(line)
+                self.lines_sent += 1
+                time.sleep(0.02)
+        except OSError:
+            pass
+
+    def _session(self, conn: socket.socket) -> None:
+        try:
+            if self.stage == "banner":
+                self._drip(conn, b"220-still here\r\n")
+                return
+            reader = conn.makefile("rb")
+            conn.sendall(b"220 fake\r\n")
+            while raw := reader.readline():
+                verb = raw.decode(errors="replace").strip().split(" ")[0].upper()
+                if verb == "STARTTLS":
+                    conn.sendall(b"220 go ahead\r\n")
+                    if self.tls is None:
+                        conn.recv(5000)  # the client's hello
+                        # A TLS record that says more is coming, then one byte at a time: a handshake that never finishes.
+                        conn.sendall(b"\x16\x03\x03\x40\x00")
+                        self._drip(conn, b"\x00")
+                        return
+                    wrapped = self.tls.wrap_socket(conn, server_side=True)
+                    wrapped.makefile("rb").readline()  # the EHLO that follows STARTTLS
+                    self._drip(wrapped, b"250-still here\r\n")
+                    wrapped.close()
+                    return
+                if verb == self.stage:
+                    self._drip(conn, b"250-still here\r\n")
+                    return
+                if verb == "EHLO":
+                    conn.sendall(b"250-fake\r\n250 STARTTLS\r\n")
+                elif verb == "DATA":
+                    conn.sendall(b"354 go\r\n")
+                    while (body := reader.readline()) and body != b".\r\n":
+                        pass
+                    conn.sendall(b"250 queued\r\n")
+                else:
+                    conn.sendall(b"250 ok\r\n")
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+    def stop(self) -> None:
+        super().stop()
+        for conn in self._dripping:
+            with contextlib.suppress(OSError):
+                conn.shutdown(socket.SHUT_RDWR)
+
+
+@pytest.fixture
+def dripping(mail, monkeypatch):
+    """A try's limit patched short. A reply line comes much more often than the socket timeout, so only the limit can end it."""
+    monkeypatch.setattr(email_module, "_TRY_DEADLINE_SECONDS", 0.3)
+    servers: list[_Dripping] = []
+
+    def start(stage: str, tls: ssl.SSLContext | None = None) -> _Dripping:
+        servers.append(_Dripping(stage, tls))
+        return servers[-1]
+
+    yield start
+    for server in servers:
+        server.stop()
+
+
+def _one_try(config: dict) -> tuple[DeliveryOutcome | None, float]:
+    """One try in a daemon thread, so a try that never ends fails this test and holds up nothing else."""
+    channel = NotificationChannel(id=str(uuid.uuid4()), channel_type="email", config=config)
+    results: list[DeliveryOutcome] = []
+    context = contextvars.copy_context()
+    thread = threading.Thread(
+        target=lambda: results.append(context.run(email_module.EmailDispatcher()._send_sync, channel, "a@example.com", "s", "b")),
+        daemon=True,
+    )
+    started = time.monotonic()
+    thread.start()
+    thread.join(3.0)
+    return (results[0] if results else None), time.monotonic() - started
+
+
+@pytest.mark.parametrize(("stage", "use_tls", "before_any_recipient"), [
+    ("banner", False, True),
+    ("EHLO", False, True),
+    ("MAIL", False, False),
+    ("RCPT", False, False),
+    ("DATA", False, False),
+    ("STARTTLS", True, True),  # the socket a handshake reads from is no longer the one the connection opened
+], ids=lambda value: str(value))
+def test_a_reply_that_never_ends_cant_hold_a_try(dripping, stage, use_tls, before_any_recipient):
+    server = dripping(stage)
+
+    outcome, took = _one_try({"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": use_tls, "verify_ssl": False, "to": "a@example.com"})
+
+    assert outcome is not None, f"the try was still running after {took:.1f} s, with {server.lines_sent} lines from the server"
+    assert (outcome.delivered, outcome.problem, outcome.before_any_recipient) == (False, "timeout", before_any_recipient)
+    assert took < 2
+    assert server.delivered == []
+
+
+def test_a_reply_that_never_ends_inside_tls_cant_hold_a_try(dripping, tmp_path):
+    """STARTTLS swaps the socket smtplib reads from, and the one the connection opened on is detached by then."""
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(*_certificate(tmp_path, "mail.example.com"))
+    server = dripping("after TLS", context)
+
+    outcome, took = _one_try({"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": True, "verify_ssl": False, "to": "a@example.com"})
+
+    assert outcome is not None, f"the try was still running after {took:.1f} s, with {server.lines_sent} lines from the server"
+    assert (outcome.delivered, outcome.problem) == (False, "timeout")
+    assert server.lines_sent > 0
+
+
+def test_what_the_server_took_stays_delivered_when_only_its_goodbye_never_ends(dripping):
+    server = dripping("QUIT")
+
+    outcome, _ = _one_try({"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": False, "to": "a@example.com"})
+
+    assert outcome is not None
+    assert outcome.delivered is True
+    assert outcome.sent_to == ("a@example.com",)
+
+
+async def test_a_channels_test_says_the_server_didnt_answer(client, dripping):
+    server = dripping("banner")
+    channel_id = await _row({"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": False, "to": "a@example.com"})
+
+    data = (await client.post(f"{CORE}/{channel_id}/test")).json()["data"]
+
+    assert (data["delivered"], data["message"]) == (False, "The mail server didn't answer in time")
+
+
+async def test_a_digest_ends_and_says_why(client, dripping):
+    server = dripping("banner")
+    await _row({"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": False, "to": "a@example.com"})
+
+    data = (await client.post(SEND, json={"recipients": ["a@example.com", "b@example.com"]})).json()["data"]
+
+    assert (data["status"], data["recipients_count"], data["not_tried_count"]) == ("generated", 0, 1)
+    assert data["message"] == "The mail server didn't answer in time, so 1 of 2 recipients weren't tried"
+
+
+def test_a_slow_server_that_finishes_inside_the_limit_isnt_cut(mail, monkeypatch):
+    """Many lines, none of them the last for a while: a working server's reply is left alone."""
+    monkeypatch.setattr(email_module, "_TRY_DEADLINE_SECONDS", 5.0)
+    server = mail()
+    session = server._session
+
+    def slow_banner(conn: socket.socket) -> None:
+        for _ in range(10):
+            conn.sendall(b"220-still here\r\n")
+            time.sleep(0.02)
+        session(conn)
+
+    server._session = slow_banner
+    outcome, _ = _one_try({"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": False, "to": "a@example.com"})
+
+    assert outcome is not None
+    assert outcome.delivered is True
+    assert server.delivered == [["a@example.com"]]
+
+
+def test_a_finished_try_leaves_no_timer_running(mail):
+    server = mail()
+    before = {thread for thread in threading.enumerate() if isinstance(thread, threading.Timer)}
+
+    outcome, _ = _one_try({"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": False, "to": "a@example.com"})
+
+    assert outcome is not None
+    assert outcome.delivered is True
+    assert {thread for thread in threading.enumerate() if isinstance(thread, threading.Timer)} == before
+
+
+def test_a_failure_before_the_limit_keeps_its_own_answer(mail):
+    """A connection that drops isn't a timeout just because a limit exists."""
+    server = mail()
+
+    def drop(conn: socket.socket) -> None:
+        conn.close()
+
+    server._session = drop
+    outcome, _ = _one_try({"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": False, "to": "a@example.com"})
+
+    assert outcome is not None
+    assert (outcome.delivered, outcome.problem) == (False, "error")
 
 
 # --- a stall on one recipient ---------------------------------------------------------------
@@ -390,6 +600,46 @@ def test_a_name_with_one_of_those_letters_is_fine():
 def test_a_mail_servers_name_isnt_rewritten_either(host):
     with pytest.raises(destinations.DestinationRefusedError):
         destinations.allowed_addresses(host)
+
+
+OLDER_HOSTS = ["straße.example.com", "STRAẞE.example.com", " ςa.example ", "x\u200dy.example"]
+
+
+@pytest.mark.parametrize("host", OLDER_HOSTS, ids=repr)
+async def test_an_older_rows_mail_server_name_gets_the_sentence_that_says_what_to_type(client, mail, monkeypatch, host):
+    """It isn't refused for where it is, and a save says so: a channel's own Test says the same, with no lookup."""
+    monkeypatch.setattr(email_module, "allowed_addresses", MagicMock(side_effect=AssertionError("looked up")))
+    channel_id = await _row({"smtp_host": host, "to": "a@example.com"})
+
+    answer = await client.post(f"{CORE}/{channel_id}/test")
+
+    assert answer.json()["data"] == {**answer.json()["data"], "delivered": False, "message": ANOTHER_DOMAIN_MESSAGE}
+
+
+async def test_a_send_to_that_mail_server_stops_at_the_first_try(mail):
+    channel = NotificationChannel(id=str(uuid.uuid4()), channel_type="email", config={"smtp_host": "straße.example.com", "to": "a@example.com"})
+    outcome = await email_module.EmailDispatcher().deliver_with_retry(channel, "a@example.com", "s", "b")
+
+    assert (outcome.delivered, outcome.problem) == (False, "another_domain")
+    dispatchers_base.asyncio.sleep.assert_not_awaited()
+
+
+async def test_a_digest_says_it_too(client, mail):
+    await _row({"smtp_host": "straße.example.com", "to": "a@example.com"})
+
+    data = (await client.post(SEND, json={"recipients": ["a@example.com"]})).json()["data"]
+
+    assert (data["status"], data["recipients_count"]) == ("generated", 0)
+    assert data["message"] == f"Delivered to 0 of 1 recipients: {ANOTHER_DOMAIN_MESSAGE}"
+
+
+async def test_a_mail_server_name_with_none_of_those_letters_isnt_affected(client, mail):
+    server = mail()
+    channel_id = await _row(_config(server, to="a@example.com"))
+
+    answer = await client.post(f"{CORE}/{channel_id}/test")
+
+    assert answer.json()["data"]["message"] == "Delivered to a@example.com"
 
 
 def test_a_unicode_domain_with_nothing_to_rewrite_still_converts():

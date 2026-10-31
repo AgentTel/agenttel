@@ -10,10 +10,11 @@ base URL as text, so a query in it would swallow that path: the query goes to th
 separately, as ``default_query``, and reaches the server on every call.
 
 A base URL is one provider's (``base_url_setting``): a provider reads only its own, at startup
-and when the provider changes. A saved one belongs only to the saved provider: ``load_from_db``
-leaves the other's alone and the next save drops it. One from the environment is the operator's
-own, and stays. The install has one key, so a fallback provider sends that key to the fallback's
-own URL, or to its vendor when it has none.
+and when the provider changes, and one that reads none, such as Gemini, has none. A saved one
+belongs only to the saved provider: ``load_from_db`` leaves the others alone and the next save
+drops them. One from the environment is the operator's own, and stays: a change of provider
+leaves memory as a restart would read it (``settle_base_urls_for``). The install has one key,
+so a fallback provider sends that key to the fallback's own URL, or to its vendor when it has none.
 """
 
 from __future__ import annotations
@@ -24,27 +25,38 @@ from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import httpx
 
-from agenttel_server.config import settings
+from agenttel_server.config import ENVIRONMENT_BASE_URLS, settings
 
 _ANTHROPIC_SDK_PATH = "/v1"  # the Anthropic SDK adds it to every call
-READS_A_BASE_URL = frozenset({"anthropic", "openai"})
-_BASE_URL_SETTINGS = ("llm_anthropic_base_url", "llm_base_url")
+_OWN_SETTING = {"anthropic": "llm_anthropic_base_url", "openai": "llm_base_url"}
 
 
-def base_url_setting(provider: str) -> str:
-    """The setting that holds ``provider``'s base URL. Only the two that read one have their own."""
-    return "llm_anthropic_base_url" if provider == "anthropic" else "llm_base_url"
+def base_url_setting(provider: str) -> str | None:
+    """The setting that holds ``provider``'s base URL, or None for one that reads none: it has no setting of its own."""
+    return _OWN_SETTING.get(provider)
 
 
 def provider_base_url(provider: str) -> str:
     """``provider``'s base URL, or ``""``: its own server."""
-    return getattr(settings, base_url_setting(provider))
+    own = base_url_setting(provider)
+    return getattr(settings, own) if own else ""
+
+
+def settle_base_urls_for(provider: str) -> None:
+    """After a change of provider, the base URLs as a restart would read them.
+
+    The new provider's is the empty one its row will hold, until the request names one. What a
+    row held for the old one is gone. For any other provider, the environment's is the operator's own.
+    """
+    own = base_url_setting(provider)
+    for setting in _OWN_SETTING.values():
+        setattr(settings, setting, "" if setting == own else ENVIRONMENT_BASE_URLS[setting])
 
 
 def saved_base_urls(provider: str, by_setting: dict[str, str]) -> dict[str, str]:
-    """Each base URL setting as the row for ``provider`` holds it: the provider's own, and nothing in the other's."""
+    """Each base URL setting as the row for ``provider`` holds it: the provider's own, and nothing in any other."""
     own = base_url_setting(provider)
-    return {setting: by_setting[setting] if setting == own else "" for setting in _BASE_URL_SETTINGS}
+    return {setting: by_setting[setting] if setting == own else "" for setting in _OWN_SETTING.values()}
 
 
 def _authority(url: str) -> str:

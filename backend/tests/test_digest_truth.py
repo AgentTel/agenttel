@@ -29,7 +29,11 @@ from agenttel_server.platform.destinations import _LOOKUP_TIMEOUT_SECONDS
 from agenttel_server.platform.dispatchers import base as dispatchers_base
 from agenttel_server.platform.dispatchers import email as email_module
 from agenttel_server.platform.dispatchers.base import DeliveryOutcome
-from agenttel_server.platform.dispatchers.email import _SMTP_TIMEOUT_SECONDS, EmailDispatcher
+from agenttel_server.platform.dispatchers.email import (
+    _SMTP_TIMEOUT_SECONDS,
+    _TRY_DEADLINE_SECONDS,
+    EmailDispatcher,
+)
 
 CORE = "/api/notifications/channels"
 SEND = "/api/digest/send"
@@ -311,13 +315,14 @@ def _digest_location() -> str:
 
 
 def test_nginx_waits_longer_than_a_digest_can_take():
-    """Two minutes, then the one channel being tried: three tries, each step just inside the socket timeout."""
+    """Two minutes, then the one channel being tried: three tries, each held to a try's own limit, whatever the server sends."""
     timeout = re.search(r"proxy_read_timeout (\d+)s;", _digest_location())
     assert timeout
     steps = 17  # connect, banner, EHLO, STARTTLS, TLS, EHLO, AUTH and a login's challenges, MAIL, RCPT, DATA, the body, QUIT
-    one_try = _LOOKUP_TIMEOUT_SECONDS + steps * _SMTP_TIMEOUT_SECONDS
+    slowest_working_try = _LOOKUP_TIMEOUT_SECONDS + steps * _SMTP_TIMEOUT_SECONDS
+    assert slowest_working_try <= _TRY_DEADLINE_SECONDS  # each step just inside the socket timeout: a working server isn't cut
     between_tries = 1 + 2
-    assert int(timeout[1]) > digest_module._TIME_BUDGET_SECONDS + 3 * one_try + between_tries
+    assert int(timeout[1]) > digest_module._TIME_BUDGET_SECONDS + 3 * _TRY_DEADLINE_SECONDS + between_tries
 
 
 def test_the_digests_location_proxies_as_the_rest_of_the_api_does():

@@ -206,7 +206,7 @@ async def test_a_fragment_is_a_422_that_doesnt_repeat_it(client, platform_admin)
 
 
 async def test_a_gateway_query_saved_through_the_form_reaches_the_server(client, platform_admin, provider_server, key_and_model, monkeypatch):
-    answer = await client.put("/api/settings/llm", json={"base_url": f"{provider_server.origin}/v1?key=CANARY", "provider": "openai"})
+    answer = await client.put("/api/settings/llm", json={"base_url": f"{provider_server.origin}/v1?key=CANARY", "provider": "openai", "api_key": "a-test-key"})
     assert answer.status_code == 200, answer.text
     assert answer.json()["data"].get("reenable_error") is None
     assert provider_server.arrived == ["/v1/chat/completions?key=CANARY"]

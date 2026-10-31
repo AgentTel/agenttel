@@ -312,7 +312,7 @@ async def test_the_platform_admin_changes_and_tests_them_and_another_tenants_adm
 
     changed = await client.put(
         "/api/settings/llm", headers=platform_admin,
-        json={"provider": "openai", "model": "llama3.1:8b", "base_url": fake_llm_server.url},
+        json={"provider": "openai", "model": "llama3.1:8b", "base_url": fake_llm_server.url, "api_key": INSTALL_KEY},
     )
     assert changed.status_code == 200, changed.text
     assert "reenable_error" not in changed.json()["data"]
