@@ -162,7 +162,9 @@ async def execute_or_propose(
         )
 
     if decision == PolicyDecision.RECORD_ONLY.value:
-        await record_action_only(action_id, action_type, agent_id, params, description, service)
+        await record_action_only(
+            action_id, action_type, agent_id, params, description, service, person=context.person or None,
+        )
         return {
             "executed": False,
             "recorded_only": True,
@@ -228,9 +230,11 @@ def action_message(outcome: dict, awaiting_approval: str) -> str:
 
 async def record_action_only(
     action_id: str, action_type: str, agent_id: str, params: dict, description: str, service: str,
+    *,
+    person: str | None = None,
 ) -> None:
     """The one audit row of an action the agent only recorded: the params a real run
-    records, outcome skipped."""
+    records, outcome skipped. ``person`` when a person asked for it: the row is theirs, about the agent."""
     from agenttel_server.models.agent import RECORDED_ONLY_STATUS
     from agenttel_server.platform.audit import audit_logger
     from agenttel_server.platform.policy import RECORDED_ONLY_RESULT
@@ -242,6 +246,7 @@ async def record_action_only(
         input_data=params,
         output_data={"action_id": action_id, "result": RECORDED_ONLY_RESULT},
         status=RECORDED_ONLY_STATUS,
+        person=person,
         service=service or None,
     )
 
