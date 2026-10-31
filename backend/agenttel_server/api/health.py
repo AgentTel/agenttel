@@ -5,13 +5,12 @@ from __future__ import annotations
 import contextlib
 import logging
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, HTTPException
 
 from agenttel_server.api.response_models import (
     HealthScoreDetailResponse,
     HealthScoresResponse,
     HealthSummaryResponse,
-    HealthTrendResponse,
 )
 from agenttel_server.core.health import health_scorer
 from agenttel_server.data.storage import storage
@@ -172,39 +171,16 @@ async def all_service_health_alias() -> dict:
     response_model=HealthScoreDetailResponse,
     summary="Get service health score",
     description="Return the composite health score with component breakdown "
-    "for a single service. Reading it records nothing: the trend comes from the "
-    "worker's hourly snapshots.",
+    "for a single service. Reading it records nothing.",
 )
 async def service_health(service_name: str) -> dict:
-    """Health score with component breakdown for a single service. A read writes
-    nothing; the worker's hourly pass (``snapshot_all_tenants``) records the trend."""
+    """Health score with component breakdown for a single service. A read writes nothing."""
     svc = await storage.get_service(service_name)
     if svc is None:
         raise HTTPException(status_code=404, detail=f"Service {service_name} not found")
 
     score = await health_scorer.compute_score(service_name)
     return {"data": score.model_dump(), "error": None}
-
-
-@router.get(
-    "/services/{service_name}/trend",
-    response_model=HealthTrendResponse,
-    summary="Get service health trend",
-    description="Return the health score trend for a service over the specified "
-    "time window (default 24 hours, max 720 hours): the snapshots the worker "
-    "records every hour.",
-)
-async def service_health_trend(
-    service_name: str,
-    hours: int = Query(default=24, ge=1, le=720),
-) -> dict:
-    """Return health score trend over the specified time window."""
-    svc = await storage.get_service(service_name)
-    if svc is None:
-        raise HTTPException(status_code=404, detail=f"Service {service_name} not found")
-
-    trend = await health_scorer.get_health_trend(service_name, hours=hours)
-    return {"data": trend, "error": None}
 
 
 @router.get(
