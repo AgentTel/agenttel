@@ -28,6 +28,11 @@ What the mail server did: an address it refuses isn't counted as sent to, and on
 taken the message an odd answer to QUIT changes nothing. ``before_any_recipient`` says a
 failure came before a recipient did (no connection, no greeting, TLS, the login): a caller
 with many to send doesn't try the same mail server again for each.
+
+How long a try takes: each read and write has a socket timeout, but a server sending a reply
+one line at a time resets it for ever, and smtplib has no limit on lines. So one try also has
+an overall limit (``_TryLimit``), above what a working server can take, which ends it whatever
+the server sends. ``frontend/nginx.conf`` counts on it.
 """
 
 from __future__ import annotations
@@ -37,6 +42,7 @@ import logging
 import smtplib
 import socket
 import ssl
+import threading
 from dataclasses import dataclass
 from email.errors import MessageError
 from email.mime.text import MIMEText
@@ -73,18 +79,52 @@ from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOu
 logger = logging.getLogger(__name__)
 
 _SMTP_TIMEOUT_SECONDS = 10.0
+_TRY_DEADLINE_SECONDS = 175.0  # the lookup's 5 s, then 17 steps each just inside the socket timeout: a working server isn't cut
 _MIN_CONNECT_SECONDS = 0.1  # however little is left, a connection gets a try
 _DEFAULT_SENDER = "agenttel@localhost"
+
+
+class _TryLimit:
+    """One try's overall limit: when it passes, the connection is shut, so whatever is blocked on it fails and the try ends."""
+
+    def __init__(self, seconds: float) -> None:
+        self._ends_at = monotonic() + seconds
+        self._connection: socket.socket | None = None
+        self._timer: threading.Timer | None = None
+        self.passed = False
+
+    def watch(self, connection: socket.socket) -> None:
+        """Starts the timer. A duplicate still reaches the connection after STARTTLS has detached the socket it was opened on."""
+        self._connection = connection.dup()
+        self._timer = threading.Timer(max(self._ends_at - monotonic(), 0), self._shut)
+        self._timer.daemon = True
+        self._timer.start()
+
+    def _shut(self) -> None:
+        self.passed = True
+        try:
+            self._connection.shutdown(socket.SHUT_RDWR)  # type: ignore[union-attr]  # the timer starts after it is set
+        except OSError:  # it had already gone
+            pass
+
+    def end(self) -> None:
+        if self._timer is not None:
+            self._timer.cancel()
+            self._timer.join()  # so the connection isn't closed under a shut in progress
+        if self._connection is not None:
+            self._connection.close()
 
 
 class PinnedSMTP(smtplib.SMTP):
     """SMTP that connects only to addresses already checked, so a name can't change its answer after the check.
 
-    ``host`` stays the name given: STARTTLS sends it and checks the certificate against it.
+    ``host`` stays the name given: STARTTLS sends it and checks the certificate against it. The
+    connection goes to ``limit`` as soon as it is open, since a greeting that never ends blocks ``__init__``.
     """
 
-    def __init__(self, host: str, port: Any, addresses: list[str], timeout: float) -> None:
+    def __init__(self, host: str, port: Any, addresses: list[str], timeout: float, limit: _TryLimit) -> None:
         self._addresses = addresses
+        self._limit = limit
         super().__init__(host, port, timeout=timeout)
 
     def _get_socket(self, host: str, port: Any, timeout: float) -> socket.socket:
@@ -94,9 +134,12 @@ class PinnedSMTP(smtplib.SMTP):
         for position, address in enumerate(self._addresses):
             share = max(deadline - monotonic(), _MIN_CONNECT_SECONDS) / (len(self._addresses) - position)
             try:
-                return socket.create_connection((address, port), share, self.source_address)
+                connection = socket.create_connection((address, port), share, self.source_address)
             except OSError as exc:  # no route, or dropped: try the next address
                 last_error = exc
+                continue
+            self._limit.watch(connection)
+            return connection
         raise last_error or OSError("no address to connect to")
 
 
@@ -283,6 +326,7 @@ class EmailDispatcher(BaseDispatcher):
         subject: str,
         body: str,
     ) -> DeliveryOutcome:
+        limit = _TryLimit(_TRY_DEADLINE_SECONDS)  # from here, so the lookups count
         try:
             mail = _mail_server(channel)
         except _NotSendingError as stopped:
@@ -308,7 +352,7 @@ class EmailDispatcher(BaseDispatcher):
         reached_recipients = False
         refused_addresses: dict[str, Any] | None = None  # what sendmail returned: it took the message for everyone else
         try:
-            with PinnedSMTP(mail.host, mail.port, mail.addresses, _SMTP_TIMEOUT_SECONDS) as server:
+            with PinnedSMTP(mail.host, mail.port, mail.addresses, _SMTP_TIMEOUT_SECONDS, limit) as server:
                 if uses_tls(config):  # as the channel edit check reads it: turning it off is a new destination
                     server.starttls(context=_tls_context(config))
                 if config.get("username"):
@@ -321,9 +365,11 @@ class EmailDispatcher(BaseDispatcher):
             if refused_addresses is None:
                 logger.error("Email dispatch failed for channel %s: %s", channel.id, type(exc).__name__)
                 return DeliveryOutcome(
-                    delivered=False, problem="timeout" if _timed_out(exc) else "error", before_any_recipient=not reached_recipients,
+                    delivered=False, problem="timeout" if limit.passed or _timed_out(exc) else "error", before_any_recipient=not reached_recipients,
                 )
             logger.warning("Email channel %s: the mail server took the message, then closing failed: %s", channel.id, type(exc).__name__)
+        finally:
+            limit.end()
         logger.info("Email dispatch succeeded for channel %s", channel.id)
         return DeliveryOutcome(
             delivered=True,
