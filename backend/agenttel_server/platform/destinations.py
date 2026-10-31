@@ -9,6 +9,9 @@ The check at connect time is the one that counts: a name can answer with a publi
 address when it is saved and a private one a minute later (DNS rebinding), so the
 connection never asks DNS again after the check. Redirects aren't followed.
 
+What a channel's server sends back is held down too, since a tenant names that server: a POST has
+an overall limit (``_ANSWER_LIMIT_SECONDS``), and nothing past the status is read (``_StatusOnlyTransport``).
+
 Refused: loopback, private (RFC 1918, fc00::/7), link-local (the cloud metadata
 address too), unspecified, multicast, reserved, CGNAT and everything else that isn't
 globally routable, the same inside IPv6 (``::ffff:10.0.0.1``, 6to4), any way of
@@ -52,7 +55,7 @@ import ipaddress
 import logging
 import re
 import socket
-from collections.abc import Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from time import monotonic
@@ -489,6 +492,12 @@ def check_destinations(config: Mapping[str, Any], channel_type: str | None = Non
 # ---------------------------------------------------------------------------
 
 
+# One POST to a channel's URL, each step just inside the client's 10 s: the lookup's 5 s, connecting,
+# writing the headers and the body, and the answer. A Test's lookup before it comes on top, and
+# the rest of /api/ keeps nginx's 60 s.
+_ANSWER_LIMIT_SECONDS = 45.0
+
+
 class PinnedTransport(httpx.AsyncBaseTransport):
     """Connects only to an address it has just checked, with the URL's Host and TLS name kept.
 
@@ -531,6 +540,28 @@ class PinnedTransport(httpx.AsyncBaseTransport):
         await self._inner.aclose()
 
 
-def delivery_client(timeout: float = 10.0) -> httpx.AsyncClient:
+class _StatusOnlyTransport(PinnedTransport):
+    """Reads an answer as far as its status, and shuts the connection.
+
+    The HTTP layer holds headers to 100 KiB. A body is the only part with no limit, and httpx reads a
+    whole one into memory: never reading it means no size can matter, and nothing sent later can hold the caller.
+    """
+
+    async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        answer = await super().handle_async_request(request)
+        await answer.aclose()
+        return httpx.Response(answer.status_code)
+
+
+def delivery_client(timeout: float = 10.0, *, status_only: bool = False) -> httpx.AsyncClient:
     """The HTTP client a channel sends with: pinned to checked addresses, and a redirect is an answer, not a new place to send."""
-    return httpx.AsyncClient(timeout=timeout, transport=PinnedTransport(), follow_redirects=False)
+    transport = _StatusOnlyTransport() if status_only else PinnedTransport()
+    return httpx.AsyncClient(timeout=timeout, transport=transport, follow_redirects=False)
+
+
+async def within_answer_limit(request: Awaitable[httpx.Response]) -> httpx.Response:
+    """``request``, held to ``_ANSWER_LIMIT_SECONDS`` overall: each read has its own timeout, but headers sent a byte at a time reset it for ever."""
+    try:
+        return await asyncio.wait_for(request, _ANSWER_LIMIT_SECONDS)
+    except asyncio.TimeoutError:
+        raise httpx.ReadTimeout("no whole answer in time") from None

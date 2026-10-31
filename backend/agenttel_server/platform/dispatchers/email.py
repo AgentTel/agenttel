@@ -80,7 +80,12 @@ from agenttel_server.platform.destinations import (
     reaches_install_mail,
     within_lookup_limit,
 )
-from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOutcome, DeliveryProblem, refused
+from agenttel_server.platform.dispatchers.base import (
+    BaseDispatcher,
+    DeliveryOutcome,
+    DeliveryProblem,
+    refused,
+)
 
 logger = logging.getLogger(__name__)
 

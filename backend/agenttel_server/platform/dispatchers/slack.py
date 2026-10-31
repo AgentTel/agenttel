@@ -12,6 +12,7 @@ from agenttel_server.platform.destinations import (
     DestinationRefusedError,
     check_url,
     delivery_client,
+    within_answer_limit,
 )
 from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOutcome, refused
 
@@ -65,8 +66,8 @@ class SlackDispatcher(BaseDispatcher):
             payload["channel"] = recipient
 
         try:
-            async with delivery_client() as client:
-                resp = await client.post(webhook_url, json=payload)
+            async with delivery_client(status_only=True) as client:
+                resp = await within_answer_limit(client.post(webhook_url, json=payload))
 
             if resp.is_success:
                 logger.info("Slack dispatch succeeded for channel %s", channel.id)
