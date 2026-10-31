@@ -1,6 +1,6 @@
 """FastAPI router for MCP protocol endpoints.
 
-POST /mcp        -- JSON-RPC 2.0 handler (tools/list, tools/call)
+POST /mcp        -- JSON-RPC 2.0 handler (initialize, ping, notifications, tools/list, tools/call)
 GET  /mcp/docs   -- Tool documentation (human-readable JSON)
 GET  /mcp/health -- Health check
 
@@ -34,8 +34,12 @@ async def mcp_jsonrpc(request: Request, user: UserResponse = Depends(get_current
     """JSON-RPC 2.0 endpoint for MCP protocol.
 
     Accepts any JSON-RPC method. Currently supports:
+    - initialize, ping and notifications: the handshake a standard client starts with
     - tools/list: List all available tools with schemas
     - tools/call: Call a tool by name with arguments
+
+    An answer is always one JSON object, which Streamable HTTP allows, and a notification
+    gets 202 with no body. There is no GET: this server opens no stream of its own.
     """
     try:
         body = await request.json()
@@ -49,6 +53,8 @@ async def mcp_jsonrpc(request: Request, user: UserResponse = Depends(get_current
     # The caller's tenant, set by the auth dependency (main.py mounts this router with it).
     can_write = ROLE_RANK[user.role] >= ROLE_RANK[Role.OPERATOR]
     result = await _handler.handle(body, tenant_id=get_tenant_id(), can_write=can_write, person=user.username)
+    if result is None:
+        return Response(status_code=202)
     return Response(
         content=json.dumps(result, default=str),
         media_type="application/json",

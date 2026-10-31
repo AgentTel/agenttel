@@ -4,8 +4,14 @@ Exposes capability_registry tools over the MCP protocol.
 Thin layer -- all tool logic lives in capability_registry.
 
 JSON-RPC 2.0 methods:
+  initialize   -> the protocol version this server speaks, its capabilities and its name
+  ping         -> an empty result
+  notifications/* (no id) -> nothing: the router answers 202 with no body
   tools/list   -> returns all tools with MCP schemas
   tools/call   -> validates input, invokes tool, returns result
+
+A client needs no role for the handshake, and there is no session: every request stands on its
+login alone, so a client that skips the handshake works too.
 
 A viewer may call only what the read list names (``plugins.viewer_tools()``): a tool's READ
 tag is its default, and says nothing about spending LLM tokens, so a tool nobody listed
@@ -22,6 +28,7 @@ import json
 import logging
 from typing import Any
 
+from agenttel_server import __version__
 from agenttel_server.agents.capabilities import capability_registry
 from agenttel_server.api.odd_input import INVALID_INPUT_MESSAGE, holds_odd_value
 from agenttel_server.models.capabilities import ToolCallContext
@@ -29,11 +36,16 @@ from agenttel_server.plugins import viewer_tools
 
 logger = logging.getLogger(__name__)
 
+# Those whose transport this is (Streamable HTTP), latest first. 2024-11-05 used another one.
+PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26")
+
 
 class McpJsonRpcHandler:
     """Handles JSON-RPC 2.0 requests for MCP protocol."""
 
-    async def handle(self, body: Any, tenant_id: str, can_write: bool = False, person: str = "") -> dict[str, Any]:
+    async def handle(
+        self, body: Any, tenant_id: str, can_write: bool = False, person: str = "",
+    ) -> dict[str, Any] | None:
         """Process a single JSON-RPC 2.0 request.
 
         Args:
@@ -43,7 +55,8 @@ class McpJsonRpcHandler:
             person: The signed-in caller's name, for what a tool records as who did it
 
         Returns:
-            JSON-RPC 2.0 response dict (always includes jsonrpc, id)
+            JSON-RPC 2.0 response dict (always includes jsonrpc, id), or None for a
+            notification, which gets no response
         """
         if not isinstance(body, dict):
             return _jsonrpc_error(None, -32600, "Invalid Request: expected a JSON object")
@@ -57,6 +70,15 @@ class McpJsonRpcHandler:
         params = body.get("params", {})
         req_id = body.get("id")
 
+        if isinstance(method, str) and method.startswith("notifications/") and "id" not in body:
+            return None
+
+        if method == "initialize":
+            return self._handle_initialize(req_id, params)
+
+        if method == "ping":
+            return _jsonrpc_result(req_id, {})
+
         if method == "tools/list":
             return self._handle_tools_list(req_id, tenant_id)
 
@@ -64,6 +86,17 @@ class McpJsonRpcHandler:
             return await self._handle_tools_call(req_id, params, tenant_id, can_write, person)
 
         return _jsonrpc_error(req_id, -32601, f"Method not found: {method}")
+
+    def _handle_initialize(self, req_id: Any, params: Any) -> dict[str, Any]:
+        """The version asked for when this server speaks it, or else its latest: the client decides whether to go on."""
+        if not isinstance(params, dict):
+            return _jsonrpc_error(req_id, -32602, "Invalid params: expected an object")
+        asked = params.get("protocolVersion")
+        return _jsonrpc_result(req_id, {
+            "protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": "agenttel", "version": __version__},
+        })
 
     def _handle_tools_list(
         self, req_id: Any, tenant_id: str,
