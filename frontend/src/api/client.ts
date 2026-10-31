@@ -1485,8 +1485,10 @@ export interface TeamUser {
 export interface LLMConfig {
   provider: string
   model: string
-  /** OpenAI-compatible server (Ollama, vLLM, LM Studio); '' = api.openai.com */
-  base_url: string
+  /** OpenAI-compatible server (Ollama, vLLM, LM Studio); '' = api.openai.com. Null unless the platform admin asks. */
+  base_url: string | null
+  /** Whether a base URL is saved, for anyone signed in. */
+  base_url_set: boolean
   api_key_set: boolean
   fallback_provider: string
   background_agents_enabled: boolean
