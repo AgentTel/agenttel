@@ -14,7 +14,8 @@ and when the provider changes, and one that reads none, such as Gemini, has none
 belongs only to the saved provider: ``load_from_db`` leaves the others alone and the next save
 drops them. One from the environment is the operator's own, and stays: a change of provider
 leaves memory as a restart would read it (``settle_base_urls_for``). The install has one key,
-so a fallback provider sends that key to the fallback's own URL, or to its vendor when it has none.
+so a fallback provider sends that key to the fallback's own URL, or to its vendor when it has none,
+which is why naming a new fallback, like moving the URL in use, takes typing the key.
 """
 
 from __future__ import annotations
@@ -42,13 +43,14 @@ def provider_base_url(provider: str) -> str:
     return getattr(settings, own) if own else ""
 
 
-def settle_base_urls_for(provider: str) -> None:
+def settle_base_urls_for(provider: str, *, row_is_read: bool) -> None:
     """After a change of provider, the base URLs as a restart would read them.
 
     The new provider's is the empty one its row will hold, until the request names one. What a
-    row held for the old one is gone. For any other provider, the environment's is the operator's own.
+    row held for the old one is gone. For any other provider, the environment's is the operator's
+    own. A row with no key isn't read at all (``row_is_read``), so then the new provider's is the environment's too.
     """
-    own = base_url_setting(provider)
+    own = base_url_setting(provider) if row_is_read else None
     for setting in _OWN_SETTING.values():
         setattr(settings, setting, "" if setting == own else ENVIRONMENT_BASE_URLS[setting])
 
