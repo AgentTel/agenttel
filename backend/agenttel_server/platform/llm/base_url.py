@@ -9,8 +9,9 @@ went through it, so ``without_userinfo`` is what lets one be shown to that admin
 base URL as text, so a query in it would swallow that path: the query goes to the SDK
 separately, as ``default_query``, and reaches the server on every call.
 
-A base URL is one provider's (``base_url_setting``): a URL chosen for one provider's key
-never gets another's, at startup or when the provider changes.
+A base URL is one provider's (``base_url_setting``): a provider reads only its own, at startup
+and when the provider changes. The install has one key, so a fallback provider sends that key
+to the fallback's own URL.
 """
 
 from __future__ import annotations
