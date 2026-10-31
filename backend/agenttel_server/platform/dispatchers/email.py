@@ -464,7 +464,9 @@ class EmailDispatcher(BaseDispatcher):
                 if uses_tls(config):  # as the channel edit check reads it: turning it off is a new destination
                     server.starttls(context=_tls_context(config))
                 if config.get("username"):
-                    server.login(config["username"], config["password"])
+                    code, answer = server.login(config["username"], config["password"])
+                    if code != 235:  # smtplib also takes 503, "already logged in", which a new connection can't be
+                        raise smtplib.SMTPAuthenticationError(code, answer)
                 server.ehlo_or_helo_if_needed()
                 reached_recipients = True
                 refused_addresses = server.sendmail(parseaddr(mail.sender)[1] or mail.sender, to_addresses, message)

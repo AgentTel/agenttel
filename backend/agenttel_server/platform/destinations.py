@@ -132,11 +132,8 @@ class DestinationNotAllowedError(ChannelConfigError):
     code = "destination_not_allowed"
 
     def __init__(self, field: str) -> None:
-        super().__init__(
-            field,
-            f"{field}: this destination isn't allowed. AgentTel doesn't send to private or internal "
-            "addresses unless this install lists them in NOTIFY_ALLOWED_PRIVATE_DESTINATIONS",
-        )
+        how_to_allow = " unless this install lists them in NOTIFY_ALLOWED_PRIVATE_DESTINATIONS" if is_install_tenant() else ""
+        super().__init__(field, f"{field}: this destination isn't allowed. AgentTel doesn't send to private or internal addresses{how_to_allow}")
 
 
 # ---------------------------------------------------------------------------

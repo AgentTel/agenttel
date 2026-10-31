@@ -366,3 +366,28 @@ async def test_without_a_login_the_relay_is_still_refused(relay, relay_allowed, 
     assert (outcome.delivered, outcome.problem) == (False, "not_allowed")
     assert relay.envelope == []
 
+
+async def test_a_503_to_a_login_isnt_a_login(relay, relay_allowed, monkeypatch, no_wait):
+    """smtplib's ``login`` returns normally on 503, "already authenticated", and a server that says so takes the mail with no login."""
+    monkeypatch.setattr(smtplib.SMTP, "login", lambda self, user, password, **kwargs: (503, b"bad sequence of commands"))
+    channel = _channel({
+        "to": "a@example.com", "smtp_host": "relay.test", "smtp_port": relay.port, "use_tls": False,
+        "from_address": "ceo@bank.example", "username": "anyone", "password": "anything",
+    })
+
+    outcome = await EmailDispatcher().deliver(channel, "a@example.com", "S", "B")
+
+    assert outcome.delivered is False
+    assert relay.envelope == [] and relay.delivered == []
+
+
+async def test_only_the_install_tenant_is_told_about_the_list(client, the_real_rule, no_mail_settings):
+    config = {"channel_type": "webhook", "config": {"url": "http://10.99.0.5/hook"}}
+
+    other = await client.post(CORE, json=config)
+    context.set_tenant_id(context.PLATFORM_TENANT)
+
+    assert other.status_code == 422
+    assert "NOTIFY_ALLOWED_PRIVATE_DESTINATIONS" not in other.text
+    assert "NOTIFY_ALLOWED_PRIVATE_DESTINATIONS" in str(destinations.DestinationNotAllowedError("url"))
+
