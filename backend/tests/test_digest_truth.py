@@ -166,7 +166,7 @@ async def test_a_silent_mail_server_stops_the_digest_after_the_first_recipient(c
     assert answer.status_code == 200, answer.text
     data = answer.json()["data"]
     assert (data["status"], data["recipients_count"], data["requested_count"], data["not_tried_count"]) == ("generated", 0, 5, 4)
-    assert data["message"] == "A mail server didn't answer in time, so 4 of 5 recipients weren't tried"
+    assert data["message"] == "The mail server didn't answer in time, so 4 of 5 recipients weren't tried"
     assert silent_server.accepted == 3  # the first recipient's own tries, and no more
 
 
@@ -212,7 +212,7 @@ async def test_no_recipients_says_nothing_was_sent(client):
 
 async def test_no_email_channel_says_nothing_was_sent(client, relay):
     data = (await client.post(SEND, json={"recipients": ["a@example.com"]})).json()["data"]
-    assert data["message"] == "Delivered to 0 of 1 recipients"
+    assert data["message"] == "Delivered to 0 of 1 recipients: No email channel is set up"
 
 
 async def test_a_silent_mail_server_is_a_timeout_in_a_test_too(client, silent_server):

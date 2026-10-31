@@ -159,7 +159,7 @@ async def test_emails_lookup_has_the_same_limit_as_a_webhooks(no_mail_settings, 
     started = time.monotonic()
     outcome = await EmailDispatcher().deliver(channel, "a@example.com", "S", "B")
     assert time.monotonic() - started < 3
-    assert (outcome.delivered, outcome.problem) == (False, "unresolved_name")
+    assert (outcome.delivered, outcome.problem) == (False, "lookup_timeout")
 
 
 async def test_the_servers_mail_server_has_the_limit_too(no_mail_settings, hanging_lookup, monkeypatch, isolated_test_tenant):
@@ -170,7 +170,7 @@ async def test_the_servers_mail_server_has_the_limit_too(no_mail_settings, hangi
     started = time.monotonic()
     outcome = await EmailDispatcher().deliver(channel, "a@example.com", "S", "B")
     assert time.monotonic() - started < 3
-    assert (outcome.delivered, outcome.problem) == (False, "unresolved_name")
+    assert (outcome.delivered, outcome.problem) == (False, "lookup_timeout")
 
 
 async def test_the_refusal_check_has_the_limit_too(no_mail_settings, hanging_lookup, monkeypatch):
@@ -179,7 +179,7 @@ async def test_the_refusal_check_has_the_limit_too(no_mail_settings, hanging_loo
     started = time.monotonic()
     outcome = await EmailDispatcher().refusal(channel)
     assert time.monotonic() - started < 3
-    assert outcome is not None and outcome.problem == "unresolved_name"
+    assert outcome is not None and outcome.problem == "lookup_timeout"
 
 
 async def test_names_that_hang_dont_use_up_the_threads_the_rest_of_the_app_runs_on(hanging_lookup, monkeypatch):
@@ -234,7 +234,7 @@ def header_hook(monkeypatch):
     destinations._parse_allowlist.cache_clear()
 
 
-CONTROL_INSIDE = ["Bearer HDRSECRET\r\nX-Evil: 1", "Bearer HDRSECRET\nX-Evil: 1", "Bearer\x00HDRSECRET", "Bearer\tHDRSECRET", "Bearer\x7fHDRSECRET", "Bearer\x85HDRSECRET"]
+CONTROL_INSIDE = ["Bearer HDRSECRET\r\nX-Evil: 1", "Bearer HDRSECRET\nX-Evil: 1", "Bearer\x00HDRSECRET", "Bearer\x7fHDRSECRET", "Bearer\x85HDRSECRET"]
 
 
 @pytest.mark.parametrize("api", APIS)

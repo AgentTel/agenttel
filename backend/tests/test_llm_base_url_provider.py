@@ -16,6 +16,7 @@ import pytest
 from agenttel_server.auth import dependencies
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
+from agenttel_server.platform.llm import base as llm_base
 from agenttel_server.platform.llm.anthropic import AnthropicProvider
 from agenttel_server.platform.llm.base_url import clean_base_url, client_url
 from agenttel_server.platform.llm.openai import OpenAIProvider
@@ -33,6 +34,8 @@ def _llm_settings_put_back(monkeypatch, isolated_test_tenant):
         monkeypatch.setattr(settings, name, getattr(settings, name))
     monkeypatch.setattr(settings, "llm_fallback_provider", "")
     monkeypatch.setattr(settings, "llm_reasoning_effort", "")
+    monkeypatch.setattr(llm_base, "_provider", llm_base._provider)
+    monkeypatch.setattr(llm_base, "_provider_generation", llm_base._provider_generation)
 
 
 @pytest.fixture
@@ -134,7 +137,7 @@ async def _row_with(provider: str, base_url: str, anthropic_base_url: str) -> No
     await storage.db.commit()
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 async def row_put_back():
     result = await storage.db.execute("SELECT provider, model, api_key_encrypted, fallback_provider, base_url, anthropic_base_url FROM llm_settings WHERE id = 1")
     before = tuple(await result.fetchone())
@@ -146,7 +149,7 @@ async def row_put_back():
     await storage.db.commit()
 
 
-async def test_a_stored_row_on_anthropic_doesnt_apply_its_openai_url(row_put_back):
+async def test_a_stored_row_on_anthropic_doesnt_apply_its_openai_url():
     await _row_with("anthropic", LEFT_OVER, "")
 
     assert await LLMSettingsStore().load_from_db(storage.db) is True
@@ -156,7 +159,7 @@ async def test_a_stored_row_on_anthropic_doesnt_apply_its_openai_url(row_put_bac
     assert str(AnthropicProvider()._client.base_url).startswith("https://api.anthropic.com")
 
 
-async def test_a_stored_anthropic_url_survives_a_restart(row_put_back):
+async def test_a_stored_anthropic_url_survives_a_restart():
     settings.llm_provider, settings.llm_api_key = "anthropic", "a-key"
     settings.llm_model, settings.llm_base_url, settings.llm_anthropic_base_url = "", "", "https://gateway.example.com/a"
 
