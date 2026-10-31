@@ -4,8 +4,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AccessError, type AgentInfo } from '../../api/client';
 import { WriteAccessProvider, type WriteAccessInput } from '../../ui/WriteAccess';
 
-// Settings → Agent policies (mock 6, M6b 4): "Ask me first" and "Act on its own",
-// Ask me first by default; a change saves at once with Undo, a failed save goes back.
+// Settings → Agent policies (mock 6, M6b 4): "Ask me first", "Act on its own" and
+// "Off: record only", Ask me first by default; a change saves at once with Undo, a failed save goes back.
 
 const { listAgents, patchAgentConfig, toastDone, toastFailed, toastRefused } = vi.hoisted(() => ({
   listAgents: vi.fn(),
@@ -70,7 +70,7 @@ describe('Settings → Agent policies', () => {
     expect(eb.getByText('Stopped · no cycle yet')).toBeInTheDocument();
 
     expect(sloSelect().value).toBe('require-approval');
-    expect([...sloSelect().options].map(o => o.text)).toEqual(['Ask me first', 'Act on its own']);
+    expect([...sloSelect().options].map(o => o.text)).toEqual(['Ask me first', 'Act on its own', 'Off: record only']);
     expect(slo.getByText('It proposes; you accept or decline in Decisions.')).toBeInTheDocument();
     expect(eb.getByText('It acts, then records what it did in the audit log.')).toBeInTheDocument();
   });
@@ -147,23 +147,27 @@ describe('Settings → Agent policies', () => {
     await waitFor(() => expect(sloSelect()).toBeEnabled());
   });
 
-  it('keeps "Off: record only" hidden for launch until the API takes it (#270)', async () => {
+  it('offers "Off: record only", saying what it does', async () => {
     renderPolicies();
     await waitFor(() => expect(sloSelect()).toBeEnabled());
-    expect([...sloSelect().options].map(o => o.text)).not.toContain('Off: record only');
+    expect([...sloSelect().options].map(o => o.text)).toEqual(['Ask me first', 'Act on its own', 'Off: record only']);
+    fireEvent.change(sloSelect(), { target: { value: 'record-only' } });
+    await waitFor(() => expect(patchAgentConfig).toHaveBeenCalledWith('slo-agent', { policy: 'record-only' }));
+    expect(row('SLO agent').getByText(/never acts and never asks you/)).toBeInTheDocument();
   });
 
-  it('offers "Off: record only" on the dev server for review, saying what it does', async () => {
-    vi.stubEnv('VITE_SHOW_HIDDEN', 'true');
-    try {
-      renderPolicies();
-      await waitFor(() => expect(sloSelect()).toBeEnabled());
-      expect([...sloSelect().options].map(o => o.text)).toEqual(['Ask me first', 'Act on its own', 'Off: record only']);
-      fireEvent.change(sloSelect(), { target: { value: 'record-only' } });
-      await waitFor(() => expect(patchAgentConfig).toHaveBeenCalledWith('slo-agent', { policy: 'record-only' }));
-      expect(row('SLO agent').getByText(/never acts and never asks you/)).toBeInTheDocument();
-    } finally {
-      vi.unstubAllEnvs();
-    }
+  it('shows an agent already on record-only as that choice', async () => {
+    listAgents.mockResolvedValue([agent('slo-agent', 'record-only')]);
+    renderPolicies();
+    await waitFor(() => expect(sloSelect().value).toBe('record-only'));
+    expect(sloSelect().selectedOptions[0]!.text).toBe('Off: record only');
+    expect(row('SLO agent').getByText(/never acts and never asks you/)).toBeInTheDocument();
+  });
+
+  it('keeps "disabled" apart from record-only: it isn’t running', async () => {
+    listAgents.mockResolvedValue([agent('slo-agent', 'disabled')]);
+    renderPolicies();
+    await waitFor(() => expect(sloSelect().value).toBe('disabled'));
+    expect(sloSelect().selectedOptions[0]!.text).toBe('Off: not running');
   });
 });
