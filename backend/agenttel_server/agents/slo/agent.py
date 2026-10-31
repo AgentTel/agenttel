@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 
 from ulid import ULID
 
-from agenttel_server.agents.base import BaseAgent
+from agenttel_server.agents.base import WOULD_HAVE_PREFIX, BaseAgent
 from agenttel_server.agents.coordinator import AgentMessage, coordinator
 from agenttel_server.agents.llm_helpers import parse_and_validate, strip_code_fences
 from agenttel_server.agents.memory import AgentMemory
@@ -132,6 +132,14 @@ class SloAgent(BaseAgent):
 
     display_order = 10
     audits_own_actions = True  # act() and every execute path log (#198)
+    # Under record-only no proposal is saved and no re-check applied, so these would be
+    # decided again every run: their "would have" is written once per episode instead
+    # (BaseAgent). A proposal's episode ends when its operation is covered (an SLO, a
+    # proposal, or one a person turned down); the re-checks' when none is due.
+    record_only_repeats = {
+        "propose_slo": ("service", "operation", "slo_type"),
+        "recheck_slo_proposals": (),
+    }
 
     def __init__(self, runtime=None) -> None:
         super().__init__(
@@ -473,6 +481,25 @@ class SloAgent(BaseAgent):
             "risk": proposal_risk(slo_type, target, observed, met, hours).value,
         }
 
+    async def _end_proposal_episodes(self) -> None:
+        """Under record-only a would-be proposal is recorded once per episode: the episode
+        ends when the agent stops proposing for that operation and type, because it has an
+        SLO or a proposal, or a person turned the proposal down (as reason() leaves them
+        out). Run every cycle, as decide() is (reason() isn't, when nothing changed)."""
+        prefix = f"{WOULD_HAVE_PREFIX}propose_slo:"
+        if not any(self.memory.get(key) is not None for key in self.memory.keys_with_prefix(prefix)):
+            return
+        covered = {(s.service_name, s.operation_name) for s in await storage.list_slos()} | {
+            (p.service_name, p.operation_name) for p in await storage.list_slo_proposals("pending")
+        }
+        subjects = {(svc, op, slo_type.value) for svc, op in covered for slo_type in SloType} | {
+            (p.service_name, p.operation_name, p.slo_type.value)
+            for status in ("rejected", "snoozed")
+            for p in await storage.list_slo_proposals(status)
+        }
+        for svc, op, slo_type in subjects:
+            await self.end_would_have("propose_slo", {"service": svc, "operation": op, "slo_type": slo_type})
+
     def _heuristic_proposals(
         self, operations: list[dict[str, object]]
     ) -> list[dict[str, object]]:
@@ -609,6 +636,7 @@ class SloAgent(BaseAgent):
             except Exception as e:
                 log_llm_fallback(logger, "LLM decision failed, submitting all proposals", e)
 
+        await self._end_proposal_episodes()
         actions: list[AgentAction] = []
         actions.extend(self._decide_proposals(proposals, submit_indexes))
         actions.extend(await self._decide_rechecks(analysis.get("services", [])))
@@ -698,6 +726,7 @@ class SloAgent(BaseAgent):
             if recheck_due(p, now, every)
         ]
         if not due:
+            await self.end_would_have("recheck_slo_proposals", {})  # the next one is a new episode
             return []
 
         entries = {(str(e.get("service")), str(e.get("operation"))): e for e in services if isinstance(e, dict)}
@@ -757,8 +786,9 @@ class SloAgent(BaseAgent):
             burn_rate = float(budget.get("burn_rate", 0))
 
             alert = triggered[0]  # Highest severity
-            dedup_key = f"alert_fired_{slo_id}_{alert['severity']}"
-            last_fired = self.memory.get(dedup_key)
+            stamp = f"alert_fired_{slo_id}_{alert['severity']}"
+            dedup_key = self.cadence_key(stamp)
+            last_fired = self.cadence_stamp(stamp)
             if last_fired:
                 try:
                     last_time = datetime.fromisoformat(str(last_fired))
@@ -799,7 +829,7 @@ class SloAgent(BaseAgent):
                 },
             )
             actions.append(action)
-            await self.memory.set(dedup_key, datetime.now(timezone.utc).isoformat())
+            await self.stamp_decided(action, dedup_key)
         return actions
 
     async def _decide_target_adjustments(
@@ -836,8 +866,9 @@ class SloAgent(BaseAgent):
             if not existing:
                 continue
 
-            dedup_key = f"recommended_{existing.id}_{shift['metric']}_{shift['direction']}"
-            last_made = self.memory.get(dedup_key)
+            stamp = f"recommended_{existing.id}_{shift['metric']}_{shift['direction']}"
+            dedup_key = self.cadence_key(stamp)
+            last_made = self.cadence_stamp(stamp)
             if last_made:
                 try:
                     if now - datetime.fromisoformat(str(last_made)) < repeat:
@@ -912,7 +943,7 @@ class SloAgent(BaseAgent):
                     },
                 )
                 actions.append(action)
-            await self.memory.set(dedup_key, now.isoformat())
+            await self.stamp_decided(action, dedup_key, now.isoformat())
         return actions
 
     def _decide_incident_correlations(
@@ -1012,6 +1043,9 @@ class SloAgent(BaseAgent):
         """Execute action through policy engine and approval workflow."""
         decision = policy_engine.evaluate(action, self.config.policy)
 
+        if decision == PolicyDecision.RECORD_ONLY:
+            return await self.record_only(action)
+
         if decision == PolicyDecision.DENY:
             action.status = "denied"
             action.result = "Action denied by policy"
@@ -1055,7 +1089,7 @@ class SloAgent(BaseAgent):
             if action.action_type == "propose_slo":
                 action = await execute_slo_proposal(self.id, self.memory, action)
                 if action.status == "executed":
-                    await coordinator.publish_event(AgentEvent(
+                    await self._publish_done(AgentEvent(
                         event_type=EventType.SLO_PROPOSED,
                         source_agent=self.id,
                         data={
@@ -1102,6 +1136,7 @@ class SloAgent(BaseAgent):
                 action_type=action.action_type,
                 description=action.description,
                 input_data=action.params,
+                output_data={"result": action.result},
                 status="failed",
             )
             return action

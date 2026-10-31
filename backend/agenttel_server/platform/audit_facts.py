@@ -3,11 +3,12 @@
     log_action(...) ──▶ audit_facts(...) ──▶ actor_kind, actor        agent | person, and who
                                              service, operation       from the action's params
                                              outcome, outcome_detail  executed | denied | pending | failed
+                                                                      | skipped (only recorded: record-only)
                                              approved_by              the person who approved it
 
 Written with every entry. Rows from before these columns existed get the same
 facts from the same function: once, from the storage bootstrap (only rows still
-NULL), and on read until then.
+NULL), and on read until then. Their "skipped" meant a duplicate (unfilled_row_status).
 
 Writers give ``person=`` for a person's own action, and may give service,
 operation, outcome_detail and approved_by outright; anything they leave out is
@@ -21,6 +22,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import asdict, dataclass
 
+from agenttel_server.models.agent import RECORDED_ONLY_STATUS
 from agenttel_server.models.audit import ActorKind, AuditOutcome
 
 # The agent_id the API wrote for a person's own actions before it recorded who.
@@ -43,9 +45,11 @@ _OUTCOMES: dict[str, AuditOutcome] = {
     "rejected": "denied",
     "failed": "failed",
     "error": "failed",
+    # An agent set to record-only wrote down what it would have done (RECORDED_ONLY_STATUS).
+    "skipped": "skipped",
 }
 # Statuses that need no detail: the outcome says it all.
-_PLAIN_STATUSES = frozenset({"executed", "failed", "error", "pending", "proposed"})
+_PLAIN_STATUSES = frozenset({"executed", "failed", "error", "pending", "proposed", "skipped"})
 _DETAIL_MAX = 200
 
 # What the API wrote before it recorded the person (kept for those rows).
@@ -117,11 +121,23 @@ def audit_facts(
     )
 
 
-def outcome_of(status: str, output_data: Mapping[str, object]) -> AuditOutcome:
-    """executed | denied | pending | failed, from the writer's status.
+def unfilled_row_status(status: str) -> str:
+    """The status to derive an old row's facts from, for a row whose facts are still NULL.
 
-    An approved action counts as executed unless running it failed; a status the
-    map doesn't know (e.g. "skipped", "warning") is something that was done.
+    Every row written since these columns exist has its facts, so a row without them
+    predates record-only: "skipped" on it can only be what a duplicate of an open incident
+    used to say, so it reads "Duplicate", never "Would have …". The row's status stays as
+    it was written.
+    """
+    return "duplicate" if status.strip().lower() == RECORDED_ONLY_STATUS else status
+
+
+def outcome_of(status: str, output_data: Mapping[str, object]) -> AuditOutcome:
+    """executed | denied | pending | failed | skipped, from the writer's status.
+
+    An approved action counts as executed unless running it failed; "skipped" is an
+    action an agent set to record-only only recorded; a status the map doesn't know
+    (e.g. "duplicate", "warning") is something that was done.
     """
     key = status.strip().lower()
     if key == "approved" and output_data.get("execution_status") == "failed":
@@ -150,9 +166,9 @@ def stands_in_for_run(agent_id: str, status: str, output_data: Mapping[str, obje
 
 
 def counts_as_action(agent_id: str, status: str, output_data: Mapping[str, object]) -> bool:
-    """Whether an audit row stands for an action carried out or refused (the activity
-    counts): not a request waiting for approval, and not a decision unless it stands in
-    for its run. storage.audit_activity applies the same rule in SQL."""
+    """Whether an audit row stands for an action carried out, refused or only recorded (the
+    activity counts): not a request waiting for approval, and not a decision unless it
+    stands in for its run. storage.audit_activity applies the same rule in SQL."""
     if outcome_of(status, output_data) == "pending":
         return False
     return not is_decision(status, output_data) or stands_in_for_run(agent_id, status, output_data)
@@ -201,7 +217,7 @@ def _detail(
         return f"Approved by {approved_by}" if approved_by else "Approved"
     if key in _PLAIN_STATUSES or not key:
         return None
-    return key.replace("_", " ").capitalize()  # e.g. "Skipped", "Warning"
+    return key.replace("_", " ").capitalize()  # e.g. "Duplicate", "Warning"
 
 
 def _clip(text: str) -> str:

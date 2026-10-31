@@ -9,6 +9,7 @@ from datetime import datetime, timedelta, timezone
 from fastapi import APIRouter, Depends, HTTPException, Query
 from ulid import ULID
 
+from agenttel_server.agents.base import BaseAgent
 from agenttel_server.agents.capabilities import capability_registry
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.agents.slo.reports import generate_compliance_report
@@ -25,14 +26,29 @@ from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.benchmarks import get_all_benchmarks
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import (
+    AGENT_POLICIES,
+    UNKNOWN_POLICY_MESSAGE,
     AgentConfig,
     AgentConfigUpdate,
     AgentExecutionStats,
 )
 from agenttel_server.models.slo import AnalyzeServiceRequest
+from agenttel_server.platform.context import dry_run
+from agenttel_server.platform.policy import saved_agent_config
 
 logger = logging.getLogger(__name__)
-router = APIRouter()
+
+
+async def _load_saved_settings() -> None:
+    """Every route here works from the settings the tenant saved. On a failed read it keeps
+    the last ones, as the scheduler does (an edit reads them itself, and fails)."""
+    try:
+        await agent_registry.load_saved_settings()
+    except Exception:
+        logger.warning("Could not read agent settings; using the last loaded", exc_info=True)
+
+
+router = APIRouter(dependencies=[Depends(_load_saved_settings)])
 _operator = [Depends(require_operator)]
 
 
@@ -536,7 +552,7 @@ async def _error_budget_agent_insights(agent: object) -> dict:
         raw_incidents = agent.memory.get("event_incidents", [])
         incident_correlations = raw_incidents[-10:] if isinstance(raw_incidents, list) else []
 
-    audit_entries = await audit_logger.list_entries(agent_id="error-budget-agent", limit=200)
+    audit_entries = await audit_logger.list_actions(agent_id="error-budget-agent", limit=200)
 
     result = {
         "agent": agent.info.model_dump(),
@@ -560,6 +576,13 @@ async def _error_budget_agent_insights(agent: object) -> dict:
     return ErrorBudgetInsightsSchema(**result).model_dump()
 
 
+async def _settings_to_edit(agent: BaseAgent) -> AgentConfig:
+    """What an edit builds on: the saved row, never this process's copy, which can be older
+    than the row (another replica's edit) or empty (a restart). An edit of one field built on
+    such a copy replaced all the others, the policy included."""
+    return await saved_agent_config(agent.id) or agent.config
+
+
 async def _save_settings(agent_id: str, config: AgentConfig, user: UserResponse, change: str) -> None:
     """Save the caller's tenant's settings for an agent and audit who changed what."""
     await agent_registry.save_config(agent_id, config, updated_by=user.username)
@@ -576,7 +599,7 @@ async def _set_enabled(agent_id: str, enabled: bool, user: UserResponse) -> dict
     agent = agent_registry.get(agent_id)
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
-    config = agent.config.model_copy(update={"enabled": enabled})
+    config = (await _settings_to_edit(agent)).model_copy(update={"enabled": enabled})
     await _save_settings(agent_id, config, user, "Started" if enabled else "Stopped")
     return {"data": {"status": "running" if agent.runs_for_tenant else "stopped"}, "error": None}
 
@@ -608,7 +631,9 @@ async def stop_agent(agent_id: str, user: UserResponse = Depends(require_operato
     response_model=AgentStatusEnvelope,
     summary="Update agent configuration",
     description="Update an agent's configuration for the caller's tenant: loop interval, "
-    "approval policy (``disabled`` stops it running), enabled flag and custom parameters. "
+    "policy (``require-approval``, ``auto-approve``, ``record-only``: keeps running but only "
+    "records what it would do; ``disabled`` stops it running), enabled flag and custom "
+    "parameters. Any other policy is a 422. "
     "Only the fields sent change; params merge key by key into the existing ones. "
     "Saved, so it survives restarts. Operator or admin.",
 )
@@ -625,8 +650,9 @@ async def update_config(
     # A cycle's tenant comes only from the scheduler: see BaseAgent._get_tenant_id.
     if "tenant_id" in changes.get("params", {}):
         raise HTTPException(status_code=422, detail="params can't set the tenant an agent runs for")
-    params = {**agent.config.params, **changes.pop("params", {})}
-    config = agent.config.model_copy(update={**changes, "params": params})
+    saved = await _settings_to_edit(agent)
+    params = {**saved.params, **changes.pop("params", {})}
+    config = saved.model_copy(update={**changes, "params": params})
 
     # Validate loop_interval_seconds range
     if config.loop_interval_seconds < 10 or config.loop_interval_seconds > 3600:
@@ -634,13 +660,8 @@ async def update_config(
             status_code=422,
             detail="loop_interval_seconds must be between 10 and 3600",
         )
-    # Validate policy value
-    allowed_policies = {"auto-approve", "require-approval", "disabled"}
-    if config.policy not in allowed_policies:
-        raise HTTPException(
-            status_code=422,
-            detail=f"policy must be one of: {', '.join(sorted(allowed_policies))}",
-        )
+    if config.policy not in AGENT_POLICIES:
+        raise HTTPException(status_code=422, detail=UNKNOWN_POLICY_MESSAGE)
     await _save_settings(agent_id, config, user, f"Settings changed ({', '.join(changed_fields)})")
     return {"data": {"updated": True}, "error": None}
 
@@ -811,7 +832,10 @@ async def get_agent_reasoning(agent_id: str, action_id: str) -> dict:
     "/{agent_id}/dry-run",
     response_model=dict,
     summary="Execute a dry-run cycle",
-    description="Run one agent cycle in dry-run mode without executing actions.",
+    description="What the agent would decide now, without acting on it: no action, no event, "
+    "no audit row, and nothing its next real run would see (no stamp, count or firing alert). "
+    "It still measures and saves the latest budgets and health scores, as a run does, and the "
+    "screens hear of any anomaly it observes.",
     dependencies=_operator,
 )
 async def dry_run_agent(agent_id: str) -> dict:
@@ -823,16 +847,7 @@ async def dry_run_agent(agent_id: str) -> dict:
 
     start = _time.monotonic()
 
-    # Save original mode, enable dry-run
-    original_mode = agent._dry_run_mode
-    agent._dry_run_mode = True
-
-    try:
-        # Temporarily set to RUNNING for the cycle
-        original_status = agent.status
-        from agenttel_server.models.agent import AgentStatus
-        agent.status = AgentStatus.RUNNING
-
+    with dry_run():
         observations = await agent.observe()
         obs_count = len(observations) if isinstance(observations, dict) else 0
 
@@ -852,20 +867,17 @@ async def dry_run_agent(agent_id: str) -> dict:
                     "params": action.params,
                 })
 
-        agent.status = original_status
-        duration_ms = (_time.monotonic() - start) * 1000
+    duration_ms = (_time.monotonic() - start) * 1000
 
-        return {
-            "data": {
-                "agent_id": agent_id,
-                "cycle_duration_ms": round(duration_ms, 1),
-                "observations_count": obs_count,
-                "proposed_actions": proposed_actions,
-            },
-            "error": None,
-        }
-    finally:
-        agent._dry_run_mode = original_mode
+    return {
+        "data": {
+            "agent_id": agent_id,
+            "cycle_duration_ms": round(duration_ms, 1),
+            "observations_count": obs_count,
+            "proposed_actions": proposed_actions,
+        },
+        "error": None,
+    }
 
 
 # ── T8: SLO Agent Insights & Analyze Service ──
