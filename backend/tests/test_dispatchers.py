@@ -239,6 +239,7 @@ class TestEmailDispatcher:
 
         with patch("agenttel_server.platform.dispatchers.email.PinnedSMTP") as mock_smtp_cls:
             mock_server = MagicMock()
+            mock_server.login.return_value = (235, b"ok")
             mock_smtp_cls.return_value.__enter__ = MagicMock(return_value=mock_server)
             mock_smtp_cls.return_value.__exit__ = MagicMock(return_value=False)
 

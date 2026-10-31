@@ -69,7 +69,7 @@ _CASTS = (
 )
 _METHODS_WITH_A_BODY = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 # Nothing but ingest takes more, and it doesn't come through here: nginx allows it this much.
-MAX_BODY_BYTES = 16 * 1024 * 1024
+MAX_BODY_BYTES = 1024 * 1024  # what nginx lets through to /api/ too. Each request holds its body until this check is done, with no credentials asked
 _CHECKED_ON_THE_LOOP_BYTES = 64 * 1024  # a longer body is read escape by escape on a thread, so it can't hold every other request
 _SURROGATE = re.compile("[\\ud800-\\udfff]")  # undecoded bytes can hold one: json reads them with surrogatepass
 _MAYBE_SURROGATE_ESCAPE = re.compile(r"\\u[dD]")
