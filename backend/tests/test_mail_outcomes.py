@@ -544,6 +544,92 @@ def test_a_slow_server_that_finishes_inside_the_limit_isnt_cut(mail, monkeypatch
     assert server.delivered == [["a@example.com"]]
 
 
+@pytest.mark.parametrize(("addresses", "seconds"), [(1, 175), (2, 185), (25, 415), (73, 895), (74, 900), (84, 900), (1000, 900)])
+def test_a_tries_limit_grows_with_its_addresses_up_to_a_cap(addresses, seconds):
+    """Each further address is one more step a working server can take up to the socket timeout over."""
+    assert email_module._try_limit_seconds(addresses) == seconds
+
+
+_TIME_SCALE = 300  # the real times over this: it runs fast, and the arithmetic is the one a real server meets
+
+
+@pytest.fixture
+def short_times(monkeypatch):
+    monkeypatch.setattr(email_module, "_TRY_DEADLINE_SECONDS", 175 / _TIME_SCALE)
+    monkeypatch.setattr(email_module, "_SECONDS_PER_ADDRESS", 10 / _TIME_SCALE)
+    monkeypatch.setattr(email_module, "_TRY_DEADLINE_CAP_SECONDS", 900 / _TIME_SCALE)
+
+
+def _slow_on_each_recipient(server: _Smtp, seconds: float) -> None:
+    """The same server, taking ``seconds`` over each RCPT and answering everything else at once: a recipient check, or a tarpit."""
+    session = server._session
+
+    def slow(conn: socket.socket) -> None:
+        session(_SlowRcpt(conn, seconds))
+
+    server._session = slow
+
+
+class _SlowRcpt:
+    """A connection that waits before it answers a RCPT."""
+
+    def __init__(self, conn: socket.socket, seconds: float) -> None:
+        self._conn, self._seconds, self._last = conn, seconds, b""
+
+    def makefile(self, mode: str):
+        reader = self._conn.makefile(mode)
+        outer = self
+
+        class Reader:
+            def readline(self) -> bytes:
+                outer._last = reader.readline()
+                return outer._last
+
+        return Reader()
+
+    def sendall(self, data: bytes) -> None:
+        if self._last.upper().startswith(b"RCPT"):
+            time.sleep(self._seconds)
+        self._conn.sendall(data)
+
+    def close(self) -> None:
+        self._conn.close()
+
+
+def _send_to_the_channels_addresses(addresses: list[str], server: _Smtp) -> tuple[DeliveryOutcome, float]:
+    channel = NotificationChannel(id=str(uuid.uuid4()), channel_type="email", config={**_config(server), "to": addresses})
+    started = time.monotonic()
+    outcome = email_module.EmailDispatcher()._send_sync(channel, "ops-team", "s", "b")
+    return outcome, time.monotonic() - started
+
+
+def test_a_working_server_isnt_cut_on_a_channel_with_many_addresses(mail, short_times):
+    """25 addresses at 7.5 s per RCPT: 187.5 s, inside every socket timeout, and past a limit that counts one address."""
+    addresses = [f"u{number}@example.com" for number in range(25)]
+    server = mail()
+    _slow_on_each_recipient(server, 7.5 / _TIME_SCALE)
+
+    outcome, took = _send_to_the_channels_addresses(addresses, server)
+
+    assert took > 175 / _TIME_SCALE, "the server has to take longer than one address's limit, or this shows nothing"
+    assert (outcome.delivered, outcome.problem) == (True, None)
+    assert outcome.sent_to == tuple(addresses)
+    assert server.delivered == [addresses]
+
+
+def test_a_channel_with_many_addresses_still_stops_at_the_cap(mail, short_times):
+    """Past 74 addresses the limit stops growing, so a server that takes its time over each can run out of it."""
+    addresses = [f"u{number}@example.com" for number in range(200)]
+    server = mail()
+    _slow_on_each_recipient(server, 7.5 / _TIME_SCALE)
+
+    outcome, took = _send_to_the_channels_addresses(addresses, server)
+
+    assert (outcome.delivered, outcome.problem) == (False, "timeout")
+    assert 900 / _TIME_SCALE <= took < 900 / _TIME_SCALE + 2
+    assert server.delivered == []
+
+
 def test_a_finished_try_leaves_no_timer_running(mail):
     server = mail()
     before = {thread for thread in threading.enumerate() if isinstance(thread, threading.Timer)}
