@@ -38,7 +38,7 @@ from agenttel_server.mcp.external_agent import (
 from agenttel_server.mcp.models import ExternalMcpServer
 from agenttel_server.mcp.startup import reconnect_external_mcp_servers
 from agenttel_server.models.capabilities import ToolCallContext
-from agenttel_server.platform import destinations
+from agenttel_server.platform import context, destinations
 
 PUBLIC = "93.184.216.34"
 SECRET_URL = "http://svc:URL-PASSWORD@mcp.example.com:8091/mcp?token=URL-SECRET-TOKEN"
@@ -264,6 +264,7 @@ async def test_a_redirect_isnt_followed_on_a_tool_call(server):
 
 
 async def test_the_install_can_allow_internal_servers(mcp_client, server, monkeypatch):
+    monkeypatch.setattr(destinations, "is_install_tenant", context.is_install_tenant)  # the real rule: this list isn't only the install tenant's
     monkeypatch.setattr(settings, "mcp_allowed_private_destinations", "10.9.9.0/24, 127.0.0.1")
     tenant = _tenant()
     admin = await _bearer(Role.ADMIN, tenant)

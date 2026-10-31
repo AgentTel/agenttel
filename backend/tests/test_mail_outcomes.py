@@ -836,9 +836,9 @@ async def test_a_lookup_past_the_limit_is_told_apart_from_a_name_that_doesnt_res
 
 
 async def test_a_refused_connection_gives_up_after_the_first_recipient(client, mail, monkeypatch):
-    server = mail()
-    port = server.port
-    server.stop()
+    # No thread has ever been in accept() on this port: on Linux, closing a socket under one leaves it listening for one more connection.
+    with socket.create_server(("127.0.0.1", 0)) as unused:
+        port = unused.getsockname()[1]
     await client.post(CORE, json={"channel_type": "email", "config": {"smtp_host": "127.0.0.1", "smtp_port": port, "use_tls": False, "to": "x@example.com"}})
     connects: list[object] = []
     real = socket.create_connection

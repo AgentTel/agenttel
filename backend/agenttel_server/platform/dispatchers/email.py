@@ -15,9 +15,12 @@ Any other tenant, and a send with no tenant in context, gets the last line unles
 channel has an smtp_host of its own: otherwise any tenant's admin could mail any address
 through the operator's relay, with their own text in a service name. Addresses are a
 tenant's to choose, so filtering them can't close that. Its own smtp_host can't be the
-relay either, under any name or address: NOTIFY_ALLOWED_PRIVATE_DESTINATIONS may allow the
-relay's address for the install's own services, and a relay that trusts by network would
-take the tenant's mail. That answer is "This destination isn't allowed".
+relay either, under any name or address, unless the channel has a login of its own: a relay
+that trusts by network would take the tenant's mail, and one that sends only on a login takes
+it for that login. A provider's name in SMTP_HOST is one a tenant can have an account with too.
+A channel with a username can't skip the login: a server that won't take it fails the send.
+Without a login the answer is "This destination isn't allowed".
+NOTIFY_ALLOWED_PRIVATE_DESTINATIONS is for the install's own tenant only.
 
 Who it goes to: the address the caller named (a digest, a Test), or the channel's own
 when the caller named a role (agents send to "ops-team"). Every address is checked here
@@ -283,12 +286,12 @@ def _channels_sender(channel: NotificationChannel) -> str:
     return sender
 
 
-def _channels_mail_addresses(host: str, *, own: bool) -> list[str]:
+def _channels_mail_addresses(host: str, *, own: bool, logs_in: bool) -> list[str]:
     """The addresses to connect to for a channel's mail server. Blocks on DNS.
 
-    Another tenant's own mail server can't be the install's: see the top of this file.
+    Another tenant's own mail server can't be the install's without a login: see the top of this file.
     """
-    tenant_is_named = own and not is_install_tenant()
+    tenant_is_named = own and not logs_in and not is_install_tenant()
     if tenant_is_named and names_install_mail(host):
         raise DestinationRefusedError
     addresses = within_lookup_limit(allowed_addresses, host)
@@ -320,7 +323,7 @@ def _mail_server(channel: NotificationChannel) -> _MailServer:
     try:
         if not isinstance(host, str):
             raise DestinationRefusedError
-        return _MailServer(host, config.get("smtp_port") or 587, _channels_mail_addresses(host, own=bool(own)), config, _channels_sender(channel))
+        return _MailServer(host, config.get("smtp_port") or 587, _channels_mail_addresses(host, own=bool(own), logs_in=bool(config.get("username"))), config, _channels_sender(channel))
     except DestinationRefusedError as exc:
         if not own:
             logger.warning("Email channel %s: no mail server is set; not sending", channel.id)
@@ -461,7 +464,9 @@ class EmailDispatcher(BaseDispatcher):
                 if uses_tls(config):  # as the channel edit check reads it: turning it off is a new destination
                     server.starttls(context=_tls_context(config))
                 if config.get("username"):
-                    server.login(config["username"], config["password"])
+                    code, answer = server.login(config["username"], config["password"])
+                    if code != 235:  # smtplib also takes 503, "already logged in", which a new connection can't be
+                        raise smtplib.SMTPAuthenticationError(code, answer)
                 server.ehlo_or_helo_if_needed()
                 reached_recipients = True
                 refused_addresses = server.sendmail(parseaddr(mail.sender)[1] or mail.sender, to_addresses, message)

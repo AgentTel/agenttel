@@ -28,6 +28,7 @@ that stays a warning.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import math
@@ -71,7 +72,8 @@ _CASTS = (
 )
 _METHODS_WITH_A_BODY = frozenset({"POST", "PUT", "PATCH", "DELETE"})
 # Nothing but ingest takes more, and it doesn't come through here: nginx allows it this much.
-MAX_BODY_BYTES = 16 * 1024 * 1024
+MAX_BODY_BYTES = 1024 * 1024  # what nginx lets through to /api/ too. Each request holds its body until this check is done, with no credentials asked
+_CHECKED_ON_THE_LOOP_BYTES = 64 * 1024  # a longer body is read escape by escape on a thread, so it can't hold every other request
 _SURROGATE = re.compile("[\\ud800-\\udfff]")  # undecoded bytes can hold one: json reads them with surrogatepass
 _MAYBE_SURROGATE_ESCAPE = re.compile(r"\\u[dD]")
 _JSON_ESCAPE = re.compile(r"\\(u[0-9a-fA-F]{4}|.)", re.DOTALL)  # left to right, so an escaped backslash can't start one
@@ -163,7 +165,7 @@ def holds_half_surrogate(body: bytes) -> bool:
         return False
     low_must_start_at: int | None = None
     for escape in _JSON_ESCAPE.finditer(text):
-        code = int(escape[1][1:], 16) if len(escape[1]) == 5 else None
+        code = int(escape[1][1:], 16) if len(escape[1]) == 5 else -1  # an int: ``None in range`` walks the whole range
         if low_must_start_at is not None:
             if code not in _LOW or escape.start() != low_must_start_at:
                 return True
@@ -239,7 +241,12 @@ class RefuseOddRequest:
         if messages is None:
             await _too_large()(scope, receive, send)
             return
-        if holds_half_surrogate(b"".join(message.get("body", b"") for message in messages)):
+        body = b"".join(message.get("body", b"") for message in messages)
+        if len(body) > _CHECKED_ON_THE_LOOP_BYTES:
+            half_surrogate = await asyncio.to_thread(holds_half_surrogate, body)
+        else:
+            half_surrogate = holds_half_surrogate(body)
+        if half_surrogate:
             await invalid_input()(scope, receive, send)
             return
         replay = iter(messages)

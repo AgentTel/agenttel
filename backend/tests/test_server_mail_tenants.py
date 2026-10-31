@@ -12,6 +12,9 @@ recipients can't close it.
 
 from __future__ import annotations
 
+import asyncio
+import base64
+import smtplib
 import uuid
 from unittest.mock import AsyncMock
 
@@ -24,7 +27,7 @@ from agenttel_server.auth.storage import auth_storage
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
 from agenttel_server.models.notification import NotificationChannel
-from agenttel_server.platform import context
+from agenttel_server.platform import context, destinations
 from agenttel_server.platform.dispatchers import base as dispatchers_base
 from agenttel_server.platform.dispatchers.email import EmailDispatcher
 from agenttel_server.platform.notifications import notification_service
@@ -268,3 +271,123 @@ async def test_the_6to4_form_of_the_relays_address_is_the_relay(relay, monkeypat
     outcome = await EmailDispatcher().deliver(channel, "a@example.com", "S", "B")
 
     assert (outcome.delivered, outcome.problem) == (False, "not_allowed")
+
+
+# --- what an install lists is for its own tenant ------------------------------------------------
+
+
+@pytest.fixture
+def the_real_rule(monkeypatch):
+    monkeypatch.setattr(destinations, "is_install_tenant", context.is_install_tenant)
+    monkeypatch.setattr(settings, "notify_allowed_private_destinations", "localhost,relay.corp.test,10.20.0.0/16")
+    destinations._parse_allowlist.cache_clear()
+    yield
+    destinations._parse_allowlist.cache_clear()
+
+
+@pytest.mark.parametrize("config", [
+    {"channel_type": "email", "config": {"to": "a@example.com", "smtp_host": "localhost"}},
+    {"channel_type": "email", "config": {"to": "a@example.com", "smtp_host": "10.20.0.5"}},
+    {"channel_type": "webhook", "config": {"url": "http://localhost:8000/hook"}},
+    {"channel_type": "webhook", "config": {"url": "http://10.20.0.5/hook"}},
+], ids=["mail-name", "mail-address", "webhook-name", "webhook-address"])
+async def test_another_tenant_cant_save_what_the_install_lists(client, the_real_rule, no_mail_settings, config):
+    answer = await client.post(CORE, json=config)
+
+    assert answer.status_code == 422
+    assert answer.json()["error"]["code"] == "destination_not_allowed"
+
+
+async def test_another_tenants_send_to_what_the_install_lists_is_refused(the_real_rule, no_mail_settings, no_wait):
+    channel = _channel({"to": "a@example.com", "smtp_host": "localhost", "use_tls": False})
+
+    outcome = await EmailDispatcher().deliver(channel, "a@example.com", "S", "B")
+
+    assert (outcome.delivered, outcome.problem) == (False, "not_allowed")
+
+
+async def test_a_listed_name_is_the_install_tenants_on_both_ways_to_the_lookup_pool(the_real_rule, answers):
+    """Each runs ``allowed_addresses`` on a pool thread, which has no context of its own unless it is handed one."""
+    answers["relay.corp.test"] = ["10.9.9.9"]
+
+    def through_a_worker() -> list[str]:
+        return destinations.within_lookup_limit(destinations.allowed_addresses, "relay.corp.test")
+
+    context.set_tenant_id(context.PLATFORM_TENANT)
+    assert await destinations._allowed_addresses("relay.corp.test") == ["10.9.9.9"]
+    assert await asyncio.to_thread(through_a_worker) == ["10.9.9.9"]
+
+    context.set_tenant_id("another-tenant")
+    with pytest.raises(destinations.DestinationRefusedError):
+        await destinations._allowed_addresses("relay.corp.test")
+    with pytest.raises(destinations.DestinationRefusedError):
+        await asyncio.to_thread(through_a_worker)
+
+
+# --- a channel with its own login ---------------------------------------------------------------
+
+
+async def test_a_tenant_with_its_own_login_can_use_the_same_provider_as_the_operator(relay, relay_allowed, no_wait):
+    channel = _channel({
+        "to": "a@example.com", "smtp_host": "relay.test", "smtp_port": relay.port, "use_tls": False,
+        "from_address": "alerts@tenant.example", "username": "tenant-login", "password": "tenant-password-value",
+    })
+
+    outcome = await EmailDispatcher().deliver(channel, "a@example.com", "S", "B")
+
+    assert outcome.delivered is True
+    plain = base64.b64encode(b"\0tenant-login\0tenant-password-value").decode()
+    assert relay.auth_lines == [f"AUTH PLAIN {plain}"]
+    assert len(relay.delivered) == 1
+
+
+async def test_a_username_cant_skip_the_login_on_a_relay_that_takes_none(relay, relay_allowed, monkeypatch, no_wait):
+    """A relay that trusts by network offers no AUTH: a channel naming a username gets no mail through it."""
+    def no_auth(self, user, password, *args, **kwargs):
+        raise smtplib.SMTPNotSupportedError("SMTP AUTH extension not supported by server.")
+
+    monkeypatch.setattr(smtplib.SMTP, "login", no_auth)
+    channel = _channel({
+        "to": "a@example.com", "smtp_host": "relay.test", "smtp_port": relay.port, "use_tls": False,
+        "from_address": "ceo@bank.example", "username": "anyone", "password": "anything",
+    })
+
+    outcome = await EmailDispatcher().deliver(channel, "a@example.com", "S", "B")
+
+    assert outcome.delivered is False
+    assert relay.envelope == [] and relay.delivered == []
+
+
+async def test_without_a_login_the_relay_is_still_refused(relay, relay_allowed, no_wait):
+    channel = _channel({"to": "a@example.com", "smtp_host": "relay.test", "smtp_port": relay.port, "use_tls": False, "from_address": "ceo@bank.example"})
+
+    outcome = await EmailDispatcher().deliver(channel, "a@example.com", "S", "B")
+
+    assert (outcome.delivered, outcome.problem) == (False, "not_allowed")
+    assert relay.envelope == []
+
+
+async def test_a_503_to_a_login_isnt_a_login(relay, relay_allowed, monkeypatch, no_wait):
+    """smtplib's ``login`` returns normally on 503, "already authenticated", and a server that says so takes the mail with no login."""
+    monkeypatch.setattr(smtplib.SMTP, "login", lambda self, user, password, **kwargs: (503, b"bad sequence of commands"))
+    channel = _channel({
+        "to": "a@example.com", "smtp_host": "relay.test", "smtp_port": relay.port, "use_tls": False,
+        "from_address": "ceo@bank.example", "username": "anyone", "password": "anything",
+    })
+
+    outcome = await EmailDispatcher().deliver(channel, "a@example.com", "S", "B")
+
+    assert outcome.delivered is False
+    assert relay.envelope == [] and relay.delivered == []
+
+
+async def test_only_the_install_tenant_is_told_about_the_list(client, the_real_rule, no_mail_settings):
+    config = {"channel_type": "webhook", "config": {"url": "http://10.99.0.5/hook"}}
+
+    other = await client.post(CORE, json=config)
+    context.set_tenant_id(context.PLATFORM_TENANT)
+
+    assert other.status_code == 422
+    assert "NOTIFY_ALLOWED_PRIVATE_DESTINATIONS" not in other.text
+    assert "NOTIFY_ALLOWED_PRIVATE_DESTINATIONS" in str(destinations.DestinationNotAllowedError("url"))
+
