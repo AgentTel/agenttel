@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from time import monotonic
 from typing import Any
 
 from ulid import ULID
@@ -36,7 +37,9 @@ NO_MAIL_SERVER_MESSAGE = "No mail server is set for this channel"
 BAD_ADDRESS_MESSAGE = "This channel's address can't be used: save it again"
 BAD_SENDER_MESSAGE = "This channel's sender can't be used: save it again"
 BAD_MESSAGE_MESSAGE = "This message holds text that can't be sent"
-BAD_SECRET_MESSAGE = "This channel's secret can't be used: save it again"
+# Saving the form as shown keeps what a mask stands for, so these two ask for a new value.
+BAD_SECRET_MESSAGE = "This channel's secret can't be used: type a new one and save"
+BAD_HEADER_VALUE_MESSAGE = "A header value on this channel can't be sent: type a new one in plain ASCII and save"
 NOT_TRIED_MESSAGE = "Every channel of this type had already stopped answering, so this wasn't tried"
 _TIMEOUTS_IN_A_ROW_TO_GIVE_UP = 2
 
@@ -52,7 +55,11 @@ class GivenUp:
 
     channels: set[str] = field(default_factory=set)
     reason: str | None = None  # what the first channel given up on said, in plain words
+    deadline: float | None = None  # by ``monotonic``: past it no further channel is started, so one person overruns by one channel at most
     _timeouts_in_a_row: dict[str, int] = field(default_factory=dict)
+
+    def out_of_time(self) -> bool:
+        return self.deadline is not None and monotonic() >= self.deadline
 
     def note(self, channel: NotificationChannel, outcome: DeliveryOutcome) -> None:
         in_a_row = self._timeouts_in_a_row.get(channel.id, 0) + 1 if outcome.problem == "timeout" else 0
@@ -130,7 +137,7 @@ class NotificationService:
             # Dispatch through every matching enabled channel.
             # If *any* channel dispatch fails, mark the overall record as failed.
             for ch in matched:
-                if given_up is not None and ch.id in given_up.channels:
+                if given_up is not None and (ch.id in given_up.channels or given_up.out_of_time()):
                     continue
                 tried = True
                 outcome = await self._dispatch(ch, recipient, subject, body)
@@ -328,6 +335,8 @@ def describe_test(channel: NotificationChannel, outcome: DeliveryOutcome) -> str
         return BAD_MESSAGE_MESSAGE
     if outcome.problem == "bad_secret":
         return BAD_SECRET_MESSAGE
+    if outcome.problem == "bad_header_value":
+        return BAD_HEADER_VALUE_MESSAGE
     target = _target_name(channel)
     if outcome.delivered:
         if not outcome.sent_to:
@@ -345,7 +354,7 @@ def describe_test(channel: NotificationChannel, outcome: DeliveryOutcome) -> str
         what = "webhook URL" if channel.channel_type in ("slack", "webhook") else "address"
         return f"This channel has no {what} saved"
     if outcome.problem == "bad_config":
-        return "This channel's headers can't be read: save them again as header names and values"
+        return "This channel's headers can't be read: type them again as header names and values, and save"
     if outcome.problem == "timeout":
         return f"{'The mail server' if channel.channel_type == 'email' else who} didn't answer in time"
     if outcome.problem == "unreachable":

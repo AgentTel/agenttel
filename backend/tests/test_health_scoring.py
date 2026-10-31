@@ -508,50 +508,26 @@ class TestCompositeScoring:
 
 
 # ---------------------------------------------------------------------------
-# Health trend storage and retrieval
+# Health score history in storage
 # ---------------------------------------------------------------------------
 
-class TestHealthTrend:
+class TestHealthTrendStorage:
     @pytest.mark.asyncio
-    async def test_save_and_retrieve(self):
+    async def test_returns_only_snapshots_since_the_cutoff(self):
         await _create_service("svc-a")
-        await _create_operation("svc-a", "op1")
-        score = await health_scorer.compute_score("svc-a")
-        await health_scorer.save_snapshot(score)
-        trend = await health_scorer.get_health_trend("svc-a", hours=1)
-        assert len(trend) == 1
-        assert trend[0]["overall_score"] == score.overall_score
+        now = datetime.now(timezone.utc)
+        for overall_score, hours_ago in ((50.0, 48), (90.0, 1)):
+            await storage.save_health_score(
+                service_name="svc-a",
+                overall_score=overall_score,
+                status="degraded",
+                components="{}",
+                computed_at=(now - timedelta(hours=hours_ago)).isoformat(),
+            )
 
-    @pytest.mark.asyncio
-    async def test_multiple_snapshots(self):
-        await _create_service("svc-a")
-        await _create_operation("svc-a", "op1")
-        # Save three snapshots
-        for _ in range(3):
-            score = await health_scorer.compute_score("svc-a")
-            await health_scorer.save_snapshot(score)
-        trend = await health_scorer.get_health_trend("svc-a", hours=1)
-        assert len(trend) == 3
+        trend = await storage.get_health_trend("svc-a", (now - timedelta(hours=24)).isoformat())
 
-    @pytest.mark.asyncio
-    async def test_trend_filters_by_time(self):
-        await _create_service("svc-a")
-        await _create_operation("svc-a", "op1")
-        # Save an old snapshot manually
-        old_time = (datetime.now(timezone.utc) - timedelta(hours=48)).isoformat()
-        await storage.save_health_score(
-            service_name="svc-a",
-            overall_score=50.0,
-            status="degraded",
-            components="{}",
-            computed_at=old_time,
-        )
-        # Save a recent one
-        score = await health_scorer.compute_score("svc-a")
-        await health_scorer.save_snapshot(score)
-        # Only recent should come back with hours=24
-        trend = await health_scorer.get_health_trend("svc-a", hours=24)
-        assert len(trend) == 1
+        assert [point["overall_score"] for point in trend] == [90.0]
 
 
 # ---------------------------------------------------------------------------
@@ -612,41 +588,18 @@ class TestHealthAPI:
         assert resp.status_code == 404
 
     @pytest.mark.asyncio
-    async def test_get_trend(self, client):
-        await _create_service("svc-a")
-        await _create_operation("svc-a", "op1")
-        # Create a snapshot first
-        score = await health_scorer.compute_score("svc-a")
-        await health_scorer.save_snapshot(score)
-        resp = await client.get("/api/health/services/svc-a/trend?hours=1")
-        assert resp.status_code == 200
-        data = resp.json()["data"]
-        assert len(data) >= 1
-
-    @pytest.mark.asyncio
-    async def test_reading_the_score_records_nothing_and_the_trend_is_the_workers(
-        self, client, monkeypatch, isolated_test_tenant,
-    ):
-        """The page asks every 15 s: a read that saved a snapshot added a row each time.
-        The trend is what the worker's hourly pass records."""
+    async def test_reading_the_score_records_nothing(self, client):
+        """A read that saved a snapshot added a row each time."""
         await _create_service("svc-a")
         await _create_operation("svc-a", "op1")
         for _ in range(3):
             assert (await client.get("/api/health/services/svc-a")).status_code == 200
-        assert (await client.get("/api/health/services/svc-a/trend?hours=1")).json()["data"] == []
-
-        async def only_this_tenant():
-            return [isolated_test_tenant]
-
-        monkeypatch.setattr(storage, "list_active_tenant_ids", only_this_tenant)
-        await health_scorer.snapshot_all_tenants()  # the worker's hourly pass
-        [point] = (await client.get("/api/health/services/svc-a/trend?hours=1")).json()["data"]
-        assert 0 <= point["overall_score"] <= 100
+        assert await storage.get_health_trend("svc-a", "2020-01-01") == []
 
     @pytest.mark.asyncio
-    async def test_get_trend_not_found(self, client):
-        resp = await client.get("/api/health/services/nope/trend")
-        assert resp.status_code == 404
+    async def test_the_score_history_route_is_gone(self, client):
+        await _create_service("svc-a")
+        assert (await client.get("/api/health/services/svc-a/trend")).status_code == 404
 
     @pytest.mark.asyncio
     async def test_summary_empty(self, client):

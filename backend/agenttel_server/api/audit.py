@@ -56,6 +56,8 @@ _BAD_CURSOR = "cursor is not one this endpoint returned"
     response_model=AuditListResponse,
     summary="List audit log entries",
     description="What the agents and people did, newest first, with each action as a plain verb. "
+    "An action an agent set to record-only only recorded has outcome `skipped` and reads "
+    "\"Would have …\". "
     "Filter by agent, action type, outcome, service, actor kind and time range (from/to: ISO 8601 "
     "or now, now-15m, now-1h, now-7d; at most 90 days). Routine entries (periodic reports, "
     "proposal re-checks) are left out unless include_routine=true, or the action filter names "
@@ -65,7 +67,9 @@ _BAD_CURSOR = "cursor is not one this endpoint returned"
 async def list_audit(
     agent: str | None = Query(None, description="Agent id, e.g. slo-agent"),
     action: str | None = Query(None, description="Action type, e.g. burn_rate_alert"),
-    outcome: AuditOutcome | None = Query(None, description="executed, denied, pending or failed"),
+    outcome: AuditOutcome | None = Query(
+        None, description="executed, denied, pending, failed or skipped (only recorded: record-only)",
+    ),
     service: str | None = Query(None, description="Only entries about this service"),
     actor: ActorKind | None = Query(None, description="agent or person"),
     include_routine: bool = Query(False, description="Include periodic reports and other bookkeeping"),
@@ -119,7 +123,10 @@ async def list_audit(
     description="What each agent and person did in the range (from/to or window; the last 7 days "
     "by default, as GET /api/report), one group per actor and action label: synonym action types "
     "merge, and `action_types` lists them. `count` is the actions carried out or refused in the "
-    "range (`outcomes`: executed, failed, denied); `approvals` counts the requests created in the "
+    "range (`outcomes`: executed, failed, denied); `outcomes.skipped` counts the ones an agent set "
+    "to record-only only recorded, which aren't in `count` and group apart under a \"Would have …\" "
+    "label. A group is returned when its count, approvals.asked or outcomes.skipped is above 0. "
+    "`approvals` counts the requests created in the "
     "range by their status now (asked = approved + rejected + waiting_now). Rows waiting for "
     "approval and approval decisions aren't counted, except a decision whose action's run wrote "
     "no row of its own. `subjects` is up to 5 services and operations, most frequent first. "

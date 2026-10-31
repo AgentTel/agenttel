@@ -2,27 +2,71 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import logging
 from abc import ABC, abstractmethod
 from collections import deque
-from datetime import datetime, timezone
+from collections.abc import Iterable, Mapping
+from contextvars import ContextVar
+from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, ClassVar
 
 from agenttel_server.models.agent import (
+    RECORDED_ONLY_STATUS,
     AgentAction,
     AgentConfig,
     AgentInfo,
     AgentLogEntry,
+    AgentPolicy,
     AgentStatus,
     RateLimit,
 )
+from agenttel_server.platform.context import in_dry_run
+from agenttel_server.platform.policy import RECORDED_ONLY_RESULT, records_only
 
 if TYPE_CHECKING:
     from agenttel_server.agents.runtime import AgentRuntime
+    from agenttel_server.models.events import AgentEvent
 
 logger = logging.getLogger(__name__)
+
+# Agent memory written only under record-only starts with this, so it never stands for
+# something that happened (see BaseAgent.cadence_key and record_only_repeats).
+WOULD_HAVE_PREFIX = "would_have:"
+
+# While a person's request runs through an agent (BaseAgent.act_for_person): that agent's
+# settings as the tenant saved them, read from storage. (agent id, settings)
+_saved_config_for_request: ContextVar[tuple[str, AgentConfig] | None] = ContextVar(
+    "saved_config_for_request", default=None,
+)
+
+
+def _stamp_time(stamp: object) -> datetime | None:
+    """When a cadence stamp was made: an ISO time, a datetime, or a dict with "at"."""
+    if isinstance(stamp, Mapping):
+        stamp = stamp.get("at")
+    if isinstance(stamp, str) and stamp:
+        try:
+            stamp = datetime.fromisoformat(stamp)
+        except ValueError:
+            return None
+    if not isinstance(stamp, datetime):
+        return None
+    return stamp if stamp.tzinfo is not None else stamp.replace(tzinfo=timezone.utc)
+
+
+def _later_stamp(real: object, would_have: object) -> object:
+    """The more recent of two cadence stamps (either may be missing)."""
+    if not would_have:
+        return real
+    if not real:
+        return would_have
+    real_at, would_have_at = _stamp_time(real), _stamp_time(would_have)
+    if real_at is None or would_have_at is None:
+        return would_have if real_at is None else real
+    return would_have if would_have_at >= real_at else real
 
 
 class BaseAgent(ABC):
@@ -36,8 +80,16 @@ class BaseAgent(ABC):
     display_order: ClassVar[int] = 100
     # True when act()/execute() write the audit entry for every action they return
     # (executed, denied, pending, failed). The scheduler then doesn't write a second
-    # one (#198); for other agents it writes the only one.
+    # one (#198); for other agents it writes the only one. (An action only recorded under
+    # record-only always gets its one row from record_only().)
     audits_own_actions: ClassVar[bool] = False
+    # Under record-only: action types the real agent wouldn't decide again for the same
+    # subject, because doing them changes what it sees (a proposal saved, a freeze
+    # recorded, an incident opened). Recording one doesn't change that, so its "would
+    # have" is written once per episode: again only after the agent stopped deciding it
+    # for that subject (end_would_have), or after ``record_only_repeat_hours`` (a param,
+    # 24 by default). Maps each type to the params that name its subject.
+    record_only_repeats: ClassVar[dict[str, tuple[str, ...]]] = {}
 
     def __init__(
         self,
@@ -71,8 +123,7 @@ class BaseAgent(ABC):
         self._max_consecutive_failures: int = 5
         self._consecutive_failures: int = 0
 
-        # Shared patterns: dry-run, rate limiting, log buffer
-        self._dry_run_mode: bool = False
+        # Shared patterns: rate limiting, log buffer
         self._rate_limiter: dict[str, RateLimit] = {}
         self._log_buffer: list[AgentLogEntry] = []
         self._max_log_buffer: int = 500
@@ -167,6 +218,9 @@ class BaseAgent(ABC):
         """
         from agenttel_server.platform.context import get_tenant_id
 
+        saved = _saved_config_for_request.get()
+        if saved is not None and saved[0] == self.id:
+            return saved[1]
         return self._config_by_tenant.get(get_tenant_id(), self.default_config)
 
     @config.setter
@@ -184,7 +238,146 @@ class BaseAgent(ABC):
         """Whether the current tenant's settings let this agent run:
         started, and its policy isn't ``disabled``."""
         config = self.config
-        return config.enabled and config.policy != "disabled"
+        return config.enabled and config.policy != AgentPolicy.DISABLED.value
+
+    @property
+    def records_only_for_tenant(self) -> bool:
+        """Whether the current tenant set this agent to record-only: it keeps observing
+        and reasoning, but only records the actions it would take."""
+        return self.config.policy == AgentPolicy.RECORD_ONLY.value
+
+    def cadence_key(self, key: str) -> str:
+        """The memory key a decision stamps to space out repeats (e.g. one alert per window).
+
+        Under record-only it's a key of its own: an action only recorded must not hold
+        back the real one once the policy changes, nor count as having happened.
+        """
+        return f"{WOULD_HAVE_PREFIX}{key}" if self.records_only_for_tenant else key
+
+    def cadence_stamp(self, key: str, stamps: Mapping[str, object] | None = None) -> object:
+        """The stamp a decision reads to space out repeats of ``key`` (from the agent's
+        memory, or ``stamps``).
+
+        Under a policy that acts, only the real stamp: a "would have" never holds back
+        the real action. Under record-only, the more recent of the real stamp and the
+        "would have" one, so the record keeps the real cadence across the switch (a
+        warning sent just before isn't recorded again as one it would have raised).
+        """
+        store = stamps if stamps is not None else self.memory  # type: ignore[attr-defined]
+        real = store.get(key)
+        if not self.records_only_for_tenant:
+            return real
+        return _later_stamp(real, store.get(f"{WOULD_HAVE_PREFIX}{key}"))
+
+    async def stamp_decided(self, action: AgentAction, key: str, value: object = None) -> None:
+        """Stamp a decided action's cadence (``key`` from cadence_key): the time, or ``value``.
+        The action keeps the key: a "would have" whose row can't be written gives it back
+        (take_back_stamps), so that the stamp doesn't hold back a row that never was."""
+        await self.memory.set(key, value if value is not None else datetime.now(timezone.utc).isoformat())  # type: ignore[attr-defined]
+        action.stamps.append(key)
+
+    async def take_back_stamps(self, action: AgentAction) -> None:
+        """The stamps of a decided action that has no row (see stamp_decided)."""
+        for key in action.stamps:
+            await self.memory.set(key, None)  # type: ignore[attr-defined]
+
+    async def act_for_person(self, action: AgentAction) -> AgentAction:
+        """Hand a person's request to the agent (e.g. asking to override a freeze).
+
+        It's decided with the agent's settings as the tenant saved them, read from
+        storage as the action gate reads them, not with this process's copy (an api
+        process doesn't reload saved settings, so its copy can be stale).
+        """
+        from agenttel_server.platform.policy import saved_agent_config
+
+        saved = await saved_agent_config(self.id)
+        token = _saved_config_for_request.set((self.id, saved or self.default_config))
+        try:
+            return await self.act(action)
+        finally:
+            _saved_config_for_request.reset(token)
+
+    async def _publish_done(self, event: AgentEvent) -> None:
+        """Announce an action that's done and audited: an event that can't go out doesn't
+        change how the action ended (its one audit row already says)."""
+        from agenttel_server.agents.coordinator import coordinator
+
+        try:
+            await coordinator.publish_event(event)
+        except Exception:
+            logger.warning("Agent %s: failed to publish %s", self.id, event.event_type, exc_info=True)
+
+    async def record_only(self, action: AgentAction) -> AgentAction:
+        """Record an action the agent would have taken, without taking it (record-only).
+
+        Exactly one audit row, outcome ``skipped``, with the action's params (the same
+        service and operation a real run records). Nothing runs, nobody is asked, no
+        notification or action event goes out, and no state says it happened.
+        """
+        from agenttel_server.platform.audit import audit_logger
+
+        action.status = RECORDED_ONLY_STATUS
+        action.result = RECORDED_ONLY_RESULT
+        await audit_logger.log_action(
+            agent_id=self.id,
+            action_type=action.action_type,
+            description=action.description,
+            input_data=action.params,
+            output_data={"action_id": action.id, "result": action.result},
+            status=RECORDED_ONLY_STATUS,
+        )
+        return action
+
+    def _repeat_key(self, action_type: str, params: Mapping[str, object]) -> str | None:
+        """The memory key that spaces out a "would have" of ``action_type`` for the subject
+        its params name (record_only_repeats); None for a type that isn't spaced out."""
+        subject_params = self.record_only_repeats.get(action_type)
+        if subject_params is None or getattr(self, "memory", None) is None:
+            return None
+        subject = "|".join(str(params.get(p, "")) for p in subject_params)
+        return f"{WOULD_HAVE_PREFIX}{action_type}:{subject}"
+
+    async def end_would_have(self, action_type: str, params: Mapping[str, object]) -> None:
+        """The agent no longer decides ``action_type`` for this subject (the service
+        recovered, the operation got an SLO): its next "would have" is a new episode,
+        recorded again whenever it comes (record_only_repeats)."""
+        key = self._repeat_key(action_type, params)
+        if key is not None and self.memory.get(key) is not None:  # type: ignore[attr-defined]
+            await self.memory.set(key, None)  # type: ignore[attr-defined]
+
+    async def end_would_haves_except(
+        self, action_type: str, deciding: Iterable[Mapping[str, object]],
+    ) -> None:
+        """``end_would_have`` for every subject of ``action_type`` but those the agent
+        still decides it for (``deciding``: their params)."""
+        if action_type not in self.record_only_repeats or getattr(self, "memory", None) is None:
+            return
+        keep = {self._repeat_key(action_type, params) for params in deciding}
+        for key in self.memory.keys_with_prefix(f"{WOULD_HAVE_PREFIX}{action_type}:"):  # type: ignore[attr-defined]
+            if key not in keep and self.memory.get(key) is not None:  # type: ignore[attr-defined]
+                await self.memory.set(key, None)  # type: ignore[attr-defined]
+
+    def _recorded_recently(self, key: str, now: datetime) -> bool:
+        last = self.memory.get(key)  # type: ignore[attr-defined]
+        if not last:
+            return False
+        try:
+            hours = float(self.config.params.get("record_only_repeat_hours", 24))
+            return now - datetime.fromisoformat(str(last)) < timedelta(hours=hours)
+        except (TypeError, ValueError):
+            return False
+
+    async def _record_only_in_cycle(self, action: AgentAction) -> bool:
+        """Record a decided action the agent's policy only records; False when the same
+        "would have" was recorded in this episode (see record_only_repeats)."""
+        now = datetime.now(timezone.utc)
+        key = self._repeat_key(action.action_type, action.params)
+        if key is not None and self._recorded_recently(key, now):
+            return False
+        await self.record_only(action)
+        if key is not None:
+            await self.memory.set(key, now.isoformat())  # type: ignore[attr-defined]
+        return True
 
     @property
     def info(self) -> AgentInfo:
@@ -304,31 +497,7 @@ class BaseAgent(ABC):
             actions = await self.decide(analysis)
             self._emit_log("info", f"Decided on {len(actions)} action(s)", action_type="decide")
 
-            executed: list[AgentAction] = []
-            for action in actions:
-                # Rate limiting check
-                if self._is_rate_limited(action.action_type):
-                    self._emit_log("warn", f"Action {action.action_type} rate-limited, skipping", action_type="act")
-                    continue
-
-                # Dry-run mode
-                if self._dry_run_mode:
-                    action.status = "dry_run"
-                    self._emit_log("info", f"Dry-run: {action.action_type} — {action.description}", action_type="act")
-                    executed.append(action)
-                    continue
-
-                try:
-                    result = await self.act(action)
-                    self._append_action(result)
-                    executed.append(result)
-                    self._emit_log("info", f"Executed: {action.action_type}", action_type="act")
-                except Exception:
-                    logger.warning(
-                        "Agent %s action '%s' failed, skipping",
-                        self.id, action.action_type, exc_info=True,
-                    )
-                    self._emit_log("warn", f"Action {action.action_type} failed", action_type="act")
+            executed = await self.act_on_decided(actions)
 
             self.last_run = datetime.now(timezone.utc)
             self._consecutive_failures = 0
@@ -357,6 +526,138 @@ class BaseAgent(ABC):
                 )
                 self.status = AgentStatus.ERROR
             return []
+
+    async def act_on_decided(self, actions: list[AgentAction]) -> list[AgentAction]:
+        """Do with what decide() returned what a cycle does: rate limits, dry run, record-only,
+        act(). Returns what happened: an action only recorded isn't in it."""
+        executed: list[AgentAction] = []
+        for action in actions:
+            recording_only = records_only(action.action_type, self.config.policy, self.id)
+
+            # Rate limiting check (an action only recorded uses none)
+            if not recording_only and self._is_rate_limited(action.action_type):
+                self._emit_log("warn", f"Action {action.action_type} rate-limited, skipping", action_type="act")
+                continue
+
+            # Dry-run mode
+            if in_dry_run():
+                action.status = "dry_run"
+                self._emit_log("info", f"Dry-run: {action.action_type} — {action.description}", action_type="act")
+                executed.append(action)
+                continue
+
+            # Record-only: written down, never run or asked about. Not returned (no
+            # action event, no second audit row) and not learnt from: nothing happened.
+            if recording_only:
+                await self._record_decided(action)
+                continue
+
+            try:
+                result = await self.act(action)
+                if result.status == RECORDED_ONLY_STATUS:  # act() recorded it only: nothing happened
+                    await self.action_handled(result)
+                    continue
+                self._append_action(result)
+                executed.append(result)
+                self._emit_log("info", f"Executed: {action.action_type}", action_type="act")
+                await self.action_handled(result)
+            except Exception:
+                logger.warning(
+                    "Agent %s action '%s' failed, skipping",
+                    self.id, action.action_type, exc_info=True,
+                )
+                self._emit_log("warn", f"Action {action.action_type} failed", action_type="act")
+        return executed
+
+    async def _record_decided(self, action: AgentAction) -> None:
+        """Record one decided action, on its own: a row that can't be written loses neither the
+        rest of the cycle's nor, with no stamp left to hold it back, itself."""
+        try:
+            recorded = await self._record_only_in_cycle(action)
+        except Exception:
+            logger.warning("Agent %s couldn't record '%s'", self.id, action.action_type, exc_info=True)
+            self._emit_log("warn", f"Couldn't record {action.action_type}", action_type="act")
+            with contextlib.suppress(Exception):
+                await self.take_back_stamps(action)
+            return
+        if recorded:
+            self._emit_log(
+                "info", f"Recorded only: {action.action_type} — {action.description}", action_type="act",
+            )
+        try:
+            await self.action_handled(action)
+        except Exception:
+            logger.warning("Agent %s: '%s' has its row, but no stamp", self.id, action.action_type, exc_info=True)
+
+    async def action_handled(self, action: AgentAction) -> None:
+        """A decided action has its row: it ran, it's waiting for approval, or it's only
+        recorded. Not called in a dry run, or when something stopped it before its row.
+
+        Where a stamp goes when a lost row couldn't be made up for: one stamped earlier, in
+        observe() or decide(), is gone with the row if the cycle stops in between, and a dry run
+        would use it up. Override it for such a stamp.
+        """
+
+    async def run_reactive_cycle(self) -> list[AgentAction]:
+        """A cycle an event set off, outside the schedule: observe, reason, decide and act,
+        with every action treated as the scheduled cycle treats it.
+
+        decide() stamps what it decided (a warning sent, a count reset), so throwing its
+        actions away would hold back the next real one, and lose its record under
+        record-only. An agent that isn't running for this tenant doesn't react.
+        """
+        if self.status != AgentStatus.RUNNING or not self.runs_for_tenant:
+            return []
+        memory = getattr(self, "memory", None)
+        if memory is not None and hasattr(memory, "ensure_loaded"):
+            await memory.ensure_loaded()
+
+        observations = await self.observe()
+        if not observations:
+            return []
+        analysis = await self.reason(observations)
+        if not analysis:
+            return []
+        executed = await self.act_on_decided(await self.decide(analysis))
+        await self.learn(executed)
+        await self.audit_actions(executed)
+        await self.announce_actions(executed)
+        return executed
+
+    async def audit_actions(self, actions: list[AgentAction]) -> None:
+        """A cycle's actions' audit rows, once: agents that audit their own already have (#198)."""
+        if self.audits_own_actions:
+            return
+        from agenttel_server.platform.audit import audit_logger
+
+        for action in actions:
+            await audit_logger.log_action(
+                agent_id=self.id,
+                action_type=action.action_type,
+                description=action.description,
+                input_data=action.params,
+                output_data={"result": action.result},
+                status=action.status,
+            )
+
+    async def announce_actions(self, actions: list[AgentAction], tenant_id: str | None = None) -> None:
+        """The action event of each of a cycle's actions."""
+        from agenttel_server.platform.context import get_tenant_id
+        from agenttel_server.ws.events import event_bus
+
+        for action in actions:
+            await event_bus.publish(
+                "action_executed",
+                {
+                    "action_id": action.id,
+                    "action_type": action.action_type,
+                    "description": action.description,
+                    "status": action.status,
+                    "result": action.result,
+                    "tenant_id": tenant_id or get_tenant_id(),
+                },
+                agent_id=self.id,
+            )
 
     @abstractmethod
     async def observe(self) -> dict[str, object]:

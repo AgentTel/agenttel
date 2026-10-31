@@ -8,22 +8,28 @@
 
 from __future__ import annotations
 
+import asyncio
+import re
 import socket
 import threading
 import uuid
 from email import message_from_string
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
 
+from agenttel_server.api import digest as digest_module
 from agenttel_server.config import settings
 from agenttel_server.core.notifications import notification_service
 from agenttel_server.data.storage import storage
 from agenttel_server.models.notification import NotificationChannel, NotificationRecord
 from agenttel_server.platform import destinations
+from agenttel_server.platform.destinations import _LOOKUP_TIMEOUT_SECONDS
 from agenttel_server.platform.dispatchers import base as dispatchers_base
 from agenttel_server.platform.dispatchers import email as email_module
-from agenttel_server.platform.dispatchers.email import EmailDispatcher
+from agenttel_server.platform.dispatchers.base import DeliveryOutcome
+from agenttel_server.platform.dispatchers.email import _SMTP_TIMEOUT_SECONDS, EmailDispatcher
 
 CORE = "/api/notifications/channels"
 SEND = "/api/digest/send"
@@ -270,3 +276,54 @@ async def test_a_channel_with_no_address_isnt_retried(no_wait, relay):
     outcome = await EmailDispatcher().deliver_with_retry(NotificationChannel(id="c1", channel_type="email", config={}), "ops-team", "S", "B")
     assert outcome.problem == "no_target"
     no_wait.assert_not_awaited()
+
+
+# --- what the proxy has to wait for ---------------------------------------------------------
+
+
+async def test_past_the_budget_a_recipient_doesnt_start_another_channel(client, monkeypatch):
+    """The budget is checked between recipients, so one recipient can run past it, but only by the channel it is on."""
+    for _ in range(3):
+        await storage.save_channel(NotificationChannel(id=str(uuid.uuid4()), channel_type="email", config={"to": "x@example.com"}))
+    monkeypatch.setattr(digest_module, "_TIME_BUDGET_SECONDS", 0.05)
+    tried: list[str] = []
+
+    async def stalls(channel, recipient, subject, body):
+        tried.append(channel.id)
+        await asyncio.sleep(0.1)
+        return DeliveryOutcome(delivered=False, problem="timeout")
+
+    monkeypatch.setattr(notification_service, "_dispatch", stalls)
+
+    answer = await client.post(SEND, json={"recipients": ["a@example.com", "b@example.com"]})
+
+    assert len(tried) == 1
+    data = answer.json()["data"]
+    assert (data["recipients_count"], data["requested_count"], data["not_tried_count"]) == (0, 2, 1)
+    assert data["message"] == "Sending took too long, so 1 of 2 recipients weren't tried"
+
+
+def _digest_location() -> str:
+    conf = (Path(__file__).parents[2] / "frontend" / "nginx.conf").read_text()
+    match = re.search(r"location = /api/digest/send \{(.*?)\n    \}", conf, re.DOTALL)
+    assert match, "POST /api/digest/send needs its own location: nginx's 60 s default is under what it can take"
+    return match[1]
+
+
+def test_nginx_waits_longer_than_a_digest_can_take():
+    """Two minutes, then the one channel being tried: three tries, each step just inside the socket timeout."""
+    timeout = re.search(r"proxy_read_timeout (\d+)s;", _digest_location())
+    assert timeout
+    steps = 17  # connect, banner, EHLO, STARTTLS, TLS, EHLO, AUTH and a login's challenges, MAIL, RCPT, DATA, the body, QUIT
+    one_try = _LOOKUP_TIMEOUT_SECONDS + steps * _SMTP_TIMEOUT_SECONDS
+    between_tries = 1 + 2
+    assert int(timeout[1]) > digest_module._TIME_BUDGET_SECONDS + 3 * one_try + between_tries
+
+
+def test_the_digests_location_proxies_as_the_rest_of_the_api_does():
+    location = _digest_location()
+    conf = (Path(__file__).parents[2] / "frontend" / "nginx.conf").read_text()
+    api = re.search(r"location /api/ \{(.*?)\n    \}", conf, re.DOTALL)
+    assert api
+    for line in api[1].strip().splitlines():
+        assert line.strip() in location

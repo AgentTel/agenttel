@@ -260,7 +260,7 @@ async def test_a_control_character_inside_a_header_value_is_refused_on_save(clie
 
 
 @pytest.mark.parametrize("value", [*CONTROL_INSIDE, "Bearer HDRSECRETé"], ids=repr)
-async def test_an_older_row_whose_header_cant_be_sent_is_bad_config_and_sends_nothing(client, header_hook, caplog, value):
+async def test_an_older_row_whose_header_cant_be_sent_says_to_type_a_new_one_and_sends_nothing(client, header_hook, caplog, value):
     channel_id = str(uuid.uuid4())
     await storage.save_channel(NotificationChannel(
         id=channel_id, channel_type="webhook", config={"url": header_hook.url, "headers": {"Authorization": value}},
@@ -268,9 +268,30 @@ async def test_an_older_row_whose_header_cant_be_sent_is_bad_config_and_sends_no
     with caplog.at_level(logging.DEBUG):
         answer = await client.post(f"/api/notifications/channels/{channel_id}/test")
     assert answer.json()["data"]["delivered"] is False
-    assert answer.json()["data"]["message"] == "This channel's headers can't be read: save them again as header names and values"
+    assert answer.json()["data"]["message"] == "A header value on this channel can't be sent: type a new one in plain ASCII and save"
     assert header_hook.headers == []
     assert "HDRSECRET" not in caplog.text
+
+
+async def test_saving_the_form_as_shown_keeps_the_bad_value_and_typing_a_new_one_fixes_it(client, header_hook):
+    """The sentence says to type a new value because the form's save restores what a mask stands for."""
+    channel_id = str(uuid.uuid4())
+    await storage.save_channel(NotificationChannel(
+        id=channel_id, channel_type="webhook", config={"url": header_hook.url, "headers": {"X-A": "é"}},
+    ))
+    api = f"/api/notifications/channels/{channel_id}"
+    shown = (await client.get(api)).json()["data"]["config_display"]
+
+    assert (await client.patch(api, json={"config": shown})).status_code == 200
+    answer = await client.post(f"{api}/test")
+    assert answer.json()["data"]["delivered"] is False
+    assert "type a new one" in answer.json()["data"]["message"]
+
+    typed = await client.patch(api, json={"config": {**shown, "headers": {"X-A": "plain"}}})
+    assert typed.status_code == 200, typed.text
+    answer = await client.post(f"{api}/test")
+    assert answer.json()["data"]["delivered"] is True, answer.text
+    assert header_hook.headers[0]["x-a"] == "plain"
 
 
 async def test_an_older_row_with_a_line_break_around_a_header_value_still_sends(header_hook):
@@ -291,7 +312,7 @@ async def test_bad_headers_arent_retried(header_hook, monkeypatch):
 
     outcome = await WebhookDispatcher().deliver_with_retry(channel, "r", "S", "B")
 
-    assert outcome.problem == "bad_config"
+    assert outcome.problem == "bad_header_value"
     sleep.assert_not_awaited()
 
 

@@ -27,6 +27,8 @@ class HealthRepository:
         )
         await db.commit()
 
+    # Kept only for tests, which use it to check what's written, until the future of
+    # the remaining writers of this table is decided. No production code reads it.
     async def get_health_trend(
         self, db: Any, tenant_id: str, service_name: str, since: str
     ) -> list[dict]:

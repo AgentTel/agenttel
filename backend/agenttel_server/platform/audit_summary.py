@@ -1,15 +1,17 @@
 """What the agents and people did in a range, counted (GET /api/audit/summary).
 
-    storage.audit_activity(from, to) ──────▶ actions carried out or refused: by actor, type,
-                                              outcome and subject (pending rows and approval
-                                              decisions left out, unless a decision is the only
-                                              record of its run: audit_facts.counts_as_action)
+    storage.audit_activity(from, to) ──────▶ actions carried out, refused or only recorded: by
+                                              actor, type, outcome and subject (pending rows and
+                                              approval decisions left out, unless a decision is the
+                                              only record of its run: audit_facts.counts_as_action)
     storage.count_approvals_by_action(...) ─▶ requests created in the range, by status now
             │
             ▼
-    one group per actor and action label (synonym types merge: "Recorded a freeze")
-        count = executed + failed + denied; approvals.asked = approved + rejected + waiting_now
-        routine types left out and counted, unless asked for
+    one group per actor and action label (synonym types merge: "Recorded a freeze"; rows only
+    recorded under record-only read "Would have …", so they group apart from actions taken)
+        count = executed + failed + denied; outcomes.skipped counts the "would have" rows
+        approvals.asked = approved + rejected + waiting_now
+        routine types left out and counted (by count), unless asked for
 
 Asking is counted only from the approvals table, so the agent loop (which writes a pending
 row) and the action gate (which doesn't) count the same way.
@@ -33,7 +35,7 @@ from agenttel_server.models.audit import (
 from agenttel_server.platform.audit_facts import LEGACY_PERSON_AGENT_ID
 from agenttel_server.platform.audit_labels import (
     SYSTEM_ACTOR_LABELS,
-    action_label,
+    action_label_for,
     is_routine,
     label_for_actor,
 )
@@ -74,18 +76,18 @@ def summarize_activity(
     left out (0 with ``include_routine``).
 
     ``agents``: every registered agent in display order; ``agent_names`` their names by id.
-    A group is kept when it counts an action or an approval request.
+    A group is kept when it counts an action, an approval request or an action only recorded.
     """
     groups: dict[tuple[str, str, str], _Group] = {}
 
-    def group(actor_kind: str, actor: str, action_type: str) -> _Group:
-        label = action_label(action_type)
+    def group(actor_kind: str, actor: str, action_type: str, outcome: str | None = None) -> _Group:
+        label = action_label_for(action_type, outcome)
         found = groups.setdefault((actor_kind, actor, label), _Group(actor_kind, actor, label))
         found.types.add(action_type)
         return found
 
     for row in activity:
-        found = group(row.actor_kind, row.actor, row.action_type)
+        found = group(row.actor_kind, row.actor, row.action_type, row.outcome)
         setattr(found.outcomes, row.outcome, getattr(found.outcomes, row.outcome) + row.count)
         if row.service:
             found.subjects[(row.service, row.operation)] += row.count
@@ -106,7 +108,7 @@ def summarize_activity(
         if routine and not include_routine:
             routine_left_out += found.count
             continue
-        if found.count <= 0 and found.approvals.asked <= 0:
+        if found.count <= 0 and found.approvals.asked <= 0 and found.outcomes.skipped <= 0:
             continue
         actor_label = label_for_actor(found.actor_kind, found.actor, agent_names)
         top = sorted(found.subjects.items(), key=lambda item: (-item[1], item[0][0], item[0][1] or ""))

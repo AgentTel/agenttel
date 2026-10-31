@@ -5,6 +5,7 @@ Whatever a caller hands disable() or trip(), and whatever an older row holds.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import uuid
 from unittest.mock import AsyncMock
@@ -215,3 +216,25 @@ def test_persist_in_background_with_no_loop_leaves_no_coroutine_behind():
     with pytest.raises(RuntimeError):
         ks.persist_in_background()
     assert not ks._background
+
+
+@pytest.mark.timeout(5, func_only=True)
+async def test_settled_returns_when_a_task_has_finished_and_its_callback_is_still_queued():
+    """A finished task leaves ``_background`` by a done callback, which needs the loop to run.
+
+    A gather of finished tasks completes without giving the loop a turn, so ``settled`` used to
+    spin here for good. It took a test's task finishing just before the teardown's first step.
+    """
+    switch = LLMKillswitch()
+
+    async def finishes_at_once() -> None:
+        return None
+
+    switch._in_background(finishes_at_once())
+    await asyncio.sleep(0)  # the task's step ran just before this one: its callback is queued for the next turn
+    assert all(task.done() for task in switch._background)
+    assert switch._background
+
+    await switch.settled()
+
+    assert not switch._background

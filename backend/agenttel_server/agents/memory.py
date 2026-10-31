@@ -4,6 +4,7 @@
                ── set / append_to_list ──▶ in-process copy + upsert into agent_memory
     startup ───── import_legacy_files() ─▶ old data/agent_memory/*.json, once
     startup ───── load() ────────────────▶ every tenant's keys for the agent
+    dry run ───── set / append_to_list ──▶ the run only (read back by the run, then dropped)
 
 One row per (tenant, agent, key) in ``agent_memory``. ``get`` stays sync, so
 it reads the in-process copy: agents load all tenants at startup, and every
@@ -25,6 +26,8 @@ import copy
 import json
 import logging
 from pathlib import Path
+
+from agenttel_server.platform.context import dry_run_writes
 
 logger = logging.getLogger(__name__)
 
@@ -61,6 +64,19 @@ class AgentMemory:
 
     def _store_for(self, tenant_id: str) -> dict[str, object]:
         return self._stores.setdefault(tenant_id, {})
+
+    def _dry_run_writes(self) -> dict[str, object] | None:
+        """What this agent wrote in the dry run under way, or None outside one."""
+        return dry_run_writes(self.agent_id, _current_tenant())
+
+    def _append_in_dry_run(self, key: str, value: object, max_items: int) -> bool:
+        """``append_to_list`` in a dry run: False outside one."""
+        writes = self._dry_run_writes()
+        if writes is None:
+            return False
+        current = self.get(key, [])
+        writes[key] = [*(current if isinstance(current, list) else []), value][-max_items:]
+        return True
 
     def _lock_for(self, tenant_id: str) -> asyncio.Lock:
         lock = self._locks.get(tenant_id)
@@ -109,10 +125,14 @@ class AgentMemory:
     # ------------------------------------------------------------------
 
     def get(self, key: str, default: object = None) -> object:
-        store = self._stores.get(_current_tenant())
-        if store is None:
-            return default
-        val = store.get(key, default)
+        writes = self._dry_run_writes()
+        if writes is not None and key in writes:
+            val = writes[key]
+        else:
+            store = self._stores.get(_current_tenant())
+            if store is None:
+                return default
+            val = store.get(key, default)
         # Return copies of mutable types to prevent concurrent modification
         if isinstance(val, (list, dict)):
             return copy.copy(val)
@@ -125,6 +145,10 @@ class AgentMemory:
 
     async def set(self, key: str, value: object) -> None:
         await self.ensure_loaded()
+        writes = self._dry_run_writes()
+        if writes is not None:
+            writes[key] = value
+            return
         tid = _current_tenant()
         async with self._lock_for(tid):
             self._store_for(tid)[key] = value
@@ -134,6 +158,8 @@ class AgentMemory:
         self, key: str, value: object, max_items: int = 100,
     ) -> None:
         await self.ensure_loaded()
+        if self._append_in_dry_run(key, value, max_items):
+            return
         tid = _current_tenant()
         async with self._lock_for(tid):
             store = self._store_for(tid)
@@ -148,25 +174,29 @@ class AgentMemory:
 
     def items(self):
         """Return current-tenant ``(key, value)`` pairs."""
-        return list(self._stores.get(_current_tenant(), {}).items())
+        return list(self._visible().items())
 
     def keys_with_prefix(self, prefix: str) -> list[str]:
         """Return current-tenant keys starting with the given prefix."""
-        return [
-            k
-            for k in self._stores.get(_current_tenant(), {})
-            if k.startswith(prefix)
-        ]
+        return [k for k in self._visible() if k.startswith(prefix)]
 
     def set_sync(self, key: str, value: object) -> None:
         """Synchronous in-process write, saved by the next ``save()``."""
+        writes = self._dry_run_writes()
+        if writes is not None:
+            writes[key] = value
+            return
         tid = _current_tenant()
         self._store_for(tid)[key] = value
         self._dirty.setdefault(tid, set()).add(key)
 
     @property
     def all_keys(self) -> list[str]:
-        return list(self._stores.get(_current_tenant(), {}).keys())
+        return list(self._visible())
+
+    def _visible(self) -> dict[str, object]:
+        """The current tenant's keys, as a dry run under way sees them."""
+        return {**self._stores.get(_current_tenant(), {}), **(self._dry_run_writes() or {})}
 
 
 async def memory_for(agent_id: str) -> AgentMemory:

@@ -1,7 +1,9 @@
 """Action gate: every agent action goes through the PolicyEngine before it runs.
 
-    agent tool ──► execute_or_propose(action_type, ...)
+    agent tool ──► execute_or_propose(action_type, ...)   (with the agent's saved policy)
                      ├─ PolicyEngine says auto-approve ──► run handler ──► audit log
+                     ├─ the policy can't be read ──► PolicyUnreadableError: the tool call fails, nobody asked
+                     ├─ record-only ──► one audit row, outcome skipped; nothing runs, nobody asked
                      └─ otherwise ──► ApprovalRequest holding the action (platform/approval.py)
                                         ├─ approved (Approvals page or approve_and_execute)
                                         │    ──► the agent's executor ──► run_action ──► handler
@@ -38,6 +40,14 @@ logger = logging.getLogger(__name__)
 ActionHandler = Callable[[dict, ToolCallContext, str], Awaitable[dict]]
 
 _HANDLERS: dict[str, ActionHandler] = {}
+
+
+class PolicyUnreadableError(ToolFailedError):
+    """The agent's saved policy couldn't be read. It may be record-only, where nobody is asked and
+    nothing runs, so the gate neither asks nor runs: the tool call fails and its answer says why."""
+
+    def __init__(self, agent_id: str) -> None:
+        super().__init__(f"The policy of {agent_id} couldn't be read, so nothing was done and nobody was asked")
 
 
 class ActionProposal(BaseModel):
@@ -97,13 +107,25 @@ async def execute_or_propose(
     reversible: bool = True,
     service: str = "",
 ) -> dict:
-    """Check PolicyEngine and either execute immediately or create approval proposal.
+    """Check PolicyEngine, with the agent's policy for the current tenant, and execute
+    the action, only record it, or create an approval proposal.
 
     Returns dict with:
     - executed=True, result={...} for auto-executed actions
+    - executed=False, recorded_only=True, message=... when the agent's policy is
+      record-only: one audit row (outcome skipped), no handler, no approval request
     - executed=False, proposal={ActionProposal} for approval-required actions
+
+    Raises PolicyUnreadableError when the agent's policy can't be read.
     """
-    from agenttel_server.platform.policy import PolicyDecision, policy_engine
+    from agenttel_server.models.agent import AgentPolicy
+    from agenttel_server.platform.policy import (
+        RECORDED_ONLY_RESULT,
+        PolicyDecision,
+        agent_policy,
+        policy_engine,
+        records_only,
+    )
 
     action_id = str(uuid4())
 
@@ -116,19 +138,38 @@ async def execute_or_propose(
         params=params,
     )
 
+    try:
+        policy = await agent_policy(agent_id)
+    except Exception as exc:
+        logger.warning("Couldn't read the policy of %s for %s", agent_id, action_type, exc_info=True)
+        raise PolicyUnreadableError(agent_id) from exc
+
     # Check policy
     try:
         evaluation = policy_engine.evaluate_full(
             action,
-            agent_default="require-approval",
+            agent_default=policy,
             context={"risk_level": risk_level, "service": service},
         )
         decision = evaluation.decision
     except Exception:
-        # If PolicyEngine fails, default to require-approval for safety
-        decision = "require-approval"
+        # If PolicyEngine fails, default to require-approval for safety. Under record-only nobody
+        # is asked, whatever else fails.
+        logger.warning("Policy check failed for %s; asking for approval", action_type, exc_info=True)
+        decision = (
+            PolicyDecision.RECORD_ONLY.value if records_only(action_type, policy, agent_id)
+            else AgentPolicy.REQUIRE_APPROVAL.value
+        )
 
-    if decision in ("auto-approve", PolicyDecision.AUTO_APPROVE.value if hasattr(PolicyDecision, 'AUTO_APPROVE') else "auto-approve"):
+    if decision == PolicyDecision.RECORD_ONLY.value:
+        await record_action_only(action_id, action_type, agent_id, params, description, service)
+        return {
+            "executed": False,
+            "recorded_only": True,
+            "message": RECORDED_ONLY_RESULT,
+            "action_id": action_id,
+        }
+    if decision == PolicyDecision.AUTO_APPROVE.value:
         # Execute immediately
         result = await _execute_action(action_id, action_type, agent_id, params, context, description, service)
         return {
@@ -172,13 +213,37 @@ async def execute_or_propose(
 
 
 def action_message(outcome: dict, awaiting_approval: str) -> str:
-    """What a tool says about ``execute_or_propose``'s outcome. ``ToolFailedError`` when the action ran and failed."""
+    """What a tool says about ``execute_or_propose``'s outcome: the action's own message when it
+    ran, the record-only one when it was only recorded, else ``awaiting_approval``.
+    ``ToolFailedError`` when the action ran and failed."""
+    if outcome.get("recorded_only"):
+        return str(outcome.get("message", ""))
     if not outcome.get("executed"):
         return awaiting_approval
     result = outcome.get("result", {})
     if not result.get("success", False):
         raise ToolFailedError(result.get("message") or ACTION_FAILED_MESSAGE)
     return result.get("message", "")
+
+
+async def record_action_only(
+    action_id: str, action_type: str, agent_id: str, params: dict, description: str, service: str,
+) -> None:
+    """The one audit row of an action the agent only recorded: the params a real run
+    records, outcome skipped."""
+    from agenttel_server.models.agent import RECORDED_ONLY_STATUS
+    from agenttel_server.platform.audit import audit_logger
+    from agenttel_server.platform.policy import RECORDED_ONLY_RESULT
+
+    await audit_logger.log_action(
+        agent_id=agent_id,
+        action_type=action_type,
+        description=description,
+        input_data=params,
+        output_data={"action_id": action_id, "result": RECORDED_ONLY_RESULT},
+        status=RECORDED_ONLY_STATUS,
+        service=service or None,
+    )
 
 
 async def approve_and_execute(action_id: str, user_id: str = "user", comment: str = "Approved") -> dict:

@@ -244,6 +244,9 @@ class LLMKillswitch:
         """Wait for what ``persist_in_background`` started, so nothing writes the shared row later."""
         while self._background:
             await asyncio.gather(*self._background, return_exceptions=True)
+            # A finished task leaves the set by a done callback, and a gather of finished
+            # tasks completes without giving the loop a turn: without this it spins for good.
+            await asyncio.sleep(0)
 
     async def _persist_and_broadcast(self) -> None:
         """Persist to DB and broadcast the WS event, after the flag has been set synchronously."""

@@ -1393,3 +1393,39 @@ async def test_turning_verify_ssl_off_is_refused_on_both_apis(client, api):
 def test_the_ip_rules_read_a_mapped_address_as_its_ipv4():
     assert destinations._is_internal(ipaddress.ip_address("::ffff:10.0.0.1"))
     assert not destinations._is_internal(ipaddress.ip_address("::ffff:8.8.8.8"))
+
+
+@pytest.mark.parametrize("host", ["mail.stra\u00dfe.example", "mail.STRA\u1e9eE.example", "mail.\u03c2.example", "mail.a\u200db.example", "mail.a\u200cb.example"], ids=ascii)
+@pytest.mark.parametrize("api", ["/api/notifications/channels", "/api/notification-channels"])
+async def test_a_host_that_can_name_two_domains_asks_for_its_xn_form(client, api, host):
+    """It isn't a private address: the refusal says what to type."""
+    body = {"name": "n", "channel_type": "email", "config": {"smtp_host": host, "to": "a@example.com"}}
+
+    answer = await client.post(api, json=body)
+
+    assert answer.status_code == 422, answer.text
+    error = answer.json()["error"]
+    assert (error["code"], error["field"]) == ("invalid_config", "smtp_host")
+    assert "xn--" in error["message"] and "smtp_host" in error["message"]
+    assert "private" not in answer.text
+
+
+async def test_the_same_host_in_its_xn_form_saves(client):
+    answer = await client.post("/api/notifications/channels", json={"channel_type": "email", "config": {"smtp_host": "mail.xn--strae-oqa.example", "to": "a@example.com"}})
+    assert answer.status_code in (200, 201), answer.text
+
+
+async def test_an_edit_to_such_a_host_gets_the_same_sentence(client):
+    saved = await client.post("/api/notifications/channels", json={"channel_type": "email", "config": {"smtp_host": "mail.example.com", "to": "a@example.com"}})
+    channel_id = saved.json()["data"]["id"]
+
+    answer = await client.patch(f"/api/notifications/channels/{channel_id}", json={"config": {"smtp_host": "mail.stra\u00dfe.example"}})
+
+    assert answer.status_code == 422, answer.text
+    assert "xn--" in answer.json()["error"]["message"]
+
+
+async def test_a_non_ascii_host_that_is_a_private_address_is_still_refused_as_one(client):
+    answer = await client.post("/api/notifications/channels", json={"channel_type": "email", "config": {"smtp_host": "\u2460\u2461\u2466.\u24ea.\u24ea.\u2460", "to": "a@example.com"}})
+    assert answer.status_code == 422, answer.text
+    assert answer.json()["error"]["code"] == "destination_not_allowed"
