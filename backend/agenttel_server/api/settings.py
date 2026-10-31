@@ -39,6 +39,7 @@ from agenttel_server.platform.llm.base_url import (
     base_url_setting,
     clean_base_url,
     provider_base_url,
+    settle_base_urls_for,
     without_userinfo,
 )
 from agenttel_server.platform.llm.killswitch import get_killswitch
@@ -172,7 +173,8 @@ def _llm_config_data(user: UserResponse) -> dict:
     "Update LLM provider, model, base URL, or API key. Changes take effect immediately. "
     "If the LLM killswitch was active and the new config passes a health check, "
     "the killswitch is automatically re-enabled. A base_url is the current provider's: a request "
-    "that changes the provider and doesn't name one clears it, so a new key can't follow an old URL, and "
+    "that changes the provider and doesn't name one clears the saved one, so a new key can't follow it, "
+    "and what the environment set for another provider stays, as it would after a restart, and "
     "if a URL was in use it must name a new api_key too, or it is a 422 `invalid_llm_setting` that changes "
     "nothing and runs no connection test: that key was for that server. "
     "A base_url for a provider that reads none (gemini) is a 422 `invalid_base_url`, as is one "
@@ -233,9 +235,9 @@ async def update_llm_config(
         settings.llm_provider = provider
         provider_changed = True
         # A URL was chosen for the key it had. A new provider's key follows it only if this
-        # request names it, and the old one mustn't wait for a fallback or a switch back
-        # (load_from_db keeps the same rule for what a row holds).
-        settings.llm_base_url = settings.llm_anthropic_base_url = ""
+        # request names it, and the old one mustn't wait for a fallback or a switch back.
+        # The environment's stays: load_from_db keeps the same rule for what a row holds.
+        settle_base_urls_for(provider)
 
     if model is not None and model != settings.llm_model:
         settings.llm_model = model

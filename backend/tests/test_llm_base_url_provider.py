@@ -17,7 +17,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from agenttel_server.auth import dependencies
-from agenttel_server.config import settings
+from agenttel_server.config import ENVIRONMENT_BASE_URLS, settings
 from agenttel_server.data.storage import storage
 from agenttel_server.platform.llm import base as llm_base
 from agenttel_server.platform.llm.anthropic import AnthropicProvider
@@ -39,6 +39,8 @@ def _llm_settings_put_back(monkeypatch, isolated_test_tenant):
     monkeypatch.setattr(settings, "llm_reasoning_effort", "")
     monkeypatch.setattr(llm_base, "_provider", llm_base._provider)
     monkeypatch.setattr(llm_base, "_provider_generation", llm_base._provider_generation)
+    monkeypatch.setitem(ENVIRONMENT_BASE_URLS, "llm_base_url", "")
+    monkeypatch.setitem(ENVIRONMENT_BASE_URLS, "llm_anthropic_base_url", "")
 
 
 @pytest.fixture
@@ -337,6 +339,80 @@ async def test_gemini_has_no_base_url_to_show_or_set(client, monkeypatch):
 
     assert (await client.put("/api/settings/llm", json={"base_url": ""})).status_code == 200
     assert settings.llm_base_url == "https://env-gateway.example.com/v1"
+
+
+ENV_ANTHROPIC = "https://env-anth.example.com"
+ENV_OPENAI = "https://env-openai.example.com/v1"
+
+
+def _environment_says(monkeypatch, *, anthropic: str = "", openai: str = "") -> None:
+    """What the process started with: in the settings, and what a change of provider goes back to."""
+    for setting, value in (("llm_anthropic_base_url", anthropic), ("llm_base_url", openai)):
+        monkeypatch.setitem(ENVIRONMENT_BASE_URLS, setting, value)
+        monkeypatch.setattr(settings, setting, value)
+
+
+async def _after_a_restart() -> tuple[str, str]:
+    """The base URLs a new process would hold: the environment's, then what the row says."""
+    settings.llm_base_url = ENVIRONMENT_BASE_URLS["llm_base_url"]
+    settings.llm_anthropic_base_url = ENVIRONMENT_BASE_URLS["llm_anthropic_base_url"]
+    assert await LLMSettingsStore().load_from_db(storage.db) is True
+    return settings.llm_base_url, settings.llm_anthropic_base_url
+
+
+async def test_a_change_of_provider_leaves_the_environments_url_for_another(client, no_call, monkeypatch):
+    """The same saved settings send a fallback to the same place before a restart and after one."""
+    _environment_says(monkeypatch, anthropic=ENV_ANTHROPIC)
+    monkeypatch.setattr(settings, "llm_provider", "gemini")
+    monkeypatch.setattr(settings, "llm_fallback_provider", "anthropic")
+    monkeypatch.setattr(settings, "llm_api_key", "a-key")
+
+    answer = await client.put("/api/settings/llm", json={"provider": "openai", "api_key": "sk-new"})
+
+    assert answer.status_code == 200, answer.text
+    assert settings.llm_anthropic_base_url == ENV_ANTHROPIC
+    assert await _saved_urls() == ("", "")
+    assert await _after_a_restart() == ("", ENV_ANTHROPIC)
+
+
+async def test_leaving_a_saved_url_goes_back_to_the_environments(client, no_call, monkeypatch):
+    """The row's URL took the variable's place while that provider was saved. Once it isn't, the variable is back, as at a restart."""
+    _environment_says(monkeypatch, anthropic=ENV_ANTHROPIC)
+    monkeypatch.setattr(settings, "llm_provider", "anthropic")
+    monkeypatch.setattr(settings, "llm_anthropic_base_url", GATEWAY)
+    monkeypatch.setattr(settings, "llm_api_key", "a-key")
+
+    answer = await client.put("/api/settings/llm", json={"provider": "openai", "api_key": "sk-new"})
+
+    assert answer.status_code == 200, answer.text
+    assert (settings.llm_base_url, settings.llm_anthropic_base_url) == ("", ENV_ANTHROPIC)
+    assert await _after_a_restart() == ("", ENV_ANTHROPIC)
+
+
+async def test_the_new_providers_own_saved_url_takes_the_place_of_its_variable(client, no_call, monkeypatch):
+    """Empty once saved, as the configuration guide says, and the same after a restart: a new key doesn't follow it."""
+    _environment_says(monkeypatch, openai=ENV_OPENAI)
+    monkeypatch.setattr(settings, "llm_provider", "anthropic")
+    monkeypatch.setattr(settings, "llm_api_key", "a-key")
+
+    answer = await client.put("/api/settings/llm", json={"provider": "openai", "api_key": "sk-new"})
+
+    assert answer.status_code == 200, answer.text
+    assert answer.json()["data"]["base_url_set"] is False
+    assert settings.llm_base_url == ""
+    assert await _after_a_restart() == ("", "")
+
+
+async def test_a_url_named_for_the_new_provider_is_the_same_after_a_restart(client, no_call, monkeypatch):
+    _environment_says(monkeypatch, anthropic=ENV_ANTHROPIC)
+    monkeypatch.setattr(settings, "llm_provider", "gemini")
+    monkeypatch.setattr(settings, "llm_api_key", "a-key")
+
+    answer = await client.put("/api/settings/llm", json={"provider": "openai", "base_url": "https://named.example.com/v1", "api_key": "sk-new"})
+
+    assert answer.status_code == 200, answer.text
+    assert await _saved_urls() == ("https://named.example.com/v1", "")
+    assert await _after_a_restart() == ("https://named.example.com/v1", ENV_ANTHROPIC)
 
 
 async def test_a_stored_anthropic_url_survives_a_restart():
