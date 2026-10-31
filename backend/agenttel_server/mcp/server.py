@@ -33,13 +33,14 @@ logger = logging.getLogger(__name__)
 class McpJsonRpcHandler:
     """Handles JSON-RPC 2.0 requests for MCP protocol."""
 
-    async def handle(self, body: Any, tenant_id: str, can_write: bool = False) -> dict[str, Any]:
+    async def handle(self, body: Any, tenant_id: str, can_write: bool = False, person: str = "") -> dict[str, Any]:
         """Process a single JSON-RPC 2.0 request.
 
         Args:
             body: Parsed JSON-RPC request body: a request is an object, and batches aren't supported
             tenant_id: Authenticated tenant (from auth middleware)
             can_write: The caller's role may call any tool (default: only the read list)
+            person: The signed-in caller's name, for what a tool records as who did it
 
         Returns:
             JSON-RPC 2.0 response dict (always includes jsonrpc, id)
@@ -60,7 +61,7 @@ class McpJsonRpcHandler:
             return self._handle_tools_list(req_id, tenant_id)
 
         if method == "tools/call":
-            return await self._handle_tools_call(req_id, params, tenant_id, can_write)
+            return await self._handle_tools_call(req_id, params, tenant_id, can_write, person)
 
         return _jsonrpc_error(req_id, -32601, f"Method not found: {method}")
 
@@ -76,7 +77,7 @@ class McpJsonRpcHandler:
         return _jsonrpc_result(req_id, {"tools": tool_schemas})
 
     async def _handle_tools_call(
-        self, req_id: Any, params: dict[str, Any], tenant_id: str, can_write: bool,
+        self, req_id: Any, params: dict[str, Any], tenant_id: str, can_write: bool, person: str,
     ) -> dict[str, Any]:
         """Call a tool by name via capability_registry.
 
@@ -113,6 +114,7 @@ class McpJsonRpcHandler:
         context = ToolCallContext(
             tenant_id=tenant_id,
             caller_agent_id="mcp",
+            person=person,
             correlation_id=str(req_id) if req_id else "",
         )
 

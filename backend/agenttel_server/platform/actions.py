@@ -9,6 +9,11 @@
 
 Agents own their actions: each one registers a handler per action type with
 ``register_action_handler``. The gate itself knows no agent.
+
+An action that raises says a fixed sentence: the exception's text can hold a connection string
+or the schema's names, so it stays in the log. A tool turns a failed action into an error with
+``action_message``, so ``executed: true`` always means it worked. An action a person asked for
+through a tool (``context.person``) is recorded as theirs.
 """
 
 from __future__ import annotations
@@ -21,7 +26,11 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 
 from agenttel_server.models.agent import AgentAction
-from agenttel_server.models.capabilities import ToolCallContext
+from agenttel_server.models.capabilities import (
+    ACTION_FAILED_MESSAGE,
+    ToolCallContext,
+    ToolFailedError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -150,7 +159,7 @@ async def execute_or_propose(
             action_id=action_id,
             action_type=action_type,
             description=description,
-            reasoning=f"{agent_id} proposes: {description}",
+            reasoning=f"{context.person} asked for this: {description}" if context.person else f"{agent_id} proposes: {description}",
             risk_level=risk_level,
             params={**params, "service": service} if service else params,
         )
@@ -160,6 +169,16 @@ async def execute_or_propose(
             "proposal": proposal.model_dump(),
             "action_id": action_id,
         }
+
+
+def action_message(outcome: dict, awaiting_approval: str) -> str:
+    """What a tool says about ``execute_or_propose``'s outcome. ``ToolFailedError`` when the action ran and failed."""
+    if not outcome.get("executed"):
+        return awaiting_approval
+    result = outcome.get("result", {})
+    if not result.get("success", False):
+        raise ToolFailedError(result.get("message") or ACTION_FAILED_MESSAGE)
+    return result.get("message", "")
 
 
 async def approve_and_execute(action_id: str, user_id: str = "user", comment: str = "Approved") -> dict:
@@ -225,7 +244,7 @@ async def _execute_action(
         result["details"] = exec_result.get("details", {})
     except Exception as exc:
         result["success"] = False
-        result["message"] = f"Action failed: {exc}"
+        result["message"] = ACTION_FAILED_MESSAGE
         logger.warning("Action execution failed: %s", exc, exc_info=True)
 
     # Audit log
@@ -237,6 +256,7 @@ async def _execute_action(
             input_data=params,
             output_data=result,
             status="executed" if result["success"] else "failed",
+            person=context.person or None,
         )
     except Exception:
         logger.debug("Audit logging failed", exc_info=True)

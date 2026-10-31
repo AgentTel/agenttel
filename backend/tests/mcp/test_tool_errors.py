@@ -126,3 +126,50 @@ async def test_a_nul_over_the_wire_gets_the_plain_answer(tool, isolated_test_ten
     assert resp.status_code == 200
     assert resp.json()["error"]["message"] == INVALID_INPUT_MESSAGE
     assert "invalid byte" not in resp.text
+
+
+# --- arguments that don't fit the tool's input ------------------------------------------------
+
+
+class _NeedsANumber(BaseModel):
+    n: int
+
+
+@pytest.fixture
+def typed_tool():
+    async def handler(_validated: _NeedsANumber, _context: ToolCallContext) -> _Open:
+        return _Open()
+
+    capability_registry.register_tools(AGENT, [AgentTool(
+        name="needs_a_number", description="Takes a number and nothing else", input_schema=_NeedsANumber, output_schema=_Open, handler=handler,
+    )])
+    yield
+    capability_registry.unregister_tools(AGENT)
+
+
+@pytest.mark.parametrize(("arguments", "sentence"), [
+    ({"s": "SECRETARG"}, "n: Field required"),
+    ({"n": "SECRETARG"}, "n: Input should be a valid integer"),
+])
+async def test_a_validation_failure_says_where_and_what_and_nothing_else(typed_tool, arguments, sentence):
+    result = await capability_registry.call_tool(
+        AGENT, "needs_a_number", arguments, ToolCallContext(tenant_id="t", caller_agent_id="test"),
+    )
+
+    assert result.success is False
+    assert result.error.code == ToolErrorCode.VALIDATION_ERROR
+    assert sentence in result.error.message
+    for leaked in ("SECRETARG", "_NeedsANumber", "errors.pydantic.dev", "input_value", "type="):
+        assert leaked not in result.error.message
+    assert result.error.details == {}
+
+
+async def test_a_mcp_validation_failure_answers_the_same_sentence(typed_tool):
+    answer = await McpJsonRpcHandler().handle(
+        {"jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": f"{AGENT}/needs_a_number", "arguments": {"n": "SECRETARG"}}},
+        tenant_id="t", can_write=True,
+    )
+
+    assert answer["error"]["code"] == -32000
+    assert answer["error"]["message"].startswith("Input validation failed: n: ")
+    assert "SECRETARG" not in answer["error"]["message"]

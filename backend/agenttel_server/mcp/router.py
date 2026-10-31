@@ -48,7 +48,7 @@ async def mcp_jsonrpc(request: Request, user: UserResponse = Depends(get_current
 
     # The caller's tenant, set by the auth dependency (main.py mounts this router with it).
     can_write = ROLE_RANK[user.role] >= ROLE_RANK[Role.OPERATOR]
-    result = await _handler.handle(body, tenant_id=get_tenant_id(), can_write=can_write)
+    result = await _handler.handle(body, tenant_id=get_tenant_id(), can_write=can_write, person=user.username)
     return Response(
         content=json.dumps(result, default=str),
         media_type="application/json",

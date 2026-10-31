@@ -66,6 +66,7 @@ from agenttel_server.data.query import query_engine
 from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import get_provider_for_scope, log_llm_fallback
 from agenttel_server.models.agent import AgentAction
+from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.models.events import AgentEvent, EventType
 from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS
 from agenttel_server.models.slo import SloDefinition, SloType
@@ -1096,7 +1097,7 @@ class SloAgent(BaseAgent):
             logger.exception("Handler execution failed for action %s: %s", action.id, e)
             action.status = "failed"
             action.executed_at = datetime.now(timezone.utc)
-            action.result = f"Execution failed: {e}"
+            action.result = ACTION_FAILED_MESSAGE
             await audit_logger.log_action(
                 agent_id=self.id,
                 action_type=action.action_type,
