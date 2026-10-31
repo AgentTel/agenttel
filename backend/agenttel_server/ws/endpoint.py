@@ -10,6 +10,9 @@ A socket opened with a token is checked again on every tick:
     deactivated by another worker ─▶ closed with 4001 on the next tick
     the token has expired ─────────▶ closed with 4001 on the next tick
     the store can't answer ────────▶ left open until a tick it can: a database blip mustn't sign everyone out
+    the ping can't go out ─────────▶ closed with 1013 once it has waited as long as an event may
+
+Whichever it is, a client that answers nothing loses its connection (events.close_socket).
 """
 
 from __future__ import annotations
@@ -25,7 +28,8 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect
 from agenttel_server.auth.dependencies import PLATFORM_TENANT
 from agenttel_server.auth.models import UserResponse
 from agenttel_server.config import settings
-from agenttel_server.ws.events import WS_AUTH_FAILED, event_bus
+from agenttel_server.ws import events
+from agenttel_server.ws.events import WS_AUTH_FAILED, WS_TOO_SLOW, close_socket, event_bus
 
 logger = logging.getLogger(__name__)
 
@@ -96,9 +100,13 @@ async def _hold_open(ws: WebSocket, tenant_id: str) -> None:
             continue
         next_tick = time.monotonic() + PING_INTERVAL_SECONDS
         if token and not await _token_still_good(token, tenant_id):
-            await ws.close(code=WS_AUTH_FAILED, reason="Invalid or expired token")
+            await close_socket(ws)
             return
-        await ws.send_json({"type": "ping"})
+        try:
+            await asyncio.wait_for(ws.send_json({"type": "ping"}), events.SEND_WAIT_SECONDS)
+        except TimeoutError:
+            await close_socket(ws, WS_TOO_SLOW, "Not reading fast enough")
+            return
 
 
 class _SocketLogin(NamedTuple):
