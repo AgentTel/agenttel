@@ -52,6 +52,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import contextlib
+import contextvars
 import ipaddress
 import logging
 import re
@@ -75,6 +76,7 @@ from agenttel_server.platform.channel_secrets import (
     readable_config,
     trimmed,
 )
+from agenttel_server.platform.context import is_install_tenant
 
 logger = logging.getLogger(__name__)
 
@@ -304,6 +306,13 @@ def _known_address(name: str) -> IpAddress | None:
     return None if local is None else ipaddress.ip_address(local)
 
 
+def _install_exceptions() -> tuple[frozenset[str], tuple[IpNetwork, ...]]:
+    """What ``NOTIFY_ALLOWED_PRIVATE_DESTINATIONS`` allows for the tenant in context: it is for the install's own services, so only its own tenant."""
+    if not is_install_tenant():
+        return frozenset(), ()
+    return _parse_allowlist(settings.notify_allowed_private_destinations)
+
+
 def _known_addresses(name: str) -> list[str] | None:
     """``_known_address`` as a list, or None for a name to ask DNS about.
 
@@ -312,7 +321,7 @@ def _known_addresses(name: str) -> list[str] | None:
     known = _known_address(name)
     if known is None:
         return None
-    allowed_hosts, allowed_networks = _parse_allowlist(settings.notify_allowed_private_destinations)
+    allowed_hosts, allowed_networks = _install_exceptions()
     if name not in allowed_hosts and _is_internal(known) and not _install_allows(known, allowed_networks):
         raise DestinationRefusedError
     return [str(known)]
@@ -333,7 +342,7 @@ def allowed_addresses(host: str) -> list[str]:
     addresses = _lookup(name)
     if not addresses:
         raise OSError(f"no address for {name}")
-    allowed_hosts, allowed_networks = _parse_allowlist(settings.notify_allowed_private_destinations)
+    allowed_hosts, allowed_networks = _install_exceptions()
     if name in allowed_hosts:
         return addresses
     for text in addresses:
@@ -390,7 +399,7 @@ def reaches_install_mail(addresses: list[str]) -> bool:
 
 def within_lookup_limit(lookup: Callable[[str], list[str]], host: str) -> list[str]:
     """``lookup(host)`` from a worker thread, on the lookup pool, up to the limit. ``OSError`` too when DNS takes too long."""
-    future = _LOOKUP_POOL.submit(lookup, host)
+    future = _LOOKUP_POOL.submit(contextvars.copy_context().run, lookup, host)  # the check reads the tenant, and a pool thread has no context of its own
     try:
         return future.result(_LOOKUP_TIMEOUT_SECONDS)
     except concurrent.futures.TimeoutError as exc:
@@ -402,7 +411,7 @@ async def _allowed_addresses(host: str) -> list[str]:
     """``allowed_addresses`` off the event loop, on the lookup pool, up to the limit. ``OSError`` too when DNS takes too long."""
     try:
         return await asyncio.wait_for(
-            asyncio.wrap_future(_LOOKUP_POOL.submit(allowed_addresses, host)), _LOOKUP_TIMEOUT_SECONDS,
+            asyncio.wrap_future(_LOOKUP_POOL.submit(contextvars.copy_context().run, allowed_addresses, host)), _LOOKUP_TIMEOUT_SECONDS,
         )
     except asyncio.TimeoutError as exc:
         raise LookupTimedOutError(f"no answer for {host}") from exc
