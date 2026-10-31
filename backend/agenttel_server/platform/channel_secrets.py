@@ -49,6 +49,7 @@ import logging
 import re
 import unicodedata
 from collections.abc import Iterator
+from email.utils import formataddr, parseaddr
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -121,6 +122,9 @@ ROUTING_HEADERS = frozenset({
     "host", "x-forwarded-host", "x-forwarded-server", "x-original-host", "x-host", "forwarded",
     "x-original-url", "x-rewrite-url",
 })
+# Headers that say how the request is framed: the HTTP client works them out from the
+# body, and a value from a config makes the message arrive cut short or not at all.
+_FRAMING_HEADERS = frozenset({"content-length", "transfer-encoding", "connection"})
 
 # Where a pasted space or line break would make another, broken destination: trimmed on save.
 _TRIMMED_KEYS = frozenset({"url", "webhook_url", "smtp_host"})
@@ -133,9 +137,18 @@ EMAIL_RECIPIENT_KEYS = ("recipients", "to", "address")
 _PLAIN_ADDRESS = re.compile(r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]+@[A-Za-z0-9._-]+")
 _MAX_ADDRESS_LENGTH = 254  # RFC 5321
 _ADDRESS_SEPARATORS = re.compile(r"[,;]")
-# A sender: an address, or a simple name and an address. Nothing that has to be quoted or encoded.
 SENDER_KEY = "from_address"
-_NAMED_SENDER = re.compile(r"([A-Za-z0-9._'&-][A-Za-z0-9 ._'&-]{0,63})\s*<([^<>]*)>")
+WEBHOOK_SECRET_KEY = "secret"
+# What is left of a sender once its quotes and comments are out: at most one <address>, at the
+# end. Text outside it can't hold what starts another address or a group.
+_SENDER_SHAPE = re.compile(r"([^<>,;:]*?)\s*(?:<([^<>,;:]*)>)?\s*")
+_MAX_SENDER_LENGTH = 900  # a header line can hold 998, and an encoded name can't be folded
+# What IDNA2003 converts differently from today's IDNA: see dns_name.
+_IDNA_DEVIATIONS = frozenset("ßς\u200c\u200d")
+ANOTHER_DOMAIN_MESSAGE = (
+    "a domain holding ß, ς or a zero-width joiner can name two different domains, so it can't be used as written: "
+    "give its xn-- form instead"
+)
 
 # The largest config a channel can save, on create and edit.
 MAX_CONFIG_BYTES = 64 * 1024  # serialized as JSON
@@ -271,6 +284,10 @@ def is_routing_header(name: str) -> bool:
     """``Host``, ``X-Forwarded-Host``, ``x_forwarded_host``, ``:authority``, ...: a header that changes where a request lands."""
     name = name.strip().lower().replace("_", "-")
     return name in ROUTING_HEADERS or name.startswith(":")
+
+
+def _is_framing_header(name: str) -> bool:
+    return name.strip().lower().replace("_", "-") in _FRAMING_HEADERS
 
 
 def is_header_name(name: object) -> bool:
@@ -473,6 +490,7 @@ _HEADER_FORMS = (
 
 _NOT_A_HEADER_NAME = "a header name can hold only letters, digits and ! # $ % & ' * + - . ^ _ ` | ~"
 _NOT_A_HEADER_VALUE = "a header value can't hold a line break or other control character"
+_NOT_ASCII_HEADER_VALUE = "a header value must be ASCII: HTTP clients can't send anything else reliably"
 _LINE_AND_CONTROL_CATEGORIES = frozenset({"Cc", "Zl", "Zp"})
 
 
@@ -523,6 +541,8 @@ def normalize_headers(value: Any, field: str = "headers", *, saved: bool = False
                 else "this header changes where the request goes; AgentTel sends to the URL"
             )
             raise InvalidHeadersError(where, f"{where}: {reason}")
+        if not saved and _is_framing_header(name):
+            raise InvalidHeadersError(where, f"{where}: AgentTel works this header out from the message")
         if not saved and not token:
             raise InvalidHeadersError(where, f"{where}: {_NOT_A_HEADER_NAME}")
         seen.add(name.lower())
@@ -544,7 +564,7 @@ def sendable_headers(value: Any) -> dict[str, str]:
     would refuse, quoting it.
     """
     headers = normalize_headers(value, saved=True)
-    sendable = {name: text for name, text in headers.items() if not is_routing_header(name)}
+    sendable = {name: text for name, text in headers.items() if not is_routing_header(name) and not _is_framing_header(name)}
     for i, (name, text) in enumerate(sendable.items()):
         if not is_header_name(name):
             raise InvalidHeadersError(f"headers[{i}]", f"headers[{i}]: {_NOT_A_HEADER_NAME}")
@@ -554,7 +574,8 @@ def sendable_headers(value: Any) -> dict[str, str]:
 
 
 def _holds_control_character(text: str) -> bool:
-    return any(unicodedata.category(char) in _LINE_AND_CONTROL_CATEGORIES for char in text)
+    """A tab is allowed: RFC 9110 lets a field value hold one."""
+    return any(unicodedata.category(char) in _LINE_AND_CONTROL_CATEGORIES for char in text if char != "\t")
 
 
 def _header_pair(item: Any, where: str) -> tuple[Any, Any, str]:
@@ -698,9 +719,34 @@ def _trimmed_destinations(config: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+def _unsendable_header_text(config: dict[str, Any], stored: dict[str, Any]) -> None:
+    """Refuses non-ASCII text in a header value, unless it is what the row already holds.
+
+    Checked after a mask is read, since a mask holds ``…``. An older row's value stays until
+    someone changes it, and a Test says it can't be sent.
+    """
+    for key, headers in config.items():
+        if not is_headers_key(key) or not isinstance(headers, dict):
+            continue
+        kept = stored.get(key)
+        for name, text in headers.items():
+            if isinstance(text, str) and not text.isascii() and not (isinstance(kept, dict) and kept.get(name) == text):
+                where = f"{key}.{name}" if is_header_name(name) else key
+                raise InvalidHeadersError(where, f"{where}: {_NOT_ASCII_HEADER_VALUE}")
+
+
 def is_plain_address(value: object) -> bool:
     """Whether ``value`` is text holding one plain email address and nothing else, on any Python: see ``_PLAIN_ADDRESS``."""
     return isinstance(value, str) and len(value) <= _MAX_ADDRESS_LENGTH and _PLAIN_ADDRESS.fullmatch(value) is not None
+
+
+def distinct_addresses(addresses: list[str]) -> list[str]:
+    """Each mailbox once, as it was first written. A domain ignores case by definition, and no mail
+    server worth the name tells two local parts apart by it, so ``A@x.com`` and ``a@X.com`` are one."""
+    first: dict[str, str] = {}
+    for address in addresses:
+        first.setdefault(address.lower(), address)
+    return list(first.values())
 
 
 def email_addresses(value: Any) -> list[Any]:
@@ -728,21 +774,85 @@ def tidy_address(text: str) -> str:
     if not at or domain.isascii():
         return address
     try:
-        return f"{local}@{domain.encode('idna').decode('ascii')}"
+        return f"{local}@{dns_name(domain)}"
     except UnicodeError:
         return address
 
 
+def dns_name(name: str) -> str:
+    """A non-ASCII name as DNS reads it, or ``UnicodeError`` when converting it would name another domain.
+
+    Python's ``idna`` codec is IDNA2003, which maps ß to ss, ς to σ and drops the zero-width
+    joiners. ``straße.de`` and ``strasse.de`` are separate domains, with separate owners.
+    """
+    if _holds_idna_deviation(name):
+        raise UnicodeError("this name would be converted to another domain")
+    return name.encode("idna").decode("ascii")
+
+
+def _holds_idna_deviation(name: str) -> bool:
+    return not _IDNA_DEVIATIONS.isdisjoint(unicodedata.normalize("NFKC", name).lower())
+
+
+def names_another_domain(address: object) -> bool:
+    """Whether the domain in an address or a sender is one ``dns_name`` refuses to convert, so a caller can say why."""
+    return isinstance(address, str) and "@" in address and _holds_idna_deviation(address.rpartition("@")[2])
+
+
+def _without_quotes_and_comments(text: str) -> str | None:
+    """``text`` with its quoted strings and comments taken out, to see its shape. None when one isn't closed."""
+    kept: list[str] = []
+    quoted, comment_depth, escaped = False, 0, False
+    for char in text:
+        if escaped:
+            escaped = False
+        elif char == "\\" and (quoted or comment_depth):
+            escaped = True
+        elif quoted:
+            quoted = char != '"'
+        elif char == "(":
+            comment_depth += 1
+        elif char == ")" and comment_depth:
+            comment_depth -= 1
+        elif comment_depth:
+            pass
+        elif char == '"':
+            quoted = True
+        else:
+            kept.append(char)
+    return None if quoted or comment_depth or escaped else "".join(kept)
+
+
+def _sender_parts(text: str) -> tuple[str, str] | None:
+    """``(name, address)`` for one RFC 5322 mailbox, with a plain address. None for anything else: several, a group, a route."""
+    shape = _without_quotes_and_comments(text)
+    if shape is None or _holds_control_character(text) or "\t" in text:
+        return None
+    match = _SENDER_SHAPE.fullmatch(shape)
+    if match is None:
+        return None
+    address = tidy_address(match[2] if match[2] is not None else match[1])
+    name, parsed = parseaddr(text)
+    if not is_plain_address(address) or tidy_address(parsed) != address:
+        return None
+    return name, address
+
+
 def clean_sender(value: object) -> str | None:
-    """A channel's sender as it is saved and sent: ``a@example.com`` or ``Name <a@example.com>``. None when it can't be used."""
+    """A channel's sender as it is saved and sent: ``formataddr`` writes it, quoting a name that needs it and encoding a non-ASCII one. None when it can't be used.
+
+    What it writes reads back the same, so a row checked again at send time doesn't change.
+    """
     if not isinstance(value, str):
         return None
-    text = value.strip()
-    named = _NAMED_SENDER.fullmatch(text)
-    address = tidy_address(named[2] if named else text)
-    if not is_plain_address(address):
+    parts = _sender_parts(value.strip())
+    if parts is None:
         return None
-    return f"{named[1].strip()} <{address}>" if named else address
+    try:
+        sender = formataddr(parts)
+    except UnicodeError:  # half a surrogate pair in an older row
+        return None
+    return sender if len(sender) <= _MAX_SENDER_LENGTH else None
 
 
 def _checked_recipients(config: dict[str, Any], channel_type: str | None) -> dict[str, Any]:
@@ -756,6 +866,8 @@ def _checked_recipients(config: dict[str, Any], channel_type: str | None) -> dic
             del checked[SENDER_KEY]  # blank is the default sender
         else:
             cleaned = clean_sender(sender)
+            if cleaned is None and names_another_domain(sender):
+                raise ChannelConfigError(SENDER_KEY, f"{SENDER_KEY}: {ANOTHER_DOMAIN_MESSAGE}")
             if cleaned is None:
                 raise ChannelConfigError(SENDER_KEY, f"{SENDER_KEY} must be one plain email address, or a name and address like Alerts <team@example.com>")
             checked[SENDER_KEY] = cleaned
@@ -764,6 +876,8 @@ def _checked_recipients(config: dict[str, Any], channel_type: str | None) -> dic
         if value is None or value == "":
             continue
         addresses = email_addresses(value)
+        if any(names_another_domain(address) for address in addresses):
+            raise ChannelConfigError(key, f"{key}: {ANOTHER_DOMAIN_MESSAGE}")
         if not all(is_plain_address(address) for address in addresses):
             raise ChannelConfigError(key, f"{key} must be one plain email address or a list of them, like team@example.com")
         if isinstance(value, str) and len(addresses) <= 1:
@@ -771,6 +885,13 @@ def _checked_recipients(config: dict[str, Any], channel_type: str | None) -> dic
         else:
             checked[key] = addresses
     return checked
+
+
+def _checked_secret(config: dict[str, Any], channel_type: str | None) -> None:
+    """A webhook's signing secret is text: anything else can't sign."""
+    secret = config.get(WEBHOOK_SECRET_KEY)
+    if channel_type == "webhook" and secret not in (None, "") and not isinstance(secret, str):
+        raise ChannelConfigError(WEBHOOK_SECRET_KEY, f"{WEBHOOK_SECRET_KEY} must be text")
 
 
 def normalize_config(config: dict[str, Any], channel_type: str | None = None) -> dict[str, Any]:
@@ -785,6 +906,7 @@ def normalize_config(config: dict[str, Any], channel_type: str | None = None) ->
     config = _trimmed_destinations(config)
     config = _slack_webhook_url(config, channel_type, saved=False)
     config = _checked_recipients(config, channel_type)
+    _checked_secret(config, channel_type)
     return {
         key: normalize_headers(value, key) if is_headers_key(key) else value
         for key, value in config.items()
@@ -807,6 +929,7 @@ def new_config(config: dict[str, Any], channel_type: str | None = None) -> dict[
     for path, leaf in _leaves(config, ()):
         if _is_mask_at(view, path, leaf):
             raise MaskedSecretError(_field(path), MaskedSecretError.NOT_SAVED)
+    _unsendable_header_text(config, {})
     return config
 
 
@@ -973,6 +1096,7 @@ def apply_config_edit(
     restored_at: list[Path] = []
     sent = {key: _restore(value, (key,), current, shown, restored_at) for key, value in sent.items()}
     _refuse_masks_left(sent, current, shown, restored_at, channel_type)
+    _unsendable_header_text(sent, current)
 
     if partial:
         result = {key: value for key, value in current.items() if update.get(key, ...) is not None}

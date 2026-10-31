@@ -23,6 +23,11 @@ Who it goes to: the address the caller named (a digest, a Test), or the channel'
 when the caller named a role (agents send to "ops-team"). Every address is checked here
 too, since older rows exist: one that isn't plain isn't sent to, and the outcome says how
 many were left out. A channel's sender is checked the same way; blank is the default.
+
+What the mail server did: an address it refuses isn't counted as sent to, and once it has
+taken the message an odd answer to QUIT changes nothing. ``before_any_recipient`` says a
+failure came before a recipient did (no connection, no greeting, TLS, the login): a caller
+with many to send doesn't try the same mail server again for each.
 """
 
 from __future__ import annotations
@@ -45,6 +50,7 @@ from agenttel_server.platform.channel_secrets import (
     EMAIL_RECIPIENT_KEYS,
     SENDER_KEY,
     clean_sender,
+    distinct_addresses,
     email_addresses,
     is_plain_address,
     trimmed,
@@ -54,6 +60,7 @@ from agenttel_server.platform.channel_secrets import (
 from agenttel_server.platform.context import is_install_tenant
 from agenttel_server.platform.destinations import (
     DestinationRefusedError,
+    LookupTimedOutError,
     allowed_addresses,
     install_mail_addresses,
     names_install_mail,
@@ -118,10 +125,17 @@ class _MailServer:
     sender: str
 
 
+def _lookup_timed_out() -> DeliveryOutcome:
+    return DeliveryOutcome(delivered=False, problem="lookup_timeout", before_any_recipient=True)
+
+
 def _install_mail_server(host: str) -> _MailServer:
     """The server's own mail server. Blocks on DNS. Raises ``_NotSendingError``."""
     try:
         addresses = within_lookup_limit(install_mail_addresses, host)
+    except LookupTimedOutError:
+        logger.warning("The server's mail server's name didn't answer in time; not sending")
+        raise _NotSendingError(_lookup_timed_out()) from None
     except (OSError, DestinationRefusedError):
         logger.warning("The server's mail server didn't resolve; not sending")
         raise _NotSendingError(DeliveryOutcome(delivered=False, problem="unresolved_name")) from None
@@ -129,7 +143,7 @@ def _install_mail_server(host: str) -> _MailServer:
         "use_tls": settings.smtp_use_tls,
         "username": settings.smtp_user,
         "password": settings.smtp_password,
-    }, settings.smtp_from or _DEFAULT_SENDER)
+    }, clean_sender(settings.smtp_from) or settings.smtp_from or _DEFAULT_SENDER)
 
 
 def _channels_sender(channel: NotificationChannel) -> str:
@@ -185,6 +199,9 @@ def _mail_server(channel: NotificationChannel) -> _MailServer:
             raise _NotSendingError(DeliveryOutcome(delivered=False, problem="no_mail_server")) from None
         logger.warning("Email channel %s: this install doesn't send to its mail server; not sending", channel.id)
         raise _NotSendingError(refused(exc)) from None
+    except LookupTimedOutError:
+        logger.warning("Email channel %s: its mail server's name didn't answer in time; not sending", channel.id)
+        raise _NotSendingError(_lookup_timed_out()) from None
     except OSError:
         logger.warning("Email channel %s: its mail server's name didn't resolve; not sending", channel.id)
         raise _NotSendingError(DeliveryOutcome(delivered=False, problem="unresolved_name")) from None
@@ -270,8 +287,8 @@ class EmailDispatcher(BaseDispatcher):
         if not named:
             logger.warning("Email channel %s has no address saved; not sending", channel.id)
             return DeliveryOutcome(delivered=False, problem="no_target")
-        to_addresses = list(dict.fromkeys(one for one in named if is_plain_address(one)))
-        left_out = len(set(map(str, named))) - len(to_addresses)
+        to_addresses = distinct_addresses([one for one in named if is_plain_address(one)])
+        left_out = len({str(one) for one in named if not is_plain_address(one)})
         if left_out:
             logger.warning("Email channel %s: leaving out an address that isn't one plain address", channel.id)
         if not to_addresses:
@@ -284,16 +301,29 @@ class EmailDispatcher(BaseDispatcher):
             return DeliveryOutcome(delivered=False, problem="bad_message")
 
         config = mail.config
+        reached_recipients = False
+        refused_addresses: dict[str, Any] | None = None  # what sendmail returned: it took the message for everyone else
         try:
             with PinnedSMTP(mail.host, mail.port, mail.addresses, _SMTP_TIMEOUT_SECONDS) as server:
                 if uses_tls(config):  # as the channel edit check reads it: turning it off is a new destination
                     server.starttls(context=_tls_context(config))
                 if config.get("username"):
                     server.login(config["username"], config["password"])
-                server.sendmail(parseaddr(mail.sender)[1] or mail.sender, to_addresses, message)
-            logger.info("Email dispatch succeeded for channel %s", channel.id)
-            return DeliveryOutcome(delivered=True, sent_to=tuple(to_addresses), left_out=left_out)
+                server.ehlo_or_helo_if_needed()
+                reached_recipients = True
+                refused_addresses = server.sendmail(parseaddr(mail.sender)[1] or mail.sender, to_addresses, message)
         except Exception as exc:
             # Only the type: a certificate error names the mail server, which can be the server's own.
-            logger.error("Email dispatch failed for channel %s: %s", channel.id, type(exc).__name__)
-            return DeliveryOutcome(delivered=False, problem="timeout" if _timed_out(exc) else "error")
+            if refused_addresses is None:
+                logger.error("Email dispatch failed for channel %s: %s", channel.id, type(exc).__name__)
+                return DeliveryOutcome(
+                    delivered=False, problem="timeout" if _timed_out(exc) else "error", before_any_recipient=not reached_recipients,
+                )
+            logger.warning("Email channel %s: the mail server took the message, then closing failed: %s", channel.id, type(exc).__name__)
+        logger.info("Email dispatch succeeded for channel %s", channel.id)
+        return DeliveryOutcome(
+            delivered=True,
+            sent_to=tuple(one for one in to_addresses if one not in refused_addresses),
+            left_out=left_out,
+            refused_by_server=len(refused_addresses),
+        )

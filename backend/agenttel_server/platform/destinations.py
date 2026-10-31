@@ -34,6 +34,8 @@ The install's own ``SMTP_HOST`` isn't checked (``install_mail_addresses``): the 
 set it, and no tenant can change it. The connection to it stays pinned. Only the
 install's own tenant sends through it (``dispatchers/email.py``), and another tenant can't
 reach it by naming it, under any name or address (``names_install_mail``, ``reaches_install_mail``).
+A relay whose name answers one address per lookup is known only by the answer it gives
+now: naming another of its addresses can pass while that one isn't being answered.
 
 ``NOTIFY_ALLOWED_PRIVATE_DESTINATIONS`` lets one install post to its own services: a
 comma-separated list of host names (matched whole, ignoring case; whatever they
@@ -63,6 +65,7 @@ from agenttel_server.platform.channel_secrets import (
     DESTINATION_KEYS,
     DISPATCHER_DESTINATIONS,
     ChannelConfigError,
+    dns_name,
     readable_config,
     trimmed,
 )
@@ -109,6 +112,10 @@ class DestinationRefusedError(Exception):
     def __init__(self, *, after_lookup: bool = False) -> None:
         super().__init__()
         self.after_lookup = after_lookup
+
+
+class LookupTimedOutError(OSError):
+    """DNS didn't answer within the limit. To anyone who asks, the same as a name that doesn't resolve; to a caller with many to send, a reason to stop."""
 
 
 class DestinationNotAllowedError(ChannelConfigError):
@@ -197,7 +204,7 @@ def _plain_host(host: str) -> str:
         raise DestinationRefusedError
     if not name.isascii():
         try:
-            name = name.encode("idna").decode("ascii").rstrip(".")  # the digits in ①②⑦.⓪.⓪.① are digits to DNS
+            name = dns_name(name).rstrip(".")  # the digits in ①②⑦.⓪.⓪.① are digits to DNS
         except UnicodeError as exc:
             raise DestinationRefusedError from exc
     return name
@@ -356,10 +363,10 @@ def names_install_mail(host: str) -> bool:
 
 
 def _machine(text: str) -> IpAddress | str:
-    """Where an address leads: any loopback or unspecified address is this machine, IPv4 inside IPv6 the IPv4 it is."""
+    """Where an address leads: any loopback or unspecified address is this machine, IPv4 inside IPv6 (mapped or 6to4) the IPv4 it is."""
     address = ipaddress.ip_address(text.partition("%")[0])
-    if isinstance(address, ipaddress.IPv6Address) and address.ipv4_mapped is not None:
-        address = address.ipv4_mapped
+    if isinstance(address, ipaddress.IPv6Address):
+        address = address.ipv4_mapped or address.sixtofour or address
     return "this machine" if address.is_loopback or address.is_unspecified else address
 
 
@@ -382,7 +389,7 @@ def within_lookup_limit(lookup: Callable[[str], list[str]], host: str) -> list[s
         return future.result(_LOOKUP_TIMEOUT_SECONDS)
     except concurrent.futures.TimeoutError as exc:
         future.cancel()
-        raise OSError(f"no answer for {host}") from exc
+        raise LookupTimedOutError(f"no answer for {host}") from exc
 
 
 async def _allowed_addresses(host: str) -> list[str]:
@@ -392,7 +399,7 @@ async def _allowed_addresses(host: str) -> list[str]:
             asyncio.wrap_future(_LOOKUP_POOL.submit(allowed_addresses, host)), _LOOKUP_TIMEOUT_SECONDS,
         )
     except asyncio.TimeoutError as exc:
-        raise OSError(f"no answer for {host}") from exc
+        raise LookupTimedOutError(f"no answer for {host}") from exc
 
 
 def _url_host(url: object) -> str:

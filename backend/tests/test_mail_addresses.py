@@ -296,8 +296,8 @@ async def test_a_sender_can_be_an_address_or_a_simple_name_and_address(client, a
 @pytest.mark.parametrize("api", APIS)
 @pytest.mark.parametrize("sender", [
     5, True, ["x@y.com"], {"a": "b"}, "not an address", "t@x.com\r\nBcc: e@x.com", "t@x.com\nX: y", "A\r\nBcc: e@x.com <t@x.com>",
-    "<t@x.com>", "A <t@x.com", "A <t@x.com> B", "A, B <t@x.com>", "A <t@x.com>, C <d@x.com>", '"A" <t@x.com>', "A <B <t@x.com>>", "é <t@x.com>",
-    "t@x.com NOTIFY=NEVER", "A <t@x.com\u0000>", "A" * 80 + " <t@x.com>",
+    "A <t@x.com", "A <t@x.com> B", "A, B <t@x.com>", "A <t@x.com>, C <d@x.com>", "A <B <t@x.com>>",
+    "t@x.com NOTIFY=NEVER", "A <t@x.com\u0000>", "A" * 1000 + " <t@x.com>",
 ], ids=lambda one: repr(one)[:30])
 async def test_a_sender_that_cant_be_used_is_refused_on_save(client, api, sender):
     answer = await client.post(api, json=_body(api, {"to": "a@example.com", "from_address": sender}))

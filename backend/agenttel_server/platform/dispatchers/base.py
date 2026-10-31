@@ -15,7 +15,7 @@ logger = logging.getLogger(__name__)
 
 DeliveryProblem = Literal[
     "no_target", "no_mail_server", "bad_address", "bad_sender", "bad_message", "not_allowed", "refused_name",
-    "unresolved_name", "bad_config", "http", "timeout", "unreachable", "error",
+    "unresolved_name", "lookup_timeout", "bad_config", "bad_secret", "http", "timeout", "unreachable", "error",
 ]
 
 # These stay as they are on the next try: nothing was sent, and trying again sends nothing.
@@ -23,7 +23,7 @@ DeliveryProblem = Literal[
 # resolve costs, so how long a send takes can't list the names on internal DNS. Each try
 # checks it again and connects to nothing refused.
 _NOT_RETRIED: frozenset[DeliveryProblem | None] = frozenset({
-    "no_target", "no_mail_server", "bad_address", "bad_sender", "bad_message", "bad_config", "not_allowed",
+    "no_target", "no_mail_server", "bad_address", "bad_sender", "bad_message", "bad_config", "bad_secret", "not_allowed",
 })
 
 
@@ -36,6 +36,8 @@ class DeliveryOutcome:
     problem: DeliveryProblem | None = None  # why it wasn't delivered
     sent_to: tuple[str, ...] = ()  # the addresses a message actually went to, when the dispatcher knows them
     left_out: int = 0  # addresses this channel names that the message didn't go to
+    refused_by_server: int = 0  # addresses the mail server refused while it took the message for the others
+    before_any_recipient: bool = False  # it failed before a recipient came up: any recipient would fail the same way
 
 
 def refused(exc: DestinationRefusedError) -> DeliveryOutcome:
