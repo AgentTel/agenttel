@@ -62,10 +62,12 @@ import httpx
 
 from agenttel_server.config import settings
 from agenttel_server.platform.channel_secrets import (
+    ANOTHER_DOMAIN_MESSAGE,
     DESTINATION_KEYS,
     DISPATCHER_DESTINATIONS,
     ChannelConfigError,
     dns_name,
+    names_another_host,
     readable_config,
     trimmed,
 )
@@ -445,6 +447,8 @@ def _check_saved_host(key: str, host: object) -> None:
     """A save's check: only host characters, and not an internal address or local name. No DNS question is asked."""
     if not isinstance(host, str):
         raise DestinationRefusedError
+    if names_another_host(host):  # it isn't refused for where it is: this says what to type
+        raise ChannelConfigError(key, f"{key}: {ANOTHER_DOMAIN_MESSAGE}")
     name = _plain_host(host)
     if not _holds_only_host_text(name):
         raise ChannelConfigError(key, f"{key} must be a host name; put the port in smtp_port")

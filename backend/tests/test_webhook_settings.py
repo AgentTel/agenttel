@@ -136,6 +136,21 @@ async def test_an_older_rows_secret_says_so_and_sends_nothing(client, receiver, 
 
     assert answer.status_code == 200, answer.text
     assert answer.json()["data"]["delivered"] is False
-    assert answer.json()["data"]["message"] == "This channel's secret can't be used: save it again"
+    assert answer.json()["data"]["message"] == "This channel's secret can't be used: type a new one and save"
     assert receiver.arrived == []
     assert "Traceback" not in caplog.text
+
+
+async def test_saving_the_form_as_shown_keeps_the_bad_secret_and_typing_a_new_one_fixes_it(client, receiver):
+    channel_id = await _row({"url": receiver.url, "secret": 12345})
+    api = f"{CORE}/{channel_id}"
+    shown = (await client.get(api)).json()["data"]["config_display"]
+
+    assert (await client.patch(api, json={"config": shown})).status_code == 200
+    answer = await client.post(f"{api}/test")
+    assert answer.json()["data"]["delivered"] is False
+    assert "type a new one" in answer.json()["data"]["message"]
+
+    typed = await client.patch(api, json={"config": {**shown, "secret": "a-new-secret"}})
+    assert typed.status_code == 200, typed.text
+    assert (await client.post(f"{api}/test")).json()["data"]["delivered"] is True

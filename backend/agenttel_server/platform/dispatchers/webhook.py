@@ -14,6 +14,7 @@ from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.platform.channel_secrets import (
     WEBHOOK_SECRET_KEY,
     InvalidHeadersError,
+    UnsendableHeaderValueError,
     sendable_headers,
     trimmed,
 )
@@ -48,6 +49,9 @@ class WebhookDispatcher(BaseDispatcher):
             return DeliveryOutcome(delivered=False, problem="unresolved_name")
         try:
             sendable_headers(config.get("headers"))
+        except UnsendableHeaderValueError:
+            logger.error("Webhook channel %s has a header value that can't be sent; not sending", channel.id)
+            return DeliveryOutcome(delivered=False, problem="bad_header_value")
         except InvalidHeadersError:
             logger.error("Webhook channel %s has headers that can't be read; not sending", channel.id)
             return DeliveryOutcome(delivered=False, problem="bad_config")

@@ -216,6 +216,10 @@ class InvalidHeadersError(ChannelConfigError):
     code = "invalid_headers"
 
 
+class UnsendableHeaderValueError(InvalidHeadersError):
+    """A saved header value that can't go on the wire. A save of the form as shown restores it, so a new one has to be typed."""
+
+
 class MaskedSecretError(ChannelConfigError):
     """A mask sent where it can't stand for the saved secret: the person types the full value."""
 
@@ -569,7 +573,7 @@ def sendable_headers(value: Any) -> dict[str, str]:
         if not is_header_name(name):
             raise InvalidHeadersError(f"headers[{i}]", f"headers[{i}]: {_NOT_A_HEADER_NAME}")
         if _holds_control_character(text) or not text.isascii():
-            raise InvalidHeadersError(f"headers[{i}]", f"headers[{i}]: {_NOT_A_HEADER_VALUE}")
+            raise UnsendableHeaderValueError(f"headers[{i}]", f"headers[{i}]: {_NOT_A_HEADER_VALUE}")
     return sendable
 
 
@@ -797,10 +801,12 @@ def _holds_idna_deviation(name: str) -> bool:
 
 def names_another_domain(address: object) -> bool:
     """Whether the domain in an address or a sender is one ``dns_name`` refuses to convert, so a caller can say why."""
-    if not isinstance(address, str) or "@" not in address:
-        return False
-    domain = address.rpartition("@")[2]
-    return len(domain) <= _MAX_DNS_NAME and _holds_idna_deviation(domain)
+    return isinstance(address, str) and "@" in address and names_another_host(address.rpartition("@")[2])
+
+
+def names_another_host(host: str) -> bool:
+    """Whether ``host`` is one ``dns_name`` refuses to convert, so a caller can say why. One too long for DNS is refused for that."""
+    return len(host) <= _MAX_DNS_NAME and _holds_idna_deviation(host)
 
 
 def _without_quotes_and_comments(text: str) -> str | None:
