@@ -9,6 +9,8 @@ from datetime import datetime, timedelta, timezone
 import bcrypt
 from jose import JWTError, jwt  # noqa: F401 — JWTError re-exported for callers
 
+from agenttel_server.auth.models import MAX_PASSWORD_BYTES
+
 
 class JWTManager:
     """Handles JWT creation/verification, password hashing, and API key generation."""
@@ -72,7 +74,9 @@ class JWTManager:
         Supports both bcrypt (new) and legacy SHA-256 hashes for migration.
         """
         if hashed.startswith("$2b$") or hashed.startswith("$2a$"):
-            return bcrypt.checkpw(password.encode("utf-8"), hashed.encode("utf-8"))
+            # bcrypt refuses more than it reads, and no password that long was ever set.
+            encoded = password.encode("utf-8")
+            return len(encoded) <= MAX_PASSWORD_BYTES and bcrypt.checkpw(encoded, hashed.encode("utf-8"))
         # Legacy SHA-256 fallback — supports existing hashes until migrated
         if ":" in hashed:
             salt, hash_val = hashed.split(":", 1)
