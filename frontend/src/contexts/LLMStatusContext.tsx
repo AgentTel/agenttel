@@ -37,7 +37,7 @@ export function LLMStatusProvider({ children }: { children: ReactNode }) {
           llmDisabled: data.llm_disabled ?? false,
           reason: data.llm_disabled_reason ?? '',
           disabledAt: data.llm_disabled_at ?? null,
-          configured: data.api_key_set || !!data.base_url,
+          configured: data.api_key_set || data.base_url_set,
         })
       })
       .catch(() => {

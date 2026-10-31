@@ -1,10 +1,23 @@
-"""Settings API — platform configuration endpoints."""
+"""Settings API — platform configuration endpoints.
+
+The LLM settings are one row for the whole install, whichever tenant asks, and
+``base_url`` decides where the install's API key is sent. So only the platform
+admin (an admin of the install's own tenant) changes or tests them; anyone signed
+in reads them, never the key.
+
+    GET  /llm          anyone signed in (the key is never in the answer)
+    PUT  /llm          the platform admin
+    POST /llm/test     the platform admin
+    /business-value, /preferences   per tenant, not built yet (501)
+"""
 
 from __future__ import annotations
 
 import logging
+import re
 import time
 
+import httpx
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
 
@@ -14,8 +27,12 @@ from agenttel_server.api.response_models import (
     LLMTestResponse,
     PreferencesResponse,
 )
-from agenttel_server.auth.dependencies import require_role
-from agenttel_server.auth.models import Role, UserResponse
+from agenttel_server.auth.dependencies import (
+    get_current_user,
+    is_platform_admin,
+    require_platform_admin,
+)
+from agenttel_server.auth.models import UserResponse
 from agenttel_server.config import settings
 from agenttel_server.llm.base import llm_configured, reset_provider
 
@@ -29,7 +46,10 @@ class LLMConfig(BaseModel):
 
     provider: str
     model: str
-    base_url: str  # OpenAI-compatible server; '' = api.openai.com
+    # OpenAI-compatible server; '' = api.openai.com. A gateway can take its key in
+    # the path or query, so only the platform admin reads it (_shown_base_url).
+    base_url: str | None
+    base_url_set: bool
     api_key_set: bool  # never expose the actual key
     fallback_provider: str
     # Scope toggle — lets operators stop the background agents from consuming
@@ -53,9 +73,37 @@ class LLMConfigUpdate(BaseModel):
         if v is None:
             return None
         v = v.strip()
-        if v and not v.startswith(("http://", "https://")):
+        if not v:
+            return v
+        if not v.startswith(("http://", "https://")):
             raise ValueError("base_url must start with http:// or https://")
+        # Parsed as the provider's client will parse it. Its message repeats the input.
+        try:
+            url = httpx.URL(v)
+        except httpx.InvalidURL:
+            raise ValueError("base_url isn't a valid URL") from None
+        # The text before the path, as typed: url.host can't be used for this, because
+        # the client puts a non-ASCII host into punycode and shows only some of it back.
+        authority = re.split(r"[/?#]", v.split("//", 1)[1], maxsplit=1)[0]
+        # A login doesn't belong in a URL, and "https://api.openai.com@host" is host.
+        if "@" in authority:
+            raise ValueError("base_url can't carry a user name or password; put the key in api_key")
+        if not url.raw_host:
+            raise ValueError("base_url needs a host")
+        if not authority.isascii():
+            raise ValueError("base_url's host must be ASCII; write an international name in punycode (xn--)")
         return v.rstrip("/")
+
+
+def _shown_base_url(user: UserResponse) -> str | None:
+    """The platform admin reads the base_url; anyone else None, as it is the whole install's.
+
+    In a read-only demo only a platform admin who really signed in reads it: with
+    auth off, every anonymous visitor is the default admin.
+    """
+    if not is_platform_admin(user) or (settings.read_only_demo and not settings.auth_enabled):
+        return None
+    return settings.llm_base_url
 
 
 @router.get(
@@ -65,14 +113,15 @@ class LLMConfigUpdate(BaseModel):
     "and killswitch status.",
     response_model=LLMConfigResponse,
 )
-async def get_llm_config() -> dict:
+async def get_llm_config(user: UserResponse = Depends(get_current_user)) -> dict:
     from agenttel_server.platform.llm.killswitch import get_killswitch
 
     ks = get_killswitch()
     data = LLMConfig(
         provider=settings.llm_provider,
         model=settings.llm_model,
-        base_url=settings.llm_base_url,
+        base_url=_shown_base_url(user),
+        base_url_set=bool(settings.llm_base_url),
         api_key_set=bool(settings.llm_api_key),
         fallback_provider=settings.llm_fallback_provider,
         background_agents_enabled=settings.llm_background_agents_enabled,
@@ -86,15 +135,16 @@ async def get_llm_config() -> dict:
 @router.put(
     "/llm",
     summary="Update LLM configuration",
-    description="Update LLM provider, model, base URL, or API key. Changes take effect immediately. "
+    description="Platform admin only: the settings are the whole install's. "
+    "Update LLM provider, model, base URL, or API key. Changes take effect immediately. "
     "If the LLM killswitch was active and the new config passes a health check, "
     "the killswitch is automatically re-enabled.",
     response_model=LLMConfigResponse,
 )
 async def update_llm_config(
     body: LLMConfigUpdate,
-    # Admins only: base_url decides where the API key is sent.
-    _user: UserResponse = Depends(require_role(Role.ADMIN)),
+    # The install's settings, and base_url decides where its API key is sent.
+    _user: UserResponse = Depends(require_platform_admin),
 ) -> dict:
     from agenttel_server.platform.llm.killswitch import get_killswitch
 
@@ -176,6 +226,7 @@ async def update_llm_config(
         provider=settings.llm_provider,
         model=settings.llm_model,
         base_url=settings.llm_base_url,
+        base_url_set=bool(settings.llm_base_url),
         api_key_set=bool(settings.llm_api_key),
         fallback_provider=settings.llm_fallback_provider,
         background_agents_enabled=settings.llm_background_agents_enabled,
@@ -196,11 +247,14 @@ async def update_llm_config(
 @router.post(
     "/llm/test",
     summary="Test LLM connection",
-    description="Send a test prompt to the configured LLM provider and return "
+    description="Platform admin only. Send a test prompt to the configured LLM provider and return "
     "latency, model, and success/failure status.",
     response_model=LLMTestResponse,
 )
-async def test_llm_connection() -> dict:
+async def test_llm_connection(
+    # Sends the install's API key, and a pass turns the LLM back on for everyone.
+    _user: UserResponse = Depends(require_platform_admin),
+) -> dict:
     if not llm_configured():
         return {
             "data": {"success": False, "error": "No LLM API key configured"},

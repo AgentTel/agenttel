@@ -9,7 +9,7 @@ import { extensions } from '@extensions';
 const auth = vi.hoisted(() => ({ value: { authEnabled: false as boolean | null, user: null as { role: string } | null } }));
 
 const LLM_CONFIG = {
-  provider: 'anthropic', model: '', base_url: '', api_key_set: true,
+  provider: 'anthropic', model: '', base_url: '', base_url_set: false, api_key_set: true,
   fallback_provider: '', background_agents_enabled: true,
 };
 
