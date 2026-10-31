@@ -4,6 +4,7 @@
     a stall on one recipient ───────────────▶ the others still go; two in a row gives up on the channel
     no answer at all, or a lookup that hangs ▶ gives up after the first recipient, and says why
     a reply that never ends ────────────────▶ a try's own limit ends it, and it is a timeout
+    a reply too long to be one ─────────────▶ read no further: the connection is shut, and the sentence says why
     a QUIT answered oddly ──────────────────▶ what was handed over stays delivered, once
     nothing tried, or a record that can't be saved ▶ neither changes what happened
 
@@ -14,6 +15,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import itertools
 import socket
 import ssl
 import threading
@@ -38,7 +40,7 @@ from agenttel_server.platform.channel_secrets import (
 from agenttel_server.platform.dispatchers import base as dispatchers_base
 from agenttel_server.platform.dispatchers import email as email_module
 from agenttel_server.platform.dispatchers.base import DeliveryOutcome
-from agenttel_server.platform.notifications import notification_service
+from agenttel_server.platform.notifications import REPLY_TOO_LONG_MESSAGE, notification_service
 from tests.test_channel_destinations import _certificate
 
 CORE = "/api/notifications/channels"
@@ -327,6 +329,199 @@ async def test_a_digest_ends_and_says_why(client, dripping):
 
     assert (data["status"], data["recipients_count"], data["not_tried_count"]) == ("generated", 0, 1)
     assert data["message"] == "The mail server didn't answer in time, so 1 of 2 recipients weren't tried"
+
+
+class _Flooding(_Dripping):
+    """Where ``_Dripping`` sends a line now and then, this sends long ones as fast as it can.
+
+    It stops at ``_MOST_BYTES`` and waits, so a client with no cap holds that much and no more. Bytes the
+    client never read can still be in the kernel's buffers, which is why the bound on ``bytes_sent`` is loose.
+    """
+
+    _MOST_BYTES = 128 * 1024 * 1024
+
+    def __init__(self, stage: str, tls: ssl.SSLContext | None = None) -> None:
+        self.bytes_sent = 0
+        super().__init__(stage, tls)
+
+    def _drip(self, conn: socket.socket, line: bytes) -> None:
+        self._dripping.append(conn)
+        flood = line[:4] + b"x" * 8000 + b"\r\n"
+        try:
+            while self.bytes_sent < self._MOST_BYTES:
+                conn.sendall(flood)
+                self.bytes_sent += len(flood)
+            conn.recv(1)
+        except OSError:
+            pass
+
+
+@pytest.fixture
+def flooding(mail):
+    """A flooding server, with a try's own limit left as it is: only the cap on a reply can end the try this soon."""
+    servers: list[_Flooding] = []
+
+    def start(stage: str, tls: ssl.SSLContext | None = None) -> _Flooding:
+        servers.append(_Flooding(stage, tls))
+        return servers[-1]
+
+    yield start
+    for server in servers:
+        server.stop()
+
+
+_NEVER_READ_MORE_THAN = 32 * 1024 * 1024  # the cap on a reply, and what the kernel can hold on loopback at most
+
+
+@pytest.mark.parametrize(("stage", "before_any_recipient"), [
+    ("banner", True),
+    ("EHLO", True),
+    ("MAIL", False),
+    ("RCPT", False),
+    ("DATA", False),
+], ids=lambda value: str(value))
+def test_a_flood_of_reply_lines_ends_the_try_at_once(flooding, stage, before_any_recipient):
+    server = flooding(stage)
+
+    outcome, took = _one_try({"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": False, "to": "a@example.com"})
+
+    assert outcome is not None, f"the try was still running after {took:.1f} s, with {server.bytes_sent} bytes from the server"
+    assert (outcome.delivered, outcome.problem, outcome.before_any_recipient) == (False, "reply_too_long", before_any_recipient)
+    assert took < 2
+    assert server.bytes_sent < _NEVER_READ_MORE_THAN
+
+
+def test_a_flood_inside_tls_ends_the_try_at_once(flooding, tmp_path):
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(*_certificate(tmp_path, "mail.example.com"))
+    server = flooding("after TLS", context)
+
+    outcome, took = _one_try({"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": True, "verify_ssl": False, "to": "a@example.com"})
+
+    assert outcome is not None, f"the try was still running after {took:.1f} s, with {server.bytes_sent} bytes from the server"
+    assert (outcome.delivered, outcome.problem) == (False, "reply_too_long")
+    assert took < 2
+    assert server.bytes_sent < _NEVER_READ_MORE_THAN
+
+
+def test_what_the_server_took_stays_delivered_when_only_its_goodbye_floods(flooding):
+    server = flooding("QUIT")
+
+    outcome, took = _one_try({"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": False, "to": "a@example.com"})
+
+    assert outcome is not None, f"the try was still running after {took:.1f} s, with {server.bytes_sent} bytes from the server"
+    assert (outcome.delivered, outcome.sent_to) == (True, ("a@example.com",))
+    assert took < 2
+
+
+async def test_a_channels_test_says_the_servers_reply_was_too_long(client, flooding):
+    server = flooding("EHLO")
+    channel_id = await _row({"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": False, "to": "a@example.com"})
+
+    started = time.monotonic()
+    data = (await client.post(f"{CORE}/{channel_id}/test")).json()["data"]
+
+    assert (data["delivered"], data["message"]) == (False, REPLY_TOO_LONG_MESSAGE)
+    assert time.monotonic() - started < 5
+    assert server.bytes_sent < _NEVER_READ_MORE_THAN
+
+
+async def test_a_digest_gives_up_on_a_server_that_floods_and_says_why(client, flooding):
+    server = flooding("banner")
+    await _row({"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": False, "to": "a@example.com"})
+
+    data = (await client.post(SEND, json={"recipients": ["a@example.com", "b@example.com"]})).json()["data"]
+
+    assert (data["status"], data["recipients_count"], data["not_tried_count"]) == ("generated", 0, 1)
+    assert data["message"] == f"{REPLY_TOO_LONG_MESSAGE}, so 1 of 2 recipients weren't tried"
+    assert server.bytes_sent < _NEVER_READ_MORE_THAN
+
+
+async def test_a_flood_costs_each_try_its_cap_and_no_more(flooding):
+    """It stays a failure to deliver, so a send tries again: what bounds the whole send is that each try ends at once."""
+    server = flooding("EHLO")
+    channel = NotificationChannel(id=str(uuid.uuid4()), channel_type="email", config={
+        "smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": False, "to": "a@example.com",
+    })
+
+    started = time.monotonic()
+    outcome = await email_module.EmailDispatcher().deliver_with_retry(channel, "a@example.com", "s", "b")
+
+    assert (outcome.delivered, outcome.problem) == (False, "reply_too_long")
+    assert time.monotonic() - started < 5
+    assert server.bytes_sent < 3 * _NEVER_READ_MORE_THAN
+
+
+class _ReplySocket:
+    """What smtplib reads a reply from, counting what is read from it: ``lines`` comes round for as long as anyone reads."""
+
+    def __init__(self, *lines: bytes) -> None:
+        self._lines = itertools.cycle(lines)
+        self.bytes_read = 0
+        self.closed = False
+
+    def makefile(self, _mode: str):
+        return self
+
+    def readline(self, size: int = -1) -> bytes:
+        line = next(self._lines)[:size]
+        self.bytes_read += len(line)
+        return line
+
+    def close(self) -> None:
+        self.closed = True
+
+
+def _smtp_reading(reply_socket: _ReplySocket) -> email_module.PinnedSMTP:
+    smtp = email_module.PinnedSMTP.__new__(email_module.PinnedSMTP)
+    smtp.sock = reply_socket
+    return smtp
+
+
+def test_one_reply_is_read_no_further_than_the_cap_and_the_connection_is_shut():
+    line = b"250-" + b"x" * 8000 + b"\r\n"
+    reply_socket = _ReplySocket(line)
+    smtp = _smtp_reading(reply_socket)
+
+    with pytest.raises(email_module._ReplyTooLongError):
+        smtp.getreply()
+
+    assert email_module._MAX_REPLY_BYTES <= reply_socket.bytes_read <= email_module._MAX_REPLY_BYTES + len(line)
+    assert reply_socket.closed
+    assert (smtp.sock, smtp.file) == (None, None)
+
+
+def test_a_reply_of_many_short_lines_meets_the_same_cap():
+    reply_socket = _ReplySocket(b"250-a\r\n")
+
+    with pytest.raises(email_module._ReplyTooLongError):
+        _smtp_reading(reply_socket).getreply()
+
+    assert reply_socket.bytes_read <= email_module._MAX_REPLY_BYTES + 7
+
+
+def test_one_line_too_long_for_smtplib_says_the_same():
+    reply_socket = _ReplySocket(b"250 " + b"x" * 20000 + b"\r\n")
+
+    with pytest.raises(email_module._ReplyTooLongError):
+        _smtp_reading(reply_socket).getreply()
+
+    assert reply_socket.closed
+
+
+def test_a_long_reply_under_the_cap_is_read_as_it_always_was():
+    """60 KiB of capabilities, far more than a real EHLO answer, and the cap counts each reply on its own."""
+    middle = [b"250-" + b"x" * 996 + b"\r\n"] * 60
+    lines = iter([*middle, b"250 last\r\n", *middle, b"250 last again\r\n"])
+    reply_socket = _ReplySocket(b"")
+    reply_socket.readline = lambda size=-1: next(lines)  # type: ignore[method-assign]
+    smtp = _smtp_reading(reply_socket)
+
+    for last in (b"last", b"last again"):
+        code, message = smtp.getreply()
+        assert code == 250
+        assert message.endswith(last)
+    assert not reply_socket.closed
 
 
 def test_a_slow_server_that_finishes_inside_the_limit_isnt_cut(mail, monkeypatch):
