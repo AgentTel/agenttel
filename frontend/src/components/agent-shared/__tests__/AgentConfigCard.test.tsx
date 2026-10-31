@@ -33,6 +33,13 @@ describe('AgentConfigCard', () => {
     expect(screen.getByLabelText(/Policy/i)).toBeInTheDocument()
   })
 
+  it('shows an agent on record-only as that, not as the first option', () => {
+    renderConfigCard({ config: { ...defaultConfig, policy: 'record-only' } })
+    const select = screen.getByLabelText(/Policy/i) as HTMLSelectElement
+    expect(select.value).toBe('record-only')
+    expect(select.selectedOptions[0]!.text).toBe('Off: record only')
+  })
+
   it('renders loop interval input', () => {
     renderConfigCard()
     expect(screen.getByLabelText(/Loop Interval/i)).toBeInTheDocument()
