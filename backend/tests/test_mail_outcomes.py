@@ -25,7 +25,12 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.platform import destinations
 from agenttel_server.platform import notifications as notifications_module
-from agenttel_server.platform.channel_secrets import ANOTHER_DOMAIN_MESSAGE, clean_sender, distinct_addresses, tidy_address
+from agenttel_server.platform.channel_secrets import (
+    ANOTHER_DOMAIN_MESSAGE,
+    clean_sender,
+    distinct_addresses,
+    tidy_address,
+)
 from agenttel_server.platform.dispatchers import base as dispatchers_base
 from agenttel_server.platform.dispatchers import email as email_module
 from agenttel_server.platform.notifications import notification_service
