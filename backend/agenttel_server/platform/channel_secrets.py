@@ -132,6 +132,7 @@ _TRIMMED_KEYS = frozenset({"url", "webhook_url", "smtp_host"})
 # Where an email channel keeps who it mails, in the order they are read. ``address`` is
 # what the Settings form saves; the other channel form saves ``to`` or ``recipients``.
 EMAIL_RECIPIENT_KEYS = ("recipients", "to", "address")
+MAX_CHANNEL_ADDRESSES = 100  # on one channel, counted after splitting: one comma-separated string is one value to ``check_config_size``
 # One address, as it goes on an SMTP RCPT line: no name, no list, no ESMTP parameters, no
 # control character or line break. ASCII: smtplib can't send anything else without SMTPUTF8.
 _PLAIN_ADDRESS = re.compile(r"[A-Za-z0-9!#$%&'*+/=?^_`{|}~.-]+@[A-Za-z0-9._-]+")
@@ -928,6 +929,8 @@ def _checked_recipients(config: dict[str, Any], channel_type: str | None) -> dic
         if value is None or value == "":
             continue
         addresses = email_addresses(value)
+        if len(addresses) > MAX_CHANNEL_ADDRESSES:
+            raise ChannelConfigError(key, f"{key} can hold at most {MAX_CHANNEL_ADDRESSES} addresses")
         if any(names_another_domain(address) for address in addresses):
             raise ChannelConfigError(key, f"{key}: {ANOTHER_DOMAIN_MESSAGE}")
         if not all(is_plain_address(address) for address in addresses):

@@ -19,6 +19,7 @@ from agenttel_server.models.notification import (
 from agenttel_server.platform.channel_secrets import (
     ANOTHER_DOMAIN_MESSAGE,
     EMAIL_RECIPIENT_KEYS,
+    MAX_CHANNEL_ADDRESSES,
     SENDER_KEY,
     clean_sender,
     mask_config,
@@ -36,6 +37,7 @@ logger = logging.getLogger(__name__)
 
 NO_MAIL_SERVER_MESSAGE = "No mail server is set for this channel"
 BAD_ADDRESS_MESSAGE = "This channel's address can't be used: save it again"
+TOO_MANY_ADDRESSES_MESSAGE = f"This channel names more than {MAX_CHANNEL_ADDRESSES} addresses, so nothing was sent: save it with fewer"
 BAD_SENDER_MESSAGE = "This channel's sender can't be used: save it again"
 BAD_MESSAGE_MESSAGE = "This message holds text that can't be sent"
 REPLY_TOO_LONG_MESSAGE = "The mail server's reply was far too long, so the connection was closed"
@@ -333,6 +335,8 @@ def describe_test(channel: NotificationChannel, outcome: DeliveryOutcome) -> str
         return NO_MAIL_SERVER_MESSAGE
     if outcome.problem == "bad_address":
         return BAD_ADDRESS_MESSAGE
+    if outcome.problem == "too_many_addresses":
+        return TOO_MANY_ADDRESSES_MESSAGE
     if outcome.problem == "bad_sender":
         return BAD_SENDER_MESSAGE
     if outcome.problem == "bad_message":

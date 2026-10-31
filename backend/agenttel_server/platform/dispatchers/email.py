@@ -35,9 +35,12 @@ an overall limit (``_TryLimit``), which grows with the addresses it has to name 
 whatever the server sends. It is above what a working server can take, up to its cap
 (``_try_limit_seconds``). ``frontend/nginx.conf`` counts on it for a digest, which names one.
 
-How much a try holds: smtplib keeps every line of a reply until the last one, so a server sending
-them as fast as it can would run the backend out of memory well inside that limit. One reply stops
-at ``_MAX_REPLY_BYTES``: the connection is shut and the try ends, with its own sentence.
+How much a try holds: smtplib keeps every line of a reply until the last one, and every refusal's
+reply until the send ends. So one reply stops at ``_MAX_REPLY_BYTES``, where the connection is shut
+and the try ends with its own sentence, and of a refusal only the code and ``_KEPT_REPLY_BYTES`` are
+kept. A channel names at most ``MAX_CHANNEL_ADDRESSES``, on save and here, for older rows: over it
+nothing is sent. Together those hold a whole try, whatever the server sends, to one reply at the cap
+and a short excerpt for each address.
 """
 
 from __future__ import annotations
@@ -60,6 +63,7 @@ from agenttel_server.config import settings
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.platform.channel_secrets import (
     EMAIL_RECIPIENT_KEYS,
+    MAX_CHANNEL_ADDRESSES,
     SENDER_KEY,
     clean_sender,
     distinct_addresses,
@@ -99,6 +103,7 @@ _TRY_DEADLINE_CAP_SECONDS = 900.0
 _MIN_CONNECT_SECONDS = 0.1  # however little is left, a connection gets a try
 _DEFAULT_SENDER = "agenttel@localhost"
 _MAX_REPLY_BYTES = 64 * 1024  # one reply: far above any real answer to EHLO, which is the longest a mail server gives
+_KEPT_REPLY_BYTES = 200  # of a recipient's refusal: only its code and whether it came are ever read
 
 
 class _ReplyTooLongError(Exception):
@@ -199,6 +204,11 @@ class PinnedSMTP(smtplib.SMTP):
             raise
         except smtplib.SMTPResponseException as exc:  # it has closed the connection by now
             raise _ReplyTooLongError from exc
+
+    def rcpt(self, recip: str, options: Any = ()) -> tuple[int, bytes]:
+        """smtplib's, with a short excerpt of the reply: ``sendmail`` holds every refusal's until it ends."""
+        code, reply = super().rcpt(recip, options)
+        return code, reply[:_KEPT_REPLY_BYTES]
 
 
 def _tls_context(config: dict[str, Any]) -> ssl.SSLContext:
@@ -312,15 +322,18 @@ def _mail_server(channel: NotificationChannel) -> _MailServer:
         raise _NotSendingError(DeliveryOutcome(delivered=False, problem="unresolved_name")) from None
 
 
-def _named_addresses(channel: NotificationChannel, recipient: str) -> list[Any]:
-    """Who this email is for, unchecked: the address the caller named, or the channel's own when it named a role."""
-    if "@" in recipient:
-        return email_addresses(recipient)
+def _channels_addresses(channel: NotificationChannel) -> list[Any]:
+    """The addresses a channel's own row names, unchecked."""
     for key in EMAIL_RECIPIENT_KEYS:
         value = channel.config.get(key)
         if value:
             return email_addresses(value)
     return []
+
+
+def _named_addresses(channel: NotificationChannel, recipient: str) -> list[Any]:
+    """Who this email is for, unchecked: the address the caller named, or the channel's own when it named a role."""
+    return email_addresses(recipient) if "@" in recipient else _channels_addresses(channel)
 
 
 def _one_line(subject: str) -> str:
@@ -400,6 +413,10 @@ class EmailDispatcher(BaseDispatcher):
         if not named:
             logger.warning("Email channel %s has no address saved; not sending", channel.id)
             return DeliveryOutcome(delivered=False, problem="no_target")
+        # Older rows weren't counted on save. A Test or a digest names fewer, and goes by the row too, or a Test would pass a channel whose alerts can't go.
+        if max(len(named), len(_channels_addresses(channel))) > MAX_CHANNEL_ADDRESSES:
+            logger.warning("Email channel %s names too many addresses; not sending", channel.id)
+            return DeliveryOutcome(delivered=False, problem="too_many_addresses", before_any_recipient=True)
         to_addresses = distinct_addresses([one for one in named if is_plain_address(one)])
         left_out = len({str(one) for one in named if not is_plain_address(one)})
         if left_out:
