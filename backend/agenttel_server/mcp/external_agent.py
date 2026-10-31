@@ -16,9 +16,9 @@ Flow:
 
 What it speaks: MCP's Streamable HTTP as a client does for a request and its answer, in JSON or
 as a stream of events, with the session and protocol version the server gave. A session the
-server has ended (404) is reopened once. A server that answers initialize with a JSON-RPC error
-is a plain JSON-RPC one: tools/list decides. It opens no stream of its own for what the server
-wants to send unasked, and it doesn't follow a tools/list cursor.
+server has ended (404) is reopened once. A server that answers initialize with a JSON-RPC or HTTP
+error, other than a refused login, is a plain JSON-RPC one: tools/list decides. It opens no stream
+of its own for what the server wants to send unasked, and it doesn't follow a tools/list cursor.
 
 How much it takes: an answer is read up to ``MAX_ANSWER_BYTES`` and the configured time, and
 beyond either it is a failed answer. Nothing compressed is asked for or opened. A server offers
@@ -212,19 +212,25 @@ def _header_value(value: object) -> str | None:
 
 
 async def _open_session(server: ExternalMcpServer) -> None:
-    """The handshake. A JSON-RPC error means a plain JSON-RPC server, with no session to open."""
+    """The handshake. A JSON-RPC or HTTP error means a plain JSON-RPC server, with no session to
+    open, so tools/list decides. A refused login is a refusal: it would refuse that too."""
     server.session_id = None
     server.protocol_version = None
-    body, headers = await _post(server, {
-        "jsonrpc": "2.0",
-        "id": next(_request_ids),
-        "method": "initialize",
-        "params": {
-            "protocolVersion": _PROTOCOL_VERSION,
-            "capabilities": {},
-            "clientInfo": {"name": "agenttel", "version": __version__},
-        },
-    })
+    try:
+        body, headers = await _post(server, {
+            "jsonrpc": "2.0",
+            "id": next(_request_ids),
+            "method": "initialize",
+            "params": {
+                "protocolVersion": _PROTOCOL_VERSION,
+                "capabilities": {},
+                "clientInfo": {"name": "agenttel", "version": __version__},
+            },
+        })
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in (401, 403):
+            raise
+        return
     if not isinstance(body, dict) or body.get("error") is not None:
         return
     result = body.get("result")

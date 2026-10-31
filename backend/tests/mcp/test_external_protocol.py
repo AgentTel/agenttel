@@ -109,8 +109,9 @@ class Far:
 class PlainFar:
     """A server that only knows tools/list and tools/call, as the platform's own did."""
 
-    def __init__(self) -> None:
+    def __init__(self, unknown_method_status: int = 200) -> None:
         self.methods: list[str] = []
+        self.unknown_method_status = unknown_method_status
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         message = json.loads(request.content)
@@ -120,7 +121,10 @@ class PlainFar:
         elif message["method"] == "tools/call":
             result = {"content": [{"type": "text", "text": "\"ok\""}]}
         else:
-            return httpx.Response(200, json={"jsonrpc": "2.0", "id": message.get("id"), "error": {"code": -32601, "message": "Method not found"}})
+            return httpx.Response(
+                self.unknown_method_status,
+                json={"jsonrpc": "2.0", "id": message.get("id"), "error": {"code": -32601, "message": "Method not found"}},
+            )
         return httpx.Response(200, json={"jsonrpc": "2.0", "id": message["id"], "result": result})
 
 
@@ -286,13 +290,45 @@ async def test_a_plain_json_rpc_server_still_works(monkeypatch, answers):
     assert plain.methods == ["initialize", "tools/list", "tools/call"]
 
 
-async def test_a_refused_handshake_is_a_failed_connection(far):
-    far.on_initialize = httpx.Response(401)
+@pytest.mark.parametrize("status", [400, 404, 405, 500])
+async def test_a_plain_server_that_answers_initialize_with_an_http_error_still_works(monkeypatch, answers, status):
+    """It worked before there was a handshake: tools/list decides, as it does for a JSON-RPC error."""
+    answers["mcp.example.com"] = [PUBLIC]
+    plain = PlainFar(unknown_method_status=status)
+    _route_to(monkeypatch, plain.handle)
+    tenant = _tenant()
+
+    tools = await external_agent_connector.connect(_server(tenant))
+    result = await _call(tenant)
+
+    assert [t.name for t in tools] == ["lookup"]
+    assert result.success is True, result.error
+    assert plain.methods == ["initialize", "tools/list", "tools/call"]
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_a_refused_login_is_a_failed_connection(far, status):
+    far.on_initialize = httpx.Response(status)
 
     with pytest.raises(httpx.HTTPStatusError):
         await external_agent_connector.connect(_server(_tenant()))
 
     assert far.methods() == ["initialize"]
+
+
+async def test_a_server_that_refuses_both_is_a_failed_connection(monkeypatch, answers):
+    answers["mcp.example.com"] = [PUBLIC]
+    seen: list[str] = []
+
+    def refuse(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content)["method"])
+        return httpx.Response(404)
+
+    _route_to(monkeypatch, refuse)
+    with pytest.raises(httpx.HTTPStatusError):
+        await external_agent_connector.connect(_server(_tenant()))
+
+    assert seen == ["initialize", "tools/list"]
 
 
 # --- how much of an answer is read -----------------------------------------------------------
