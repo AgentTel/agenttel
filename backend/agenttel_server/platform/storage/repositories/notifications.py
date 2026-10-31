@@ -101,6 +101,12 @@ class NotificationRepository:
             rows = await cur.fetchall()
         return [self._row_to_channel(r) for r in rows]
 
+    async def list_email_channels_all_tenants(self, db: Any) -> list[tuple[str, NotificationChannel]]:
+        """Every tenant's email channels, for the check at startup: never for an answer to anyone."""
+        async with db.execute("SELECT * FROM notification_channels WHERE channel_type = 'email'") as cur:
+            rows = await cur.fetchall()
+        return [(r["tenant_id"], self._row_to_channel(r)) for r in rows]
+
     async def count_channels(
         self,
         db: Any,

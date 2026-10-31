@@ -78,6 +78,16 @@ def key_and_model(monkeypatch):
 PROVIDERS = [(OpenAIProvider, "/chat/completions"), (AnthropicProvider, "/v1/messages")]
 
 
+def _set_url(monkeypatch, provider: type, url: str) -> None:
+    setting = "llm_anthropic_base_url" if provider is AnthropicProvider else "llm_base_url"
+    monkeypatch.setattr(settings, setting, url)
+
+
+def _arrives_at(provider: type, path: str, sdk_path: str) -> str:
+    """The Anthropic SDK adds /v1 itself: one written in the URL isn't sent twice."""
+    return f"{path.removesuffix('/v1') if provider is AnthropicProvider else path}{sdk_path}"
+
+
 @pytest.mark.parametrize(("provider", "sdk_path"), PROVIDERS, ids=["openai", "anthropic"])
 @pytest.mark.parametrize(("path", "query"), [
     ("/v1/gateway", "key=CANARY"),
@@ -86,23 +96,23 @@ PROVIDERS = [(OpenAIProvider, "/chat/completions"), (AnthropicProvider, "/v1/mes
     ("/v1", "a=1&b=two"),
 ])
 async def test_the_path_and_query_arrive_intact(provider_server, key_and_model, monkeypatch, provider, sdk_path, path, query):
-    monkeypatch.setattr(settings, "llm_base_url", f"{provider_server.origin}{path}?{query}")
+    _set_url(monkeypatch, provider, f"{provider_server.origin}{path}?{query}")
 
     answer = await provider().complete("s", "u")
 
     assert answer.content == "OK"
     target, _, arrived_query = provider_server.arrived[0].partition("?")
-    assert target == f"{path}{sdk_path}"
+    assert target == _arrives_at(provider, path, sdk_path)
     assert query in arrived_query  # the Anthropic SDK can add its own beta=true beside it
 
 
 @pytest.mark.parametrize(("provider", "sdk_path"), PROVIDERS, ids=["openai", "anthropic"])
 async def test_a_base_url_with_no_query_is_as_it_was(provider_server, key_and_model, monkeypatch, provider, sdk_path):
-    monkeypatch.setattr(settings, "llm_base_url", f"{provider_server.origin}/v1")
+    _set_url(monkeypatch, provider, f"{provider_server.origin}/v1")
 
     await provider().complete("s", "u")
 
-    assert provider_server.arrived[0].partition("?")[0] == f"/v1{sdk_path}"
+    assert provider_server.arrived[0].partition("?")[0] == _arrives_at(provider, "/v1", sdk_path)
     assert "CANARY" not in provider_server.arrived[0]
 
 
@@ -119,7 +129,7 @@ def test_an_older_value_with_a_fragment_or_a_stray_question_mark_still_works():
 @pytest.mark.parametrize(("provider", "sdk_path"), PROVIDERS, ids=["openai", "anthropic"])
 async def test_a_real_provider_call_doesnt_log_the_path_or_query(provider_server, key_and_model, monkeypatch, provider, sdk_path, level):
     """Through the app's own log setup: the SDK's client is httpx2 now, and it logs every URL at INFO."""
-    monkeypatch.setattr(settings, "llm_base_url", f"{provider_server.origin}/v1/CANARYPATH?key=CANARYQUERY")
+    _set_url(monkeypatch, provider, f"{provider_server.origin}/v1/CANARYPATH?key=CANARYQUERY")
     root = logging.getLogger()
     loggers = ["httpx", "httpcore", "httpx2", "httpcore2", "openai", "anthropic", "uvicorn.access"]
     kept = (root.level, root.handlers[:], {name: logging.getLogger(name).level for name in loggers})
@@ -176,7 +186,7 @@ def test_a_query_is_kept_and_a_fragment_or_repeated_key_is_refused():
 @pytest.fixture
 def platform_admin(monkeypatch, isolated_test_tenant):
     monkeypatch.setattr(dependencies, "PLATFORM_TENANT", isolated_test_tenant)
-    for name in ("llm_provider", "llm_model", "llm_api_key", "llm_base_url", "llm_fallback_provider"):
+    for name in ("llm_provider", "llm_model", "llm_api_key", "llm_base_url", "llm_anthropic_base_url", "llm_fallback_provider"):
         monkeypatch.setattr(settings, name, getattr(settings, name))
     monkeypatch.setattr(settings, "llm_api_key", "")
     monkeypatch.setattr(llm_base, "_provider", llm_base._provider)

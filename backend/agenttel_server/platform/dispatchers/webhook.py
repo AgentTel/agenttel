@@ -11,7 +11,12 @@ from datetime import datetime, timezone
 import httpx
 
 from agenttel_server.models.notification import NotificationChannel
-from agenttel_server.platform.channel_secrets import InvalidHeadersError, sendable_headers, trimmed
+from agenttel_server.platform.channel_secrets import (
+    WEBHOOK_SECRET_KEY,
+    InvalidHeadersError,
+    sendable_headers,
+    trimmed,
+)
 from agenttel_server.platform.destinations import (
     DestinationRefusedError,
     check_url,
@@ -46,6 +51,9 @@ class WebhookDispatcher(BaseDispatcher):
         except InvalidHeadersError:
             logger.error("Webhook channel %s has headers that can't be read; not sending", channel.id)
             return DeliveryOutcome(delivered=False, problem="bad_config")
+        if config.get(WEBHOOK_SECRET_KEY) and not isinstance(config[WEBHOOK_SECRET_KEY], str):
+            logger.error("Webhook channel %s has a secret that isn't text; not sending", channel.id)
+            return DeliveryOutcome(delivered=False, problem="bad_secret")
         return None
 
     async def dispatch(
@@ -85,7 +93,7 @@ class WebhookDispatcher(BaseDispatcher):
             headers["Content-Type"] = "application/json"
 
         # HMAC-SHA256 signature when a shared secret is configured
-        secret = config.get("secret")
+        secret = config.get(WEBHOOK_SECRET_KEY)
         if secret:
             raw = json.dumps(payload, separators=(",", ":"), sort_keys=True)
             sig = hmac.new(

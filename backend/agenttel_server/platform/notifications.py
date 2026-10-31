@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 from ulid import ULID
@@ -17,6 +17,8 @@ from agenttel_server.models.notification import (
 )
 from agenttel_server.platform.channel_secrets import (
     EMAIL_RECIPIENT_KEYS,
+    SENDER_KEY,
+    clean_sender,
     mask_config,
     readable_config,
     shown_host,
@@ -34,6 +36,30 @@ NO_MAIL_SERVER_MESSAGE = "No mail server is set for this channel"
 BAD_ADDRESS_MESSAGE = "This channel's address can't be used: save it again"
 BAD_SENDER_MESSAGE = "This channel's sender can't be used: save it again"
 BAD_MESSAGE_MESSAGE = "This message holds text that can't be sent"
+BAD_SECRET_MESSAGE = "This channel's secret can't be used: save it again"
+NOT_TRIED_MESSAGE = "Every channel of this type had already stopped answering, so this wasn't tried"
+_TIMEOUTS_IN_A_ROW_TO_GIVE_UP = 2
+
+
+@dataclass
+class GivenUp:
+    """For a caller sending to many people: the channels not worth trying again, so a dead mail server costs one person's wait, not everyone's.
+
+    A failure before any recipient came up gives up at once: the next person would get the
+    same. A timeout after that can be about this one address (a tarpit, a recipient check),
+    so it takes two in a row.
+    """
+
+    channels: set[str] = field(default_factory=set)
+    reason: str | None = None  # what the first channel given up on said, in plain words
+    _timeouts_in_a_row: dict[str, int] = field(default_factory=dict)
+
+    def note(self, channel: NotificationChannel, outcome: DeliveryOutcome) -> None:
+        in_a_row = self._timeouts_in_a_row.get(channel.id, 0) + 1 if outcome.problem == "timeout" else 0
+        self._timeouts_in_a_row[channel.id] = in_a_row
+        if not outcome.delivered and (outcome.before_any_recipient or in_a_row >= _TIMEOUTS_IN_A_ROW_TO_GIVE_UP):
+            self.channels.add(channel.id)
+            self.reason = self.reason or describe_test(channel, outcome)
 
 
 class NotificationService:
@@ -64,7 +90,7 @@ class NotificationService:
         severity: InboxSeverity = "info",
         link: str = "",
         once: bool = False,
-        given_up: set[str] | None = None,
+        given_up: GivenUp | None = None,
     ) -> NotificationRecord:
         """Send a notification and persist the delivery record.
 
@@ -78,9 +104,12 @@ class NotificationService:
         if any channel delivered it, and the person gets one copy. Otherwise any
         channel failing marks the record failed.
 
-        ``given_up`` is for a caller sending to many people: a channel that timed out
-        joins it, and is skipped for as long as the caller keeps passing that set, so a
-        mail server that stays silent costs one person's wait, not everyone's.
+        ``given_up`` is for a caller sending to many people: a channel it gives up on is
+        skipped for as long as the caller keeps passing it. With every channel skipped,
+        nothing was tried, and the record says so.
+
+        A record that can't be saved doesn't change what was delivered: that is logged.
+        In the app, the record is the delivery, so there it raises.
 
         ``event_type``, ``severity`` and ``link`` are what the inbox shows. Text Postgres
         can't hold (half a surrogate pair, a NUL) doesn't stop the alert: it is replaced.
@@ -94,24 +123,29 @@ class NotificationService:
 
         status = "sent"
         error: str | None = None
-        left_out = 0
+        left_out = refused_by_server = 0
+        tried = False
 
         if matched:
             # Dispatch through every matching enabled channel.
             # If *any* channel dispatch fails, mark the overall record as failed.
             for ch in matched:
-                if given_up is not None and ch.id in given_up:
+                if given_up is not None and ch.id in given_up.channels:
                     continue
+                tried = True
                 outcome = await self._dispatch(ch, recipient, subject, body)
+                if given_up is not None:
+                    given_up.note(ch, outcome)
                 left_out += outcome.left_out
+                refused_by_server += outcome.refused_by_server
                 if outcome.delivered and once:
                     status, error = "sent", None
                     break
                 if not outcome.delivered:
                     status = "failed"
                     error = error or describe_test(ch, outcome)
-                    if given_up is not None and outcome.problem == "timeout":
-                        given_up.add(ch.id)
+            if not tried:
+                status, error = "failed", NOT_TRIED_MESSAGE
         elif channel_type != "in_app":
             logger.info("No enabled '%s' channel configured; delivering in the app", channel_type)
             channel_type = "in_app"
@@ -127,9 +161,14 @@ class NotificationService:
             event_type=event_type,
             severity=severity,
             link=link,
-            note=_left_out_note(left_out),
+            note=_delivery_note(left_out, refused_by_server),
         )
-        await storage.save_notification(record)
+        try:
+            await storage.save_notification(record)
+        except Exception as exc:
+            if channel_type == "in_app":
+                raise
+            logger.error("Couldn't save the record of a notification [%s]: %s", channel_type, type(exc).__name__)
 
         logger.info(
             "Notification [%s] to %s: %s (id=%s, status=%s)",
@@ -141,10 +180,10 @@ class NotificationService:
         )
         return record
 
-    async def has_channel_left(self, channel_type: str, given_up: set[str]) -> bool:
-        """Whether an enabled channel of this type isn't in ``given_up`` (see ``send``)."""
+    async def has_channel_left(self, channel_type: str, given_up: GivenUp) -> bool:
+        """Whether an enabled channel of this type hasn't been given up on (see ``send``)."""
         return any(
-            ch.channel_type == channel_type and ch.enabled and ch.id not in given_up
+            ch.channel_type == channel_type and ch.enabled and ch.id not in given_up.channels
             for ch in await storage.list_channels()
         )
 
@@ -208,13 +247,20 @@ def _storable(text: str) -> str:
     return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
 
 
-def _left_out_note(count: int) -> str | None:
+def _delivery_note(left_out: int, refused_by_server: int) -> str | None:
     """What a record says when a message reached only some of a channel's addresses. Never the addresses: they can hold anything."""
-    if not count:
-        return None
-    if count == 1:
-        return "1 address on this channel isn't one plain address and was left out"
-    return f"{count} addresses on this channel aren't one plain address and were left out"
+    notes = []
+    if left_out == 1:
+        notes.append("1 address on this channel isn't one plain address and was left out")
+    elif left_out:
+        notes.append(f"{left_out} addresses on this channel aren't one plain address and were left out")
+    if refused_by_server:
+        notes.append(f"The mail server refused {_addresses(refused_by_server)} on this channel")
+    return "; ".join(notes) or None
+
+
+def _addresses(count: int) -> str:
+    return f"{count} address{'es' if count > 1 else ''}"
 
 
 def _recipient(channel: NotificationChannel) -> tuple[tuple[str | int, ...], Any]:
@@ -270,7 +316,7 @@ def describe_test(channel: NotificationChannel, outcome: DeliveryOutcome) -> str
     """One sentence on a test delivery, e.g. "Delivered to #reliability"."""
     if outcome.problem == "not_allowed":  # never probed: no detail about the destination
         return NOT_ALLOWED_MESSAGE
-    if outcome.problem in ("refused_name", "unresolved_name"):  # the same words: see destinations.py
+    if outcome.problem in ("refused_name", "unresolved_name", "lookup_timeout"):  # the same words: see destinations.py
         return UNDELIVERABLE_MESSAGE
     if outcome.problem == "no_mail_server":
         return NO_MAIL_SERVER_MESSAGE
@@ -280,12 +326,17 @@ def describe_test(channel: NotificationChannel, outcome: DeliveryOutcome) -> str
         return BAD_SENDER_MESSAGE
     if outcome.problem == "bad_message":
         return BAD_MESSAGE_MESSAGE
+    if outcome.problem == "bad_secret":
+        return BAD_SECRET_MESSAGE
     target = _target_name(channel)
     if outcome.delivered:
         if not outcome.sent_to:
             return f"Delivered to {target}"
-        left_out = f" ({outcome.left_out} address{'es' if outcome.left_out > 1 else ''} left out)" if outcome.left_out else ""
-        return f"Delivered to {', '.join(outcome.sent_to)}{left_out}"
+        missed = [f"{_addresses(outcome.left_out)} left out"] if outcome.left_out else []
+        if outcome.refused_by_server:
+            missed.append(f"{_addresses(outcome.refused_by_server)} refused by the mail server")
+        said = ", ".join(missed)
+        return f"Delivered to {', '.join(outcome.sent_to)}{f' ({said})' if said else ''}"
 
     is_slack = channel.channel_type == "slack"
     who = "Slack" if is_slack else target
@@ -322,6 +373,24 @@ def inbox_severity(value: object) -> InboxSeverity:
     text = str(value or "").lower()
     text = _SEVERITY_ALIASES.get(text, text)
     return text if text in ("critical", "high", "medium", "low", "info") else "info"  # type: ignore[return-value]
+
+
+async def warn_about_unusable_senders() -> None:
+    """Called at startup: an older email channel whose sender can't be used stops sending, and until someone tests it the log is the only place that says so.
+
+    Names the channel, never the value. A failure here doesn't stop startup.
+    """
+    try:
+        for tenant_id, channel in await storage.list_email_channels_all_tenants():
+            sender = channel.config.get(SENDER_KEY)
+            if sender is None or (isinstance(sender, str) and not sender.strip()) or clean_sender(sender) is not None:
+                continue
+            logger.warning(
+                "Email channel %s (tenant %s): its %s can't be used, so it doesn't send until someone saves it again",
+                channel.id, tenant_id, SENDER_KEY,
+            )
+    except Exception as exc:
+        logger.warning("Couldn't check saved email senders: %s", type(exc).__name__)
 
 
 # Singleton

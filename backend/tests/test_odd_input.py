@@ -108,7 +108,7 @@ LLM_BODIES = [
     b'{"background_agents_enabled": NaN}', b'{"provider": "' + b"x" * 200000 + b'"}', b'{"api_key": "' + b"x" * 2000000 + b'"}',
 ]
 
-_LLM_FIELDS = ("llm_provider", "llm_model", "llm_api_key", "llm_base_url", "llm_fallback_provider", "llm_background_agents_enabled")
+_LLM_FIELDS = ("llm_provider", "llm_model", "llm_api_key", "llm_base_url", "llm_anthropic_base_url", "llm_fallback_provider", "llm_background_agents_enabled")
 
 
 def _short(value: bytes | str) -> str:

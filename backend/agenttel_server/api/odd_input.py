@@ -1,6 +1,7 @@
 """One answer for odd input anywhere in the app, so no route has to think of it.
 
     half a surrogate pair in a JSON body ──▶ 422 invalid_input, before a route can keep it or repeat it
+    a JSON body over MAX_BODY_BYTES ───────▶ 413, without reading the rest
     a value Postgres can't encode or read ─▶ 422 invalid_input, without the raw message
     NUL in a path ─────────────────────────▶ 404: Postgres text can't hold it, so nothing can have that name
     NUL in a query ────────────────────────▶ 422 invalid_input
@@ -18,6 +19,11 @@ as its ``__cause__``. It is also the class of Postgres's own data errors,
 ``CharacterNotInRepertoireError`` (a NUL in text) and ``DivisionByZeroError`` among them, so
 each error this file answers for is named. Their messages quote the value, so neither the
 answer nor the log repeats them.
+
+A failed cast can be this side's own, on a request that holds nothing odd (a stored text cast
+to a time, say), and nothing here can tell. It gets the 422 either way, and is logged at ERROR
+with the route, so a bug still raises an alert. Text that can't be encoded came from a value:
+that stays a warning.
 """
 
 from __future__ import annotations
@@ -57,7 +63,15 @@ _ENCODING_AND_FORMAT_ERRORS = (
     InvalidDatetimeFormatError,
     DatetimeFieldOverflowError,
 )
+_CASTS = (
+    InvalidTextRepresentationError,
+    InvalidBinaryRepresentationError,
+    InvalidDatetimeFormatError,
+    DatetimeFieldOverflowError,
+)
 _METHODS_WITH_A_BODY = frozenset({"POST", "PUT", "PATCH", "DELETE"})
+# Nothing but ingest takes more, and it doesn't come through here: nginx allows it this much.
+MAX_BODY_BYTES = 16 * 1024 * 1024
 _SURROGATE = re.compile("[\\ud800-\\udfff]")  # undecoded bytes can hold one: json reads them with surrogatepass
 _MAYBE_SURROGATE_ESCAPE = re.compile(r"\\u[dD]")
 _JSON_ESCAPE = re.compile(r"\\(u[0-9a-fA-F]{4}|.)", re.DOTALL)  # left to right, so an escaped backslash can't start one
@@ -89,7 +103,8 @@ def _route_template(request: Request) -> str:
 async def _odd_value(request: Request, exc: Exception) -> JSONResponse:
     if request.url.path.startswith(INGEST_PATH_PREFIXES):
         raise exc  # as it was: an exporter retries a 5xx
-    logger.warning(
+    logger.log(
+        logging.ERROR if isinstance(exc, _CASTS) else logging.WARNING,
         "Refused a value Postgres can't hold or read: %s on %s %s", type(exc).__name__, request.method, _route_template(request),
     )
     return invalid_input()
@@ -169,13 +184,28 @@ def _reads_as_json(scope: Scope) -> bool:
     return media_type.startswith(b"application/") and (media_type.endswith(b"/json") or media_type.endswith(b"+json"))
 
 
-async def _whole_body(receive: Receive) -> list[Message]:
+def _declares_too_much(scope: Scope) -> bool:
+    length = next((value for name, value in scope["headers"] if name == b"content-length"), b"")
+    return length.isdigit() and int(length) > MAX_BODY_BYTES
+
+
+async def _whole_body(receive: Receive) -> list[Message] | None:
+    """The body as it came, or None once it is over the limit: the rest isn't read."""
     messages: list[Message] = []
+    size = 0
     while True:
         message = await receive()
         messages.append(message)
+        size += len(message.get("body", b""))
+        if size > MAX_BODY_BYTES:
+            return None
         if message["type"] != "http.request" or not message.get("more_body"):
             return messages
+
+
+def _too_large() -> JSONResponse:
+    message = "This request's body is too large"
+    return JSONResponse(status_code=413, content={"data": None, "error": {"code": "too_large", "message": message}, "detail": message})
 
 
 class RefuseOddRequest:
@@ -202,7 +232,13 @@ class RefuseOddRequest:
         if scope["method"] not in _METHODS_WITH_A_BODY or not _reads_as_json(scope):
             await self._app(scope, receive, send)
             return
+        if _declares_too_much(scope):
+            await _too_large()(scope, receive, send)
+            return
         messages = await _whole_body(receive)
+        if messages is None:
+            await _too_large()(scope, receive, send)
+            return
         if holds_half_surrogate(b"".join(message.get("body", b"") for message in messages)):
             await invalid_input()(scope, receive, send)
             return

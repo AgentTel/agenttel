@@ -189,6 +189,32 @@ describe('Settings: sections', () => {
   });
 });
 
+describe('Settings: the LLM base URL', () => {
+  // It decides where the key goes: nothing the server uses can be out of sight.
+  it.each([
+    ['anthropic', 'https://gateway.example.com/anthropic'],
+    ['openai', 'http://host.docker.internal:11434/v1'],
+  ])('shows and lets you clear it on %s', async (provider, baseUrl) => {
+    getLLMConfig.mockResolvedValue({ ...LLM_CONFIG, provider, base_url: baseUrl, base_url_set: true });
+    renderAt('/settings/llm');
+
+    const field = await screen.findByLabelText(/Base URL/);
+
+    expect(field).toHaveValue(baseUrl);
+    fireEvent.change(field, { target: { value: '' } });
+    expect(field).toHaveValue('');
+  });
+
+  it('has none on a provider that reads none', async () => {
+    getLLMConfig.mockResolvedValue({ ...LLM_CONFIG, provider: 'gemini' });
+    renderAt('/settings/llm');
+
+    await screen.findByRole('heading', { name: 'LLM Configuration' });
+
+    expect(screen.queryByLabelText(/Base URL/)).toBeNull();
+  });
+});
+
 describe('Settings: section list', () => {
   it('lists the core sections in order, each a link to its URL', () => {
     renderAt('/settings/general');

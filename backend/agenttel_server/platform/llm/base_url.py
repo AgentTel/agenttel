@@ -8,6 +8,10 @@ went through it, so ``without_userinfo`` is what lets one be shown to that admin
 ``client_url`` is what a provider's SDK is given. An SDK joins its own path onto the
 base URL as text, so a query in it would swallow that path: the query goes to the SDK
 separately, as ``default_query``, and reaches the server on every call.
+
+A base URL is one provider's (``base_url_setting``): a provider reads only its own, at startup
+and when the provider changes. The install has one key, so a fallback provider sends that key
+to the fallback's own URL.
 """
 
 from __future__ import annotations
@@ -17,6 +21,20 @@ from collections import Counter
 from urllib.parse import parse_qsl, urlsplit, urlunsplit
 
 import httpx
+
+from agenttel_server.config import settings
+
+_ANTHROPIC_SDK_PATH = "/v1"  # the Anthropic SDK adds it to every call
+
+
+def base_url_setting(provider: str) -> str:
+    """The setting that holds ``provider``'s base URL. Only the two that read one have their own."""
+    return "llm_anthropic_base_url" if provider == "anthropic" else "llm_base_url"
+
+
+def provider_base_url(provider: str) -> str:
+    """``provider``'s base URL, or ``""``: its own server."""
+    return getattr(settings, base_url_setting(provider))
 
 
 def _authority(url: str) -> str:
@@ -53,7 +71,8 @@ def clean_base_url(value: str) -> str:
         raise ValueError("base_url's port must be between 1 and 65535")
     if max(Counter(key for key, _ in parse_qsl(parsed.query.decode("ascii"), keep_blank_values=True)).values(), default=0) > 1:
         raise ValueError("base_url's query can't give a key more than once")
-    return url.rstrip("/")
+    path, question_mark, query = url.partition("?")  # a query's own slashes are its value
+    return f"{path.rstrip('/')}{question_mark}{query}"
 
 
 def client_url(value: str) -> tuple[str | None, dict[str, str] | None]:
@@ -73,6 +92,14 @@ def client_url(value: str) -> tuple[str | None, dict[str, str] | None]:
         return url, None
     base = urlunsplit((parts.scheme, parts.netloc, parts.path, "", ""))
     return base, dict(parse_qsl(parts.query, keep_blank_values=True)) or None
+
+
+def anthropic_client_url(value: str) -> tuple[str | None, dict[str, str] | None]:
+    """``client_url`` for the Anthropic SDK, which adds ``/v1`` itself: a URL written with it doesn't send it twice."""
+    url, query = client_url(value)
+    if url is None:
+        return None, None
+    return url.rstrip("/").removesuffix(_ANTHROPIC_SDK_PATH), query
 
 
 def without_userinfo(value: str) -> str | None:

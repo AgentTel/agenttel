@@ -10,7 +10,7 @@ from agenttel_server.auth import dependencies
 from agenttel_server.config import settings
 from agenttel_server.platform.llm import base as llm_base
 
-_FIELDS = ("llm_provider", "llm_model", "llm_api_key", "llm_base_url", "llm_fallback_provider", "llm_background_agents_enabled")
+_FIELDS = ("llm_provider", "llm_model", "llm_api_key", "llm_base_url", "llm_anthropic_base_url", "llm_fallback_provider", "llm_background_agents_enabled")
 
 
 @pytest.fixture(autouse=True)
@@ -19,7 +19,7 @@ def platform_admin_and_kept_settings(monkeypatch, isolated_test_tenant):
     for name in _FIELDS:
         monkeypatch.setattr(settings, name, getattr(settings, name))
     monkeypatch.setattr(settings, "llm_api_key", "")
-    monkeypatch.setattr(settings, "llm_provider", "anthropic")
+    monkeypatch.setattr(settings, "llm_provider", "openai")  # the provider LLM_BASE_URL is for
     monkeypatch.setattr(settings, "llm_model", "")
     monkeypatch.setattr(settings, "llm_base_url", "")
     monkeypatch.setattr(settings, "llm_fallback_provider", "")

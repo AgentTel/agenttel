@@ -254,3 +254,17 @@ async def test_a_channel_with_its_own_mail_server_still_lists_and_delivers_for_a
     finally:
         own.stop()
         destinations._parse_allowlist.cache_clear()
+
+
+# --- forms the name check has to connect to the relay ------------------------------------------
+
+
+async def test_the_6to4_form_of_the_relays_address_is_the_relay(relay, monkeypatch, answers, no_wait):
+    """2002:5db8:d822:: holds 93.184.216.34."""
+    monkeypatch.setattr(settings, "smtp_host", "public-relay.test")
+    answers["public-relay.test"] = ["93.184.216.34"]
+    channel = _channel({"to": "a@example.com", "smtp_host": "2002:5db8:d822::", "smtp_port": relay.port, "use_tls": False})
+
+    outcome = await EmailDispatcher().deliver(channel, "a@example.com", "S", "B")
+
+    assert (outcome.delivered, outcome.problem) == (False, "not_allowed")
