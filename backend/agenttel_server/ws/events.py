@@ -17,7 +17,7 @@ logger = logging.getLogger(__name__)
 # The close code that tells a client its login is no good, so it shouldn't reconnect with it.
 WS_AUTH_FAILED = 4001
 _AUTH_FAILED_REASON = "Invalid or expired token"
-# "Try again later": the app's client reconnects on anything but 4001, and fetches what it missed.
+# "Try again later": the app's client reconnects on anything but 4001.
 WS_TOO_SLOW = 1013
 _TOO_SLOW_REASON = "Not reading fast enough"
 # How long a client gets to answer a close. Then the connection is cut (close_socket).
