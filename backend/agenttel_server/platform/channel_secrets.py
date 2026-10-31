@@ -139,9 +139,9 @@ _MAX_ADDRESS_LENGTH = 254  # RFC 5321
 _ADDRESS_SEPARATORS = re.compile(r"[,;]")
 SENDER_KEY = "from_address"
 WEBHOOK_SECRET_KEY = "secret"
-# What is left of a sender once its quotes and comments are out: at most one <address>, at the
-# end. Text outside it can't hold what starts another address or a group.
-_SENDER_SHAPE = re.compile(r"([^<>,;:]*?)\s*(?:<([^<>,;:]*)>)?\s*")
+# What a sender's name or address can't hold once its quotes and comments are out: these start
+# another address or a group.
+_NOT_IN_A_SENDER = frozenset("<>,;:")
 _MAX_SENDER_LENGTH = 900  # a header line can hold 998, and an encoded name can't be folded
 # What IDNA2003 converts differently from today's IDNA: see dns_name.
 _IDNA_DEVIATIONS = frozenset("ßς\u200c\u200d")
@@ -784,8 +784,9 @@ def dns_name(name: str) -> str:
 
     Python's ``idna`` codec is IDNA2003, which maps ß to ss, ς to σ and drops the zero-width
     joiners. ``straße.de`` and ``strasse.de`` are separate domains, with separate owners.
+    A name too long for DNS is refused before anything is converted: IDNA takes seconds on 64 KB.
     """
-    if _holds_idna_deviation(name):
+    if len(name) > _MAX_DNS_NAME or _holds_idna_deviation(name):
         raise UnicodeError("this name would be converted to another domain")
     return name.encode("idna").decode("ascii")
 
@@ -796,7 +797,10 @@ def _holds_idna_deviation(name: str) -> bool:
 
 def names_another_domain(address: object) -> bool:
     """Whether the domain in an address or a sender is one ``dns_name`` refuses to convert, so a caller can say why."""
-    return isinstance(address, str) and "@" in address and _holds_idna_deviation(address.rpartition("@")[2])
+    if not isinstance(address, str) or "@" not in address:
+        return False
+    domain = address.rpartition("@")[2]
+    return len(domain) <= _MAX_DNS_NAME and _holds_idna_deviation(domain)
 
 
 def _without_quotes_and_comments(text: str) -> str | None:
@@ -823,17 +827,53 @@ def _without_quotes_and_comments(text: str) -> str | None:
     return None if quoted or comment_depth or escaped else "".join(kept)
 
 
+def _sender_shape(shape: str) -> tuple[str, str | None] | None:
+    """``(text, address)`` from a sender with its quotes and comments out: at most one ``<address>``, at the end, and text before it. None for anything else.
+
+    By hand, in one pass: a regular expression whose name part can also match the spaces before ``<`` is cubic on them.
+    """
+    text = shape.rstrip()
+    address = None
+    if text.endswith(">"):
+        text, opening, address = text[:-1].rpartition("<")
+        if not opening:
+            return None
+    if not _NOT_IN_A_SENDER.isdisjoint(text) or (address is not None and not _NOT_IN_A_SENDER.isdisjoint(address)):
+        return None
+    return text.rstrip(), address
+
+
+def _with_name_quoted(text: str) -> str | None:
+    """``text`` with all it has before its last ``<`` as one quoted name, or None when it doesn't end in ``<address>``."""
+    name, opening, address = text.rstrip().removesuffix(">").rpartition("<")
+    if not opening or not name.strip() or not text.rstrip().endswith(">"):
+        return None
+    escaped = name.strip().replace("\\", "\\\\").replace('"', '\\"')
+    return f'"{escaped}" <{address}>'
+
+
 def _sender_parts(text: str) -> tuple[str, str] | None:
-    """``(name, address)`` for one RFC 5322 mailbox, with a plain address. None for anything else: several, a group, a route."""
+    """``(name, address)`` for one RFC 5322 mailbox, with a plain address. None for anything else: several, a group, a route.
+
+    Strict ``parseaddr`` refuses a name like ``[Prod] Alerts`` or ``Ops@Acme`` as written. The shape
+    has already found the one address, so such a name is read as if it had been quoted.
+    """
     shape = _without_quotes_and_comments(text)
     if shape is None or _holds_control_character(text) or "\t" in text:
         return None
-    match = _SENDER_SHAPE.fullmatch(shape)
-    if match is None:
+    found = _sender_shape(shape)
+    if found is None:
         return None
-    address = tidy_address(match[2] if match[2] is not None else match[1])
+    has_angle_address = found[1] is not None
+    address = tidy_address(found[1] if has_angle_address else found[0])
+    if not is_plain_address(address):
+        return None
     name, parsed = parseaddr(text)
-    if not is_plain_address(address) or tidy_address(parsed) != address:
+    if tidy_address(parsed) != address and has_angle_address:
+        quoted = _with_name_quoted(text)
+        if quoted is not None:
+            name, parsed = parseaddr(quoted)
+    if tidy_address(parsed) != address:
         return None
     return name, address
 
@@ -845,12 +885,15 @@ def clean_sender(value: object) -> str | None:
     """
     if not isinstance(value, str):
         return None
-    parts = _sender_parts(value.strip())
-    if parts is None:
+    text = value.strip()
+    if len(text) > _MAX_SENDER_LENGTH:  # before any parsing: this runs on the event loop
         return None
     try:
+        parts = _sender_parts(text)
+        if parts is None:
+            return None
         sender = formataddr(parts)
-    except UnicodeError:  # half a surrogate pair in an older row
+    except (UnicodeError, RecursionError):  # half a surrogate pair in an older row; comments nested past what parseaddr can follow
         return None
     return sender if len(sender) <= _MAX_SENDER_LENGTH else None
 
