@@ -393,3 +393,36 @@ def test_a_working_server_isnt_cut_and_a_test_gets_its_answer_through_nginx():
     assert "proxy_read_timeout" not in api[1]
     the_lookup_before_it = destinations._LOOKUP_TIMEOUT_SECONDS
     assert the_lookup_before_it + destinations._ANSWER_LIMIT_SECONDS < 60
+
+
+async def test_an_answer_stops_being_read_at_its_chunks(serve):
+    """Parsing a chunk costs the event loop and a clock can't cut it, so one-byte chunks can't run to the byte limit."""
+    asked_for = 0
+
+    class _OneByteAtATime(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            nonlocal asked_for
+            while True:
+                asked_for += 1
+                yield b"x"
+
+    transport = destinations._StatusOnlyTransport(httpx.MockTransport(lambda request: httpx.Response(200, stream=_OneByteAtATime())))
+    answer = await transport.handle_async_request(httpx.Request("POST", "http://127.0.0.1:9/hook"))
+
+    assert answer.status_code == 200
+    assert asked_for == destinations._DISCARD_CHUNKS == 64
+    await transport.aclose()
+
+
+async def test_a_bad_tls_record_after_the_status_doesnt_change_it(serve):
+    class _Breaks(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"some"
+            raise ssl.SSLError("record layer failure")
+
+    transport = destinations._StatusOnlyTransport(httpx.MockTransport(lambda request: httpx.Response(200, stream=_Breaks())))
+
+    answer = await transport.handle_async_request(httpx.Request("POST", "http://127.0.0.1:9/hook"))
+
+    assert answer.status_code == 200
+    await transport.aclose()

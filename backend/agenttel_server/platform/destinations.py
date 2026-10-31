@@ -498,6 +498,7 @@ def check_destinations(config: Mapping[str, Any], channel_type: str | None = Non
 # the rest of /api/ keeps nginx's 60 s.
 _ANSWER_LIMIT_SECONDS = 45.0
 _DISCARD_BYTES = 64 * 1024  # of an answer's body: far above an ordinary answer
+_DISCARD_CHUNKS = 64  # each costs the event loop a parse, and a clock can't cut one, so one-byte chunks can't be left to the other two
 _DISCARD_SECONDS = 2.0
 
 
@@ -549,13 +550,13 @@ class _StatusOnlyTransport(PinnedTransport):
     The HTTP layer holds headers to 100 KiB. A body is the only part with no limit, and httpx reads a whole
     one into memory, so this one is never kept. Closing at the status alone would cut a receiver that
     answers first and is still writing, and one that stops on a disconnect would lose the alert while this
-    says delivered, so an ordinary short answer is read to its end. How a body ends changes nothing: the status is the answer.
+    says delivered, so an ordinary short answer is read to its end. What happens after the status changes nothing, whatever it raises: the status is the answer.
     """
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         answer = await super().handle_async_request(request)
         try:
-            with contextlib.suppress(asyncio.TimeoutError, httpx.TransportError):
+            with contextlib.suppress(Exception):  # a bad TLS record raises ssl.SSLError, which httpx leaves as it is here
                 await asyncio.wait_for(_discard_start_of(answer), _DISCARD_SECONDS)
         finally:
             await answer.aclose()
@@ -564,10 +565,12 @@ class _StatusOnlyTransport(PinnedTransport):
 
 async def _discard_start_of(answer: httpx.Response) -> None:
     left = _DISCARD_BYTES
+    chunks_left = _DISCARD_CHUNKS
     async with contextlib.aclosing(answer.stream.__aiter__()) as chunks:  # type: ignore[union-attr]  # a transport's response has an async stream
         async for chunk in chunks:
             left -= len(chunk)
-            if left <= 0:
+            chunks_left -= 1
+            if left <= 0 or chunks_left <= 0:
                 return
 
 
