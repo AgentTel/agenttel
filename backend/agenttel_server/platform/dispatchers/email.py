@@ -38,6 +38,7 @@ the server sends. ``frontend/nginx.conf`` counts on it.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 import smtplib
 import socket
@@ -102,10 +103,8 @@ class _TryLimit:
 
     def _shut(self) -> None:
         self.passed = True
-        try:
+        with contextlib.suppress(OSError):  # it may have gone already
             self._connection.shutdown(socket.SHUT_RDWR)  # type: ignore[union-attr]  # the timer starts after it is set
-        except OSError:  # it had already gone
-            pass
 
     def end(self) -> None:
         if self._timer is not None:
