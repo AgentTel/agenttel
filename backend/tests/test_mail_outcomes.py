@@ -20,6 +20,7 @@ import socket
 import ssl
 import threading
 import time
+import tracemalloc
 import uuid
 from unittest.mock import AsyncMock, MagicMock
 
@@ -620,16 +621,125 @@ def test_a_working_server_isnt_cut_on_a_channel_with_many_addresses(mail, short_
 
 def test_a_channel_with_many_addresses_still_stops_at_the_cap(mail, short_times):
     """Past 74 addresses the limit stops growing, so a server that takes its time over each can run out of it."""
-    addresses = [f"u{number}@example.com" for number in range(200)]
+    addresses = [f"u{number}@example.com" for number in range(email_module.MAX_CHANNEL_ADDRESSES)]
     server = mail()
-    _slow_on_each_recipient(server, 7.5 / _TIME_SCALE)
+    _slow_on_each_recipient(server, 9.5 / _TIME_SCALE)
 
     outcome, took = _send_to_the_channels_addresses(addresses, server)
 
-    # Without the cap the limit would be 7.2 s, this server needs 5 s, and it would be delivered.
+    # Without the cap the limit would be 1165 s on the same scale, this server needs 950 s, and it would be delivered.
     assert (outcome.delivered, outcome.problem) == (False, "timeout")
     assert took >= 900 / _TIME_SCALE
     assert server.delivered == []
+
+
+# --- how much of a list a try holds -----------------------------------------------------------
+
+
+class _RefusesEveryone(_Smtp):
+    """Refuses every recipient with a reply of exactly the cap, the longest smtplib is let keep."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.recipients_seen = 0
+        filler = email_module._MAX_REPLY_BYTES - 4 - 2  # the last line's "550 " and its line end
+        lines = []
+        while filler > 8000:
+            lines.append(b"550-" + b"x" * 7992 + b"\r\n")
+            filler -= 7992 + 6
+        self.refusal = b"".join(lines) + b"550 " + b"y" * filler + b"\r\n"
+        assert len(self.refusal) == email_module._MAX_REPLY_BYTES
+
+    def _session(self, conn: socket.socket) -> None:
+        try:
+            reader = conn.makefile("rb")
+            conn.sendall(b"220 fake\r\n")
+            while raw := reader.readline():
+                verb = raw.split(b" ")[0].strip().upper()
+                if verb == b"RCPT":
+                    self.recipients_seen += 1
+                    conn.sendall(self.refusal)
+                elif verb == b"QUIT":
+                    conn.sendall(b"221 bye\r\n")
+                    return
+                else:
+                    conn.sendall(b"250 fake\r\n")
+        except OSError:
+            pass
+        finally:
+            conn.close()
+
+
+def test_a_server_refusing_a_whole_list_at_length_leaves_the_try_holding_little(mail):
+    """Each reply is within the cap, and smtplib keeps every refusal's text until the send ends. 100 of them were 6.4 MB."""
+    server = _RefusesEveryone()
+    channel = NotificationChannel(id="c", channel_type="email", config={
+        **_config(server), "to": [f"person{position}@example.com" for position in range(email_module.MAX_CHANNEL_ADDRESSES)],
+    })
+    try:
+        tracemalloc.start()
+        outcome = email_module.EmailDispatcher()._send_sync(channel, "ops-team", "s", "b")
+        _, peak = tracemalloc.get_traced_memory()
+    finally:
+        tracemalloc.stop()
+        server.stop()
+
+    assert server.recipients_seen == email_module.MAX_CHANNEL_ADDRESSES
+    assert (outcome.delivered, outcome.problem) == (False, "error")
+    assert peak < 2 * 1024 * 1024
+
+
+def test_what_a_refusal_keeps_of_a_reply_is_its_code_and_a_short_excerpt(mail):
+    server = _RefusesEveryone()
+    kept: dict = {}
+    limit = email_module._TryLimit()
+    limit.count_from(time.monotonic(), 5.0)
+    try:
+        with email_module.PinnedSMTP("127.0.0.1", server.port, ["127.0.0.1"], 5.0, limit) as smtp:
+            smtp.ehlo()
+            smtp.mail("a@example.com")
+            kept["reply"] = smtp.rcpt("b@example.com")
+    finally:
+        server.stop()
+
+    code, reply = kept["reply"]
+    assert code == 550
+    assert 0 < len(reply) <= 200
+
+
+@pytest.mark.parametrize("written", [",".join, list], ids=["one string", "a list"])
+async def test_an_older_row_over_the_limit_is_refused_with_its_own_sentence_and_sends_nothing(client, mail, monkeypatch, written):
+    server = mail()
+    tries = 0
+    deliver = email_module.EmailDispatcher.deliver
+
+    async def counted(*args, **kwargs):
+        nonlocal tries
+        tries += 1
+        return await deliver(*args, **kwargs)
+
+    monkeypatch.setattr(email_module.EmailDispatcher, "deliver", counted)
+    addresses = [f"person{position}@example.com" for position in range(email_module.MAX_CHANNEL_ADDRESSES + 1)]
+    channel_id = await _row(_config(server, to=written(addresses)))
+
+    record = await notification_service.send("email", "ops-team", "S", "B")
+    answer = await client.post(f"{CORE}/{channel_id}/test")
+
+    assert tries == 2  # one for the send, one for the Test: another try would read the same row
+    assert server.delivered == []
+    assert (record.status, record.error) == ("failed", notifications_module.TOO_MANY_ADDRESSES_MESSAGE)
+    assert (answer.json()["data"]["delivered"], answer.json()["data"]["message"]) == (False, notifications_module.TOO_MANY_ADDRESSES_MESSAGE)
+    assert "100" in notifications_module.TOO_MANY_ADDRESSES_MESSAGE
+
+
+async def test_an_older_row_at_the_limit_still_sends(mail):
+    server = mail()
+    await _row(_config(server, to=[f"person{position}@example.com" for position in range(email_module.MAX_CHANNEL_ADDRESSES)]))
+
+    record = await notification_service.send("email", "ops-team", "S", "B")
+
+    assert record.status == "sent"
+    assert len(server.delivered[0]) == email_module.MAX_CHANNEL_ADDRESSES
 
 
 def test_a_finished_try_leaves_no_timer_running(mail):

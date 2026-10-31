@@ -3,6 +3,7 @@
     the digest's body ──▶ 422
     a channel's to, address, recipients ──▶ split at commas and semicolons, then 422 on save
     an older row, at send ──▶ the same check: a bad one isn't sent to, with or without the rest
+    more than 100 on a channel, counted after splitting ──▶ 422 on save; at send, nothing is sent
 
 Nothing here depends on smtplib refusing a line break: the check is ours, for any Python.
 """
@@ -12,6 +13,8 @@ from __future__ import annotations
 import json
 import smtplib
 import uuid
+from itertools import islice, product
+from string import ascii_lowercase, digits
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -139,6 +142,46 @@ async def test_addresses_are_split_on_save(client, api, sent, saved):
     answer = await client.post(api, json=_body(api, {"address": sent}))
     assert answer.status_code in (200, 201), answer.text
     assert answer.json()["data"]["config_display"]["address"] == saved
+
+
+def _addresses(count: int) -> list[str]:
+    return [f"person{position}@example.com" for position in range(count)]
+
+
+@pytest.mark.parametrize("api", APIS)
+@pytest.mark.parametrize("written", [",".join, ";".join, list], ids=["commas", "semicolons", "a list"])
+async def test_a_channel_holds_at_most_100_addresses_counted_after_splitting(client, api, written):
+    """One comma-separated string is one value to the size check, so it can't be what counts them."""
+    refused = await client.post(api, json=_body(api, {"to": written(_addresses(101))}))
+
+    assert refused.status_code == 422
+    error = refused.json()["error"]
+    assert (error["code"], error["field"]) == ("invalid_config", "to")
+    assert "at most 100 addresses" in error["message"]
+    assert "person0" not in refused.text
+
+    saved = await client.post(api, json=_body(api, {"to": written(_addresses(100))}))
+    assert saved.status_code in (200, 201)
+
+
+async def test_the_size_of_a_string_of_addresses_doesnt_get_it_past_the_limit(client):
+    """The input that got through before: under 64 KB, one value, 10,900 addresses."""
+    addresses = ",".join("".join(local) + "@b" for local in islice(product(ascii_lowercase + digits, repeat=3), 10_900))
+    assert len(addresses) < channel_secrets.MAX_CONFIG_BYTES
+
+    answer = await client.post(CORE, json=_body(CORE, {"to": addresses}))
+
+    assert answer.status_code == 422
+    assert answer.json()["error"]["field"] == "to"
+
+
+@pytest.mark.parametrize("api", APIS)
+async def test_an_edit_is_held_to_it_too(client, api):
+    made = await client.post(api, json=_body(api, {"to": "team@example.com"}))
+    answer = await client.patch(f"{api}/{made.json()['data']['id']}", json={"config": {"to": _addresses(101)}})
+
+    assert answer.status_code == 422
+    assert answer.json()["error"]["field"] == "to"
 
 
 @pytest.mark.parametrize("api", APIS)

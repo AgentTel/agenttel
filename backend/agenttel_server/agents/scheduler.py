@@ -8,6 +8,10 @@ for that tenant and how often: a stopped agent or one whose policy is
 ``disabled`` doesn't run, and ``loop_interval_seconds`` is kept per
 (agent, tenant). Settings are reloaded every tick, so a change made
 through any worker applies within a second.
+
+Everything here runs on one task, one agent and one tenant at a time, so nothing a cycle awaits
+may wait on a server a tenant named: an alert to a channel goes through
+``notification_service.send_later``.
 """
 
 from __future__ import annotations

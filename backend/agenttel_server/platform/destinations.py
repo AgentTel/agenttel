@@ -10,7 +10,8 @@ address when it is saved and a private one a minute later (DNS rebinding), so th
 connection never asks DNS again after the check. Redirects aren't followed.
 
 What a channel's server sends back is held down too, since a tenant names that server: a POST has
-an overall limit (``_ANSWER_LIMIT_SECONDS``), and nothing past the status is read (``_StatusOnlyTransport``).
+an overall limit (``_ANSWER_LIMIT_SECONDS``), and all that counts of the answer is its status: a little
+of the body is read and thrown away, and no more (``_StatusOnlyTransport``).
 
 Refused: loopback, private (RFC 1918, fc00::/7), link-local (the cloud metadata
 address too), unspecified, multicast, reserved, CGNAT and everything else that isn't
@@ -542,6 +543,8 @@ def names_internal_mcp_server(url: object) -> bool:
 # writing the headers and the body, and the answer. A Test's lookup before it comes on top, and
 # the rest of /api/ keeps nginx's 60 s.
 _ANSWER_LIMIT_SECONDS = 45.0
+_DISCARD_BYTES = 64 * 1024  # of an answer's body: far above an ordinary answer
+_DISCARD_SECONDS = 2.0
 
 
 class PinnedTransport(httpx.AsyncBaseTransport):
@@ -588,16 +591,31 @@ class PinnedTransport(httpx.AsyncBaseTransport):
 
 
 class _StatusOnlyTransport(PinnedTransport):
-    """Reads an answer as far as its status, and shuts the connection.
+    """Reads an answer's status, a bounded start of its body, thrown away, and shuts the connection.
 
-    The HTTP layer holds headers to 100 KiB. A body is the only part with no limit, and httpx reads a
-    whole one into memory: never reading it means no size can matter, and nothing sent later can hold the caller.
+    The HTTP layer holds headers to 100 KiB. A body is the only part with no limit, and httpx reads a whole
+    one into memory, so this one is never kept. Closing at the status alone would cut a receiver that
+    answers first and is still writing, and one that stops on a disconnect would lose the alert while this
+    says delivered, so an ordinary short answer is read to its end. How a body ends changes nothing: the status is the answer.
     """
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         answer = await super().handle_async_request(request)
-        await answer.aclose()
+        try:
+            with contextlib.suppress(asyncio.TimeoutError, httpx.TransportError):
+                await asyncio.wait_for(_discard_start_of(answer), _DISCARD_SECONDS)
+        finally:
+            await answer.aclose()
         return httpx.Response(answer.status_code)
+
+
+async def _discard_start_of(answer: httpx.Response) -> None:
+    left = _DISCARD_BYTES
+    async with contextlib.aclosing(answer.stream.__aiter__()) as chunks:  # type: ignore[union-attr]  # a transport's response has an async stream
+        async for chunk in chunks:
+            left -= len(chunk)
+            if left <= 0:
+                return
 
 
 def delivery_client(timeout: float = 10.0, allowlist: str = NOTIFY_ALLOWLIST, *, status_only: bool = False) -> httpx.AsyncClient:

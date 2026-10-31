@@ -190,7 +190,7 @@ async def execute_burn_rate_alert(
     burn_rate = action.params.get("burn_rate", 0)
     budget_remaining = float(action.params.get("budget_remaining", 0)) * 100
     try:
-        await notification_service.send(
+        await notification_service.send_later(
             channel_type=channel,
             recipient="ops-team",
             subject=f"SLO Budget Alert [{severity.upper()}]: {slo_name}",

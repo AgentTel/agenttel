@@ -2,8 +2,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
+import contextvars
 import logging
+from collections import Counter, deque
+from collections.abc import Callable, Coroutine
 from dataclasses import dataclass, field
+from functools import partial
 from time import monotonic
 from typing import Any
 
@@ -19,6 +25,7 @@ from agenttel_server.models.notification import (
 from agenttel_server.platform.channel_secrets import (
     ANOTHER_DOMAIN_MESSAGE,
     EMAIL_RECIPIENT_KEYS,
+    MAX_CHANNEL_ADDRESSES,
     SENDER_KEY,
     clean_sender,
     mask_config,
@@ -26,6 +33,7 @@ from agenttel_server.platform.channel_secrets import (
     shown_host,
     trimmed,
 )
+from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.destinations import NOT_ALLOWED_MESSAGE, UNDELIVERABLE_MESSAGE
 from agenttel_server.platform.dispatchers.base import DeliveryOutcome
 from agenttel_server.platform.dispatchers.email import EmailDispatcher
@@ -36,6 +44,7 @@ logger = logging.getLogger(__name__)
 
 NO_MAIL_SERVER_MESSAGE = "No mail server is set for this channel"
 BAD_ADDRESS_MESSAGE = "This channel's address can't be used: save it again"
+TOO_MANY_ADDRESSES_MESSAGE = f"This channel names more than {MAX_CHANNEL_ADDRESSES} addresses, so nothing was sent: save it with fewer"
 BAD_SENDER_MESSAGE = "This channel's sender can't be used: save it again"
 BAD_MESSAGE_MESSAGE = "This message holds text that can't be sent"
 REPLY_TOO_LONG_MESSAGE = "The mail server's reply was far too long, so the connection was closed"
@@ -43,7 +52,16 @@ REPLY_TOO_LONG_MESSAGE = "The mail server's reply was far too long, so the conne
 BAD_SECRET_MESSAGE = "This channel's secret can't be used: type a new one and save"
 BAD_HEADER_VALUE_MESSAGE = "A header value on this channel can't be sent: type a new one in plain ASCII and save"
 NOT_TRIED_MESSAGE = "Every channel of this type had already stopped answering, so this wasn't tried"
+TOO_MANY_WAITING_MESSAGE = "Too many notifications were already waiting to go, so this one wasn't tried"
+SERVER_STOPPED_MESSAGE = "The server stopped before this finished sending"
 _TIMEOUTS_IN_A_ROW_TO_GIVE_UP = 2
+
+# A send from an agent's cycle (``NotificationService.send_later``). The bounds leave room in the mail pool for a Test and a digest.
+_SENDS_AT_ONCE = 8
+_SENDS_AT_ONCE_PER_TENANT = 2  # so it takes several tenants' servers stalling together to hold up anyone else's alerts
+_SENDS_WAITING_PER_TENANT = 20
+_SEND_LIMIT_SECONDS = 960.0  # one whole send, from when it starts: one try at its 900 s cap, and the pauses between tries
+_STOPPING_GRACE_SECONDS = 5.0
 
 
 @dataclass
@@ -71,6 +89,103 @@ class GivenUp:
             self.reason = self.reason or describe_test(channel, outcome)
 
 
+_Work = Callable[[], Coroutine[Any, Any, None]]
+
+
+@dataclass(frozen=True)
+class _WaitingSend:
+    context: contextvars.Context
+    send: _Work
+    not_sent: _Work
+
+
+@dataclass(frozen=True)
+class _Message:
+    """What ``send`` takes, for a send that starts later."""
+
+    channel_type: str
+    recipient: str
+    subject: str
+    body: str
+    event_type: InboxEventType
+    severity: InboxSeverity
+    link: str
+
+
+class _BackgroundSends:
+    """Runs sends off the caller's task: holds the only reference to each, and bounds how many run at once.
+
+    What can't start yet waits here, as what to run and the context to run it in. A slot that comes
+    free goes to the tenants waiting in turn, so one with a long list doesn't go first through all of it.
+    """
+
+    def __init__(self) -> None:
+        self._tasks: set[asyncio.Task[None]] = set()
+        self._running: Counter[str] = Counter()
+        self._waiting: dict[str, deque[_WaitingSend]] = {}
+        self._idle: asyncio.Event | None = None
+
+    def add(self, send: _Work, not_sent: _Work) -> bool:
+        """Takes ``send``, to run in a copy of this context, and ``not_sent``, to run instead if the server stops first. False when it can't wait."""
+        tenant = get_tenant_id()
+        waiting = self._waiting.setdefault(tenant, deque())
+        if len(waiting) >= _SENDS_WAITING_PER_TENANT:
+            return False
+        waiting.append(_WaitingSend(contextvars.copy_context(), send, not_sent))
+        self._start_what_fits()
+        return True
+
+    def _start_what_fits(self) -> None:
+        started = True
+        while started:
+            started = False
+            for tenant in list(self._waiting):
+                if len(self._tasks) >= _SENDS_AT_ONCE:
+                    return
+                if self._running[tenant] >= _SENDS_AT_ONCE_PER_TENANT:
+                    continue
+                waiting = self._waiting.pop(tenant)
+                next_up = waiting.popleft()
+                if waiting:
+                    self._waiting[tenant] = waiting  # the back of the line
+                self._start(tenant, next_up.context, next_up.send)
+                started = True
+
+    def _start(self, tenant: str, context: contextvars.Context, work: _Work) -> None:
+        task = context.run(asyncio.create_task, work())  # in that copy: the scheduler has moved on to the next tenant
+        self._tasks.add(task)
+        self._running[tenant] += 1
+        task.add_done_callback(lambda done: self._finished(done, tenant))
+
+    def _finished(self, task: asyncio.Task[None], tenant: str) -> None:
+        self._tasks.discard(task)
+        self._running[tenant] -= 1
+        if not self._running[tenant]:
+            del self._running[tenant]
+        if not task.cancelled() and task.exception() is not None:  # only the type: a mail error can quote a login
+            logger.warning("A notification sent in the background failed: %s", type(task.exception()).__name__)
+        self._start_what_fits()
+        if self._idle is not None and not self._tasks and not self._waiting:
+            self._idle.set()
+
+    async def stop(self, grace_seconds: float) -> None:
+        """Lets what is here finish for ``grace_seconds``. Then what is running is cancelled, and what hasn't started says so."""
+        await asyncio.sleep(0)  # a send cancelled before its first step couldn't say so
+        if self._tasks or self._waiting:
+            self._idle = asyncio.Event()
+            with contextlib.suppress(asyncio.TimeoutError):
+                await asyncio.wait_for(self._idle.wait(), grace_seconds)
+            self._idle = None
+        waiting, self._waiting = self._waiting, {}
+        for task in self._tasks:
+            task.cancel()
+        for tenant, sends in waiting.items():
+            for one in sends:
+                self._start(tenant, one.context, one.not_sent)
+        if self._tasks:
+            await asyncio.wait(self._tasks, timeout=_STOPPING_GRACE_SECONDS)
+
+
 class NotificationService:
     """Dispatches notifications through enabled channels and persists delivery records.
 
@@ -87,6 +202,7 @@ class NotificationService:
             "email": EmailDispatcher(),
             "webhook": WebhookDispatcher(),
         }
+        self._background = _BackgroundSends()
 
     async def send(
         self,
@@ -100,6 +216,7 @@ class NotificationService:
         link: str = "",
         once: bool = False,
         given_up: GivenUp | None = None,
+        within_seconds: float | None = None,
     ) -> NotificationRecord:
         """Send a notification and persist the delivery record.
 
@@ -116,6 +233,9 @@ class NotificationService:
         ``given_up`` is for a caller sending to many people: a channel it gives up on is
         skipped for as long as the caller keeps passing it. With every channel skipped,
         nothing was tried, and the record says so.
+
+        ``within_seconds`` holds the whole send to that long. What it cuts counts as a
+        timeout, on the record too, and a channel not started by then isn't tried.
 
         A record that can't be saved doesn't change what was delivered: that is logged.
         In the app, the record is the delivery, so there it raises.
@@ -134,6 +254,7 @@ class NotificationService:
         error: str | None = None
         left_out = refused_by_server = 0
         tried = False
+        ends_at = None if within_seconds is None else monotonic() + within_seconds
 
         if matched:
             # Dispatch through every matching enabled channel.
@@ -142,7 +263,7 @@ class NotificationService:
                 if given_up is not None and (ch.id in given_up.channels or given_up.out_of_time()):
                     continue
                 tried = True
-                outcome = await self._dispatch(ch, recipient, subject, body)
+                outcome = await self._dispatch_until(ends_at, ch, recipient, subject, body)
                 if given_up is not None:
                     given_up.note(ch, outcome)
                 left_out += outcome.left_out
@@ -170,7 +291,7 @@ class NotificationService:
             event_type=event_type,
             severity=severity,
             link=link,
-            note=_delivery_note(left_out, refused_by_server),
+            note=_delivery_note(error, left_out, refused_by_server),
         )
         try:
             await storage.save_notification(record)
@@ -188,6 +309,72 @@ class NotificationService:
             record.status,
         )
         return record
+
+    async def send_later(
+        self,
+        channel_type: str,
+        recipient: str,
+        subject: str,
+        body: str,
+        *,
+        event_type: InboxEventType = "system",
+        severity: InboxSeverity = "info",
+        link: str = "",
+    ) -> None:
+        """``send``, for an agent's cycle: it doesn't wait for a server a tenant named.
+
+        The scheduler runs every tenant's agents one at a time on one task, so a send awaited
+        there holds all of them for as long as one tenant's server likes. This one runs in the
+        background, held to ``_SEND_LIMIT_SECONDS``, and its record says what it did. With a
+        tenant's sends already at their limit it waits its turn, and past what can wait it isn't
+        tried, which its record says too. In the app, or with no channel of the type, which ``send``
+        delivers in the app, nothing leaves the backend and the record is the delivery, so that one
+        is done by the time this returns, and can raise as ``send`` does.
+        """
+        message = _Message(channel_type, recipient, subject, body, event_type, severity, link)
+        if channel_type == "in_app" or not any(ch.channel_type == channel_type and ch.enabled for ch in await storage.list_channels()):
+            await self._send(message)
+            return
+        if not self._background.add(partial(self._send_within_limit, message), partial(self._record_not_sent, message, SERVER_STOPPED_MESSAGE)):
+            logger.warning("Too many notifications are waiting for this tenant; not trying this one")
+            await self._record_not_sent(message, TOO_MANY_WAITING_MESSAGE)
+
+    async def stop_background_sends(self, *, grace_seconds: float = _STOPPING_GRACE_SECONDS) -> None:
+        """Called at shutdown, before storage closes. What can't finish in ``grace_seconds`` ends, and its record says so."""
+        await self._background.stop(grace_seconds)
+
+    async def _send(self, message: _Message, **limit: float) -> NotificationRecord:
+        return await self.send(
+            channel_type=message.channel_type, recipient=message.recipient, subject=message.subject, body=message.body,
+            event_type=message.event_type, severity=message.severity, link=message.link, **limit,
+        )
+
+    async def _send_within_limit(self, message: _Message) -> None:
+        try:
+            await self._send(message, within_seconds=_SEND_LIMIT_SECONDS)
+        except asyncio.CancelledError:
+            await self._record_not_sent(message, SERVER_STOPPED_MESSAGE)
+            raise
+
+    async def _record_not_sent(self, message: _Message, reason: str) -> None:
+        """The record of a send that didn't get as far as saying what it did. One that can't be saved is logged, as in ``send``."""
+        record = NotificationRecord(
+            id=str(ULID()),
+            channel_type=message.channel_type,
+            recipient=_storable(message.recipient),
+            subject=_storable(message.subject),
+            body=_storable(message.body),
+            status="failed",
+            error=reason,
+            event_type=message.event_type,
+            severity=message.severity,
+            link=_storable(message.link),
+            note=reason,
+        )
+        try:
+            await storage.save_notification(record)
+        except Exception as exc:
+            logger.error("Couldn't save the record of a notification [%s]: %s", message.channel_type, type(exc).__name__)
 
     async def has_channel_left(self, channel_type: str, given_up: GivenUp) -> bool:
         """Whether an enabled channel of this type hasn't been given up on (see ``send``)."""
@@ -225,6 +412,25 @@ class NotificationService:
         outcome = await dispatcher.refusal(channel)
         return None if outcome is None else describe_test(channel, outcome)
 
+    async def _dispatch_until(
+        self,
+        ends_at: float | None,
+        channel: NotificationChannel,
+        recipient: str,
+        subject: str,
+        body: str,
+    ) -> DeliveryOutcome:
+        """``_dispatch``, cut off at ``ends_at`` by ``monotonic``, if there is one."""
+        if ends_at is None:
+            return await self._dispatch(channel, recipient, subject, body)
+        left = ends_at - monotonic()
+        if left <= 0:
+            return DeliveryOutcome(delivered=False, problem="timeout")
+        try:
+            return await asyncio.wait_for(self._dispatch(channel, recipient, subject, body), left)
+        except asyncio.TimeoutError:
+            return DeliveryOutcome(delivered=False, problem="timeout")
+
     async def _dispatch(
         self,
         channel: NotificationChannel,
@@ -256,9 +462,12 @@ def _storable(text: str) -> str:
     return text.replace("\x00", "").encode("utf-8", "replace").decode("utf-8")
 
 
-def _delivery_note(left_out: int, refused_by_server: int) -> str | None:
-    """What a record says when a message reached only some of a channel's addresses. Never the addresses: they can hold anything."""
-    notes = []
+def _delivery_note(error: str | None, left_out: int, refused_by_server: int) -> str | None:
+    """What a saved record says about a delivery: ``note`` is stored and ``error`` isn't, and a send in the background has no caller to read it.
+
+    Why it failed, and whether it reached only some of a channel's addresses. Never the addresses: they can hold anything.
+    """
+    notes = [error] if error else []
     if left_out == 1:
         notes.append("1 address on this channel isn't one plain address and was left out")
     elif left_out:
@@ -333,6 +542,8 @@ def describe_test(channel: NotificationChannel, outcome: DeliveryOutcome) -> str
         return NO_MAIL_SERVER_MESSAGE
     if outcome.problem == "bad_address":
         return BAD_ADDRESS_MESSAGE
+    if outcome.problem == "too_many_addresses":
+        return TOO_MANY_ADDRESSES_MESSAGE
     if outcome.problem == "bad_sender":
         return BAD_SENDER_MESSAGE
     if outcome.problem == "bad_message":
