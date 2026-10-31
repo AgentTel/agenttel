@@ -15,7 +15,8 @@ logger = logging.getLogger(__name__)
 
 DeliveryProblem = Literal[
     "no_target", "no_mail_server", "bad_address", "bad_sender", "bad_message", "not_allowed", "another_domain", "refused_name",
-    "unresolved_name", "lookup_timeout", "bad_config", "bad_header_value", "bad_secret", "http", "timeout", "unreachable", "error",
+    "unresolved_name", "lookup_timeout", "bad_config", "bad_header_value", "bad_secret", "http", "timeout", "unreachable", "reply_too_long",
+    "error",
 ]
 
 # These stay as they are on the next try: nothing was sent, and trying again sends nothing.

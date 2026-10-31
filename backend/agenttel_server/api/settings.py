@@ -125,17 +125,20 @@ def _same_server(url: str, current: str) -> bool:
         return False
 
 
-def _moves_the_saved_key(provider: str | None, base_url: str | None, api_key: str | None) -> bool:
+def _moves_the_saved_key(provider: str | None, base_url: str | None, fallback_provider: str | None, api_key: str | None) -> bool:
     """A request that changes where the saved key goes and doesn't type a key.
 
     The key was chosen for where it goes now: a change of provider or of the URL in use would
-    send it elsewhere, starting with the save's own connection test. A key typed in the same
-    request is the deliberate act, even one equal to the saved key, and a blank one unsets it,
-    so it goes nowhere. With no key stored there is nothing to protect.
+    send it elsewhere, starting with the save's own connection test, and a new fallback would
+    send it to the fallback's server the first time the provider fails. Clearing a fallback sends
+    it nowhere new. A key typed in the same request is the deliberate act, even one equal to the
+    saved key, and a blank one unsets it, so it goes nowhere. With no key stored there is nothing to protect.
     """
     if not settings.llm_api_key or api_key is not None:
         return False
     if provider is not None and provider != settings.llm_provider:
+        return True
+    if fallback_provider and fallback_provider != settings.llm_fallback_provider:
         return True
     return base_url is not None and not _same_server(base_url, provider_base_url(settings.llm_provider))
 
@@ -189,10 +192,12 @@ def _llm_config_data(user: UserResponse) -> dict:
     "If the LLM killswitch was active and the new config passes a health check, "
     "the killswitch is automatically re-enabled. A base_url is the current provider's: a request "
     "that changes the provider and doesn't name one clears the saved one, so a new key can't follow it, "
-    "and what the environment set for another provider stays, as it would after a restart. A request "
-    "that changes where the saved key goes, by clearing the URL in use, giving it a different value or "
-    "changing the provider, must type the key too, even the same key, or it is a 422 "
-    "`invalid_llm_setting` on `api_key` that changes nothing and runs no connection test. "
+    "and what the environment set for another provider stays, as it would after a restart. With no key "
+    "left after the request, the row won't be read at a restart, so the new provider's URL is the "
+    "environment's too. A request that changes where the saved key goes, by clearing the URL in use, "
+    "giving it a different value, changing the provider or naming a different fallback_provider, must "
+    "type the key too, even the same key, or it is a 422 `invalid_llm_setting` on `api_key` that changes "
+    "nothing and runs no connection test. "
     "A base_url for a provider that reads none (gemini) is a 422 `invalid_base_url`, as is one "
     "that doesn't parse, has no host, "
     "holds a user name or password or a fragment, has a query that gives a key twice, a port out of "
@@ -235,7 +240,7 @@ async def update_llm_config(
             return _refused("invalid_base_url", "base_url", str(exc))
     if base_url and not base_url_setting(provider if provider is not None else settings.llm_provider):
         return _refused("invalid_base_url", "base_url", "this provider reads no base URL")
-    if _moves_the_saved_key(provider, base_url, api_key):
+    if _moves_the_saved_key(provider, base_url, fallback_provider, api_key):
         return _refused(
             "invalid_llm_setting", "api_key", "This changes where the saved API key goes: type the key in the same request",
         )
@@ -252,8 +257,9 @@ async def update_llm_config(
         provider_changed = True
         # A URL was chosen for the key it had. A new provider's key follows it only if this
         # request names it, and the old one mustn't wait for a fallback or a switch back.
-        # The environment's stays: load_from_db keeps the same rule for what a row holds.
-        settle_base_urls_for(provider)
+        # The environment's stays: load_from_db keeps the same rule for what a row holds, and
+        # doesn't read a row with no key.
+        settle_base_urls_for(provider, row_is_read=bool(settings.llm_api_key if api_key is None else api_key))
 
     if model is not None and model != settings.llm_model:
         settings.llm_model = model

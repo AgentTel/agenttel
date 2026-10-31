@@ -329,6 +329,9 @@ async def test_a_dispatcher_logs_the_errors_type_never_its_text(monkeypatch, cap
     module = webhook_module if kind == "webhook" else slack_module
 
     class Failing:
+        def __init__(self, **_options: object) -> None:
+            pass
+
         async def __aenter__(self):
             raise error
 

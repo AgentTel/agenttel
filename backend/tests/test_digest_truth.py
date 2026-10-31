@@ -315,14 +315,51 @@ def _digest_location() -> str:
 
 
 def test_nginx_waits_longer_than_a_digest_can_take():
-    """Two minutes, then the one channel being tried: three tries, each held to a try's own limit, whatever the server sends."""
+    """Two minutes, then the one channel being tried: three tries, each held to a try's own limit, whatever the server sends.
+
+    A digest sends to one address per try, each one plain and without a comma (``DigestSendBody``), so its limit is the
+    limit for one address. What a limit adds for more addresses (``_try_limit_seconds``) never reaches this route.
+    """
     timeout = re.search(r"proxy_read_timeout (\d+)s;", _digest_location())
     assert timeout
-    steps = 17  # connect, banner, EHLO, STARTTLS, TLS, EHLO, AUTH and a login's challenges, MAIL, RCPT, DATA, the body, QUIT
+    assert email_module._try_limit_seconds(1) == _TRY_DEADLINE_SECONDS
+    steps = 17  # connect, banner, EHLO, STARTTLS, TLS, EHLO, AUTH and a login's challenges, MAIL, one RCPT, DATA, the body, QUIT
     slowest_working_try = _LOOKUP_TIMEOUT_SECONDS + steps * _SMTP_TIMEOUT_SECONDS
     assert slowest_working_try <= _TRY_DEADLINE_SECONDS  # each step just inside the socket timeout: a working server isn't cut
     between_tries = 1 + 2
     assert int(timeout[1]) > digest_module._TIME_BUDGET_SECONDS + 3 * _TRY_DEADLINE_SECONDS + between_tries
+
+
+async def test_a_digest_sends_one_address_per_try_whatever_the_channel_lists(client, monkeypatch):
+    """What the bound above stands on: the address the digest names, not a channel's list, and only one in it."""
+    tries: list[int] = []
+    limit = email_module._try_limit_seconds
+
+    def counting(addresses: int) -> float:
+        tries.append(addresses)
+        return limit(addresses)
+
+    monkeypatch.setattr(email_module, "_try_limit_seconds", counting)
+    channel = NotificationChannel(id=str(uuid.uuid4()), channel_type="email", config={
+        "smtp_host": "127.0.0.1", "smtp_port": 1, "use_tls": False, "to": [f"u{number}@example.com" for number in range(25)],
+    })
+    await storage.save_channel(channel)
+    monkeypatch.setattr(settings, "notify_allowed_private_destinations", "127.0.0.1")
+    destinations._parse_allowlist.cache_clear()
+    monkeypatch.setattr(dispatchers_base.asyncio, "sleep", AsyncMock())
+    try:
+        answer = await client.post(SEND, json={"recipients": ["a@example.com", "b@example.com"]})
+    finally:
+        destinations._parse_allowlist.cache_clear()
+
+    assert answer.status_code == 200
+    assert tries and set(tries) == {1}
+
+
+async def test_a_digest_recipient_cant_name_several_addresses(client):
+    answer = await client.post(SEND, json={"recipients": ["a@example.com, b@example.com"]})
+
+    assert answer.status_code == 422
 
 
 def test_the_digests_location_proxies_as_the_rest_of_the_api_does():

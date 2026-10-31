@@ -31,8 +31,13 @@ with many to send doesn't try the same mail server again for each.
 
 How long a try takes: each read and write has a socket timeout, but a server sending a reply
 one line at a time resets it for ever, and smtplib has no limit on lines. So one try also has
-an overall limit (``_TryLimit``), above what a working server can take, which ends it whatever
-the server sends. ``frontend/nginx.conf`` counts on it.
+an overall limit (``_TryLimit``), which grows with the addresses it has to name and ends it
+whatever the server sends. It is above what a working server can take, up to its cap
+(``_try_limit_seconds``). ``frontend/nginx.conf`` counts on it for a digest, which names one.
+
+How much a try holds: smtplib keeps every line of a reply until the last one, so a server sending
+them as fast as it can would run the backend out of memory well inside that limit. One reply stops
+at ``_MAX_REPLY_BYTES``: the connection is shut and the try ends, with its own sentence.
 """
 
 from __future__ import annotations
@@ -75,21 +80,41 @@ from agenttel_server.platform.destinations import (
     reaches_install_mail,
     within_lookup_limit,
 )
-from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOutcome, refused
+from agenttel_server.platform.dispatchers.base import (
+    BaseDispatcher,
+    DeliveryOutcome,
+    DeliveryProblem,
+    refused,
+)
 
 logger = logging.getLogger(__name__)
 
 _SMTP_TIMEOUT_SECONDS = 10.0
-_TRY_DEADLINE_SECONDS = 175.0  # the lookup's 5 s, then 17 steps each just inside the socket timeout: a working server isn't cut
+# A try's limit (``_try_limit_seconds``). One address: the lookup's 5 s, then 17 steps each just inside the socket
+# timeout. Each further address is one more RCPT, which can take as long, so a working server isn't cut for the
+# size of a list. The cap is reached at 74 addresses: past it, a server that takes its time over each can run out.
+_TRY_DEADLINE_SECONDS = 175.0
+_SECONDS_PER_ADDRESS = _SMTP_TIMEOUT_SECONDS
+_TRY_DEADLINE_CAP_SECONDS = 900.0
 _MIN_CONNECT_SECONDS = 0.1  # however little is left, a connection gets a try
 _DEFAULT_SENDER = "agenttel@localhost"
+_MAX_REPLY_BYTES = 64 * 1024  # one reply: far above any real answer to EHLO, which is the longest a mail server gives
+
+
+class _ReplyTooLongError(Exception):
+    """The mail server's reply passed ``_MAX_REPLY_BYTES``. Not an ``OSError``: smtplib would take it for a dropped connection."""
+
+
+def _try_limit_seconds(addresses: int) -> float:
+    """How long one try may take with this many addresses."""
+    return min(_TRY_DEADLINE_SECONDS + _SECONDS_PER_ADDRESS * (addresses - 1), _TRY_DEADLINE_CAP_SECONDS)
 
 
 class _TryLimit:
     """One try's overall limit: when it passes, the connection is shut, so whatever is blocked on it fails and the try ends."""
 
-    def __init__(self, seconds: float) -> None:
-        self._ends_at = monotonic() + seconds
+    def __init__(self, started: float, seconds: float) -> None:
+        self._ends_at = started + seconds
         self._connection: socket.socket | None = None
         self._timer: threading.Timer | None = None
         self.passed = False
@@ -112,6 +137,24 @@ class _TryLimit:
             self._timer.join()  # so the connection isn't closed under a shut in progress
         if self._connection is not None:
             self._connection.close()
+
+
+class _RepliesFile:
+    """The file smtplib reads replies from, which stops once one reply has been given ``_MAX_REPLY_BYTES``."""
+
+    def __init__(self, file: Any) -> None:
+        self._file = file
+        self.left = _MAX_REPLY_BYTES
+
+    def readline(self, size: int = -1) -> bytes:
+        line = self._file.readline(size)
+        self.left -= len(line)
+        if self.left < 0:
+            raise _ReplyTooLongError
+        return line
+
+    def close(self) -> None:
+        self._file.close()
 
 
 class PinnedSMTP(smtplib.SMTP):
@@ -140,6 +183,22 @@ class PinnedSMTP(smtplib.SMTP):
             self._limit.watch(connection)
             return connection
         raise last_error or OSError("no address to connect to")
+
+    def getreply(self) -> tuple[int, bytes]:
+        """smtplib's, held to ``_MAX_REPLY_BYTES``: it keeps every line it is sent, and has no limit on how many.
+
+        STARTTLS and a close drop the file, so each socket gets its own. One line too long for smtplib is the same thing.
+        """
+        if self.file is None:
+            self.file = _RepliesFile(self.sock.makefile("rb"))
+        self.file.left = _MAX_REPLY_BYTES
+        try:
+            return super().getreply()
+        except _ReplyTooLongError:
+            self.close()
+            raise
+        except smtplib.SMTPResponseException as exc:  # it has closed the connection by now
+            raise _ReplyTooLongError from exc
 
 
 def _tls_context(config: dict[str, Any]) -> ssl.SSLContext:
@@ -285,6 +344,13 @@ def _timed_out(exc: Exception) -> bool:
     return isinstance(exc, TimeoutError) or isinstance(exc.__context__, TimeoutError)
 
 
+def _problem(exc: Exception, limit: _TryLimit) -> DeliveryProblem:
+    """What ended a try that didn't get as far as the mail server taking the message."""
+    if isinstance(exc, _ReplyTooLongError):
+        return "reply_too_long"
+    return "timeout" if limit.passed or _timed_out(exc) else "error"
+
+
 class EmailDispatcher(BaseDispatcher):
     """Sends notifications via SMTP email.
 
@@ -325,7 +391,7 @@ class EmailDispatcher(BaseDispatcher):
         subject: str,
         body: str,
     ) -> DeliveryOutcome:
-        limit = _TryLimit(_TRY_DEADLINE_SECONDS)  # from here, so the lookups count
+        started = monotonic()  # a try's limit counts from here, so the lookups count
         try:
             mail = _mail_server(channel)
         except _NotSendingError as stopped:
@@ -348,6 +414,7 @@ class EmailDispatcher(BaseDispatcher):
             return DeliveryOutcome(delivered=False, problem="bad_message")
 
         config = mail.config
+        limit = _TryLimit(started, _try_limit_seconds(len(to_addresses)))
         reached_recipients = False
         refused_addresses: dict[str, Any] | None = None  # what sendmail returned: it took the message for everyone else
         try:
@@ -363,9 +430,7 @@ class EmailDispatcher(BaseDispatcher):
             # Only the type: a certificate error names the mail server, which can be the server's own.
             if refused_addresses is None:
                 logger.error("Email dispatch failed for channel %s: %s", channel.id, type(exc).__name__)
-                return DeliveryOutcome(
-                    delivered=False, problem="timeout" if limit.passed or _timed_out(exc) else "error", before_any_recipient=not reached_recipients,
-                )
+                return DeliveryOutcome(delivered=False, problem=_problem(exc, limit), before_any_recipient=not reached_recipients)
             logger.warning("Email channel %s: the mail server took the message, then closing failed: %s", channel.id, type(exc).__name__)
         finally:
             limit.end()

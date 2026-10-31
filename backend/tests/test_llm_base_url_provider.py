@@ -4,6 +4,7 @@
     LLM_ANTHROPIC_BASE_URL or its column ───▶ the anthropic provider's
     a PUT that changes provider, no base_url ▶ neither is kept: a new key can't follow an old URL
     a PUT that moves the saved key, typing none ▶ a 422: where the key goes changes only when asked
+    a PUT that changes provider, no key left ▶ the environment's: a row with no key isn't read
     a saved row ────────────────────────────▶ only the saved provider's URL is applied; a save drops the other
 
 The server that would have received the key is real, on loopback.
@@ -114,6 +115,9 @@ MOVES_THE_KEY = [
     {"base_url": "   "},
     {"base_url": OTHER_GATEWAY},
     {"base_url": OTHER_GATEWAY, "model": "another-model"},
+    {"fallback_provider": "openai"},  # when the provider fails, the saved key goes to the fallback's server
+    {"fallback_provider": " gemini "},
+    {"fallback_provider": "openai", "model": "another-model"},
 ]
 
 
@@ -225,7 +229,6 @@ async def test_with_no_key_stored_there_is_nothing_to_protect(client, on_a_gatew
     {"base_url": f"  {GATEWAY}/ "},
     {"provider": "anthropic", "base_url": GATEWAY},
     {"model": "another-model"},
-    {"fallback_provider": "openai"},
     {"background_agents_enabled": False},
 ], ids=repr)
 async def test_what_doesnt_move_the_key_needs_no_key(client, on_a_gateway, no_call, change):
@@ -233,6 +236,41 @@ async def test_what_doesnt_move_the_key_needs_no_key(client, on_a_gateway, no_ca
 
     assert answer.status_code == 200, answer.text
     assert (settings.llm_provider, settings.llm_anthropic_base_url) == ("anthropic", GATEWAY)
+
+
+@pytest.mark.parametrize("change", [{"fallback_provider": "openai"}, {"fallback_provider": " openai "}, {"fallback_provider": ""}], ids=repr)
+async def test_keeping_or_clearing_a_fallback_moves_no_key(client, on_a_gateway, no_call, monkeypatch, change):
+    monkeypatch.setattr(settings, "llm_fallback_provider", "openai")
+
+    answer = await client.put("/api/settings/llm", json=change)
+
+    assert answer.status_code == 200, answer.text
+    assert settings.llm_fallback_provider == change["fallback_provider"].strip()
+    assert settings.llm_api_key == "internal-gateway-key"
+
+
+async def test_a_fallback_goes_ahead_with_the_key_typed_and_its_connection_test_stays_on_the_primary(client, on_a_gateway, no_call):
+    answer = await client.put("/api/settings/llm", json={"fallback_provider": "openai", "api_key": "internal-gateway-key"})
+
+    assert answer.status_code == 200, answer.text
+    assert settings.llm_fallback_provider == "openai"
+    assert AnthropicProvider.complete.await_count == 1
+    assert OpenAIProvider.complete.await_count == 0
+
+
+async def test_a_new_fallback_with_no_key_typed_leaves_the_key_where_it_was(client, provider_server, monkeypatch):  # noqa: F811
+    """The input that sent the key elsewhere: a gateway as the primary, a fallback chosen, and the gateway then failing."""
+    _environment_says(monkeypatch, openai=f"{provider_server.origin}/v1")
+    monkeypatch.setattr(settings, "llm_provider", "anthropic")
+    monkeypatch.setattr(settings, "llm_anthropic_base_url", GATEWAY)
+    monkeypatch.setattr(settings, "llm_api_key", "a-key")
+    monkeypatch.setattr(AnthropicProvider, "complete", AsyncMock())
+
+    answer = await client.put("/api/settings/llm", json={"fallback_provider": "openai"})
+
+    assert answer.status_code == 422, answer.text
+    assert settings.llm_fallback_provider == ""
+    assert provider_server.arrived == []
 
 
 @pytest.mark.parametrize("stored", ["https://gateway.example.com/anthropic/", "https://user:pw@gateway.example.com/anthropic"], ids=repr)
@@ -471,6 +509,64 @@ async def test_a_change_of_provider_leaves_the_environments_url_for_another(clie
     assert settings.llm_anthropic_base_url == ENV_ANTHROPIC
     assert await _saved_urls() == ("", "")
     assert await _after_a_restart() == ("", ENV_ANTHROPIC)
+
+
+async def test_with_no_key_saved_changing_provider_and_back_keeps_the_operators_gateway(client, provider_server, monkeypatch):  # noqa: F811
+    """A row with no key isn't read, so memory stays what a restart reads, and the first key typed goes to the operator's gateway."""
+    gateway = f"{provider_server.origin}/v1"
+    _environment_says(monkeypatch, openai=gateway)
+    monkeypatch.setattr(settings, "llm_provider", "openai")
+    monkeypatch.setattr(settings, "llm_model", "a-model")
+    monkeypatch.setattr(settings, "llm_api_key", "")
+
+    assert (await client.put("/api/settings/llm", json={"provider": "anthropic"})).status_code == 200
+    assert (settings.llm_base_url, settings.llm_anthropic_base_url) == (gateway, "")
+    assert (await client.put("/api/settings/llm", json={"provider": "openai"})).status_code == 200
+    assert (settings.llm_base_url, settings.llm_anthropic_base_url) == (gateway, "")
+    assert await LLMSettingsStore().load_from_db(storage.db) is False, "a row with no key isn't read"
+    assert (settings.llm_base_url, settings.llm_anthropic_base_url) == (gateway, "")
+
+    answer = await client.put("/api/settings/llm", json={"api_key": "OPKEY"})
+
+    assert answer.status_code == 200, answer.text
+    assert provider_server.arrived, "the key's connection test went to the operator's gateway"
+    assert (await _saved_urls())[0] == gateway
+    assert await _after_a_restart() == (gateway, "")
+
+
+@pytest.mark.parametrize(("to", "environment"), [("anthropic", {"anthropic": ENV_ANTHROPIC}), ("openai", {"openai": ENV_OPENAI})], ids=repr)
+@pytest.mark.parametrize("request_more", [{}, {"api_key": ""}, {"api_key": "   "}], ids=repr)
+async def test_with_no_key_left_the_new_providers_setting_is_the_environments(client, no_call, monkeypatch, to, environment, request_more):
+    """Nothing saved, or the key unset in the same request: either way the row won't be read."""
+    _environment_says(monkeypatch, **environment)
+    monkeypatch.setattr(settings, "llm_provider", "gemini")
+    monkeypatch.setattr(settings, "llm_api_key", "a-key" if request_more else "")
+
+    assert (await client.put("/api/settings/llm", json={"provider": to, **request_more})).status_code == 200
+
+    assert (settings.llm_anthropic_base_url, settings.llm_base_url) == (environment.get("anthropic", ""), environment.get("openai", ""))
+
+
+async def test_with_no_key_saved_a_url_named_in_the_request_still_wins(client, no_call, monkeypatch):
+    _environment_says(monkeypatch, anthropic=ENV_ANTHROPIC)
+    monkeypatch.setattr(settings, "llm_provider", "openai")
+    monkeypatch.setattr(settings, "llm_api_key", "")
+
+    assert (await client.put("/api/settings/llm", json={"provider": "anthropic", "base_url": GATEWAY})).status_code == 200
+
+    assert settings.llm_anthropic_base_url == GATEWAY
+
+
+async def test_a_key_typed_with_the_change_of_provider_starts_the_row_that_will_be_read(client, no_call, monkeypatch):
+    """A first key and a new provider: the row is read from here on, and it names no URL, so the new provider has none."""
+    _environment_says(monkeypatch, anthropic=ENV_ANTHROPIC)
+    monkeypatch.setattr(settings, "llm_provider", "openai")
+    monkeypatch.setattr(settings, "llm_api_key", "")
+
+    assert (await client.put("/api/settings/llm", json={"provider": "anthropic", "api_key": "sk-ant-first"})).status_code == 200
+
+    assert settings.llm_anthropic_base_url == ""
+    assert await _after_a_restart() == ("", "")
 
 
 async def test_leaving_a_saved_url_goes_back_to_the_environments(client, no_call, monkeypatch):

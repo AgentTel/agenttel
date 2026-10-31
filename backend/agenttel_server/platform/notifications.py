@@ -38,6 +38,7 @@ NO_MAIL_SERVER_MESSAGE = "No mail server is set for this channel"
 BAD_ADDRESS_MESSAGE = "This channel's address can't be used: save it again"
 BAD_SENDER_MESSAGE = "This channel's sender can't be used: save it again"
 BAD_MESSAGE_MESSAGE = "This message holds text that can't be sent"
+REPLY_TOO_LONG_MESSAGE = "The mail server's reply was far too long, so the connection was closed"
 # Saving the form as shown keeps what a mask stands for, so these two ask for a new value.
 BAD_SECRET_MESSAGE = "This channel's secret can't be used: type a new one and save"
 BAD_HEADER_VALUE_MESSAGE = "A header value on this channel can't be sent: type a new one in plain ASCII and save"
@@ -340,6 +341,8 @@ def describe_test(channel: NotificationChannel, outcome: DeliveryOutcome) -> str
         return BAD_SECRET_MESSAGE
     if outcome.problem == "bad_header_value":
         return BAD_HEADER_VALUE_MESSAGE
+    if outcome.problem == "reply_too_long":
+        return REPLY_TOO_LONG_MESSAGE
     target = _target_name(channel)
     if outcome.delivered:
         if not outcome.sent_to:

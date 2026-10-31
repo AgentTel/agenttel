@@ -22,6 +22,7 @@ from agenttel_server.platform.destinations import (
     DestinationRefusedError,
     check_url,
     delivery_client,
+    within_answer_limit,
 )
 from agenttel_server.platform.dispatchers.base import BaseDispatcher, DeliveryOutcome, refused
 
@@ -106,8 +107,8 @@ class WebhookDispatcher(BaseDispatcher):
             headers["X-AgentTel-Signature"] = sig
 
         try:
-            async with delivery_client() as client:
-                resp = await client.post(url, json=payload, headers=headers)
+            async with delivery_client(status_only=True) as client:
+                resp = await within_answer_limit(client.post(url, json=payload, headers=headers))
 
             if resp.is_success:
                 logger.info("Webhook dispatch succeeded for channel %s", channel.id)
