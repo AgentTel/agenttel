@@ -12,7 +12,9 @@ A socket opened with a token is checked again on every tick:
     the store can't answer ────────▶ left open until a tick it can: a database blip mustn't sign everyone out
     the ping can't go out ─────────▶ closed with 1013 once it has waited as long as an event may
 
-Whichever it is, a client that answers nothing loses its connection (events.close_socket).
+Whichever it is, a client that answers nothing loses its connection (events.close_socket). The same
+goes for a handler that ends any other way, such as a ping that fails because uvicorn's keepalive has
+closed the socket: that close waits on a buffer the client isn't draining, so each handler's end cuts it.
 """
 
 from __future__ import annotations
@@ -29,7 +31,13 @@ from agenttel_server.auth.dependencies import PLATFORM_TENANT
 from agenttel_server.auth.models import UserResponse
 from agenttel_server.config import settings
 from agenttel_server.ws import events
-from agenttel_server.ws.events import WS_AUTH_FAILED, WS_TOO_SLOW, close_socket, event_bus
+from agenttel_server.ws.events import (
+    WS_AUTH_FAILED,
+    WS_TOO_SLOW,
+    close_socket,
+    cut_after_close_wait,
+    event_bus,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -154,6 +162,7 @@ async def ws_events(ws: WebSocket) -> None:
         logger.debug("WebSocket error", exc_info=True)
     finally:
         event_bus.disconnect(ws)
+        cut_after_close_wait(ws)
 
 
 @router.websocket("/ws/notifications")
@@ -181,6 +190,7 @@ async def ws_notifications(ws: WebSocket) -> None:
     finally:
         _notification_clients.discard(ws)
         event_bus.unwatch(ws)
+        cut_after_close_wait(ws)
 
 
 async def broadcast_notification(payload: dict) -> None:

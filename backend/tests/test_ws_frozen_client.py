@@ -86,10 +86,10 @@ async def auth_on(monkeypatch):
     monkeypatch.setattr(event_bus, "disconnect", disconnect_and_say)
 
 
-async def _serve(app: Any, ws: str) -> AsyncIterator[Site]:
+async def _serve(app: Any, ws: str, **config: Any) -> AsyncIterator[Site]:
     server = _Served(uvicorn.Config(
         app, host="127.0.0.1", port=0, loop="asyncio", ws=ws, lifespan="off", log_level="warning",
-        timeout_graceful_shutdown=1,
+        timeout_graceful_shutdown=1, **config,
     ))
     task = asyncio.create_task(server.serve())
     await asyncio.wait_for(server.listening.wait(), MARGIN)
@@ -322,6 +322,85 @@ async def test_a_ping_that_cant_go_out_ends_the_connection(site, monkeypatch):
     await asyncio.wait_for(publish, MARGIN)
     await asyncio.wait_for(_read_until_it_ends(frozen), MARGIN)
     frozen.close()
+
+
+class _WatchedConnection:
+    """Outermost, as the transport's middleware needs. Keeps the socket's send buffer small, and says when uvicorn lets the connection go."""
+
+    def __init__(self, app: Any) -> None:
+        self.app = app
+        self.transport: Any = None
+        self.gone = asyncio.Event()
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        if scope["type"] == "websocket":
+            protocol = send.__self__
+            self.transport = protocol.transport
+            self.transport.get_extra_info("socket").setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 8192)
+            plain_lost = protocol.connection_lost
+
+            def lost_and_say(exc: Exception | None) -> None:
+                plain_lost(exc)
+                self.gone.set()
+
+            protocol.connection_lost = lost_and_say
+        await self.app(scope, receive, send)
+
+
+async def _kernel_filled(transport: Any, tenant: str) -> None:
+    """Small events until the kernel takes no more and the transport holds some, under the 64 KiB a send waits at.
+    On a machine so loaded the keepalive gets there first, the transport is closing and nothing more can be sent."""
+    settled = 0
+    while settled < 3 and not transport.is_closing():
+        while transport.get_write_buffer_size() < 16 * 1024 and not transport.is_closing():
+            await event_bus.publish("small", {"blob": "x" * 4096}, tenant_id=tenant)
+        await asyncio.sleep(0.05)
+        settled = settled + 1 if transport.get_write_buffer_size() >= 16 * 1024 else 0
+
+
+@pytest.mark.parametrize("implementation", ["auto", "websockets-sansio", "websockets"])
+async def test_a_client_frozen_when_uvicorns_keepalive_closes_it_loses_its_connection(auth_on, monkeypatch, implementation):
+    """Nothing is being sent to it and the buffer is under the mark, so no send waits. uvicorn closes the socket, the
+    tick's ping then fails for that, and the handler ends: without a cut, the close waits on a buffer that never drains."""
+    tick = 3.0
+    monkeypatch.setattr(endpoint, "PING_INTERVAL_SECONDS", tick)
+    tenant = _tenant()
+    _, token = await _user(tenant)
+    watched = _WatchedConnection(_publishing_app())
+    async for served in _serve(watched, implementation, ws_ping_interval=2.0, ws_ping_timeout=0.25):
+        frozen = await _silent_client(served.port, token)
+        await asyncio.wait_for(_bus_holds(tenant, 1), MARGIN)
+        await asyncio.wait_for(_kernel_filled(watched.transport, tenant), MARGIN)
+
+        await asyncio.wait_for(watched.gone.wait(), tick + BOUND + MARGIN)  # read nothing: reading would let the close out
+
+        frozen.close()
+
+
+@pytest.mark.parametrize("handler", [endpoint.ws_events, endpoint.ws_notifications], ids=["events", "notifications"])
+async def test_a_handler_that_ends_any_other_way_cuts_its_connection_too(monkeypatch, handler):
+    """The login check's store failing, say: anything the handler doesn't expect still ends it, with the client unread."""
+    monkeypatch.setattr(ws_events, "CLOSE_WAIT_SECONDS", 0.01)
+    aborted = asyncio.Event()
+
+    class Transport:
+        def abort(self) -> None:
+            aborted.set()
+
+    class Socket:
+        scope = {"agenttel.transport": Transport()}
+        query_params: dict[str, str] = {}
+
+        async def accept(self) -> None:
+            pass
+
+        async def receive_text(self) -> str:
+            raise RuntimeError("something the handler doesn't expect")
+
+    monkeypatch.setattr(settings, "auth_enabled", False)
+    await handler(Socket())
+
+    await asyncio.wait_for(aborted.wait(), MARGIN)
 
 
 async def test_another_workers_deactivation_ends_a_connection_that_never_reads(site, monkeypatch):

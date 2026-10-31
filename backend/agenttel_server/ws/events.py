@@ -23,28 +23,41 @@ _TOO_SLOW_REASON = "Not reading fast enough"
 # How long a client gets to answer a close. Then the connection is cut (close_socket).
 CLOSE_WAIT_SECONDS = 5.0
 # How long a send may wait on one client before it is given up on. A send only waits once the
-# client's kernel buffers and the 64 KiB the server holds are all full. A working client on a poor
-# link gets past that in a few seconds: a dropped wifi or a change of network stalls TCP for up to
-# about 7 (retries at 1, 2 and 4 seconds), and 48 KiB at 64 kbit/s takes 6. So this is above those.
-# It stays this short because a request publishing an event can wait this long, once for a client
-# that stalls. Being wrong is cheap: the client reconnects.
+# client's kernel buffers and the server's 64 KiB are full. A working client on a poor link gets past
+# that in a few seconds: a dropped wifi or a change of network stalls TCP for up to about 7 (retries
+# at 1, 2 and 4 seconds), and 48 KiB at 64 kbit/s takes 6. So this is above those. But those 48 KiB
+# aren't a limit: sends already waiting are all let go together and each writes without checking
+# again, so a burst can leave more than 10 seconds' worth for a slow link, and the next send then
+# drops a client that was working. That client reconnects, which is why this isn't longer. It stays
+# this short because a request publishing an event can wait this long.
 SEND_WAIT_SECONDS = 10.0
+
+
+def cut_after_close_wait(ws: WebSocket) -> bool:
+    """Abort this socket's transport ``CLOSE_WAIT_SECONDS`` from now, which is safe on one that has gone.
+
+    A transport's own close waits for its buffer to drain, so this is what ends a connection whose
+    client doesn't read, however it came to be closing: here, or by uvicorn's keepalive. False when
+    it can't be reached (ws/transport.py): nothing in this process can end the connection then.
+    """
+    transport = transport_of(ws)
+    if transport is None:
+        return False
+    asyncio.get_running_loop().call_later(CLOSE_WAIT_SECONDS, transport.abort)
+    return True
 
 
 async def close_socket(ws: WebSocket, code: int = WS_AUTH_FAILED, reason: str = _AUTH_FAILED_REASON) -> None:
     """Close a socket and end its connection, whatever its client does, in at most ``CLOSE_WAIT_SECONDS``.
 
-    A full buffer keeps the close frame from going out at all. Past the wait the transport is
-    aborted, which is safe on one that has gone. When it can't be reached (ws/transport.py) nothing
-    in this process can end the connection: it stays until the client goes.
+    A full buffer keeps the close frame from going out at all. When the transport can't be reached
+    the connection stays until the client goes.
     """
-    transport = transport_of(ws)
-    if transport is not None:
-        asyncio.get_running_loop().call_later(CLOSE_WAIT_SECONDS, transport.abort)
+    reachable = cut_after_close_wait(ws)
     try:
         await asyncio.wait_for(ws.close(code=code, reason=reason), CLOSE_WAIT_SECONDS)
     except TimeoutError:
-        if transport is None:
+        if not reachable:
             logger.warning("A WebSocket client isn't reading and its connection can't be reached: it stays until the client goes")
     except Exception:
         logger.debug("Closing a WebSocket failed", exc_info=True)
@@ -136,8 +149,9 @@ class EventBus:
 
         Clients are sent to at the same time, each for at most ``SEND_WAIT_SECONDS``, and one
         that doesn't take it in that time is forgotten and closed. So a stalled client costs its
-        publish that wait once and never again, and no other client waits for it. The callers
-        include request handlers: an unbounded send here held their answers until the client went.
+        publish that wait once and never again. No other client waits for this event, but a publisher's
+        next event can wait up to those 10 seconds, since this returns once every send has ended. The
+        callers include request handlers: an unbounded send here held their answers until the client went.
         """
         if not self._clients:
             return
