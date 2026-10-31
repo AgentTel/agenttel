@@ -20,11 +20,16 @@ import pytest
 from agenttel_server.api.digest import DigestSendBody
 from agenttel_server.data.storage import storage
 from agenttel_server.models.notification import NotificationChannel
-from agenttel_server.platform import channel_secrets
+from agenttel_server.platform import channel_secrets, destinations
 from agenttel_server.platform import notifications as notifications_module
-from agenttel_server.platform.channel_secrets import clean_sender, dns_name, is_plain_address, names_another_domain, tidy_address
+from agenttel_server.platform.channel_secrets import (
+    clean_sender,
+    dns_name,
+    is_plain_address,
+    names_another_domain,
+    tidy_address,
+)
 from agenttel_server.platform.destinations import DestinationRefusedError
-from agenttel_server.platform.destinations import _plain_host as check_destinations_host
 from tests.test_mail_addresses import _body, _own_mail_server, _sender_of, own_mail_server  # noqa: F401 - a fixture
 
 CORE = "/api/notifications/channels"
@@ -129,14 +134,14 @@ def test_fifty_recipients_with_long_domains_are_refused_in_no_time():
     """A digest's body can hold 16 MB, and each recipient was converted before its length was looked at."""
     started = perf_counter()
     with pytest.raises(ValueError, match="plain email address"):
-        DigestSendBody(recipients=[f"a@{'\ufdfa' * 100000}"] * 50)
+        DigestSendBody(recipients=["a@" + "\ufdfa" * 100000] * 50)
     assert perf_counter() - started < 0.5
 
 
 def test_a_long_host_is_refused_in_no_time():
     started = perf_counter()
     with pytest.raises(DestinationRefusedError):
-        check_destinations_host("\ufdfa" * 100000)
+        destinations._plain_host("\ufdfa" * 100000)
     assert perf_counter() - started < 0.5
 
 
