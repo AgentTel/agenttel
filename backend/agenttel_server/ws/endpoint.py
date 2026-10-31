@@ -6,7 +6,7 @@ visitors connect without a token and watch the install's own tenant.
 
 A socket opened with a token is checked again on every tick:
 
-    deactivated, in this process ──▶ closed at once with 4001 (EventBus.close_user)
+    deactivated, in this process ──▶ closed at once with 4001 (EventBus.close_user, on both routes)
     deactivated by another worker ─▶ closed with 4001 on the next tick
     the token has expired ─────────▶ closed with 4001 on the next tick
     the store can't answer ────────▶ left open until a tick it can: a database blip mustn't sign everyone out
@@ -161,6 +161,8 @@ async def ws_notifications(ws: WebSocket) -> None:
 
     await ws.accept()
     _notification_clients.add(ws)
+    if login.user_id is not None:
+        event_bus.watch(ws, login.user_id)
 
     try:
         await _hold_open(ws, login.tenant_id)
@@ -170,6 +172,7 @@ async def ws_notifications(ws: WebSocket) -> None:
         logger.debug("Notification WebSocket error", exc_info=True)
     finally:
         _notification_clients.discard(ws)
+        event_bus.unwatch(ws)
 
 
 async def broadcast_notification(payload: dict) -> None:

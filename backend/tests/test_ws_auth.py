@@ -16,6 +16,7 @@ from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
 from agenttel_server.main import app
 from agenttel_server.ws import endpoint
+from agenttel_server.ws import events as ws_events
 from agenttel_server.ws.endpoint import _verify_ws_token
 from agenttel_server.ws.events import event_bus
 
@@ -131,6 +132,96 @@ async def test_deactivating_someone_closes_their_open_socket_at_once(http):
     await event_bus.publish("probe", {"n": "after"}, tenant_id=tenant)
     assert socket.sent.empty()
     await socket.shut()
+
+
+class _StalledClient:
+    """A socket whose client never answers a close: ``close`` waits until the wait is called off."""
+
+    def __init__(self) -> None:
+        self.asked = asyncio.Event()
+        self.called_off = asyncio.Event()
+
+    async def close(self, code: int, reason: str) -> None:
+        self.asked.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            self.called_off.set()
+            raise
+
+
+class _PromptClient:
+    def __init__(self) -> None:
+        self.closed: list[int] = []
+
+    async def close(self, code: int, reason: str) -> None:
+        self.closed.append(code)
+
+
+async def test_deactivating_someone_doesnt_wait_on_a_client_that_never_answers(http):
+    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    user, _ = await _user(tenant)
+    admin = await _admin(tenant)
+    stalled = _StalledClient()
+    event_bus.connect(stalled, tenant_id=tenant, user_id=user.id)
+
+    answer = await asyncio.wait_for(http.post(f"/api/team/users/{user.id}/deactivate", headers=admin), 2)
+
+    assert answer.status_code == 200
+    await asyncio.wait_for(stalled.asked.wait(), 2)
+    await event_bus.publish("probe", {"n": "after"}, tenant_id=tenant)  # it's forgotten already: a send would raise
+    closing = list(event_bus._closing)
+    for task in closing:
+        task.cancel()
+    await asyncio.gather(*closing, return_exceptions=True)
+
+
+async def test_a_close_nobody_answers_is_given_up_on_and_holds_up_no_other_socket(monkeypatch):
+    monkeypatch.setattr(ws_events, "CLOSE_WAIT_SECONDS", 0.05)
+    stalled, prompt = _StalledClient(), _PromptClient()
+    event_bus.connect(stalled, tenant_id="t", user_id="the-user")
+    event_bus.connect(prompt, tenant_id="t", user_id="the-user")
+
+    closing = event_bus.close_user("the-user")
+
+    assert closing in event_bus._closing  # a reference to it is kept, or it can be collected part way
+    assert stalled not in event_bus._clients  # sent nothing more, from now
+    await asyncio.wait_for(closing, 2)
+    assert prompt.closed == [4001]
+    assert stalled.called_off.is_set()
+    assert closing not in event_bus._closing
+
+
+async def test_closing_a_user_with_no_socket_starts_nothing():
+    assert event_bus.close_user("nobody-at-all") is None
+
+
+async def test_deactivating_someone_closes_their_notification_socket_at_once(http):
+    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    user, token = await _user(tenant)
+    admin = await _admin(tenant)
+    socket = _Socket("/ws/notifications", token)
+    assert (await socket.open())["type"] == "websocket.accept"
+
+    assert (await http.post(f"/api/team/users/{user.id}/deactivate", headers=admin)).status_code == 200
+
+    assert (await socket.next_close())["code"] == 4001
+    await socket.shut()
+    assert user.id not in event_bus._users.values()
+
+
+async def test_a_notification_socket_gets_no_events_and_is_forgotten_when_it_goes(auth_on):
+    tenant = f"t-{uuid.uuid4().hex[:8]}"
+    user, token = await _user(tenant)
+    socket = _Socket("/ws/notifications", token)
+    assert (await socket.open())["type"] == "websocket.accept"
+    assert user.id in event_bus._users.values()
+
+    await event_bus.publish("probe", {"n": "x"}, tenant_id=tenant)
+
+    assert socket.sent.empty()
+    await socket.shut()
+    assert user.id not in event_bus._users.values()
 
 
 async def test_deactivating_someone_leaves_a_teammates_socket_open(http):

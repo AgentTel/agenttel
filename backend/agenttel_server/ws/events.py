@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from datetime import datetime, timezone
@@ -14,6 +15,9 @@ logger = logging.getLogger(__name__)
 
 # The close code that tells a client its login is no good, so it shouldn't reconnect with it.
 WS_AUTH_FAILED = 4001
+# How long a client gets to answer a close before it is given up on. The socket is forgotten
+# before that, and the tick or the server's own timeout ends what is left of it.
+CLOSE_WAIT_SECONDS = 5.0
 
 
 class EventBus:
@@ -25,7 +29,9 @@ class EventBus:
 
     def __init__(self) -> None:
         self._clients: dict[WebSocket, str] = {}  # ws -> tenant_id
-        self._users: dict[WebSocket, str] = {}  # ws -> the signed-in user it's for, when there is one
+        # ws -> the signed-in user it's for, when there is one. A socket that gets no events is here too.
+        self._users: dict[WebSocket, str] = {}
+        self._closing: set[asyncio.Task[None]] = set()  # the loop holds only a weak reference to a task
 
     def connect(self, ws: WebSocket, tenant_id: str = "default", user_id: str | None = None) -> None:
         self._clients[ws] = tenant_id
@@ -45,17 +51,38 @@ class EventBus:
         self._clients.pop(ws, None)
         self._users.pop(ws, None)
 
-    async def close_user(self, user_id: str) -> None:
+    def watch(self, ws: WebSocket, user_id: str) -> None:
+        """Have ``close_user`` close this socket too, though it gets no events (/ws/notifications)."""
+        self._users[ws] = user_id
+
+    def unwatch(self, ws: WebSocket) -> None:
+        self._users.pop(ws, None)
+
+    def close_user(self, user_id: str) -> asyncio.Task[None] | None:
         """Close this process's sockets for a user who can no longer sign in, and send them nothing more.
 
-        Another worker's sockets notice on their next tick (ws/endpoint.py).
+        This returns once they are forgotten: the closes run in a background task, each for at most
+        ``CLOSE_WAIT_SECONDS``, so the caller doesn't wait on the user's own client and one that
+        never answers holds up nobody. Another worker's sockets notice on their next tick (ws/endpoint.py).
         """
-        for ws in [ws for ws, user in self._users.items() if user == user_id]:
+        sockets = [ws for ws, user in self._users.items() if user == user_id]
+        if not sockets:
+            return None
+        for ws in sockets:
             self._forget(ws)
-            try:
-                await ws.close(code=WS_AUTH_FAILED, reason="Invalid or expired token")
-            except Exception:
-                logger.debug("Closing a user's WebSocket failed", exc_info=True)
+        task = asyncio.create_task(self._close_all(sockets))
+        self._closing.add(task)
+        task.add_done_callback(self._closing.discard)
+        return task
+
+    async def _close_all(self, sockets: list[WebSocket]) -> None:
+        await asyncio.gather(*(self._close_one(ws) for ws in sockets))
+
+    async def _close_one(self, ws: WebSocket) -> None:
+        try:
+            await asyncio.wait_for(ws.close(code=WS_AUTH_FAILED, reason="Invalid or expired token"), CLOSE_WAIT_SECONDS)
+        except Exception:
+            logger.debug("Closing a user's WebSocket failed", exc_info=True)
 
     @property
     def client_count(self) -> int:
