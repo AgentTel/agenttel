@@ -25,13 +25,18 @@ Sessions:
                   all on initialize, or any of the last two on notifications/initialized
                                      ──▶ a plain JSON-RPC server: tools/list decides
                   a refused login (401, 403) on either ──▶ a failed connection
-    a request ─▶ 404 or 400 to one that sent a session, or 400 to one sent without from a server
-                 that has given one ──▶ reopened once, then tried once more. A 400 was refused, so
-                 it didn't run: a server that means a bad request costs a new session and fails
-    a reopen ──▶ one at a time per server, and the calls that waited share what it came to
+    a request ─▶ a 404 to one that sent a session ──▶ reopened once, then tried once more
+                 a 400 whose own text says the session or initialization is the problem, to one that
+                 sent a session or from a server that has given one ──▶ the same
+                 any other 400 ──▶ a failed call. A server can run a tool and then answer 400, so
+                 it isn't sent again, and the session and the listing stay as they were
+                 tools/list runs nothing, so it gets the reopen and the retry on any such 400
+    a reopen ──▶ one at a time per server, and the calls that waited share what the server said
                  what is held stays until a new initialize has answered, so a failed reopen costs
                  those calls and says so in status and last_error, unless a failed rediscovery
                  already does. The next call tries again, and the next request that works clears it
+                 a caller's cancel or time limit says nothing about the server, so it changes none
+                 of that, and the next call waiting runs its own initialize
 
 How much it takes: an answer is read up to ``MAX_ANSWER_BYTES`` and the configured time, and
 beyond either it is a failed answer. Nothing compressed is asked for or opened. A server offers
@@ -58,6 +63,7 @@ import asyncio
 import itertools
 import json
 import logging
+import re
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Any, NamedTuple, Optional
@@ -105,6 +111,22 @@ _MAX_HEADER_VALUE = 512
 _REFUSED_LOGIN = (401, 403)
 # A connection that went away during an exchange: not one that was never made, or ran out of time.
 _DROPPED = (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError)
+# What a server says when it is the session or the handshake it refused: the MCP SDK's server and the
+# handlers its examples show, in full. The whole text has to be one of these, because a tool's own error
+# can mention a session, and a request sent again on the strength of that could run the tool twice.
+_SESSION_REFUSAL = re.compile(
+    r"(?:bad request:\s*)?(?:"
+    r"server not initialized"
+    r"|mcp-session-id header is required"
+    r"|no valid session(?: id)?(?: provided)?"
+    r"|missing session(?: id)?"
+    r"|invalid(?: or expired)? session(?: id)?"
+    r"|session not found"
+    r")\.?",
+    re.IGNORECASE,
+)
+# Such a sentence is short. Past this the answer isn't one, and the rest isn't read.
+_MAX_REFUSAL_BYTES = 4096
 # Each request of a session needs an id of its own.
 _request_ids = itertools.count(1)
 
@@ -115,6 +137,10 @@ class _BadAnswerError(ValueError):
 
 class _TooManyToolsError(ValueError):
     """A server offering more tools than ``MAX_TOOLS``."""
+
+
+class _SessionRefusedError(httpx.HTTPStatusError):
+    """A 400 whose own text says the session or initialization is the problem."""
 
 
 class _Session(NamedTuple):
@@ -213,6 +239,34 @@ async def _read_answer(response: httpx.Response, request_id: object) -> Any:
     return json.loads(b"".join([chunk async for chunk in _limited(response)]))
 
 
+def _error_texts(body: bytes) -> list[str]:
+    """Where a 400's body holds its error: a JSON-RPC error's message, one of the usual fields, or the whole of a plain text."""
+    try:
+        parsed = json.loads(body)
+    except (ValueError, RecursionError):
+        return [body.decode("utf-8", "replace").strip()]
+    if not isinstance(parsed, dict):
+        return []
+    error = parsed.get("error")
+    candidates = [error.get("message") if isinstance(error, dict) else error, parsed.get("message"), parsed.get("detail")]
+    return [text.strip() for text in candidates if isinstance(text, str)]
+
+
+async def _refuses_the_session(response: httpx.Response) -> bool:
+    """Whether this 400 says so itself. An answer that can't be read to its end here says nothing."""
+    if response.headers.get("content-encoding", "identity").lower() != "identity":
+        return False
+    body = b""
+    try:
+        async for chunk in response.aiter_bytes():
+            body += chunk
+            if len(body) > _MAX_REFUSAL_BYTES:
+                return False
+    except httpx.HTTPError:
+        return False
+    return any(_SESSION_REFUSAL.fullmatch(text) for text in _error_texts(body))
+
+
 async def _post(server: ExternalMcpServer, message: dict[str, Any], session: _Session) -> tuple[Any, httpx.Headers]:
     """One JSON-RPC message to a server, in this session: its parsed answer, or None for a notification, and the answer's headers.
 
@@ -229,6 +283,8 @@ async def _post(server: ExternalMcpServer, message: dict[str, Any], session: _Se
             await check_url(server.url, MCP_ALLOWLIST)
             client = delivery_client(timeout, MCP_ALLOWLIST)
         async with client, client.stream("POST", server.url, json=message, headers=_headers(server, session)) as response:
+            if response.status_code == 400 and await _refuses_the_session(response):
+                raise _SessionRefusedError("the session was refused", request=response.request, response=response)
             response.raise_for_status()
             if "id" not in message:
                 return None, response.headers
@@ -305,8 +361,10 @@ def _clear_failed_reopen(server: ExternalMcpServer) -> None:
 async def _reopen(server: ExternalMcpServer, sent: _Session) -> None:
     """A new session in place of the one this request sent, unless another call has already replaced it.
 
-    A call that waited here while a reopen failed shares that failure rather than asking again.
-    One that gets here later tries again: it is what lets a server that has come back recover.
+    A call that waited here while a reopen failed shares what the server said rather than asking again.
+    One that gets here later tries again: it is what lets a server that has come back recover. A
+    caller's cancel, which is how the tool's own time limit arrives, isn't the server's answer, so it
+    records nothing and the next call waiting asks for itself.
     """
     failure_before = server._failed_reopen
     async with server._session_lock:
@@ -316,26 +374,30 @@ async def _reopen(server: ExternalMcpServer, sent: _Session) -> None:
             raise server._failed_reopen
         try:
             session = await _initialize(server)
-        except (Exception, asyncio.CancelledError) as exc:  # the tool's own time limit arrives as a cancel
+        except Exception as exc:
             _say_reopen_failed(server)
-            # A cancel is that caller's own, so a call that waited gets what a time limit gives.
-            server._failed_reopen = exc if isinstance(exc, Exception) else asyncio.TimeoutError()
+            server._failed_reopen = exc
             logger.warning("External MCP server '%s': reopening its session: %s", server.name, failure_summary(exc))
             raise
         _hold(server, session)
         _clear_failed_reopen(server)
 
 
-def _session_is_gone(server: ExternalMcpServer, sent: _Session, status: int) -> bool:
+def _session_is_gone(server: ExternalMcpServer, sent: _Session, method: str, exc: httpx.HTTPStatusError) -> bool:
     """Whether this answer, to what this request sent, means the session has to be opened again.
 
-    A 400 can mean a bad request, but it means the request was refused, so trying once more runs
-    nothing twice. The MCP SDK's server answers 404 to an id it doesn't know, a transport it has
-    only just built answers 400, and so do the handlers its examples show.
+    The MCP SDK's server answers 404 to an id it doesn't know, and a transport it has only just built
+    answers 400 with "Server not initialized", as the handlers its examples show do with "No valid
+    session". Any other 400 says nothing about the session. It says nothing about whether a tool ran
+    either, since a server can do the work and then answer 400. So only a request that runs nothing,
+    tools/list, is sent again on one, and a tool's stays a failed call that leaves the session alone.
     """
-    if sent.id is not None:
-        return status in (400, 404)
-    return status == 400 and server._gave_a_session
+    status = exc.response.status_code
+    if status == 404:
+        return sent.id is not None
+    if status != 400 or (sent.id is None and not server._gave_a_session):
+        return False
+    return method == "tools/list" or isinstance(exc, _SessionRefusedError)
 
 
 async def _request(server: ExternalMcpServer, method: str, params: dict[str, Any] | None = None) -> Any:
@@ -347,7 +409,7 @@ async def _request(server: ExternalMcpServer, method: str, params: dict[str, Any
     try:
         answer = (await _post(server, message, sent))[0]
     except httpx.HTTPStatusError as exc:
-        if not _session_is_gone(server, sent, exc.response.status_code):
+        if not _session_is_gone(server, sent, method, exc):
             raise
         await _reopen(server, sent)
         answer = (await _post(server, {**message, "id": next(_request_ids)}, _held(server)))[0]

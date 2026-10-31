@@ -3,7 +3,9 @@
     registering ──▶ initialize ──▶ notifications/initialized ──▶ tools/list
                     a JSON-RPC or HTTP error, an unreadable answer or a dropped connection on it: a plain
                     server, so tools/list decides. A refused login stops there
-    an ended session ▶ a 404 or a 400: reopened once, one reopen at a time; one that fails keeps the old session and says so
+    an ended session ▶ a 404, or a 400 whose text says the session or initialization is the problem: reopened once,
+                    one reopen at a time; one that fails keeps the old session and says so. tools/list on any 400 too
+    any other 400 ──▶ a failed call, run once, with the session and the listing left as they were
     every request ──▶ Accept: application/json, text/event-stream; the session and version once there are any
     an answer ─────▶ JSON or SSE, up to a fixed size and time; beyond either it is a failed answer
     a tool ────────▶ one that can't be built is skipped; a short description gets the fallback text
@@ -47,6 +49,12 @@ PUBLIC = "93.184.216.34"
 URL = "http://mcp.example.com/mcp"
 TOOL = {"name": "lookup", "description": "Looks something up", "inputSchema": {"type": "object", "properties": {}}}
 ACCEPT = {"application/json", "text/event-stream"}
+NOT_INITIALIZED = "Bad Request: Server not initialized"
+
+
+def _refusal(message: str, status: int = 400) -> httpx.Response:
+    """An error as the MCP SDK's transport writes one."""
+    return httpx.Response(status, json={"jsonrpc": "2.0", "error": {"code": -32000, "message": message}, "id": None})
 
 
 class Far:
@@ -102,10 +110,12 @@ class Far:
                 None if gives_none else {"Mcp-Session-Id": f"session-{self.sessions}"},
             )
         session = request.headers.get("mcp-session-id")
-        if session is None or request.headers.get("mcp-protocol-version") != "2025-03-26":
+        if session is None:
+            return _refusal("Bad Request: Mcp-Session-Id header is required")
+        if request.headers.get("mcp-protocol-version") != "2025-03-26":
             return httpx.Response(400)
         if session in self.expired:
-            return httpx.Response(self.ended_session_answer)
+            return _refusal(NOT_INITIALIZED) if self.ended_session_answer == 400 else httpx.Response(self.ended_session_answer)
         if method == "notifications/initialized":
             assert "id" not in message
             return httpx.Response(202)
@@ -325,8 +335,9 @@ async def test_a_reopen_that_fails_costs_that_call_and_says_so_and_the_next_one_
     assert server.last_error is None
 
 
-async def test_a_reopen_cut_off_by_the_tools_time_limit_says_so(far, monkeypatch):
-    """The tool's own limit, set when it was built, can cancel a reopen before the request's limit raises anything."""
+async def test_a_reopen_cut_off_by_the_tools_time_limit_isnt_a_failed_reopen(far, monkeypatch):
+    """The tool's own limit, set when it was built, can cancel a reopen before the request's limit raises anything.
+    That limit is the caller's, so the listing and the failure the others would share stay as they were."""
     monkeypatch.setattr(settings, "mcp_external_timeout_seconds", 0.3)
     tenant = _tenant()
     server = await _connected(tenant)
@@ -342,7 +353,9 @@ async def test_a_reopen_cut_off_by_the_tools_time_limit_says_so(far, monkeypatch
     _route_to(monkeypatch, initialize_hangs)
 
     assert (await _call(tenant)).success is False
-    assert server.status == ExternalMcpServerStatus.ERROR
+    assert server.status == ExternalMcpServerStatus.CONNECTED
+    assert server.last_error is None
+    assert server._failed_reopen is None
     assert server.session_id == "session-1"
 
 
@@ -424,14 +437,184 @@ async def test_a_server_that_answers_400_to_a_session_it_forgot_gets_a_new_one(f
     assert far.methods().count("tools/call") == 2
 
 
-async def test_a_400_that_stays_is_one_reopen_and_one_retry_not_a_loop(far):
+async def test_a_session_refusal_that_stays_is_one_reopen_and_one_retry_not_a_loop(far):
     tenant = _tenant()
     server = await _connected(tenant)
-    far.stream_for["tools/call"] = httpx.Response(400)
+    far.stream_for["tools/call"] = _refusal(NOT_INITIALIZED)
 
     assert (await _call(tenant)).error.message == SERVER_ANSWERED_ERROR
     assert far.sessions == 2
     assert far.methods().count("tools/call") == 2
+    assert server.status == ExternalMcpServerStatus.CONNECTED
+
+
+@pytest.mark.parametrize("answer", [
+    lambda: _refusal(NOT_INITIALIZED),
+    lambda: _refusal("Bad Request: Mcp-Session-Id header is required"),
+    lambda: _refusal("Bad Request: No valid session ID provided"),
+    lambda: _refusal("No valid session"),
+    lambda: _refusal("Bad Request: Missing session ID"),
+    lambda: _refusal("Invalid or expired session ID"),
+    lambda: _refusal("Session not found"),
+    lambda: _refusal("server not initialized."),
+    lambda: httpx.Response(400, json={"error": "Server not initialized"}),
+    lambda: httpx.Response(400, json={"detail": "No valid session ID provided"}),
+    lambda: httpx.Response(400, json={"message": "Session not found"}),
+    lambda: httpx.Response(400, text="Bad Request: No valid session ID provided\n"),
+], ids=[
+    "sdk-not-initialized", "sdk-header-required", "sdk-example", "short", "missing", "invalid-or-expired", "not-found",
+    "case-and-stop", "error-as-text", "detail", "message", "plain-text",
+])
+async def test_a_400_that_says_the_session_is_the_problem_is_one_reopen_and_one_retry(far, monkeypatch, answer):
+    tenant = _tenant()
+    server = await _connected(tenant)
+    refused = []
+
+    def refuse_once(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["method"] == "tools/call" and not refused:
+            refused.append(True)
+            far.requests.append(request)
+            return answer()
+        return far.handle(request)
+
+    _route_to(monkeypatch, refuse_once)
+    result = await _call(tenant)
+
+    assert result.success is True, result.error
+    assert server.session_id == "session-2"
+    assert far.methods().count("initialize") == 2
+    assert far.methods().count("tools/call") == 2
+
+
+@pytest.mark.parametrize("answer", [
+    lambda: httpx.Response(400),
+    lambda: httpx.Response(400, json={"error": "card declined after capture"}),
+    lambda: _refusal("v must be a number"),
+    lambda: httpx.Response(400, text="Bad Request"),
+    lambda: httpx.Response(400, json={"error": "payment session expired"}),
+    lambda: httpx.Response(400, json={"error": "No valid session for card 42"}),
+    lambda: httpx.Response(400, json={"error": "server not initialized: the card vault"}),
+    lambda: httpx.Response(400, json={"error": {"message": "fine", "data": NOT_INITIALIZED}}),
+    lambda: httpx.Response(400, json={"note": NOT_INITIALIZED}),
+    lambda: httpx.Response(400, json=[NOT_INITIALIZED]),
+    lambda: httpx.Response(400, content=b"\xff\xfe not text"),
+    lambda: httpx.Response(400, text=NOT_INITIALIZED + " " * 100_000),
+    lambda: httpx.Response(400, stream=httpx.ByteStream(NOT_INITIALIZED.encode()), headers={"Content-Encoding": "gzip"}),
+], ids=[
+    "empty", "a-tools-words", "json-rpc-error", "bad-request", "its-own-session", "starts-the-same", "ends-differently",
+    "only-in-data", "another-field", "a-list", "not-text", "too-long", "compressed",
+])
+async def test_a_tool_answering_a_plain_400_runs_once_and_changes_nothing(far, answer):
+    """A server can run the tool and then answer 400, so a second try can run it twice."""
+    tenant = _tenant()
+    server = await _connected(tenant)
+    far.stream_for["tools/call"] = answer()
+
+    assert (await _call(tenant)).error.message == SERVER_ANSWERED_ERROR
+
+    assert far.methods().count("tools/call") == 1
+    assert far.methods().count("initialize") == 1
+    assert server.session_id == "session-1"
+    assert server.status == ExternalMcpServerStatus.CONNECTED
+    assert server.last_error is None
+
+
+async def test_a_400_body_that_keeps_coming_is_read_only_as_far_as_it_could_say_anything(far):
+    tenant = _tenant()
+    await _connected(tenant)
+    endless = _Endless()
+    far.stream_for["tools/call"] = httpx.Response(400, stream=endless)
+
+    assert (await _call(tenant)).error.message == SERVER_ANSWERED_ERROR
+    assert endless.sent <= 2 * len(endless.chunk)
+    assert far.methods().count("tools/call") == 1
+
+
+async def test_a_session_survives_another_callers_bad_request(far):
+    tenant = _tenant()
+    server = await _connected(tenant)
+    far.stream_for["tools/call"] = httpx.Response(400, json={"error": "v must be a number"})
+    assert (await _call(tenant)).success is False
+    del far.stream_for["tools/call"]
+
+    assert (await _call(tenant)).success is True
+
+    assert far.requests[-1].headers["mcp-session-id"] == "session-1"
+    assert server.session_id == "session-1"
+    assert far.sessions == 1
+
+
+async def test_a_plain_400_says_nothing_in_the_listing_though_a_new_initialize_would_fail(far):
+    """A server that holds one transport refuses a second initialize. A caller's bad request isn't an ended session."""
+    tenant = _tenant()
+    server = await _connected(tenant)
+    far.stream_for["tools/call"] = httpx.Response(400, json={"error": "v must be a number"})
+    far.on_initialize = _refusal("Invalid Request: Server already initialized")
+
+    assert (await _call(tenant)).success is False
+
+    assert far.methods().count("initialize") == 1
+    assert server.status == ExternalMcpServerStatus.CONNECTED
+    assert server.last_error is None
+
+
+async def test_a_plain_400_leaves_what_a_failed_reopen_said_standing(far):
+    """It shows nothing about the session either way: only a request that worked clears that."""
+    tenant = _tenant()
+    server = await _connected(tenant)
+    far.expired.add("session-1")
+    far.on_initialize = httpx.Response(503)
+    await _call(tenant)
+    said = server.last_error
+    assert server.status == ExternalMcpServerStatus.ERROR
+    far.stream_for["tools/call"] = httpx.Response(400, json={"error": "v must be a number"})
+
+    await _call(tenant)
+
+    assert server.status == ExternalMcpServerStatus.ERROR
+    assert server.last_error == said
+
+
+async def test_a_plain_400_to_a_request_sent_without_a_session_changes_nothing_either(far):
+    """A reopen's initialize gave none this once, and the tool answers 400. It runs once and the listing stays."""
+    tenant = _tenant()
+    server = await _connected(tenant)
+    far.expired.add("session-1")
+    far.sessionless_initializes = 1
+    await _call(tenant)
+    assert server.session_id is None
+    sessions = far.sessions
+    far.requests.clear()
+    far.stream_for["tools/call"] = httpx.Response(400, json={"error": "card declined after capture"})
+    far.on_initialize = httpx.Response(500)
+
+    assert (await _call(tenant)).error.message == SERVER_ANSWERED_ERROR
+
+    assert far.methods() == ["tools/call"]
+    assert far.sessions == sessions
+    assert server.status == ExternalMcpServerStatus.CONNECTED
+    assert server.last_error is None
+
+
+async def test_tools_list_runs_nothing_so_any_400_gets_a_reopen_and_a_retry(far, monkeypatch):
+    tenant = _tenant()
+    server = await _connected(tenant)
+    refused = []
+
+    def refuse_once(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["method"] == "tools/list" and not refused:
+            refused.append(True)
+            far.requests.append(request)
+            return httpx.Response(400, json={"error": "anything at all"})
+        return far.handle(request)
+
+    _route_to(monkeypatch, refuse_once)
+    far.requests.clear()
+
+    await external_agent_connector.rediscover("s", tenant)
+
+    assert far.methods().count("tools/list") == 2
+    assert server.session_id == "session-3"  # a rediscovery opens its own, and the 400 costs one more
     assert server.status == ExternalMcpServerStatus.CONNECTED
 
 
@@ -479,30 +662,77 @@ async def test_calls_waiting_on_a_reopen_that_fails_share_its_failure(far, monke
     assert far.methods().count("initialize") == 2
 
 
-async def test_a_call_waiting_on_a_reopen_cut_off_by_its_callers_limit_says_it_couldnt_reach_the_server(far, monkeypatch):
-    """A cancel is the caller's own: a call that was waiting isn't cancelled, it gets a failure it can read."""
-    tenant = _tenant()
+async def _a_reopen_cut_off_with_calls_waiting(far, monkeypatch, tenant: str, waiting: int) -> tuple[ExternalMcpServer, list, list[asyncio.Task]]:
+    """One call's initialize hangs and is cancelled, as its caller's own limit does, with others waiting on it."""
     server = await _connected(tenant)
     far.expired.add("session-1")
     initializes = []
     initializing, never = asyncio.Event(), asyncio.Event()
 
+    async def first_initialize_hangs(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["method"] == "initialize":
+            initializes.append(request)
+            if len(initializes) == 1:
+                initializing.set()
+                await never.wait()
+        return far.handle(request)
+
+    _route_to(monkeypatch, first_initialize_hangs)
+    args = {"name": "lookup", "arguments": {}}
+    first = asyncio.create_task(external_agent._request(server, "tools/call", args))
+    await initializing.wait()
+    calls = [asyncio.create_task(external_agent._request(server, "tools/call", args)) for _ in range(waiting)]
+    await asyncio.wait(calls, timeout=0.2)
+    first.cancel()
+    return server, initializes, calls
+
+
+async def test_a_call_waiting_on_a_reopen_cut_off_by_its_callers_limit_runs_its_own_initialize(far, monkeypatch):
+    """A cancel is the caller's own and says nothing about the server, which may be fine."""
+    server, initializes, calls = await _a_reopen_cut_off_with_calls_waiting(far, monkeypatch, _tenant(), 3)
+
+    answers = await asyncio.gather(*calls)
+
+    assert all("result" in answer for answer in answers)
+    assert len(initializes) == 2
+    assert server.session_id == "session-2"
+    assert server.status == ExternalMcpServerStatus.CONNECTED
+    assert server.last_error is None
+    assert server._failed_reopen is None
+
+
+async def test_after_a_cancel_the_next_call_asks_and_the_rest_share_what_the_server_said(far, monkeypatch):
+    far.on_initialize = None
+    server, initializes, calls = await _a_reopen_cut_off_with_calls_waiting(far, monkeypatch, _tenant(), 3)
+    far.on_initialize = httpx.Response(503)
+
+    results = await asyncio.gather(*calls, return_exceptions=True)
+
+    assert [type(r) for r in results] == [httpx.HTTPStatusError] * 3
+    assert len(initializes) == 2
+    assert server.status == ExternalMcpServerStatus.ERROR
+
+
+async def test_an_initialize_past_the_requests_own_limit_is_the_servers_and_is_shared(far, monkeypatch):
+    """Unlike a caller's limit, this says the server didn't answer."""
+    tenant = _tenant()
+    server = await _connected(tenant)
+    far.expired.add("session-1")
+    never = asyncio.Event()
+    initializes = []
+
     async def initialize_hangs(request: httpx.Request) -> httpx.Response:
         if json.loads(request.content)["method"] == "initialize":
             initializes.append(request)
-            initializing.set()
             await never.wait()
         return far.handle(request)
 
     _route_to(monkeypatch, initialize_hangs)
-    first = asyncio.create_task(external_agent._request(server, "tools/call", {"name": "lookup", "arguments": {}}))
-    await initializing.wait()
-    waiting = asyncio.create_task(external_agent._request(server, "tools/call", {"name": "lookup", "arguments": {}}))
-    await asyncio.wait([waiting], timeout=0.2)
-    first.cancel()
+    monkeypatch.setattr(settings, "mcp_external_timeout_seconds", 0.3)
 
-    with pytest.raises(asyncio.TimeoutError):
-        await waiting
+    results = await asyncio.gather(*(_call(tenant) for _ in range(3)))
+
+    assert [r.error.message for r in results] == [COULDNT_REACH] * 3
     assert len(initializes) == 1
     assert server.status == ExternalMcpServerStatus.ERROR
 

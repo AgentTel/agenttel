@@ -52,7 +52,7 @@ class ExternalMcpServer(BaseModel):
     _gave_a_session: bool = PrivateAttr(default=False)
     # One handshake at a time per server.
     _session_lock: asyncio.Lock = PrivateAttr(default_factory=asyncio.Lock)
-    # What the last reopen that failed raised, for the calls that were waiting on it.
+    # What the server last made a reopen raise, for the calls that were waiting on it. Never a caller's cancel.
     _failed_reopen: Exception | None = PrivateAttr(default=None)
 
     _trim_url = field_validator("url", mode="before")(_trimmed_url)
