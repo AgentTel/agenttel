@@ -251,6 +251,8 @@ async def _saved_urls() -> tuple[str, str]:
 @pytest.mark.parametrize(("provider", "stale_column", "setting"), [
     ("anthropic", "base_url", "llm_base_url"),
     ("openai", "anthropic_base_url", "llm_anthropic_base_url"),
+    ("gemini", "base_url", "llm_base_url"),  # it reads no URL, so neither column is its own
+    ("gemini", "anthropic_base_url", "llm_anthropic_base_url"),
 ])
 async def test_a_saved_url_for_the_other_provider_isnt_applied(provider, stale_column, setting, monkeypatch, caplog):
     """It can't be seen or cleared under this provider, and a fallback to the other would send the key there."""
@@ -275,9 +277,21 @@ async def test_the_next_save_drops_it_from_the_row():
     assert await _saved_urls() == ("", "https://gateway.example.com/a")
 
 
-async def test_a_fallback_uses_its_vendors_own_server_after_a_stale_row(key_and_model, monkeypatch):  # noqa: F811
+async def test_under_gemini_the_next_save_drops_both(monkeypatch):
     monkeypatch.setattr(settings, "llm_base_url", "")
-    await _row_with("anthropic", LEFT_OVER, "")
+    monkeypatch.setattr(settings, "llm_anthropic_base_url", "")
+    await _row_with("gemini", LEFT_OVER, "https://gateway.example.com/a")
+    assert await LLMSettingsStore().load_from_db(storage.db) is True
+
+    await LLMSettingsStore().save_to_db()
+
+    assert await _saved_urls() == ("", "")
+
+
+@pytest.mark.parametrize("provider", ["anthropic", "gemini"])
+async def test_a_fallback_uses_its_vendors_own_server_after_a_stale_row(key_and_model, monkeypatch, provider):  # noqa: F811
+    monkeypatch.setattr(settings, "llm_base_url", "")
+    await _row_with(provider, LEFT_OVER, "")
     assert await LLMSettingsStore().load_from_db(storage.db) is True
 
     assert str(OpenAIProvider()._client.base_url).startswith("https://api.openai.com")
@@ -293,10 +307,11 @@ async def test_a_row_with_only_its_own_url_says_nothing(monkeypatch, caplog):
     assert "another provider" not in caplog.text
 
 
-async def test_the_environments_url_for_the_other_provider_is_the_operators(monkeypatch):
+@pytest.mark.parametrize("provider", ["anthropic", "gemini"])
+async def test_the_environments_url_for_the_other_provider_is_the_operators(monkeypatch, provider):
     """An env setting is the operator's own: a saved row doesn't override it, and a save doesn't write it into the row."""
     monkeypatch.setattr(settings, "llm_base_url", "https://env-gateway.example.com/v1")
-    await _row_with("anthropic", LEFT_OVER, "")
+    await _row_with(provider, LEFT_OVER, "")
 
     assert await LLMSettingsStore().load_from_db(storage.db) is True
     assert settings.llm_base_url == "https://env-gateway.example.com/v1"
@@ -304,6 +319,24 @@ async def test_the_environments_url_for_the_other_provider_is_the_operators(monk
     await LLMSettingsStore().save_to_db()
     assert settings.llm_base_url == "https://env-gateway.example.com/v1"
     assert await _saved_urls() == ("", "")
+
+
+async def test_gemini_has_no_base_url_to_show_or_set(client, monkeypatch):
+    """Whatever the openai or anthropic setting holds, it isn't Gemini's."""
+    monkeypatch.setattr(settings, "llm_provider", "gemini")
+    monkeypatch.setattr(settings, "llm_api_key", "")
+    monkeypatch.setattr(settings, "llm_base_url", "https://env-gateway.example.com/v1")
+
+    data = (await client.get("/api/settings/llm")).json()["data"]
+    assert (data["base_url"], data["base_url_set"]) == ("", False)
+
+    answer = await client.put("/api/settings/llm", json={"base_url": "https://elsewhere.example.com"})
+    assert answer.status_code == 422
+    assert (answer.json()["error"]["code"], answer.json()["error"]["field"]) == ("invalid_base_url", "base_url")
+    assert settings.llm_base_url == "https://env-gateway.example.com/v1"
+
+    assert (await client.put("/api/settings/llm", json={"base_url": ""})).status_code == 200
+    assert settings.llm_base_url == "https://env-gateway.example.com/v1"
 
 
 async def test_a_stored_anthropic_url_survives_a_restart():

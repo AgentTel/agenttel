@@ -92,11 +92,13 @@ class LLMSettingsStore:
             settings.llm_model = model
             settings.llm_api_key = api_key
             settings.llm_fallback_provider = fallback_provider
-            # A saved base URL belongs only to the saved provider: the other's can't be seen or
-            # cleared under this one, and a fallback would send the key to it. What the environment
-            # set for the other stays: that is the operator's own.
+            # A saved base URL belongs only to the saved provider: another's can't be seen or
+            # cleared under this one, and a fallback would send the key to it. A provider that
+            # reads none has none of its own. What the environment set for another stays: that
+            # is the operator's own.
             own_setting = base_url_setting(provider)
-            setattr(settings, own_setting, saved_urls[own_setting])
+            if own_setting:
+                setattr(settings, own_setting, saved_urls[own_setting])
             if any(url for setting, url in saved_urls.items() if setting != own_setting):
                 logger.warning(
                     "A saved LLM base URL for another provider isn't used: a base URL belongs only to the saved "

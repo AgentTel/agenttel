@@ -36,7 +36,6 @@ from agenttel_server.auth.models import UserResponse
 from agenttel_server.config import settings
 from agenttel_server.llm.base import KNOWN_PROVIDERS, llm_configured, reset_provider
 from agenttel_server.platform.llm.base_url import (
-    READS_A_BASE_URL,
     base_url_setting,
     clean_base_url,
     provider_base_url,
@@ -72,7 +71,8 @@ class LLMConfig(BaseModel):
     provider: str
     model: str
     # The current provider's server; '' = its own. A gateway can take its key in
-    # the path or query, so only the platform admin reads it (_shown_base_url).
+    # the path or query, so only the platform admin reads it (_shown_base_url). A provider
+    # that reads none, such as gemini, has none.
     base_url: str | None
     base_url_set: bool
     api_key_set: bool  # never expose the actual key
@@ -118,8 +118,8 @@ def _key_would_leave_its_gateway(provider: str | None, base_url: str | None, api
     """
     return bool(
         provider is not None and provider != settings.llm_provider
-        and settings.llm_provider in READS_A_BASE_URL and provider_base_url(settings.llm_provider)
-        and not (base_url and provider in READS_A_BASE_URL)
+        and provider_base_url(settings.llm_provider)
+        and not (base_url and base_url_setting(provider))
         and settings.llm_api_key and api_key in (None, settings.llm_api_key)
     )
 
@@ -175,7 +175,8 @@ def _llm_config_data(user: UserResponse) -> dict:
     "that changes the provider and doesn't name one clears it, so a new key can't follow an old URL, and "
     "if a URL was in use it must name a new api_key too, or it is a 422 `invalid_llm_setting` that changes "
     "nothing and runs no connection test: that key was for that server. "
-    "A base_url that doesn't parse, has no host, "
+    "A base_url for a provider that reads none (gemini) is a 422 `invalid_base_url`, as is one "
+    "that doesn't parse, has no host, "
     "holds a user name or password or a fragment, has a query that gives a key twice, a port out of "
     "range, or a non-ASCII host, a space or a backslash in its host is a 422 `invalid_base_url`. A "
     "provider, model or fallback_provider over 200 characters or holding a control character, a "
@@ -218,6 +219,8 @@ async def update_llm_config(
         return _refused(
             "invalid_llm_setting", "api_key", "Changing the provider ends the base URL this key was for: give the new provider's API key",
         )
+    if base_url and not base_url_setting(provider if provider is not None else settings.llm_provider):
+        return _refused("invalid_base_url", "base_url", "this provider reads no base URL")
 
     # Track what changed so we can (a) decide whether to run the connection
     # test (only needed when provider/model/key changed) and (b) persist to

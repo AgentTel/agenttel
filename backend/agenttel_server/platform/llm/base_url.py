@@ -10,10 +10,10 @@ base URL as text, so a query in it would swallow that path: the query goes to th
 separately, as ``default_query``, and reaches the server on every call.
 
 A base URL is one provider's (``base_url_setting``): a provider reads only its own, at startup
-and when the provider changes. A saved one belongs only to the saved provider: ``load_from_db``
-leaves the other's alone and the next save drops it. One from the environment is the operator's
-own, and stays. The install has one key, so a fallback provider sends that key to the fallback's
-own URL, or to its vendor when it has none.
+and when the provider changes, and one that reads none, such as Gemini, has none. A saved one
+belongs only to the saved provider: ``load_from_db`` leaves the others alone and the next save
+drops them. One from the environment is the operator's own, and stays. The install has one key,
+so a fallback provider sends that key to the fallback's own URL, or to its vendor when it has none.
 """
 
 from __future__ import annotations
@@ -27,24 +27,24 @@ import httpx
 from agenttel_server.config import settings
 
 _ANTHROPIC_SDK_PATH = "/v1"  # the Anthropic SDK adds it to every call
-READS_A_BASE_URL = frozenset({"anthropic", "openai"})
-_BASE_URL_SETTINGS = ("llm_anthropic_base_url", "llm_base_url")
+_OWN_SETTING = {"anthropic": "llm_anthropic_base_url", "openai": "llm_base_url"}
 
 
-def base_url_setting(provider: str) -> str:
-    """The setting that holds ``provider``'s base URL. Only the two that read one have their own."""
-    return "llm_anthropic_base_url" if provider == "anthropic" else "llm_base_url"
+def base_url_setting(provider: str) -> str | None:
+    """The setting that holds ``provider``'s base URL, or None for one that reads none: it has no setting of its own."""
+    return _OWN_SETTING.get(provider)
 
 
 def provider_base_url(provider: str) -> str:
     """``provider``'s base URL, or ``""``: its own server."""
-    return getattr(settings, base_url_setting(provider))
+    own = base_url_setting(provider)
+    return getattr(settings, own) if own else ""
 
 
 def saved_base_urls(provider: str, by_setting: dict[str, str]) -> dict[str, str]:
-    """Each base URL setting as the row for ``provider`` holds it: the provider's own, and nothing in the other's."""
+    """Each base URL setting as the row for ``provider`` holds it: the provider's own, and nothing in any other."""
     own = base_url_setting(provider)
-    return {setting: by_setting[setting] if setting == own else "" for setting in _BASE_URL_SETTINGS}
+    return {setting: by_setting[setting] if setting == own else "" for setting in _OWN_SETTING.values()}
 
 
 def _authority(url: str) -> str:
