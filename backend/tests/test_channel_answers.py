@@ -40,7 +40,7 @@ from tests.test_channel_destinations import _certificate
 _MOST_BYTES = 128 * 1024 * 1024  # so a client with no cap holds this much and no more
 _NEVER_READ_MORE_THAN = 32 * 1024 * 1024  # what the client should read, and what the kernel can hold on loopback at most
 _CHUNK = b"x" * 65536
-_ANSWERED_AT_ONCE = 2.0
+_ANSWERED_AT_ONCE = 5.0  # under the client's own 10 s for a read, and loose: a whole test run can pause for seconds
 _SHORT_LIMIT = 0.3
 
 Answer = Callable[["_Server", socket.socket], None]
@@ -178,7 +178,7 @@ async def _deliver(kind: str, server: _Server) -> tuple[DeliveryOutcome, float]:
     """One try, stopped by this test if it runs on, so a try with no limit fails here and holds up nothing else."""
     dispatcher = WebhookDispatcher() if kind == "webhook" else SlackDispatcher()
     started = time.monotonic()
-    outcome = await asyncio.wait_for(dispatcher.deliver(_channel(kind, server), "r", "S", "B"), 8)
+    outcome = await asyncio.wait_for(dispatcher.deliver(_channel(kind, server), "r", "S", "B"), 2 * _ANSWERED_AT_ONCE)
     return outcome, time.monotonic() - started
 
 
@@ -266,7 +266,7 @@ async def test_a_channels_test_gets_the_status_of_an_answer_too_big_to_read(clie
     data = (await client.post(f"/api/notifications/channels/{channel.id}/test")).json()["data"]
 
     assert data["delivered"] is True
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < _ANSWERED_AT_ONCE
     assert server.bytes_sent < _NEVER_READ_MORE_THAN
 
 

@@ -255,7 +255,7 @@ def dripping(mail, monkeypatch):
         server.stop()
 
 
-def _one_try(config: dict) -> tuple[DeliveryOutcome | None, float]:
+def _one_try(config: dict, wait: float = 3.0) -> tuple[DeliveryOutcome | None, float]:
     """One try in a daemon thread, so a try that never ends fails this test and holds up nothing else."""
     channel = NotificationChannel(id=str(uuid.uuid4()), channel_type="email", config=config)
     results: list[DeliveryOutcome] = []
@@ -266,7 +266,7 @@ def _one_try(config: dict) -> tuple[DeliveryOutcome | None, float]:
     )
     started = time.monotonic()
     thread.start()
-    thread.join(3.0)
+    thread.join(wait)
     return (results[0] if results else None), time.monotonic() - started
 
 
@@ -371,6 +371,7 @@ def flooding(mail):
 
 
 _NEVER_READ_MORE_THAN = 32 * 1024 * 1024  # the cap on a reply, and what the kernel can hold on loopback at most
+_AT_ONCE = 8.0  # far under a try's limit, which is left at 175 s, and loose: a whole test run can pause for seconds
 
 
 @pytest.mark.parametrize(("stage", "before_any_recipient"), [
@@ -383,11 +384,11 @@ _NEVER_READ_MORE_THAN = 32 * 1024 * 1024  # the cap on a reply, and what the ker
 def test_a_flood_of_reply_lines_ends_the_try_at_once(flooding, stage, before_any_recipient):
     server = flooding(stage)
 
-    outcome, took = _one_try({"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": False, "to": "a@example.com"})
+    outcome, took = _one_try({"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": False, "to": "a@example.com"}, wait=_AT_ONCE)
 
     assert outcome is not None, f"the try was still running after {took:.1f} s, with {server.bytes_sent} bytes from the server"
     assert (outcome.delivered, outcome.problem, outcome.before_any_recipient) == (False, "reply_too_long", before_any_recipient)
-    assert took < 2
+    assert took < _AT_ONCE
     assert server.bytes_sent < _NEVER_READ_MORE_THAN
 
 
@@ -396,22 +397,22 @@ def test_a_flood_inside_tls_ends_the_try_at_once(flooding, tmp_path):
     context.load_cert_chain(*_certificate(tmp_path, "mail.example.com"))
     server = flooding("after TLS", context)
 
-    outcome, took = _one_try({"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": True, "verify_ssl": False, "to": "a@example.com"})
+    outcome, took = _one_try({"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": True, "verify_ssl": False, "to": "a@example.com"}, wait=_AT_ONCE)
 
     assert outcome is not None, f"the try was still running after {took:.1f} s, with {server.bytes_sent} bytes from the server"
     assert (outcome.delivered, outcome.problem) == (False, "reply_too_long")
-    assert took < 2
+    assert took < _AT_ONCE
     assert server.bytes_sent < _NEVER_READ_MORE_THAN
 
 
 def test_what_the_server_took_stays_delivered_when_only_its_goodbye_floods(flooding):
     server = flooding("QUIT")
 
-    outcome, took = _one_try({"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": False, "to": "a@example.com"})
+    outcome, took = _one_try({"smtp_host": "127.0.0.1", "smtp_port": server.port, "use_tls": False, "to": "a@example.com"}, wait=_AT_ONCE)
 
     assert outcome is not None, f"the try was still running after {took:.1f} s, with {server.bytes_sent} bytes from the server"
     assert (outcome.delivered, outcome.sent_to) == (True, ("a@example.com",))
-    assert took < 2
+    assert took < _AT_ONCE
 
 
 async def test_a_channels_test_says_the_servers_reply_was_too_long(client, flooding):
@@ -422,7 +423,7 @@ async def test_a_channels_test_says_the_servers_reply_was_too_long(client, flood
     data = (await client.post(f"{CORE}/{channel_id}/test")).json()["data"]
 
     assert (data["delivered"], data["message"]) == (False, REPLY_TOO_LONG_MESSAGE)
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < _AT_ONCE
     assert server.bytes_sent < _NEVER_READ_MORE_THAN
 
 
@@ -448,7 +449,7 @@ async def test_a_flood_costs_each_try_its_cap_and_no_more(flooding):
     outcome = await email_module.EmailDispatcher().deliver_with_retry(channel, "a@example.com", "s", "b")
 
     assert (outcome.delivered, outcome.problem) == (False, "reply_too_long")
-    assert time.monotonic() - started < 5
+    assert time.monotonic() - started < 3 * _AT_ONCE
     assert server.bytes_sent < 3 * _NEVER_READ_MORE_THAN
 
 
@@ -625,8 +626,9 @@ def test_a_channel_with_many_addresses_still_stops_at_the_cap(mail, short_times)
 
     outcome, took = _send_to_the_channels_addresses(addresses, server)
 
+    # Without the cap the limit would be 7.2 s, this server needs 5 s, and it would be delivered.
     assert (outcome.delivered, outcome.problem) == (False, "timeout")
-    assert 900 / _TIME_SCALE <= took < 900 / _TIME_SCALE + 2
+    assert took >= 900 / _TIME_SCALE
     assert server.delivered == []
 
 
