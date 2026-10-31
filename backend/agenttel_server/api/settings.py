@@ -36,6 +36,7 @@ from agenttel_server.auth.models import UserResponse
 from agenttel_server.config import settings
 from agenttel_server.llm.base import KNOWN_PROVIDERS, llm_configured, reset_provider
 from agenttel_server.platform.llm.base_url import (
+    READS_A_BASE_URL,
     base_url_setting,
     clean_base_url,
     provider_base_url,
@@ -109,6 +110,20 @@ async def get_llm_config(user: UserResponse = Depends(get_current_user)) -> dict
     return {"data": _llm_config_data(user), "error": None}
 
 
+def _key_would_leave_its_gateway(provider: str | None, base_url: str | None, api_key: str | None) -> bool:
+    """A change of provider that ends the URL in use and names no new key.
+
+    The key was chosen for that server, and with no URL for the new provider it would go to
+    the vendor, starting with the save's own connection test. A blank key isn't a key sent anywhere.
+    """
+    return bool(
+        provider is not None and provider != settings.llm_provider
+        and settings.llm_provider in READS_A_BASE_URL and provider_base_url(settings.llm_provider)
+        and not (base_url and provider in READS_A_BASE_URL)
+        and settings.llm_api_key and api_key in (None, settings.llm_api_key)
+    )
+
+
 def _refused(code: str, field: str, message: str) -> JSONResponse:
     return JSONResponse(status_code=422, content={
         "data": None,
@@ -157,7 +172,9 @@ def _llm_config_data(user: UserResponse) -> dict:
     "Update LLM provider, model, base URL, or API key. Changes take effect immediately. "
     "If the LLM killswitch was active and the new config passes a health check, "
     "the killswitch is automatically re-enabled. A base_url is the current provider's: a request "
-    "that changes the provider and doesn't name one clears it, so a new key can't follow an old URL. "
+    "that changes the provider and doesn't name one clears it, so a new key can't follow an old URL, and "
+    "if a URL was in use it must name a new api_key too, or it is a 422 `invalid_llm_setting` that changes "
+    "nothing and runs no connection test: that key was for that server. "
     "A base_url that doesn't parse, has no host, "
     "holds a user name or password or a fragment, has a query that gives a key twice, a port out of "
     "range, or a non-ASCII host, a space or a backslash in its host is a 422 `invalid_base_url`. A "
@@ -197,6 +214,10 @@ async def update_llm_config(
             base_url = clean_base_url(base_url)
         except ValueError as exc:
             return _refused("invalid_base_url", "base_url", str(exc))
+    if _key_would_leave_its_gateway(provider, base_url, api_key):
+        return _refused(
+            "invalid_llm_setting", "api_key", "Changing the provider ends the base URL this key was for: give the new provider's API key",
+        )
 
     # Track what changed so we can (a) decide whether to run the connection
     # test (only needed when provider/model/key changed) and (b) persist to
@@ -209,7 +230,8 @@ async def update_llm_config(
         settings.llm_provider = provider
         provider_changed = True
         # A URL was chosen for the key it had. A new provider's key follows it only if this
-        # request names it, and the old one mustn't wait for a fallback or a switch back.
+        # request names it, and the old one mustn't wait for a fallback or a switch back
+        # (load_from_db keeps the same rule for what a row holds).
         settings.llm_base_url = settings.llm_anthropic_base_url = ""
 
     if model is not None and model != settings.llm_model:

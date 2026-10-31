@@ -12,7 +12,11 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from agenttel_server.config import PLACEHOLDER_SECRETS, settings
 from agenttel_server.platform import secret_box
-from agenttel_server.platform.llm.base_url import provider_base_url
+from agenttel_server.platform.llm.base_url import (
+    base_url_setting,
+    provider_base_url,
+    saved_base_urls,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +58,7 @@ class LLMSettingsStore:
             )
             base_url = (row[5] or "") if len(row) > 5 else ""
             # Its own column: a base_url saved before anthropic read one was never chosen for its key.
-            anthropic_base_url = (row[6] or "") if len(row) > 6 else ""
+            saved_urls = {"llm_base_url": base_url, "llm_anthropic_base_url": (row[6] or "") if len(row) > 6 else ""}
 
             # The background-agents toggle applies even without an API key
             # configured (operators can pre-disable background agents before
@@ -88,8 +92,17 @@ class LLMSettingsStore:
             settings.llm_model = model
             settings.llm_api_key = api_key
             settings.llm_fallback_provider = fallback_provider
-            settings.llm_base_url = base_url
-            settings.llm_anthropic_base_url = anthropic_base_url
+            # A saved base URL belongs only to the saved provider: the other's can't be seen or
+            # cleared under this one, and a fallback would send the key to it. What the environment
+            # set for the other stays: that is the operator's own.
+            own_setting = base_url_setting(provider)
+            setattr(settings, own_setting, saved_urls[own_setting])
+            if any(url for setting, url in saved_urls.items() if setting != own_setting):
+                logger.warning(
+                    "A saved LLM base URL for another provider isn't used: a base URL belongs only to the saved "
+                    "provider (%s). The next save of the LLM settings removes it",
+                    provider,
+                )
             self._loaded = True
 
             logger.info(
@@ -114,6 +127,10 @@ class LLMSettingsStore:
         api_key_encrypted = ""
         if settings.llm_api_key:
             api_key_encrypted = self._encrypt(settings.llm_api_key)
+        urls = saved_base_urls(settings.llm_provider, {
+            "llm_base_url": settings.llm_base_url,
+            "llm_anthropic_base_url": settings.llm_anthropic_base_url,
+        })
 
         await storage.db.execute(
             """UPDATE llm_settings
@@ -132,8 +149,8 @@ class LLMSettingsStore:
                 api_key_encrypted,
                 settings.llm_fallback_provider,
                 settings.llm_background_agents_enabled,
-                settings.llm_base_url,
-                settings.llm_anthropic_base_url,
+                urls["llm_base_url"],
+                urls["llm_anthropic_base_url"],
             ),
         )
         await storage.db.commit()
