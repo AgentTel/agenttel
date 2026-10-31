@@ -57,9 +57,9 @@ SERVER_STOPPED_MESSAGE = "The server stopped before this finished sending"
 _TIMEOUTS_IN_A_ROW_TO_GIVE_UP = 2
 
 # A send from an agent's cycle (``NotificationService.send_later``). The bounds leave room in the mail pool for a Test and a digest.
-_SENDS_AT_ONCE = 8
-_SENDS_AT_ONCE_PER_TENANT = 2  # so it takes several tenants' servers stalling together to hold up anyone else's alerts
-_SENDS_WAITING_PER_TENANT = 20
+_SENDS_AT_ONCE = 12
+_SENDS_AT_ONCE_PER_CHANNEL_TYPE = 2  # for a tenant: a stalled mail server leaves its Slack alerts going, and it takes several tenants' servers stalling together to hold up anyone else's
+_SENDS_WAITING_PER_CHANNEL_TYPE = 500  # for a tenant: a shared outage raises a whole cycle's alerts at once, and an alert past this isn't raised again
 _SEND_LIMIT_SECONDS = 960.0  # one whole send, from when it starts: one try at its 900 s cap, and the pauses between tries
 _STOPPING_GRACE_SECONDS = 5.0
 
@@ -115,21 +115,22 @@ class _Message:
 class _BackgroundSends:
     """Runs sends off the caller's task: holds the only reference to each, and bounds how many run at once.
 
-    What can't start yet waits here, as what to run and the context to run it in. A slot that comes
-    free goes to the tenants waiting in turn, so one with a long list doesn't go first through all of it.
+    What can't start yet waits here, as what to run and the context to run it in, by tenant and
+    channel type. A slot that comes free goes to those waiting in turn, so one with a long list
+    doesn't go first through all of it.
     """
 
     def __init__(self) -> None:
         self._tasks: set[asyncio.Task[None]] = set()
-        self._running: Counter[str] = Counter()
-        self._waiting: dict[str, deque[_WaitingSend]] = {}
+        self._running: Counter[tuple[str, str]] = Counter()
+        self._waiting: dict[tuple[str, str], deque[_WaitingSend]] = {}
         self._idle: asyncio.Event | None = None
 
-    def add(self, send: _Work, not_sent: _Work) -> bool:
+    def add(self, channel_type: str, send: _Work, not_sent: _Work) -> bool:
         """Takes ``send``, to run in a copy of this context, and ``not_sent``, to run instead if the server stops first. False when it can't wait."""
-        tenant = get_tenant_id()
-        waiting = self._waiting.setdefault(tenant, deque())
-        if len(waiting) >= _SENDS_WAITING_PER_TENANT:
+        line = (get_tenant_id(), channel_type)
+        waiting = self._waiting.setdefault(line, deque())
+        if len(waiting) >= _SENDS_WAITING_PER_CHANNEL_TYPE:
             return False
         waiting.append(_WaitingSend(contextvars.copy_context(), send, not_sent))
         self._start_what_fits()
@@ -139,29 +140,29 @@ class _BackgroundSends:
         started = True
         while started:
             started = False
-            for tenant in list(self._waiting):
+            for line in list(self._waiting):
                 if len(self._tasks) >= _SENDS_AT_ONCE:
                     return
-                if self._running[tenant] >= _SENDS_AT_ONCE_PER_TENANT:
+                if self._running[line] >= _SENDS_AT_ONCE_PER_CHANNEL_TYPE:
                     continue
-                waiting = self._waiting.pop(tenant)
+                waiting = self._waiting.pop(line)
                 next_up = waiting.popleft()
                 if waiting:
-                    self._waiting[tenant] = waiting  # the back of the line
-                self._start(tenant, next_up.context, next_up.send)
+                    self._waiting[line] = waiting  # the back of the line
+                self._start(line, next_up.context, next_up.send)
                 started = True
 
-    def _start(self, tenant: str, context: contextvars.Context, work: _Work) -> None:
+    def _start(self, line: tuple[str, str], context: contextvars.Context, work: _Work) -> None:
         task = context.run(asyncio.create_task, work())  # in that copy: the scheduler has moved on to the next tenant
         self._tasks.add(task)
-        self._running[tenant] += 1
-        task.add_done_callback(lambda done: self._finished(done, tenant))
+        self._running[line] += 1
+        task.add_done_callback(lambda done: self._finished(done, line))
 
-    def _finished(self, task: asyncio.Task[None], tenant: str) -> None:
+    def _finished(self, task: asyncio.Task[None], line: tuple[str, str]) -> None:
         self._tasks.discard(task)
-        self._running[tenant] -= 1
-        if not self._running[tenant]:
-            del self._running[tenant]
+        self._running[line] -= 1
+        if not self._running[line]:
+            del self._running[line]
         if not task.cancelled() and task.exception() is not None:  # only the type: a mail error can quote a login
             logger.warning("A notification sent in the background failed: %s", type(task.exception()).__name__)
         self._start_what_fits()
@@ -179,9 +180,9 @@ class _BackgroundSends:
         waiting, self._waiting = self._waiting, {}
         for task in self._tasks:
             task.cancel()
-        for tenant, sends in waiting.items():
+        for line, sends in waiting.items():
             for one in sends:
-                self._start(tenant, one.context, one.not_sent)
+                self._start(line, one.context, one.not_sent)
         if self._tasks:
             await asyncio.wait(self._tasks, timeout=_STOPPING_GRACE_SECONDS)
 
@@ -326,7 +327,7 @@ class NotificationService:
         The scheduler runs every tenant's agents one at a time on one task, so a send awaited
         there holds all of them for as long as one tenant's server likes. This one runs in the
         background, held to ``_SEND_LIMIT_SECONDS``, and its record says what it did. With a
-        tenant's sends already at their limit it waits its turn, and past what can wait it isn't
+        tenant's sends of this type already at their limit it waits its turn, and past what can wait it isn't
         tried, which its record says too. In the app, or with no channel of the type, which ``send``
         delivers in the app, nothing leaves the backend and the record is the delivery, so that one
         is done by the time this returns, and can raise as ``send`` does.
@@ -335,8 +336,8 @@ class NotificationService:
         if channel_type == "in_app" or not any(ch.channel_type == channel_type and ch.enabled for ch in await storage.list_channels()):
             await self._send(message)
             return
-        if not self._background.add(partial(self._send_within_limit, message), partial(self._record_not_sent, message, SERVER_STOPPED_MESSAGE)):
-            logger.warning("Too many notifications are waiting for this tenant; not trying this one")
+        if not self._background.add(channel_type, partial(self._send_within_limit, message), partial(self._record_not_sent, message, SERVER_STOPPED_MESSAGE)):
+            logger.warning("Too many '%s' notifications are waiting for this tenant; not trying this one", channel_type)
             await self._record_not_sent(message, TOO_MANY_WAITING_MESSAGE)
 
     async def stop_background_sends(self, *, grace_seconds: float = _STOPPING_GRACE_SECONDS) -> None:

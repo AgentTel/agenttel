@@ -48,6 +48,12 @@ def hide_channel_config(channel: dict) -> dict:
     return hidden
 
 
+def hide_delivery_note(record: dict) -> dict:
+    """A notification record as a read-only demo shows it: a failure's ``note`` can
+    name a channel's host, so it is left out. Unchanged outside a demo."""
+    return {**record, "note": None} if settings.read_only_demo else record
+
+
 class ReadOnlyDemo:
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
