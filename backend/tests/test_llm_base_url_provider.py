@@ -3,7 +3,7 @@
     LLM_BASE_URL or the saved base_url ─────▶ the openai provider's, never anthropic's
     LLM_ANTHROPIC_BASE_URL or its column ───▶ the anthropic provider's
     a PUT that changes provider, no base_url ▶ neither is kept: a new key can't follow an old URL
-    the same with a URL in use and no new key ▶ a 422: the old key can't follow either
+    a PUT that moves the saved key, typing none ▶ a 422: where the key goes changes only when asked
     a saved row ────────────────────────────▶ only the saved provider's URL is applied; a save drops the other
 
 The server that would have received the key is real, on loopback.
@@ -72,7 +72,7 @@ async def test_switching_provider_and_naming_a_base_url_uses_that_one(client, no
     monkeypatch.setattr(settings, "llm_base_url", LEFT_OVER)
     monkeypatch.setattr(settings, "llm_api_key", "a-key")
 
-    answer = await client.put("/api/settings/llm", json={"provider": "anthropic", "base_url": "https://gateway.example.com/anthropic"})
+    answer = await client.put("/api/settings/llm", json={"provider": "anthropic", "base_url": "https://gateway.example.com/anthropic", "api_key": "a-key"})
 
     assert answer.status_code == 200, answer.text
     assert answer.json()["data"]["base_url"] == "https://gateway.example.com/anthropic"
@@ -102,19 +102,26 @@ def on_a_gateway(monkeypatch):
     monkeypatch.setattr(settings, "llm_api_key", "internal-gateway-key")
 
 
-@pytest.mark.parametrize("change", [
+OTHER_GATEWAY = "https://other-gateway.example.com/v1"
+MOVES_THE_KEY = [
     {"provider": "openai"},
     {"provider": "gemini"},
+    {"provider": " openai "},
     {"provider": "openai", "base_url": ""},
     {"provider": "openai", "base_url": "   "},
-    {"provider": "openai", "api_key": "internal-gateway-key"},
-    {"provider": " openai ", "api_key": " internal-gateway-key "},
-    {"provider": "gemini", "base_url": "https://elsewhere.example.com"},  # gemini reads no base URL: the key goes to Google
-], ids=repr)
-async def test_leaving_a_gateway_without_a_new_key_is_refused(client, on_a_gateway, no_call, monkeypatch, change):
-    """The key was chosen for the gateway: with the URL gone it would go to the new vendor, in the save's own test."""
-    gemini = AsyncMock()
-    monkeypatch.setattr(llm_base, "_create_provider", gemini)
+    {"provider": "openai", "base_url": OTHER_GATEWAY},
+    {"base_url": ""},
+    {"base_url": "   "},
+    {"base_url": OTHER_GATEWAY},
+    {"base_url": OTHER_GATEWAY, "model": "another-model"},
+]
+
+
+@pytest.mark.parametrize("change", MOVES_THE_KEY, ids=repr)
+async def test_moving_the_saved_key_without_typing_one_is_refused(client, on_a_gateway, no_call, monkeypatch, change):
+    """The key was chosen for where it goes now, and the save's own connection test would send it to the new place."""
+    create = AsyncMock()
+    monkeypatch.setattr(llm_base, "_create_provider", create)
     save = AsyncMock()
     monkeypatch.setattr(LLMSettingsStore, "save_to_db", save)
 
@@ -123,13 +130,42 @@ async def test_leaving_a_gateway_without_a_new_key_is_refused(client, on_a_gatew
     assert answer.status_code == 422, answer.text
     error = answer.json()["error"]
     assert (error["code"], error["field"]) == ("invalid_llm_setting", "api_key")
-    assert "new" in error["message"] and "key" in error["message"]
+    assert "where the saved API key goes" in error["message"] and "type the key" in error["message"]
     assert (settings.llm_provider, settings.llm_anthropic_base_url) == ("anthropic", GATEWAY)
     assert settings.llm_api_key == "internal-gateway-key"
-    gemini.assert_not_called()
+    create.assert_not_called()
     OpenAIProvider.complete.assert_not_called()
     AnthropicProvider.complete.assert_not_called()
     save.assert_not_called()
+
+
+async def test_two_requests_cant_get_past_it(client, on_a_gateway, no_call):
+    """Clearing the URL first used to send the key to the vendor at once, and then a change of provider was free."""
+    assert (await client.put("/api/settings/llm", json={"base_url": ""})).status_code == 422
+    assert (await client.put("/api/settings/llm", json={"provider": "openai"})).status_code == 422
+    AnthropicProvider.complete.assert_not_called()
+    OpenAIProvider.complete.assert_not_called()
+
+
+@pytest.mark.parametrize("change", [{"provider": "openai"}, {"provider": "gemini"}, {"base_url": OTHER_GATEWAY}], ids=repr)
+async def test_it_holds_with_no_url_in_use_too(client, no_call, monkeypatch, change):
+    """One rule: a key on a vendor's own server doesn't move to another server unasked either."""
+    monkeypatch.setattr(settings, "llm_provider", "anthropic")
+    monkeypatch.setattr(settings, "llm_anthropic_base_url", "")
+    monkeypatch.setattr(settings, "llm_api_key", "a-key")
+
+    answer = await client.put("/api/settings/llm", json=change)
+
+    assert answer.status_code == 422, answer.text
+    assert answer.json()["error"]["field"] == "api_key"
+    assert (settings.llm_provider, settings.llm_anthropic_base_url) == ("anthropic", "")
+
+
+async def test_it_holds_for_a_url_from_the_environment(client, on_a_gateway, no_call, monkeypatch):
+    monkeypatch.setitem(ENVIRONMENT_BASE_URLS, "llm_anthropic_base_url", GATEWAY)
+
+    assert (await client.put("/api/settings/llm", json={"base_url": ""})).status_code == 422
+    assert settings.llm_anthropic_base_url == GATEWAY
 
 
 async def test_a_refused_change_leaves_the_other_fields_too(client, on_a_gateway, no_call, monkeypatch):
@@ -142,43 +178,93 @@ async def test_a_refused_change_leaves_the_other_fields_too(client, on_a_gateway
     assert (settings.llm_model, settings.llm_fallback_provider, settings.llm_background_agents_enabled) == ("a-model", "", True)
 
 
-@pytest.mark.parametrize(("change", "key"), [
-    ({"provider": "openai", "api_key": "sk-new"}, "sk-new"),
-    ({"provider": "openai", "base_url": "https://other-gateway.example.com/v1"}, "internal-gateway-key"),  # named: the admin chose it
-    ({"provider": "openai", "api_key": ""}, ""),  # no key left to send
+@pytest.mark.parametrize(("change", "provider", "url", "key"), [
+    ({"provider": "openai", "api_key": "sk-new"}, "openai", "", "sk-new"),
+    ({"provider": "openai", "base_url": OTHER_GATEWAY, "api_key": "sk-new"}, "openai", "", "sk-new"),
+    ({"base_url": "", "api_key": "sk-new"}, "anthropic", "", "sk-new"),
+    ({"base_url": OTHER_GATEWAY, "api_key": "sk-new"}, "anthropic", OTHER_GATEWAY, "sk-new"),
+    # Typing it is the deliberate act, even when it is the key already saved.
+    ({"provider": "openai", "api_key": "internal-gateway-key"}, "openai", "", "internal-gateway-key"),
+    ({"provider": " openai ", "api_key": " internal-gateway-key "}, "openai", "", "internal-gateway-key"),
+    ({"base_url": "", "api_key": "internal-gateway-key"}, "anthropic", "", "internal-gateway-key"),
+    ({"provider": "openai", "api_key": ""}, "openai", "", ""),  # no key left to send
+    ({"base_url": "", "api_key": "  "}, "anthropic", "", ""),
 ], ids=repr)
-async def test_leaving_a_gateway_with_a_key_or_a_url_named_goes_ahead(client, on_a_gateway, no_call, change, key):
+async def test_typing_the_key_in_the_same_request_goes_ahead(client, on_a_gateway, no_call, change, provider, url, key):
     answer = await client.put("/api/settings/llm", json=change)
 
     assert answer.status_code == 200, answer.text
-    assert settings.llm_provider == "openai"
-    assert settings.llm_anthropic_base_url == ""
+    assert settings.llm_provider == provider
+    assert settings.llm_anthropic_base_url == url
     assert settings.llm_api_key == key
+    called = OpenAIProvider.complete.await_count + AnthropicProvider.complete.await_count
+    assert called == (1 if key else 0)  # the connection test goes where the key was typed for
 
 
-async def test_a_change_of_provider_with_no_url_in_use_goes_ahead(client, no_call, monkeypatch):
-    monkeypatch.setattr(settings, "llm_provider", "anthropic")
-    monkeypatch.setattr(settings, "llm_anthropic_base_url", "")
-    monkeypatch.setattr(settings, "llm_base_url", LEFT_OVER)  # openai's, and this key never went there
-    monkeypatch.setattr(settings, "llm_api_key", "a-key")
+@pytest.mark.parametrize("masked", ["abcdefgh...wxyz", "…wxyz", "***"], ids=repr)
+@pytest.mark.parametrize("change", [{"provider": "openai"}, {"base_url": ""}], ids=repr)
+async def test_a_masked_key_isnt_a_typed_key(client, on_a_gateway, no_call, change, masked):
+    answer = await client.put("/api/settings/llm", json={**change, "api_key": masked})
 
-    assert (await client.put("/api/settings/llm", json={"provider": "openai"})).status_code == 200
-    assert settings.llm_provider == "openai"
+    assert answer.status_code == 422
+    assert answer.json()["error"]["field"] == "api_key"
+    assert "masked" in answer.json()["error"]["message"]
+    assert (settings.llm_provider, settings.llm_anthropic_base_url, settings.llm_api_key) == ("anthropic", GATEWAY, "internal-gateway-key")
 
 
-async def test_a_change_with_no_key_set_goes_ahead(client, on_a_gateway, no_call, monkeypatch):
+@pytest.mark.parametrize("change", MOVES_THE_KEY, ids=repr)
+async def test_with_no_key_stored_there_is_nothing_to_protect(client, on_a_gateway, no_call, monkeypatch, change):
+    monkeypatch.setattr(settings, "llm_api_key", "")
+
+    assert (await client.put("/api/settings/llm", json=change)).status_code == 200
+
+
+@pytest.mark.parametrize("change", [
+    {"provider": "anthropic"},
+    {"base_url": GATEWAY},
+    {"base_url": f"  {GATEWAY}/ "},
+    {"provider": "anthropic", "base_url": GATEWAY},
+    {"model": "another-model"},
+    {"fallback_provider": "openai"},
+    {"background_agents_enabled": False},
+], ids=repr)
+async def test_what_doesnt_move_the_key_needs_no_key(client, on_a_gateway, no_call, change):
+    answer = await client.put("/api/settings/llm", json=change)
+
+    assert answer.status_code == 200, answer.text
+    assert (settings.llm_provider, settings.llm_anthropic_base_url) == ("anthropic", GATEWAY)
+
+
+@pytest.mark.parametrize("stored", ["https://gateway.example.com/anthropic/", "https://user:pw@gateway.example.com/anthropic"], ids=repr)
+async def test_sending_back_a_saved_url_as_it_is_shown_doesnt_move_the_key(client, on_a_gateway, no_call, monkeypatch, stored):
+    """An older value isn't written as a new one is, and what a screen shows goes to the same server."""
+    monkeypatch.setattr(settings, "llm_anthropic_base_url", stored)
+
+    assert (await client.put("/api/settings/llm", json={"base_url": GATEWAY})).status_code == 200
+
+
+async def test_a_url_for_a_provider_that_reads_none_says_so_first(client, on_a_gateway, no_call):
+    """Typing the key wouldn't help: gemini reads no base URL."""
+    answer = await client.put("/api/settings/llm", json={"provider": "gemini", "base_url": "https://elsewhere.example.com"})
+
+    assert answer.status_code == 422
+    assert (answer.json()["error"]["code"], answer.json()["error"]["field"]) == ("invalid_base_url", "base_url")
+    assert settings.llm_provider == "anthropic"
+
+
+async def test_a_change_of_provider_with_no_key_stored_needs_none(client, on_a_gateway, no_call, monkeypatch):
     monkeypatch.setattr(settings, "llm_api_key", "")
 
     assert (await client.put("/api/settings/llm", json={"provider": "openai"})).status_code == 200
     assert settings.llm_provider == "openai"
 
 
-async def test_leaving_gemini_with_a_url_it_never_read_goes_ahead(client, no_call, monkeypatch):
+async def test_leaving_gemini_clears_what_a_row_could_have_held(client, no_call, monkeypatch):
     monkeypatch.setattr(settings, "llm_provider", "gemini")
     monkeypatch.setattr(settings, "llm_base_url", LEFT_OVER)
     monkeypatch.setattr(settings, "llm_api_key", "a-key")
 
-    assert (await client.put("/api/settings/llm", json={"provider": "anthropic"})).status_code == 200
+    assert (await client.put("/api/settings/llm", json={"provider": "anthropic", "api_key": "sk-ant-new"})).status_code == 200
     assert settings.llm_base_url == ""
 
 
@@ -216,11 +302,11 @@ async def test_a_put_on_anthropic_saves_anthropics_url_and_clears_only_that(clie
     monkeypatch.setattr(settings, "llm_api_key", "a-key")
     monkeypatch.setattr(settings, "llm_base_url", LEFT_OVER)
 
-    await client.put("/api/settings/llm", json={"base_url": "https://gateway.example.com/a"})
+    await client.put("/api/settings/llm", json={"base_url": "https://gateway.example.com/a", "api_key": "a-key"})
     assert settings.llm_anthropic_base_url == "https://gateway.example.com/a"
     assert settings.llm_base_url == LEFT_OVER
 
-    await client.put("/api/settings/llm", json={"base_url": ""})
+    await client.put("/api/settings/llm", json={"base_url": "", "api_key": "a-key"})
     assert settings.llm_anthropic_base_url == ""
 
 

@@ -111,18 +111,29 @@ async def get_llm_config(user: UserResponse = Depends(get_current_user)) -> dict
     return {"data": _llm_config_data(user), "error": None}
 
 
-def _key_would_leave_its_gateway(provider: str | None, base_url: str | None, api_key: str | None) -> bool:
-    """A change of provider that ends the URL in use and names no new key.
+def _same_server(url: str, current: str) -> bool:
+    """Whether a cleaned ``url`` is ``current``. An older value wasn't cleaned, and a screen shows it without any login."""
+    if url == current:
+        return True
+    try:
+        return clean_base_url(without_userinfo(current) or "") == url
+    except ValueError:
+        return False
 
-    The key was chosen for that server, and with no URL for the new provider it would go to
-    the vendor, starting with the save's own connection test. A blank key isn't a key sent anywhere.
+
+def _moves_the_saved_key(provider: str | None, base_url: str | None, api_key: str | None) -> bool:
+    """A request that changes where the saved key goes and doesn't type a key.
+
+    The key was chosen for where it goes now: a change of provider or of the URL in use would
+    send it elsewhere, starting with the save's own connection test. A key typed in the same
+    request is the deliberate act, even one equal to the saved key, and a blank one unsets it,
+    so it goes nowhere. With no key stored there is nothing to protect.
     """
-    return bool(
-        provider is not None and provider != settings.llm_provider
-        and provider_base_url(settings.llm_provider)
-        and not (base_url and base_url_setting(provider))
-        and settings.llm_api_key and api_key in (None, settings.llm_api_key)
-    )
+    if not settings.llm_api_key or api_key is not None:
+        return False
+    if provider is not None and provider != settings.llm_provider:
+        return True
+    return base_url is not None and not _same_server(base_url, provider_base_url(settings.llm_provider))
 
 
 def _refused(code: str, field: str, message: str) -> JSONResponse:
@@ -174,9 +185,10 @@ def _llm_config_data(user: UserResponse) -> dict:
     "If the LLM killswitch was active and the new config passes a health check, "
     "the killswitch is automatically re-enabled. A base_url is the current provider's: a request "
     "that changes the provider and doesn't name one clears the saved one, so a new key can't follow it, "
-    "and what the environment set for another provider stays, as it would after a restart, and "
-    "if a URL was in use it must name a new api_key too, or it is a 422 `invalid_llm_setting` that changes "
-    "nothing and runs no connection test: that key was for that server. "
+    "and what the environment set for another provider stays, as it would after a restart. A request "
+    "that changes where the saved key goes, by clearing the URL in use, giving it a different value or "
+    "changing the provider, must type the key too, even the same key, or it is a 422 "
+    "`invalid_llm_setting` on `api_key` that changes nothing and runs no connection test. "
     "A base_url for a provider that reads none (gemini) is a 422 `invalid_base_url`, as is one "
     "that doesn't parse, has no host, "
     "holds a user name or password or a fragment, has a query that gives a key twice, a port out of "
@@ -217,12 +229,12 @@ async def update_llm_config(
             base_url = clean_base_url(base_url)
         except ValueError as exc:
             return _refused("invalid_base_url", "base_url", str(exc))
-    if _key_would_leave_its_gateway(provider, base_url, api_key):
-        return _refused(
-            "invalid_llm_setting", "api_key", "Changing the provider ends the base URL this key was for: give the new provider's API key",
-        )
     if base_url and not base_url_setting(provider if provider is not None else settings.llm_provider):
         return _refused("invalid_base_url", "base_url", "this provider reads no base URL")
+    if _moves_the_saved_key(provider, base_url, api_key):
+        return _refused(
+            "invalid_llm_setting", "api_key", "This changes where the saved API key goes: type the key in the same request",
+        )
 
     # Track what changed so we can (a) decide whether to run the connection
     # test (only needed when provider/model/key changed) and (b) persist to
