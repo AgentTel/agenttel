@@ -194,6 +194,10 @@ class RedisAgentMemory(AgentMemory):
     # ------------------------------------------------------------------
 
     async def set(self, key: str, value: object) -> None:
+        writes = self._dry_run_writes()
+        if writes is not None:
+            writes[key] = value
+            return
         tid = _current_tenant()
         async with self._lock_for(tid):
             self._store_for(tid)[key] = value
@@ -232,6 +236,8 @@ class RedisAgentMemory(AgentMemory):
     async def append_to_list(
         self, key: str, value: object, max_items: int = 100,
     ) -> None:
+        if self._append_in_dry_run(key, value, max_items):
+            return
         tid = _current_tenant()
         async with self._lock_for(tid):
             store = self._store_for(tid)

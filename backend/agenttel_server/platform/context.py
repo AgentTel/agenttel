@@ -6,7 +6,15 @@ methods, agent loops, and background tasks read it to scope data access.
 
 from __future__ import annotations
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
+
+# While a dry run is going: the agent memory it wrote, which goes no further than the run.
+# In the context, not on the agent: a real cycle of the same agent can run alongside it.
+_dry_run_writes: ContextVar[dict[tuple[str, str], dict[str, object]] | None] = ContextVar(
+    "dry_run_writes", default=None,
+)
 
 _tenant_id_var: ContextVar[str | None] = ContextVar("tenant_id", default=None)
 
@@ -30,3 +38,25 @@ def set_tenant_id(tenant_id: str) -> None:
 def clear_tenant_id() -> None:
     """Clear tenant_id (reset to None)."""
     _tenant_id_var.set(None)
+
+
+@contextmanager
+def dry_run() -> Iterator[None]:
+    """A dry run of whatever runs in this block: agents see what they'd decide and act on
+    nothing. Their memory writes stay in the run (AgentMemory), so no stamp holds back the next
+    real action and no count moves."""
+    token = _dry_run_writes.set({})
+    try:
+        yield
+    finally:
+        _dry_run_writes.reset(token)
+
+
+def in_dry_run() -> bool:
+    return _dry_run_writes.get() is not None
+
+
+def dry_run_writes(agent_id: str, tenant_id: str) -> dict[str, object] | None:
+    """The memory an agent wrote in this dry run, or None outside one."""
+    writes = _dry_run_writes.get()
+    return None if writes is None else writes.setdefault((agent_id, tenant_id), {})

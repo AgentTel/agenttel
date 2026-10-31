@@ -650,7 +650,8 @@ export const api = {
 // ─── Shared Agent Types ───
 
 export type AgentStatus = 'running' | 'stopped' | 'error' | 'idle'
-export type AgentPolicy = 'auto-approve' | 'require-approval' | 'disabled'
+/** record-only: the agent keeps running but only records what it would do (audit outcome skipped). */
+export type AgentPolicy = 'auto-approve' | 'require-approval' | 'record-only' | 'disabled'
 export type AgentSensitivity = 'low' | 'medium' | 'high'
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error'
 export type ActionPhase = 'observe' | 'reason' | 'decide' | 'act' | 'learn' | 'complete'
@@ -1058,7 +1059,8 @@ export interface ApprovalInfo {
 }
 
 export type AuditActorKind = 'agent' | 'person'
-export type AuditOutcome = 'executed' | 'denied' | 'pending' | 'failed'
+/** skipped: only recorded, because the agent's policy is record-only. */
+export type AuditOutcome = 'executed' | 'denied' | 'pending' | 'failed' | 'skipped'
 
 export interface AuditEntryInfo {
   id: string
@@ -1073,7 +1075,7 @@ export interface AuditEntryInfo {
   actor?: string
   /** The agent's display name ("SLO agent", "Error Budget agent"), or the person's username. */
   actor_label?: string
-  /** The action as a plain verb, e.g. "Raised a burn-rate alert". */
+  /** The action as a plain verb, e.g. "Raised a burn-rate alert"; "Would have …" when skipped. */
   action_label?: string
   outcome?: AuditOutcome
   /** More on the outcome, e.g. "Waiting for approval", "Rejected by sam". */
@@ -1873,14 +1875,16 @@ export interface AuditSummaryGroup {
   actor: string
   /** "SLO agent", "AgentTel", a username, "Someone". */
   actor_label: string
-  /** English and singular ("Proposed an SLO"): key sentences on action_types, not on this. */
+  /** English and singular ("Proposed an SLO"; "Would have proposed an SLO" for a group of skipped
+   *  rows, which never mixes with actions taken): key sentences on action_types, not on this. */
   action_label: string
   /** The action types merged under the label. */
   action_types: string[]
   routine: boolean
-  /** executed + failed + denied */
+  /** executed + failed + denied (never skipped) */
   count: number
-  outcomes: { executed: number; failed: number; denied: number }
+  /** skipped: actions an agent set to record-only only recorded (not in count). */
+  outcomes: { executed: number; failed: number; denied: number; skipped?: number }
   /** Requests created in the range, by their status now; asked = approved + rejected + waiting_now. */
   approvals: { asked: number; approved: number; rejected: number; waiting_now: number }
   /** Up to 5, most frequent first. */

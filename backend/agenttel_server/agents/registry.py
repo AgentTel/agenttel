@@ -69,6 +69,19 @@ class AgentRegistry:
         for agent in self._agents.values():
             agent.load_configs({tenant: config for (tenant, agent_id), config in saved.items() if agent_id == agent.id})
 
+    async def load_saved_settings(self) -> None:
+        """Put the current tenant's saved settings in its agents' copies: what a route shows
+        or decides is what the worker runs by. An api process doesn't run the scheduler's
+        reload, so without this its copies are whatever it last saved itself."""
+        from agenttel_server.data.storage import storage
+        from agenttel_server.platform.context import get_tenant_id
+
+        saved = await storage.list_agent_settings(get_tenant_id())
+        for agent in self._agents.values():
+            config = saved.get(agent.id)
+            if config is not None:
+                agent.config = config
+
     def unregister(self, agent_id: str) -> bool:
         """Remove an agent from the registry."""
         agent = self._agents.pop(agent_id, None)
