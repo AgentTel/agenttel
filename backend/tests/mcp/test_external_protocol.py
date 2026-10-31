@@ -1,7 +1,9 @@
 """What the connector says to an external MCP server, and what it takes from the answer.
 
     registering ──▶ initialize ──▶ notifications/initialized ──▶ tools/list
-                    a JSON-RPC error on initialize: a plain server, so tools/list decides
+                    a JSON-RPC or HTTP error, an unreadable answer or a dropped connection on it: a plain
+                    server, so tools/list decides. A refused login stops there
+    an ended session ▶ reopened once, one reopen at a time; a reopen that fails keeps the old session and says so
     every request ──▶ Accept: application/json, text/event-stream; the session and version once there are any
     an answer ─────▶ JSON or SSE, up to a fixed size and time; beyond either it is a failed answer
     a tool ────────▶ one that can't be built is skipped; a short description gets the fallback text
@@ -37,7 +39,7 @@ from agenttel_server.mcp.external_agent import (
     SERVER_ANSWERED_ERROR,
     external_agent_connector,
 )
-from agenttel_server.mcp.models import ExternalMcpServer
+from agenttel_server.mcp.models import ExternalMcpServer, ExternalMcpServerStatus
 from agenttel_server.mcp.startup import reconnect_external_mcp_servers
 from agenttel_server.models.capabilities import ToolCallContext
 
@@ -61,7 +63,7 @@ class Far:
         self.expired: set[str] = set()
         self.sse = False
         self.tool_answer: dict = {"content": [{"type": "text", "text": "\"ok\""}]}
-        self.on_initialize: httpx.Response | None = None
+        self.on_initialize: httpx.Response | Exception | None = None
         self.stream_for: dict[str, httpx.Response] = {}
 
     def methods(self) -> list[str]:
@@ -85,6 +87,8 @@ class Far:
         if method in self.stream_for:
             return self.stream_for[method]
         if method == "initialize":
+            if isinstance(self.on_initialize, Exception):
+                raise self.on_initialize
             if self.on_initialize is not None:
                 return self.on_initialize
             self.sessions += 1
@@ -109,13 +113,18 @@ class Far:
 class PlainFar:
     """A server that only knows tools/list and tools/call, as the platform's own did."""
 
-    def __init__(self, unknown_method_status: int = 200) -> None:
+    def __init__(self, unknown_method_status: int = 200, on_initialize: httpx.Response | Exception | None = None) -> None:
         self.methods: list[str] = []
         self.unknown_method_status = unknown_method_status
+        self.on_initialize = on_initialize
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         message = json.loads(request.content)
         self.methods.append(message["method"])
+        if message["method"] == "initialize" and isinstance(self.on_initialize, Exception):
+            raise self.on_initialize
+        if message["method"] == "initialize" and self.on_initialize is not None:
+            return self.on_initialize
         if message["method"] == "tools/list":
             result = {"tools": [TOOL]}
         elif message["method"] == "tools/call":
@@ -276,6 +285,166 @@ async def test_a_session_that_stays_expired_is_a_failure_not_a_loop(far):
     assert far.sessions == 2
 
 
+async def _connected(tenant: str) -> ExternalMcpServer:
+    server = _server(tenant)
+    await external_agent_connector.connect(server)
+    return server
+
+
+@pytest.mark.parametrize("failure", [
+    httpx.Response(503),
+    httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "error": {"code": -32000, "message": "busy"}}),
+    httpx.Response(200, text="not json"),
+    httpx.RemoteProtocolError("dropped"),
+    httpx.ConnectError("down"),
+], ids=["http-error", "json-rpc-error", "unreadable", "dropped", "down"])
+async def test_a_reopen_that_fails_costs_that_call_and_says_so_and_the_next_one_works(far, failure):
+    """The strict server this is about refuses anything without a session, so losing the old one lost every later call."""
+    tenant = _tenant()
+    server = await _connected(tenant)
+    far.expired.add("session-1")
+    far.on_initialize = failure
+
+    failed = await _call(tenant)
+
+    assert failed.success is False
+    assert server.session_id == "session-1"
+    assert server.status == ExternalMcpServerStatus.ERROR
+    assert server.last_error
+
+    far.on_initialize = None
+    worked = await _call(tenant)
+
+    assert worked.success is True, worked.error
+    assert server.session_id == "session-2"
+    assert server.status == ExternalMcpServerStatus.CONNECTED
+    assert server.last_error is None
+
+
+async def test_a_reopen_cut_off_by_the_tools_time_limit_says_so(far, monkeypatch):
+    """The tool's own limit, set when it was built, can cancel a reopen before the request's limit raises anything."""
+    monkeypatch.setattr(settings, "mcp_external_timeout_seconds", 0.3)
+    tenant = _tenant()
+    server = await _connected(tenant)
+    monkeypatch.setattr(settings, "mcp_external_timeout_seconds", 30)
+    far.expired.add("session-1")
+    never = asyncio.Event()
+
+    async def initialize_hangs(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["method"] == "initialize":
+            await never.wait()
+        return far.handle(request)
+
+    _route_to(monkeypatch, initialize_hangs)
+
+    assert (await _call(tenant)).success is False
+    assert server.status == ExternalMcpServerStatus.ERROR
+    assert server.session_id == "session-1"
+
+
+async def test_a_failed_rediscovery_keeps_a_session_that_still_works(far):
+    tenant = _tenant()
+    server = await _connected(tenant)
+    far.on_initialize = httpx.Response(503)
+
+    await external_agent_connector.rediscover("s", tenant)
+
+    assert server.session_id == "session-1"
+    assert (await _call(tenant)).success is True
+
+
+async def test_a_failed_rediscovery_of_an_ended_session_recovers_on_the_next_call(far):
+    tenant = _tenant()
+    server = await _connected(tenant)
+    far.expired.add("session-1")
+    far.on_initialize = httpx.Response(503)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await external_agent_connector.rediscover("s", tenant)
+
+    assert server.status == ExternalMcpServerStatus.ERROR
+    far.on_initialize = None
+    assert (await _call(tenant)).success is True
+    assert server.session_id == "session-2"
+    assert server.status == ExternalMcpServerStatus.CONNECTED
+
+
+async def test_a_server_that_gave_a_session_and_answers_400_without_one_gets_a_new_one(far):
+    tenant = _tenant()
+    server = await _connected(tenant)
+    server.session_id = None
+
+    result = await _call(tenant)
+
+    assert result.success is True, result.error
+    assert server.session_id == "session-2"
+
+
+async def test_a_400_from_a_server_that_never_gave_a_session_is_just_a_failure(monkeypatch, answers):
+    answers["mcp.example.com"] = [PUBLIC]
+    plain = PlainFar()
+    _route_to(monkeypatch, plain.handle)
+    tenant = _tenant()
+    await _connected(tenant)
+    plain.methods.clear()
+
+    def refuse_calls(request: httpx.Request) -> httpx.Response:
+        plain.methods.append(json.loads(request.content)["method"])
+        return httpx.Response(400)
+
+    _route_to(monkeypatch, refuse_calls)
+
+    assert (await _call(tenant)).error.message == SERVER_ANSWERED_ERROR
+    assert plain.methods == ["tools/call"]
+
+
+async def test_a_400_to_a_request_that_held_a_session_doesnt_reopen(far):
+    tenant = _tenant()
+    await _connected(tenant)
+    far.stream_for["tools/call"] = httpx.Response(400)
+
+    assert (await _call(tenant)).error.message == SERVER_ANSWERED_ERROR
+    assert far.sessions == 1
+
+
+async def test_concurrent_calls_on_an_ended_session_share_one_reopen(far):
+    tenant = _tenant()
+    server = await _connected(tenant)
+    far.expired.add("session-1")
+
+    results = await asyncio.gather(*(_call(tenant) for _ in range(8)))
+
+    assert [r.error for r in results if not r.success] == []
+    assert far.sessions == 2
+    assert far.methods().count("initialize") == 2
+    assert server.session_id == "session-2"
+
+
+async def test_a_call_answered_404_after_another_call_reopened_uses_the_new_session(far, monkeypatch):
+    """What it decides from is the session it sent: by the time this one's 404 arrives, the server holds a good one."""
+    tenant = _tenant()
+    server = await _connected(tenant)
+    far.expired.add("session-1")
+    first_is_out, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_404(request: httpx.Request) -> httpx.Response:
+        is_call = json.loads(request.content)["method"] == "tools/call"
+        if is_call and request.headers["mcp-session-id"] == "session-1" and not first_is_out.is_set():
+            first_is_out.set()
+            await release.wait()
+        return far.handle(request)
+
+    _route_to(monkeypatch, slow_404)
+    slow = asyncio.create_task(_call(tenant))
+    await first_is_out.wait()
+    assert (await _call(tenant)).success is True
+    assert server.session_id == "session-2"
+    release.set()
+
+    assert (await slow).success is True
+    assert far.sessions == 2
+
+
 async def test_a_plain_json_rpc_server_still_works(monkeypatch, answers):
     answers["mcp.example.com"] = [PUBLIC]
     plain = PlainFar()
@@ -304,6 +473,75 @@ async def test_a_plain_server_that_answers_initialize_with_an_http_error_still_w
     assert [t.name for t in tools] == ["lookup"]
     assert result.success is True, result.error
     assert plain.methods == ["initialize", "tools/list", "tools/call"]
+
+
+@pytest.mark.parametrize("answer", [
+    httpx.Response(200, text="unknown method", headers={"Content-Type": "text/plain"}),
+    httpx.Response(200),
+    httpx.Response(200, text="<html>hello</html>", headers={"Content-Type": "text/html"}),
+    httpx.Response(200, text="data: no answer here\n\n", headers={"Content-Type": "text/event-stream"}),
+    httpx.RemoteProtocolError("dropped"),
+    httpx.ReadError("reset"),
+], ids=["text", "empty", "html", "stream-without-the-answer", "dropped", "reset"])
+async def test_a_plain_server_that_cant_answer_initialize_still_works(monkeypatch, answers, answer):
+    """It worked before there was a handshake: an answer that isn't one, or a dropped connection, leaves tools/list to decide."""
+    answers["mcp.example.com"] = [PUBLIC]
+    plain = PlainFar(on_initialize=answer)
+    _route_to(monkeypatch, plain.handle)
+    tenant = _tenant()
+
+    tools = await external_agent_connector.connect(_server(tenant))
+    result = await _call(tenant)
+
+    assert [t.name for t in tools] == ["lookup"]
+    assert result.success is True, result.error
+    assert plain.methods == ["initialize", "tools/list", "tools/call"]
+
+
+async def test_a_server_that_is_down_is_still_a_failed_connection(monkeypatch, answers):
+    answers["mcp.example.com"] = [PUBLIC]
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("down")
+
+    _route_to(monkeypatch, down)
+
+    with pytest.raises(httpx.ConnectError):
+        await external_agent_connector.connect(_server(_tenant()))
+
+
+@pytest.mark.parametrize("status", [400, 404, 405, 500])
+async def test_an_http_error_on_the_notification_leaves_tools_list_to_decide(far, caplog, status):
+    far.stream_for["notifications/initialized"] = httpx.Response(status)
+    tenant = _tenant()
+
+    with caplog.at_level(logging.WARNING, logger=external_agent.__name__):
+        tools = await external_agent_connector.connect(_server(tenant))
+
+    assert [t.name for t in tools] == ["lookup"]
+    assert far.methods() == ["initialize", "notifications/initialized", "tools/list"]
+    assert str(status) in caplog.text
+
+
+async def test_a_connection_dropped_on_the_notification_leaves_tools_list_to_decide(far, monkeypatch):
+    def drops(request: httpx.Request) -> httpx.Response:
+        if json.loads(request.content)["method"] == "notifications/initialized":
+            raise httpx.RemoteProtocolError("dropped")
+        return far.handle(request)
+
+    _route_to(monkeypatch, drops)
+
+    assert [t.name for t in await external_agent_connector.connect(_server(_tenant()))] == ["lookup"]
+
+
+@pytest.mark.parametrize("status", [401, 403])
+async def test_a_refused_login_on_the_notification_is_a_failed_connection(far, status):
+    far.stream_for["notifications/initialized"] = httpx.Response(status)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await external_agent_connector.connect(_server(_tenant()))
+
+    assert far.methods() == ["initialize", "notifications/initialized"]
 
 
 @pytest.mark.parametrize("status", [401, 403])

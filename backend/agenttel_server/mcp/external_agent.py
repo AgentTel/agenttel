@@ -15,10 +15,21 @@ Flow:
 4. Proxy handler checks again and makes tools/call to external server on invocation
 
 What it speaks: MCP's Streamable HTTP as a client does for a request and its answer, in JSON or
-as a stream of events, with the session and protocol version the server gave. A session the
-server has ended (404) is reopened once. A server that answers initialize with a JSON-RPC or HTTP
-error, other than a refused login, is a plain JSON-RPC one: tools/list decides. It opens no stream
+as a stream of events, with the session and protocol version the server gave. It opens no stream
 of its own for what the server wants to send unasked, and it doesn't follow a tools/list cursor.
+
+Sessions:
+
+    connecting ─▶ initialize answers, with or without a session ──▶ that's what is held
+                  a JSON-RPC or HTTP error, an answer it can't read, a dropped connection,
+                  all on initialize, or any of the last two on notifications/initialized
+                                     ──▶ a plain JSON-RPC server: tools/list decides
+                  a refused login (401, 403) on either ──▶ a failed connection
+    a request ─▶ 404 to one that sent a session, or 400 to one sent without from a server that gave one
+                                     ──▶ reopened once, then tried once more
+    a reopen ──▶ one at a time per server, and a call that waited uses what the first one got
+                 what is held stays until a new initialize has answered, so a failed reopen costs
+                 that call, says so in status and last_error, and the next call tries again
 
 How much it takes: an answer is read up to ``MAX_ANSWER_BYTES`` and the configured time, and
 beyond either it is a failed answer. Nothing compressed is asked for or opened. A server offers
@@ -47,7 +58,7 @@ import json
 import logging
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
-from typing import Any, Optional
+from typing import Any, NamedTuple, Optional
 
 import httpx
 
@@ -74,6 +85,7 @@ logger = logging.getLogger(__name__)
 # The exception's own text can hold the URL, its token or an internal address: it goes to
 # the log, and the listing says this.
 _CONNECT_FAILED = "Couldn't connect to the server or read its tools"
+_REOPEN_FAILED = "The server's session ended and a new one couldn't be opened"
 SERVER_ANSWERED_ERROR = "The server answered with an error"
 COULDNT_REACH = "Couldn't reach the server"
 # AgentTool's limits on a description.
@@ -88,6 +100,9 @@ MAX_SERVERS_PER_TENANT = 50
 
 _PROTOCOL_VERSION = "2025-06-18"
 _MAX_HEADER_VALUE = 512
+_REFUSED_LOGIN = (401, 403)
+# A connection that went away during an exchange: not one that was never made, or ran out of time.
+_DROPPED = (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError)
 # Each request of a session needs an id of its own.
 _request_ids = itertools.count(1)
 
@@ -98,6 +113,22 @@ class _BadAnswerError(ValueError):
 
 class _TooManyToolsError(ValueError):
     """A server offering more tools than ``MAX_TOOLS``."""
+
+
+class _Session(NamedTuple):
+    """What a server gave at initialize, to send back on each request."""
+
+    id: str | None = None
+    protocol_version: str | None = None
+
+
+def _held(server: ExternalMcpServer) -> _Session:
+    return _Session(server.session_id, server.protocol_version)
+
+
+def _hold(server: ExternalMcpServer, session: _Session) -> None:
+    server.session_id, server.protocol_version = session
+    server._gave_a_session = session.id is not None
 
 
 def _agent_id(server_name: str) -> str:
@@ -119,7 +150,7 @@ def url_holds_login(url: str) -> bool:
         return False
 
 
-def _headers(server: ExternalMcpServer) -> dict[str, str]:
+def _headers(server: ExternalMcpServer, session: _Session) -> dict[str, str]:
     headers = {
         "Accept": "application/json, text/event-stream",
         "Accept-Encoding": "identity",
@@ -127,10 +158,10 @@ def _headers(server: ExternalMcpServer) -> dict[str, str]:
     }
     if server.auth_token:
         headers["Authorization"] = f"Bearer {server.auth_token}"
-    if server.session_id:
-        headers["Mcp-Session-Id"] = server.session_id
-    if server.protocol_version:
-        headers["MCP-Protocol-Version"] = server.protocol_version
+    if session.id:
+        headers["Mcp-Session-Id"] = session.id
+    if session.protocol_version:
+        headers["MCP-Protocol-Version"] = session.protocol_version
     return headers
 
 
@@ -180,8 +211,8 @@ async def _read_answer(response: httpx.Response, request_id: object) -> Any:
     return json.loads(b"".join([chunk async for chunk in _limited(response)]))
 
 
-async def _post(server: ExternalMcpServer, message: dict[str, Any]) -> tuple[Any, httpx.Headers]:
-    """One JSON-RPC message to a server: its parsed answer, or None for a notification, and the answer's headers.
+async def _post(server: ExternalMcpServer, message: dict[str, Any], session: _Session) -> tuple[Any, httpx.Headers]:
+    """One JSON-RPC message to a server, in this session: its parsed answer, or None for a notification, and the answer's headers.
 
     A tenant's server: the destination is checked, the connection pinned to a checked address.
     An operator's: neither. A redirect is an answer for both, and ``raise_for_status`` refuses it.
@@ -195,7 +226,7 @@ async def _post(server: ExternalMcpServer, message: dict[str, Any]) -> tuple[Any
         else:
             await check_url(server.url, MCP_ALLOWLIST)
             client = delivery_client(timeout, MCP_ALLOWLIST)
-        async with client, client.stream("POST", server.url, json=message, headers=_headers(server)) as response:
+        async with client, client.stream("POST", server.url, json=message, headers=_headers(server, session)) as response:
             response.raise_for_status()
             if "id" not in message:
                 return None, response.headers
@@ -211,46 +242,88 @@ def _header_value(value: object) -> str | None:
     return None
 
 
-async def _open_session(server: ExternalMcpServer) -> None:
-    """The handshake. A JSON-RPC or HTTP error means a plain JSON-RPC server, with no session to
-    open, so tools/list decides. A refused login is a refusal: it would refuse that too."""
-    server.session_id = None
-    server.protocol_version = None
-    try:
-        body, headers = await _post(server, {
-            "jsonrpc": "2.0",
-            "id": next(_request_ids),
-            "method": "initialize",
-            "params": {
-                "protocolVersion": _PROTOCOL_VERSION,
-                "capabilities": {},
-                "clientInfo": {"name": "agenttel", "version": __version__},
-            },
-        })
-    except httpx.HTTPStatusError as exc:
-        if exc.response.status_code in (401, 403):
-            raise
-        return
+async def _initialize(server: ExternalMcpServer) -> _Session:
+    """The handshake: the session the server gives, none if it gives none. Raises when initialize
+    doesn't answer with a result. What the server holds stays as it is, for the caller to replace."""
+    body, headers = await _post(server, {
+        "jsonrpc": "2.0",
+        "id": next(_request_ids),
+        "method": "initialize",
+        "params": {
+            "protocolVersion": _PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {"name": "agenttel", "version": __version__},
+        },
+    }, _Session())
     if not isinstance(body, dict) or body.get("error") is not None:
-        return
+        raise _BadAnswerError("initialize didn't answer with a result")
     result = body.get("result")
-    server.session_id = _header_value(headers.get("mcp-session-id"))
-    server.protocol_version = _header_value(result.get("protocolVersion")) if isinstance(result, dict) else None
-    await _post(server, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+    session = _Session(
+        _header_value(headers.get("mcp-session-id")),
+        _header_value(result.get("protocolVersion")) if isinstance(result, dict) else None,
+    )
+    try:
+        await _post(server, {"jsonrpc": "2.0", "method": "notifications/initialized"}, session)
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in _REFUSED_LOGIN:
+            raise
+        logger.warning("External MCP server '%s': notifications/initialized: %s", server.name, failure_summary(exc))
+    except _DROPPED as exc:
+        logger.warning("External MCP server '%s': notifications/initialized: %s", server.name, failure_summary(exc))
+    return session
+
+
+async def _open_session(server: ExternalMcpServer) -> None:
+    """The handshake when connecting. Anything that says a plain JSON-RPC server, with no session
+    to open, leaves tools/list to decide. A refused login is a refusal: it would refuse that too."""
+    async with server._session_lock:
+        try:
+            _hold(server, await _initialize(server))
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code in _REFUSED_LOGIN:
+                raise
+        except (ValueError, RecursionError, *_DROPPED) as exc:  # ValueError: an answer that isn't JSON, or too much of one
+            logger.info("External MCP server '%s': no session: %s", server.name, failure_summary(exc))
+
+
+async def _reopen(server: ExternalMcpServer, sent: _Session) -> None:
+    """A new session in place of the one this request sent, unless another call has already replaced it."""
+    async with server._session_lock:
+        if _held(server) != sent:
+            return
+        try:
+            session = await _initialize(server)
+        except (Exception, asyncio.CancelledError) as exc:  # the tool's own time limit arrives as a cancel
+            server.status = ExternalMcpServerStatus.ERROR
+            server.last_error = _REOPEN_FAILED
+            logger.warning("External MCP server '%s': reopening its session: %s", server.name, failure_summary(exc))
+            raise
+        _hold(server, session)
+        if server.status == ExternalMcpServerStatus.ERROR:
+            server.status = ExternalMcpServerStatus.CONNECTED
+            server.last_error = None
+
+
+def _session_is_gone(server: ExternalMcpServer, sent: _Session, status: int) -> bool:
+    """Whether this answer, to what this request sent, means the session has to be opened again."""
+    if status == 404:
+        return sent.id is not None
+    return status == 400 and sent.id is None and server._gave_a_session
 
 
 async def _request(server: ExternalMcpServer, method: str, params: dict[str, Any] | None = None) -> Any:
-    """One request in the server's session. A 404 on a session means it has ended: open one more and try once more."""
+    """One request in the server's session. One the server says has gone is opened again, and the request tried once more."""
     message: dict[str, Any] = {"jsonrpc": "2.0", "id": next(_request_ids), "method": method}
     if params is not None:
         message["params"] = params
+    sent = _held(server)
     try:
-        return (await _post(server, message))[0]
+        return (await _post(server, message, sent))[0]
     except httpx.HTTPStatusError as exc:
-        if exc.response.status_code != 404 or not server.session_id:
+        if not _session_is_gone(server, sent, exc.response.status_code):
             raise
-    await _open_session(server)
-    return (await _post(server, {**message, "id": next(_request_ids)}))[0]
+    await _reopen(server, sent)
+    return (await _post(server, {**message, "id": next(_request_ids)}, _held(server)))[0]
 
 
 def _description(schema: McpToolSchema) -> str:

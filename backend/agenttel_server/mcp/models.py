@@ -6,11 +6,12 @@ and discovery state. No business logic.
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, PrivateAttr, field_validator
 
 
 def _trimmed_url(url: object) -> object:
@@ -46,6 +47,11 @@ class ExternalMcpServer(BaseModel):
     last_error: str | None = Field(default=None)
     session_id: str | None = Field(default=None, description="The session the server gave at initialize, if any")
     protocol_version: str | None = Field(default=None, description="The version the server answered at initialize, if any")
+
+    # Whether the session it holds, or held, came from the server: a server that gave one wants one.
+    _gave_a_session: bool = PrivateAttr(default=False)
+    # One handshake at a time per server.
+    _session_lock: asyncio.Lock = PrivateAttr(default_factory=asyncio.Lock)
 
     _trim_url = field_validator("url", mode="before")(_trimmed_url)
 
