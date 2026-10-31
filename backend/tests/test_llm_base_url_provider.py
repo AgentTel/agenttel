@@ -243,6 +243,18 @@ async def test_sending_back_a_saved_url_as_it_is_shown_doesnt_move_the_key(clien
     assert (await client.put("/api/settings/llm", json={"base_url": GATEWAY})).status_code == 200
 
 
+@pytest.mark.parametrize("stored", ["not a url", "http://"], ids=repr)
+async def test_clearing_a_url_that_cant_be_read_still_moves_the_key(client, on_a_gateway, no_call, monkeypatch, stored):
+    """It is null on the screen, but the provider's client still gets it, and clearing it sends the key to the vendor."""
+    monkeypatch.setattr(settings, "llm_anthropic_base_url", stored)
+
+    answer = await client.put("/api/settings/llm", json={"base_url": ""})
+
+    assert answer.status_code == 422, answer.text
+    assert answer.json()["error"]["field"] == "api_key"
+    assert settings.llm_anthropic_base_url == stored
+
+
 async def test_a_url_for_a_provider_that_reads_none_says_so_first(client, on_a_gateway, no_call):
     """Typing the key wouldn't help: gemini reads no base URL."""
     answer = await client.put("/api/settings/llm", json={"provider": "gemini", "base_url": "https://elsewhere.example.com"})

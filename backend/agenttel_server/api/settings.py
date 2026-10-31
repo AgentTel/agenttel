@@ -115,8 +115,11 @@ def _same_server(url: str, current: str) -> bool:
     """Whether a cleaned ``url`` is ``current``. An older value wasn't cleaned, and a screen shows it without any login."""
     if url == current:
         return True
+    shown = without_userinfo(current)
+    if shown is None:  # it can't be read, but a provider's client still gets it
+        return False
     try:
-        return clean_base_url(without_userinfo(current) or "") == url
+        return clean_base_url(shown) == url
     except ValueError:
         return False
 
