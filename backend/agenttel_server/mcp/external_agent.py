@@ -26,17 +26,23 @@ Sessions:
                                      ──▶ a plain JSON-RPC server: tools/list decides
                   a refused login (401, 403) on either ──▶ a failed connection
     a request ─▶ a 404 to one that sent a session ──▶ reopened once, then tried once more
-                 a 400 whose own text says the session or initialization is the problem, to one that
-                 sent a session or from a server that has given one ──▶ the same
-                 any other 400 ──▶ a failed call. A server can run a tool and then answer 400, so
-                 it isn't sent again, and the session and the listing stay as they were
-                 tools/list runs nothing, so it gets the reopen and the retry on any such 400
+                 a 400, to one that sent a session or from a server that has given one:
+                   tools/list, which runs nothing ──▶ reopened once, then tried once more
+                   tools/call ──▶ a ping in the same session, which runs nothing. A server can run a tool
+                   and then answer 400, and a body's words can be a tool's own, so they aren't read
+                     answered, a JSON-RPC error included ──▶ the session is alive, so the 400 is the
+                     call's own: a failed call, not sent again, session and listing as they were
+                     refused with a 400 or 404 ──▶ the session has gone: reopened once, sent once more, logged
+                     failed, past its short limit, any other status ──▶ nobody knows: a failed call, not sent again
+                 what's left: a server that runs a tool, answers 400 and also refuses a ping in a live
+                 session runs it twice
     a reopen ──▶ one at a time per server, and the calls that waited share what the server said
                  what is held stays until a new initialize has answered, so a failed reopen costs
                  those calls and says so in status and last_error, unless a failed rediscovery
                  already does. The next call tries again, and the next request that works clears it
-                 a caller's cancel or time limit says nothing about the server, so it changes none
-                 of that, and the next call waiting runs its own initialize
+                 its own limit is a little under the tool's, so a server's silence arrives as that
+                 and is recorded the same way. A caller's cancel or its own time limit says nothing
+                 about the server, so it changes none of that, and the next call waiting runs its own initialize
 
 How much it takes: an answer is read up to ``MAX_ANSWER_BYTES`` and the configured time, and
 beyond either it is a failed answer. Nothing compressed is asked for or opened. A server offers
@@ -63,7 +69,6 @@ import asyncio
 import itertools
 import json
 import logging
-import re
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Any, NamedTuple, Optional
@@ -111,22 +116,12 @@ _MAX_HEADER_VALUE = 512
 _REFUSED_LOGIN = (401, 403)
 # A connection that went away during an exchange: not one that was never made, or ran out of time.
 _DROPPED = (httpx.RemoteProtocolError, httpx.ReadError, httpx.WriteError)
-# What a server says when it is the session or the handshake it refused: the MCP SDK's server and the
-# handlers its examples show, in full. The whole text has to be one of these, because a tool's own error
-# can mention a session, and a request sent again on the strength of that could run the tool twice.
-_SESSION_REFUSAL = re.compile(
-    r"(?:bad request:\s*)?(?:"
-    r"server not initialized"
-    r"|mcp-session-id header is required"
-    r"|no valid session(?: id)?(?: provided)?"
-    r"|missing session(?: id)?"
-    r"|invalid(?: or expired)? session(?: id)?"
-    r"|session not found"
-    r")\.?",
-    re.IGNORECASE,
-)
-# Such a sentence is short. Past this the answer isn't one, and the rest isn't read.
-_MAX_REFUSAL_BYTES = 4096
+# What a ping refused in these says: the session it was sent in has gone.
+_SESSION_GONE = (400, 404)
+# A ping's limit and a reopen's, as shares of the time limit a tool's call has. Together they leave room for
+# the 400 that led to them, so a server's silence arrives as that, before the caller's own limit ends the call.
+_PING_SHARE, _MAX_PING_SECONDS = 0.1, 2.0
+_REOPEN_SHARE = 0.85
 # Each request of a session needs an id of its own.
 _request_ids = itertools.count(1)
 
@@ -137,10 +132,6 @@ class _BadAnswerError(ValueError):
 
 class _TooManyToolsError(ValueError):
     """A server offering more tools than ``MAX_TOOLS``."""
-
-
-class _SessionRefusedError(httpx.HTTPStatusError):
-    """A 400 whose own text says the session or initialization is the problem."""
 
 
 class _Session(NamedTuple):
@@ -239,52 +230,26 @@ async def _read_answer(response: httpx.Response, request_id: object) -> Any:
     return json.loads(b"".join([chunk async for chunk in _limited(response)]))
 
 
-def _error_texts(body: bytes) -> list[str]:
-    """Where a 400's body holds its error: a JSON-RPC error's message, one of the usual fields, or the whole of a plain text."""
-    try:
-        parsed = json.loads(body)
-    except (ValueError, RecursionError):
-        return [body.decode("utf-8", "replace").strip()]
-    if not isinstance(parsed, dict):
-        return []
-    error = parsed.get("error")
-    candidates = [error.get("message") if isinstance(error, dict) else error, parsed.get("message"), parsed.get("detail")]
-    return [text.strip() for text in candidates if isinstance(text, str)]
-
-
-async def _refuses_the_session(response: httpx.Response) -> bool:
-    """Whether this 400 says so itself. An answer that can't be read to its end here says nothing."""
-    if response.headers.get("content-encoding", "identity").lower() != "identity":
-        return False
-    body = b""
-    try:
-        async for chunk in response.aiter_bytes():
-            body += chunk
-            if len(body) > _MAX_REFUSAL_BYTES:
-                return False
-    except httpx.HTTPError:
-        return False
-    return any(_SESSION_REFUSAL.fullmatch(text) for text in _error_texts(body))
+async def _client_for(server: ExternalMcpServer, timeout: float) -> httpx.AsyncClient:
+    """A tenant's server: the destination is checked, the connection pinned to a checked address.
+    An operator's: neither. A redirect is an answer for both."""
+    if server.operator_configured:
+        return httpx.AsyncClient(timeout=timeout, follow_redirects=False)
+    await check_url(server.url, MCP_ALLOWLIST)
+    return delivery_client(timeout, MCP_ALLOWLIST)
 
 
 async def _post(server: ExternalMcpServer, message: dict[str, Any], session: _Session) -> tuple[Any, httpx.Headers]:
     """One JSON-RPC message to a server, in this session: its parsed answer, or None for a notification, and the answer's headers.
 
-    A tenant's server: the destination is checked, the connection pinned to a checked address.
-    An operator's: neither. A redirect is an answer for both, and ``raise_for_status`` refuses it.
+    ``raise_for_status`` refuses a redirect, and an error's body isn't read.
     ``asyncio.TimeoutError`` past the time limit, which a server sending steadily never trips on httpx's own.
     """
     timeout = settings.mcp_external_timeout_seconds
 
     async def exchange() -> tuple[Any, httpx.Headers]:
-        if server.operator_configured:
-            client = httpx.AsyncClient(timeout=timeout, follow_redirects=False)
-        else:
-            await check_url(server.url, MCP_ALLOWLIST)
-            client = delivery_client(timeout, MCP_ALLOWLIST)
+        client = await _client_for(server, timeout)
         async with client, client.stream("POST", server.url, json=message, headers=_headers(server, session)) as response:
-            if response.status_code == 400 and await _refuses_the_session(response):
-                raise _SessionRefusedError("the session was refused", request=response.request, response=response)
             response.raise_for_status()
             if "id" not in message:
                 return None, response.headers
@@ -362,9 +327,10 @@ async def _reopen(server: ExternalMcpServer, sent: _Session) -> None:
     """A new session in place of the one this request sent, unless another call has already replaced it.
 
     A call that waited here while a reopen failed shares what the server said rather than asking again.
-    One that gets here later tries again: it is what lets a server that has come back recover. A
-    caller's cancel, which is how the tool's own time limit arrives, isn't the server's answer, so it
-    records nothing and the next call waiting asks for itself.
+    One that gets here later tries again: it is what lets a server that has come back recover. The
+    handshake's limit is a little under the tool's, so a server that doesn't answer it fails here like
+    one that refuses. A caller's cancel, which is how the tool's own time limit arrives, isn't the
+    server's answer, so it records nothing and the next call waiting asks for itself.
     """
     failure_before = server._failed_reopen
     async with server._session_lock:
@@ -373,7 +339,7 @@ async def _reopen(server: ExternalMcpServer, sent: _Session) -> None:
         if server._failed_reopen is not failure_before:
             raise server._failed_reopen
         try:
-            session = await _initialize(server)
+            session = await asyncio.wait_for(_initialize(server), settings.mcp_external_timeout_seconds * _REOPEN_SHARE)
         except Exception as exc:
             _say_reopen_failed(server)
             server._failed_reopen = exc
@@ -383,21 +349,49 @@ async def _reopen(server: ExternalMcpServer, sent: _Session) -> None:
         _clear_failed_reopen(server)
 
 
-def _session_is_gone(server: ExternalMcpServer, sent: _Session, method: str, exc: httpx.HTTPStatusError) -> bool:
+async def _refuses_a_ping(server: ExternalMcpServer, session: _Session) -> bool:
+    """Whether a ping in this session is refused with a 400 or 404. A ping runs nothing, whatever becomes of it.
+
+    Only the status counts, so no body is read and none can stall this. A ping that fails or runs out
+    of its short limit is False, like any other status: nobody knows, so nothing should be sent again.
+    """
+    limit = min(_MAX_PING_SECONDS, settings.mcp_external_timeout_seconds * _PING_SHARE)
+    ping = {"jsonrpc": "2.0", "id": next(_request_ids), "method": "ping"}
+
+    async def status() -> int:
+        client = await _client_for(server, limit)
+        async with client, client.stream("POST", server.url, json=ping, headers=_headers(server, session)) as response:
+            return response.status_code
+
+    try:
+        return await asyncio.wait_for(status(), limit) in _SESSION_GONE
+    except Exception as exc:
+        logger.warning("External MCP server '%s': a ping after a 400: %s", server.name, failure_summary(exc))
+        return False
+
+
+async def _session_is_gone(server: ExternalMcpServer, sent: _Session, method: str, exc: httpx.HTTPStatusError) -> bool:
     """Whether this answer, to what this request sent, means the session has to be opened again.
 
-    The MCP SDK's server answers 404 to an id it doesn't know, and a transport it has only just built
-    answers 400 with "Server not initialized", as the handlers its examples show do with "No valid
-    session". Any other 400 says nothing about the session. It says nothing about whether a tool ran
-    either, since a server can do the work and then answer 400. So only a request that runs nothing,
-    tools/list, is sent again on one, and a tool's stays a failed call that leaves the session alone.
+    The MCP SDK's server answers 404 to an id it doesn't know. A 400 says nothing about the session
+    by itself, and nothing about whether a tool ran, since a server can do the work and then answer
+    400. So only a request that runs nothing, tools/list, is sent again on one alone, and a tool's
+    asks with a ping (``_refuses_a_ping``), in the session it went out in.
     """
     status = exc.response.status_code
     if status == 404:
         return sent.id is not None
     if status != 400 or (sent.id is None and not server._gave_a_session):
         return False
-    return method == "tools/list" or isinstance(exc, _SessionRefusedError)
+    if method == "tools/list":
+        return True
+    if not await _refuses_a_ping(server, sent):
+        return False
+    logger.warning(
+        "External MCP server '%s': a tool call answered 400 and its session refused a ping, so a new session is opened and the call sent again",
+        server.name,
+    )
+    return True
 
 
 async def _request(server: ExternalMcpServer, method: str, params: dict[str, Any] | None = None) -> Any:
@@ -409,7 +403,7 @@ async def _request(server: ExternalMcpServer, method: str, params: dict[str, Any
     try:
         answer = (await _post(server, message, sent))[0]
     except httpx.HTTPStatusError as exc:
-        if not _session_is_gone(server, sent, method, exc):
+        if not await _session_is_gone(server, sent, method, exc):
             raise
         await _reopen(server, sent)
         answer = (await _post(server, {**message, "id": next(_request_ids)}, _held(server)))[0]
