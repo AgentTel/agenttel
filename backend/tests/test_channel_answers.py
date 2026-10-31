@@ -2,8 +2,9 @@
 
 Each of these URLs is a tenant's to name, and all a delivery needs of the answer is its status.
 
-    a body of any size, compressed or not ──▶ never read: the status is the answer, at once
-    a body sent a byte at a time ───────────▶ the same
+    a body of any size, compressed or not ──▶ 64 KiB at most is read and thrown away: the status is the answer
+    a body sent a byte at a time ───────────▶ the same, for 2 s at most
+    a receiver still writing a short answer ▶ isn't cut for it
     headers too long to be headers ─────────▶ refused by the HTTP layer, at its 100 KiB
     headers or a status sent a byte at a time ▶ the overall limit ends it, and it is a timeout
     "still working" answers without end ────▶ the same
@@ -208,6 +209,87 @@ async def test_a_refusal_with_a_body_of_any_size_is_still_that_refusal(serve, ki
     assert (outcome.delivered, outcome.status_code, outcome.problem) == (False, 503, "http")
     assert took < _ANSWERED_AT_ONCE
     assert server.bytes_sent < _NEVER_READ_MORE_THAN
+
+
+class _AcknowledgesFirst:
+    """Answers 200 at once, keeps writing while it works, and notes whether it got to the end. A handler that stops on a disconnect stops here."""
+
+    def __init__(self, steps: int, every: float) -> None:
+        self.steps, self.every = steps, every
+        self.ended = threading.Event()
+        self.how = ""
+
+    def __call__(self, server: _Server, conn: socket.socket) -> None:
+        try:
+            conn.sendall(b"HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\n\r\n")
+            for _ in range(self.steps):
+                time.sleep(self.every)
+                conn.sendall(b"9\r\nworking..\r\n")
+            conn.sendall(b"0\r\n\r\n")
+            self.how = "finished"
+        except OSError:
+            self.how = "cut"
+        finally:
+            self.ended.set()
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+async def test_a_receiver_that_answers_first_isnt_cut_for_a_short_answer(serve, kind):
+    receiver = _AcknowledgesFirst(steps=5, every=0.1)
+
+    outcome, _ = await _deliver(kind, serve(receiver))
+
+    assert await asyncio.to_thread(receiver.ended.wait, 5)
+    assert (outcome.delivered, outcome.status_code) == (True, 200)
+    assert receiver.how == "finished"
+
+
+@pytest.mark.parametrize("kind", _KINDS)
+async def test_an_answer_that_goes_on_is_closed_after_its_time_with_its_status_kept(serve, monkeypatch, kind):
+    monkeypatch.setattr(destinations, "_DISCARD_SECONDS", 0.3)
+    receiver = _AcknowledgesFirst(steps=200, every=0.05)
+
+    outcome, took = await _deliver(kind, serve(receiver))
+
+    assert (outcome.delivered, outcome.status_code) == (True, 200)
+    assert 0.3 <= took < _ANSWERED_AT_ONCE
+    assert await asyncio.to_thread(receiver.ended.wait, 5)
+    assert receiver.how == "cut"
+
+
+async def test_an_answer_stops_being_read_at_its_bytes(serve):
+    """All a body costs is what fits under the limit: nothing past it is asked for."""
+    asked_for = 0
+
+    class _Endless(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            nonlocal asked_for
+            while True:
+                asked_for += 1
+                yield b"x" * 16384
+
+    transport = destinations._StatusOnlyTransport(httpx.MockTransport(lambda request: httpx.Response(200, stream=_Endless())))
+    answer = await transport.handle_async_request(httpx.Request("POST", "http://127.0.0.1:9/hook"))
+
+    assert answer.status_code == 200
+    assert asked_for == 4  # 64 KiB
+    assert (destinations._DISCARD_BYTES, destinations._DISCARD_SECONDS) == (64 * 1024, 2.0)
+    await transport.aclose()
+
+
+@pytest.mark.parametrize("failure", [httpx.ReadError("gone"), httpx.RemoteProtocolError("cut short")], ids=["read", "protocol"])
+async def test_a_body_that_breaks_off_doesnt_change_the_status(serve, failure):
+    class _Breaks(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield b"some"
+            raise failure
+
+    transport = destinations._StatusOnlyTransport(httpx.MockTransport(lambda request: httpx.Response(500, stream=_Breaks())))
+
+    answer = await transport.handle_async_request(httpx.Request("POST", "http://127.0.0.1:9/hook"))
+
+    assert answer.status_code == 500
+    await transport.aclose()
 
 
 @pytest.mark.parametrize("kind", _KINDS)
