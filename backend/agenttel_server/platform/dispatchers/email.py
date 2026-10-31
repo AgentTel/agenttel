@@ -35,6 +35,10 @@ an overall limit (``_TryLimit``), which grows with the addresses it has to name 
 whatever the server sends. It is above what a working server can take, up to its cap
 (``_try_limit_seconds``). ``frontend/nginx.conf`` counts on it for a digest, which names one.
 
+Where a try runs: on its own threads (``_TRY_POOL``), since one can block for minutes and the default
+executor runs every to_thread in the app. A thread can't be cancelled, so cancelling ``deliver`` shuts
+the connection instead (``_TryLimit.shut``), which ends what the thread is blocked on.
+
 How much a try holds: smtplib keeps every line of a reply until the last one, and every refusal's
 reply until the send ends. So one reply stops at ``_MAX_REPLY_BYTES``, where the connection is shut
 and the try ends with its own sentence, and of a refusal only the code and ``_KEPT_REPLY_BYTES`` are
@@ -47,11 +51,13 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import contextvars
 import logging
 import smtplib
 import socket
 import ssl
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from email.errors import MessageError
 from email.mime.text import MIMEText
@@ -104,6 +110,7 @@ _MIN_CONNECT_SECONDS = 0.1  # however little is left, a connection gets a try
 _DEFAULT_SENDER = "agenttel@localhost"
 _MAX_REPLY_BYTES = 64 * 1024  # one reply: far above any real answer to EHLO, which is the longest a mail server gives
 _KEPT_REPLY_BYTES = 200  # of a recipient's refusal: only its code and whether it came are ever read
+_TRY_POOL = ThreadPoolExecutor(max_workers=16, thread_name_prefix="mail-try")
 
 
 class _ReplyTooLongError(Exception):
@@ -116,25 +123,31 @@ def _try_limit_seconds(addresses: int) -> float:
 
 
 class _TryLimit:
-    """One try's overall limit: when it passes, the connection is shut, so whatever is blocked on it fails and the try ends."""
+    """One try's overall limit: when it passes, or ``shut`` is called, the connection is shut, so whatever is blocked on it fails and the try ends."""
 
-    def __init__(self, started: float, seconds: float) -> None:
-        self._ends_at = started + seconds
+    def __init__(self) -> None:
+        self._ends_at = 0.0
         self._connection: socket.socket | None = None
         self._timer: threading.Timer | None = None
         self.passed = False
 
+    def count_from(self, started: float, seconds: float) -> None:
+        self._ends_at = started + seconds
+
     def watch(self, connection: socket.socket) -> None:
         """Starts the timer. A duplicate still reaches the connection after STARTTLS has detached the socket it was opened on."""
         self._connection = connection.dup()
-        self._timer = threading.Timer(max(self._ends_at - monotonic(), 0), self._shut)
+        self._timer = threading.Timer(max(self._ends_at - monotonic(), 0), self.shut)
         self._timer.daemon = True
         self._timer.start()
+        if self.passed:  # shut while this was connecting
+            self.shut()
 
-    def _shut(self) -> None:
+    def shut(self) -> None:
         self.passed = True
-        with contextlib.suppress(OSError):  # it may have gone already
-            self._connection.shutdown(socket.SHUT_RDWR)  # type: ignore[union-attr]  # the timer starts after it is set
+        if self._connection is not None:
+            with contextlib.suppress(OSError):  # it may have gone already
+                self._connection.shutdown(socket.SHUT_RDWR)
 
     def end(self) -> None:
         if self._timer is not None:
@@ -394,8 +407,15 @@ class EmailDispatcher(BaseDispatcher):
         subject: str,
         body: str,
     ) -> DeliveryOutcome:
-        # to_thread, which carries the context across: _mail_server reads the tenant there.
-        return await asyncio.to_thread(self._send_sync, channel, recipient, subject, body)
+        limit = _TryLimit()
+        carry_context = contextvars.copy_context().run  # _mail_server reads the tenant there, and an executor doesn't carry it
+        try:
+            return await asyncio.get_running_loop().run_in_executor(
+                _TRY_POOL, carry_context, self._send_sync, channel, recipient, subject, body, limit,
+            )
+        except asyncio.CancelledError:
+            limit.shut()
+            raise
 
     def _send_sync(
         self,
@@ -403,6 +423,7 @@ class EmailDispatcher(BaseDispatcher):
         recipient: str,
         subject: str,
         body: str,
+        limit: _TryLimit | None = None,
     ) -> DeliveryOutcome:
         started = monotonic()  # a try's limit counts from here, so the lookups count
         try:
@@ -431,7 +452,8 @@ class EmailDispatcher(BaseDispatcher):
             return DeliveryOutcome(delivered=False, problem="bad_message")
 
         config = mail.config
-        limit = _TryLimit(started, _try_limit_seconds(len(to_addresses)))
+        limit = limit or _TryLimit()
+        limit.count_from(started, _try_limit_seconds(len(to_addresses)))
         reached_recipients = False
         refused_addresses: dict[str, Any] | None = None  # what sendmail returned: it took the message for everyone else
         try:

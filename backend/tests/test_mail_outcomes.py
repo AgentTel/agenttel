@@ -692,8 +692,10 @@ def test_a_server_refusing_a_whole_list_at_length_leaves_the_try_holding_little(
 def test_what_a_refusal_keeps_of_a_reply_is_its_code_and_a_short_excerpt(mail):
     server = _RefusesEveryone()
     kept: dict = {}
+    limit = email_module._TryLimit()
+    limit.count_from(time.monotonic(), 5.0)
     try:
-        with email_module.PinnedSMTP("127.0.0.1", server.port, ["127.0.0.1"], 5.0, email_module._TryLimit(time.monotonic(), 5.0)) as smtp:
+        with email_module.PinnedSMTP("127.0.0.1", server.port, ["127.0.0.1"], 5.0, limit) as smtp:
             smtp.ehlo()
             smtp.mail("a@example.com")
             kept["reply"] = smtp.rcpt("b@example.com")
