@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import logging
 import os
 import socket
 import time
@@ -401,6 +402,27 @@ async def test_a_handler_that_ends_any_other_way_cuts_its_connection_too(monkeyp
     await handler(Socket())
 
     await asyncio.wait_for(aborted.wait(), MARGIN)
+
+
+@pytest.mark.parametrize("handler", [endpoint.ws_events, endpoint.ws_notifications], ids=["events", "notifications"])
+async def test_a_handler_that_ends_with_no_transport_to_reach_says_so(monkeypatch, caplog, handler):
+    """Under another ASGI server or uvicorn's trace logging: nothing here can end that connection, and the log is the only place to say it."""
+
+    class Socket:
+        scope: dict[str, Any] = {}
+        query_params: dict[str, str] = {}
+
+        async def accept(self) -> None:
+            pass
+
+        async def receive_text(self) -> str:
+            raise RuntimeError("something the handler doesn't expect")
+
+    monkeypatch.setattr(settings, "auth_enabled", False)
+    with caplog.at_level(logging.WARNING):
+        await handler(Socket())
+
+    assert "can't be reached" in caplog.text
 
 
 async def test_another_workers_deactivation_ends_a_connection_that_never_reads(site, monkeypatch):

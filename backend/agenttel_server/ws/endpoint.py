@@ -35,7 +35,7 @@ from agenttel_server.ws.events import (
     WS_AUTH_FAILED,
     WS_TOO_SLOW,
     close_socket,
-    cut_after_close_wait,
+    cut_ended_socket,
     event_bus,
 )
 
@@ -162,7 +162,7 @@ async def ws_events(ws: WebSocket) -> None:
         logger.debug("WebSocket error", exc_info=True)
     finally:
         event_bus.disconnect(ws)
-        cut_after_close_wait(ws)
+        cut_ended_socket(ws)
 
 
 @router.websocket("/ws/notifications")
@@ -190,7 +190,7 @@ async def ws_notifications(ws: WebSocket) -> None:
     finally:
         _notification_clients.discard(ws)
         event_bus.unwatch(ws)
-        cut_after_close_wait(ws)
+        cut_ended_socket(ws)
 
 
 async def broadcast_notification(payload: dict) -> None:

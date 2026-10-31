@@ -47,6 +47,13 @@ def cut_after_close_wait(ws: WebSocket) -> bool:
     return True
 
 
+def cut_ended_socket(ws: WebSocket) -> None:
+    """``cut_after_close_wait`` for a socket whose handler has ended. It can't tell a client that has
+    gone from one that stopped reading, so when nothing can end the connection the log says what that means."""
+    if not cut_after_close_wait(ws):
+        logger.warning("A WebSocket's handler has ended and its connection can't be reached: if its client stopped reading, it stays until the client goes")
+
+
 async def close_socket(ws: WebSocket, code: int = WS_AUTH_FAILED, reason: str = _AUTH_FAILED_REASON) -> None:
     """Close a socket and end its connection, whatever its client does, in at most ``CLOSE_WAIT_SECONDS``.
 
