@@ -326,13 +326,13 @@ async def test_one_tenant_holds_only_its_own_slots_and_the_next_tenants_send_sti
     await _send_from(second)
     await asyncio.sleep(0.01)
 
-    assert blocking.now[first] == notifications_module._SENDS_AT_ONCE_PER_TENANT
+    assert blocking.now[first] == notifications_module._SENDS_AT_ONCE_PER_CHANNEL_TYPE
     assert blocking.now[second] == 1
 
     blocking.release.set()
     await notification_service.stop_background_sends(grace_seconds=5)
     assert blocking.started[first] == 10  # waiting costs time, not the send
-    assert blocking.most[first] == notifications_module._SENDS_AT_ONCE_PER_TENANT
+    assert blocking.most[first] == notifications_module._SENDS_AT_ONCE_PER_CHANNEL_TYPE
 
 
 async def test_no_more_than_the_overall_bound_run_at_once(blocking, isolated_test_tenant):
@@ -370,10 +370,10 @@ async def test_a_tenant_waiting_gets_its_turn_ahead_of_one_with_more_queued(bloc
 
 
 async def test_past_what_can_wait_a_send_isnt_tried_and_its_record_says_so(blocking, monkeypatch, isolated_test_tenant):
-    monkeypatch.setattr(notifications_module, "_SENDS_WAITING_PER_TENANT", 3)
+    monkeypatch.setattr(notifications_module, "_SENDS_WAITING_PER_CHANNEL_TYPE", 3)
     tenant = isolated_test_tenant
 
-    await _send_from(tenant, notifications_module._SENDS_AT_ONCE_PER_TENANT + 3 + 2)
+    await _send_from(tenant, notifications_module._SENDS_AT_ONCE_PER_CHANNEL_TYPE + 3 + 2)
     await asyncio.sleep(0.01)
 
     records = await storage.list_notifications()
@@ -382,7 +382,30 @@ async def test_past_what_can_wait_a_send_isnt_tried_and_its_record_says_so(block
     ] * 2
     blocking.release.set()
     await notification_service.stop_background_sends(grace_seconds=5)
-    assert blocking.started[tenant] == notifications_module._SENDS_AT_ONCE_PER_TENANT + 3
+    assert blocking.started[tenant] == notifications_module._SENDS_AT_ONCE_PER_CHANNEL_TYPE + 3
+
+
+async def test_a_whole_cycles_alerts_to_a_healthy_channel_all_go(blocking, isolated_test_tenant):
+    """A shared outage raises them together, and an agent doesn't raise one again once it has stamped it."""
+    await _send_from(isolated_test_tenant, 60)
+    blocking.release.set()
+    await notification_service.stop_background_sends(grace_seconds=5)
+
+    assert blocking.started[isolated_test_tenant] == 60
+    assert await storage.list_notifications() == []
+
+
+async def test_a_stalled_mail_server_leaves_the_same_tenants_slack_alert_going(blocking, isolated_test_tenant):
+    await _send_from(isolated_test_tenant, 10)
+    await storage.save_channel(NotificationChannel(id=f"{isolated_test_tenant}-slack", channel_type="slack", config={"webhook_url": "https://hooks.slack.com/services/x"}))
+    await notification_service.send_later("slack", "ops-team", "S", "B")
+    await asyncio.sleep(0.01)
+
+    assert blocking.now[isolated_test_tenant] == notifications_module._SENDS_AT_ONCE_PER_CHANNEL_TYPE + 1
+
+    blocking.release.set()
+    await notification_service.stop_background_sends(grace_seconds=5)
+    assert blocking.started[isolated_test_tenant] == 11
 
 
 async def test_a_running_send_is_kept_by_the_service_not_left_to_the_collector(blocking, isolated_test_tenant):
@@ -426,15 +449,15 @@ async def test_a_send_the_server_stops_for_says_so(stalled, isolated_test_tenant
 
 async def test_a_send_still_waiting_when_the_server_stops_says_so_too(blocking, isolated_test_tenant):
     tenant = isolated_test_tenant
-    await _send_from(tenant, notifications_module._SENDS_AT_ONCE_PER_TENANT + 1)
+    await _send_from(tenant, notifications_module._SENDS_AT_ONCE_PER_CHANNEL_TYPE + 1)
     await asyncio.sleep(0.01)
 
     await notification_service.stop_background_sends(grace_seconds=0)
 
     records = await storage.list_notifications()
-    assert len(records) == notifications_module._SENDS_AT_ONCE_PER_TENANT + 1
+    assert len(records) == notifications_module._SENDS_AT_ONCE_PER_CHANNEL_TYPE + 1
     assert {(one.status, one.note) for one in records} == {("failed", notifications_module.SERVER_STOPPED_MESSAGE)}
-    assert blocking.started[tenant] == notifications_module._SENDS_AT_ONCE_PER_TENANT
+    assert blocking.started[tenant] == notifications_module._SENDS_AT_ONCE_PER_CHANNEL_TYPE
 
 
 async def test_a_short_send_gets_the_time_to_finish_when_the_server_stops(monkeypatch, isolated_test_tenant):
