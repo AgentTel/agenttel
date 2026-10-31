@@ -17,6 +17,7 @@ from agenttel_server.models.notification import (
     NotificationRecord,
 )
 from agenttel_server.platform.channel_secrets import (
+    ANOTHER_DOMAIN_MESSAGE,
     EMAIL_RECIPIENT_KEYS,
     SENDER_KEY,
     clean_sender,
@@ -323,6 +324,8 @@ def describe_test(channel: NotificationChannel, outcome: DeliveryOutcome) -> str
     """One sentence on a test delivery, e.g. "Delivered to #reliability"."""
     if outcome.problem == "not_allowed":  # never probed: no detail about the destination
         return NOT_ALLOWED_MESSAGE
+    if outcome.problem == "another_domain":
+        return ANOTHER_DOMAIN_MESSAGE
     if outcome.problem in ("refused_name", "unresolved_name", "lookup_timeout"):  # the same words: see destinations.py
         return UNDELIVERABLE_MESSAGE
     if outcome.problem == "no_mail_server":

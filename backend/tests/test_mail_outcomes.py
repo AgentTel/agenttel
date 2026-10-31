@@ -15,7 +15,7 @@ import socket
 import threading
 import time
 import uuid
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -390,6 +390,46 @@ def test_a_name_with_one_of_those_letters_is_fine():
 def test_a_mail_servers_name_isnt_rewritten_either(host):
     with pytest.raises(destinations.DestinationRefusedError):
         destinations.allowed_addresses(host)
+
+
+OLDER_HOSTS = ["straße.example.com", "STRAẞE.example.com", " ςa.example ", "x\u200dy.example"]
+
+
+@pytest.mark.parametrize("host", OLDER_HOSTS, ids=repr)
+async def test_an_older_rows_mail_server_name_gets_the_sentence_that_says_what_to_type(client, mail, monkeypatch, host):
+    """It isn't refused for where it is, and a save says so: a channel's own Test says the same, with no lookup."""
+    monkeypatch.setattr(email_module, "allowed_addresses", MagicMock(side_effect=AssertionError("looked up")))
+    channel_id = await _row({"smtp_host": host, "to": "a@example.com"})
+
+    answer = await client.post(f"{CORE}/{channel_id}/test")
+
+    assert answer.json()["data"] == {**answer.json()["data"], "delivered": False, "message": ANOTHER_DOMAIN_MESSAGE}
+
+
+async def test_a_send_to_that_mail_server_stops_at_the_first_try(mail):
+    channel = NotificationChannel(id=str(uuid.uuid4()), channel_type="email", config={"smtp_host": "straße.example.com", "to": "a@example.com"})
+    outcome = await email_module.EmailDispatcher().deliver_with_retry(channel, "a@example.com", "s", "b")
+
+    assert (outcome.delivered, outcome.problem) == (False, "another_domain")
+    dispatchers_base.asyncio.sleep.assert_not_awaited()
+
+
+async def test_a_digest_says_it_too(client, mail):
+    await _row({"smtp_host": "straße.example.com", "to": "a@example.com"})
+
+    data = (await client.post(SEND, json={"recipients": ["a@example.com"]})).json()["data"]
+
+    assert (data["status"], data["recipients_count"]) == ("generated", 0)
+    assert data["message"] == f"Delivered to 0 of 1 recipients: {ANOTHER_DOMAIN_MESSAGE}"
+
+
+async def test_a_mail_server_name_with_none_of_those_letters_isnt_affected(client, mail):
+    server = mail()
+    channel_id = await _row(_config(server, to="a@example.com"))
+
+    answer = await client.post(f"{CORE}/{channel_id}/test")
+
+    assert answer.json()["data"]["message"] == "Delivered to a@example.com"
 
 
 def test_a_unicode_domain_with_nothing_to_rewrite_still_converts():

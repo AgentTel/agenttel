@@ -53,6 +53,7 @@ from agenttel_server.platform.channel_secrets import (
     distinct_addresses,
     email_addresses,
     is_plain_address,
+    names_another_host,
     trimmed,
     uses_tls,
     verifies_tls,
@@ -189,6 +190,9 @@ def _mail_server(channel: NotificationChannel) -> _MailServer:
     if not own and settings.smtp_host.strip():
         return _install_mail_server(settings.smtp_host.strip())
     host = own or "localhost"
+    if isinstance(host, str) and names_another_host(host):  # it isn't refused for where it is: older rows weren't checked on save
+        logger.warning("Email channel %s: its mail server's name has to be written in its xn-- form; not sending", channel.id)
+        raise _NotSendingError(DeliveryOutcome(delivered=False, problem="another_domain"))
     try:
         if not isinstance(host, str):
             raise DestinationRefusedError
