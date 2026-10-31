@@ -30,12 +30,13 @@ Sessions:
                    tools/list, which runs nothing ──▶ reopened once, then tried once more
                    tools/call ──▶ a ping in the same session, which runs nothing. A server can run a tool
                    and then answer 400, and a body's words can be a tool's own, so they aren't read
-                     answered, a JSON-RPC error included ──▶ the session is alive, so the 400 is the
+                     answered, a JSON-RPC error included ──▶ taken as the session being alive, so the 400 is the
                      call's own: a failed call, not sent again, session and listing as they were
                      refused with a 400 or 404 ──▶ the session has gone: reopened once, sent once more, logged
                      failed, past its short limit, any other status ──▶ nobody knows: a failed call, not sent again
                  what's left: a server that runs a tool, answers 400 and also refuses a ping in a live
-                 session runs it twice
+                 session runs it twice, and so does a session that ends between the tool's answer and the
+                 ping. A server that answers a ping without checking the session keeps failing until a rediscovery
     a reopen ──▶ one at a time per server, and the calls that waited share what the server said
                  what is held stays until a new initialize has answered, so a failed reopen costs
                  those calls and says so in status and last_error, unless a failed rediscovery
