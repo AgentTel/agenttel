@@ -48,10 +48,12 @@ class ExternalMcpServer(BaseModel):
     session_id: str | None = Field(default=None, description="The session the server gave at initialize, if any")
     protocol_version: str | None = Field(default=None, description="The version the server answered at initialize, if any")
 
-    # Whether the session it holds, or held, came from the server: a server that gave one wants one.
+    # Whether the server has ever given a session, here or on an earlier reopen: a server that gave one wants one.
     _gave_a_session: bool = PrivateAttr(default=False)
     # One handshake at a time per server.
     _session_lock: asyncio.Lock = PrivateAttr(default_factory=asyncio.Lock)
+    # What the last reopen that failed raised, for the calls that were waiting on it.
+    _failed_reopen: Exception | None = PrivateAttr(default=None)
 
     _trim_url = field_validator("url", mode="before")(_trimmed_url)
 

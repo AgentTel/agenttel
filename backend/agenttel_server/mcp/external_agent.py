@@ -25,11 +25,13 @@ Sessions:
                   all on initialize, or any of the last two on notifications/initialized
                                      ──▶ a plain JSON-RPC server: tools/list decides
                   a refused login (401, 403) on either ──▶ a failed connection
-    a request ─▶ 404 to one that sent a session, or 400 to one sent without from a server that gave one
-                                     ──▶ reopened once, then tried once more
-    a reopen ──▶ one at a time per server, and a call that waited uses what the first one got
+    a request ─▶ 404 or 400 to one that sent a session, or 400 to one sent without from a server
+                 that has given one ──▶ reopened once, then tried once more. A 400 was refused, so
+                 it didn't run: a server that means a bad request costs a new session and fails
+    a reopen ──▶ one at a time per server, and the calls that waited share what it came to
                  what is held stays until a new initialize has answered, so a failed reopen costs
-                 that call, says so in status and last_error, and the next call tries again
+                 those calls and says so in status and last_error, unless a failed rediscovery
+                 already does. The next call tries again, and the next request that works clears it
 
 How much it takes: an answer is read up to ``MAX_ANSWER_BYTES`` and the configured time, and
 beyond either it is a failed answer. Nothing compressed is asked for or opened. A server offers
@@ -128,7 +130,7 @@ def _held(server: ExternalMcpServer) -> _Session:
 
 def _hold(server: ExternalMcpServer, session: _Session) -> None:
     server.session_id, server.protocol_version = session
-    server._gave_a_session = session.id is not None
+    server._gave_a_session = server._gave_a_session or session.id is not None
 
 
 def _agent_id(server_name: str) -> str:
@@ -286,29 +288,54 @@ async def _open_session(server: ExternalMcpServer) -> None:
             logger.info("External MCP server '%s': no session: %s", server.name, failure_summary(exc))
 
 
+def _say_reopen_failed(server: ExternalMcpServer) -> None:
+    """A failed rediscovery's error stands until a rediscovery works, so this doesn't replace it."""
+    if server.status != ExternalMcpServerStatus.ERROR:
+        server.status = ExternalMcpServerStatus.ERROR
+        server.last_error = _REOPEN_FAILED
+
+
+def _clear_failed_reopen(server: ExternalMcpServer) -> None:
+    """Only what a failed reopen said: the session it was about is working now."""
+    if server.last_error == _REOPEN_FAILED:
+        server.status = ExternalMcpServerStatus.CONNECTED
+        server.last_error = None
+
+
 async def _reopen(server: ExternalMcpServer, sent: _Session) -> None:
-    """A new session in place of the one this request sent, unless another call has already replaced it."""
+    """A new session in place of the one this request sent, unless another call has already replaced it.
+
+    A call that waited here while a reopen failed shares that failure rather than asking again.
+    One that gets here later tries again: it is what lets a server that has come back recover.
+    """
+    failure_before = server._failed_reopen
     async with server._session_lock:
         if _held(server) != sent:
             return
+        if server._failed_reopen is not failure_before:
+            raise server._failed_reopen
         try:
             session = await _initialize(server)
         except (Exception, asyncio.CancelledError) as exc:  # the tool's own time limit arrives as a cancel
-            server.status = ExternalMcpServerStatus.ERROR
-            server.last_error = _REOPEN_FAILED
+            _say_reopen_failed(server)
+            # A cancel is that caller's own, so a call that waited gets what a time limit gives.
+            server._failed_reopen = exc if isinstance(exc, Exception) else asyncio.TimeoutError()
             logger.warning("External MCP server '%s': reopening its session: %s", server.name, failure_summary(exc))
             raise
         _hold(server, session)
-        if server.status == ExternalMcpServerStatus.ERROR:
-            server.status = ExternalMcpServerStatus.CONNECTED
-            server.last_error = None
+        _clear_failed_reopen(server)
 
 
 def _session_is_gone(server: ExternalMcpServer, sent: _Session, status: int) -> bool:
-    """Whether this answer, to what this request sent, means the session has to be opened again."""
-    if status == 404:
-        return sent.id is not None
-    return status == 400 and sent.id is None and server._gave_a_session
+    """Whether this answer, to what this request sent, means the session has to be opened again.
+
+    A 400 can mean a bad request, but it means the request was refused, so trying once more runs
+    nothing twice. The MCP SDK's server answers 404 to an id it doesn't know, a transport it has
+    only just built answers 400, and so do the handlers its examples show.
+    """
+    if sent.id is not None:
+        return status in (400, 404)
+    return status == 400 and server._gave_a_session
 
 
 async def _request(server: ExternalMcpServer, method: str, params: dict[str, Any] | None = None) -> Any:
@@ -318,12 +345,14 @@ async def _request(server: ExternalMcpServer, method: str, params: dict[str, Any
         message["params"] = params
     sent = _held(server)
     try:
-        return (await _post(server, message, sent))[0]
+        answer = (await _post(server, message, sent))[0]
     except httpx.HTTPStatusError as exc:
         if not _session_is_gone(server, sent, exc.response.status_code):
             raise
-    await _reopen(server, sent)
-    return (await _post(server, {**message, "id": next(_request_ids)}, _held(server)))[0]
+        await _reopen(server, sent)
+        answer = (await _post(server, {**message, "id": next(_request_ids)}, _held(server)))[0]
+    _clear_failed_reopen(server)
+    return answer
 
 
 def _description(schema: McpToolSchema) -> str:
