@@ -31,7 +31,7 @@ from agenttel_server.platform.llm import base as llm_base
 from agenttel_server.platform.llm.openai import OpenAIProvider
 from agenttel_server.platform.llm.settings_store import LLMSettingsStore
 
-LLM_FIELDS = ("llm_provider", "llm_model", "llm_api_key", "llm_base_url",
+LLM_FIELDS = ("llm_provider", "llm_model", "llm_api_key", "llm_base_url", "llm_anthropic_base_url",
               "llm_fallback_provider", "llm_background_agents_enabled")
 _ROW_COLUMNS = "provider, model, api_key_encrypted, fallback_provider, background_agents_enabled, base_url"
 
@@ -48,6 +48,12 @@ def _completion(model: str, content: str = "OK") -> dict:
 class FakeServer:
     url: str  # what LLM_BASE_URL would be, e.g. http://127.0.0.1:54321/v1
     requests: list[dict] = field(default_factory=list)
+
+
+@pytest.fixture(autouse=True)
+def the_provider_this_url_is_for(monkeypatch):
+    """LLM_BASE_URL is the openai provider's. tests/test_llm_base_url_provider.py has what the anthropic one does."""
+    monkeypatch.setattr(settings, "llm_provider", "openai")
 
 
 @pytest.fixture

@@ -35,7 +35,12 @@ from agenttel_server.auth.dependencies import (
 from agenttel_server.auth.models import UserResponse
 from agenttel_server.config import settings
 from agenttel_server.llm.base import KNOWN_PROVIDERS, llm_configured, reset_provider
-from agenttel_server.platform.llm.base_url import clean_base_url, without_userinfo
+from agenttel_server.platform.llm.base_url import (
+    base_url_setting,
+    clean_base_url,
+    provider_base_url,
+    without_userinfo,
+)
 from agenttel_server.platform.llm.killswitch import get_killswitch
 from agenttel_server.platform.llm.resilience import classify_llm_error, llm_error_summary
 from agenttel_server.platform.llm.status import llm_status
@@ -65,7 +70,7 @@ class LLMConfig(BaseModel):
 
     provider: str
     model: str
-    # OpenAI-compatible server; '' = api.openai.com. A gateway can take its key in
+    # The current provider's server; '' = its own. A gateway can take its key in
     # the path or query, so only the platform admin reads it (_shown_base_url).
     base_url: str | None
     base_url_set: bool
@@ -122,7 +127,7 @@ def _shown_base_url(user: UserResponse) -> str | None:
     """
     if not is_platform_admin(user) or (settings.read_only_demo and not settings.auth_enabled):
         return None
-    return without_userinfo(settings.llm_base_url)
+    return without_userinfo(provider_base_url(settings.llm_provider))
 
 
 def _llm_config_data(user: UserResponse) -> dict:
@@ -131,7 +136,7 @@ def _llm_config_data(user: UserResponse) -> dict:
         provider=settings.llm_provider,
         model=settings.llm_model,
         base_url=_shown_base_url(user),
-        base_url_set=bool(settings.llm_base_url),
+        base_url_set=bool(provider_base_url(settings.llm_provider)),
         api_key_set=bool(settings.llm_api_key),
         fallback_provider=settings.llm_fallback_provider,
         background_agents_enabled=settings.llm_background_agents_enabled,
@@ -151,7 +156,9 @@ def _llm_config_data(user: UserResponse) -> dict:
     description="Platform admin only: the settings are the whole install's. "
     "Update LLM provider, model, base URL, or API key. Changes take effect immediately. "
     "If the LLM killswitch was active and the new config passes a health check, "
-    "the killswitch is automatically re-enabled. A base_url that doesn't parse, has no host, "
+    "the killswitch is automatically re-enabled. A base_url is the current provider's: a request "
+    "that changes the provider and doesn't name one clears it, so a new key can't follow an old URL. "
+    "A base_url that doesn't parse, has no host, "
     "holds a user name or password or a fragment, has a query that gives a key twice, a port out of "
     "range, or a non-ASCII host, a space or a backslash in its host is a 422 `invalid_base_url`. A "
     "provider, model or fallback_provider over 200 characters or holding a control character, a "
@@ -163,7 +170,7 @@ def _llm_config_data(user: UserResponse) -> dict:
 )
 async def update_llm_config(
     body: LLMConfigUpdate,
-    # The install's settings, and base_url decides where its API key is sent.
+    # The install's settings, and a base URL decides where its API key is sent.
     user: UserResponse = Depends(require_platform_admin),
 ) -> dict:
     # Checked before anything is assigned: these are shown to everyone, and one that
@@ -201,13 +208,16 @@ async def update_llm_config(
     if provider is not None and provider != settings.llm_provider:
         settings.llm_provider = provider
         provider_changed = True
+        # A URL was chosen for the key it had. A new provider's key follows it only if this
+        # request names it, and the old one mustn't wait for a fallback or a switch back.
+        settings.llm_base_url = settings.llm_anthropic_base_url = ""
 
     if model is not None and model != settings.llm_model:
         settings.llm_model = model
         provider_changed = True
 
-    if base_url is not None and base_url != settings.llm_base_url:
-        settings.llm_base_url = base_url
+    if base_url is not None and base_url != provider_base_url(settings.llm_provider):
+        setattr(settings, base_url_setting(settings.llm_provider), base_url)
         provider_changed = True
 
     if api_key is not None and api_key != settings.llm_api_key:

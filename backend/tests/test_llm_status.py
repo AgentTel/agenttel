@@ -486,7 +486,7 @@ async def test_a_passing_test_connection_clears_the_pause(client, llm_key, monke
     assert status["last_call_at"] is not None
 
 
-_LLM_FIELDS = ("llm_provider", "llm_model", "llm_api_key", "llm_base_url",
+_LLM_FIELDS = ("llm_provider", "llm_model", "llm_api_key", "llm_base_url", "llm_anthropic_base_url",
                "llm_fallback_provider", "llm_background_agents_enabled")
 _ROW_COLUMNS = "provider, model, api_key_encrypted, fallback_provider, background_agents_enabled, base_url"
 

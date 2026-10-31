@@ -12,6 +12,7 @@ from cryptography.fernet import Fernet, InvalidToken
 
 from agenttel_server.config import PLACEHOLDER_SECRETS, settings
 from agenttel_server.platform import secret_box
+from agenttel_server.platform.llm.base_url import provider_base_url
 
 logger = logging.getLogger(__name__)
 
@@ -35,7 +36,7 @@ class LLMSettingsStore:
         try:
             result = await db.execute(  # type: ignore[union-attr]
                 "SELECT provider, model, api_key_encrypted, fallback_provider, "
-                "background_agents_enabled, base_url "
+                "background_agents_enabled, base_url, anthropic_base_url "
                 "FROM llm_settings WHERE id = 1",
             )
             row = await result.fetchone()
@@ -52,6 +53,8 @@ class LLMSettingsStore:
                 bool(row[4]) if len(row) > 4 and row[4] is not None else True
             )
             base_url = (row[5] or "") if len(row) > 5 else ""
+            # Its own column: a base_url saved before anthropic read one was never chosen for its key.
+            anthropic_base_url = (row[6] or "") if len(row) > 6 else ""
 
             # The background-agents toggle applies even without an API key
             # configured (operators can pre-disable background agents before
@@ -86,6 +89,7 @@ class LLMSettingsStore:
             settings.llm_api_key = api_key
             settings.llm_fallback_provider = fallback_provider
             settings.llm_base_url = base_url
+            settings.llm_anthropic_base_url = anthropic_base_url
             self._loaded = True
 
             logger.info(
@@ -93,7 +97,7 @@ class LLMSettingsStore:
                 "background_agents_enabled=%s",
                 provider,
                 model or "(default)",
-                "(set)" if base_url else "(default)",  # a gateway can take its key in the path or query
+                "(set)" if provider_base_url(provider) else "(default)",  # a gateway can take its key in the path or query
                 fallback_provider or "(none)",
                 background_agents_enabled,
             )
@@ -119,6 +123,7 @@ class LLMSettingsStore:
                    fallback_provider = $4,
                    background_agents_enabled = $5,
                    base_url = $6,
+                   anthropic_base_url = $7,
                    updated_at = now()
                WHERE id = 1""",
             (
@@ -128,6 +133,7 @@ class LLMSettingsStore:
                 settings.llm_fallback_provider,
                 settings.llm_background_agents_enabled,
                 settings.llm_base_url,
+                settings.llm_anthropic_base_url,
             ),
         )
         await storage.db.commit()
