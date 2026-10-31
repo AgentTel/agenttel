@@ -12,6 +12,9 @@ from agenttel_server.platform.context import get_tenant_id
 
 logger = logging.getLogger(__name__)
 
+# The close code that tells a client its login is no good, so it shouldn't reconnect with it.
+WS_AUTH_FAILED = 4001
+
 
 class EventBus:
     """Manages WebSocket client connections and broadcasts events.
@@ -22,9 +25,12 @@ class EventBus:
 
     def __init__(self) -> None:
         self._clients: dict[WebSocket, str] = {}  # ws -> tenant_id
+        self._users: dict[WebSocket, str] = {}  # ws -> the signed-in user it's for, when there is one
 
-    def connect(self, ws: WebSocket, tenant_id: str = "default") -> None:
+    def connect(self, ws: WebSocket, tenant_id: str = "default", user_id: str | None = None) -> None:
         self._clients[ws] = tenant_id
+        if user_id is not None:
+            self._users[ws] = user_id
         logger.info(
             "WebSocket client connected (tenant=%s, %d total)",
             tenant_id,
@@ -32,8 +38,24 @@ class EventBus:
         )
 
     def disconnect(self, ws: WebSocket) -> None:
-        self._clients.pop(ws, None)
+        self._forget(ws)
         logger.info("WebSocket client disconnected (%d total)", len(self._clients))
+
+    def _forget(self, ws: WebSocket) -> None:
+        self._clients.pop(ws, None)
+        self._users.pop(ws, None)
+
+    async def close_user(self, user_id: str) -> None:
+        """Close this process's sockets for a user who can no longer sign in, and send them nothing more.
+
+        Another worker's sockets notice on their next tick (ws/endpoint.py).
+        """
+        for ws in [ws for ws, user in self._users.items() if user == user_id]:
+            self._forget(ws)
+            try:
+                await ws.close(code=WS_AUTH_FAILED, reason="Invalid or expired token")
+            except Exception:
+                logger.debug("Closing a user's WebSocket failed", exc_info=True)
 
     @property
     def client_count(self) -> int:
@@ -76,7 +98,8 @@ class EventBus:
         payload = json.dumps(message, default=str)
         stale: list[WebSocket] = []
 
-        for ws, ws_tenant in self._clients.items():
+        # A copy: a client can come or go during an await below.
+        for ws, ws_tenant in list(self._clients.items()):
             # If tenant_id filtering is active, only send to matching clients
             if not broadcast and tenant_id is not None and ws_tenant != tenant_id:
                 continue
@@ -86,7 +109,7 @@ class EventBus:
                 stale.append(ws)
 
         for ws in stale:
-            self._clients.pop(ws, None)
+            self._forget(ws)
 
 
 # Singleton

@@ -24,6 +24,7 @@ from agenttel_server.auth.errors import ForbiddenRole
 from agenttel_server.auth.models import Role, UserCreate, UserResponse
 from agenttel_server.auth.storage import auth_storage
 from agenttel_server.platform.secrets_bootstrap import generate_password
+from agenttel_server.ws.events import event_bus
 
 # No router-wide role: the list is for every role, and each write asks for an admin.
 router = APIRouter()
@@ -99,9 +100,10 @@ async def deactivate_teammate(
     user_id: str,
     admin: UserResponse = Depends(require_role(Role.ADMIN)),
 ) -> dict:
-    """Stop a user signing in. Their tokens and API keys stop working at once."""
+    """Stop a user signing in. Their tokens and API keys stop working at once, and an open socket closes."""
     if user_id == admin.id:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="You can't deactivate yourself")
     if not await auth_storage.deactivate_user(user_id, admin.tenant_id):
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="User not found")
+    await event_bus.close_user(user_id)
     return {"data": {"deactivated": True}, "error": None}
