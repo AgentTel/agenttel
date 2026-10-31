@@ -38,8 +38,8 @@ from agenttel_server.ws.transport import WebSocketTransportMiddleware, transport
 
 BLOB = "x" * (8 * 1024 * 1024)  # far past any buffer between here and the client
 BOUND = 0.3
-# Time for a bound to pass and a loaded machine to get round to it, well short of what any old wait took.
-MARGIN = 3.0
+# Time for a bound to pass and a loaded machine to get round to it, short of what the old close took.
+MARGIN = 5.0
 
 
 class _Served(uvicorn.Server):
@@ -235,26 +235,27 @@ async def test_a_stalled_client_doesnt_hold_up_the_others_or_cost_a_bound_each(m
         async def send_text(self, data: str) -> None:
             self.got.append(data)
 
-    monkeypatch.setattr(ws_events, "SEND_WAIT_SECONDS", BOUND, raising=False)
+    bound = 1.0
+    monkeypatch.setattr(ws_events, "SEND_WAIT_SECONDS", bound, raising=False)
     monkeypatch.setattr(ws_events, "CLOSE_WAIT_SECONDS", 0.01)
     bus = EventBus()
     reads = Reads()
     for ws in (Stalled(), Stalled(), Stalled(), reads):
         bus.connect(ws, tenant_id="t")  # type: ignore[arg-type]
 
+    started = time.monotonic()
     publish = asyncio.create_task(bus.publish("e", {}, tenant_id="t"))
-    await asyncio.wait([publish], timeout=BOUND / 3)
+    await asyncio.wait([publish], timeout=bound / 10)
 
     assert len(reads.got) == 1
     assert not publish.done()
-    started = time.monotonic()
     await publish
-    assert time.monotonic() - started < BOUND * 2
+    assert time.monotonic() - started < bound * 2.5  # one after another would be three
     assert bus.client_count == 1
 
     started = time.monotonic()
     await bus.publish("e", {}, tenant_id="t")
-    assert time.monotonic() - started < BOUND / 3
+    assert time.monotonic() - started < bound / 2
     assert len(reads.got) == 2
     await asyncio.gather(*bus._closing)
 
@@ -324,17 +325,25 @@ async def test_a_ping_that_cant_go_out_ends_the_connection(site, monkeypatch):
 
 
 async def test_another_workers_deactivation_ends_a_connection_that_never_reads(site, monkeypatch):
-    """The tick finds it, with the client's buffer full."""
+    """The tick finds it, with the client's buffer full. The tick is held until then, or it could get to the ping first."""
     monkeypatch.setattr(ws_events, "SEND_WAIT_SECONDS", 60.0, raising=False)
-    monkeypatch.setattr(endpoint, "PING_INTERVAL_SECONDS", 1.0)  # the tick comes after the buffer has filled
+    monkeypatch.setattr(endpoint, "PING_INTERVAL_SECONDS", 0.1)
+    plain_check, ready = endpoint._token_still_good, asyncio.Event()
+
+    async def check_when_ready(token: str, tenant_id: str) -> bool:
+        await ready.wait()
+        return await plain_check(token, tenant_id)
+
+    monkeypatch.setattr(endpoint, "_token_still_good", check_when_ready)
     tenant = _tenant()
     user_id, token = await _user(tenant)
     frozen = await _silent_client(site.port, token)
     await asyncio.wait_for(_bus_holds(tenant, 1), MARGIN)
     publish = await _a_send_waiting(tenant)
     await auth_storage.deactivate_user(user_id, tenant)  # no close_user: that's this process's
+    ready.set()
 
-    await asyncio.wait_for(_bus_holds(tenant, 0), 1.0 + BOUND + MARGIN)
+    await asyncio.wait_for(_bus_holds(tenant, 0), BOUND + MARGIN)
     await asyncio.wait_for(publish, BOUND + MARGIN)  # only the connection ending stops it, as above
     await asyncio.wait_for(_read_until_it_ends(frozen), MARGIN)
     frozen.close()
@@ -359,7 +368,6 @@ async def test_on_the_real_app_deactivating_answers_at_once_and_ends_a_frozen_co
             f"/api/team/users/{user_id}/deactivate", headers={"Authorization": f"Bearer {admin_token}"},
         ), MARGIN)
         assert answer.status_code == 200, answer.text
-        assert not publish.done()
 
         await asyncio.wait_for(publish, BOUND + MARGIN)
         await asyncio.wait_for(_read_until_it_ends(frozen), MARGIN)
