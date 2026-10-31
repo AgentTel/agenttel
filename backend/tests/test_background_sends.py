@@ -4,7 +4,7 @@ The scheduler runs one agent and one tenant at a time, on one task, so an awaite
 holds every other tenant's agents for as long as that tenant's server likes.
 
     a send from a cycle ────▶ a task the service keeps, running off the scheduler's
-    in the app ─────────────▶ still at once: nothing leaves the backend, and the record is the delivery
+    in the app, or no channel of the type ▶ still at once: nothing leaves the backend, and the record is the delivery
     how many at once ───────▶ per tenant and overall, so one tenant can't take every slot
     too many waiting ───────▶ not tried, and the record says so
     its overall limit ──────▶ ends the send and what its worker thread is blocked on; the record says so
@@ -159,6 +159,14 @@ async def test_a_custom_agents_inbox_record_is_there_when_the_cycle_goes_on(isol
     assert (record.channel_type, record.status) == ("in_app", "sent")
 
 
+async def test_with_no_channel_of_that_type_its_inbox_record_is_there_when_the_cycle_goes_on(isolated_test_tenant):
+    """That is an inbox delivery, as ``send`` says, with no server to wait for."""
+    await _custom_agent("slack")._send_notifications(_alert())
+
+    [record] = await storage.list_notifications()
+    assert (record.channel_type, record.status) == ("in_app", "sent")
+
+
 async def test_the_slo_agents_slack_alert_doesnt_wait_for_slack(monkeypatch, isolated_test_tenant):
     """Critical and high go to Slack, on a URL the tenant named."""
     never, started = asyncio.Event(), asyncio.Event()
@@ -171,7 +179,7 @@ async def test_the_slo_agents_slack_alert_doesnt_wait_for_slack(monkeypatch, iso
     monkeypatch.setattr("agenttel_server.agents.slo.handlers.audit_logger.log_action", AsyncMock())
     monkeypatch.setattr("agenttel_server.agents.slo.handlers._announce", AsyncMock())
     monkeypatch.setattr("agenttel_server.agents.slo.handlers._remember", AsyncMock())
-    await storage.save_channel(NotificationChannel(id="slack", channel_type="slack", config={"webhook_url": "https://hooks.example.com/x"}))
+    await storage.save_channel(NotificationChannel(id=str(uuid.uuid4()), channel_type="slack", config={"webhook_url": "https://hooks.example.com/x"}))
     action = AgentAction(
         id="burn", agent_id="slo-agent", action_type="burn_rate_alert", description="burning",
         params={"severity": "critical", "slo_name": "pay", "burn_rate": 14.4, "budget_remaining": 0.5},
@@ -224,7 +232,7 @@ async def test_a_failed_send_is_recorded_for_the_tenant_whose_channel_it_was(mon
     """The scheduler has moved to the next tenant by the time this ends."""
     first, second = f"{isolated_test_tenant}-a", f"{isolated_test_tenant}-b"
     set_tenant_id(first)
-    await storage.save_channel(NotificationChannel(id="mail", channel_type="email", config={"to": "ops@example.com"}))
+    await storage.save_channel(NotificationChannel(id=str(uuid.uuid4()), channel_type="email", config={"to": "ops@example.com"}))
     release = asyncio.Event()
 
     async def fails(channel, recipient, subject, body):
@@ -247,12 +255,30 @@ async def test_a_send_that_raises_leaves_the_rest_alone(monkeypatch, isolated_te
     async def raises(**kwargs):
         raise RuntimeError("smtp://user:secret@host")
 
+    await storage.save_channel(NotificationChannel(id=str(uuid.uuid4()), channel_type="email", config={"to": "ops@example.com"}))
     monkeypatch.setattr(notification_service, "send", raises)
     await notification_service.send_later("email", "ops-team", "S", "B")
     await notification_service.stop_background_sends(grace_seconds=5)
 
     assert "secret" not in caplog.text
     assert "RuntimeError" in caplog.text
+
+
+async def test_a_channel_not_started_when_the_limit_passes_isnt_tried(monkeypatch, isolated_test_tenant):
+    for _ in range(2):
+        await storage.save_channel(NotificationChannel(id=str(uuid.uuid4()), channel_type="webhook", config={"url": "https://hooks.example.com/x"}))
+    started = []
+
+    async def takes_all_the_time(channel, recipient, subject, body):
+        started.append(channel.id)
+        await asyncio.sleep(30)
+
+    monkeypatch.setattr(notification_service, "_dispatch", takes_all_the_time)
+
+    record = await notification_service.send("webhook", "ops-team", "S", "B", within_seconds=0.05)
+
+    assert len(started) == 1
+    assert record.status == "failed"
 
 
 # --- how many -----------------------------------------------------------------------------------
@@ -289,6 +315,7 @@ def blocking(monkeypatch):
 
 async def _send_from(tenant: str, count: int = 1) -> None:
     set_tenant_id(tenant)
+    await storage.save_channel(NotificationChannel(id=f"{tenant}-mail", channel_type="email", config={"to": "ops@example.com"}))
     for _ in range(count):
         await notification_service.send_later("email", "ops-team", "S", "B")
 
@@ -327,19 +354,19 @@ async def test_a_tenant_waiting_gets_its_turn_ahead_of_one_with_more_queued(bloc
     monkeypatch.setattr(notifications_module, "_SENDS_AT_ONCE", 1)
     first, second = f"{isolated_test_tenant}-a", f"{isolated_test_tenant}-b"
     order: list[str] = []
-    stand_in_call = blocking.__call__
+    gate = asyncio.Event()
 
     async def noted(**kwargs):
         order.append(get_tenant_id())
-        await stand_in_call(**kwargs)
+        await gate.wait()
 
     monkeypatch.setattr(notification_service, "send", noted)
-    blocking.release.set()
-    await _send_from(first, 3)
+    await _send_from(first, 3)  # the first starts, and two wait
     await _send_from(second, 1)
+    gate.set()
     await notification_service.stop_background_sends(grace_seconds=5)
 
-    assert order.index(second) < len(order) - 1, order
+    assert order == [first, first, second, first]  # in turn: not all of the first's before the second's
 
 
 async def test_past_what_can_wait_a_send_isnt_tried_and_its_record_says_so(blocking, monkeypatch, isolated_test_tenant):
@@ -411,7 +438,7 @@ async def test_a_send_still_waiting_when_the_server_stops_says_so_too(blocking, 
 
 
 async def test_a_short_send_gets_the_time_to_finish_when_the_server_stops(monkeypatch, isolated_test_tenant):
-    await storage.save_channel(NotificationChannel(id="hook", channel_type="webhook", config={"url": "https://hooks.example.com/x"}))
+    await storage.save_channel(NotificationChannel(id=str(uuid.uuid4()), channel_type="webhook", config={"url": "https://hooks.example.com/x"}))
 
     async def quick(channel, recipient, subject, body):
         await asyncio.sleep(0.05)

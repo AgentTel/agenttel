@@ -116,7 +116,7 @@ class _BackgroundSends:
     """Runs sends off the caller's task: holds the only reference to each, and bounds how many run at once.
 
     What can't start yet waits here, as what to run and the context to run it in. A slot that comes
-    free goes to the tenant that has gone longest without one.
+    free goes to the tenants waiting in turn, so one with a long list doesn't go first through all of it.
     """
 
     def __init__(self) -> None:
@@ -327,11 +327,12 @@ class NotificationService:
         there holds all of them for as long as one tenant's server likes. This one runs in the
         background, held to ``_SEND_LIMIT_SECONDS``, and its record says what it did. With a
         tenant's sends already at their limit it waits its turn, and past what can wait it isn't
-        tried, which its record says too. In the app, nothing leaves the backend and the record is
-        the delivery, so that one is done by the time this returns, and can raise as ``send`` does.
+        tried, which its record says too. In the app, or with no channel of the type, which ``send``
+        delivers in the app, nothing leaves the backend and the record is the delivery, so that one
+        is done by the time this returns, and can raise as ``send`` does.
         """
         message = _Message(channel_type, recipient, subject, body, event_type, severity, link)
-        if channel_type == "in_app":
+        if channel_type == "in_app" or not any(ch.channel_type == channel_type and ch.enabled for ch in await storage.list_channels()):
             await self._send(message)
             return
         if not self._background.add(partial(self._send_within_limit, message), partial(self._record_not_sent, message, SERVER_STOPPED_MESSAGE)):
@@ -422,8 +423,11 @@ class NotificationService:
         """``_dispatch``, cut off at ``ends_at`` by ``monotonic``, if there is one."""
         if ends_at is None:
             return await self._dispatch(channel, recipient, subject, body)
+        left = ends_at - monotonic()
+        if left <= 0:
+            return DeliveryOutcome(delivered=False, problem="timeout")
         try:
-            return await asyncio.wait_for(self._dispatch(channel, recipient, subject, body), max(ends_at - monotonic(), 0))
+            return await asyncio.wait_for(self._dispatch(channel, recipient, subject, body), left)
         except asyncio.TimeoutError:
             return DeliveryOutcome(delivered=False, problem="timeout")
 
