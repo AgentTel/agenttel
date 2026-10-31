@@ -243,7 +243,8 @@ async def test_a_redirect_isnt_followed_when_registering(mcp_client, monkeypatch
     resp = await mcp_client.post("/api/mcp/servers", json={"name": "s", "url": "http://mcp.example.com/mcp"}, headers=admin)
 
     assert resp.status_code == 502, resp.text
-    assert len(seen) == 1
+    # initialize and then tools/list, each to the checked address, and neither to where it pointed.
+    assert seen == [f"http://{PUBLIC}/mcp"] * 2
     external_agent_connector._servers.clear()
 
 
