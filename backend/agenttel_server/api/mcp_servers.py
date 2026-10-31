@@ -7,13 +7,18 @@ POST   /api/mcp/servers/{name}/rediscover -- Re-discover tools (detects schema c
 
 A server is the signed-in tenant's: a name is unique within a tenant, and another tenant's
 server isn't there. A failed connection is a 502 that says so, without the exception's
-text, which can hold the URL, its token or an internal address.
+text, which can hold the URL, its token or an internal address, and a first try that failed
+keeps nothing, so the name can be tried again.
 
     written as an internal address, or not http(s) ──▶ 422, and nothing is kept
+    a login in the URL and an auth_token ────────────▶ 422: httpx would send the login and drop the token
     a name refused for what it resolves to ──────────▶ the same 502 as a name that doesn't resolve,
                                                        so the answers can't list internal names
-    the listing ─────────────────────────────────────▶ display_url, host only; url for an admin,
-                                                       without its login (a viewer of a read-only demo: neither)
+    the listing ─────────────────────────────────────▶ display_url, the host's safe part, or the mask for
+                                                       an internal address; url for an admin, without its
+                                                       login, query or fragment
+    a server from the operator's file ───────────────▶ the mask and no url for anyone in the tenant,
+                                                       and DELETE is a 409: it isn't the tenant's
 
 Its tools are only for ``POST /mcp`` (mcp/external_agent.py).
 """
@@ -31,7 +36,12 @@ from agenttel_server.api.notifications import channel_config_error
 from agenttel_server.auth.dependencies import get_current_user, require_role
 from agenttel_server.auth.models import ROLE_RANK, Role, UserResponse
 from agenttel_server.config import settings
-from agenttel_server.mcp.external_agent import external_agent_connector, failure_summary
+from agenttel_server.mcp import external_agent
+from agenttel_server.mcp.external_agent import (
+    external_agent_connector,
+    failure_summary,
+    url_holds_login,
+)
 from agenttel_server.mcp.models import (
     ExternalMcpServer,
     ExternalMcpServerCreate,
@@ -39,7 +49,7 @@ from agenttel_server.mcp.models import (
 )
 from agenttel_server.platform.channel_secrets import MASK, ChannelConfigError, shown_host
 from agenttel_server.platform.context import get_tenant_id
-from agenttel_server.platform.destinations import check_mcp_server_url
+from agenttel_server.platform.destinations import check_mcp_server_url, names_internal_mcp_server
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/mcp/servers", tags=["mcp-servers"])
@@ -57,15 +67,25 @@ def _own_server(name: str) -> ExternalMcpServer:
     return server
 
 
-def _display_url(url: str) -> str:
-    """The part of the host that can't be a secret, as a channel's config_display shows it."""
-    return "" if settings.read_only_demo else shown_host(url) or MASK
+def _display_url(server: ExternalMcpServer) -> str:
+    """The part of the host that can't be a secret, as a channel's config_display shows it.
+
+    An internal address or name says how the install is laid out, and an operator's server isn't
+    the tenant's to know about, so those show the mask.
+    """
+    if settings.read_only_demo:
+        return ""
+    if server.operator_configured or names_internal_mcp_server(server.url):
+        return MASK
+    return shown_host(server.url) or MASK
 
 
-def _url_without_login(url: str) -> str:
-    """The URL as an admin reads it: a login in it stays stored, and is never shown."""
+def _admin_url(server: ExternalMcpServer) -> str | None:
+    """The URL as an admin reads it. A login, query or fragment stays stored, and is never shown: it can be a token."""
+    if server.operator_configured:
+        return None
     try:
-        return str(httpx.URL(url).copy_with(userinfo=b""))
+        return str(httpx.URL(server.url).copy_with(userinfo=b"", query=None, fragment=None))
     except (httpx.InvalidURL, TypeError, ValueError):
         return MASK
 
@@ -77,11 +97,18 @@ async def register_external_server(body: ExternalMcpServerCreate) -> dict[str, A
         check_mcp_server_url(body.url)
     except ChannelConfigError as exc:
         return channel_config_error(exc)
+    if body.auth_token and url_holds_login(body.url):
+        return channel_config_error(ChannelConfigError("url", "url holds a login, and auth_token is set too. Use one of them"))
 
     existing = external_agent_connector.get_server(body.name, get_tenant_id())
     if existing is not None:
         raise HTTPException(
             status_code=409, detail=f"Server '{body.name}' already registered",
+        )
+    held = [s for s in external_agent_connector.list_servers(get_tenant_id()) if not s.operator_configured]
+    if len(held) >= external_agent.MAX_SERVERS_PER_TENANT:
+        raise HTTPException(
+            status_code=409, detail=f"A tenant can hold at most {external_agent.MAX_SERVERS_PER_TENANT} servers",
         )
 
     server = ExternalMcpServer(
@@ -102,8 +129,8 @@ async def register_external_server(body: ExternalMcpServerCreate) -> dict[str, A
     return {
         "data": {
             "name": server.name,
-            "display_url": _display_url(server.url),
-            "url": _url_without_login(server.url),
+            "display_url": _display_url(server),
+            "url": _admin_url(server),
             "status": server.status.value,
             "tools_discovered": len(tools),
             "tools": [t.name for t in tools],
@@ -121,8 +148,9 @@ async def list_external_servers(user: UserResponse = Depends(get_current_user)) 
         "data": [
             ExternalMcpServerResponse(
                 name=s.name,
-                display_url=_display_url(s.url),
-                url=_url_without_login(s.url) if is_admin else None,
+                display_url=_display_url(s),
+                url=_admin_url(s) if is_admin else None,
+                operator_configured=s.operator_configured,
                 status=s.status,
                 tools_discovered=s.tools_discovered,
                 last_connected_at=s.last_connected_at,
@@ -136,8 +164,9 @@ async def list_external_servers(user: UserResponse = Depends(get_current_user)) 
 
 @router.delete("/{name}", response_model=dict[str, Any], dependencies=_admin)
 async def remove_external_server(name: str) -> dict[str, Any]:
-    """Remove an external MCP server and unregister its tools."""
-    _own_server(name)
+    """Remove an external MCP server and unregister its tools. One from the operator's file isn't the tenant's to remove."""
+    if _own_server(name).operator_configured:
+        raise HTTPException(status_code=409, detail=f"Server '{name}' is set by this install's operator")
     await external_agent_connector.disconnect(name, get_tenant_id())
     return {
         "data": {"name": name, "status": "removed"},

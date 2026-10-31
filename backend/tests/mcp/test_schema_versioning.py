@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import logging
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
+import httpx
 import pytest
 
 from agenttel_server.agents.capabilities import capability_registry
@@ -41,25 +42,17 @@ def _make_tools_list_response(tools: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _mock_httpx_response(body: dict[str, Any], status_code: int = 200) -> MagicMock:
-    """Create a mock httpx.Response."""
-    mock_resp = MagicMock()
-    mock_resp.status_code = status_code
-    mock_resp.json.return_value = body
-    mock_resp.raise_for_status = MagicMock()
-    return mock_resp
-
-
 def _patch_httpx_client(response_body: dict[str, Any]) -> Any:
-    """Create a context manager that patches httpx.AsyncClient to return a fixed response."""
-    mock_response = _mock_httpx_response(response_body)
+    """Every request a connector makes gets this answer, from a mock transport."""
+    real = httpx.AsyncClient
 
-    mock_client_instance = AsyncMock()
-    mock_client_instance.post = AsyncMock(return_value=mock_response)
-    mock_client_instance.__aenter__ = AsyncMock(return_value=mock_client_instance)
-    mock_client_instance.__aexit__ = AsyncMock(return_value=False)
+    def handle(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=response_body)
 
-    return patch("agenttel_server.mcp.external_agent.httpx.AsyncClient", return_value=mock_client_instance)
+    return patch(
+        "agenttel_server.mcp.external_agent.httpx.AsyncClient",
+        side_effect=lambda **kw: real(**{**kw, "transport": httpx.MockTransport(handle)}),
+    )
 
 
 # ---------------------------------------------------------------------------

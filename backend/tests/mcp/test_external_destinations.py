@@ -55,6 +55,8 @@ class Server:
 
     def handle(self, request: httpx.Request) -> httpx.Response:
         message = json.loads(request.content)
+        if "id" not in message:
+            return httpx.Response(202)
         self.seen.append({
             "connected_to": request.url.host, "host_header": request.headers["host"], "method": message["method"],
         })
@@ -186,7 +188,10 @@ async def test_a_connection_goes_to_the_address_it_checked(server, answers):
     answers["mcp.example.com"] = [PUBLIC]
     await external_agent_connector.connect(ExternalMcpServer(name="s", url="http://mcp.example.com/mcp", tenant_id=tenant))
 
-    assert server.seen == [{"connected_to": PUBLIC, "host_header": "mcp.example.com", "method": "tools/list"}]
+    assert server.seen == [
+        {"connected_to": PUBLIC, "host_header": "mcp.example.com", "method": method}
+        for method in ("initialize", "tools/list")
+    ]
 
 
 async def test_a_name_that_turns_internal_after_the_check_gets_no_connection(server, monkeypatch):
@@ -321,26 +326,29 @@ async def test_the_operators_file_may_name_internal_servers(server, tmp_path, mo
 async def test_the_listing_shows_the_host_and_only_an_admin_the_url(mcp_client, server):
     tenant = _tenant()
     admin = await _bearer(Role.ADMIN, tenant)
-    created = await mcp_client.post(
-        "/api/mcp/servers", json={"name": "s", "url": SECRET_URL, "auth_token": "HDR-SECRET"}, headers=admin,
-    )
+    created = await mcp_client.post("/api/mcp/servers", json={"name": "s", "url": SECRET_URL}, headers=admin)
     assert created.status_code == 200, created.text
     assert "URL-PASSWORD" not in created.text
-    assert "HDR-SECRET" not in created.text
+    with_token = await mcp_client.post(
+        "/api/mcp/servers", json={"name": "t", "url": "http://mcp.example.com/mcp", "auth_token": "HDR-SECRET"}, headers=admin,
+    )
+    assert with_token.status_code == 200, with_token.text
+    assert "HDR-SECRET" not in with_token.text
 
     for role in (Role.VIEWER, Role.OPERATOR):
         resp = await mcp_client.get("/api/mcp/servers", headers=await _bearer(role, tenant))
-        [row] = resp.json()["data"]
+        row = next(r for r in resp.json()["data"] if r["name"] == "s")
         assert row["display_url"] == "example.com", role
         assert row["url"] is None, role
         for secret in ("URL-PASSWORD", "URL-SECRET-TOKEN", "svc:", "/mcp", "8091", "HDR-SECRET"):
             assert secret not in resp.text, (role, secret)
 
     resp = await mcp_client.get("/api/mcp/servers", headers=admin)
-    [row] = resp.json()["data"]
+    row = next(r for r in resp.json()["data"] if r["name"] == "s")
     assert row["display_url"] == "example.com"
-    assert row["url"] == "http://mcp.example.com:8091/mcp?token=URL-SECRET-TOKEN"
+    assert row["url"] == "http://mcp.example.com:8091/mcp"
     assert "URL-PASSWORD" not in resp.text
+    assert "URL-SECRET-TOKEN" not in resp.text
     assert "HDR-SECRET" not in resp.text
 
 
@@ -442,18 +450,23 @@ async def test_a_failed_rediscovery_keeps_the_url_out_of_the_log(mcp_client, ser
     assert "URL-SECRET-TOKEN" not in caplog.text
 
 
-async def test_a_server_answering_tools_that_cant_be_read_says_nothing_of_them_on_rediscovery(mcp_client, server, monkeypatch):
+@pytest.mark.parametrize(("tools", "status"), [
+    ([{"THEIR-OWN-TEXT": 1}], 200),  # one tool that can't be read is skipped, and the server keeps going
+    ("THEIR-OWN-TEXT", 502),
+    ({"THEIR-OWN-TEXT": 1}, 502),
+])
+async def test_a_server_answering_tools_that_cant_be_read_says_nothing_of_them_on_rediscovery(mcp_client, server, monkeypatch, tools, status):
     tenant = _tenant()
     admin = await _bearer(Role.ADMIN, tenant)
     await external_agent_connector.connect(ExternalMcpServer(name="s", url=SECRET_URL, tenant_id=tenant))
 
     def bad(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"THEIR-OWN-TEXT": 1}]}})
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": 1, "result": {"tools": tools}})
 
     monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda *a, **k: httpx.MockTransport(bad))
     resp = await mcp_client.post("/api/mcp/servers/s/rediscover", headers=admin)
 
-    assert resp.status_code == 502, resp.text
+    assert resp.status_code == status, resp.text
     assert "THEIR-OWN-TEXT" not in resp.text
 
 

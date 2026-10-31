@@ -8,9 +8,23 @@ even for the tenant that registered it: an operator calls one by name.
 
 Flow:
 1. Check the URL's destination (platform/destinations.py)
-2. Connect, pinned to the checked address, and call tools/list to discover available tools
-3. For each tool: create a proxy handler and register in capability_registry
+2. Connect, pinned to the checked address, open a session (initialize, notifications/initialized)
+   and call tools/list to discover available tools
+3. For each tool: create a proxy handler and register in capability_registry. One that can't be
+   built is skipped with a warning, and a description too short for AgentTool gets the fallback text
 4. Proxy handler checks again and makes tools/call to external server on invocation
+
+What it speaks: MCP's Streamable HTTP as a client does for a request and its answer, in JSON or
+as a stream of events, with the session and protocol version the server gave. A session the
+server has ended (404) is reopened once. A server that answers initialize with a JSON-RPC error
+is a plain JSON-RPC one: tools/list decides. It opens no stream of its own for what the server
+wants to send unasked, and it doesn't follow a tools/list cursor.
+
+How much it takes: an answer is read up to ``MAX_ANSWER_BYTES`` and the configured time, and
+beyond either it is a failed answer. Nothing compressed is asked for or opened. A server offers
+at most ``MAX_TOOLS`` tools of ``MAX_TOOL_ARGUMENTS`` arguments, and a tenant holds at most
+``MAX_SERVERS_PER_TENANT`` servers. One tenant's admin must not be able to run the shared
+backend out of memory.
 
 A server belongs to the tenant that registered it: it is kept by (tenant, name), so two
 tenants can use one name, and its tools are registered for that tenant alone. Its tools
@@ -27,13 +41,17 @@ exception's text can hold the URL or its token, and a server's own error text is
 
 from __future__ import annotations
 
+import asyncio
+import itertools
 import json
 import logging
+from collections.abc import AsyncIterator
 from datetime import datetime, timezone
 from typing import Any, Optional
 
 import httpx
 
+from agenttel_server import __version__
 from agenttel_server.agents.capabilities import capability_registry
 from agenttel_server.config import settings
 from agenttel_server.mcp.models import ExternalMcpServer, ExternalMcpServerStatus, McpToolSchema
@@ -58,6 +76,28 @@ logger = logging.getLogger(__name__)
 _CONNECT_FAILED = "Couldn't connect to the server or read its tools"
 SERVER_ANSWERED_ERROR = "The server answered with an error"
 COULDNT_REACH = "Couldn't reach the server"
+# AgentTool's limits on a description.
+_MIN_DESCRIPTION, _MAX_DESCRIPTION = 10, 500
+
+
+# What one server, or one tenant's servers, can make this process hold.
+MAX_ANSWER_BYTES = 5 * 1024 * 1024
+MAX_TOOLS = 256
+MAX_TOOL_ARGUMENTS = 100
+MAX_SERVERS_PER_TENANT = 50
+
+_PROTOCOL_VERSION = "2025-06-18"
+_MAX_HEADER_VALUE = 512
+# Each request of a session needs an id of its own.
+_request_ids = itertools.count(1)
+
+
+class _BadAnswerError(ValueError):
+    """An answer this client won't read: too large, compressed, or a stream that ended without the answer."""
+
+
+class _TooManyToolsError(ValueError):
+    """A server offering more tools than ``MAX_TOOLS``."""
 
 
 def _agent_id(server_name: str) -> str:
@@ -71,21 +111,187 @@ def failure_summary(exc: BaseException) -> str:
     return type(exc).__name__
 
 
-async def _post(url: str, token: str, *, operator_configured: bool, message: dict[str, Any]) -> Any:
-    """One JSON-RPC request to a server, and its parsed answer.
+def url_holds_login(url: str) -> bool:
+    """Whether the URL carries a login, which httpx sends in place of any Authorization header."""
+    try:
+        return bool(httpx.URL(url).userinfo)
+    except (httpx.InvalidURL, TypeError, ValueError):
+        return False
+
+
+def _headers(server: ExternalMcpServer) -> dict[str, str]:
+    headers = {
+        "Accept": "application/json, text/event-stream",
+        "Accept-Encoding": "identity",
+        "Content-Type": "application/json",
+    }
+    if server.auth_token:
+        headers["Authorization"] = f"Bearer {server.auth_token}"
+    if server.session_id:
+        headers["Mcp-Session-Id"] = server.session_id
+    if server.protocol_version:
+        headers["MCP-Protocol-Version"] = server.protocol_version
+    return headers
+
+
+async def _limited(response: httpx.Response) -> AsyncIterator[bytes]:
+    """The body of an answer, up to ``MAX_ANSWER_BYTES``. The check is on what is read, so it stops a body of any size."""
+    read = 0
+    async for chunk in response.aiter_bytes():
+        read += len(chunk)
+        if read > MAX_ANSWER_BYTES:
+            raise _BadAnswerError("the answer is too large")
+        yield chunk
+
+
+def _event_answer(data: list[bytes], request_id: object) -> dict[str, Any] | None:
+    """The answer to this request, if this event's data is it. A server may send other messages first."""
+    try:
+        message = json.loads(b"\n".join(data))
+    except ValueError:
+        return None
+    if isinstance(message, dict) and message.get("id") == request_id and ("result" in message or "error" in message):
+        return message
+    return None
+
+
+async def _answer_in_events(response: httpx.Response, request_id: object) -> dict[str, Any]:
+    pending = b""
+    data: list[bytes] = []
+    async for chunk in _limited(response):
+        *lines, pending = (pending + chunk).split(b"\n")
+        for raw in lines:
+            line = raw.rstrip(b"\r")
+            if line.startswith(b"data:"):
+                data.append(line[5:].removeprefix(b" "))
+            elif not line:
+                answer = _event_answer(data, request_id) if data else None
+                data = []
+                if answer is not None:
+                    return answer
+    raise _BadAnswerError("the stream ended without the answer")
+
+
+async def _read_answer(response: httpx.Response, request_id: object) -> Any:
+    if response.headers.get("content-encoding", "identity").lower() != "identity":
+        raise _BadAnswerError("the answer is compressed")  # a small body can be any size once opened
+    if response.headers.get("content-type", "").lower().startswith("text/event-stream"):
+        return await _answer_in_events(response, request_id)
+    return json.loads(b"".join([chunk async for chunk in _limited(response)]))
+
+
+async def _post(server: ExternalMcpServer, message: dict[str, Any]) -> tuple[Any, httpx.Headers]:
+    """One JSON-RPC message to a server: its parsed answer, or None for a notification, and the answer's headers.
 
     A tenant's server: the destination is checked, the connection pinned to a checked address.
     An operator's: neither. A redirect is an answer for both, and ``raise_for_status`` refuses it.
+    ``asyncio.TimeoutError`` past the time limit, which a server sending steadily never trips on httpx's own.
     """
-    if operator_configured:
-        client = httpx.AsyncClient(timeout=settings.mcp_external_timeout_seconds, follow_redirects=False)
-    else:
-        await check_url(url, MCP_ALLOWLIST)
-        client = delivery_client(settings.mcp_external_timeout_seconds, MCP_ALLOWLIST)
-    async with client:
-        response = await client.post(url, json=message, headers=_auth_headers(token))
-        response.raise_for_status()
-        return response.json()
+    timeout = settings.mcp_external_timeout_seconds
+
+    async def exchange() -> tuple[Any, httpx.Headers]:
+        if server.operator_configured:
+            client = httpx.AsyncClient(timeout=timeout, follow_redirects=False)
+        else:
+            await check_url(server.url, MCP_ALLOWLIST)
+            client = delivery_client(timeout, MCP_ALLOWLIST)
+        async with client, client.stream("POST", server.url, json=message, headers=_headers(server)) as response:
+            response.raise_for_status()
+            if "id" not in message:
+                return None, response.headers
+            return await _read_answer(response, message["id"]), response.headers
+
+    return await asyncio.wait_for(exchange(), timeout)
+
+
+def _header_value(value: object) -> str | None:
+    """A value the server gave to send back in a header, when it can be one."""
+    if isinstance(value, str) and value and len(value) <= _MAX_HEADER_VALUE and value.isascii() and value.isprintable():
+        return value
+    return None
+
+
+async def _open_session(server: ExternalMcpServer) -> None:
+    """The handshake. A JSON-RPC error means a plain JSON-RPC server, with no session to open."""
+    server.session_id = None
+    server.protocol_version = None
+    body, headers = await _post(server, {
+        "jsonrpc": "2.0",
+        "id": next(_request_ids),
+        "method": "initialize",
+        "params": {
+            "protocolVersion": _PROTOCOL_VERSION,
+            "capabilities": {},
+            "clientInfo": {"name": "agenttel", "version": __version__},
+        },
+    })
+    if not isinstance(body, dict) or body.get("error") is not None:
+        return
+    result = body.get("result")
+    server.session_id = _header_value(headers.get("mcp-session-id"))
+    server.protocol_version = _header_value(result.get("protocolVersion")) if isinstance(result, dict) else None
+    await _post(server, {"jsonrpc": "2.0", "method": "notifications/initialized"})
+
+
+async def _request(server: ExternalMcpServer, method: str, params: dict[str, Any] | None = None) -> Any:
+    """One request in the server's session. A 404 on a session means it has ended: open one more and try once more."""
+    message: dict[str, Any] = {"jsonrpc": "2.0", "id": next(_request_ids), "method": method}
+    if params is not None:
+        message["params"] = params
+    try:
+        return (await _post(server, message))[0]
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code != 404 or not server.session_id:
+            raise
+    await _open_session(server)
+    return (await _post(server, {**message, "id": next(_request_ids)}))[0]
+
+
+def _description(schema: McpToolSchema) -> str:
+    """What AgentTool will hold: the MCP spec sets no length, and a short description is a fine one."""
+    text = schema.description or ""
+    return text[:_MAX_DESCRIPTION] if len(text) >= _MIN_DESCRIPTION else f"External tool: {schema.name}"
+
+
+def _build_tool(server: ExternalMcpServer, entry: object) -> tuple[McpToolSchema, AgentTool]:
+    """A tools/list entry as a schema and a tool. Raises when it can't be one."""
+    schema = McpToolSchema.model_validate(entry)
+    if len(schema.input_schema.get("properties", {})) > MAX_TOOL_ARGUMENTS:
+        raise _TooManyToolsError("too many arguments")
+    description = _description(schema)
+    return schema, AgentTool(
+        name=schema.name,
+        description=description,
+        input_schema=_create_dynamic_input_model(schema.name, schema.input_schema),
+        output_schema=_create_dynamic_output_model(schema.name),
+        handler=_create_proxy_handler(server, schema.name),
+        when_to_use=f"External tool from {server.name}: {description}",
+        version=schema.version,
+        tags=["external", server.name],
+        timeout_seconds=settings.mcp_external_timeout_seconds,
+        side_effects=ToolSideEffect.WRITE,
+    )
+
+
+def _build_tools(server: ExternalMcpServer, entries: list[Any]) -> tuple[list[McpToolSchema], list[AgentTool]]:
+    """One tool that can't be built doesn't cost the server its others."""
+    if not isinstance(entries, list):
+        raise _BadAnswerError("the tools aren't a list")
+    if len(entries) > MAX_TOOLS:
+        raise _TooManyToolsError("too many tools")
+    schemas: list[McpToolSchema] = []
+    tools: list[AgentTool] = []
+    for position, entry in enumerate(entries):
+        try:
+            schema, tool = _build_tool(server, entry)
+        except Exception as exc:
+            logger.warning(
+                "External MCP server '%s': skipped tool number %d: %s", server.name, position + 1, failure_summary(exc),
+            )
+            continue
+        schemas.append(schema)
+        tools.append(tool)
+    return schemas, tools
 
 
 class ExternalAgentConnector:
@@ -100,67 +306,32 @@ class ExternalAgentConnector:
         Returns list of discovered tool schemas.
         Raises on connection failure (caller handles).
         """
-        agent_id = _agent_id(server.name)
-        discovered: list[McpToolSchema] = []
-
+        key = (server.tenant_id, server.name)
         try:
-            body = await _post(
-                server.url, server.auth_token, operator_configured=server.operator_configured,
-                message={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
-            )
-
+            await _open_session(server)
+            body = await _request(server, "tools/list")
             if "error" in body and body["error"] is not None:
                 raise RuntimeError("The server's tools/list answered with an error")
-
-            tools_data = body.get("result", {}).get("tools", [])
-            discovered = [McpToolSchema(**t) for t in tools_data]
-
+            discovered, agent_tools = _build_tools(server, body.get("result", {}).get("tools", []))
+            capability_registry.register_tools(_agent_id(server.name), agent_tools, tenant_id=server.tenant_id)
         except Exception as e:
-            server.status = ExternalMcpServerStatus.ERROR
-            server.last_error = _CONNECT_FAILED
-            self._servers[(server.tenant_id, server.name)] = server
+            # A first try that failed holds nothing, not even the name: an operator's server stays
+            # listed with its failure, as does one that has already connected.
+            if server.operator_configured or key in self._servers:
+                server.status = ExternalMcpServerStatus.ERROR
+                server.last_error = _CONNECT_FAILED
+                self._servers[key] = server
             logger.error(
                 "Failed to connect to external MCP server '%s': %s",
                 server.name, failure_summary(e),
             )
             raise
 
-        # Register proxy tools in capability_registry
-        agent_tools: list[AgentTool] = []
-        for tool_schema in discovered:
-            proxy_handler = _create_proxy_handler(
-                server_url=server.url,
-                server_auth_token=server.auth_token,
-                tool_name=tool_schema.name,
-                operator_configured=server.operator_configured,
-            )
-            input_model = _create_dynamic_input_model(
-                tool_schema.name, tool_schema.input_schema,
-            )
-            output_model = _create_dynamic_output_model(tool_schema.name)
-
-            agent_tools.append(AgentTool(
-                name=tool_schema.name,
-                description=tool_schema.description
-                or f"External tool: {tool_schema.name}",
-                input_schema=input_model,
-                output_schema=output_model,
-                handler=proxy_handler,
-                when_to_use=f"External tool from {server.name}: "
-                f"{tool_schema.description}",
-                version=tool_schema.version,
-                tags=["external", server.name],
-                timeout_seconds=settings.mcp_external_timeout_seconds,
-                side_effects=ToolSideEffect.WRITE,
-            ))
-
-        capability_registry.register_tools(agent_id, agent_tools, tenant_id=server.tenant_id)
-
         server.status = ExternalMcpServerStatus.CONNECTED
         server.tools_discovered = len(discovered)
         server.last_connected_at = datetime.now(timezone.utc)
         server.last_error = None
-        self._servers[(server.tenant_id, server.name)] = server
+        self._servers[key] = server
 
         logger.info(
             "Connected to external MCP server '%s' — discovered %d tools: %s",
@@ -244,19 +415,7 @@ class ExternalAgentConnector:
         return self._servers.get((tenant_id, name))
 
 
-def _auth_headers(token: str) -> dict[str, str]:
-    """Build auth headers for external MCP calls."""
-    if token:
-        return {
-            "Authorization": f"Bearer {token}",
-            "Content-Type": "application/json",
-        }
-    return {"Content-Type": "application/json"}
-
-
-def _create_proxy_handler(
-    server_url: str, server_auth_token: str, tool_name: str, *, operator_configured: bool = False,
-) -> Any:
+def _create_proxy_handler(server: ExternalMcpServer, tool_name: str) -> Any:
     """Create an async handler that proxies tool calls to external MCP server."""
 
     async def proxy_handler(
@@ -269,22 +428,11 @@ def _create_proxy_handler(
             args = dict(validated_input) if validated_input else {}
 
         try:
-            body = await _post(
-                server_url, server_auth_token, operator_configured=operator_configured,
-                message={
-                    "jsonrpc": "2.0",
-                    "id": 1,
-                    "method": "tools/call",
-                    "params": {
-                        "name": tool_name,
-                        "arguments": args,
-                    },
-                },
-            )
-        except (httpx.HTTPStatusError, ValueError) as exc:  # ValueError: an answer that isn't JSON
+            body = await _request(server, "tools/call", {"name": tool_name, "arguments": args})
+        except (httpx.HTTPStatusError, ValueError) as exc:  # ValueError: an answer that isn't JSON, or too much of one
             logger.warning("External tool '%s' failed: %s", tool_name, failure_summary(exc))
             raise ToolFailedError(SERVER_ANSWERED_ERROR) from None
-        except (httpx.HTTPError, DestinationRefusedError, OSError) as exc:
+        except (httpx.HTTPError, DestinationRefusedError, OSError, asyncio.TimeoutError) as exc:
             logger.warning("External tool '%s' failed: %s", tool_name, failure_summary(exc))
             raise ToolFailedError(COULDNT_REACH) from None
 
@@ -293,6 +441,10 @@ def _create_proxy_handler(
             raise ToolFailedError(SERVER_ANSWERED_ERROR)
 
         result = body.get("result", {})
+        if isinstance(result, dict) and result.get("isError"):
+            logger.warning("External tool '%s' failed: the tool said it failed", tool_name)
+            raise ToolFailedError(SERVER_ANSWERED_ERROR)
+
         content = result.get("content", [])
         if content and content[0].get("type") == "text":
             try:

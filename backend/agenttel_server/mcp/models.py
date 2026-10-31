@@ -10,7 +10,12 @@ from datetime import datetime
 from enum import Enum
 from typing import Any
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
+
+
+def _trimmed_url(url: object) -> object:
+    """The URL as it will be sent: without the space or line break a paste left around it."""
+    return url.strip() if isinstance(url, str) else url
 
 
 class ExternalMcpServerStatus(str, Enum):
@@ -39,13 +44,17 @@ class ExternalMcpServer(BaseModel):
     tools_discovered: int = Field(default=0)
     last_connected_at: datetime | None = Field(default=None)
     last_error: str | None = Field(default=None)
+    session_id: str | None = Field(default=None, description="The session the server gave at initialize, if any")
+    protocol_version: str | None = Field(default=None, description="The version the server answered at initialize, if any")
+
+    _trim_url = field_validator("url", mode="before")(_trimmed_url)
 
 
 class McpToolSchema(BaseModel):
     """MCP tool schema as returned by tools/list."""
 
     name: str
-    description: str = ""
+    description: str | None = ""
     input_schema: dict[str, Any] = Field(
         default_factory=dict, alias="inputSchema",
     )
@@ -61,13 +70,19 @@ class ExternalMcpServerCreate(BaseModel):
     url: str = Field(...)
     auth_token: str = Field(default="")
 
+    _trim_url = field_validator("url", mode="before")(_trimmed_url)
+
 
 class ExternalMcpServerResponse(BaseModel):
     """API response for external MCP server."""
 
     name: str
     display_url: str = Field(description="The part of the host that can't be a secret, or … when none is")
-    url: str | None = Field(default=None, description="The URL without its login: an admin's alone")
+    url: str | None = Field(
+        default=None,
+        description="The URL without its login, query or fragment: an admin's alone, and never for an operator's server",
+    )
+    operator_configured: bool = Field(default=False, description="From the operator's file: nobody in the tenant can remove it")
     status: ExternalMcpServerStatus
     tools_discovered: int
     last_connected_at: datetime | None

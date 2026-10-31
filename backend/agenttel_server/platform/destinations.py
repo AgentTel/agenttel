@@ -98,6 +98,8 @@ _MAX_NUMBER_PART_LENGTH = 40
 # The settings that list an install's exceptions. Each caller names its own.
 NOTIFY_ALLOWLIST = "NOTIFY_ALLOWED_PRIVATE_DESTINATIONS"
 MCP_ALLOWLIST = "MCP_ALLOWED_PRIVATE_DESTINATIONS"
+# Top-level domains used for inside networks. A name under one says how the install is laid out.
+_INSIDE_TLDS = frozenset({"internal", "intranet", "private", "local", "localdomain", "lan", "home", "corp"})
 _LOCAL_NAMES = {
     "localhost": "127.0.0.1",
     "localhost.localdomain": "127.0.0.1",
@@ -498,6 +500,23 @@ def check_mcp_server_url(url: object) -> None:
         _known_addresses(_plain_host(host), MCP_ALLOWLIST)
     except DestinationRefusedError as exc:
         raise DestinationNotAllowedError("url", MCP_ALLOWLIST) from exc
+
+
+def names_internal_mcp_server(url: object) -> bool:
+    """Whether an MCP server's URL says something about the inside of the install: an internal
+    address or local name, one the install lists, or a name under a top-level domain only an
+    inside network has. Asks no DNS. True for what can't be read as a URL."""
+    try:
+        name = _plain_host(_url_host(url))
+        known = _known_address(name)
+    except DestinationRefusedError:
+        return True
+    allowed_hosts, allowed_networks = _allowed_by(MCP_ALLOWLIST)
+    return (
+        name in allowed_hosts
+        or (known is not None and (_is_internal(known) or _install_allows(known, allowed_networks)))
+        or name.rsplit(".", 1)[-1] in _INSIDE_TLDS
+    )
 
 
 # ---------------------------------------------------------------------------

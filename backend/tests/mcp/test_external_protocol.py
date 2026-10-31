@@ -1,0 +1,622 @@
+"""What the connector says to an external MCP server, and what it takes from the answer.
+
+    registering ──▶ initialize ──▶ notifications/initialized ──▶ tools/list
+                    a JSON-RPC error on initialize: a plain server, so tools/list decides
+    every request ──▶ Accept: application/json, text/event-stream; the session and version once there are any
+    an answer ─────▶ JSON or SSE, up to a fixed size and time; beyond either it is a failed answer
+    a tool ────────▶ one that can't be built is skipped; a short description gets the fallback text
+    isError ───────▶ the tool failed, in a fixed sentence
+
+Nothing here connects anywhere: every request ends at a mock transport.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import uuid
+from collections.abc import AsyncIterator
+
+import httpx
+import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+
+from agenttel_server.agents.capabilities import capability_registry
+from agenttel_server.auth.errors import register_auth_error_handlers
+from agenttel_server.auth.jwt import JWTManager
+from agenttel_server.auth.models import Role, UserCreate
+from agenttel_server.auth.storage import auth_storage
+from agenttel_server.config import settings
+from agenttel_server.data.storage import storage
+from agenttel_server.main import include_mcp_routes
+from agenttel_server.mcp import external_agent
+from agenttel_server.mcp.external_agent import (
+    COULDNT_REACH,
+    SERVER_ANSWERED_ERROR,
+    external_agent_connector,
+)
+from agenttel_server.mcp.models import ExternalMcpServer
+from agenttel_server.mcp.startup import reconnect_external_mcp_servers
+from agenttel_server.models.capabilities import ToolCallContext
+
+PUBLIC = "93.184.216.34"
+URL = "http://mcp.example.com/mcp"
+TOOL = {"name": "lookup", "description": "Looks something up", "inputSchema": {"type": "object", "properties": {}}}
+ACCEPT = {"application/json", "text/event-stream"}
+
+
+class Far:
+    """A server as the MCP spec's Streamable HTTP describes one, unless a test says otherwise.
+
+    Refuses a request that doesn't accept both answer types, and anything but ``initialize``
+    without a session.
+    """
+
+    def __init__(self) -> None:
+        self.requests: list[httpx.Request] = []
+        self.tools: list = [TOOL]
+        self.sessions = 0
+        self.expired: set[str] = set()
+        self.sse = False
+        self.tool_answer: dict = {"content": [{"type": "text", "text": "\"ok\""}]}
+        self.on_initialize: httpx.Response | None = None
+        self.stream_for: dict[str, httpx.Response] = {}
+
+    def methods(self) -> list[str]:
+        return [json.loads(r.content)["method"] for r in self.requests]
+
+    def _answer(self, message: dict, result: dict, headers: dict | None = None) -> httpx.Response:
+        body = {"jsonrpc": "2.0", "id": message["id"], "result": result}
+        if not self.sse:
+            return httpx.Response(200, json=body, headers=headers)
+        # What a server may send first: a notification of its own, and a request of its own, on the same stream.
+        notice = json.dumps({"jsonrpc": "2.0", "method": "notifications/progress", "params": {"progress": 1}})
+        text = f"event: message\ndata: {notice}\n\n: a comment\nevent: message\ndata: {json.dumps(body)}\n\n"
+        return httpx.Response(200, content=text.encode(), headers={"Content-Type": "text/event-stream", **(headers or {})})
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        self.requests.append(request)
+        message = json.loads(request.content)
+        method = message["method"]
+        if {part.strip() for part in request.headers.get("accept", "").split(",")} < ACCEPT:
+            return httpx.Response(406)
+        if method in self.stream_for:
+            return self.stream_for[method]
+        if method == "initialize":
+            if self.on_initialize is not None:
+                return self.on_initialize
+            self.sessions += 1
+            return self._answer(
+                message,
+                {"protocolVersion": "2025-03-26", "capabilities": {"tools": {}}, "serverInfo": {"name": "far", "version": "1"}},
+                {"Mcp-Session-Id": f"session-{self.sessions}"},
+            )
+        session = request.headers.get("mcp-session-id")
+        if session is None or request.headers.get("mcp-protocol-version") != "2025-03-26":
+            return httpx.Response(400)
+        if session in self.expired:
+            return httpx.Response(404)
+        if method == "notifications/initialized":
+            assert "id" not in message
+            return httpx.Response(202)
+        if method == "tools/list":
+            return self._answer(message, {"tools": self.tools})
+        return self._answer(message, self.tool_answer)
+
+
+class PlainFar:
+    """A server that only knows tools/list and tools/call, as the platform's own did."""
+
+    def __init__(self) -> None:
+        self.methods: list[str] = []
+
+    def handle(self, request: httpx.Request) -> httpx.Response:
+        message = json.loads(request.content)
+        self.methods.append(message["method"])
+        if message["method"] == "tools/list":
+            result = {"tools": [TOOL]}
+        elif message["method"] == "tools/call":
+            result = {"content": [{"type": "text", "text": "\"ok\""}]}
+        else:
+            return httpx.Response(200, json={"jsonrpc": "2.0", "id": message.get("id"), "error": {"code": -32601, "message": "Method not found"}})
+        return httpx.Response(200, json={"jsonrpc": "2.0", "id": message["id"], "result": result})
+
+
+def _route_to(monkeypatch, handler) -> None:
+    """The connector's real client and PinnedTransport, with the socket swapped for ``handler``."""
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", lambda *a, **k: httpx.MockTransport(handler))
+    real = httpx.AsyncClient
+    monkeypatch.setattr(httpx, "AsyncClient", lambda **kw: real(**{"transport": httpx.MockTransport(handler), **kw}))
+
+
+@pytest.fixture(autouse=True)
+def forget_servers():
+    yield
+    for known in list(external_agent_connector._servers.values()):
+        capability_registry.unregister_tools(f"external:{known.name}", tenant_id=known.tenant_id)
+    external_agent_connector._servers.clear()
+
+
+@pytest.fixture
+def far(monkeypatch, answers):
+    answers["mcp.example.com"] = [PUBLIC]
+    server = Far()
+    _route_to(monkeypatch, server.handle)
+    return server
+
+
+@pytest.fixture
+async def mcp_client(monkeypatch):
+    monkeypatch.setattr(settings, "auth_enabled", True)
+    await auth_storage.initialize(storage.db)
+    app = FastAPI()
+    register_auth_error_handlers(app)
+    include_mcp_routes(app)
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as ac:
+        yield ac
+
+
+def _tenant() -> str:
+    return f"t-{uuid.uuid4().hex[:8]}"
+
+
+async def _bearer(role: Role, tenant: str) -> dict[str, str]:
+    name = f"u{uuid.uuid4().hex[:10]}"
+    user = await auth_storage.create_user(UserCreate(
+        username=name, password="a-test-password-1", email=f"{name}@test.local", role=role, tenant_id=tenant,
+    ))
+    token = JWTManager(settings.jwt_secret_key).create_access_token(user.id, name, role.value, tenant)
+    return {"Authorization": f"Bearer {token}"}
+
+
+def _server(tenant: str, url: str = URL, **fields) -> ExternalMcpServer:
+    return ExternalMcpServer(name="s", url=url, tenant_id=tenant, **fields)
+
+
+async def _call(tenant: str, tool: str = "lookup"):
+    return await capability_registry.call_tool(
+        "external:s", tool, {}, ToolCallContext(tenant_id=tenant, caller_agent_id="test"),
+    )
+
+
+# --- the handshake ---------------------------------------------------------------------------
+
+
+async def test_a_session_is_opened_before_anything_else(far):
+    tenant = _tenant()
+
+    tools = await external_agent_connector.connect(_server(tenant))
+
+    assert [t.name for t in tools] == ["lookup"]
+    assert far.methods() == ["initialize", "notifications/initialized", "tools/list"]
+    start = json.loads(far.requests[0].content)
+    assert start["params"]["protocolVersion"]
+    assert start["params"]["clientInfo"]["name"] == "agenttel"
+    assert "capabilities" in start["params"]
+    assert "id" not in json.loads(far.requests[1].content)
+
+
+async def test_every_request_accepts_both_answers_and_names_its_session(far):
+    tenant = _tenant()
+    await external_agent_connector.connect(_server(tenant))
+
+    result = await _call(tenant)
+
+    assert result.success is True, result.error
+    for request in far.requests:
+        assert {part.strip() for part in request.headers["accept"].split(",")} == ACCEPT
+    for request in far.requests[1:]:
+        assert request.headers["mcp-session-id"] == "session-1"
+        assert request.headers["mcp-protocol-version"] == "2025-03-26"
+
+
+async def test_each_request_has_its_own_id(far):
+    tenant = _tenant()
+    await external_agent_connector.connect(_server(tenant))
+    await _call(tenant)
+    await _call(tenant)
+
+    ids = [json.loads(r.content)["id"] for r in far.requests if "id" in json.loads(r.content)]
+    assert len(ids) == len(set(ids))
+
+
+async def test_an_answer_can_come_as_a_stream_of_events(far):
+    far.sse = True
+    tenant = _tenant()
+
+    tools = await external_agent_connector.connect(_server(tenant))
+    result = await _call(tenant)
+
+    assert [t.name for t in tools] == ["lookup"]
+    assert result.success is True, result.error
+    assert result.data == "ok"
+
+
+async def test_an_event_stream_that_ends_without_the_answer_is_a_failed_answer(far):
+    tenant = _tenant()
+    await external_agent_connector.connect(_server(tenant))
+    far.stream_for["tools/call"] = httpx.Response(
+        200, content=b"data: {\"jsonrpc\":\"2.0\",\"method\":\"notifications/x\"}\n\n",
+        headers={"Content-Type": "text/event-stream"},
+    )
+
+    result = await _call(tenant)
+
+    assert result.success is False
+    assert result.error.message == SERVER_ANSWERED_ERROR
+
+
+async def test_a_tool_call_on_an_expired_session_opens_a_new_one_and_tries_once_more(far):
+    tenant = _tenant()
+    await external_agent_connector.connect(_server(tenant))
+    far.expired.add("session-1")
+
+    result = await _call(tenant)
+
+    assert result.success is True, result.error
+    assert far.sessions == 2
+    assert far.requests[-1].headers["mcp-session-id"] == "session-2"
+
+
+async def test_a_session_that_stays_expired_is_a_failure_not_a_loop(far):
+    tenant = _tenant()
+    await external_agent_connector.connect(_server(tenant))
+    far.expired.update({"session-1", "session-2"})
+
+    result = await _call(tenant)
+
+    assert result.success is False
+    assert result.error.message == SERVER_ANSWERED_ERROR
+    assert far.sessions == 2
+
+
+async def test_a_plain_json_rpc_server_still_works(monkeypatch, answers):
+    answers["mcp.example.com"] = [PUBLIC]
+    plain = PlainFar()
+    _route_to(monkeypatch, plain.handle)
+    tenant = _tenant()
+
+    tools = await external_agent_connector.connect(_server(tenant))
+    result = await _call(tenant)
+
+    assert [t.name for t in tools] == ["lookup"]
+    assert result.success is True, result.error
+    assert plain.methods == ["initialize", "tools/list", "tools/call"]
+
+
+async def test_a_refused_handshake_is_a_failed_connection(far):
+    far.on_initialize = httpx.Response(401)
+
+    with pytest.raises(httpx.HTTPStatusError):
+        await external_agent_connector.connect(_server(_tenant()))
+
+    assert far.methods() == ["initialize"]
+
+
+# --- how much of an answer is read -----------------------------------------------------------
+
+
+class _Endless(httpx.AsyncByteStream):
+    """A body that keeps coming, and how much of it was asked for."""
+
+    def __init__(self, chunk: bytes = b"a" * 65536, then_hang: bool = False) -> None:
+        self.chunk = chunk
+        self.then_hang = then_hang
+        self.sent = 0
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        while True:
+            if self.then_hang and self.sent:
+                await asyncio.Event().wait()
+            self.sent += len(self.chunk)
+            yield self.chunk
+
+
+async def test_reading_an_answer_stops_at_the_limit_when_registering(mcp_client, far):
+    endless = _Endless(b'{"result":{"tools":[' + b" " * 65536)
+    far.stream_for["tools/list"] = httpx.Response(200, stream=endless, headers={"Content-Type": "application/json"})
+    admin = await _bearer(Role.ADMIN, _tenant())
+
+    resp = await mcp_client.post("/api/mcp/servers", json={"name": "big", "url": URL}, headers=admin)
+
+    assert resp.status_code == 502
+    assert endless.sent <= external_agent.MAX_ANSWER_BYTES + 2 * len(endless.chunk)
+
+
+async def test_reading_an_answer_stops_at_the_limit_on_a_tool_call(far):
+    tenant = _tenant()
+    await external_agent_connector.connect(_server(tenant))
+    endless = _Endless()
+    far.stream_for["tools/call"] = httpx.Response(200, stream=endless, headers={"Content-Type": "application/json"})
+
+    result = await _call(tenant)
+
+    assert result.success is False
+    assert result.error.message == SERVER_ANSWERED_ERROR
+    assert endless.sent <= external_agent.MAX_ANSWER_BYTES + 2 * len(endless.chunk)
+
+
+async def test_an_event_stream_has_the_same_limit(far):
+    tenant = _tenant()
+    await external_agent_connector.connect(_server(tenant))
+    endless = _Endless(b": keeping this open\n\n" * 3000)
+    far.stream_for["tools/call"] = httpx.Response(200, stream=endless, headers={"Content-Type": "text/event-stream"})
+
+    result = await _call(tenant)
+
+    assert result.success is False
+    assert endless.sent <= external_agent.MAX_ANSWER_BYTES + 2 * len(endless.chunk)
+
+
+async def test_an_answer_that_keeps_arriving_is_stopped_by_the_time_limit(far, monkeypatch):
+    monkeypatch.setattr(settings, "mcp_external_timeout_seconds", 0.05)
+    endless = _Endless(b"{", then_hang=True)
+    far.stream_for["tools/list"] = httpx.Response(200, stream=endless, headers={"Content-Type": "application/json"})
+
+    with pytest.raises(asyncio.TimeoutError):
+        await external_agent_connector.connect(_server(_tenant()))
+
+
+async def test_a_tool_call_past_the_time_limit_says_it_couldnt_reach_the_server(far, monkeypatch):
+    tenant = _tenant()
+    await external_agent_connector.connect(_server(tenant))
+    monkeypatch.setattr(settings, "mcp_external_timeout_seconds", 0.05)
+    far.stream_for["tools/call"] = httpx.Response(
+        200, stream=_Endless(b"{", then_hang=True), headers={"Content-Type": "application/json"},
+    )
+
+    result = await _call(tenant)
+
+    assert result.success is False
+    assert result.error.message == COULDNT_REACH
+
+
+async def test_a_compressed_answer_isnt_read(far):
+    """A small compressed body can be any size once read, so none is asked for and none is opened."""
+    tenant = _tenant()
+    await external_agent_connector.connect(_server(tenant))
+    far.stream_for["tools/call"] = httpx.Response(200, stream=httpx.ByteStream(b"\x1f\x8b not read"), headers={
+        "Content-Type": "application/json", "Content-Encoding": "gzip",
+    })
+
+    result = await _call(tenant)
+
+    assert result.success is False
+    assert result.error.message == SERVER_ANSWERED_ERROR
+    assert far.requests[0].headers["accept-encoding"] == "identity"
+
+
+async def test_a_server_with_too_many_tools_isnt_registered(mcp_client, far):
+    tenant = _tenant()
+    far.tools = [{**TOOL, "name": f"t{n}"} for n in range(external_agent.MAX_TOOLS + 1)]
+    admin = await _bearer(Role.ADMIN, tenant)
+
+    resp = await mcp_client.post("/api/mcp/servers", json={"name": "many", "url": URL}, headers=admin)
+
+    assert resp.status_code == 502
+    assert capability_registry.tools_by_agent(tenant).get("external:many") is None
+
+
+async def test_a_tool_with_too_many_arguments_is_skipped(far):
+    tenant = _tenant()
+    wide = {"type": "object", "properties": {f"p{n}": {"type": "string"} for n in range(external_agent.MAX_TOOL_ARGUMENTS + 1)}}
+    far.tools = [TOOL, {**TOOL, "name": "wide", "inputSchema": wide}]
+
+    await external_agent_connector.connect(_server(tenant))
+
+    names = [t.name for t in capability_registry.get_tools("external:s", tenant_id=tenant)]
+    assert names == ["lookup"]
+
+
+async def test_a_tenant_can_hold_only_so_many_servers(mcp_client, far, monkeypatch):
+    monkeypatch.setattr(external_agent, "MAX_SERVERS_PER_TENANT", 2)
+    tenant = _tenant()
+    admin = await _bearer(Role.ADMIN, tenant)
+    for name in ("one", "two"):
+        assert (await mcp_client.post("/api/mcp/servers", json={"name": name, "url": URL}, headers=admin)).status_code == 200
+
+    resp = await mcp_client.post("/api/mcp/servers", json={"name": "three", "url": URL}, headers=admin)
+
+    assert resp.status_code == 409
+    assert external_agent_connector.get_server("three", tenant) is None
+    other = await _bearer(Role.ADMIN, _tenant())
+    assert (await mcp_client.post("/api/mcp/servers", json={"name": "three", "url": URL}, headers=other)).status_code == 200
+
+
+# --- the tools it offers -----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("description", ["Get time", "no args", "", None])
+async def test_a_short_description_gets_the_fallback_text(mcp_client, far, description):
+    tenant = _tenant()
+    tool = {"name": "short", "inputSchema": {"type": "object", "properties": {}}}
+    if description is not None:
+        tool["description"] = description
+    far.tools = [tool]
+    admin = await _bearer(Role.ADMIN, tenant)
+
+    resp = await mcp_client.post("/api/mcp/servers", json={"name": "s", "url": URL}, headers=admin)
+
+    assert resp.status_code == 200, resp.text
+    [registered] = capability_registry.get_tools("external:s", tenant_id=tenant)
+    assert registered.description == "External tool: short"
+
+
+async def test_a_long_description_is_cut_rather_than_refused(far):
+    tenant = _tenant()
+    far.tools = [{**TOOL, "description": "x" * 5000}]
+
+    await external_agent_connector.connect(_server(tenant))
+
+    [registered] = capability_registry.get_tools("external:s", tenant_id=tenant)
+    assert len(registered.description) == 500
+
+
+@pytest.mark.parametrize("bad", [
+    {"name": "n" * 500, "description": "A name too long to be a tool's", "inputSchema": {}},
+    {"description": "No name at all, which no tool can be"},
+    {"name": "wrong_schema", "description": "Its input schema isn't an object", "inputSchema": 5},
+    {"name": "wrong_props", "description": "Its properties aren't an object", "inputSchema": {"properties": 5}},
+    {"name": "field_clash", "description": "An argument pydantic can't hold", "inputSchema": {"properties": {"model_config": {"type": "string"}}}},
+    "not a tool at all",
+])
+async def test_a_tool_that_cant_be_built_is_skipped_with_a_warning_and_the_rest_register(far, caplog, bad):
+    tenant = _tenant()
+    far.tools = [TOOL, bad]
+
+    with caplog.at_level(logging.WARNING, logger="agenttel_server.mcp.external_agent"):
+        tools = await external_agent_connector.connect(_server(tenant))
+
+    assert [t.name for t in tools] == ["lookup"]
+    assert [t.name for t in capability_registry.get_tools("external:s", tenant_id=tenant)] == ["lookup"]
+    assert "skipped" in caplog.text
+    assert external_agent_connector.get_server("s", tenant).tools_discovered == 1
+
+
+# --- what is pasted ------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("pasted", [f"{URL} ", f" {URL}\n", f"\t{URL}\r\n"])
+async def test_a_pasted_url_is_sent_as_it_was_checked(mcp_client, far, pasted):
+    tenant = _tenant()
+    admin = await _bearer(Role.ADMIN, tenant)
+
+    resp = await mcp_client.post("/api/mcp/servers", json={"name": "p", "url": pasted}, headers=admin)
+
+    assert resp.status_code == 200, resp.text
+    assert external_agent_connector.get_server("p", tenant).url == URL
+    assert all(str(r.url).endswith("/mcp") for r in far.requests)
+
+
+async def test_a_failed_attempt_doesnt_hold_the_name(mcp_client, far, answers):
+    tenant = _tenant()
+    admin = await _bearer(Role.ADMIN, tenant)
+    missing = {"name": "n", "url": "http://nowhere.example.com/mcp"}
+
+    assert (await mcp_client.post("/api/mcp/servers", json=missing, headers=admin)).status_code == 502
+    assert external_agent_connector.get_server("n", tenant) is None
+    assert (await mcp_client.get("/api/mcp/servers", headers=admin)).json()["data"] == []
+
+    resp = await mcp_client.post("/api/mcp/servers", json={"name": "n", "url": URL}, headers=admin)
+    assert resp.status_code == 200, resp.text
+
+
+async def test_a_failed_rediscovery_keeps_the_server_and_says_it_failed(mcp_client, far):
+    tenant = _tenant()
+    admin = await _bearer(Role.ADMIN, tenant)
+    assert (await mcp_client.post("/api/mcp/servers", json={"name": "n", "url": URL}, headers=admin)).status_code == 200
+    far.stream_for["tools/list"] = httpx.Response(500)
+    far.expired.clear()
+
+    assert (await mcp_client.post("/api/mcp/servers/n/rediscover", headers=admin)).status_code == 502
+
+    [row] = (await mcp_client.get("/api/mcp/servers", headers=admin)).json()["data"]
+    assert row["status"] == "error"
+    assert row["last_error"]
+
+
+# --- a login and a token -----------------------------------------------------------------------
+
+
+async def test_a_url_with_a_login_and_a_token_is_refused(mcp_client, far):
+    tenant = _tenant()
+    admin = await _bearer(Role.ADMIN, tenant)
+
+    resp = await mcp_client.post("/api/mcp/servers", json={
+        "name": "both", "url": "http://svc:PASS@mcp.example.com/mcp", "auth_token": "BEARER",
+    }, headers=admin)
+
+    assert resp.status_code == 422
+    assert resp.json()["error"]["field"] == "url"
+    assert "PASS" not in resp.text
+    assert "BEARER" not in resp.text
+    assert far.requests == []
+    assert external_agent_connector.get_server("both", tenant) is None
+
+
+async def test_a_token_alone_is_sent_as_a_bearer_and_a_login_alone_as_basic(mcp_client, far):
+    admin = await _bearer(Role.ADMIN, _tenant())
+
+    await mcp_client.post("/api/mcp/servers", json={"name": "t", "url": URL, "auth_token": "BEARER"}, headers=admin)
+    assert far.requests[-1].headers["authorization"] == "Bearer BEARER"
+
+    await mcp_client.post("/api/mcp/servers", json={"name": "l", "url": "http://svc:PASS@mcp.example.com/mcp"}, headers=admin)
+    assert far.requests[-1].headers["authorization"].startswith("Basic ")
+
+
+# --- a tool's own failure ------------------------------------------------------------------------
+
+
+async def test_a_tool_that_says_it_failed_is_a_failure(mcp_client, far, caplog):
+    tenant = _tenant()
+    admin = await _bearer(Role.ADMIN, tenant)
+    assert (await mcp_client.post("/api/mcp/servers", json={"name": "s", "url": URL}, headers=admin)).status_code == 200
+    far.tool_answer = {"isError": True, "content": [{"type": "text", "text": "THEIR-INTERNAL-PATH"}]}
+
+    with caplog.at_level(logging.DEBUG):
+        resp = await mcp_client.post("/mcp", json={
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {"name": "external:s/lookup", "arguments": {}},
+        }, headers=admin)
+
+    assert resp.json()["error"]["message"] == SERVER_ANSWERED_ERROR
+    assert "THEIR-INTERNAL-PATH" not in resp.text
+    assert "THEIR-INTERNAL-PATH" not in caplog.text
+
+
+# --- the operator's file ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("config", [
+    {"servers": [{"name": "broken"}]},
+    {"servers": [{"name": "broken", "url": 5}]},
+    {"servers": [{"url": "http://mcp.example.com/mcp"}]},
+    {"servers": ["not an entry"]},
+    {"servers": "x"},
+    {"servers": 5},
+    [],
+    "x",
+    5,
+])
+async def test_a_malformed_config_file_is_logged_and_doesnt_stop_startup(far, tmp_path, monkeypatch, caplog, config):
+    path = tmp_path / "mcp_servers.json"
+    path.write_text(json.dumps(config))
+    monkeypatch.setattr(settings, "mcp_servers_config_path", str(path))
+
+    with caplog.at_level(logging.ERROR, logger="agenttel_server.mcp.startup"):
+        await reconnect_external_mcp_servers()
+
+    assert caplog.records
+
+
+async def test_a_bad_entry_doesnt_stop_the_good_ones(far, tmp_path, monkeypatch):
+    tenant = _tenant()
+    path = tmp_path / "mcp_servers.json"
+    path.write_text(json.dumps({"servers": [
+        {"name": "broken"},
+        {"name": "both", "url": "http://svc:PASS@10.0.0.5/mcp", "auth_token": "T", "tenant_id": tenant},
+        {"name": "ci", "url": "http://10.0.0.5:8091/mcp", "tenant_id": tenant},
+    ]}))
+    monkeypatch.setattr(settings, "mcp_servers_config_path", str(path))
+
+    await reconnect_external_mcp_servers()
+
+    assert external_agent_connector.get_server("ci", tenant).status.value == "connected"
+    assert external_agent_connector.get_server("both", tenant) is None
+
+
+async def test_a_file_server_that_is_down_stays_listed_with_its_failure(tmp_path, monkeypatch):
+    tenant = _tenant()
+
+    def down(request: httpx.Request) -> httpx.Response:
+        raise httpx.ConnectError("refused", request=request)
+
+    _route_to(monkeypatch, down)
+    path = tmp_path / "mcp_servers.json"
+    path.write_text(json.dumps({"servers": [{"name": "ci", "url": "http://10.0.0.5/mcp", "tenant_id": tenant}]}))
+    monkeypatch.setattr(settings, "mcp_servers_config_path", str(path))
+
+    await reconnect_external_mcp_servers()
+
+    assert external_agent_connector.get_server("ci", tenant).status.value == "error"

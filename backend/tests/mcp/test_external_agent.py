@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import logging
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any
 from unittest.mock import AsyncMock, patch
 
@@ -118,9 +120,23 @@ def _make_mock_post(
         elif method == "tools/call":
             resp = tools_call_resp or _tools_call_response({"version": "v2.3.1"})
             return httpx.Response(200, json=resp, request=request)
-        return httpx.Response(404, request=request)
+        if method.startswith("notifications/"):
+            return httpx.Response(202, request=request)
+        return httpx.Response(
+            200, json={"jsonrpc": "2.0", "id": body.get("id"), "error": {"code": -32601, "message": "Method not found"}}, request=request,
+        )
 
     return AsyncMock(side_effect=_mock_post)
+
+
+def _stream_from(post: AsyncMock) -> Any:
+    """client.stream as the connector calls it, answering with what ``post`` answers."""
+
+    @asynccontextmanager
+    async def stream(_method: str, url: str, **kwargs: Any) -> AsyncIterator[httpx.Response]:
+        yield await post(url, **kwargs)
+
+    return stream
 
 
 def _make_server(name: str = "test_server") -> ExternalMcpServer:
@@ -157,6 +173,7 @@ async def test_connect_discovers_tools() -> None:
         with patch("agenttel_server.mcp.external_agent.httpx.AsyncClient") as MockClient:
             instance = AsyncMock()
             instance.post = mock_post
+            instance.stream = _stream_from(instance.post)
             instance.__aenter__ = AsyncMock(return_value=instance)
             instance.__aexit__ = AsyncMock(return_value=False)
             MockClient.return_value = instance
@@ -204,6 +221,7 @@ async def test_proxy_handler_calls_external() -> None:
         with patch("agenttel_server.mcp.external_agent.httpx.AsyncClient") as MockClient:
             instance = AsyncMock()
             instance.post = mock_post
+            instance.stream = _stream_from(instance.post)
             instance.__aenter__ = AsyncMock(return_value=instance)
             instance.__aexit__ = AsyncMock(return_value=False)
             MockClient.return_value = instance
@@ -216,6 +234,7 @@ async def test_proxy_handler_calls_external() -> None:
         with patch("agenttel_server.mcp.external_agent.httpx.AsyncClient") as MockClient2:
             instance2 = AsyncMock()
             instance2.post = mock_post
+            instance2.stream = _stream_from(instance2.post)
             instance2.__aenter__ = AsyncMock(return_value=instance2)
             instance2.__aexit__ = AsyncMock(return_value=False)
             MockClient2.return_value = instance2
@@ -248,6 +267,7 @@ async def test_disconnect_unregisters() -> None:
         with patch("agenttel_server.mcp.external_agent.httpx.AsyncClient") as MockClient:
             instance = AsyncMock()
             instance.post = mock_post
+            instance.stream = _stream_from(instance.post)
             instance.__aenter__ = AsyncMock(return_value=instance)
             instance.__aexit__ = AsyncMock(return_value=False)
             MockClient.return_value = instance
@@ -287,6 +307,7 @@ async def test_connect_failure_sets_error_status() -> None:
         with patch("agenttel_server.mcp.external_agent.httpx.AsyncClient") as MockClient:
             instance = AsyncMock()
             instance.post = AsyncMock(side_effect=_mock_post_500)
+            instance.stream = _stream_from(instance.post)
             instance.__aenter__ = AsyncMock(return_value=instance)
             instance.__aexit__ = AsyncMock(return_value=False)
             MockClient.return_value = instance
@@ -294,7 +315,14 @@ async def test_connect_failure_sets_error_status() -> None:
             with pytest.raises(Exception):
                 await connector.connect(server)
 
-        # Server should be stored with ERROR status
+            # A first try keeps nothing, so the name can be tried again.
+            assert connector.get_server(server.name, server.tenant_id) is None
+
+            # One that has connected stays, with ERROR status.
+            connector._servers[(server.tenant_id, server.name)] = server
+            with pytest.raises(Exception):
+                await connector.connect(server)
+
         stored = connector.get_server(server.name, server.tenant_id)
         assert stored is not None
         assert stored.status == ExternalMcpServerStatus.ERROR
@@ -320,6 +348,7 @@ async def test_list_servers() -> None:
         with patch("agenttel_server.mcp.external_agent.httpx.AsyncClient") as MockClient:
             instance = AsyncMock()
             instance.post = mock_post
+            instance.stream = _stream_from(instance.post)
             instance.__aenter__ = AsyncMock(return_value=instance)
             instance.__aexit__ = AsyncMock(return_value=False)
             MockClient.return_value = instance
@@ -353,6 +382,7 @@ async def test_rediscover_detects_schema_change(caplog: pytest.LogCaptureFixture
         with patch("agenttel_server.mcp.external_agent.httpx.AsyncClient") as MockClient:
             instance = AsyncMock()
             instance.post = mock_post_v1
+            instance.stream = _stream_from(instance.post)
             instance.__aenter__ = AsyncMock(return_value=instance)
             instance.__aexit__ = AsyncMock(return_value=False)
             MockClient.return_value = instance
@@ -370,6 +400,7 @@ async def test_rediscover_detects_schema_change(caplog: pytest.LogCaptureFixture
             with patch("agenttel_server.mcp.external_agent.httpx.AsyncClient") as MockClient:
                 instance = AsyncMock()
                 instance.post = mock_post_v2
+                instance.stream = _stream_from(instance.post)
                 instance.__aenter__ = AsyncMock(return_value=instance)
                 instance.__aexit__ = AsyncMock(return_value=False)
                 MockClient.return_value = instance
