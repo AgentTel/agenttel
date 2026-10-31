@@ -33,7 +33,8 @@ logger = logging.getLogger(__name__)
 router = APIRouter()
 
 MAX_RECIPIENTS = 50
-# Inside a request, and a mail server can stall on each address in turn: past this, the rest aren't tried.
+# Inside a request, and a mail server can stall on each address in turn: past this, the rest aren't
+# tried. frontend/nginx.conf has this route's proxy_read_timeout, which must stay above it and the channel being tried.
 _TIME_BUDGET_SECONDS = 120.0
 _NO_EMAIL_CHANNEL = "No email channel is set up"
 _TOOK_TOO_LONG = "Sending took too long"
@@ -194,7 +195,8 @@ def _what_happened(delivered: int, requested: int, not_tried: int, stopped_becau
     "``generated``. ``requested_count`` is how many different addresses were asked for. A channel "
     "that fails before any recipient comes up, or times out on two in a row, isn't used again for this "
     "request. When none is left, or the request has run for two minutes, the rest aren't tried: "
-    "``not_tried_count`` says how many. ``message`` is a plain sentence when not everyone got it, "
+    "``not_tried_count`` says how many. The channel being tried when the two minutes end can run past "
+    "them. ``message`` is a plain sentence when not everyone got it, "
     "otherwise null. Admins only: it mails the addresses given through the channels the admin set up.",
 )
 async def send_digest(
@@ -210,12 +212,11 @@ async def send_digest(
     if recipients:
         from agenttel_server.core.notifications import GivenUp, notification_service
 
-        given_up = GivenUp()  # one dead mail server costs one wait
-        started = monotonic()
+        given_up = GivenUp(deadline=monotonic() + _TIME_BUDGET_SECONDS)  # one dead mail server costs one wait
         for position, recipient in enumerate(recipients):
             if given_up.channels and not await notification_service.has_channel_left("email", given_up):
                 stopped_because = given_up.reason or _TOOK_TOO_LONG
-            elif monotonic() - started >= _TIME_BUDGET_SECONDS:
+            elif given_up.out_of_time():
                 stopped_because = _TOOK_TOO_LONG
             if stopped_because:
                 not_tried_count = len(recipients) - position
