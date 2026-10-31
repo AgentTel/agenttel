@@ -24,7 +24,7 @@ from agenttel_server.auth.storage import auth_storage
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
 from agenttel_server.models.notification import NotificationChannel
-from agenttel_server.platform import context, destinations
+from agenttel_server.platform import context
 from agenttel_server.platform.dispatchers import base as dispatchers_base
 from agenttel_server.platform.dispatchers.email import EmailDispatcher
 from agenttel_server.platform.notifications import notification_service
