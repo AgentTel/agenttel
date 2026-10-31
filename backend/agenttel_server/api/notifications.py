@@ -19,7 +19,7 @@ from agenttel_server.auth.dependencies import get_current_user, require_role
 from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
-from agenttel_server.middleware.read_only_demo import hide_channel_config
+from agenttel_server.middleware.read_only_demo import hide_channel_config, hide_delivery_note
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.models.pagination import (
     MAX_OFFSET,
@@ -384,7 +384,7 @@ async def list_notifications(
         sort_order=pagination.sort_order,
     )
     return PaginatedResponse(
-        data=[r.model_dump() for r in records],
+        data=[hide_delivery_note(r.model_dump()) for r in records],
         meta=PaginationMeta(
             total=total,
             limit=pagination.limit,
