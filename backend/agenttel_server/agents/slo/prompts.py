@@ -11,6 +11,8 @@ SLO_DECISION_PROMPT from this module.
 
 from __future__ import annotations
 
+from agenttel_server.platform.benchmarks import BURN_RATE_ALERT_WINDOWS
+
 # Keep backward-compatible aliases from the central library.
 # Importing code can still do:
 #   from agenttel_server.agents.slo.prompts import SLO_ANALYSIS_SYSTEM
@@ -19,6 +21,15 @@ from __future__ import annotations
 # ---------------------------------------------------------------------------
 # Enhanced System Prompt
 # ---------------------------------------------------------------------------
+
+def _burn_rows() -> str:
+    """The alert table's rows for a prompt, from the one table the alerts use."""
+    return "\n".join(
+        f"- **{str(row['severity']).capitalize()}** ({row['action']}): burn_rate >= {row['burn_rate']:g}x "
+        f"over {row['long_window_hours']:g}h and {row['short_window_minutes']:g}m ({row['description']})"
+        for row in BURN_RATE_ALERT_WINDOWS
+    )
+
 
 SLO_ANALYSIS_SYSTEM = """\
 You are a senior SRE expert who designs Service Level Objectives (SLOs) \
@@ -38,7 +49,9 @@ on innovation.
 Never alert on raw error rate.
 4. Availability SLOs based on error budget: budget = 1 - target. \
 A 99.9% SLO gives 43 minutes/month of allowed downtime.
-5. Latency SLOs should use P99 (or P95 for batch). P50 misses tail latency issues.
+5. A latency SLO is a threshold and an objective: "99% of requests under 300 ms". A request \
+over the threshold counts against the budget as a failed request does. Set the threshold from \
+the P99 (or P95 for batch); P50 misses tail latency issues.
 6. Critical-tier services (payment, auth, core data) need tighter SLOs (99.99%+). \
 Standard-tier (API, web) use 99.9%. Background (batch, analytics) use 99%.
 7. Always include headroom between observed baseline and target. \
@@ -200,7 +213,8 @@ Return a JSON array of proposals. Each proposal must have:
 - service (string)
 - operation (string)
 - type ("availability" or "latency")
-- target (float — e.g. 0.999 for 99.9% availability, or 250.0 for 250ms latency)
+- target (float — e.g. 0.999 for 99.9% availability, or 250.0 for 250ms latency: the threshold \
+99% of requests should be under, so it sits above the P99 you observe)
 - baseline (float — for type=availability, the observed availability ratio \
 (1 - error_rate), e.g. 0.999 when error_rate is 0.001; for type=latency, \
 the observed P99 latency, e.g. 175.0.)
@@ -227,7 +241,8 @@ Evaluate each proposal against these criteria:
 - **Duplicate check**: Skip if an SLO already exists for this service/operation/type
 - **Target validation**:
   - Availability: Must be between 0.95 and 0.99999
-  - Latency: Must be positive and within 2x of baseline
+  - Latency: Must be positive. It can sit well over the baseline P99: a threshold is raised to \
+leave half the budget on observed traffic, however heavy the tail
   - Target should not be looser than the baseline, UNLESS the reasoning \
 explicitly frames it as a floor / anti-regression target during a degraded \
 or volatile period — accept those.
@@ -242,9 +257,7 @@ as potentially unrealistic
 ## Decision 2: Which budgets need attention?
 
 Evaluate each budget against multi-window burn rate thresholds:
-- **Critical** (page): burn_rate >= 14.4x (exhausts 30-day budget in ~50 hours)
-- **High** (page): burn_rate >= 6x (exhausts in ~5 days)
-- **Medium** (ticket): burn_rate >= 1x sustained over 3 days
+""" + _burn_rows() + """
 - **Low** (monitor): budget_remaining < 30% but burn_rate < 1x
 
 Also flag:
