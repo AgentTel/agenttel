@@ -25,7 +25,7 @@
   "components/layout/SidebarAgentList.tsx": 3,
   "pages/Login.tsx": 6,
   "pages/Notifications.tsx": 23,
-  "pages/Settings.tsx": 27,
+  "pages/Settings.tsx": 10,
   "pages/Signup.tsx": 23,
   "pages/TraceDetail.tsx": 42,
   "pages/Traces.tsx": 16
