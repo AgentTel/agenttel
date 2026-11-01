@@ -83,7 +83,7 @@ async def test_a_spike_that_has_stopped_does_not_page(memory_telemetry_store):
     assert "critical" not in {a["severity"] for a in alerts}
 
 
-async def test_a_latency_slo_alerts_on_p99_over_its_target(memory_telemetry_store):
+async def test_a_latency_slo_alerts_on_requests_over_its_threshold(memory_telemetry_store):
     slo = await _slo(SloType.LATENCY, target=100.0)
     await write_history(memory_telemetry_store)
     for minutes in range(2, 60, 5):
@@ -91,7 +91,8 @@ async def test_a_latency_slo_alerts_on_p99_over_its_target(memory_telemetry_stor
 
     status = (await measure_slos(get_tenant_id(), [slo]))[slo.id]
 
-    assert status.budget.burn_rate == pytest.approx(20.0, rel=0.025)
+    assert status.budget.burn_rate == pytest.approx(100.0)  # every request over it, 1% allowed
+    assert status.budget.p99_ms == pytest.approx(2000.0, rel=0.025)
     assert status.alerts[0]["severity"] == "critical"
 
 
@@ -178,7 +179,7 @@ async def test_status_history_is_503_when_the_store_is_down(client, memory_telem
     assert (await client.get(f"/api/slos/{slo.id}/status-history")).status_code == 503
 
 
-async def test_a_tighter_target_forecasts_more_alerts(client, memory_telemetry_store):
+async def test_a_tighter_target_empties_the_budget_with_no_forecast_to_read(client, memory_telemetry_store):
     slo = await _slo(target=0.99)
     for hours in range(1, 48):  # 0.5% errors: within 99%, over 99.9%
         await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, errors=5, at=_ago(hours=hours, minutes=30))
@@ -186,8 +187,7 @@ async def test_a_tighter_target_forecasts_more_alerts(client, memory_telemetry_s
     resp = await client.patch(f"/api/slos/{slo.id}", json={"target": 0.999, "reason": "tighten for launch"})
 
     assert resp.status_code == 200, resp.text
-    impact = resp.json()["data"]["impact_forecast"]
-    assert impact["estimated_alerts_per_month"] > 0
+    assert "impact_forecast" not in resp.json()["data"]  # POST /api/slos/preview shows it before saving
     assert (await storage.get_slo_budget(slo.id)).budget_remaining == 0.0  # 5x burn under the new target
 
 
@@ -262,7 +262,7 @@ async def test_a_budget_over_the_whole_window_has_no_start(memory_telemetry_stor
     assert budget.has_data and budget.covered_from is None
 
 
-async def test_a_latency_budget_is_the_last_hours_so_its_history_doesnt_matter(memory_telemetry_store):
+async def test_a_latency_budget_says_when_its_history_is_cut_short(memory_telemetry_store):
     slo = await _slo(SloType.LATENCY, target=500.0)
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=100, latency_ms=50.0)
     await memory_telemetry_store.apply_retention(
@@ -271,7 +271,7 @@ async def test_a_latency_budget_is_the_last_hours_so_its_history_doesnt_matter(m
 
     budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
 
-    assert budget.has_data and budget.covered_from is None
+    assert budget.has_data and budget.covered_from is not None
 
 
 async def test_where_a_budget_starts_is_saved_and_served(client, slo_agent):

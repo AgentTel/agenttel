@@ -5,8 +5,8 @@ fails ``test_every_kind_has_a_line`` until it has one, and every rule here then 
 
     bucket ──▶ sli_counts(slo, bucket) ──▶ windows.py at slo.objective ── same answer per kind
 
-This covers what's true today: the seam and the maths after it. ``measure_slos`` still reads a
-latency SLO's p99, so nothing here goes through it for latency.
+``test_every_kind_measures_the_same`` goes through the whole of measurement, ``_measured``; what
+a real store's reads do is in test_slo_latency_paths.py.
 """
 
 from __future__ import annotations
@@ -39,6 +39,8 @@ from agenttel_server.platform.slo.definition import (
     sli_counts,
     with_definition,
 )
+from agenttel_server.platform.slo.measure import ALERT_WINDOWS, _measured
+from agenttel_server.platform.slo.reads import SloReading
 from agenttel_server.platform.slo.status import slice_status
 from agenttel_server.platform.slo.windows import (
     Counts,
@@ -148,6 +150,68 @@ def test_every_kind_fires_the_same_rows(kind):
     fastest = TABLE[0]
     counts = sli_counts(kind.slo, kind.bucket(1000.0, 1000.0))
     assert may_fire_early(fastest, counts, kind.slo.objective, timedelta(minutes=20)) is True
+
+
+def _reading(kind: Kind, total: float, bad: float) -> SloReading:
+    """What a store's read gives this kind: the window, the last hour and each alert window."""
+    counts = sli_counts(kind.slo, kind.bucket(total, bad))
+    windows = {window: counts for row in ALERT_WINDOWS for window in (row.long, row.short)}
+    return SloReading(
+        slo_window=counts, current=counts, by_window=windows,
+        window_starts={window: NOW - window for window in windows}, first_request=NOW - timedelta(days=5),
+    )
+
+
+MEASURED = ("budget_remaining", "burn_rate", "budget_minutes_remaining", "sli", "bad", "total", "allowed_bad",
+            "exhaustion_hours", "low_traffic", "status", "status_reason", "firing_alert", "burn_windows", "has_data")
+
+
+@each_kind
+@pytest.mark.parametrize(("total", "bad"), [
+    (0.0, 0.0),  # no data
+    (100_000.0, 0.0),
+    (100_000.0, 500.0),  # 0.5x: half left, and it never runs out
+    (100_000.0, 900.0),  # 0.9x: under the low-budget line
+    (100_000.0, 1100.0),  # spent, no row fires
+    (100_000.0, 20_000.0),  # 20x: every row
+    (150.0, 2.0),  # spent by too few: low traffic
+])
+def test_every_kind_measures_the_same(kind, total, bad):
+    """N bad of M requests at objective o: the same budget, burn, table, alerts and status."""
+    reference = _measured(KINDS[0].slo, _reading(KINDS[0], total, bad), NOW - timedelta(days=60), None, NOW)
+    measured = _measured(kind.slo, _reading(kind, total, bad), NOW - timedelta(days=60), None, NOW)
+    assert {f: getattr(measured.budget, f) for f in MEASURED} == {f: getattr(reference.budget, f) for f in MEASURED}
+    assert measured.alerts == reference.alerts
+
+
+@each_kind
+def test_a_spent_budget_on_too_few_requests_reads_at_risk_for_every_kind(kind):
+    budget = _measured(kind.slo, _reading(kind, 150.0, 2.0), NOW - timedelta(days=60), None, NOW).budget
+    assert budget.budget_remaining == 0.0
+    assert (budget.status, budget.status_reason, budget.low_traffic, budget.drives_zones) == ("at_risk", "low_traffic", True, False)
+    assert budget.allowed_bad == 1.5
+
+
+@each_kind
+def test_it_runs_out_only_over_a_burn_of_one_for_every_kind(kind):
+    assert _measured(kind.slo, _reading(kind, 100_000.0, 900.0), NOW - timedelta(days=60), None, NOW).budget.exhaustion_hours is None
+    assert _measured(kind.slo, _reading(kind, 100_000.0, 1000.0), NOW - timedelta(days=60), None, NOW).budget.exhaustion_hours is None
+
+
+@pytest.mark.parametrize(("objective", "rows"), [
+    (0.99, [True, True, True, True]),
+    (0.95, [True, True, True, True]),
+    (0.9306, [True, True, True, True]),  # just over 1 - 1/14.4
+    (0.93, [False, True, True, True]),
+    (0.9, [False, True, True, True]),
+])
+def test_can_fire_says_which_rows_this_objective_can_reach(objective, rows):
+    slo = _slo(SloType.LATENCY, 300.0, latency_objective=objective)
+    kind = Kind("latency", slo, _slow_against(300.0))
+    budget = _measured(slo, _reading(kind, 1000.0, 1000.0), NOW - timedelta(days=60), None, NOW).budget
+    assert [row.can_fire for row in budget.burn_windows] == rows
+    # A row that can't fire doesn't: a full outage at 90% burns at 10x, under 14.4x.
+    assert all(row.can_fire or not row.firing for row in budget.burn_windows)
 
 
 @each_kind

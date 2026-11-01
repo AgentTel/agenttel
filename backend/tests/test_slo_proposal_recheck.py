@@ -212,23 +212,24 @@ def test_recheck_due():
     (None, 0.9999, 48.0, ProposalRisk.RISKY),  # no hour to judge
 ])
 def test_risk_boundaries_availability(met, observed, hours, risk):
-    assert proposal_risk(SloType.AVAILABILITY, 0.999, observed, met, hours) == risk
+    assert proposal_risk(0.999, observed, met, hours) == risk
 
 
-@pytest.mark.parametrize(("observed", "risk"), [
-    (100.0, ProposalRisk.ROOMY),  # p99 within the target: the whole budget is left
-    (150.0, ProposalRisk.ROOMY),  # 1.5x the target leaves half (the SLO page's latency rule)
-    (151.0, ProposalRisk.TIGHT),
+@pytest.mark.parametrize(("share", "risk"), [
+    (1.0, ProposalRisk.ROOMY),  # nothing over the threshold: the whole budget is left
+    (0.995, ProposalRisk.ROOMY),  # 0.5 % of a 1 % budget: half left
+    (0.9949, ProposalRisk.TIGHT),
+    (None, ProposalRisk.TIGHT),  # no histogram read: can't say it's roomy
 ])
-def test_risk_boundaries_latency(observed, risk):
-    assert proposal_risk(SloType.LATENCY, 100.0, observed, 99.5, 24.0) == risk
+def test_risk_boundaries_latency(share, risk):
+    assert proposal_risk(0.99, share, 99.5, 24.0) == risk
 
 
-def test_budget_left_at_the_observed_rate():
-    assert budget_left_at(SloType.AVAILABILITY, 0.999, 0.9995) == pytest.approx(0.5)
-    assert budget_left_at(SloType.AVAILABILITY, 0.999, 0.998) == 0.0
-    assert budget_left_at(SloType.LATENCY, 200.0, 180.0) == 1.0
-    assert budget_left_at(SloType.LATENCY, 200.0, None) is None
+def test_budget_left_at_the_observed_share():
+    assert budget_left_at(0.999, 0.9995) == pytest.approx(0.5)
+    assert budget_left_at(0.999, 0.998) == 0.0
+    assert budget_left_at(0.99, 0.993) == pytest.approx(0.3)
+    assert budget_left_at(0.99, None) is None
 
 
 def test_met_pct_backtests_each_hour():

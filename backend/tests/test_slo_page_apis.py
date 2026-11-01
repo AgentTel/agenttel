@@ -163,15 +163,17 @@ async def test_a_row_whose_long_window_isnt_held_cant_fire_and_still_shows_its_r
     assert budget["burn_windows"][0]["long_burn_rate"] == 20.0  # still measured and shown
 
 
-async def test_burn_windows_are_null_for_a_latency_slo(client, memory_telemetry_store):
+async def test_a_latency_slo_has_the_burn_table(client, memory_telemetry_store):
     slo = await _slo(SloType.LATENCY, target=100.0)
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=100, latency_ms=50.0, at=_ago(minutes=2))
     await _measure_and_save(slo)
 
     budget = (await client.get(f"/api/slos/{slo.id}/budget")).json()["data"]["budget"]
 
-    assert budget["burn_windows"] is None
+    assert [row["threshold"] for row in budget["burn_windows"]] == [14.4, 6.0, 3.0, 1.0]
+    assert all(row["can_fire"] for row in budget["burn_windows"])
     assert budget["p99_ms"] is not None
+    assert "p99_at" not in budget
 
 
 async def test_no_requests_at_all_is_no_budget_not_a_table(client, memory_telemetry_store):
@@ -251,22 +253,23 @@ async def test_series_buckets_are_hand_computed_and_null_without_requests(client
     assert (empty["sli"], empty["burn_rate"], empty["p99_ms"]) == (None, None, None)
 
 
-async def test_series_of_a_latency_slo_burns_p99_against_the_target(client, memory_telemetry_store):
+async def test_series_of_a_latency_slo_counts_its_slow_requests(client, memory_telemetry_store):
     slo = await _slo(SloType.LATENCY, target=100.0)
     hour = _this_hour()
     start = hour - timedelta(hours=2)
-    await write_traffic(
-        memory_telemetry_store, SERVICE, OPERATION, requests=100, at=start + timedelta(minutes=3), latency_ms=400.0,
-    )
+    at = start + timedelta(minutes=3)
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=98, latency_ms=50.0, at=at)
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=2, latency_ms=400.0, at=at)
 
     data = (await client.get(
         f"/api/slos/{slo.id}/series", params={"from": start.isoformat(), "to": (start + HOUR).isoformat()},
     )).json()["data"]
 
     bucket = data["buckets"][3]
-    assert bucket["sli"] is None  # a latency SLO's measure is its p99
-    assert bucket["p99_ms"] == pytest.approx(400.0, rel=0.025)
-    assert bucket["burn_rate"] == pytest.approx(4.0, rel=0.025)
+    assert (bucket["total"], bucket["errors"], bucket["bad"]) == (100.0, 0.0, 2.0)  # slow, not failed
+    assert bucket["sli"] == 0.98
+    assert bucket["burn_rate"] == pytest.approx(2.0)  # 2% slow, 1% allowed
+    assert bucket["p99_ms"] == pytest.approx(400.0, rel=0.025)  # to read
 
 
 async def test_series_sums_into_the_90_day_step_with_one_store_read(client, memory_telemetry_store, store_reads):
@@ -460,13 +463,13 @@ async def test_an_slo_created_today_reads_the_traffic_before_it_as_its_budget_do
     assert list(points.values())[-1] == 0.5
 
 
-async def test_a_latency_budget_history_is_each_hours_p99_against_the_target(client, memory_telemetry_store):
+async def test_a_latency_budget_history_is_the_rolling_window(client, memory_telemetry_store):
     slo = await _slo(SloType.LATENCY, target=100.0, window_days=7)
     hour = _this_hour()
-    # 150 ms in one hour: 1.5x, half the latency budget left. 50 ms in another: all of it.
-    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=100, latency_ms=150.0, at=hour - timedelta(hours=5, minutes=30))
-    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=100, latency_ms=50.0, at=hour - timedelta(hours=3, minutes=30))
-    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=100, latency_ms=50.0, at=_ago(minutes=3))
+    # 0.5% over the threshold, of a 1% budget, then nothing wrong: half the budget stays spent.
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=9950, latency_ms=50.0, at=hour - timedelta(hours=5, minutes=30))
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=50, latency_ms=150.0, at=hour - timedelta(hours=5, minutes=30))
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=10, latency_ms=50.0, at=_ago(minutes=3))
     await _measure_and_save(slo)
 
     budget = (await client.get(f"/api/slos/{slo.id}/budget")).json()["data"]["budget"]
@@ -474,10 +477,10 @@ async def test_a_latency_budget_history_is_each_hours_p99_against_the_target(cli
 
     points = dict(_points(data))
     assert data["step_seconds"] == 3600
-    assert points[hour - timedelta(hours=5)] == pytest.approx(0.5, abs=0.04)
-    assert points[hour - timedelta(hours=4)] is None  # an hour with no requests
-    assert points[hour - timedelta(hours=3)] == 1.0
-    assert data["points"][-1]["budget_remaining"] == budget["budget_remaining"] == 1.0
+    assert points[hour - timedelta(hours=5)] == pytest.approx(0.5, abs=0.001)
+    assert points[hour - timedelta(hours=3)] == pytest.approx(0.5, abs=0.001)  # a quiet hour is the window's too
+    assert points[hour - timedelta(hours=6)] is None  # before its first request
+    assert data["points"][-1]["budget_remaining"] == budget["budget_remaining"] == pytest.approx(0.5, abs=0.002)
 
 
 async def test_budget_history_read_count(client, memory_telemetry_store, store_reads):

@@ -416,9 +416,10 @@ async def test_budget_computation_latency(memory_telemetry_store):
 
     budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
 
-    # burn_rate = p99 / target = 180 / 250 = 0.72 (histogram error ≤ 2.2%)
-    assert budget.burn_rate == pytest.approx(0.72, rel=0.025)
+    assert budget.burn_rate == 0.0  # none of them over 250 ms
     assert budget.budget_remaining == 1.0
+    assert budget.sli == 1.0
+    assert budget.p99_ms == pytest.approx(180.0, rel=0.025)  # to read
 
 
 async def test_observe_saves_budget_to_storage(memory_telemetry_store):

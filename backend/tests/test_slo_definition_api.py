@@ -140,15 +140,27 @@ async def test_benchmarks_serve_the_rules(client):
 # --- An objective isn't taken yet -------------------------------------------------------------------
 
 
-async def test_post_and_patch_take_no_objective(client, memory_telemetry_store):
-    created = await client.post("/api/slos", json=_body(slo_type="latency", target=300.0, objective=0.95, latency_objective=0.95))
-    assert created.status_code == 200
-    assert created.json()["data"]["objective"] == 0.99
+async def test_post_and_patch_take_an_objective(client, memory_telemetry_store):
+    created = await client.post("/api/slos", json=_body(slo_type="latency", target=300.0, objective=0.95))
+    assert created.status_code == 200, created.text
+    row = created.json()["data"]
+    assert (row["objective"], row["statement"]) == (0.95, "95% of requests under 300 ms")
+    # A field that isn't one of the request's is ignored, as it always was.
+    other = await client.post("/api/slos", json=_body(slo_type="latency", target=300.0, latency_objective=0.95))
+    assert other.json()["data"]["objective"] == 0.99
 
-    slo_id = created.json()["data"]["id"]
-    patch = {"target": 300.0, "reason": "try an objective", "objective": 0.95, "latency_objective": 0.95}
-    assert (await client.patch(f"/api/slos/{slo_id}", json=patch)).status_code == 200
-    assert (await storage.get_slo(slo_id)).latency_objective == 0.99
+    slo_id = row["id"]
+    patch = {"target": 300.0, "reason": "try an objective", "objective": 0.999}
+    patched = await client.patch(f"/api/slos/{slo_id}", json=patch)
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["data"]["previous_objective"] == 0.95
+    assert patched.json()["data"]["slo"]["statement"] == "99.9% of requests under 300 ms"
+    assert (await storage.get_slo(slo_id)).latency_objective == 0.999
+
+    # Left out, it stays.
+    await client.patch(f"/api/slos/{slo_id}", json={"target": 250.0, "reason": "a tighter threshold"})
+    saved = await storage.get_slo(slo_id)
+    assert (saved.target, saved.latency_objective) == (250.0, 0.999)
 
 
 # --- The ranges -------------------------------------------------------------------------------------
