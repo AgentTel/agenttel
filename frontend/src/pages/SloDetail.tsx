@@ -1,11 +1,12 @@
-import { useMemo, useState, type ReactNode } from 'react'
+import { useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { MoreHorizontal } from 'lucide-react'
-import type { SloInfo, SloStatusCode } from '@/api/client'
+import { ResponseError, type SloInfo, type SloStatusCode } from '@/api/client'
 import { useSetPageLabel } from '@/components/layout/PageTitleContext'
 import { BurnTable } from '@/components/slo/BurnTable'
 import { ModifyTargetDialog } from '@/components/slo/ModifyTargetDialog'
+import { RemoveSloDialog } from '@/components/slo/RemoveSloDialog'
 import {
   budgetHistoryNote,
   burnLinesText,
@@ -83,7 +84,8 @@ export function SloDetail() {
   const status: SloStatusCode = slo ? sloStatus(slo, budget) : 'no_data'
   // warming_up can hold while an alert fires and the status reads At risk
   const range = useTimeRangeDefault(budget?.warming_up || status === 'warming_up' ? 'now-24h' : `now-${slo?.window_days ?? 30}d`)
-  useSetPageLabel(slo ? sloTitle(slo) : 'SLO')
+  const removed = removedSlo(query.error)
+  useSetPageLabel(removed ? removed.name : slo ? sloTitle(slo) : 'SLO')
 
   if (query.isLoading) {
     return (
@@ -94,6 +96,8 @@ export function SloDetail() {
       </div>
     )
   }
+
+  if (removed) return <RemovedSlo removed={removed} />
 
   // error stays set after a failed refresh with the SLO still held: keep the page, unless it's gone
   const gone = query.isError && /not found/i.test(query.error?.message ?? '')
@@ -117,7 +121,51 @@ export function SloDetail() {
     )
   }
 
-  return <SloPage slo={slo} budget={budget} status={status} range={range} />
+  return <SloPage slo={slo} budget={budget} status={status} range={range} frozen={!!query.data?.service_frozen} />
+}
+
+/** The fields of a removed SLO's 404; an unknown id's 404 has none. */
+function removedSlo(error: Error | null) {
+  const body = error instanceof ResponseError && error.status === 404 ? error.body : undefined
+  if (typeof body?.removed_at !== 'string') return null
+  return {
+    removedAt: body.removed_at,
+    removedBy: typeof body.removed_by === 'string' ? body.removed_by : null,
+    name: typeof body.name === 'string' ? body.name : 'This SLO',
+    statement: typeof body.statement === 'string' ? body.statement : null,
+  }
+}
+
+/** An old link: says what it was and when it went, with the audit log around that moment. */
+function RemovedSlo({ removed }: { removed: NonNullable<ReturnType<typeof removedSlo>> }) {
+  const at = Date.parse(removed.removedAt)
+  const around = new URLSearchParams({
+    routine: '1',
+    from: new Date(at - 60_000).toISOString(),
+    to: new Date(at + 60_000).toISOString(),
+  })
+  return (
+    <EmptyState
+      title="This SLO was removed"
+      action={
+        <span className="flex flex-wrap justify-center gap-x-5 gap-y-1">
+          <Link to={`/settings/audit?${around.toString()}`} className="text-[13px] font-medium text-accent-text hover:underline">
+            Open the audit log
+          </Link>
+          <Link to="/slos" className="text-[13px] font-medium text-accent-text hover:underline">
+            All SLOs
+          </Link>
+        </span>
+      }
+    >
+      <p className="break-words font-medium text-text">{removed.name}</p>
+      {removed.statement && <p>{removed.statement}</p>}
+      <p className="mt-1">
+        Removed {removed.removedBy ? `by ${removed.removedBy} ` : ''}
+        {formatWhen(removed.removedAt)}. Its history stays in the audit log and past reports.
+      </p>
+    </EmptyState>
+  )
 }
 
 function SloPage({
@@ -125,13 +173,19 @@ function SloPage({
   budget,
   status,
   range,
+  frozen,
 }: {
   slo: SloInfo
   budget: Budget | null
   status: SloStatusCode
   range: TimeRangeValue
+  frozen: boolean
 }) {
   const [modifying, setModifying] = useState(false)
+  const [removing, setRemoving] = useState(false)
+  const menuButton = useRef<HTMLButtonElement>(null)
+  const cardButton = useRef<HTMLButtonElement>(null)
+  const [opener, setOpener] = useState<RefObject<HTMLElement>>(menuButton)
   const createdBy = !slo.created_by ? null : slo.created_by === 'slo-agent' ? 'the SLO agent' : slo.created_by
 
   return (
@@ -153,19 +207,41 @@ function SloPage({
           <Button write onClick={() => setModifying(true)} className="max-sm:flex-1">
             Modify target
           </Button>
-          <MoreMenu slo={slo} />
+          <MoreMenu
+            slo={slo}
+            trigger={menuButton}
+            onRemove={() => {
+              setOpener(menuButton)
+              setRemoving(true)
+            }}
+          />
         </div>
       </header>
 
       <AnswerRow slo={slo} budget={budget} status={status} />
 
       {status === 'no_data' && (
-        <Card className="border-l-[3px] border-l-nodata">
-          <p className="text-[13px] font-semibold text-text">No requests in {slo.window_days} days</p>
-          <p className="mt-1 max-w-[62ch] text-[13px] text-text-2">
-            Nothing called {slo.operation_name || slo.service_name} on {slo.service_name} in the SLO window, so there is nothing to
-            measure and nothing alerts. If the route was renamed, the SLO agent proposes an SLO for the new one once it sees traffic.
-          </p>
+        <Card className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 border-l-[3px] border-l-nodata">
+          <div className="min-w-0 flex-[1_1_280px]">
+            <p className="text-[13px] font-semibold text-text">
+              No requests in {slo.window_days} days
+            </p>
+            <p className="mt-1 max-w-[62ch] text-[13px] text-text-2">
+              Nothing called {slo.operation_name || slo.service_name} on {slo.service_name} in the SLO window, so there is nothing to
+              measure and nothing alerts. If the route was renamed, remove this SLO: the SLO agent proposes one for the new route once it sees traffic.
+            </p>
+          </div>
+          <Button
+            ref={cardButton}
+            variant="danger"
+            write
+            onClick={() => {
+              setOpener(cardButton)
+              setRemoving(true)
+            }}
+          >
+            Remove SLO
+          </Button>
         </Card>
       )}
 
@@ -181,15 +257,16 @@ function SloPage({
       <BurnSection slo={slo} budget={budget} now={new Date()} />
 
       <ModifyTargetDialog open={modifying} onClose={() => setModifying(false)} slo={slo} />
+      <RemoveSloDialog open={removing} onClose={() => setRemoving(false)} slo={slo} frozen={frozen} returnFocus={opener} />
     </div>
   )
 }
 
-function MoreMenu({ slo }: { slo: SloInfo }) {
+function MoreMenu({ slo, trigger, onRemove }: { slo: SloInfo; trigger: RefObject<HTMLButtonElement>; onRemove: () => void }) {
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger asChild>
-        <Button aria-label="More actions" icon={<MoreHorizontal aria-hidden="true" className="h-4 w-4" />} />
+        <Button ref={trigger} aria-label="More actions" icon={<MoreHorizontal aria-hidden="true" className="h-4 w-4" />} />
       </DropdownMenu.Trigger>
       <DropdownMenu.Portal>
         <DropdownMenu.Content
@@ -205,6 +282,13 @@ function MoreMenu({ slo }: { slo: SloInfo }) {
           </DropdownMenu.Item>
           <DropdownMenu.Item asChild className="block cursor-pointer rounded-md px-2.5 py-[7px] outline-none data-[highlighted]:bg-surface-2">
             <Link to="/agents/slo-agent?tab=active">Open in the SLO agent</Link>
+          </DropdownMenu.Item>
+          <DropdownMenu.Separator className="my-1 h-px bg-line" />
+          {/* A person who can't stays in the menu, and the click explains */}
+          <DropdownMenu.Item asChild onSelect={onRemove}>
+            <Button write bare className="block w-full cursor-pointer rounded-md px-2.5 py-[7px] text-left text-bad-text outline-none data-[highlighted]:bg-surface-2">
+              Remove SLO
+            </Button>
           </DropdownMenu.Item>
         </DropdownMenu.Content>
       </DropdownMenu.Portal>

@@ -11,7 +11,8 @@ import {
   coverageText,
   noteText,
   plain,
-  resultValue,
+  removedText,
+  resultOverRange,
   serviceSlos,
   sloKind,
   sloName,
@@ -88,8 +89,8 @@ export function reportMarkdown(
       const note = noteText(s.note, s)
       lines.push(row([
         sloName(s),
-        sloKind(s),
-        [RESULT_WORD[s.result], resultValue(s), note].filter(Boolean).join(' · '),
+        [sloKind(s), removedText(s)].filter(Boolean).join(' · '),
+        [RESULT_WORD[s.result], resultOverRange(s, report.to), note].filter(Boolean).join(' · '),
         s.removed_at ? '—' : formatBudgetLeft(s.budget_left_now),
         s.status_now ? STATUS_LABEL[s.status_now] : '—',
       ]))

@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
-import type { BurnWindow, CorrectionWindowInfo, SloBudgetInfo, SloInfo, SloPreview, SloRules, SloSeries, StatusHistoryResponse } from '@/api/client'
+import { api, ResponseError, type BurnWindow, type CorrectionWindowInfo, type SloBudgetInfo, type SloInfo, type SloPreview, type SloRules, type SloSeries, type StatusHistoryResponse } from '@/api/client'
 import { WriteAccessProvider } from '@/ui'
 
 // The SLO page (mock 3): the answer row from the API's status, the status bar and
@@ -93,6 +93,8 @@ vi.mock('@/components/slo/sloForm', async importOriginal => ({
     return previewAnswer
   },
 }))
+const { toastDone, toastFailed } = vi.hoisted(() => ({ toastDone: vi.fn(), toastFailed: vi.fn() }))
+vi.mock('@/ui/toast', async importOriginal => ({ ...(await importOriginal<typeof import('@/ui/toast')>()), toastDone, toastFailed }))
 vi.mock('@/hooks/useDeployments', () => ({ useDeployments: () => ({ data: [] }) }))
 vi.mock('@/contexts/ThemeContext', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }))
 vi.mock('echarts-for-react/lib/core', () => ({ default: () => null }))
@@ -135,6 +137,7 @@ function renderPage({ url = '/slos/slo-1', role = 'operator' }: { url?: string; 
         <MemoryRouter initialEntries={[url]}>
           <Routes>
             <Route path="/slos/:sloId" element={<><SloDetail /><Where /></>} />
+            <Route path="/slos" element={<p>The SLO list</p>} />
           </Routes>
         </MemoryRouter>
       </WriteAccessProvider>
@@ -143,6 +146,9 @@ function renderPage({ url = '/slos/slo-1', role = 'operator' }: { url?: string; 
 }
 
 beforeEach(() => {
+  vi.restoreAllMocks()
+  toastDone.mockClear()
+  toastFailed.mockClear()
   mutate.mockClear()
   historyRange.mockClear()
   previewAsked.mockClear()
@@ -687,6 +693,131 @@ describe('SLO page', () => {
     renderPage()
     expect(screen.getByText(/Couldn't load the status history/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+  })
+
+  describe('removing it', () => {
+    const openFromMenu = async () => {
+      await userEvent.click(screen.getByRole('button', { name: 'More actions' }))
+      await userEvent.click(await screen.findByRole('menuitem', { name: 'Remove SLO' }))
+      return screen.findByRole('alertdialog', { name: 'Remove this SLO?' })
+    }
+
+    it('names the SLO and what happens next, with Keep focused first, and Keep does nothing', async () => {
+      const remove = vi.spyOn(api, 'removeSlo')
+      renderPage()
+      const dialog = await openFromMenu()
+      expect(dialog).toHaveTextContent('POST /checkout availability · checkout')
+      expect(dialog).toHaveTextContent('97.89% availability')
+      expect(dialog).toHaveTextContent("AgentTel stops measuring it and it leaves your lists. Its history stays in the audit log and past reports. The SLO agent won't propose it again, but you can add it back by hand.")
+      expect(dialog).not.toHaveTextContent('freeze')
+      const keep = within(dialog).getByRole('button', { name: 'Keep' })
+      expect(keep).toHaveFocus()
+      await userEvent.click(keep)
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      await waitFor(() => expect(screen.getByRole('button', { name: 'More actions' })).toHaveFocus())
+      expect(remove).not.toHaveBeenCalled()
+    })
+
+    it('closes on Escape, and a click outside does not choose', async () => {
+      renderPage()
+      const dialog = await openFromMenu()
+      fireEvent.pointerDown(document.body)
+      expect(dialog).toBeInTheDocument()
+      await userEvent.keyboard('{Escape}')
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    })
+
+    it('says a recorded freeze stays', async () => {
+      // Beside the budget, as the route serves it
+      budgetResult = { data: { slo: checkout, budget: { budget_remaining: 0, burn_rate: 3, sli: 0.9, status: 'breached' }, service_frozen: true }, isLoading: false, isError: false, refetch: vi.fn() }
+      renderPage()
+      expect(await openFromMenu()).toHaveTextContent(
+        "checkout has a freeze recorded. Removing this SLO doesn't lift it. You can lift it on the Error Budget agent page.",
+      )
+    })
+
+    it('removes it, then goes back to the list and says so', async () => {
+      const remove = vi.spyOn(api, 'removeSlo').mockResolvedValue({ id: 'slo-1', removed_at: new Date(NOW).toISOString(), removed_by: 'alice' })
+      renderPage()
+      const dialog = await openFromMenu()
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Remove SLO' }))
+      expect(remove).toHaveBeenCalledWith('slo-1')
+      await waitFor(() => expect(toastDone).toHaveBeenCalledWith('SLO removed'))
+      expect(await screen.findByText('The SLO list')).toBeInTheDocument()
+    })
+
+    it('keeps the dialog and says why when the removal fails', async () => {
+      vi.spyOn(api, 'removeSlo').mockRejectedValue(new Error('API error: 503'))
+      renderPage()
+      const dialog = await openFromMenu()
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Remove SLO' }))
+      await waitFor(() => expect(toastFailed).toHaveBeenCalledWith("Couldn't remove the SLO", 'API error: 503'))
+      expect(screen.getByRole('alertdialog')).toBeInTheDocument()
+    })
+
+    it('explains to a viewer, from the menu and the No data card, and opens nothing', async () => {
+      const remove = vi.spyOn(api, 'removeSlo')
+      withBudget({ budget_remaining: 1, burn_rate: null, status: 'no_data' })
+      renderPage({ role: 'viewer' })
+      await userEvent.click(screen.getByRole('button', { name: 'More actions' }))
+      await userEvent.click(await screen.findByRole('menuitem', { name: 'Remove SLO' }))
+      expect(await screen.findByRole('status')).toHaveTextContent("Remove SLO isn't available.")
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      await userEvent.keyboard('{Escape}{Escape}')
+      await userEvent.click(screen.getByRole('button', { name: 'Remove SLO' }))
+      expect(await screen.findByRole('status')).toHaveTextContent("Remove SLO isn't available.")
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(remove).not.toHaveBeenCalled()
+    })
+
+    it('offers it on the No data card, in the words that say why', async () => {
+      withBudget({ budget_remaining: 1, burn_rate: null, status: 'no_data' })
+      renderPage()
+      expect(screen.getByText(/If the route was renamed, remove this SLO: the SLO agent proposes one for the new route once it sees traffic\./)).toBeInTheDocument()
+      const button = screen.getByRole('button', { name: 'Remove SLO' })
+      await userEvent.click(button)
+      const dialog = await screen.findByRole('alertdialog')
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Keep' }))
+      await waitFor(() => expect(button).toHaveFocus())
+    })
+
+    it('says an old link was removed, by whom and when, with the audit log', () => {
+      budgetResult = {
+        isLoading: false,
+        isError: true,
+        refetch: vi.fn(),
+        error: new ResponseError(404, 'SLO checkout-availability was removed', {
+          removed_at: new Date(NOW - 2 * H).toISOString(),
+          removed_by: 'alice',
+          name: 'checkout-availability',
+          statement: '97.89% availability',
+        }),
+      }
+      renderPage()
+      expect(screen.getByText('This SLO was removed')).toBeInTheDocument()
+      expect(screen.getByText('checkout-availability')).toBeInTheDocument()
+      expect(screen.getByText('97.89% availability')).toBeInTheDocument()
+      expect(screen.getByText(/^Removed by alice /)).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Open the audit log' }).getAttribute('href')).toMatch(/^\/settings\/audit\?routine=1&from=/)
+      expect(screen.queryByText("Couldn't load this SLO")).not.toBeInTheDocument()
+    })
+
+    it('reads the same on a page left open when someone else removes it', () => {
+      budgetResult = {
+        ...budgetResult,
+        isError: true,
+        error: new ResponseError(404, 'SLO x was removed', { removed_at: new Date(NOW).toISOString(), removed_by: 'alice', name: 'x', statement: '99%' }),
+      }
+      renderPage()
+      expect(screen.getByText('This SLO was removed')).toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'Error budget left' })).not.toBeInTheDocument()
+    })
+
+    it('keeps "SLO not found" for an unknown id', () => {
+      budgetResult = { isLoading: false, isError: true, refetch: vi.fn(), error: new ResponseError(404, 'SLO nope not found', { detail: 'SLO nope not found' }) }
+      renderPage()
+      expect(screen.getByText('SLO not found')).toBeInTheDocument()
+    })
   })
 
   it('shows a loading state, not an empty page', () => {
