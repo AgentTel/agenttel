@@ -194,6 +194,20 @@ describe('Decisions page', () => {
     expect(calls.restore).not.toHaveBeenCalled()
   })
 
+  it('links to the full audit log from the history', async () => {
+    setup({ all: [decided({ id: 'a', decided_at: '2026-10-22T16:05:00Z' })] })
+    renderPage('/decisions?tab=history')
+    await screen.findByRole('list', { name: 'Decision history' })
+    expect(screen.getByRole('link', { name: 'Full audit log' })).toHaveAttribute('href', '/settings/audit')
+  })
+
+  it('links to the full audit log when no decision has been made yet', async () => {
+    setup()
+    renderPage('/decisions?tab=history')
+    expect(await screen.findByText('No decisions yet')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Full audit log' })).toHaveAttribute('href', '/settings/audit')
+  })
+
   it('keeps the tab in the URL', async () => {
     setup()
     renderPage()
