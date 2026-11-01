@@ -392,7 +392,7 @@ def test_latency_objectives_out_of_range(objective):
         check_definition(SloType.LATENCY, 300.0, objective=objective)
 
 
-@pytest.mark.parametrize("operation", [None, ""])
+@pytest.mark.parametrize("operation", [None, "", "   ", "\t"])
 def test_a_new_latency_slo_needs_an_operation(operation):
     with pytest.raises(SloDefinitionError, match="operation"):
         check_definition(SloType.LATENCY, 300.0, new=True, operation_name=operation)

@@ -403,7 +403,7 @@ async def _accept(proposal: SloProposal, username: str) -> SloDefinition | None:
     request decided it first. A 422, with nothing saved, when its target isn't one POST
     would take: a proposal's target can come from an LLM.
     """
-    _check_definition(proposal.slo_type, proposal.proposed_target)
+    _check_definition(proposal.slo_type, proposal.proposed_target, new=True, operation_name=proposal.operation_name)
     slo = SloDefinition(
         id=str(ULID()),
         name=f"{proposal.service_name}-{proposal.slo_type.value}-{proposal.operation_name}",

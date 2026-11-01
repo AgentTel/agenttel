@@ -14,7 +14,12 @@ from datetime import datetime, timezone
 import pytest
 
 from agenttel_server.agents.slo.actions import adjust_slo_target, create_slo
-from agenttel_server.agents.slo.tools import CreateSloInput, _tool_create_slo
+from agenttel_server.agents.slo.tools import (
+    AdjustSloInput,
+    CreateSloInput,
+    _tool_adjust_slo_target,
+    _tool_create_slo,
+)
 from agenttel_server.data.storage import storage
 from agenttel_server.models.capabilities import ToolCallContext, ToolFailedError
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal, SloType
@@ -46,9 +51,9 @@ def _slo(slo_type: SloType = SloType.LATENCY, target: float = 300.0, **fields: o
     return SloDefinition(id=str(uuid.uuid4()), name="n", service_name=SERVICE, slo_type=slo_type, target=target, **fields)
 
 
-async def _proposal(slo_type: str, target: float) -> SloProposal:
+async def _proposal(slo_type: str, target: float, operation_name: str = OPERATION) -> SloProposal:
     proposal = SloProposal(
-        id=str(uuid.uuid4()), agent_id="slo-agent", service_name=SERVICE, operation_name=OPERATION,
+        id=str(uuid.uuid4()), agent_id="slo-agent", service_name=SERVICE, operation_name=operation_name,
         slo_type=SloType(slo_type), proposed_target=target, reasoning="r", observed_baseline=0.5, headroom_pct=10.0,
     )
     await storage.save_slo_proposal(proposal)
@@ -176,6 +181,18 @@ async def test_an_agents_proposal_out_of_range_cant_be_accepted(client, memory_t
     assert await storage.list_slos() == []
 
 
+@pytest.mark.parametrize("operation", ["", "   "])
+async def test_a_latency_proposal_with_no_operation_cant_be_accepted(client, memory_telemetry_store, operation):
+    proposal = await _proposal("latency", 300.0, operation_name=operation)
+
+    assert (await client.post(f"/api/slos/proposals/{proposal.id}/accept")).status_code == 422
+    assert await storage.list_slos() == []
+
+    resp = await client.post("/api/slos/proposals/accept-all")
+    assert resp.json()["data"]["skipped_invalid"] == 1
+    assert await storage.list_slos() == []
+
+
 @pytest.mark.parametrize("window_days", [14, 365])
 async def test_the_windows_are_the_rules(client, memory_telemetry_store, window_days):
     resp = await client.post("/api/slos", json=_body(slo_type="availability", target=0.999, window_days=window_days))
@@ -287,6 +304,7 @@ def asked(monkeypatch):
 
 @pytest.mark.parametrize(("fields", "says"), [
     ({"slo_type": "latency", "target": 300.0}, "operation"),
+    ({"slo_type": "latency", "target": 300.0, "operation": "   "}, "operation"),
     ({"slo_type": "latency", "target": 0.0, "operation": OPERATION}, "milliseconds"),
     ({"slo_type": "availability", "target": 0.5}, "0.9"),
     ({"slo_type": "throughput", "target": 0.99}, "throughput"),
@@ -296,6 +314,34 @@ async def test_the_tool_refuses_before_asking_anyone_to_approve(asked, fields, s
         await _tool_create_slo(CreateSloInput(service=SERVICE, **fields), _ctx())
 
     assert asked == []
+
+
+@pytest.mark.parametrize(("slo", "new_target", "says"), [
+    (_slo(SloType.AVAILABILITY, 0.999), 99.9, "0.9"),
+    (_slo(SloType.LATENCY, 300.0), 0.0, "milliseconds"),
+])
+async def test_the_adjust_tool_refuses_before_asking_anyone_to_approve(asked, slo, new_target, says):
+    await storage.save_slo(slo)
+
+    with pytest.raises(ToolFailedError, match=says):
+        await _tool_adjust_slo_target(AdjustSloInput(service=SERVICE, slo_id=slo.id, new_target=new_target), _ctx())
+
+    assert asked == []
+
+
+async def test_the_adjust_tool_asks_for_a_target_in_range(asked):
+    slo = _slo(SloType.AVAILABILITY, 0.999)
+    await storage.save_slo(slo)
+
+    await _tool_adjust_slo_target(AdjustSloInput(service=SERVICE, slo_id=slo.id, new_target=0.995), _ctx())
+
+    assert asked[0]["params"]["new_target"] == 0.995
+
+
+async def test_the_adjust_tool_leaves_an_unknown_slo_to_the_action(asked):
+    await _tool_adjust_slo_target(AdjustSloInput(service=SERVICE, slo_id="nope", new_target=0.995), _ctx())
+
+    assert len(asked) == 1
 
 
 async def test_the_tool_passes_the_operation_on(asked):

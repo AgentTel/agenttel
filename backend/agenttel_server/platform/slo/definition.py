@@ -104,7 +104,7 @@ def check_definition(
             raise SloDefinitionError(
                 f"A latency objective is a fraction from {allowed['min']} to {allowed['max']}, such as 0.99",
             )
-        if new and not operation_name:
+        if new and not (operation_name or "").strip():
             raise SloDefinitionError("A new latency SLO needs an operation: a service-wide one can't be measured right")
         return
     raise SloDefinitionError(f"Unknown SLO type: {slo_type}")
