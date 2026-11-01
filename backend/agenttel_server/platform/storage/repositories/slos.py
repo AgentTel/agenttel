@@ -376,6 +376,7 @@ class SloRepository:
             "objective": slo.objective,
             "threshold_ms": slo.threshold_ms,
             "statement": slo.statement,
+            "statement_short": slo.statement_short,
             "bad_noun": slo.bad_noun,
         }
 
