@@ -11,7 +11,10 @@ at 10x), and 0.5% succeed slowly, which is what a latency SLO counts.
 
 from __future__ import annotations
 
+import gc
+import tracemalloc
 import uuid
+import weakref
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -21,11 +24,13 @@ from agenttel_server.api.slos import _measure_and_save
 from agenttel_server.data.storage import storage
 from agenttel_server.models.service import Service
 from agenttel_server.models.slo import CorrectionWindow, SloDefinition, SloType
+from agenttel_server.models.telemetry_store import SliBucket, SliSeries
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.service_summary import status_history
 from agenttel_server.platform.slo.charts import budget_history, chart_series
 from agenttel_server.platform.slo.measure import measure_slos, window_budget
 from agenttel_server.platform.slo.reads import budget_series, burn_series, read_slos, sli_points
+from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, floor_to
 from agenttel_server.platform.time_range import TimeRange
 from tests.sli_traffic import OPERATION, SERVICE, write_history, write_traffic
@@ -253,3 +258,70 @@ async def test_an_edit_changes_the_past_with_no_backfill(client, memory_telemetr
     patched = await client.patch(f"/api/slos/{slo.id}", json={"target": 300.0, "objective": 0.95, "reason": "a looser objective"})
     assert patched.status_code == 200, patched.text
     assert (await storage.get_slo_budget(slo.id)).budget_remaining == pytest.approx(0.4)  # 3% of 5%
+
+
+# --- Holding histograms -----------------------------------------------------------------------------
+
+
+class _HeavyStore:
+    """What matters of a store for a long read: hourly histograms as big as real ones, and which
+    of them the caller still holds when it asks for more."""
+
+    def __init__(self, inner, buckets_per_histogram: int = 40) -> None:
+        self.inner = inner
+        self.buckets = buckets_per_histogram
+        self.held: list[weakref.ref] = []
+        self.most_held = 0
+
+    def __getattr__(self, name: str):
+        return getattr(self.inner, name)
+
+    async def sli_series(self, tenant_id, keys, start, end, step, *, with_p50=False, with_latency=False):
+        if not with_latency:
+            return await self.inner.sli_series(tenant_id, keys, start, end, step, with_p50=with_p50)
+        gc.collect()
+        self.held = [ref for ref in self.held if ref() is not None]
+        self.most_held = max(self.most_held, len(self.held) + len(keys))
+        count = int((end - start) / step)
+        first = floor_to(start, step)
+        found = {}
+        for key in keys:
+            buckets = [
+                SliBucket(
+                    start=first + i * step, total=1000.0, errors=0.0, latency_p99_ms=100.0,
+                    latency={index: 25.0 for index in range(200, 200 + self.buckets)},
+                )
+                for i in range(count)
+            ]
+            found[key] = SliSeries(key=key, step=step, resolution=step, buckets=buckets)
+            self.held.append(weakref.ref(found[key]))
+        return found
+
+
+async def test_a_long_read_holds_one_keys_histograms_at_a_time(memory_telemetry_store):
+    """31 latency SLOs on 90-day windows ran a 1 GiB backend out of memory on every Error Budget
+    cycle, holding every key's hourly histograms at once."""
+    await _service()
+    slos = [
+        SloDefinition(
+            id=str(uuid.uuid4()), name=f"s{i}", service_name=SERVICE, operation_name=f"GET /{i}",
+            slo_type=SloType.LATENCY, target=300.0, window_days=90,
+        )
+        for i in range(31)
+    ]
+    heavy = _HeavyStore(memory_telemetry_store)
+    telemetry_store.set_backend(heavy)
+    try:
+        now = _now()
+        tracemalloc.start()
+        points = await budget_series(get_tenant_id(), slos, now)
+        burns = await burn_series(get_tenant_id(), slos, now - timedelta(hours=24), now, HOUR)
+        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+    finally:
+        telemetry_store.set_backend(memory_telemetry_store)
+
+    assert heavy.most_held == 1
+    assert all(points[slo.id] and burns[slo.id] for slo in slos)
+    # One key's 2,184 hourly histograms of 40 buckets, and running counts: all 31 at once are over 200 MB.
+    assert peak < 80 * 1024 * 1024, f"peak {peak / 1024 / 1024:.0f} MB"
