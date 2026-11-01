@@ -7,8 +7,9 @@
  *   provider or address differs, key saved, none typed ──▶ Save waits for the key
  *   back to the saved choice ──▶ its address and model return: nothing left to save
  *
- * Only the platform admin gets base_url back (null for anyone else), and only they
- * can edit, so a hidden field never sends base_url "": that would clear a saved URL.
+ * Only the platform admin can edit, and a hidden field never sends base_url "": that
+ * would clear a saved URL. A null base_url means it isn't shown: to anyone else, or to
+ * the platform admin when the saved URL can't be read.
  */
 import type { LLMConfig, LLMConfigUpdate, LlmFailureReason } from '@/api/client'
 

@@ -8,7 +8,8 @@ import { WriteAccessProvider, type WriteAccessInput } from '../../ui/WriteAccess
 // Settings → LLM (mock 6): the agents' mode in plain words, a key per provider, and
 // only under "Local or other" a server address and a model name.
 
-const { getLLMConfig, updateLLMConfig, testLlmConnection, refresh, toastDone, toastFailed } = vi.hoisted(() => ({
+const { getLLMConfig, updateLLMConfig, testLlmConnection, getMe, refresh, toastDone, toastFailed } = vi.hoisted(() => ({
+  getMe: vi.fn(),
   getLLMConfig: vi.fn(),
   updateLLMConfig: vi.fn(),
   testLlmConnection: vi.fn(),
@@ -19,7 +20,7 @@ const { getLLMConfig, updateLLMConfig, testLlmConnection, refresh, toastDone, to
 
 vi.mock('../../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/client')>();
-  return { ...actual, api: { ...actual.api, getLLMConfig, updateLLMConfig, testLlmConnection } };
+  return { ...actual, api: { ...actual.api, getLLMConfig, updateLLMConfig, testLlmConnection, getMe } };
 });
 vi.mock('../../contexts/LLMStatusContext', () => ({ useLLMStatus: () => ({ refresh }) }));
 vi.mock('../../ui/toast', () => ({ toastDone, toastFailed, toastRefused: vi.fn() }));
@@ -55,12 +56,19 @@ function renderSection(access: WriteAccessInput = { readOnlyDemo: false, role: '
   );
 }
 
-const provider = () => screen.findByLabelText('Provider') as Promise<HTMLSelectElement>;
+const provider = async () => {
+  const select = await screen.findByLabelText('Provider') as HTMLSelectElement;
+  // Not editable until who's asking is known
+  await waitFor(() => expect(getMe).toHaveBeenCalled());
+  return select;
+};
+const editable = () => waitFor(() => expect(screen.getByLabelText('Provider')).toBeEnabled());
 const save = () => screen.getByRole('button', { name: 'Save' });
 
 beforeEach(() => {
   vi.clearAllMocks();
   getLLMConfig.mockResolvedValue(config());
+  getMe.mockResolvedValue({ is_platform_admin: true });
 });
 
 describe('Settings → LLM', () => {
@@ -85,6 +93,8 @@ describe('Settings → LLM', () => {
     updateLLMConfig.mockResolvedValue(config({ provider: 'openai', status: { ...STATUS, model: 'gpt-4o' } }));
     const user = userEvent.setup();
     renderSection();
+    await provider();
+    await editable();
     await user.selectOptions(await provider(), 'openai');
     expect(screen.getByText('Each provider needs its own key: paste one below before you save.')).toBeInTheDocument();
     expect(screen.getByText('Paste the key for OpenAI to save this change.')).toBeInTheDocument();
@@ -101,6 +111,8 @@ describe('Settings → LLM', () => {
     getLLMConfig.mockResolvedValue(COMPAT);
     const user = userEvent.setup();
     renderSection();
+    await provider();
+    await editable();
     await user.selectOptions(await provider(), 'anthropic');
     await user.selectOptions(await provider(), 'compat');
     expect(screen.getByLabelText('Server address')).toHaveValue('http://ollama:11434/v1');
@@ -114,6 +126,8 @@ describe('Settings → LLM', () => {
     updateLLMConfig.mockRejectedValue(new FieldError('invalid_llm_setting', 'api_key', message));
     const user = userEvent.setup();
     renderSection();
+    await provider();
+    await editable();
     await user.selectOptions(await provider(), 'openai');
     await user.type(screen.getByLabelText('API key'), 'sk-typed');
     await user.click(save());
@@ -128,6 +142,7 @@ describe('Settings → LLM', () => {
     updateLLMConfig.mockRejectedValue(new FieldError('invalid_base_url', 'base_url', 'That address doesn’t parse'));
     const user = userEvent.setup();
     renderSection();
+    await editable();
     const address = await screen.findByLabelText('Server address');
     await user.clear(address);
     await user.type(address, 'http://other/v1');
@@ -139,6 +154,7 @@ describe('Settings → LLM', () => {
   it('replaces a saved key without showing it, and can keep it after all', async () => {
     const user = userEvent.setup();
     renderSection();
+    await editable();
     expect(await screen.findByDisplayValue('•••••••• saved')).toHaveAttribute('readonly');
     await user.click(screen.getByRole('button', { name: 'Replace' }));
     expect(screen.getByLabelText('API key')).toHaveValue('');
@@ -173,6 +189,7 @@ describe('Settings → LLM', () => {
     testLlmConnection.mockResolvedValue({ success: true, latency_ms: 412.2 });
     const user = userEvent.setup();
     renderSection();
+    await editable();
     const button = await screen.findByRole('button', { name: 'Test connection' });
     await user.click(button);
     expect(await screen.findByText('Connected to Anthropic in 412 ms. The key works.')).toBeInTheDocument();
@@ -185,6 +202,7 @@ describe('Settings → LLM', () => {
   it('turns the test off until something is saved to test', async () => {
     getLLMConfig.mockResolvedValue(RULES);
     renderSection();
+    await editable();
     expect(await screen.findByRole('button', { name: 'Test connection' })).toBeDisabled();
     expect(screen.getByText('Save a key first: the test uses the saved settings.')).toBeInTheDocument();
   });
@@ -194,11 +212,34 @@ describe('Settings → LLM', () => {
     testLlmConnection.mockResolvedValue({ success: false, message: 'The provider rejected the API key' });
     const user = userEvent.setup();
     renderSection();
+    await editable();
     await user.click(await screen.findByRole('button', { name: 'Test again' }));
     expect(await screen.findByRole('status')).toHaveTextContent('The provider rejected the API key');
   });
 
+  it('lets the platform admin fix a saved address the server can’t show', async () => {
+    getLLMConfig.mockResolvedValue({ ...COMPAT, base_url: null });
+    updateLLMConfig.mockResolvedValue(COMPAT);
+    const user = userEvent.setup();
+    renderSection();
+    await provider();
+    await editable();
+    expect(screen.getByText('The saved address can’t be read. Type it again to fix it.')).toBeInTheDocument();
+    await user.type(screen.getByLabelText('Server address'), 'http://ollama:11434/v1');
+    await user.type(screen.getByLabelText('API key'), 'ollama');
+    await user.click(save());
+    await waitFor(() => expect(updateLLMConfig).toHaveBeenCalledWith({ base_url: 'http://ollama:11434/v1', api_key: 'ollama' }));
+  });
+
+  it('isn’t editable until it knows who’s asking', async () => {
+    getMe.mockReturnValue(new Promise(() => {}));
+    renderSection();
+    expect(await screen.findByLabelText('Provider')).toBeDisabled();
+    expect(save()).toHaveAttribute('data-read-only', 'platform');
+  });
+
   it('is read-only for an admin who isn’t the platform admin: nothing is sent, and it explains', async () => {
+    getMe.mockResolvedValue({ is_platform_admin: false });
     getLLMConfig.mockResolvedValue({ ...COMPAT, base_url: null });
     const user = userEvent.setup();
     renderSection();

@@ -2,6 +2,7 @@ import { useState, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AccessError, FieldError, api, type LLMConfig, type LlmStatus, type LlmTestResult } from '@/api/client'
 import { useLLMStatus } from '@/contexts/LLMStatusContext'
+import { useMe } from '@/hooks/useMe'
 import { formatChartTime, formatWhen } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Button, Card, EmptyState, Switch, toastDone, toastFailed, toastRefused, useWriteAccess, type ReadOnlyReason } from '@/ui'
@@ -31,8 +32,9 @@ const PAUSED_POLL_MS = 30_000
 
 /**
  * Settings → LLM (mock 6): the mode the agents are in, in plain words, and where the
- * key goes. The whole install's setting, so only the platform admin changes it; the
- * server gives them alone the base URL, which is how this page knows.
+ * key goes. The whole install's setting, so only the platform admin changes it. A null
+ * base_url doesn't say who's asking: the platform admin gets null too when the saved
+ * URL can't be read, and this is the one form that can fix it.
  */
 export function LlmSection() {
   const config = useQuery({
@@ -65,8 +67,9 @@ function LlmCard({ config }: { config: LLMConfig }) {
   const queryClient = useQueryClient()
   const llmStatus = useLLMStatus()
   const access = useWriteAccess().check('admin')
-  // base_url comes back only to the platform admin
-  const refuse: ReadOnlyReason | undefined = !access.allowed ? access.reason : config.base_url === null ? 'platform' : undefined
+  const me = useMe()
+  // Not editable until the answer is in
+  const refuse: ReadOnlyReason | undefined = !access.allowed ? access.reason : me.data?.is_platform_admin ? undefined : 'platform'
   const canEdit = !refuse
 
   const [form, setForm] = useState<LlmFormState>(() => formFrom(config))
@@ -173,7 +176,9 @@ function LlmCard({ config }: { config: LLMConfig }) {
               id="llm-base-url"
               label="Server address"
               error={error?.slot === 'baseUrl' ? error.message : undefined}
-              hint="Any server with an OpenAI-compatible API, such as Ollama or vLLM."
+              hint={canEdit && config.base_url === null && !form.baseUrl.trim()
+                ? 'The saved address can’t be read. Type it again to fix it.'
+                : 'Any server with an OpenAI-compatible API, such as Ollama or vLLM.'}
             >
               <input
                 id="llm-base-url"
