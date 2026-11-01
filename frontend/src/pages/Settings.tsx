@@ -5,6 +5,7 @@ import { StatusBadge } from '../components/StatusBadge'
 import { SmallSpinner } from '../components/Spinner'
 import { toast } from 'sonner'
 import {
+  AccessError,
   api,
   type LLMConfig,
   type NotificationChannel,
@@ -19,6 +20,8 @@ import { settingsNav, settingsSections } from './settings/sections'
 import { SettingsNav } from './settings/SettingsNav'
 import { GeneralSection } from './settings/GeneralSection'
 import { PoliciesSection } from './settings/PoliciesSection'
+import { MAX_RECIPIENTS, recipientsFrom, refusalText, sendOutcome } from './settings/digestSend'
+import { Button, toastRefused } from '@/ui'
 
 // Their own chunks: Settings opens on General, not on the usage charts.
 const ConnectApp = lazy(() => import('./settings/ConnectApp').then(m => ({ default: m.ConnectApp })))
@@ -954,14 +957,9 @@ function BusinessValueTab() {
           </div>
 
           <div className="pt-2">
-            <button
-              onClick={handleSave}
-              disabled={saving}
-              className="px-4 py-2 text-sm rounded-md bg-primary-600 text-white hover:bg-primary-500 disabled:opacity-40 disabled:cursor-not-allowed transition-all duration-200 flex items-center gap-2"
-            >
-              {saving && <SmallSpinner className="text-white" />}
-              {saving ? 'Saving...' : 'Save Business Values'}
-            </button>
+            <Button variant="primary" write="admin" onClick={() => void handleSave()} disabled={saving}>
+              {saving ? 'Saving…' : 'Save Business Values'}
+            </Button>
           </div>
         </div>
       </section>
@@ -1000,6 +998,8 @@ export function DigestTab() {
   const [previewing, setPreviewing] = useState(false)
   const [sending, setSending] = useState(false)
   const [preview, setPreview] = useState<DigestPreview | null>(null)
+  const [sendResult, setSendResult] = useState<{ text: string; clean: boolean } | null>(null)
+  const [sendError, setSendError] = useState('')
 
   const handlePreview = async () => {
     setPreviewing(true)
@@ -1013,13 +1013,17 @@ export function DigestTab() {
     }
   }
 
+  const addresses = recipientsFrom(recipients)
+
   const handleSend = async () => {
     setSending(true)
+    setSendResult(null)
+    setSendError('')
     try {
-      await api.sendDigest()
-      toast.success('Digest sent successfully')
+      setSendResult(sendOutcome(await api.sendDigest(addresses)))
     } catch (err) {
-      toast.error(`Failed to send digest: ${err instanceof Error ? err.message : 'Unknown error'}`)
+      if (err instanceof AccessError) toastRefused(err.code, err.message)
+      else setSendError(refusalText(err instanceof Error ? err.message : 'The digest wasn’t sent.'))
     } finally {
       setSending(false)
     }
@@ -1063,12 +1067,16 @@ export function DigestTab() {
             <input
               type="text"
               value={recipients}
-              onChange={e => setRecipients(e.target.value)}
+              onChange={e => { setSendError(''); setRecipients(e.target.value) }}
+              aria-invalid={sendError ? true : undefined}
               placeholder="team@example.com, lead@example.com"
               className="w-full bg-surface-50 border border-surface-200 rounded-md px-3 py-2 text-sm text-surface-700 placeholder-surface-400 focus:outline-none focus:border-primary-600"
             />
+            {(sendError || addresses.length > MAX_RECIPIENTS) && (
+              <p role="alert" className="mt-1 text-xs font-medium text-text">{sendError || `A digest can go to up to ${MAX_RECIPIENTS} addresses.`}</p>
+            )}
             <p className="text-xs text-surface-500 mt-1">
-              Comma-separated email addresses. Leave empty to send to all team members.
+              Email addresses, up to {MAX_RECIPIENTS}, separated by commas. It only goes to the addresses here.
             </p>
           </div>
 
@@ -1081,15 +1089,21 @@ export function DigestTab() {
               {previewing && <SmallSpinner />}
               {previewing ? 'Loading...' : 'Preview'}
             </button>
-            <button
-              onClick={handleSend}
-              disabled={sending}
-              className="px-4 py-2 text-sm rounded-md bg-primary-600 text-white hover:bg-primary-500 disabled:opacity-40 transition-colors flex items-center gap-2"
+            <Button
+              variant="primary"
+              write="admin"
+              onClick={() => void handleSend()}
+              disabled={sending || addresses.length === 0 || addresses.length > MAX_RECIPIENTS}
             >
-              {sending && <SmallSpinner className="text-white" />}
-              {sending ? 'Sending...' : 'Send Now'}
-            </button>
+              {sending ? 'Sending…' : 'Send now'}
+            </Button>
           </div>
+          {sending && <p role="status" className="text-xs text-text-3">Sending can take a few minutes with a slow mail server.</p>}
+          {sendResult && (
+            <p role="status" className={`rounded-lg border border-line bg-surface-2 px-3 py-2 text-[13px] ${sendResult.clean ? 'text-text-2' : 'font-medium text-text'}`}>
+              {sendResult.text}
+            </p>
+          )}
         </div>
       </section>
 

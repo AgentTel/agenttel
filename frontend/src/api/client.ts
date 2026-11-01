@@ -545,7 +545,8 @@ export const api = {
     request<BusinessValueSettings>('/settings/business-value', { method: 'POST', body: JSON.stringify(config) }),
   getServiceReadiness: (name: string) =>
     request<ServiceReadiness>(`/services/${encodeURIComponent(name)}/readiness`),
-  sendDigest: () => request<{ status: string }>('/digest/send', { method: 'POST', ...LONG_REQUEST, timeoutMs: DIGEST_WAIT_MS }),
+  sendDigest: (recipients: string[]) =>
+    request<DigestSendResult>('/digest/send', { method: 'POST', body: JSON.stringify({ recipients }), ...LONG_REQUEST, timeoutMs: DIGEST_WAIT_MS }),
   previewDigest: () => request<DigestPreview>('/digest/preview'),
 
   // ─── Deploys (#219): posted by pipelines or noticed at ingest ───
@@ -1631,6 +1632,20 @@ export interface LlmTestResult {
   latency_ms?: number
   provider?: string
   model?: string
+}
+
+/** POST /digest/send: what happened. "generated" means nothing was mailed. */
+export interface DigestSendResult {
+  status: 'sent' | 'generated'
+  /** Recipients an email actually reached. */
+  recipients_count: number
+  /** Different addresses asked for; case variants of one count once. */
+  requested_count: number
+  /** Skipped because every email channel was given up on, or the request ran out of time. */
+  not_tried_count: number
+  /** A plain sentence when it wasn't a clean send. */
+  message: string | null
+  subject: string
 }
 
 export interface LLMConfigUpdate {
