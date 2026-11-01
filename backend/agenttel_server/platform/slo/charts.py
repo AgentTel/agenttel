@@ -50,8 +50,9 @@ from agenttel_server.platform.slo.reads import (
     slo_series,
 )
 from agenttel_server.platform.slo.windows import (
+    Counts,
+    bad_ratio,
     budget_remaining,
-    error_ratio,
     latency_budget_remaining,
     without,
 )
@@ -83,7 +84,7 @@ def chart_step(duration: timedelta) -> timedelta:
 
 
 def _series_bucket(slo: SloDefinition, bucket: SliBucket) -> SloSeriesBucket:
-    ratio = error_ratio(bucket)
+    ratio = bad_ratio(Counts(bucket.total, bucket.errors))
     burn = bucket_burn(slo, bucket)
     return SloSeriesBucket(
         start=bucket.start,

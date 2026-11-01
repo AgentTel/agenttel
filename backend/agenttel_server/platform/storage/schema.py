@@ -90,6 +90,7 @@ slos = Table(
     Column("slo_type", Text, nullable=False),
     Column("target", Float, nullable=False),
     Column("window_days", Integer, nullable=False, server_default="30"),
+    Column("latency_objective", Float, nullable=False, server_default="0.99"),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=text("NOW()")),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=text("NOW()")),
     Column("created_by", Text, nullable=False, server_default="manual"),

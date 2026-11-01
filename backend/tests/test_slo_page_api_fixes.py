@@ -556,7 +556,7 @@ async def test_post_refuses_a_bad_slo(client, memory_telemetry_store, body):
 
 @pytest.mark.parametrize("body", [
     {"window_days": 7}, {"window_days": 28}, {"window_days": 30}, {"window_days": 90},
-    {"target": 0.5}, {"slo_type": "latency", "target": 250.0},
+    {"target": 0.9}, {"slo_type": "latency", "target": 250.0},
 ])
 async def test_post_takes_a_good_slo(client, memory_telemetry_store, body):
     payload = {"name": "n", "service_name": SERVICE, "operation_name": OPERATION, "slo_type": "availability", "target": 0.999, **body}

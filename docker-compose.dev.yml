@@ -1,6 +1,6 @@
 # Development overrides on top of docker-compose.yml: auth off, and Postgres, Redis and
 # ClickHouse on their usual ports on this machine (loopback only), for a backend run
-# outside Docker. Passwords stay as in docker-compose.yml.
+# outside Docker. Passwords stay as in docker-compose.yml: SECURITY.md says how to read them.
 # Usage: docker compose -f docker-compose.yml -f docker-compose.dev.yml up -d
 services:
   postgres:

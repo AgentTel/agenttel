@@ -9,6 +9,7 @@ from ulid import ULID
 from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.slo import SloDefinition, SloType, slo_subject
 from agenttel_server.platform.actions import register_action_handler
+from agenttel_server.platform.slo.definition import SloDefinitionError, check_definition
 
 logger = logging.getLogger(__name__)
 
@@ -19,6 +20,9 @@ async def create_slo(params: dict, context: ToolCallContext, service: str) -> di
     slo_type = params.get("slo_type", "availability")
     slo_name = params.get("slo_name") or f"{service}-{slo_type}"
     try:
+        check_definition(
+            SloType(slo_type), float(params.get("target", 0.999)), new=True, operation_name=params.get("operation_name"),
+        )
         slo = SloDefinition(
             id=str(ULID()),  # server-assigned, like POST /api/slos
             name=slo_name,
@@ -35,6 +39,8 @@ async def create_slo(params: dict, context: ToolCallContext, service: str) -> di
             return {"success": False, "message": f"This SLO on {service} was removed, so the SLO agent doesn't create it again"}
         await storage.save_slo(slo)
         return {"success": True, "message": f"Created SLO: {slo_name} (target {slo.target})", "slo_id": slo.id}
+    except SloDefinitionError as refused:
+        return {"success": False, "message": str(refused)}
     except Exception:
         logger.exception("Creating an SLO failed")
         return {"success": False, "message": "Couldn't create the SLO"}
@@ -54,7 +60,10 @@ async def adjust_slo_target(params: dict, context: ToolCallContext, service: str
             if removed is not None:
                 return {"success": False, "message": f"SLO {removed.name} was removed, so its target can't change"}
             return {"success": False, "message": f"SLO {slo_id} not found"}
+        check_definition(current.slo_type, float(new_target))
         updated = await storage.update_slo(slo_id, {"target": new_target})
+    except SloDefinitionError as refused:
+        return {"success": False, "message": str(refused)}
     except Exception:
         logger.exception("Adjusting an SLO failed")
         return {"success": False, "message": "Couldn't change the SLO's target"}

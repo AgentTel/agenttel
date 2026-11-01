@@ -73,7 +73,7 @@ from agenttel_server.platform.slo.reads import (
     without_corrections,
 )
 from agenttel_server.platform.slo.status import slo_status
-from agenttel_server.platform.slo.windows import error_ratio
+from agenttel_server.platform.slo.windows import bad_ratio
 from agenttel_server.platform.storage import storage
 from agenttel_server.platform.telemetry_store.series import floor_to, to_utc
 from agenttel_server.platform.time_range import TimeRange
@@ -267,8 +267,8 @@ async def _slo_row(
         has_requests = p99 is not None
     else:
         counts, _ = await without_corrections(tenant_id, slo, bucket, corrections, start, end)
-        requests, errors = counts.total, counts.errors
-        ratio = error_ratio(counts)
+        requests, errors = counts.total, counts.bad
+        ratio = bad_ratio(counts)
         has_requests = ratio is not None
 
     # History start, as the status bar has it (service_summary._history_start), or later
@@ -316,7 +316,7 @@ async def _slo_row(
     # window; the range's own errors when the range fits in the window, else the window's).
     budget_used: float | None = None
     if not is_latency and reading is not None and reading.slo_window.total > 0 and slo.target < 1.0:
-        spent = errors if start >= end - window else reading.slo_window.errors
+        spent = errors if start >= end - window else reading.slo_window.bad
         budget_used = round((spent or 0.0) / ((1.0 - slo.target) * reading.slo_window.total), 4)
 
     # A removed SLO has no saved budget to read (get_all_slo_budgets): nothing about it now.

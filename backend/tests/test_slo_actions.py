@@ -25,7 +25,7 @@ async def test_create_slo_rejects_an_unknown_type():
 
 
 async def test_adjust_slo_target_updates_and_reports_missing():
-    created = await create_slo({"slo_type": "latency", "target": 300.0}, _ctx(), "search")
+    created = await create_slo({"slo_type": "latency", "target": 300.0, "operation_name": "GET /q"}, _ctx(), "search")
     out = await adjust_slo_target({"slo_id": created["slo_id"], "new_target": 250.0}, _ctx(), "search")
     assert out["success"], out
     assert (await storage.get_slo(created["slo_id"])).target == 250.0

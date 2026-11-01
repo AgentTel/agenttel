@@ -262,7 +262,7 @@ def _corrected_burn(
     if slo.slo_type == SloType.LATENCY or not parts:
         return bucket_burn(slo, bucket)
     end = bucket.start + step
-    return burn_rate(without(bucket, [part.over(bucket.start, end) for part in parts]), slo.target)
+    return burn_rate(without(_counts(bucket), [part.over(bucket.start, end) for part in parts]), slo.target)
 
 
 async def _parts_by_slo(
@@ -335,7 +335,7 @@ class RunningCounts:
 
     def over(self, lo: datetime, hi: datetime) -> Counts:
         i, j = bisect_left(self.starts, lo), bisect_left(self.starts, hi)
-        return Counts(total=self.totals[j] - self.totals[i], errors=self.errors[j] - self.errors[i])
+        return Counts(total=self.totals[j] - self.totals[i], bad=self.errors[j] - self.errors[i])
 
     def within(self, lo: datetime, hi: datetime) -> Sequence[SliBucket]:
         return self.buckets[bisect_left(self.starts, lo):bisect_left(self.starts, hi)]
@@ -375,7 +375,7 @@ def _corrected(bucket: SliBucket | None, parts: Sequence[RunningCounts], counted
     """A window's counts without what the corrections cover inside it."""
     if bucket is None:
         return Counts(0.0, 0.0)
-    return without(bucket, [part.over(bucket.start, counted_end) for part in parts])
+    return without(_counts(bucket), [part.over(bucket.start, counted_end) for part in parts])
 
 
 async def without_corrections(
