@@ -21,7 +21,7 @@ from agenttel_server.auth.models import Role, UserCreate, UserResponse
 from agenttel_server.auth.storage import auth_storage
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
-from agenttel_server.main import include_mcp_routes
+from agenttel_server.main import include_mcp_routes, mount_api_routes
 from agenttel_server.models.capabilities import AgentTool, ToolCallContext, ToolSideEffect
 
 TOOLS_LIST = {"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
@@ -66,6 +66,23 @@ def as_role():
 async def test_no_login_no_access(client, auth_on, method, path, body):
     resp = await client.request(method, path, json=body)
     assert resp.status_code == 401
+
+
+@pytest.mark.parametrize(("enabled", "status"), [(False, 404), (True, 401)])
+@pytest.mark.parametrize(("method", "path"), [
+    ("POST", "/mcp"),
+    ("GET", "/mcp/docs"),
+    ("GET", "/mcp/health"),
+    ("GET", "/api/mcp/servers"),
+    ("POST", "/api/mcp/servers"),
+])
+async def test_only_served_with_mcp_enabled(auth_on, monkeypatch, enabled, status, method, path):
+    monkeypatch.setattr(settings, "mcp_enabled", enabled)
+    target = FastAPI()
+    mount_api_routes(target)
+    async with AsyncClient(transport=ASGITransport(app=target), base_url="http://test") as ac:
+        resp = await ac.request(method, path)
+    assert resp.status_code == status
 
 
 @pytest.mark.parametrize(("method", "path", "body"), [
