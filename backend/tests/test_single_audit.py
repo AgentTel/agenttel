@@ -26,6 +26,7 @@ from agenttel_server.agents.scheduler import AgentScheduler
 from agenttel_server.agents.slo import SloAgent
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction, AgentConfig, AgentStatus
+from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal, SloType
 from agenttel_server.platform.audit import audit_logger
 from agenttel_server.platform.notifications import notification_service
@@ -345,6 +346,6 @@ async def test_a_failed_run_is_one_failed_row_with_its_reason(monkeypatch, quiet
 
     action = await _one_cycle(monkeypatch, agent, action_type, params)
 
-    assert (action.status, action.result) == ("failed", "Execution failed: down")
+    assert (action.status, action.result) == ("failed", ACTION_FAILED_MESSAGE)  # its text stays in the log
     [row] = await audit_logger.list_entries(agent_id=agent.id)
-    assert (row.status, row.outcome, row.outcome_detail) == ("failed", "failed", "Execution failed: down")
+    assert (row.status, row.outcome, row.outcome_detail) == ("failed", "failed", ACTION_FAILED_MESSAGE)

@@ -1779,7 +1779,15 @@ export interface IngestionDiagnostics {
     first_seen: string | null
   }[]
   services_count: number
-  ingestion: IngestionStats
+  /** The tenant's own totals; the platform admin gets the install's, with the fields marked optional. */
+  ingestion: {
+    spans: { total: number; errors: number; error_rate_pct: number; per_second?: number }
+    metrics: { total: number }
+    logs: { total: number }
+    last_ingest_at?: string | null
+    uptime_seconds?: number
+    redis_backed?: boolean
+  }
   api_keys: {
     id: string
     name: string
@@ -1790,7 +1798,8 @@ export interface IngestionDiagnostics {
   api_keys_count: number
   storage: {
     backend: string
-    table_sizes: Record<string, number>
+    /** The platform admin only. */
+    table_sizes?: Record<string, number>
   }
   lookback_hours: number
 }

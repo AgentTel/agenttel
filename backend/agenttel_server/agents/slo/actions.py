@@ -2,11 +2,15 @@
 
 from __future__ import annotations
 
+import logging
+
 from ulid import ULID
 
 from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.platform.actions import register_action_handler
+
+logger = logging.getLogger(__name__)
 
 
 async def create_slo(params: dict, context: ToolCallContext, service: str) -> dict:
@@ -26,8 +30,9 @@ async def create_slo(params: dict, context: ToolCallContext, service: str) -> di
         )
         await storage.save_slo(slo)
         return {"success": True, "message": f"Created SLO: {slo_name} (target {slo.target})", "slo_id": slo.id}
-    except Exception as exc:
-        return {"success": False, "message": f"Failed to create SLO: {exc}"}
+    except Exception:
+        logger.exception("Creating an SLO failed")
+        return {"success": False, "message": "Couldn't create the SLO"}
 
 
 async def adjust_slo_target(params: dict, context: ToolCallContext, service: str) -> dict:
@@ -42,8 +47,9 @@ async def adjust_slo_target(params: dict, context: ToolCallContext, service: str
         if current is None:
             return {"success": False, "message": f"SLO {slo_id} not found"}
         updated = await storage.update_slo(slo_id, {"target": new_target})
-    except Exception as exc:
-        return {"success": False, "message": f"Failed to adjust SLO: {exc}"}
+    except Exception:
+        logger.exception("Adjusting an SLO failed")
+        return {"success": False, "message": "Couldn't change the SLO's target"}
     if updated is None:
         return {"success": False, "message": f"SLO {slo_id} not found"}
     return {

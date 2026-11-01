@@ -5,7 +5,7 @@ from __future__ import annotations
 from fastapi import APIRouter, Depends, HTTPException
 
 from agenttel_server.api.schemas import ApprovalDetailEnvelope, ApprovalListResponse
-from agenttel_server.auth.dependencies import require_operator
+from agenttel_server.auth.dependencies import ensure_can_approve, require_operator
 from agenttel_server.auth.models import UserResponse
 from agenttel_server.data.storage import storage
 from agenttel_server.models.approval import ApprovalDecision
@@ -59,7 +59,8 @@ async def list_approvals(
     summary="Resolve an approval request",
     description="Approve or reject a pending approval request. Approving runs the "
     "action once; the response's execution_status says whether it ran. A request "
-    "that was already resolved returns 409. Operator or admin.",
+    "that was already resolved returns 409. Operator or admin, and an action with "
+    "approver_role admin takes an admin to approve, and an operator to reject.",
 )
 async def resolve_approval(
     request_id: str, decision: ApprovalDecision, user: UserResponse = Depends(require_operator),
@@ -69,6 +70,10 @@ async def resolve_approval(
 
     # Who decided is the signed-in user, not whatever the request body says.
     decision = decision.model_copy(update={"decided_by": user.username})
+    if decision.approved:
+        request = await storage.get_approval(request_id)
+        if request is not None:
+            ensure_can_approve(user, request.approver_role)
     try:
         result = await approval_workflow.resolve(request_id, decision)
     except ApprovalAlreadyResolvedError as exc:

@@ -4,8 +4,22 @@ Exposes capability_registry tools over the MCP protocol.
 Thin layer -- all tool logic lives in capability_registry.
 
 JSON-RPC 2.0 methods:
+  initialize   -> the protocol version this server speaks, its capabilities and its name
+  ping         -> an empty result
+  notifications/* (no id) -> nothing: the router answers 202 with no body
   tools/list   -> returns all tools with MCP schemas
   tools/call   -> validates input, invokes tool, returns result
+
+A client needs no role for the handshake, and there is no session: every request stands on its
+login alone, so a client that skips the handshake works too.
+
+A viewer may call only what the read list names (``plugins.viewer_tools()``): a tool's READ
+tag is its default, and says nothing about spending LLM tokens, so a tool nobody listed
+fails closed. Anything else needs an operator or admin (``can_write``). An external server's
+tools belong to the tenant that registered it: for anyone else they aren't there.
+
+Arguments go through the app's odd-input check before a tool runs. A tool that fails says a
+fixed sentence, as ``capability_registry.call_tool`` answers; its exception's text stays in the log.
 """
 
 from __future__ import annotations
@@ -14,25 +28,39 @@ import json
 import logging
 from typing import Any
 
+from agenttel_server import __version__
 from agenttel_server.agents.capabilities import capability_registry
+from agenttel_server.api.odd_input import INVALID_INPUT_MESSAGE, holds_odd_value
 from agenttel_server.models.capabilities import ToolCallContext
+from agenttel_server.plugins import viewer_tools
 
 logger = logging.getLogger(__name__)
+
+# Those whose transport this is (Streamable HTTP), latest first. 2024-11-05 used another one.
+PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26")
 
 
 class McpJsonRpcHandler:
     """Handles JSON-RPC 2.0 requests for MCP protocol."""
 
-    async def handle(self, body: dict[str, Any], tenant_id: str) -> dict[str, Any]:
+    async def handle(
+        self, body: Any, tenant_id: str, can_write: bool = False, person: str = "",
+    ) -> dict[str, Any] | None:
         """Process a single JSON-RPC 2.0 request.
 
         Args:
-            body: Parsed JSON-RPC request body
+            body: Parsed JSON-RPC request body: a request is an object, and batches aren't supported
             tenant_id: Authenticated tenant (from auth middleware)
+            can_write: The caller's role may call any tool (default: only the read list)
+            person: The signed-in caller's name, for what a tool records as who did it
 
         Returns:
-            JSON-RPC 2.0 response dict (always includes jsonrpc, id)
+            JSON-RPC 2.0 response dict (always includes jsonrpc, id), or None for a
+            notification, which gets no response
         """
+        if not isinstance(body, dict):
+            return _jsonrpc_error(None, -32600, "Invalid Request: expected a JSON object")
+
         if body.get("jsonrpc") != "2.0":
             return _jsonrpc_error(
                 body.get("id"), -32600, "Invalid Request: missing jsonrpc 2.0",
@@ -42,24 +70,47 @@ class McpJsonRpcHandler:
         params = body.get("params", {})
         req_id = body.get("id")
 
+        if isinstance(method, str) and method.startswith("notifications/") and "id" not in body:
+            return None
+
+        if method == "initialize":
+            return self._handle_initialize(req_id, params)
+
+        if method == "ping":
+            return _jsonrpc_result(req_id, {})
+
         if method == "tools/list":
             return self._handle_tools_list(req_id, tenant_id)
 
         if method == "tools/call":
-            return await self._handle_tools_call(req_id, params, tenant_id)
+            return await self._handle_tools_call(req_id, params, tenant_id, can_write, person)
 
         return _jsonrpc_error(req_id, -32601, f"Method not found: {method}")
+
+    def _handle_initialize(self, req_id: Any, params: Any) -> dict[str, Any]:
+        """The version asked for when this server speaks it, or else its latest: the client decides whether to go on."""
+        if not isinstance(params, dict):
+            return _jsonrpc_error(req_id, -32602, "Invalid params: expected an object")
+        asked = params.get("protocolVersion")
+        return _jsonrpc_result(req_id, {
+            "protocolVersion": asked if asked in PROTOCOL_VERSIONS else PROTOCOL_VERSIONS[0],
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": "agenttel", "version": __version__},
+        })
 
     def _handle_tools_list(
         self, req_id: Any, tenant_id: str,
     ) -> dict[str, Any]:
-        """Return all registered tools with MCP schemas."""
-        tools = capability_registry.list_all_tools()
-        tool_schemas = [t.to_mcp_schema() for t in tools]
+        """Return the tools this tenant can call, with MCP schemas."""
+        tool_schemas = [
+            t.to_mcp_schema()
+            for tools in capability_registry.tools_by_agent(tenant_id).values()
+            for t in tools
+        ]
         return _jsonrpc_result(req_id, {"tools": tool_schemas})
 
     async def _handle_tools_call(
-        self, req_id: Any, params: dict[str, Any], tenant_id: str,
+        self, req_id: Any, params: dict[str, Any], tenant_id: str, can_write: bool, person: str,
     ) -> dict[str, Any]:
         """Call a tool by name via capability_registry.
 
@@ -67,22 +118,36 @@ class McpJsonRpcHandler:
             name: str -- tool name ("agent_id/tool_name" or just "tool_name")
             arguments: dict -- tool input params
         """
+        if not isinstance(params, dict):
+            return _jsonrpc_error(req_id, -32602, "Invalid params: expected an object")
+
         tool_name = params.get("name")
         tool_args = params.get("arguments", {})
 
-        if not tool_name:
+        if not tool_name or not isinstance(tool_name, str):
             return _jsonrpc_error(
                 req_id, -32602, "Invalid params: 'name' is required",
             )
 
-        agent_id, resolved_name = _resolve_tool_name(tool_name)
+        if not isinstance(tool_args, dict):
+            return _jsonrpc_error(req_id, -32602, "Invalid params: 'arguments' must be an object")
 
-        if agent_id is None:
+        if holds_odd_value(tool_args):
+            return _jsonrpc_error(req_id, -32602, INVALID_INPUT_MESSAGE)
+
+        agent_id, resolved_name = _resolve_tool_name(tool_name, tenant_id)
+
+        # Another tenant's tool and one that doesn't exist get the same answer.
+        if agent_id is None or capability_registry.get_tool(agent_id, resolved_name, tenant_id) is None:
             return _jsonrpc_error(req_id, -32601, f"Tool not found: {tool_name}")
+
+        if not can_write and (agent_id, resolved_name) not in viewer_tools():
+            return _jsonrpc_error(req_id, -32000, "Requires role: operator, admin")
 
         context = ToolCallContext(
             tenant_id=tenant_id,
             caller_agent_id="mcp",
+            person=person,
             correlation_id=str(req_id) if req_id else "",
         )
 
@@ -112,19 +177,19 @@ class McpJsonRpcHandler:
         return _jsonrpc_result(req_id, {"content": content, "isError": False})
 
 
-def _resolve_tool_name(tool_name: str) -> tuple[Any, str]:
+def _resolve_tool_name(tool_name: str, tenant_id: str) -> tuple[Any, str]:
     """Resolve a tool name to (agent_id, tool_name).
 
     Supports two formats:
     - "agent_id/tool_name" -> direct lookup
-    - "tool_name" -> scan all agents, return first match
+    - "tool_name" -> scan this tenant's agents, the built-in ones first, return first match
     """
     if "/" in tool_name:
         parts = tool_name.split("/", 1)
         return parts[0], parts[1]
 
     # Scan all agents for this tool name
-    for agent_id, tools in capability_registry._tools.items():
+    for agent_id, tools in capability_registry.tools_by_agent(tenant_id).items():
         for t in tools:
             if t.name == tool_name:
                 return agent_id, tool_name

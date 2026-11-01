@@ -20,8 +20,8 @@ from agenttel_server.api.insights_schemas import (
     SloAgentInsights as SloInsightsSchema,
 )
 from agenttel_server.api.schemas import AgentDetailEnvelope, AgentListEnvelope, AgentStatusEnvelope
-from agenttel_server.auth.dependencies import require_operator
-from agenttel_server.auth.models import UserResponse
+from agenttel_server.auth.dependencies import require_operator, require_role
+from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.benchmarks import get_all_benchmarks
 from agenttel_server.data.storage import storage
@@ -172,9 +172,11 @@ async def get_aggregated_insights(
     description="Return capabilities (tools) registered by all agents, grouped by agent.",
 )
 async def list_all_capabilities() -> dict:
-    """List capabilities (tools) registered by all agents."""
+    """List capabilities (tools) registered by all agents, and the tenant's own external servers."""
+    from agenttel_server.platform.context import get_tenant_id
+
     result = []
-    for agent_id, tools in capability_registry._tools.items():
+    for agent_id, tools in capability_registry.tools_by_agent(get_tenant_id()).items():
         result.append({
             "agent_id": agent_id,
             "agent_name": agent_id.replace("-", " ").title(),
@@ -634,11 +636,12 @@ async def stop_agent(agent_id: str, user: UserResponse = Depends(require_operato
     "policy (``require-approval``, ``auto-approve``, ``record-only``: keeps running but only "
     "records what it would do; ``disabled`` stops it running), enabled flag and custom "
     "parameters. Any other policy is a 422. "
-    "Only the fields sent change; params merge key by key into the existing ones. "
-    "Saved, so it survives restarts. Operator or admin.",
+    "Only the fields sent change; params merge key by key into the existing ones. ``tenant_id`` "
+    "in params is a 422. Saved, so it survives restarts. Admin only: this is how much an agent may "
+    "do alone. An operator starts and stops an agent with the routes for that.",
 )
 async def update_config(
-    agent_id: str, update: AgentConfigUpdate, user: UserResponse = Depends(require_operator),
+    agent_id: str, update: AgentConfigUpdate, user: UserResponse = Depends(require_role(Role.ADMIN)),
 ) -> dict:
     agent = agent_registry.get(agent_id)
     if agent is None:
@@ -647,9 +650,6 @@ async def update_config(
     # edits one setting doesn't reset the others.
     changes = update.model_dump(exclude_unset=True, exclude_none=True)
     changed_fields = sorted(changes)
-    # A cycle's tenant comes only from the scheduler: see BaseAgent._get_tenant_id.
-    if "tenant_id" in changes.get("params", {}):
-        raise HTTPException(status_code=422, detail="params can't set the tenant an agent runs for")
     saved = await _settings_to_edit(agent)
     params = {**saved.params, **changes.pop("params", {})}
     config = saved.model_copy(update={**changes, "params": params})
@@ -671,7 +671,9 @@ async def update_config(
     response_model=dict,
     summary="Generate SLO compliance report",
     description="Immediately generate an SLO compliance report for the SLO agent. "
-    "Returns the full report with per-service breakdown, top risks, and coverage gaps.",
+    "Returns the full report with per-service breakdown, top risks, and coverage gaps. "
+    "Operator or admin: it becomes the tenant's latest report.",
+    dependencies=_operator,
 )
 async def generate_report(
     agent_id: str,
@@ -1228,7 +1230,9 @@ async def error_budget_treemap(service: str | None = Query(None)) -> dict:
 )
 async def get_agent_capabilities(agent_id: str) -> dict:
     """List capabilities (tools) registered by a specific agent."""
-    tools = capability_registry.get_tools(agent_id=agent_id)
+    from agenttel_server.platform.context import get_tenant_id
+
+    tools = capability_registry.get_tools(agent_id=agent_id, tenant_id=get_tenant_id())
     if not tools:
         raise HTTPException(status_code=404, detail=f"No capabilities found for agent '{agent_id}'")
     return {

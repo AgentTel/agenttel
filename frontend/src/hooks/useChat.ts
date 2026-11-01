@@ -26,6 +26,9 @@ interface ChatResponse {
   links?: ChatMessageLink[]
 }
 
+// The API's limit (api/chat.py): over it a question would answer 422 in a long conversation.
+const MAX_HISTORY_MESSAGES = 50
+
 interface ChatRequest {
   message: string
   history: { role: string; content: string }[]
@@ -87,7 +90,7 @@ export function useChat() {
     }
     setMessages(prev => [...prev, userMsg])
 
-    const history = messagesRef.current.map(m => ({ role: m.role, content: m.content }))
+    const history = messagesRef.current.slice(-MAX_HISTORY_MESSAGES).map(m => ({ role: m.role, content: m.content }))
     mutation.mutate({ message, history })
   }, [mutation])
 

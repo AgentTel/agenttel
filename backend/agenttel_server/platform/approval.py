@@ -22,6 +22,7 @@ from ulid import ULID
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.approval import ApprovalDecision, ApprovalRequest, ApprovalStatus
+from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.platform.audit import audit_logger
 from agenttel_server.platform.audit_facts import NOT_RUNNING_SUFFIX
 from agenttel_server.platform.notifications import inbox_severity, notification_service
@@ -185,9 +186,9 @@ class ApprovalWorkflow:
                     done = await executor(action)
                     outcome = "executed" if done.status == "executed" else "failed"
                     result = done.result or ""
-                except Exception as exc:
+                except Exception:
                     logger.exception("Approved action %s (%s) failed", request.action_id, request.action_type)
-                    outcome, result = "failed", f"Execution failed: {exc}"
+                    outcome, result = "failed", ACTION_FAILED_MESSAGE
             run_logged = written.rows > 0
 
         executed_at = datetime.now(timezone.utc)
