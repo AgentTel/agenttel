@@ -742,7 +742,7 @@ async def test_a_target_out_of_range_is_a_422_on_patch_and_accept(client, slo_ty
     assert await storage.list_slos() == []
 
 
-@pytest.mark.parametrize(("slo_type", "target"), [(SloType.AVAILABILITY, 0.5), (SloType.LATENCY, 0.5)])
+@pytest.mark.parametrize(("slo_type", "target"), [(SloType.AVAILABILITY, 0.9), (SloType.LATENCY, 0.5)])
 async def test_a_target_in_range_is_taken(client, slo_type, target):
     proposal = await _proposal(slo_type)
 

@@ -99,7 +99,7 @@ def _counts_after_outage(minute: int) -> dict[timedelta, Counts]:
     for window in needed_windows(ALERT_WINDOWS):
         size = window.total_seconds() / 60
         in_outage = max(0.0, min(minute, OUTAGE_MINUTES) - max(minute - size, 0.0))
-        counts[window] = Counts(total=size * REQUESTS_PER_MINUTE, errors=in_outage * REQUESTS_PER_MINUTE)
+        counts[window] = Counts(total=size * REQUESTS_PER_MINUTE, bad=in_outage * REQUESTS_PER_MINUTE)
     return counts
 
 
