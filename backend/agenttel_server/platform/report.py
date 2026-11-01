@@ -92,7 +92,7 @@ EDIT_PAGE = 1000
 # How many rounds of store reads a Report runs at once, when SLOs removed in its range add rounds.
 REMOVAL_READS_AT_ONCE = 4
 
-# slos[]: the order the page shows them. Missed first, then not counted, then met.
+# slos[]: the order the page shows them. Missed first, then not counted, then met, and removed SLOs after all of those.
 RESULT_ORDER: tuple[SloResult, ...] = ("missed", "warming_up", "no_data", "met")
 
 
@@ -193,7 +193,7 @@ def _day_starts(start: datetime, end: datetime) -> list[datetime]:
 
 
 def _slo_order(row: ReportSlo) -> tuple:
-    return (RESULT_ORDER.index(row.result), row.service, row.operation or "", row.type.value, row.slo_id)
+    return (row.removed_at is not None, RESULT_ORDER.index(row.result), row.service, row.operation or "", row.type.value, row.slo_id)
 
 
 # --- slos[] -----------------------------------------------------------------------------------

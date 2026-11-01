@@ -17,6 +17,7 @@ import re
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -45,7 +46,7 @@ from agenttel_server.models.slo import (
 from agenttel_server.platform import report as report_module
 from agenttel_server.platform.approval import approval_workflow
 from agenttel_server.platform.context import set_tenant_id
-from agenttel_server.platform.report import REMOVAL_READS_AT_ONCE
+from agenttel_server.platform.report import REMOVAL_READS_AT_ONCE, _slo_order
 from agenttel_server.platform.telemetry_store.series import floor_to
 from tests.sli_traffic import write_traffic
 
@@ -1374,3 +1375,14 @@ async def test_removals_read_at_once_within_a_bound_and_an_hour_shares_a_read(cl
     assert len(data["slos"]) == REMOVAL_READS_AT_ONCE + 4
     assert rounds == REMOVAL_READS_AT_ONCE + 3  # the two removed in one hour share theirs
     assert 1 < most <= REMOVAL_READS_AT_ONCE
+
+
+def test_removed_rows_sort_after_live_ones_whatever_their_result():
+    def row(slo_id: str, result: str, removed: bool) -> SimpleNamespace:
+        return SimpleNamespace(
+            removed_at=datetime.now(timezone.utc) if removed else None, result=result, service="s", operation="o",
+            type=SloType.LATENCY, slo_id=slo_id,
+        )
+
+    rows = [row("a", "missed", True), row("b", "met", False), row("c", "missed", False), row("d", "met", True)]
+    assert [r.slo_id for r in sorted(rows, key=_slo_order)] == ["c", "b", "a", "d"]
