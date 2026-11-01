@@ -23,10 +23,9 @@
   "components/agent-shared/AgentLogPanel.tsx": 4,
   "components/agent-shared/AgentMetricCards.tsx": 2,
   "components/layout/SidebarAgentList.tsx": 3,
-  "pages/LlmUsage.tsx": 33,
   "pages/Login.tsx": 6,
   "pages/Notifications.tsx": 23,
-  "pages/Settings.tsx": 31,
+  "pages/Settings.tsx": 10,
   "pages/Signup.tsx": 23,
   "pages/TraceDetail.tsx": 42,
   "pages/Traces.tsx": 16

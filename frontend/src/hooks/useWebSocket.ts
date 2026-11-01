@@ -1,5 +1,21 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { sendToSignIn } from '../api/client'
+
+const TOKEN_KEY = 'agenttel_token'
+
+/** The keys events invalidate: what a socket that was away may have missed. Only the ones on screen refetch. */
+const LIVE_QUERIES = [
+  ['agents'],
+  ['incidents'],
+  ['slos'],
+  ['proposals'],
+  ['agent-insights'],
+  ['services'],
+  ['approvals'],
+  ['audit'],
+  ['notifications', 'inbox'],
+]
 
 export interface WsEvent {
   type: string
@@ -14,10 +30,21 @@ export interface WsEvent {
  *
  * Appends JWT token as query parameter when available for tenant-scoped
  * WebSocket connections.
+ *
+ *   closed with 4001, a new token here ──▶ reconnect with it (signed in again in another tab)
+ *   closed with 4001, no new token ──────▶ sign in, as a REST 401 does
+ *   closed any other way ────────────────▶ reconnect with backoff, with the token as it is then
+ *   a new token, whatever the socket's doing ▶ reconnect now (storage event, or focus if that was missed)
+ *   open after any close ────────────────▶ refetch what's on screen: nothing replays what it missed
+ *
+ * A handshake refused for a dead token reaches the browser as 1006, not 4001: that
+ * client retries with backoff until a REST call gets a 401.
  */
 export function useWebSocket() {
   const qc = useQueryClient()
   const wsRef = useRef<WebSocket | null>(null)
+  const socketToken = useRef<string | null>(null)
+  const missedEvents = useRef(false)
   const [connected, setConnected] = useState(false)
   const [lastEvent, setLastEvent] = useState<WsEvent | null>(null)
   const [events, setEvents] = useState<WsEvent[]>([])
@@ -30,7 +57,8 @@ export function useWebSocket() {
     let wsUrl = `${protocol}//${window.location.host}/ws/events`
 
     // Append JWT token for authenticated WebSocket connections
-    const token = localStorage.getItem('agenttel_token')
+    const token = localStorage.getItem(TOKEN_KEY)
+    socketToken.current = token
     if (token) {
       wsUrl += `?token=${encodeURIComponent(token)}`
     }
@@ -43,6 +71,11 @@ export function useWebSocket() {
         setConnected(true)
         reconnectAttempt.current = 0
         console.log('[ws] connected')
+        if (missedEvents.current) {
+          missedEvents.current = false
+          for (const queryKey of LIVE_QUERIES) qc.invalidateQueries({ queryKey })
+          window.dispatchEvent(new CustomEvent('agenttel:ws', { detail: { type: 'ws_reconnected' } }))
+        }
       }
 
       ws.onmessage = (event) => {
@@ -88,10 +121,19 @@ export function useWebSocket() {
       }
 
       ws.onclose = (event) => {
+        // Replaced, or the page has gone: nothing to do for this one
+        if (wsRef.current !== ws) return
         setConnected(false)
-        // Don't auto-reconnect on auth failure (code 4001)
+        missedEvents.current = true
         if (event.code === 4001) {
-          console.warn('[ws] authentication failed, not reconnecting')
+          const current = localStorage.getItem(TOKEN_KEY)
+          if (current && current !== token) {
+            reconnectAttempt.current = 0
+            connect()
+          } else if (token) {
+            console.warn('[ws] authentication failed, signing in again')
+            sendToSignIn()
+          }
           return
         }
         const delay = Math.min(1000 * Math.pow(2, reconnectAttempt.current), maxReconnectDelay)
@@ -115,7 +157,30 @@ export function useWebSocket() {
     connect()
     return () => {
       if (reconnectTimer.current) clearTimeout(reconnectTimer.current)
-      wsRef.current?.close()
+      const ws = wsRef.current
+      wsRef.current = null
+      ws?.close()
+    }
+  }, [connect])
+
+  useEffect(() => {
+    const reconnectOnNewToken = () => {
+      const current = localStorage.getItem(TOKEN_KEY)
+      if (!current || current === socketToken.current) return
+      if (reconnectTimer.current) clearTimeout(reconnectTimer.current)
+      const ws = wsRef.current
+      wsRef.current = null
+      ws?.close()
+      setConnected(false)
+      missedEvents.current = true
+      reconnectAttempt.current = 0
+      connect()
+    }
+    window.addEventListener('storage', reconnectOnNewToken)
+    window.addEventListener('focus', reconnectOnNewToken)
+    return () => {
+      window.removeEventListener('storage', reconnectOnNewToken)
+      window.removeEventListener('focus', reconnectOnNewToken)
     }
   }, [connect])
 

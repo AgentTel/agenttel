@@ -632,11 +632,13 @@ async def test_a_held_window_with_no_requests_is_null_and_not_marked(memory_tele
     assert old and all(p.budget_remaining is None and not p.partial for p in old)
 
 
-async def test_a_latency_step_cut_short_is_computed_over_whats_held(memory_telemetry_store):
-    now = _now()
-    for hours in range(1, 7 * 24 - 1):
+@pytest.mark.parametrize("hour", range(24))  # where the retention edge falls in a chart step depends on the hour
+async def test_a_latency_step_cut_short_is_computed_over_whats_held(memory_telemetry_store, hour):
+    now = datetime(2026, 10, 29, hour, 0, 46, tzinfo=timezone.utc)
+    memory_telemetry_store._now = lambda: now
+    for hours in range(1, 7 * 24 + 1):  # right up to the retention edge
         await write_traffic(
-            memory_telemetry_store, SERVICE, OPERATION, requests=1000, latency_ms=500.0, at=_ago(hours=hours),
+            memory_telemetry_store, SERVICE, OPERATION, requests=1000, latency_ms=500.0, at=now - timedelta(hours=hours),
         )
     await memory_telemetry_store.apply_retention(RetentionSettings(raw_days=7, log_days=7))
     slo = await _slo(SloType.LATENCY, 300.0, window_days=30)

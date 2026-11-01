@@ -4,11 +4,14 @@ import { ChevronDown } from 'lucide-react'
 import { cn } from '@/lib/utils'
 import { Button } from './Button'
 import { Tag } from './Pill'
+import type { WriteLevel } from './WriteAccess'
 
 export interface DecisionAction {
   label: string
   onClick: () => void
   disabled?: boolean
+  /** Who can take it, where that's more than an operator. */
+  write?: WriteLevel
 }
 
 export interface DecisionLine {
@@ -46,7 +49,7 @@ export interface DecisionCardProps {
  * The same card on Home's Decide tab and the Decisions page (Q4). A decided card
  * leaves the queue with an Undo toast; that's the list's job, not the card's.
  * Its actions explain instead of acting where this person can't decide (the live
- * demo, a viewer); the evidence stays open to everyone.
+ * demo, a viewer, an operator on what takes an admin); the evidence stays open to everyone.
  */
 export function DecisionCard({ agent, meta, title, lines, evidence, accept, secondary, notNow, editor, className }: DecisionCardProps) {
   const [showEvidence, setShowEvidence] = useState(false)
@@ -92,12 +95,12 @@ export function DecisionCard({ agent, meta, title, lines, evidence, accept, seco
           )}
 
           <div className="flex flex-wrap items-center gap-2 px-4 py-3">
-            <Button variant="primary" write onClick={accept.onClick} disabled={accept.disabled}>
+            <Button variant="primary" write={accept.write ?? true} onClick={accept.onClick} disabled={accept.disabled}>
               {accept.label}
             </Button>
             {secondary && (
               // Marked so an editor it opens can hand focus back to it
-              <Button write data-decision-action="secondary" onClick={secondary.onClick} disabled={secondary.disabled}>
+              <Button write={secondary.write ?? true} data-decision-action="secondary" onClick={secondary.onClick} disabled={secondary.disabled}>
                 {secondary.label}
               </Button>
             )}
