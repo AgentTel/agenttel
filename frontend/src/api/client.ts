@@ -15,7 +15,7 @@ interface ApiResponse<T> {
 export interface LongRequest extends RequestInit {
   /** How long to wait. The default is 15 s, for an ordinary read or write. */
   timeoutMs?: number
-  /** How many times to try again after a 5xx or a network failure. */
+  /** How many times to try again after a 5xx or a network failure. A GET tries twice more, a write not at all. */
   retries?: number
 }
 
@@ -27,7 +27,18 @@ const CHANNEL_TEST_WAIT_MS = 200_000
 /** A digest sends inside the call: nginx waits 660 s on this route, and so do we. */
 const DIGEST_WAIT_MS = 660_000
 
-async function fetchWithRetry(url: string, options: LongRequest = {}, retries = options.retries ?? 2): Promise<Response> {
+/**
+ * Only a read is tried again by default: a write that ran and then got a 502 would run
+ * twice, or read as a failure when the second try is refused.
+ */
+function defaultRetries(options: LongRequest): number {
+  return (options.method ?? 'GET').toUpperCase() === 'GET' ? 2 : 0
+}
+
+/** For a request that gave up, or a proxy that did and answered with no sentence of its own. */
+const NO_ANSWER = 'The server didn’t answer in time. It may still be working on this.'
+
+async function fetchWithRetry(url: string, options: LongRequest = {}, retries = options.retries ?? defaultRetries(options)): Promise<Response> {
   const { timeoutMs = 15000, retries: _retries, ...init } = options
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), timeoutMs)
@@ -45,7 +56,7 @@ async function fetchWithRetry(url: string, options: LongRequest = {}, retries = 
   } catch (error) {
     clearTimeout(timeout)
     if ((error as { name?: string })?.name === 'AbortError') {
-      throw new Error('The server didn’t answer in time. It may still be working on this.')
+      throw new Error(NO_ANSWER)
     }
     if (retries > 0 && error instanceof Error) {
       await new Promise(r => setTimeout(r, 1000 * (3 - retries)))
@@ -116,7 +127,8 @@ async function responseError(response: Response): Promise<Error> {
     const field = typeof body.error.field === 'string' ? body.error.field : null
     return new FieldError(code, field, body.error.message || body.detail || 'That value isn’t valid')
   }
-  return new ResponseError(response.status, sentenceFrom(body) || `API error: ${response.status}`)
+  const gaveUp = response.status === 502 || response.status === 504
+  return new ResponseError(response.status, sentenceFrom(body) || (gaveUp ? NO_ANSWER : `API error: ${response.status}`))
 }
 
 /** The server's words: `detail`, a validation error's first message, or `error.message`. */
@@ -149,6 +161,21 @@ export async function request<T>(path: string, options?: LongRequest): Promise<T
     throw new Error(envelope.error)
   }
   return envelope.data
+}
+
+/** For the few routes that answer with the object itself, not in the envelope. */
+async function requestPlain<T>(path: string): Promise<T> {
+  const response = await fetchWithRetry(`${BASE_URL}${path}`, { headers: getAuthHeaders() })
+  if (!response.ok) {
+    if (response.status === 401) {
+      localStorage.removeItem('agenttel_token')
+      if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
+        window.location.href = '/login'
+      }
+    }
+    throw await responseError(response)
+  }
+  return (await response.json()) as T
 }
 
 /**
@@ -424,6 +451,8 @@ export const api = {
   listNotifications: () => request<NotificationRecord[]>('/notifications'),
 
   // Notification Channels
+  /** Who is signed in. With sign-in off, the server's default admin. */
+  getMe: () => requestPlain<AuthMe>('/auth/me'),
   listChannels: () => request<NotificationChannel[]>('/notifications/channels'),
   /** `config` values are JSON: text, numbers, flags, lists, and a headers map of names to values. */
   createChannel: (body: { channel_type: string; enabled: boolean; config: Record<string, unknown> }) =>
@@ -1618,6 +1647,17 @@ export interface HealthDetail {
   telemetry_store: { status: string; backend: string }
   /** When the caller's telemetry history starts (ISO UTC); null when it has none or the store can't answer. */
   history_from: string | null
+}
+
+/** GET /auth/me: not in the envelope. */
+export interface AuthMe {
+  id: string
+  username: string
+  email: string | null
+  role: string
+  tenant_id: string
+  /** An admin of the install's own tenant: the operator, not a tenant's admin. */
+  is_platform_admin: boolean
 }
 
 /** POST /settings/llm/test: a test prompt to the saved provider. */
