@@ -7,6 +7,7 @@ import { Banner } from '@/ui/Banner'
 import { Button } from '@/ui/Button'
 import { EmptyState } from '@/ui/EmptyState'
 import { toastDone, toastFailed } from '@/ui/toast'
+import { FullAuditLogLink } from '../FullAuditLogLink'
 import { opLabel, targetsPhrase } from './useDecisionActions'
 import { useAgentNames } from './useDecisionQueue'
 
@@ -122,7 +123,7 @@ export function DecisionHistory() {
   }
   if (rows.length === 0) {
     return (
-      <EmptyState title="No decisions yet">
+      <EmptyState title="No decisions yet" action={<FullAuditLogLink className="text-[13px]" />}>
         What you accept, snooze or turn down here is listed with who decided it and when.
       </EmptyState>
     )
@@ -131,7 +132,7 @@ export function DecisionHistory() {
   return (
     <div className="grid gap-2">
       <p className="m-0 text-xs text-text-3">
-        Every decision on an agent&apos;s proposal or request, newest first{rows.length === ROWS ? `; the latest ${ROWS}` : ''}.
+        Every decision on an agent&apos;s proposal or request, newest first{rows.length === ROWS ? `; the latest ${ROWS}` : ''}. <FullAuditLogLink />
       </p>
       <ul aria-label="Decision history" className="m-0 list-none rounded-token border border-line bg-surface p-0">
         {rows.map(r => (

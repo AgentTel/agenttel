@@ -19,7 +19,7 @@ describe('writeAccess', () => {
     expect(writeAccess({ readOnlyDemo: false, role: 'operator' }).check()).toEqual({ allowed: true })
     expect(writeAccess({ readOnlyDemo: false, role: null }).check('admin')).toEqual({ allowed: true })
     expect(writeAccess({ readOnlyDemo: false, role: 'viewer' }).check()).toEqual({ allowed: false, reason: 'viewer' })
-    expect(writeAccess({ readOnlyDemo: false, role: 'operator' }).check('admin')).toEqual({ allowed: false, reason: 'operator' })
+    expect(writeAccess({ readOnlyDemo: false, role: 'operator' }).check('admin')).toEqual({ allowed: false, reason: 'admin' })
     expect(writeAccess({ readOnlyDemo: true, role: 'admin' }).check()).toEqual({ allowed: false, reason: 'demo' })
   })
 
@@ -58,8 +58,8 @@ describe('Button write', () => {
     expect(screen.queryByRole('link')).not.toBeInTheDocument()
   })
 
-  it("tells an operator when only an admin can", async () => {
-    as({ role: 'operator' }, <Button write="admin">Save policy</Button>)
+  it.each(['operator', 'viewer'])("tells a %s when only an admin can", async (role) => {
+    as({ role }, <Button write="admin">Save policy</Button>)
     await userEvent.click(screen.getByRole('button', { name: 'Save policy' }))
     expect(screen.getByRole('status')).toHaveTextContent('Only an admin can change this.')
   })

@@ -258,6 +258,29 @@ describe('formatSince', () => {
   })
 })
 
+describe('formatHistorySpan', () => {
+  const now = new Date(2026, 10, 1, 12)
+
+  it('says how much history there is and the day it starts', async () => {
+    const { formatHistorySpan } = await import('../format')
+    expect(formatHistorySpan(new Date(2026, 9, 23, 12).toISOString(), now)).toBe('9 days, since 23 Oct')
+    expect(formatHistorySpan(new Date(2026, 9, 28, 0).toISOString(), now)).toBe('4.5 days, since 28 Oct')
+    expect(formatHistorySpan(new Date(2026, 10, 1, 9).toISOString(), now)).toBe('3 hours, since 1 Nov')
+  })
+
+  it('names the year when it starts in another one', async () => {
+    const { formatHistorySpan } = await import('../format')
+    expect(formatHistorySpan(new Date(2025, 11, 2, 12).toISOString(), now)).toBe('334 days, since 2 Dec 2025')
+  })
+
+  it('gives nothing for no time or a bad one', async () => {
+    const { formatHistorySpan } = await import('../format')
+    expect(formatHistorySpan(null, now)).toBeNull()
+    expect(formatHistorySpan(undefined, now)).toBeNull()
+    expect(formatHistorySpan('not a time', now)).toBeNull()
+  })
+})
+
 describe('formatCoverage', () => {
   const now = new Date('2026-10-29T12:00:00Z')
   const ago = (hours: number) => new Date(now.getTime() - hours * 3_600_000).toISOString()

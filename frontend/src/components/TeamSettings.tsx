@@ -4,7 +4,7 @@ import { createColumnHelper } from '@tanstack/react-table'
 import { api, type TeamRole, type TeamUser } from '../api/client'
 import { useAuth } from '../auth/useAuth'
 import { copyWithToast } from '../lib/clipboard'
-import { Button, Card, DataTable, EmptyState, Pill, toastDone, toastFailed } from '../ui'
+import { Button, Card, DataTable, EmptyState, Pill, toastDone, toastFailed, useWriteAccess } from '../ui'
 
 const ROLES: { value: TeamRole; label: string; hint: string }[] = [
   { value: 'viewer', label: 'Viewer', hint: 'Sees everything, changes nothing.' },
@@ -21,10 +21,12 @@ const col = createColumnHelper<TeamUser>()
 /**
  * Settings → Team (mock 6, restyled only). Sign-up is off on a self-hosted
  * install, so this is how teammates get an account: add them, then hand over the
- * one-time password. Every change here is an admin's.
+ * one-time password. Every change here is an admin's: anyone else reads the list
+ * with no controls on its rows, and Add teammate explains instead of acting.
  */
 export function TeamSettings() {
   const { user } = useAuth()
+  const canWrite = useWriteAccess().check('admin').allowed
   const queryClient = useQueryClient()
   const team = useQuery({ queryKey: ['team'], queryFn: api.listTeam })
   const [adding, setAdding] = useState(false)
@@ -84,7 +86,7 @@ export function TeamSettings() {
         ? <span className="text-text-2">Can sign in</span>
         : <Pill tone="nodata" dot="none">Deactivated</Pill>,
     }),
-    col.display({
+    ...(!canWrite ? [] : [col.display({
       id: 'actions',
       header: () => <span className="sr-only">Actions</span>,
       meta: { align: 'right', label: '' },
@@ -110,7 +112,7 @@ export function TeamSettings() {
         }
         return <Button size="sm" variant="ghost" write="admin" onClick={() => setConfirming(member.id)}>Deactivate</Button>
       },
-    }),
+    })]),
   ]
 
   return (
