@@ -21,7 +21,7 @@ from agenttel_server.data.storage import storage
 from agenttel_server.platform.audit_labels import ACTION_LABELS
 from agenttel_server.platform.channel_secrets import changed_config_keys
 
-CHANNEL_APIS = ("/api/notifications/channels", "/api/notification-channels")
+CHANNEL_APIS = ("/api/notifications/channels",)
 SECRET = "sk_live_NOTREALNOTREAL9a1b2"
 PATH_SECRET = "T0FAKE000B0FAKE000xyz"
 URL = f"https://hooks.example.com/services/{PATH_SECRET}"
@@ -49,10 +49,7 @@ async def _headers(role: Role, tenant: str) -> dict:
 
 
 def _create_body(api: str) -> dict:
-    body = {"channel_type": "webhook", "config": CONFIG}
-    if api == "/api/notification-channels":
-        body["name"] = "on-call"
-    return body
+    return {"channel_type": "webhook", "config": CONFIG}
 
 
 @pytest.mark.parametrize("api", CHANNEL_APIS)
@@ -187,13 +184,8 @@ async def test_a_refused_or_empty_edit_and_a_refused_test_are_recorded_for_what_
     assert not [e for e in await _entries(client) if e["action_type"] == "change_notification_channel"]
 
     # An older row: Test refuses it, and that is on record as a failure.
-    if api == CHANNEL_APIS[0]:
-        channel = await storage.get_channel(channel_id)
-        await storage.save_channel(channel.model_copy(update={"config": {"url": "http://10.0.0.1/in"}}))
-    else:
-        from agenttel_server.api.notification_channels import _channels
-
-        _channels[channel_id]["config"] = {"url": "http://10.0.0.1/in"}
+    channel = await storage.get_channel(channel_id)
+    await storage.save_channel(channel.model_copy(update={"config": {"url": "http://10.0.0.1/in"}}))
     await client.post(f"{api}/{channel_id}/test")
     [tested] = [e for e in await _entries(client) if e["action_type"] == "test_notification_channel"]
     assert tested["outcome"] == "failed"

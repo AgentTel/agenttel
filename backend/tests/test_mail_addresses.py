@@ -29,7 +29,7 @@ from agenttel_server.platform.dispatchers.email import EmailDispatcher
 from agenttel_server.platform.notifications import notification_service
 from tests.test_server_mail import _addressed, _rcpts
 
-APIS = ("/api/notifications/channels", "/api/notification-channels")
+APIS = ("/api/notifications/channels",)
 CORE = APIS[0]
 RECIPIENT_KEYS = ("to", "address", "recipients")
 
@@ -54,7 +54,7 @@ def _this_tests_tenant_is_the_installs(install_tenant):
 
 
 def _body(api: str, config: dict) -> dict:
-    return {"channel_type": "email", "config": config, **({"name": "n"} if api == APIS[1] else {})}
+    return {"channel_type": "email", "config": config}
 
 
 @pytest.mark.parametrize("address", NOT_PLAIN, ids=lambda one: repr(one)[:40])

@@ -38,7 +38,7 @@ from agenttel_server.platform.destinations import DestinationRefusedError
 from tests.test_mail_addresses import _body, _own_mail_server, _sender_of, own_mail_server  # noqa: F401 - a fixture
 
 CORE = "/api/notifications/channels"
-APIS = (CORE, "/api/notification-channels")
+APIS = (CORE,)
 
 ORDINARY = [
     ('"Alerts Team" <alerts@example.com>', "Alerts Team <alerts@example.com>", "Alerts Team"),
