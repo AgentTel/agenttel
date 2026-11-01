@@ -11,12 +11,40 @@ interface ApiResponse<T> {
   meta?: Record<string, unknown>
 }
 
-async function fetchWithRetry(url: string, options?: RequestInit, retries = 2): Promise<Response> {
+/** Waits for the server to finish, and never sends twice: each try reaches a provider or a person. */
+export interface LongRequest extends RequestInit {
+  /** How long to wait. The default is 15 s, for an ordinary read or write. */
+  timeoutMs?: number
+  /** How many times to try again after a 5xx or a network failure. A GET tries twice more, a write not at all. */
+  retries?: number
+}
+
+const LONG_REQUEST = { retries: 0 }
+/** Saving or testing an LLM waits on the provider's own answer. */
+const LLM_WAIT_MS = 180_000
+/** One channel test: an email try is held to 175 s, whatever the server sends. */
+const CHANNEL_TEST_WAIT_MS = 200_000
+/** A digest sends inside the call: nginx waits 660 s on this route, and so do we. */
+const DIGEST_WAIT_MS = 660_000
+
+/**
+ * Only a read is tried again by default: a write that ran and then got a 502 would run
+ * twice, or read as a failure when the second try is refused.
+ */
+function defaultRetries(options: LongRequest): number {
+  return (options.method ?? 'GET').toUpperCase() === 'GET' ? 2 : 0
+}
+
+/** For a request that gave up, or a proxy that did and answered with no sentence of its own. */
+const NO_ANSWER = 'The server didn’t answer in time. It may still be working on this.'
+
+async function fetchWithRetry(url: string, options: LongRequest = {}, retries = options.retries ?? defaultRetries(options)): Promise<Response> {
+  const { timeoutMs = 15000, retries: _retries, ...init } = options
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 15000) // 15s timeout
+  const timeout = setTimeout(() => controller.abort(), timeoutMs)
 
   try {
-    const response = await fetch(url, { ...options, signal: controller.signal })
+    const response = await fetch(url, { ...init, signal: controller.signal })
     clearTimeout(timeout)
 
     if (response.status >= 500 && retries > 0) {
@@ -27,7 +55,10 @@ async function fetchWithRetry(url: string, options?: RequestInit, retries = 2): 
     return response
   } catch (error) {
     clearTimeout(timeout)
-    if (retries > 0 && error instanceof Error && error.name !== 'AbortError') {
+    if ((error as { name?: string })?.name === 'AbortError') {
+      throw new Error(NO_ANSWER)
+    }
+    if (retries > 0 && error instanceof Error) {
       await new Promise(r => setTimeout(r, 1000 * (3 - retries)))
       return fetchWithRetry(url, options, retries - 1)
     }
@@ -71,6 +102,17 @@ export class FieldError extends Error {
   }
 }
 
+/** Any other failed response, with its status: a 504 from the proxy isn't a refusal. */
+export class ResponseError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message)
+    this.name = 'ResponseError'
+  }
+}
+
 /**
  * The error for a failed response: an AccessError for a refused write, a FieldError
  * for a refused value, else the server's sentence.
@@ -85,10 +127,19 @@ async function responseError(response: Response): Promise<Error> {
     const field = typeof body.error.field === 'string' ? body.error.field : null
     return new FieldError(code, field, body.error.message || body.detail || 'That value isn’t valid')
   }
-  return new Error(body.detail || `API error: ${response.status}`)
+  const gaveUp = response.status === 502 || response.status === 504
+  return new ResponseError(response.status, sentenceFrom(body) || (gaveUp ? NO_ANSWER : `API error: ${response.status}`))
 }
 
-export async function request<T>(path: string, options?: RequestInit): Promise<T> {
+/** The server's words: `detail`, a validation error's first message, or `error.message`. */
+function sentenceFrom(body: { detail?: unknown; error?: { message?: unknown } }): string | undefined {
+  if (typeof body?.detail === 'string' && body.detail) return body.detail
+  const first = Array.isArray(body?.detail) ? (body.detail[0] as { msg?: unknown } | undefined)?.msg : undefined
+  if (typeof first === 'string') return first
+  return typeof body?.error?.message === 'string' ? body.error.message : undefined
+}
+
+export async function request<T>(path: string, options?: LongRequest): Promise<T> {
   const response = await fetchWithRetry(`${BASE_URL}${path}`, {
     headers: getAuthHeaders(),
     ...options,
@@ -110,6 +161,21 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
     throw new Error(envelope.error)
   }
   return envelope.data
+}
+
+/** For the few routes that answer with the object itself, not in the envelope. */
+async function requestPlain<T>(path: string): Promise<T> {
+  const response = await fetchWithRetry(`${BASE_URL}${path}`, { headers: getAuthHeaders() })
+  if (!response.ok) {
+    if (response.status === 401) {
+      localStorage.removeItem('agenttel_token')
+      if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
+        window.location.href = '/login'
+      }
+    }
+    throw await responseError(response)
+  }
+  return (await response.json()) as T
 }
 
 /**
@@ -385,6 +451,8 @@ export const api = {
   listNotifications: () => request<NotificationRecord[]>('/notifications'),
 
   // Notification Channels
+  /** Who is signed in. With sign-in off, the server's default admin. */
+  getMe: () => requestPlain<AuthMe>('/auth/me'),
   listChannels: () => request<NotificationChannel[]>('/notifications/channels'),
   /** `config` values are JSON: text, numbers, flags, lists, and a headers map of names to values. */
   createChannel: (body: { channel_type: string; enabled: boolean; config: Record<string, unknown> }) =>
@@ -411,7 +479,7 @@ export const api = {
   // Settings
   getLLMConfig: () => request<LLMConfig>('/settings/llm'),
   updateLLMConfig: (config: LLMConfigUpdate) =>
-    request<LLMConfig>('/settings/llm', { method: 'PUT', body: JSON.stringify(config) }),
+    request<LLMConfig>('/settings/llm', { method: 'PUT', body: JSON.stringify(config), ...LONG_REQUEST, timeoutMs: LLM_WAIT_MS }),
 
   // Team (admins) and your own password
   listTeam: () => request<TeamUser[]>('/team/users'),
@@ -506,7 +574,7 @@ export const api = {
     request<BusinessValueSettings>('/settings/business-value', { method: 'POST', body: JSON.stringify(config) }),
   getServiceReadiness: (name: string) =>
     request<ServiceReadiness>(`/services/${encodeURIComponent(name)}/readiness`),
-  sendDigest: () => request<{ status: string }>('/digest/send', { method: 'POST' }),
+  sendDigest: () => request<{ status: string }>('/digest/send', { method: 'POST', ...LONG_REQUEST, timeoutMs: DIGEST_WAIT_MS }),
   previewDigest: () => request<DigestPreview>('/digest/preview'),
 
   // ─── Deploys (#219): posted by pipelines or noticed at ingest ───
@@ -533,7 +601,7 @@ export const api = {
   markAllNotificationsRead: () =>
     request<{ status: string }>('/notifications/mark-all-read', { method: 'POST' }),
   testNotificationChannel: (channelId: string) =>
-    request<ChannelTestResult>(`/notifications/channels/${channelId}/test`, { method: 'POST' }),
+    request<ChannelTestResult>(`/notifications/channels/${channelId}/test`, { method: 'POST', ...LONG_REQUEST, timeoutMs: CHANNEL_TEST_WAIT_MS }),
 
   // ─── v2: Settings (Layer 2) ───
   /** GET /api/health/detail. Diagnostics, served without the {data, error} envelope. */
@@ -542,7 +610,7 @@ export const api = {
     if (!response.ok) throw new Error(`API error: ${response.status}`)
     return (await response.json()) as HealthDetail
   },
-  testLlmConnection: () => request<LlmTestResult>('/settings/llm/test', { method: 'POST' }),
+  testLlmConnection: () => request<LlmTestResult>('/settings/llm/test', { method: 'POST', ...LONG_REQUEST, timeoutMs: LLM_WAIT_MS }),
   getPreferences: () => request<UserPreferences>('/settings/preferences'),
   updatePreferences: (prefs: Partial<UserPreferences>) =>
     request<UserPreferences>('/settings/preferences', { method: 'PATCH', body: JSON.stringify(prefs) }),
@@ -1664,6 +1732,17 @@ export interface HealthDetail {
   telemetry_store: { status: string; backend: string }
   /** When the caller's telemetry history starts (ISO UTC); null when it has none or the store can't answer. */
   history_from: string | null
+}
+
+/** GET /auth/me: not in the envelope. */
+export interface AuthMe {
+  id: string
+  username: string
+  email: string | null
+  role: string
+  tenant_id: string
+  /** An admin of the install's own tenant: the operator, not a tenant's admin. */
+  is_platform_admin: boolean
 }
 
 /** POST /settings/llm/test: a test prompt to the saved provider. */
