@@ -2,12 +2,14 @@ import { useMemo, useState, type ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { MoreHorizontal } from 'lucide-react'
-import type { SloInfo, SloStatusCode, TimeseriesPoint } from '@/api/client'
+import type { SloInfo, SloStatusCode } from '@/api/client'
 import { useSetPageLabel } from '@/components/layout/PageTitleContext'
+import { BurnTable } from '@/components/slo/BurnTable'
 import { ModifyTargetDialog } from '@/components/slo/ModifyTargetDialog'
 import {
+  budgetHistoryNote,
+  burnLinesText,
   hoursOverTarget,
-  historyPeriod,
   runsOutText,
   sloDefinitionText,
   sloKind,
@@ -20,8 +22,8 @@ import {
 } from '@/components/slo/sloText'
 import { useTimeRangeDefault, type TimeRangeValue } from '@/contexts/TimeRangeContext'
 import { useDeployments } from '@/hooks/useDeployments'
-import { chartResolution, useRangeTimeseries } from '@/hooks/useMetrics'
-import { useSloBudget, useSloStatusHistory } from '@/hooks/useSlos'
+import { useSloCorrectionWindows } from '@/hooks/useSloAgent'
+import { useSloBudget, useSloBudgetHistory, useSloSeries, useSloStatusHistory, useSloStatusHistoryInRange } from '@/hooks/useSlos'
 import { copyWithToast } from '@/lib/clipboard'
 import {
   formatBudgetLeft,
@@ -45,9 +47,13 @@ import {
   StatusBar,
   StatusPill,
   TimeChart,
+  type ChartPoint,
   type StatusBarSegment,
   type TimeChartDeploy,
 } from '@/ui'
+
+/** The levels drawn on the burn chart (mock 3): the sustainable rate and the two fastest alerts. */
+const BURN_LINES = [1, 6, 14.4]
 
 /** The status-history periods the API serves; a window outside them has no history read. */
 const HISTORY_PERIODS = new Set([7, 28, 30, 90])
@@ -74,7 +80,8 @@ export function SloDetail() {
   const slo = query.data?.slo
   const budget = query.data?.budget ?? null
   const status: SloStatusCode = slo ? sloStatus(slo, budget) : 'no_data'
-  const range = useTimeRangeDefault(status === 'warming_up' ? 'now-24h' : `now-${slo?.window_days ?? 30}d`)
+  // warming_up can hold while an alert fires and the status reads At risk
+  const range = useTimeRangeDefault(budget?.warming_up || status === 'warming_up' ? 'now-24h' : `now-${slo?.window_days ?? 30}d`)
   useSetPageLabel(slo ? sloTitle(slo) : 'SLO')
 
   if (query.isLoading) {
@@ -166,10 +173,13 @@ function SloPage({
       <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] text-text-2">
         <span>Charts and status follow the top-bar range:</span>
         <b className="font-semibold text-text">{range.label}</b>
+        {kind === 'availability' && <span>· the burn-down always shows the {slo.window_days}-day window</span>}
       </p>
+      {kind === 'availability' && <CorrectionsNote sloId={slo.id} range={range} />}
 
       <StatusSection slo={slo} status={status} range={range} />
-      <ChartsSection slo={slo} status={status} range={range} />
+      <ChartsSection slo={slo} budget={budget} status={status} range={range} />
+      {kind === 'availability' && <BurnSection budget={budget} now={new Date()} />}
 
       <ModifyTargetDialog open={modifying} onClose={() => setModifying(false)} slo={slo} p99Ms={budget?.p99_ms} />
     </div>
@@ -228,17 +238,21 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
     const p99 = budget?.p99_ms
     const hours = latencyHistory.data ? hoursOverTarget(latencyHistory.data.segments) : null
     const spare = p99 != null ? Math.abs(slo.target - p99) : null
+    // A quiet hour keeps the p99 of the most recent hour with requests
+    const old = p99 != null && budget?.p99_at
     cells = (
       <>
         <Metric label="Status" value={<StatusPill status={status} />} detail={statusDetail(slo, status, budget, now)} />
         <Metric
-          label="p99, last hour"
+          label={old ? 'p99, last hour with requests' : 'p99, last hour'}
           value={p99 != null ? formatMs(p99) : <Muted>No requests</Muted>}
           compare={p99 != null ? `vs ${target}` : undefined}
           detail={
             p99 == null
               ? `Target ${target}`
-              : p99 <= slo.target
+              : old
+                ? `From ${formatWhen(budget?.p99_at, now)}`
+                : p99 <= slo.target
                 ? `Within target · ${formatMs(spare)} to spare`
                 : `Over target by ${formatMs(spare)}`
           }
@@ -282,7 +296,7 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
         <Metric label="Budget left" value={formatBudgetLeft(budget.budget_remaining)} tone={TONE[status]} detail={coverageLine} />
         <Metric
           label="Burn, last 1 h"
-          value={formatBurn(budget.burn_rate)}
+          value={budget.burn_rate == null ? <Muted>No data</Muted> : formatBurn(budget.burn_rate)}
           detail={runsOutText(status, budget, slo.window_days)}
         />
       </>
@@ -310,8 +324,7 @@ function Muted({ children }: { children: string }) {
 // ─── Status over the range ───
 
 function StatusSection({ slo, status, range }: { slo: SloInfo; status: SloStatusCode; range: TimeRangeValue }) {
-  const period = historyPeriod(range.start, new Date())
-  const history = useSloStatusHistory(slo.id, period)
+  const history = useSloStatusHistoryInRange(slo.id, { from: range.from, to: range.to })
   const kind = sloKind(slo)
   // No zones while warming up (DS6): every measured slice is drawn as warming up
   const segments: StatusBarSegment[] = useMemo(
@@ -328,7 +341,7 @@ function StatusSection({ slo, status, range }: { slo: SloInfo; status: SloStatus
       <SectionHeader
         as="h2"
         title={`Status · ${range.label}`}
-        description="60 cells · the worst status in each, from hourly slices · click a cell to zoom in"
+        description="60 cells · worst status in each · click a cell to zoom in"
       />
       {history.isError ? (
         <p className="text-[13px] text-text-2">
@@ -355,116 +368,166 @@ function StatusSection({ slo, status, range }: { slo: SloInfo; status: SloStatus
 
 // ─── Charts over the range ───
 
-function points(data: TimeseriesPoint[] | undefined, map: (v: number) => number = v => v): [string, number][] {
-  return (data ?? []).map(p => [p.timestamp, map(p.value)])
+function stepText(seconds: number): string {
+  if (seconds >= 86_400) return `${seconds / 86_400}-day`
+  return seconds >= 3600 ? `${seconds / 3600} h` : `${seconds / 60} min`
 }
 
-function ChartsSection({ slo, status, range }: { slo: SloInfo; status: SloStatusCode; range: TimeRangeValue }) {
+function ChartsSection({
+  slo,
+  budget,
+  status,
+  range,
+}: {
+  slo: SloInfo
+  budget: Budget | null
+  status: SloStatusCode
+  range: TimeRangeValue
+}) {
   const kind = sloKind(slo)
-  const op = slo.operation_name && slo.operation_name !== slo.service_name ? slo.operation_name : ''
-  const { resolution, bucketMs } = chartResolution(range.end.getTime() - range.start.getTime())
-  const step = resolution === '1d' ? '1-day' : resolution.replace('m', ' min').replace('h', ' h')
-  const rate = useRangeTimeseries(slo.service_name, op, 'error_rate', range, resolution, { enabled: kind === 'availability' })
-  const p99 = useRangeTimeseries(slo.service_name, op, 'latency_p99_ms', range, resolution, { enabled: kind === 'latency' })
-  const rpm = useRangeTimeseries(slo.service_name, op, 'throughput_rpm', range, resolution)
+  const query = useSloSeries(slo.id, { from: range.from, to: range.to })
   const deploysQuery = useDeployments(slo.service_name, range.from, range.to)
   const deploys: TimeChartDeploy[] = useMemo(
     () => (deploysQuery.data ?? []).map(d => ({ at: d.deployed_at, label: d.version })),
     [deploysQuery.data],
   )
 
-  // Requests in each bucket, from the per-minute rate the API serves over that bucket
-  const bucketMinutes = bucketMs / 60_000
-  // A bucket with no requests is a gap, as on the other charts, not a zero
-  const requests = useMemo(
-    () => points(rpm.data, v => v * bucketMinutes).filter(([, v]) => v > 0),
-    [rpm.data, bucketMinutes],
-  )
-  const requestsAt = useMemo(() => new Map(requests.map(([t, v]) => [Date.parse(t), v])), [requests])
+  const series = query.data
+  const buckets = series?.buckets ?? []
+  // A bucket with no requests has no figures: a gap, never a zero
+  const measured = buckets.filter(b => b.total > 0)
+  const line = (figure: (b: (typeof buckets)[number]) => number | null): ChartPoint[] => measured.map(b => [b.start, figure(b)])
+  const requestTotal = measured.reduce((sum, b) => sum + b.total, 0)
+  const errorTotal = measured.reduce((sum, b) => sum + b.errors, 0)
+  const step = series ? `${stepText(series.step_seconds)} buckets` : 'Buckets'
   const target = formatSloTarget(kind, slo.target)
   const warm = status === 'warming_up'
-  const common = { from: range.start, to: range.end, bucketMs, deploys, height: 190 }
+  const common = {
+    from: series?.from ?? range.start,
+    to: series?.to ?? range.end,
+    bucketMs: (series?.step_seconds ?? 0) * 1000,
+    deploys,
+    height: 190,
+  }
+  const state = { loading: query.isLoading, error: query.error, onRetry: () => void query.refetch() }
 
-  let first
-  let second
   if (kind === 'latency') {
-    const series = points(p99.data)
-    const total = requests.reduce((sum, [, v]) => sum + v, 0)
-    first = (
-      <ChartCard title="p99 latency" description={`${step} buckets · target ${target}`} loading={p99.isLoading}>
-        <TimeChart
-          {...common}
-          label={`p99 of ${sloTitle(slo)}, ${range.label}`}
-          series={[{ name: 'p99', points: series, tone: warm ? 'text-3' : 'accent' }]}
-          target={{ value: slo.target, label: `Target ${target}` }}
-          formatValue={formatMs}
-          yMin={0}
-        />
-      </ChartCard>
+    return (
+      <div className="grid gap-3.5 lg:grid-cols-2">
+        <ChartCard title="p99 latency" description={`${step} · target ${target}`} {...state}>
+          <TimeChart
+            {...common}
+            label={`p99 of ${sloTitle(slo)}, ${range.label}`}
+            series={[{ name: 'p99', points: line(b => b.p99_ms), tone: warm ? 'text-3' : 'accent' }]}
+            target={{ value: slo.target, label: `Target ${target}` }}
+            formatValue={formatMs}
+            yMin={0}
+          />
+        </ChartCard>
+        <ChartCard title="Requests" description={`${step} · ${formatCount(requestTotal)} in range`} {...state}>
+          <TimeChart
+            {...common}
+            label={`Requests to ${sloTitle(slo)}, ${range.label}`}
+            series={[{ name: 'Requests', points: line(b => b.total), tone: 'text-3' }]}
+            formatValue={formatCount}
+            yMin={0}
+          />
+        </ChartCard>
+      </div>
     )
-    second = (
-      <ChartCard title="Requests" description={`${step} buckets · ${formatCount(total)} in range`} loading={rpm.isLoading}>
-        <TimeChart
-          {...common}
-          label={`Requests to ${sloTitle(slo)}, ${range.label}`}
-          series={[{ name: 'Requests', points: requests, tone: 'text-3' }]}
-          formatValue={formatCount}
-          yMin={0}
-        />
-      </ChartCard>
-    )
-  } else {
-    const sli = points(rate.data, v => 1 - v)
-    // Errors in each bucket: its error rate times its requests
-    const errors: [string, number][] = (rate.data ?? []).flatMap(p => {
-      const n = requestsAt.get(Date.parse(p.timestamp))
-      return n == null ? [] : [[p.timestamp, p.value * n] as [string, number]]
-    })
-    const errorTotal = errors.reduce((sum, [, v]) => sum + v, 0)
-    const requestTotal = requests.reduce((sum, [, v]) => sum + v, 0)
-    // The axis starts a little under the target, or the lowest point, rounded down to a step
-    const lowest = Math.min(slo.target - (1 - slo.target) * 0.6, ...sli.map(([, v]) => v))
-    const axisStep = 10 ** Math.floor(Math.log10(Math.max(1 - lowest, 1e-6)))
-    const yMin = Math.max(0, Math.floor(lowest / axisStep) * axisStep)
-    first = (
-      <ChartCard title="Availability (SLI)" description={`${step} buckets · target ${target}`} loading={rate.isLoading}>
+  }
+
+  const slis = measured.flatMap(b => (b.sli == null ? [] : [b.sli]))
+  // The axis starts a little under the target, or the lowest point, rounded down to a step
+  const lowest = Math.min(slo.target - (1 - slo.target) * 0.6, ...slis)
+  const axisStep = 10 ** Math.floor(Math.log10(Math.max(1 - lowest, 1e-6)))
+  const yMin = Math.max(0, Math.floor(lowest / axisStep) * axisStep)
+  // The axis holds the burn with a little room, and the lines that fit under that
+  const burnMax = Math.max(1.5, ...measured.flatMap(b => (b.burn_rate == null ? [] : [b.burn_rate * 1.15])))
+  const burnLines = BURN_LINES.filter(l => l <= burnMax)
+
+  return (
+    <div className="grid gap-3.5 lg:grid-cols-2">
+      <BurnDownCard slo={slo} budget={budget} warm={warm} />
+      <ChartCard title="Availability (SLI)" description={`${step} · target ${target}`} {...state}>
         <TimeChart
           {...common}
           label={`SLI of ${sloTitle(slo)}, ${range.label}`}
-          series={[{ name: 'SLI', points: sli, tone: warm ? 'text-3' : 'accent' }]}
+          series={[{ name: 'SLI', points: line(b => b.sli), tone: warm ? 'text-3' : 'accent' }]}
           target={{ value: slo.target, label: `Target ${target}` }}
           formatValue={v => formatPercent(v)}
           yMin={yMin}
           yMax={1}
         />
       </ChartCard>
-    )
-    second = (
+      <ChartCard title="Burn rate" description={`${step} · ${burnLinesText(burnLines)}`} {...state}>
+        <TimeChart
+          {...common}
+          label={`Burn rate of ${sloTitle(slo)}, ${range.label}`}
+          series={[{ name: 'Burn rate', points: line(b => b.burn_rate), tone: warm ? 'text-3' : 'accent' }]}
+          lines={burnLines.map(l => ({ value: l, label: `${l}×` }))}
+          formatValue={formatBurn}
+          yMin={0}
+          yMax={burnMax}
+        />
+      </ChartCard>
       <ChartCard
         title="Errors"
-        description={
-          errors.length
-            ? `${step} buckets · ${formatCount(errorTotal)} errors in ${formatCount(requestTotal)} requests`
-            : `${step} buckets`
-        }
-        loading={rate.isLoading || rpm.isLoading}
+        description={measured.length ? `${step} · ${formatCount(errorTotal)} errors in ${formatCount(requestTotal)} requests` : step}
+        {...state}
       >
         <TimeChart
           {...common}
           label={`Errors of ${sloTitle(slo)}, ${range.label}`}
-          series={[{ name: 'Errors', points: errors, tone: 'text-3' }]}
+          series={[{ name: 'Errors', points: line(b => b.errors), tone: 'text-3' }]}
           formatValue={formatCount}
           yMin={0}
         />
       </ChartCard>
-    )
-  }
-
-  return (
-    <div className="grid gap-3.5 lg:grid-cols-2">
-      {first}
-      {second}
     </div>
+  )
+}
+
+/** The budget as of each step: always the SLO's own window, whatever the top bar says (spec §3.2). */
+function BurnDownCard({ slo, budget, warm }: { slo: SloInfo; budget: Budget | null; warm: boolean }) {
+  const query = useSloBudgetHistory(slo.id)
+  const now = new Date()
+  const points = query.data?.points ?? []
+  const last = points[points.length - 1]
+  const to = last ? Date.parse(last.at) : now.getTime()
+  const note = query.data ? budgetHistoryNote(query.data, now) : null
+  return (
+    <ChartCard
+      title="Error budget left"
+      description={`always the ${slo.window_days}-day SLO window${note ? ` · ${note}` : ''}`}
+      loading={query.isLoading}
+      error={query.error}
+      onRetry={() => void query.refetch()}
+    >
+      <TimeChart
+        readings
+        label={`Error budget left of ${sloTitle(slo)}, ${slo.window_days}-day window`}
+        from={to - slo.window_days * 86_400_000}
+        to={to}
+        bucketMs={(query.data?.step_seconds ?? 0) * 1000}
+        height={190}
+        series={[
+          {
+            name: 'Budget left',
+            points: points.map(p => [p.at, p.budget_remaining == null ? null : Math.max(0, p.budget_remaining)]),
+            tone: warm ? 'text-3' : 'accent',
+            endLabel: last?.budget_remaining == null ? undefined : formatBudgetLeft(last.budget_remaining),
+          },
+        ]}
+        // No zones while warming up, so no line for one
+        target={budget?.warming_up ? undefined : { value: 0.2, label: 'At risk under 20%' }}
+        formatValue={formatBudgetLeft}
+        formatAxis={v => `${Math.round(v * 100)}%`}
+        yMin={0}
+        yMax={1}
+        yInterval={0.25}
+      />
+    </ChartCard>
   )
 }
 
@@ -472,18 +535,78 @@ function ChartCard({
   title,
   description,
   loading,
+  error,
+  onRetry,
   children,
 }: {
   title: string
   description: string
   loading: boolean
+  error?: Error | null
+  onRetry?: () => void
   children: ReactNode
 }) {
   return (
     <Card className="min-w-0">
       <SectionHeader as="h2" title={title} description={description} />
-      {loading ? <div aria-busy="true" className="h-[190px] animate-pulse rounded-token-sm bg-surface-2" /> : children}
+      {error ? (
+        <p className="flex h-[190px] items-center justify-center text-center text-[13px] text-text-2">
+          <span>
+            Couldn&apos;t load this chart. {error.message}{' '}
+            <button type="button" onClick={onRetry} className="font-medium text-accent-text hover:underline">
+              Try again
+            </button>
+          </span>
+        </p>
+      ) : loading ? (
+        <div aria-busy="true" className="h-[190px] animate-pulse rounded-token-sm bg-surface-2" />
+      ) : (
+        children
+      )}
     </Card>
   )
 }
 
+// ─── Burn-rate alerts ───
+
+function BurnSection({ budget, now }: { budget: Budget | null; now: Date }) {
+  const rows = budget?.burn_windows
+  const asOf = budget?.stale_since && budget.computed_at ? ` · figures from ${formatWhen(budget.computed_at, now)}` : ''
+  return (
+    <Card>
+      <SectionHeader
+        as="h2"
+        title="Burn-rate alerts"
+        description={`firing when both windows are over the threshold on enough failed requests · the rows the agent alerts on${asOf}`}
+      />
+      {rows?.length ? (
+        <BurnTable rows={rows} />
+      ) : (
+        <p className="text-[13px] text-text-2">
+          {budget ? "The burn rates appear after the SLO agent's next run." : 'Nothing measured, so there are no burn rates to show.'}
+        </p>
+      )}
+    </Card>
+  )
+}
+
+// ─── Corrections ───
+
+/**
+ * Corrections come out of the budget and burn rates, and stay in the status bar and charts,
+ * which show what the service did. They can disagree over the same outage, so say why.
+ */
+function CorrectionsNote({ sloId, range }: { sloId: string; range: TimeRangeValue }) {
+  const { data } = useSloCorrectionWindows(sloId)
+  const from = range.start.getTime()
+  const to = range.end.getTime()
+  const inView = (data ?? []).filter(c => Date.parse(c.end) > from && Date.parse(c.start) < to)
+  if (!inView.length) return null
+  const first = inView[0]
+  const what = inView.length === 1 && first ? `The correction from ${formatWhen(first.start)} to ${formatWhen(first.end)} is` : `${inView.length} corrections in this range are`
+  return (
+    <p className="text-[13px] text-text-2">
+      {what} left out of the budget and burn-rate alerts. The status bar and charts still show what the service did.
+    </p>
+  )
+}

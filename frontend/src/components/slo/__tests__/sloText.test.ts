@@ -2,7 +2,9 @@ import { describe, it, expect } from 'vitest'
 import type { SloInfo, StatusSegment } from '@/api/client'
 import { parseTarget } from '../ModifyTargetDialog'
 import {
-  historyPeriod,
+  budgetHistoryNote,
+  burnLinesText,
+  burnRowQuiet,
   hoursOverTarget,
   runsOutText,
   sloDefinitionText,
@@ -83,7 +85,7 @@ describe('SLO words', () => {
   })
 
   it('says there is no rate when the last hour had no requests, not that nothing is burning', () => {
-    expect(runsOutText('healthy', budget({ burn_rate: null, exhaustion_hours: null }), 30)).toBe('No requests in the last hour')
+    expect(runsOutText('healthy', budget({ burn_rate: null, exhaustion_hours: null }), 30)).toBe('Nothing counted in the last hour')
     expect(runsOutText('breached', budget({ burn_rate: null, budget_remaining: 0 }), 30)).toBe('Runs out: already spent')
   })
 })
@@ -102,12 +104,59 @@ describe('status history', () => {
       measured: 83,
     })
   })
+})
 
-  it('asks for the shortest period that covers the view', () => {
-    expect(historyPeriod(new Date(NOW.getTime() - H), NOW)).toBe('7d')
-    expect(historyPeriod(new Date(NOW.getTime() - 7 * 24 * H), NOW)).toBe('7d')
-    expect(historyPeriod(new Date(NOW.getTime() - 30 * 24 * H), NOW)).toBe('30d')
-    expect(historyPeriod(new Date(NOW.getTime() - 90 * 24 * H), NOW)).toBe('90d')
+describe('burn rows', () => {
+  const row = { covered: true, enough_traffic: true, long_burn_rate: 1, short_burn_rate: 1, threshold: 6 }
+
+  it('names why a row is not firing', () => {
+    expect(burnRowQuiet(row)).toBe('No')
+    expect(burnRowQuiet({ ...row, covered: false })).toBe('Not enough history')
+    expect(burnRowQuiet({ ...row, enough_traffic: false })).toBe('No')
+    expect(burnRowQuiet({ ...row, enough_traffic: false, long_burn_rate: 7, short_burn_rate: 7 })).toBe('Too few failures')
+    expect(burnRowQuiet({ ...row, long_burn_rate: null })).toBe('No data')
+    expect(burnRowQuiet({ ...row, covered: false, long_burn_rate: null })).toBe('Not enough history')
+  })
+
+  it('names the lines on the burn chart', () => {
+    expect(burnLinesText([1])).toBe('line at 1×, the sustainable rate')
+    expect(burnLinesText([1, 6])).toBe('lines at 1× and 6×')
+    expect(burnLinesText([1, 6, 14.4])).toBe('lines at 1×, 6× and 14.4×')
+  })
+})
+
+describe('burn-down note', () => {
+  const at = (h: number) => new Date(NOW.getTime() - h * H).toISOString()
+
+  it('is silent when every point rests on the whole window', () => {
+    expect(budgetHistoryNote({ points: [{ at: at(6), budget_remaining: 0.8, partial: false }] }, NOW)).toBeNull()
+  })
+
+  it('ignores a null partial point: that is history running out, not a figure', () => {
+    expect(
+      budgetHistoryNote({ points: [{ at: at(6), budget_remaining: null, partial: true }, { at: at(0), budget_remaining: 0.8, partial: false }] }, NOW),
+    ).toBeNull()
+  })
+
+  it('says the last point can swing on a young store', () => {
+    expect(budgetHistoryNote({ points: [{ at: at(0), budget_remaining: 0.8, partial: true }] }, NOW)).toBe('over the history held so far, so it can swing')
+  })
+
+  it('says up to when points rest on part of the window', () => {
+    const note = budgetHistoryNote(
+      { points: [{ at: at(50), budget_remaining: 0.9, partial: true }, { at: at(0), budget_remaining: 0.8, partial: false }] },
+      NOW,
+    )
+    expect(note).toMatch(/^points up to .* rest on part of the window$/)
+  })
+})
+
+describe('status sentence, extra notes', () => {
+  it('adds that the figures are old on a word the failed measurement kept, and that low traffic acts on nothing', () => {
+    expect(
+      statusSentence(checkout, 'breached', budget({ budget_remaining: 0, stale_since: NOW.toISOString(), computed_at: NOW.toISOString() }), NOW),
+    ).toMatch(/The last measurement failed, so these figures are from /)
+    expect(statusSentence(checkout, 'at_risk', budget({ low_traffic: true }), NOW)).toMatch(/Too few requests to act on, so no warning or freeze follows\.$/)
   })
 })
 

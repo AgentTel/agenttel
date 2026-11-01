@@ -990,6 +990,8 @@ export interface SloBudgetInfo {
     low_traffic?: boolean
     /** Set while the last measurement failed, from when: the figures are as of computed_at. */
     stale_since?: string | null
+    /** When these figures were measured. */
+    computed_at?: string | null
   } | null
 }
 

@@ -25,6 +25,8 @@ export interface TimeChartSeries {
   points: ChartPoint[]
   /** accent for the first series, text-3 for the rest. */
   tone?: ChartTone
+  /** Drawn at the line's last point: "74.9%". */
+  endLabel?: string
 }
 
 export interface TimeChartTarget {
@@ -48,11 +50,19 @@ export interface TimeChartData {
   /** The data's step. Points further apart than 1.5 steps have a gap between them. */
   bucketMs: number
   target?: TimeChartTarget
+  /** More labelled lines, for levels worth reading against. Unlike the target, they don't stretch the axis. */
+  lines?: TimeChartTarget[]
   deploys?: TimeChartDeploy[]
   /** For the y axis and the tooltip. */
   formatValue?: (v: number) => string
+  /** The y axis alone, when its round ticks read better than the tooltip's figures. */
+  formatAxis?: (v: number) => string
+  /** Each point is a reading as of its time, not a bucket from it: nothing is unfinished, and the tooltip names the time. */
+  readings?: boolean
   yMin?: number
   yMax?: number
+  /** Ticks every this much, when the axis's own pick would crowd its top: a 0 to 100% axis at 25%. */
+  yInterval?: number
   /** The current time, to tell whether the last bucket is finished. Defaults to Date.now(). */
   now?: number
 }
@@ -322,7 +332,7 @@ export function buildTimeChartOption(
     const runs = splitRuns(points, maxStep)
     const lastRun = runs[runs.length - 1]
     const lastPoint = lastRun?.[lastRun.length - 1]
-    const partial = lastPoint != null && bucketMs > 0 && lastPoint[0] + bucketMs > now
+    const partial = !data.readings && lastPoint != null && bucketMs > 0 && lastPoint[0] + bucketMs > now
     if (partial) partialTimes.add(lastPoint[0])
 
     // The unfinished bucket gets its own dashed segment from the point before it
@@ -344,7 +354,19 @@ export function buildTimeChartOption(
     })
 
     const common = { name: s.name, smooth: false, showSymbol: false, connectNulls: false, itemStyle: { color } }
-    series.push({ ...common, id, type: 'line', data: line, lineStyle: { color, width: 1.5 } })
+    const endLabel = s.endLabel
+      ? {
+          show: true,
+          formatter: () => s.endLabel as string,
+          color: palette.text,
+          fontSize: 11,
+          fontWeight: 600,
+          align: 'right' as const,
+          verticalAlign: 'bottom' as const,
+          offset: [0, -4] as [number, number],
+        }
+      : undefined
+    series.push({ ...common, id, type: 'line', data: line, lineStyle: { color, width: 1.5 }, endLabel })
     if (dashed) {
       // Same name, so the tooltip shows the series once
       series.push({ ...common, id: `${id}:partial`, type: 'line', data: dashed, lineStyle: { color, width: 1.5, type: 'dashed' } })
@@ -391,6 +413,14 @@ export function buildTimeChartOption(
       lines.push({
         name: data.target.label,
         yAxis: data.target.value,
+        lineStyle: { color: palette.text3, type: 'dashed', width: 1 },
+        label: { formatter: '{b}', position: 'insideEndTop', color: palette.text3, fontSize: 11 },
+      })
+    }
+    for (const l of data.lines ?? []) {
+      lines.push({
+        name: l.label,
+        yAxis: l.value,
         lineStyle: { color: palette.text3, type: 'dashed', width: 1 },
         label: { formatter: '{b}', position: 'insideEndTop', color: palette.text3, fontSize: 11 },
       })
@@ -445,7 +475,9 @@ export function buildTimeChartOption(
     const deployRows = deploys
       .filter(d => d.at >= at && d.at < at + Math.max(bucketMs, 1))
       .map(d => `<div style="margin-top:4px;font-size:11px;color:${palette.accent}">Deploy ${escapeHtml(d.label)}</div>`)
-    const when = escapeHtml(formatBucket(at, bucketMs)) + (partialTimes.has(at) ? ' · in progress' : '')
+    const when = data.readings
+      ? escapeHtml(dayjs(at).format('D MMM HH:mm'))
+      : escapeHtml(formatBucket(at, bucketMs)) + (partialTimes.has(at) ? ' · in progress' : '')
     return head(when) + rows.join('') + deployRows.join('')
   }
 
@@ -477,10 +509,11 @@ export function buildTimeChartOption(
       scale: true,
       min: yMinBound,
       max: yMaxBound,
+      interval: data.yInterval,
       splitNumber: 4,
       axisLine: { show: false },
       axisTick: { show: false },
-      axisLabel: { ...axisText, formatter: (v: number) => fmt(v) },
+      axisLabel: { ...axisText, formatter: (v: number) => (data.formatAxis ?? fmt)(v) },
       splitLine: { lineStyle: { color: palette.line } },
     },
     tooltip: {
@@ -521,10 +554,14 @@ export function TimeChart({
   to,
   bucketMs,
   target,
+  lines,
   deploys,
   formatValue,
+  formatAxis,
+  readings,
   yMin,
   yMax,
+  yInterval,
   now,
 }: TimeChartProps) {
   const palette = useChartPalette()
@@ -535,8 +572,12 @@ export function TimeChart({
     () =>
       empty
         ? null
-        : buildTimeChartOption({ series, from, to, bucketMs, target, deploys, formatValue, yMin, yMax, now }, palette, { widthPx }),
-    [empty, series, from, to, bucketMs, target, deploys, formatValue, yMin, yMax, now, palette, widthPx],
+        : buildTimeChartOption(
+            { series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, now },
+            palette,
+            { widthPx },
+          ),
+    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, now, palette, widthPx],
   )
 
   if (!option) {
