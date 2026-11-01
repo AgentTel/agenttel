@@ -315,3 +315,8 @@ export function formatCoverage(
     explanation: `The telemetry store holds ${amount} ${unit} of history for this SLO. Older requests aren't counted.`,
   }
 }
+
+/** A server's sentence as written, ending in a stop: it may come with one or without. */
+export function asSentence(text: string): string {
+  return /[.!?:]$/.test(text) ? text : `${text}.`
+}
