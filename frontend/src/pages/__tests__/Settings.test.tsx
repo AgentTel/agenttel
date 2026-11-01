@@ -248,16 +248,29 @@ describe('Settings: who sees what', () => {
     expect(title()).toHaveTextContent('General');
   });
 
-  it('hides Team from people who are not admins, and sends them to General', () => {
-    auth.value = { authEnabled: true, user: { role: 'viewer' } };
+  it.each(['viewer', 'operator'])('opens Team for a signed-in %s', async (role) => {
+    auth.value = { authEnabled: true, user: { role } };
+    listTeam.mockResolvedValue([{ id: 'u1', username: 'sam', email: 'sam@t.test', role: 'admin', is_active: true }]);
+    renderAt('/settings/team');
+    expect(path()).toBe('/settings/team');
+    expect(title()).toHaveTextContent('Team');
+    expect(within(nav()).getByRole('link', { name: 'Team' })).toHaveAttribute('href', '/settings/team');
+    expect(await screen.findByRole('table', { name: 'Team' })).toHaveTextContent('sam');
+  });
+
+  it('hides Team when sign-in is off, and sends its URL to General', () => {
     renderAt('/settings/team');
     expect(path()).toBe('/settings/general');
     expect(within(nav()).queryByRole('link', { name: 'Team' })).not.toBeInTheDocument();
+    expect(listTeam).not.toHaveBeenCalled();
   });
 
-  it('hides Team when sign-in is off', () => {
-    renderAt('/settings/general');
+  it("hides Team from a read-only demo's visitor, who isn't signed in", () => {
+    auth.value = { authEnabled: true, user: null };
+    renderAt('/settings/team');
+    expect(path()).toBe('/settings/general');
     expect(within(nav()).queryByRole('link', { name: 'Team' })).not.toBeInTheDocument();
+    expect(listTeam).not.toHaveBeenCalled();
   });
 
   it('lists Team second for an admin', () => {
@@ -298,13 +311,13 @@ describe('Settings: sections from extensions', () => {
   const item = (label: string, after: string): ExtensionNavItem => ({ to: `/${label.toLowerCase()}`, label, icon: null, group: 'settings', after });
 
   it('puts extension tabs at the end of Agents', () => {
-    const sections = settingsSections({ isAdmin: false, extensionTabs: [{ id: 'x', label: 'X' }] });
+    const sections = settingsSections({ signedIn: false, extensionTabs: [{ id: 'x', label: 'X' }] });
     expect(sections.map(s => s.id)).toEqual(['general', 'connect', 'policies', 'llm', 'usage', 'x', 'notifications', 'audit']);
     expect(sections.find(s => s.id === 'x')?.group).toBe('Agents');
   });
 
   it('places a nav item after the label it names, matched without case, else at the end', () => {
-    const sections = settingsSections({ isAdmin: false, extensionTabs: [] });
+    const sections = settingsSections({ signedIn: false, extensionTabs: [] });
     const entries = settingsNav(sections, [
       item('Routing', 'LLM Usage'),
       item('Second', 'LLM Usage'),

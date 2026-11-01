@@ -121,7 +121,7 @@ describe('Settings → Agent policies', () => {
     expect(sloSelect().value).toBe('require-approval');
     expect(screen.getByText('Policies are read-only for you.')).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Change a policy' }));
-    expect(await screen.findByText(/view-only access/)).toBeInTheDocument();
+    expect(await screen.findByText(/Only an admin can change this/)).toBeInTheDocument();
     expect(patchAgentConfig).not.toHaveBeenCalled();
   });
 

@@ -93,15 +93,48 @@ describe('Settings → General', () => {
     state.agents = { data: undefined, isPending: false, isError: true };
     vi.stubGlobal('fetch', vi.fn(async () => ({ ok: false, status: 503, json: async () => ({}) })));
     renderGeneral();
-    await vi.waitFor(() => expect(platform().getAllByText('Unavailable')).toHaveLength(4));
+    await vi.waitFor(() => expect(platform().getAllByText('Unavailable')).toHaveLength(5));
     expect(factOf('Version')).toHaveTextContent('Unavailable');
     expect(factOf('Up')).toHaveTextContent('Unavailable');
+    expect(factOf('Telemetry history')).toHaveTextContent('Unavailable');
   });
 
   it('shows a placeholder while loading', () => {
     state.getHealthDetail.mockReturnValue(new Promise(() => {}));
     renderGeneral();
     expect(factOf('Version')).toHaveTextContent('…');
+    expect(factOf('Telemetry history')).toHaveTextContent('…');
+  });
+
+  describe('telemetry history', () => {
+    const health = (over: object) => ({
+      status: 'ok', version: '0.1.0',
+      database: { status: 'connected', backend: 'postgres' },
+      telemetry_store: { status: 'connected', backend: 'clickhouse' },
+      ...over,
+    });
+
+    it('says how much there is and since when', async () => {
+      const from = new Date(Date.now() - 4 * 86_400_000);
+      state.getHealthDetail.mockResolvedValue(health({ history_from: from.toISOString() }));
+      renderGeneral();
+      await platform().findByText('0.1.0');
+      expect(factOf('Telemetry history').textContent).toMatch(/^4 days, since \d{1,2} [A-Z][a-z]{2}/);
+    });
+
+    it('says No data when the server has no start to give', async () => {
+      state.getHealthDetail.mockResolvedValue(health({ history_from: null }));
+      renderGeneral();
+      await platform().findByText('0.1.0');
+      expect(factOf('Telemetry history')).toHaveTextContent('No data');
+    });
+
+    it('says Unavailable when the telemetry store is down, not No data', async () => {
+      state.getHealthDetail.mockResolvedValue(health({ history_from: null, telemetry_store: { status: 'unavailable', backend: 'clickhouse' } }));
+      renderGeneral();
+      await platform().findByText('0.1.0');
+      expect(factOf('Telemetry history')).toHaveTextContent('Unavailable');
+    });
   });
 
   it('keeps date format, timezone and the Tenant card hidden for launch', () => {

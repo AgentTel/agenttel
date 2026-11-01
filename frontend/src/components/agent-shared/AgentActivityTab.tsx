@@ -1,3 +1,4 @@
+import { FullAuditLogLink } from '../FullAuditLogLink'
 import { AgentLogPanel } from './AgentLogPanel'
 
 interface AgentActivityTabProps {
@@ -8,6 +9,10 @@ interface AgentActivityTabProps {
 export function AgentActivityTab({ agentId, children }: AgentActivityTabProps) {
   return (
     <div className="space-y-6">
+      <p className="m-0 text-right text-xs">
+        <FullAuditLogLink />
+      </p>
+
       {/* Agent-specific activity content (audit table, action history) */}
       {children}
 

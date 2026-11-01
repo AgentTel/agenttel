@@ -7,6 +7,7 @@ import { Banner } from '@/ui/Banner'
 import { Button } from '@/ui/Button'
 import { EmptyState } from '@/ui/EmptyState'
 import { Segmented } from '@/ui/Segmented'
+import { FullAuditLogLink } from '../FullAuditLogLink'
 
 type Range = '24h' | '7d' | '30d'
 type Who = 'this' | 'all'
@@ -87,6 +88,7 @@ export function AgentActivity({ agentId }: { agentId: string }) {
             {total ? `${total} change${total === 1 ? '' : 's'} in ${RANGE_WORDS[range]}` : `No changes in ${RANGE_WORDS[range]}`}
           </span>
         )}
+        <FullAuditLogLink className="ml-auto text-xs" />
       </div>
 
       {audit.isLoading ? (
