@@ -494,3 +494,20 @@ def test_a_latency_budgets_burn_is_on_its_own_operation():
         [{"service": SERVICE, "operation": "GET /health", "error_rate": 0.01, "throughput_rpm": 100.0}],
     )
     assert whole["top_burner"] == "unknown"
+
+
+async def test_what_if_projects_on_the_slos_own_window(client, memory_telemetry_store):
+    await _seed()
+    slo = await _slo(SloType.AVAILABILITY, 0.999, window_days=7)
+    await storage.save_slo_budget(SloBudget(slo_id=slo.id, budget_remaining=0.5, burn_rate=2.0))
+
+    answer = (await client.post("/api/error-budget/what-if", json={"service": SERVICE, "assumed_error_rate": 0.002})).json()["data"]
+
+    # Burn 2 on half a 7-day budget: 42 h, not the 180 h of a 30-day one.
+    assert answer["projected_exhaustion_hours"] == pytest.approx(42.0, abs=0.1)
+
+
+def test_waiting_rows_read_as_asked_for_every_action_that_waits():
+    assert action_label_for("adjust_slo_target", "pending") == "Asked to change an SLO target"
+    assert action_label_for("adjust_slo_target", "executed") == "Changed an SLO target"
+    assert action_label_for("create_slo", "pending") == "Asked to create an SLO"
