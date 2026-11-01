@@ -30,10 +30,12 @@ from agenttel_server.agents.slo.sample import strip_provisional
 from agenttel_server.models.slo import AGENT_DECIDER, SloProposal, SloType, slo_objective
 from agenttel_server.models.telemetry_store import SliBucket
 from agenttel_server.platform.slo.proposals import (
+    enough_to_judge,
     headroom_pct,
     met_pct,
     observed_share,
     risk_of,
+    strip_floor_note,
     target_moved,
 )
 from agenttel_server.platform.slo.reads import BASELINE_DAYS
@@ -102,7 +104,7 @@ def recheck_update(
         target = proposal.proposed_target
         update: dict[str, object] = {
             "headroom_pct": headroom_pct(slo_type, baseline, target),
-            "reasoning": tidy_numbers(strip_provisional(proposal.reasoning)),
+            "reasoning": tidy_numbers(strip_floor_note(strip_provisional(proposal.reasoning))),
             "previous_target": None,
         }
     else:
@@ -125,7 +127,9 @@ def recheck_update(
         "observed_share": share,
         "observed_share_from": window.start.isoformat() if window is not None and share is not None else None,
         "observed_share_days": BASELINE_DAYS if share is not None else None,
-        "risk": risk_of(slo_type, objective, baseline, share, met, data_hours).value,
+        "risk": risk_of(
+            slo_type, objective, baseline, share, met, data_hours, enough_requests=enough_to_judge(window, objective),
+        ).value,
         "rechecked_at": now.isoformat(),
     })
     if proposal.status == "snoozed":

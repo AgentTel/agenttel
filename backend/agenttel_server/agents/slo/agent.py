@@ -80,6 +80,7 @@ from agenttel_server.models.slo import (
     DEFAULT_LATENCY_OBJECTIVE,
     SloDefinition,
     SloType,
+    format_objective,
     format_threshold,
     slo_objective,
     slo_statement,
@@ -94,15 +95,20 @@ from agenttel_server.platform.slo.proposals import (
     ROOMY_BUDGET_LEFT,
     budget_left_at,
     data_hours,
+    enough_to_judge,
     headroom_pct,
     history_start,
     met_pct,
+    normal_p99,
     observed_share,
+    raise_cap,
     risk_of,
+    slow_mode,
+    span_words,
     threshold_floor,
 )
 from agenttel_server.platform.slo.reads import BASELINE_DAYS, baseline_histories, baseline_windows
-from agenttel_server.platform.slo.windows import burn_or_none
+from agenttel_server.platform.slo.windows import allowed_bad, burn_or_none
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
     TelemetryStoreUnavailableError,
@@ -166,27 +172,56 @@ def _normal_availability(entry: dict[str, object]) -> float | None:
 
 
 def with_threshold_floor(
-    proposal: dict[str, object], window: SliBucket | None, objective: float = DEFAULT_LATENCY_OBJECTIVE,
+    proposal: dict[str, object],
+    window: SliBucket | None,
+    history: Iterable[Mapping[str, object]],
+    now: datetime,
+    objective: float = DEFAULT_LATENCY_OBJECTIVE,
 ) -> dict[str, object]:
-    """A latency proposal's threshold raised, if it has to be, to leave at least half the budget on
-    the observed baseline. p99 with headroom doesn't: 10% over p99 leaves about 43% of the budget on
-    ordinary traffic, and less on a heavier tail. Whichever path picked the threshold, this applies."""
-    if _slo_type(proposal.get("type")) != SloType.LATENCY:
+    """A latency proposal's threshold, raised if it has to be to leave at least half the budget on
+    the observed baseline: p99 with 10% headroom leaves about 43% on ordinary traffic. Whichever
+    path picked the threshold, this applies.
+
+    Only as far as that's sound, and it says what happened. Too few requests to judge: no raise. A
+    raise past twice the normal p99 would make an outage, or a slow tail, the promise, and the SLO
+    stops seeing them: the threshold stays, with its real budget figure and a reason.
+    """
+    if _slo_type(proposal.get("type")) != SloType.LATENCY or window is None or not window.latency:
         return proposal
     floor = threshold_floor(window, objective)
-    target = _optional_float(proposal.get("target")) or 0.0
-    if floor is None or floor <= 0 or latency_target_ms(floor) <= target:
+    if floor is None or floor <= 0:
         return proposal
+    target = _optional_float(proposal.get("target")) or 0.0
+    span = span_words(window.start, now)
+    if not enough_to_judge(window, objective):
+        return {**proposal, "reasoning": (
+            f"{proposal.get('reasoning', '')} Only {window.total:,.0f} requests over {span}, so "
+            f"{format_objective(objective)} allows {allowed_bad(window.total, objective):.1f} slow ones. "
+            "That's too few to judge a budget by, so the threshold isn't raised."
+        ).strip()}
     raised = latency_target_ms(floor)
+    if raised <= target:
+        return proposal
     baseline = _optional_float(proposal.get("baseline")) or 0.0
+    normal = normal_p99(history)
+    cap = raise_cap(history)
+    opening = f"Latency SLO based on normal P99 {format_ms(normal or baseline)}."
+    if cap is None or raised > cap:
+        slow, about = slow_mode(window, target)
+        left = budget_left_at(objective, observed_share(SloType.LATENCY, target, window)) or 0.0
+        return {**proposal, "reasoning": (
+            f"{opening} {slow * 100:.1f}% of requests take about {format_ms(float(f"{about or floor:.2g}"))}, so "
+            f"{format_threshold(target)} leaves {left * 100:.0f}% of the budget. Raising it far enough to leave half "
+            "would mean the SLO no longer sees those requests."
+        )}
     return {
-        **proposal,
+        **{key: value for key, value in proposal.items() if key != "industry_comparison"},
         "target": raised,
         "headroom_pct": headroom_pct(SloType.LATENCY, baseline, raised) if baseline > 0 else proposal.get("headroom_pct", 0.0),
         "reasoning": (
-            f"{proposal.get('reasoning', '')} Raised to {format_threshold(raised)} to leave at least "
-            f"half the budget on the last {BASELINE_DAYS} days."
-        ).strip(),
+            f"{opening} Raised from {format_threshold(target)} to {format_threshold(raised)} "
+            f"to leave at least half the budget on {span}."
+        ),
     }
 
 
@@ -555,7 +590,7 @@ class SloAgent(BaseAgent):
         slo_type = _slo_type(proposal.get("type"))
         key = OperationKey(str(proposal.get("service", "")), str(proposal.get("operation", "")) or None)
         window = windows.get(key)
-        proposal = with_threshold_floor(proposal, window)
+        proposal = with_threshold_floor(proposal, window, histories.get(key, []), now)
         target = float(proposal.get("target", 0) or 0)  # type: ignore[arg-type]
         hours = _entry_hours(entry, now)
         met = met_pct(histories.get(key, []), slo_type, target)
@@ -571,7 +606,10 @@ class SloAgent(BaseAgent):
             "data_hours": hours,
             "provisional": is_provisional(entry, hours),
             "met_pct": met,
-            "risk": risk_of(slo_type, objective, availability, share["observed_share"], met, hours).value,  # type: ignore[arg-type]
+            "risk": risk_of(
+                slo_type, objective, availability, share["observed_share"], met, hours,  # type: ignore[arg-type]
+                enough_requests=enough_to_judge(window, objective),
+            ).value,
         }
 
     async def _baseline_windows(self, keys: Iterable[OperationKey]) -> dict[OperationKey, SliBucket] | None:
@@ -864,7 +902,7 @@ class SloAgent(BaseAgent):
                 and not recheck_timed(proposal, now, every)
             ):
                 continue  # no histogram to fill it from: not an action every cycle
-            today = with_threshold_floor(fresh[0], window, proposal.latency_objective)
+            today = with_threshold_floor(fresh[0], window, history, now, proposal.latency_objective)
             rechecks.append({
                 "proposal_id": proposal.id,
                 "service": proposal.service_name,

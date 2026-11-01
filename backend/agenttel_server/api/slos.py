@@ -49,7 +49,14 @@ from agenttel_server.platform.slo.definition import (
     with_definition,
 )
 from agenttel_server.platform.slo.measure import SloStatus, measure_slos
-from agenttel_server.platform.slo.proposals import headroom_pct, met_pct, observed_share, risk_of
+from agenttel_server.platform.slo.proposals import (
+    enough_to_judge,
+    headroom_pct,
+    met_pct,
+    observed_share,
+    risk_of,
+    strip_floor_note,
+)
 from agenttel_server.platform.slo.reads import (
     BASELINE_DAYS,
     baseline_histories,
@@ -738,6 +745,7 @@ async def _set_target(proposal: SloProposal, target: float, objective: float | N
     if objective is not None:
         proposal.latency_objective = objective
     proposal.target_edited = True
+    proposal.reasoning = strip_floor_note(proposal.reasoning)  # it was about the threshold the agent had
     if proposal.observed_baseline > 0:
         proposal.headroom_pct = headroom_pct(proposal.slo_type, proposal.observed_baseline, target)
     await _reassess(proposal)
@@ -762,6 +770,7 @@ async def _reassess(proposal: SloProposal) -> None:
     proposal.observed_share_days = BASELINE_DAYS if share is not None else None
     proposal.risk = risk_of(
         proposal.slo_type, proposal.objective, proposal.observed_baseline, share, proposal.met_pct, proposal.data_hours,
+        enough_requests=enough_to_judge(window, proposal.objective),
     )
 
 
