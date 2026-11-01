@@ -223,13 +223,14 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
   const target = formatSloTarget(kind, slo.target)
   // warming_up can hold while an alert fires and the status reads At risk
   const warm = !!budget?.warming_up
+  const warmHours = warmupHours(budget?.warming_up_until, now) ?? 0
   // Latency SLOs count hours over target in their window, from the status history
   const latencyHistory = useSloStatusHistory(slo.id, `${slo.window_days}d`, {
     enabled: kind === 'latency' && HISTORY_PERIODS.has(slo.window_days),
   })
   const coverage = formatCoverage(budget?.covered_from, slo.window_days, now)
   const coverageLine = warm ? (
-    `Measured over the last ${warmupHours(budget?.warming_up_until, now) ?? 0} h · budget warnings start ${formatWhen(budget?.warming_up_until, now)}`
+    `Measured over ${warmHours ? `the last ${warmHours} h` : 'less than 1 h'} · budget warnings start ${formatWhen(budget?.warming_up_until, now)}`
   ) : coverage ? (
     <Coverage explanation={coverage.explanation}>{coverage.text}</Coverage>
   ) : (
@@ -288,7 +289,7 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
           compare={`vs ${target}`}
           detail={
             warm
-              ? `Over ${warmupHours(budget.warming_up_until, now) ?? 0} h so far`
+              ? `Over ${warmHours ? `${warmHours} h` : 'less than 1 h'} so far`
               : sli == null
                 ? 'No requests'
                 : sli >= slo.target

@@ -226,6 +226,23 @@ describe('SLO page', () => {
     expect(cells.some(c => /Breached|At risk/.test(c))).toBe(false)
   })
 
+  it('says less than 1 h in the first hour, never 0 h, and still counts 0 of 24', () => {
+    withBudget({
+      budget_remaining: 0.5,
+      burn_rate: 20,
+      sli: 0.9,
+      status: 'warming_up',
+      warming_up: true,
+      warming_up_until: new Date(NOW + 23.75 * H).toISOString(),
+    })
+    renderPage()
+    const answer = screen.getByRole('region', { name: 'Answer' })
+    expect(within(answer).getByText('Over less than 1 h so far')).toBeInTheDocument()
+    expect(within(answer).getByText(/^Measured over less than 1 h · budget warnings start /)).toBeInTheDocument()
+    expect(within(answer).getByText('0 of 24 h of history · no budget warnings yet')).toBeInTheDocument()
+    expect(within(answer).queryByText(/\b0 h so far|the last 0 h/)).not.toBeInTheDocument()
+  })
+
   it('opens at the 24 hours when warming up with an alert firing, reading At risk', () => {
     withBudget({ budget_remaining: 0.9, burn_rate: 20, sli: 0.99, status: 'at_risk', warming_up: true })
     renderPage()
