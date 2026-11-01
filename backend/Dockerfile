@@ -26,6 +26,10 @@ COPY scripts/ scripts/
 # Create data directory with proper permissions
 RUN mkdir -p /app/data && chown -R agenttel:agenttel /app
 
+# The metrics tmpfs (compose). Made here, as the first start would make it root's 755 and every
+# start after that gives the tmpfs that mode, which this user can't write to.
+RUN install -d -m 1777 /tmp/prometheus
+
 # `agenttel <command>` inside the container, e.g. `agenttel reset-password admin`.
 RUN printf '#!/bin/sh\ncd /app && exec python3 -m agenttel_server.cli "$@"\n' > /usr/local/bin/agenttel \
     && chmod 755 /usr/local/bin/agenttel
