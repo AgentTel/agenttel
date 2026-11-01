@@ -48,11 +48,18 @@ def _live_slos(
     service_name: str | None = None,
     slo_type: str | None = None,
     search: str | None = None,
+    removed_after: datetime | None = None,
 ) -> tuple[str, list[object]]:
-    """The WHERE clause of a read that lists SLOs, and its params: the tenant's, not removed."""
+    """The WHERE clause of a read that lists SLOs, and its params: the tenant's, not removed,
+    unless the read asks for those removed after a time as well."""
     column = f"{alias}." if alias else ""
-    parts: list[str] = [f"{column}tenant_id = ?", f"{column}{LIVE}"]
+    parts: list[str] = [f"{column}tenant_id = ?"]
     params: list[object] = [tenant_id]
+    if removed_after is None:
+        parts.append(f"{column}{LIVE}")
+    else:
+        parts.append(f"({column}{LIVE} OR {column}removed_at > ?)")
+        params.append(removed_after)
     if service_name:
         parts.append(f"{column}service_name = ?")
         params.append(service_name)
@@ -247,8 +254,13 @@ class SloRepository:
         offset: int = 0,
         sort_by: str | None = None,
         sort_order: str = "desc",
+        removed_after: datetime | None = None,
     ) -> list[SloDefinition]:
-        where_clause, params = _live_slos(tenant_id, service_name=service_name, slo_type=slo_type)
+        """The tenant's SLOs. ``removed_after``: also those removed after that time, as RemovedSlo,
+        for what looks at the past (the Report). Nothing else asks: they aren't measured or listed."""
+        where_clause, params = _live_slos(
+            tenant_id, service_name=service_name, slo_type=slo_type, removed_after=removed_after,
+        )
         order = _order_clause(_SLO_SORT_COLUMNS, sort_by, sort_order, "created_at ASC")
         sql = f"SELECT * FROM slos {where_clause} {order}"
         if limit is not None:
@@ -256,7 +268,7 @@ class SloRepository:
             params.extend([limit, offset])
         async with db.execute(sql, params) as cur:
             rows = await cur.fetchall()
-        return [self._row_to_slo(r) for r in rows]
+        return [self._row_to_removed(r) if r["removed_at"] else self._row_to_slo(r) for r in rows]
 
     async def count_slos(
         self,

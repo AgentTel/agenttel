@@ -13,6 +13,8 @@
         R4 read_slos(availability, now=to) ─▶ the window budget's counts at `to`
                                                (budget_used_in_range)
         R5 summaries_over(services, strict) ▶ services[] and covered_from
+    An SLO removed inside the range reads R1 to R4 on its own, up to its removal: a past
+    range keeps an SLO that existed in it. Its telemetry is read; nothing is measured or saved.
 
     result ─▶ no_data: no requests in the measured span [max(from, covered_from), to)
               warming_up: requests, and the history start is later than to − 24 h
@@ -26,7 +28,7 @@ from __future__ import annotations
 
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 from agenttel_server.models.audit import AuditEntry, AuditQuery
@@ -46,6 +48,7 @@ from agenttel_server.models.report import (
 from agenttel_server.models.service import SERVICE_STATUSES, Operation, Service, ServiceSummary
 from agenttel_server.models.slo import (
     CorrectionWindow,
+    RemovedSlo,
     SloBudget,
     SloDefinition,
     SloProposal,
@@ -101,26 +104,30 @@ async def build_report(time_range: TimeRange, *, now: datetime | None = None) ->
 
     services = await storage.list_services()
     operations = await storage.list_operations()
-    all_slos = await storage.list_slos()
+    # With the SLOs removed after `from`: they existed during the range.
+    all_slos = await storage.list_slos(removed_after=start)
     budgets = await storage.get_all_slo_budgets()
     proposals = await storage.list_slo_proposals()
     pending_approvals = await storage.count_approvals(status="pending")
 
-    # services[] is about now: built from every SLO, including those created after `to`.
+    # services[] is about now: built from every SLO there is, including those created after `to`.
     summaries = await summaries_over(
-        services, time_range, now=now, slos=all_slos, budgets=budgets, proposals=proposals,
+        services, time_range, now=now, slos=[slo for slo in all_slos if not isinstance(slo, RemovedSlo)],
+        budgets=budgets, proposals=proposals,
         with_health=False, strict=True,
     )
     covered_from = summaries.window_start if summaries.window_start and summaries.window_start > start else None
 
     day_starts = _day_starts(start, end)
     slos = [slo for slo in all_slos if to_utc(slo.created_at) < end]
-    rows = await _slo_rows(
-        tenant_id, slos, time_range, now, day_starts,
-        services={s.name: s for s in services},
-        operations={(op.service_name, op.name): op for op in operations},
-        budgets=budgets,
-    ) if slos else []
+    rows: list[ReportSlo] = []
+    for until, counted in _by_counted_end(slos, end).items():
+        rows += await _slo_rows(
+            tenant_id, counted, replace(time_range, end=until), now, day_starts,
+            services={s.name: s for s in services},
+            operations={(op.service_name, op.name): op for op in operations},
+            budgets=budgets,
+        )
     rows.sort(key=_slo_order)
 
     results: dict[str, SloResults] = {}
@@ -144,6 +151,15 @@ async def build_report(time_range: TimeRange, *, now: datetime | None = None) ->
         slos=rows,
         services=service_rows,
     )
+
+
+def _by_counted_end(slos: Sequence[SloDefinition], end: datetime) -> dict[datetime, list[SloDefinition]]:
+    """The SLOs by where their counts stop: ``end``, or their removal when it comes first."""
+    groups: dict[datetime, list[SloDefinition]] = {}
+    for slo in slos:
+        until = min(to_utc(slo.removed_at), end) if isinstance(slo, RemovedSlo) else end
+        groups.setdefault(until, []).append(slo)
+    return groups
 
 
 def _day_starts(start: datetime, end: datetime) -> list[datetime]:
@@ -303,6 +319,8 @@ async def _slo_row(
         spent = errors if start >= end - window else reading.slo_window.errors
         budget_used = round((spent or 0.0) / ((1.0 - slo.target) * reading.slo_window.total), 4)
 
+    # A removed SLO has no saved budget to read (get_all_slo_budgets): nothing about it now.
+    removed_at = slo.removed_at if isinstance(slo, RemovedSlo) else None
     has_budget = saved is not None and saved.has_data
     first_seen = to_utc(service.first_seen) if service is not None and service.first_seen is not None else None
     return ReportSlo(
@@ -322,14 +340,15 @@ async def _slo_row(
         hours_measured=hours_measured if is_latency else None,
         budget_used_in_range=budget_used,
         budget_left_now=saved.budget_remaining if saved is not None and has_budget and not is_latency else None,
-        status_now=(saved.status or slo_status(saved)) if saved is not None and has_budget else "no_data",
+        status_now=None if removed_at else (saved.status or slo_status(saved)) if saved is not None and has_budget else "no_data",
         status_since=saved.status_since if saved is not None else None,
         status_reason=saved.status_reason if saved is not None else None,
         burn_rate_now=saved.burn_rate if saved is not None and has_budget else None,
         p99_ms_now=saved.p99_ms if saved is not None and has_budget and is_latency else None,
         warming_up_until=saved.warming_up_until if saved is not None else None,
-        quiet_since=_quiet_since(last_seen, now),
+        quiet_since=None if removed_at else _quiet_since(last_seen, now),
         days=days,
+        removed_at=removed_at,
         # A row that reads warming_up mustn't read as nothing wrong while an alert fires.
         note=ReportNote(code="alert_firing", at=None) if result == "warming_up" and has_budget and saved.firing_alert
         else _note(

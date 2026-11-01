@@ -399,7 +399,7 @@ def _statement(slo: SloDefinition) -> str:
     response_model=SloRemovedEnvelope,
     summary="Remove an SLO",
     description="Stop measuring an SLO and take it out of every list. Its row, budget and history "
-    "stay, and the audit log and past events keep reading it. In one transaction with the removal, "
+    "stay, and the audit log and past Reports keep reading it. In one transaction with the removal, "
     "and audited: pending approvals on it and pending or snoozed proposals for the same service, "
     "operation and type close with status `expired` and `closed_reason` \"SLO removed\", as does a "
     "pending freeze request on its service (the agent asks again if its other SLOs still hold the "
