@@ -1,41 +1,41 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { screen } from '@testing-library/react';
+import { screen, within } from '@testing-library/react';
 import { render } from '../../test/utils';
-import type { LlmUsageSummary } from '../../hooks/useLlmUsage';
+import type { LlmUsageByAgent, LlmUsageSummary } from '../../hooks/useLlmUsage';
 
-// LLM Usage reads the success rate the server computes (null with no calls), and
-// the monthly budget compares with month_to_date_cost_usd, not the all-time total.
+// Settings → LLM usage (mock 6): this month, not all time. No calls is one sentence,
+// never a row of zero cards, and the hidden budget compares with this month's spend.
 
-const { usage, getLlmBudget } = vi.hoisted(() => ({
-  usage: { summary: undefined as unknown },
+const { usage, getLlmBudget, getLLMConfig } = vi.hoisted(() => ({
+  usage: {
+    summary: undefined as unknown,
+    byAgent: [] as unknown[],
+    since: [] as unknown[],
+    failed: false,
+    refetch: vi.fn(),
+  },
   getLlmBudget: vi.fn(),
+  getLLMConfig: vi.fn(),
 }));
 
-vi.mock('../../hooks/useLlmUsage', () => {
-  const none = { data: undefined, isLoading: false };
-  return {
-    useLlmUsageSummary: () => ({ data: usage.summary, isLoading: false }),
-    useLlmUsageByAgent: () => none,
-    useLlmUsageByModel: () => none,
-    useLlmUsageDaily: () => none,
-    useLlmUsageList: () => none,
-    useLlmOptimizationStats: () => none,
-  };
-});
+vi.mock('../../hooks/useLlmUsage', () => ({
+  useLlmUsageSummary: (since: string) => {
+    usage.since.push(since);
+    return usage.failed
+      ? { isPending: false, isError: true, refetch: usage.refetch }
+      : { data: usage.summary, isPending: usage.summary === undefined, isError: false };
+  },
+  useLlmUsageByAgent: (since: string) => {
+    usage.since.push(since);
+    return { data: usage.byAgent, isError: false };
+  },
+}));
 vi.mock('../../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/client')>();
-  return {
-    ...actual,
-    api: {
-      ...actual.api,
-      getLlmBudget,
-      getLlmUsageByService: vi.fn(() => Promise.resolve([])),
-      getLlmRecommendations: vi.fn(() => Promise.resolve([])),
-    },
-  };
+  return { ...actual, api: { ...actual.api, getLlmBudget, getLLMConfig } };
 });
 
-import { LlmUsage } from '../LlmUsage';
+import { LlmUsage, monthSoFar, monthStart } from '../LlmUsage';
 
 function summary(fields: Partial<LlmUsageSummary>): LlmUsageSummary {
   return {
@@ -44,47 +44,91 @@ function summary(fields: Partial<LlmUsageSummary>): LlmUsageSummary {
     month_to_date_calls: 0, month_to_date_cost_usd: 0, ...fields,
   };
 }
+const SOME = summary({ total_calls: 1284, successful_calls: 1276, failed_calls: 8, success_rate: 99.4, total_tokens: 2_100_000, total_cost_usd: 3.12, month_to_date_calls: 1284, month_to_date_cost_usd: 3.12 });
+const row = (agent_id: string, call_count: number, total_tokens: number, total_cost_usd: number): LlmUsageByAgent => ({ agent_id, call_count, total_tokens, total_cost_usd });
+const mode = (m: string, extra = {}) => ({ status: { mode: m, ...extra } });
 
 beforeEach(() => {
   getLlmBudget.mockReset();
+  getLLMConfig.mockReset().mockResolvedValue(mode('on'));
+  usage.summary = undefined;
+  usage.byAgent = [];
+  usage.since = [];
+  usage.failed = false;
 });
 
 afterEach(() => {
   vi.unstubAllEnvs();
 });
 
-describe('LLM Usage summary', () => {
-  it('shows the success rate the server computed', () => {
-    usage.summary = summary({ total_calls: 4, successful_calls: 3, failed_calls: 1, success_rate: 75 });
+describe('Settings → LLM usage', () => {
+  it('counts from the 1st of this month, UTC', () => {
+    expect(monthStart(new Date('2026-10-27T12:00:00Z'))).toBe('2026-10-01T00:00:00.000Z');
+    expect(monthSoFar(new Date('2026-10-27T12:00:00Z'))).toBe('1–27 Oct');
+    expect(monthSoFar(new Date('2026-11-01T00:10:00Z'))).toBe('1 Nov');
+    usage.summary = SOME;
     render(<LlmUsage />);
-
-    expect(screen.getByText('75.0% success rate')).toBeInTheDocument();
+    expect(new Set(usage.since)).toEqual(new Set([monthStart()]));
   });
 
-  it('shows no success rate without calls', () => {
+  it('shows calls, spend, what succeeded and tokens, and who used them, biggest spend first', () => {
+    usage.summary = SOME;
+    usage.byAgent = [row('chat', 171, 300_000, 0.47), row('slo-agent', 802, 1_300_000, 1.94)];
+    render(<LlmUsage />);
+    expect(screen.getByText('$3.12')).toBeInTheDocument();
+    expect(screen.getByText('99.4%')).toBeInTheDocument();
+    expect(screen.getByText('1,276 of 1,284')).toBeInTheDocument();
+    expect(screen.getByText('2.1 M')).toBeInTheDocument();
+    const rows = within(screen.getByRole('table', { name: 'LLM usage by agent' })).getAllByRole('row').slice(1);
+    expect(rows[0]).toHaveTextContent('SLO agent');
+    expect(rows[1]).toHaveTextContent('Chat');
+    expect(rows[1]).toHaveTextContent('$0.47');
+  });
+
+  it('says why it’s empty on rules, with no zero cards', async () => {
+    getLLMConfig.mockResolvedValue(mode('rules'));
     usage.summary = summary({});
     render(<LlmUsage />);
+    expect(await screen.findByText('No LLM calls: agents are running on rules')).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'LLM' })).toHaveAttribute('href', '/settings/llm');
+    expect(screen.queryByText('Spend')).not.toBeInTheDocument();
+  });
 
-    expect(screen.getByText('— success rate')).toBeInTheDocument();
-    expect(screen.queryByText('100.0% success rate')).not.toBeInTheDocument();
+  it('says none yet with a key and no calls this month', async () => {
+    usage.summary = summary({});
+    render(<LlmUsage />);
+    expect(await screen.findByText('No LLM calls this month')).toBeInTheDocument();
+  });
+
+  it('says it’s paused, why, and where to fix it', async () => {
+    getLLMConfig.mockResolvedValue(mode('paused', { message: 'The provider rejected the API key', first_failed_at: '2026-10-31T14:02:00Z' }));
+    usage.summary = SOME;
+    render(<LlmUsage />);
+    expect(await screen.findByText(/^Paused since /)).toBeInTheDocument();
+    expect(screen.getByText(/No calls since then: the provider rejected the API key\./)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Fix it in LLM' })).toHaveAttribute('href', '/settings/llm');
+  });
+
+  it('offers Try again when it doesn’t load', () => {
+    usage.failed = true;
+    render(<LlmUsage />);
+    expect(screen.getByText('The usage didn’t load')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument();
   });
 
   it('compares the hidden monthly budget with this month, not all time', async () => {
     vi.stubEnv('VITE_SHOW_HIDDEN', 'true'); // the budget is hidden for launch (#247)
     getLlmBudget.mockResolvedValue({ monthly_budget_usd: 100, alert_threshold_pct: 80 });
-    usage.summary = summary({ total_calls: 900, total_cost_usd: 500, month_to_date_calls: 40, month_to_date_cost_usd: 12.5 });
+    usage.summary = summary({ total_calls: 40, total_cost_usd: 500, month_to_date_calls: 40, month_to_date_cost_usd: 12.5 });
     render(<LlmUsage />);
-
     expect(await screen.findByText('Current month')).toBeInTheDocument();
-    expect(screen.getByText('$12.50')).toBeInTheDocument();
     expect(screen.getByText('12.5% used')).toBeInTheDocument();
     expect(screen.queryByText('Cost Alert')).not.toBeInTheDocument(); // $500 all time would be 500%
   });
 
   it('keeps the budget hidden for launch', () => {
-    usage.summary = summary({ total_cost_usd: 500, month_to_date_cost_usd: 12.5 });
+    usage.summary = SOME;
     render(<LlmUsage />);
-
     expect(screen.queryByText('Current month')).not.toBeInTheDocument();
     expect(getLlmBudget).not.toHaveBeenCalled();
   });

@@ -82,7 +82,7 @@ export function Settings() {
       case 'connect': return <ConnectApp />
       case 'policies': return <PoliciesSection />
       case 'llm': return <LLMTab />
-      case 'usage': return <LlmUsage embedded />
+      case 'usage': return <LlmUsage />
       case 'business-value': return <BusinessValueTab />
       case 'notifications': return <NotificationChannelsSection />
       case 'audit': return <AuditLog />
