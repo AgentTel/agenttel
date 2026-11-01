@@ -3,6 +3,7 @@ import { Link, useNavigate, useSearchParams } from 'react-router-dom'
 import type { ColumnDef, SortingState } from '@tanstack/react-table'
 import type { ServiceInfo, SloStatus } from '@/api/client'
 import { formatMs, formatPercent, formatRate, formatSince } from '@/lib/format'
+import { DEFAULT_FROM, MAX_TRACE_RANGE_MS, NOW, capRange, effectiveRange, relativeFrom } from '@/lib/time-range'
 import { cn } from '@/lib/utils'
 import { DataTable, STATUS_LABEL, STATUS_RANK, StatusPill, type StatusWord } from '@/ui'
 
@@ -160,6 +161,17 @@ export function keepRange(params: URLSearchParams): string {
   }
   const qs = keep.toString()
   return qs ? `?${qs}` : ''
+}
+
+/**
+ * A service's traces. The range travels with the link, as far as Traces can look. With no
+ * range chosen it's all that Traces can look at, so rows just seen on the service page,
+ * which reads the newest traces however old, are still there.
+ */
+export function tracesLink(service: string, params: URLSearchParams, now = new Date()): string {
+  const { from, to, fromUrl } = effectiveRange(params.get('from'), params.get('to'), DEFAULT_FROM, now)
+  const range = fromUrl ? capRange(from, to, MAX_TRACE_RANGE_MS, now) : { from: relativeFrom(MAX_TRACE_RANGE_MS), to: NOW }
+  return `/traces?${new URLSearchParams({ service, ...range })}`
 }
 
 /** A node selected on the map, in the same time range. */

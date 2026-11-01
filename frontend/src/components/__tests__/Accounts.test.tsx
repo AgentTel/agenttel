@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import userEvent from '@testing-library/user-event'
-import { render, screen, waitFor } from '../../test/utils'
+import { render, screen, waitFor, within } from '../../test/utils'
+import { WriteAccessProvider } from '@/ui/WriteAccess'
 
 const { listTeam, addTeammate, deactivateTeammate, changePassword } = vi.hoisted(() => ({
   listTeam: vi.fn(),
@@ -88,6 +89,41 @@ describe('Settings → Team', () => {
     render(<TeamSettings />)
     expect(screen.getByText('Sees everything, changes nothing.')).toBeInTheDocument()
     expect(screen.getByText('Also manages settings and the team.')).toBeInTheDocument()
+  })
+})
+
+describe.each([
+  ['viewer', 'Only an admin can change this.'],
+  ['operator', 'Only an admin can change this.'],
+])('Settings → Team, for a %s', (role, refusal) => {
+  const renderAs = () => render(
+    <WriteAccessProvider readOnlyDemo={false} role={role}>
+      <TeamSettings />
+    </WriteAccessProvider>,
+  )
+
+  it('lists the team, with no controls on its rows', async () => {
+    // What the server sends other roles: no tenant_id or created_at
+    listTeam.mockResolvedValue([
+      { id: 'me', username: 'admin', email: 'admin@t.test', role: 'admin', is_active: true },
+      { id: 'u2', username: 'sam', email: 'sam@t.test', role: 'viewer', is_active: true },
+    ])
+    renderAs()
+    const table = await screen.findByRole('table', { name: 'Team' })
+    expect(table).toHaveTextContent('sam')
+    expect(table).toHaveTextContent('sam@t.test')
+    expect(within(table).queryByRole('button')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Deactivate' })).not.toBeInTheDocument()
+  })
+
+  it('explains Add teammate instead of opening the form', async () => {
+    listTeam.mockResolvedValue([])
+    const user = userEvent.setup()
+    renderAs()
+    await user.click(await screen.findByRole('button', { name: 'Add teammate' }))
+    expect(screen.getByRole('status')).toHaveTextContent(`Add teammate isn't available. ${refusal}`)
+    expect(screen.queryByRole('form', { name: 'Add a teammate' })).not.toBeInTheDocument()
+    expect(addTeammate).not.toHaveBeenCalled()
   })
 })
 

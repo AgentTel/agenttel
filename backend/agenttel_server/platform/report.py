@@ -13,6 +13,11 @@
         R4 read_slos(SLOs, now=to) ─────────▶ the window budget's counts at `to`
                                                (budget_used_in_range)
         R5 summaries_over(services, strict) ▶ services[] and covered_from
+    A past range keeps an SLO that existed in it. One removed inside the range reads corrections,
+    edits and R1 to R4 again for each hour holding a removal, at most REMOVAL_READS_AT_ONCE at a
+    time, up to the last whole hour before the removal: R4 always reads whole hours, so every read
+    stops at the same place, and nothing after the removal counts. Its telemetry is read; nothing
+    is measured or saved.
 
     result ─▶ no_data: no requests in the measured span [max(from, covered_from), to)
               warming_up: requests, and the history start is later than to − 24 h
@@ -23,9 +28,10 @@ A read writes nothing. Nothing here imports an agent.
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 
 from agenttel_server.models.audit import AuditEntry, AuditQuery
@@ -45,6 +51,7 @@ from agenttel_server.models.report import (
 from agenttel_server.models.service import SERVICE_STATUSES, Operation, Service, ServiceSummary
 from agenttel_server.models.slo import (
     CorrectionWindow,
+    RemovedSlo,
     SloBudget,
     SloDefinition,
     SloProposal,
@@ -82,8 +89,10 @@ QUIET = timedelta(hours=24)
 # The audit rows that change an SLO's target or window: a person's edit and the SLO agent's.
 EDIT_ACTIONS = ("slo_target_edited", "adjust_slo_target")
 EDIT_PAGE = 1000
+# How many rounds of store reads a Report runs at once, when SLOs removed in its range add rounds.
+REMOVAL_READS_AT_ONCE = 4
 
-# slos[]: the order the page shows them. Missed first, then not counted, then met.
+# slos[]: the order the page shows them. Missed first, then not counted, then met, and removed SLOs after all of those.
 RESULT_ORDER: tuple[SloResult, ...] = ("missed", "warming_up", "no_data", "met")
 
 
@@ -100,26 +109,42 @@ async def build_report(time_range: TimeRange, *, now: datetime | None = None) ->
 
     services = await storage.list_services()
     operations = await storage.list_operations()
-    all_slos = await storage.list_slos()
+    # With the SLOs removed after `from`: they existed during the range.
+    all_slos = await storage.list_slos(removed_after=start)
     budgets = await storage.get_all_slo_budgets()
     proposals = await storage.list_slo_proposals()
     pending_approvals = await storage.count_approvals(status="pending")
 
-    # services[] is about now: built from every SLO, including those created after `to`.
+    # services[] is about now: built from every SLO there is, including those created after `to`.
     summaries = await summaries_over(
-        services, time_range, now=now, slos=all_slos, budgets=budgets, proposals=proposals,
+        services, time_range, now=now, slos=[slo for slo in all_slos if not isinstance(slo, RemovedSlo)],
+        budgets=budgets, proposals=proposals,
         with_health=False, strict=True,
     )
     covered_from = summaries.window_start if summaries.window_start and summaries.window_start > start else None
 
     day_starts = _day_starts(start, end)
     slos = [slo for slo in all_slos if to_utc(slo.created_at) < end]
-    rows = await _slo_rows(
-        tenant_id, slos, time_range, now, day_starts,
-        services={s.name: s for s in services},
-        operations={(op.service_name, op.name): op for op in operations},
-        budgets=budgets,
-    ) if slos else []
+    by_name = {s.name: s for s in services}
+    by_operation = {(op.service_name, op.name): op for op in operations}
+    at_once = asyncio.Semaphore(REMOVAL_READS_AT_ONCE)
+
+    async def rows_until(until: datetime, counted: list[SloDefinition]) -> list[ReportSlo]:
+        if until <= start:  # removed within the range's first hour: no whole hour to read
+            return [await _slo_row(
+                tenant_id, slo, replace(time_range, end=start), now, day_starts,
+                service=by_name.get(slo.service_name),
+                last_seen=_last_seen(slo, by_name.get(slo.service_name), by_operation),
+                saved=None, bucket=None, hourly=None, daily=None, reading=None, corrections=(), edits=(),
+            ) for slo in counted]
+        async with at_once:
+            return await _slo_rows(
+                tenant_id, counted, replace(time_range, end=until), now, day_starts,
+                services=by_name, operations=by_operation, budgets=budgets,
+            )
+
+    groups = _by_counted_end(slos, end).items()
+    rows = [row for found in await asyncio.gather(*(rows_until(*group) for group in groups)) for row in found]
     rows.sort(key=_slo_order)
 
     results: dict[str, SloResults] = {}
@@ -145,6 +170,19 @@ async def build_report(time_range: TimeRange, *, now: datetime | None = None) ->
     )
 
 
+def _by_counted_end(slos: Sequence[SloDefinition], end: datetime) -> dict[datetime, list[SloDefinition]]:
+    """The SLOs by where their counts stop: ``end``, or for one removed before ``end`` the last
+    whole hour before its removal. The store's reads only cut at their own resolution, a minute or
+    an hour, and R4 reads whole hours; stopping there drops the part of an hour before the removal,
+    so that requests after it can't count, in the row or its days."""
+    groups: dict[datetime, list[SloDefinition]] = {}
+    for slo in slos:
+        removed = to_utc(slo.removed_at) if isinstance(slo, RemovedSlo) else None
+        until = floor_to(removed, HOUR) if removed is not None and removed < end else end
+        groups.setdefault(until, []).append(slo)
+    return groups
+
+
 def _day_starts(start: datetime, end: datetime) -> list[datetime]:
     """The UTC midnights of the calendar days [start, end) touches."""
     days, day = [], floor_to(start, DAY)
@@ -155,7 +193,7 @@ def _day_starts(start: datetime, end: datetime) -> list[datetime]:
 
 
 def _slo_order(row: ReportSlo) -> tuple:
-    return (RESULT_ORDER.index(row.result), row.service, row.operation or "", row.type.value, row.slo_id)
+    return (row.removed_at is not None, RESULT_ORDER.index(row.result), row.service, row.operation or "", row.type.value, row.slo_id)
 
 
 # --- slos[] -----------------------------------------------------------------------------------
@@ -289,6 +327,8 @@ async def _slo_row(
         spent = bad if start >= end - window else reading.slo_window.bad
         budget_used = round(spent / allowed_bad(reading.slo_window.total, slo.objective), 4)
 
+    # A removed SLO has no saved budget to read (get_all_slo_budgets): nothing about it now.
+    removed_at = slo.removed_at if isinstance(slo, RemovedSlo) else None
     has_budget = saved is not None and saved.has_data
     first_seen = to_utc(service.first_seen) if service is not None and service.first_seen is not None else None
     return ReportSlo(
@@ -311,14 +351,16 @@ async def _slo_row(
         p99_ms=round(p99, 2) if p99 is not None else None,
         budget_used_in_range=budget_used,
         budget_left_now=saved.budget_remaining if saved is not None and has_budget else None,
-        status_now=(saved.status or slo_status(saved)) if saved is not None and has_budget else "no_data",
+        sli_now=saved.sli if saved is not None and has_budget else None,
+        status_now=None if removed_at else (saved.status or slo_status(saved)) if saved is not None and has_budget else "no_data",
         status_since=saved.status_since if saved is not None else None,
         status_reason=saved.status_reason if saved is not None else None,
         burn_rate_now=saved.burn_rate if saved is not None and has_budget else None,
         p99_ms_now=saved.p99_ms if saved is not None and has_budget and is_latency else None,
         warming_up_until=saved.warming_up_until if saved is not None else None,
-        quiet_since=_quiet_since(last_seen, now),
+        quiet_since=None if removed_at else _quiet_since(last_seen, now),
         days=days,
+        removed_at=removed_at,
         # A row that reads warming_up mustn't read as nothing wrong while an alert fires.
         note=ReportNote(code="alert_firing", at=None) if result == "warming_up" and has_budget and saved.firing_alert
         else _note(
@@ -427,7 +469,6 @@ def _edit(entry: AuditEntry) -> tuple[str, _Edit] | None:
     """(slo_id, the change) from a slo_target_edited row (PATCH /api/slos/{id}) or an
     adjust_slo_target run row (whose handler's details carry the target before and after)."""
     data = entry.input_data
-    previous_objective, new_objective = _number(data.get("previous_objective")), _number(data.get("new_objective"))
     slo_id = data.get("slo_id")
     if not isinstance(slo_id, str) or not slo_id:
         return None
@@ -436,8 +477,10 @@ def _edit(entry: AuditEntry) -> tuple[str, _Edit] | None:
         details = details if isinstance(details, dict) else {}
         previous, new = _number(details.get("previous_target")), _number(details.get("new_target", data.get("new_target")))
         previous_window = new_window = None
+        previous_objective, new_objective = _number(details.get("previous_objective")), _number(details.get("new_objective"))
     else:
         previous, new = _number(data.get("previous_target")), _number(data.get("new_target"))
+        previous_objective, new_objective = _number(data.get("previous_objective")), _number(data.get("new_objective"))
         previous_window, new_window = _number(data.get("previous_window_days")), _number(data.get("new_window_days"))
     window_changed = previous_window is not None and new_window is not None and previous_window != new_window
     # Agent edits recorded before the handler kept the previous target count as a change.
@@ -479,7 +522,10 @@ def _service_row(service: Service, summary: ServiceSummary, results: SloResults,
     )
 
 
-_PROPOSAL_STATUS = {"approved": "accepted", "pending": "waiting", "snoozed": "snoozed", "rejected": "dismissed"}
+_PROPOSAL_STATUS = {
+    "approved": "accepted", "pending": "waiting", "snoozed": "snoozed", "rejected": "dismissed",
+    "expired": "dismissed",  # its SLO was removed: made stays the sum
+}
 
 
 def _summary(

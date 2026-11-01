@@ -29,6 +29,7 @@ from agenttel_server.platform.slo.proposals import (
     history_start,
     met_pct,
     proposal_risk,
+    risk_of,
     target_moved,
 )
 from tests.sli_traffic import OPERATION, SERVICE, seed_operation, write_traffic
@@ -83,7 +84,7 @@ async def test_a_stale_provisional_proposal_is_refreshed(heuristic_slo_agent, me
     assert "provisional" not in stored.reasoning.lower()
     assert "after a day of traffic" not in stored.reasoning
     assert stored.met_pct == 100.0  # 0.1 % errors every hour, within the target
-    assert stored.risk == ProposalRisk.TIGHT  # met every hour, but 0.1 % of 0.11 % leaves under half
+    assert stored.risk == ProposalRisk.RISKY  # met every hour, but 0.1 % of 0.11 % leaves about 9%
     assert stored.observed_baseline == pytest.approx(0.999)
     assert stored.proposed_target < stored.observed_baseline
 
@@ -113,12 +114,12 @@ async def test_rechecked_at_is_set_every_time_previous_target_only_on_a_big_move
 async def test_a_recent_proposal_isnt_rechecked_yet(heuristic_slo_agent, memory_telemetry_store):
     await seed_operation(history=False)
     await _hourly_traffic(memory_telemetry_store, hours=3)
-    proposal = await _stale_proposal(SloType.LATENCY, 500.0, made=timedelta(hours=5))
+    proposal = await _stale_proposal(SloType.AVAILABILITY, 0.95, made=timedelta(hours=5))
 
     await heuristic_slo_agent.run_cycle()
 
     stored = await storage.get_slo_proposal(proposal.id)
-    assert stored.rechecked_at is None and stored.proposed_target == 500.0
+    assert stored.rechecked_at is None and stored.proposed_target == 0.95
 
 
 async def test_a_target_a_person_set_is_kept(client, heuristic_slo_agent, memory_telemetry_store):
@@ -191,10 +192,10 @@ def test_availability_moves_are_measured_on_the_error_budget(old, new, moved):
 
 def test_recheck_due():
     now = datetime.now(timezone.utc)
-    assert recheck_due(_proposal(SloType.LATENCY, 1.0, created_at=now - timedelta(hours=25)), now)
-    assert not recheck_due(_proposal(SloType.LATENCY, 1.0, created_at=now - timedelta(hours=23)), now)
+    assert recheck_due(_proposal(SloType.AVAILABILITY, 0.99, created_at=now - timedelta(hours=25)), now)
+    assert not recheck_due(_proposal(SloType.AVAILABILITY, 0.99, created_at=now - timedelta(hours=23)), now)
     assert not recheck_due(_proposal(
-        SloType.LATENCY, 1.0, created_at=now - timedelta(days=9), rechecked_at=now - timedelta(hours=2),
+        SloType.AVAILABILITY, 0.99, created_at=now - timedelta(days=9), rechecked_at=now - timedelta(hours=2),
     ), now)
     assert recheck_due(_proposal(SloType.LATENCY, 1.0, status="snoozed", snoozed_until=now - timedelta(minutes=1)), now)
     assert not recheck_due(_proposal(SloType.LATENCY, 1.0, status="snoozed", snoozed_until=now + timedelta(days=1)), now)
@@ -212,23 +213,36 @@ def test_recheck_due():
     (None, 0.9999, 48.0, ProposalRisk.RISKY),  # no hour to judge
 ])
 def test_risk_boundaries_availability(met, observed, hours, risk):
-    assert proposal_risk(SloType.AVAILABILITY, 0.999, observed, met, hours) == risk
+    assert proposal_risk(0.999, observed, met, hours) == risk
 
 
-@pytest.mark.parametrize(("observed", "risk"), [
-    (100.0, ProposalRisk.ROOMY),  # p99 within the target: the whole budget is left
-    (150.0, ProposalRisk.ROOMY),  # 1.5x the target leaves half (the SLO page's latency rule)
-    (151.0, ProposalRisk.TIGHT),
+@pytest.mark.parametrize(("share", "risk"), [
+    (1.0, ProposalRisk.ROOMY),  # nothing over the threshold: the whole budget is left
+    (0.995, ProposalRisk.ROOMY),  # 0.5 % of a 1 % budget: half left
+    (0.9949, ProposalRisk.TIGHT),
+    (None, ProposalRisk.TIGHT),  # no histogram read: can't say it's roomy
+    (0.992, ProposalRisk.TIGHT),  # 20% left
+    (0.991, ProposalRisk.RISKY),  # 10% left: nearly spent
+    (0.98, ProposalRisk.RISKY),  # spent on day one, with every hour's p99 within the threshold
 ])
-def test_risk_boundaries_latency(observed, risk):
-    assert proposal_risk(SloType.LATENCY, 100.0, observed, 99.5, 24.0) == risk
+def test_risk_boundaries_latency(share, risk):
+    assert risk_of(SloType.LATENCY, 0.99, None, share, 99.5, 24.0) == risk
+    if share is not None:
+        # The share decides over the p99 backtest, whichever way it reads.
+        assert risk_of(SloType.LATENCY, 0.99, None, share, 50.0, 24.0) == risk
+        assert risk_of(SloType.LATENCY, 0.99, None, share, None, 24.0) == risk
 
 
-def test_budget_left_at_the_observed_rate():
-    assert budget_left_at(SloType.AVAILABILITY, 0.999, 0.9995) == pytest.approx(0.5)
-    assert budget_left_at(SloType.AVAILABILITY, 0.999, 0.998) == 0.0
-    assert budget_left_at(SloType.LATENCY, 200.0, 180.0) == 1.0
-    assert budget_left_at(SloType.LATENCY, 200.0, None) is None
+def test_budget_left_at_the_observed_share():
+    assert budget_left_at(0.999, 0.9995) == pytest.approx(0.5)
+    assert budget_left_at(0.999, 0.998) == 0.0
+    assert budget_left_at(0.99, 0.993) == pytest.approx(0.3)
+    assert budget_left_at(0.99, None) is None
+
+
+@pytest.mark.parametrize(("objective", "observed", "met"), [(0.999, 0.992, 100.0), (0.99, 0.9899, 100.0), (0.99, 0.98, 96.0)])
+def test_a_budget_spent_on_day_one_is_risky_whatever_the_backtest_says(objective, observed, met):
+    assert proposal_risk(objective, observed, met, 72.0) == ProposalRisk.RISKY
 
 
 def test_met_pct_backtests_each_hour():

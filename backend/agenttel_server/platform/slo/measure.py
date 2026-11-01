@@ -6,7 +6,7 @@
                           covered_from set when the store's history is shorter
                           than the window; warming_up under 24 h since the SLO key's own
                           first request, the service's first sighting or the store's start,
-                          never from retention; sli, bad, total, allowed_bad, exhaustion_hours,
+                          never from retention; sli, bad, total, allowed_bad,
                           and a latency SLO's last-hour p99 to read)
         window_alerts ──▶ multiwindow burn alerts, most severe first: a row fires when its
                           long window is fully held (by the store, and by the key's own
@@ -88,7 +88,6 @@ def window_budget(slo: SloDefinition, reading: SloReading) -> SloBudget:
     current = burn_rate(reading.current, objective)
     minutes = budget_minutes_remaining(remaining, objective, slo.window_days) or 0.0
     bad = bad_ratio(window)
-    exhaustion = hours_until_exhausted(remaining, current, slo.window_days)
     return SloBudget(
         slo_id=slo.id,
         budget_remaining=round(remaining, 4),
@@ -100,7 +99,6 @@ def window_budget(slo: SloDefinition, reading: SloReading) -> SloBudget:
         total=round(window.total, 3),
         allowed_bad=round(allowed_bad(window.total, objective), 3),
         p99_ms=round(reading.current_p99, 2) if reading.current_p99 is not None else None,
-        exhaustion_hours=round(exhaustion, 1) if exhaustion is not None else None,
         low_traffic=0.0 < window.bad < MIN_LONG_BAD and remaining < THIN_BUDGET,
     )
 
@@ -297,12 +295,28 @@ def _measured(
     status = slo_status(budget, alerts)
     budget = budget.model_copy(update={
         "status": status,
-        "status_reason": status_reason(status, budget, alerts),
+        "status_reason": slo.unmeasurable_reason or status_reason(status, budget, alerts),
+        "exhaustion_hours": runs_out_in(slo, budget, alerts),
         "status_since": budget.computed_at,
         "firing_alert": alerts[0] if alerts else None,
         "burn_windows": burn_window_table(slo, reading, budget, covered, early),
     })
     return SloStatus(budget=budget, alerts=alerts, corrections_removed=reading.corrections_removed)
+
+
+def runs_out_in(slo: SloDefinition, budget: SloBudget, alerts: list[dict]) -> float | None:
+    """Hours until the budget runs out: 0 once spent, and otherwise only while a burn row is firing,
+    at that row's rate. A row has held windows and enough bad requests behind it. One hour's burn
+    doesn't: on a budget near empty, the last hour just over 1 would say "in 1.9 days" of a budget
+    that rolls and never gets there."""
+    if not budget.has_data:
+        return None
+    if budget.budget_remaining <= 0:
+        return 0.0
+    if not alerts:
+        return None
+    hours = hours_until_exhausted(budget.budget_remaining, float(alerts[0]["long_burn_rate"]), slo.window_days)
+    return round(hours, 1) if hours is not None else None
 
 
 def status_reason(status: str, budget: SloBudget, alerts: list[dict]) -> str:

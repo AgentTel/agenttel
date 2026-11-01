@@ -30,7 +30,7 @@ from agenttel_server.platform import destinations
 from agenttel_server.platform.llm import base as llm_base
 
 JSON = {"content-type": "application/json"}
-CHANNEL_APIS = ("/api/notifications/channels", "/api/notification-channels")
+CHANNEL_APIS = ("/api/notifications/channels",)
 CHANNEL_TYPES = ("webhook", "slack", "email", "pagerduty", "in_app")
 
 CONFIG_VALUES = [
@@ -158,10 +158,9 @@ def _raw(body: dict, config: str) -> bytes:
 @pytest.mark.parametrize("config", CONFIG_VALUES, ids=_short)
 async def test_an_odd_config_is_refused_or_saved_and_nothing_after_it_fails(odd_client, no_name_resolves, api, config):
     client = odd_client
-    extra = {"name": "n"} if api == CHANNEL_APIS[1] else {}
     failures: list[tuple] = []
     for channel_type in CHANNEL_TYPES:
-        created = await client.post(api, content=_raw({**extra, "channel_type": channel_type}, config), headers=JSON)
+        created = await client.post(api, content=_raw({"channel_type": channel_type}, config), headers=JSON)
         if created.status_code >= 500:
             failures.append(("create", channel_type, created.status_code))
         if created.status_code not in (200, 201):
@@ -229,13 +228,6 @@ async def test_a_channel_type_with_nul_is_a_422_and_saves_nothing(odd_client):
     assert (await odd_client.get(api)).json()["data"] == []
 
 
-async def test_a_channel_type_with_nul_is_a_422_on_the_other_api_too(odd_client):
-    answer = await odd_client.post(
-        CHANNEL_APIS[1], content=b'{"name": "n", "channel_type": "a\\u0000b", "config": {}}', headers=JSON,
-    )
-    assert answer.status_code == 422
-
-
 @pytest.mark.parametrize("api", CHANNEL_APIS)
 @pytest.mark.parametrize("query", ODD_QUERIES, ids=_short)
 async def test_an_odd_channel_list_query_is_never_a_500(odd_client, api, query):
@@ -279,7 +271,6 @@ async def test_a_row_saved_before_these_rules_breaks_nothing(odd_client, no_name
 
 @pytest.mark.parametrize(("path", "body"), [
     ("/api/notifications/channels", b'{"channel_type": "webhook", "enabled": NaN, "config": {}}'),
-    ("/api/notification-channels", b'{"name": "n", "channel_type": "webhook", "config": NaN}'),
 ])
 async def test_a_refused_value_can_be_rendered(odd_client, path, body):
     answer = await odd_client.post(path, content=body, headers=JSON)
@@ -291,7 +282,6 @@ async def test_a_refused_value_can_be_rendered(odd_client, path, body):
 @pytest.mark.parametrize(("path", "body"), [
     ("/api/notifications/channels", b'{"channel_type": ["\\ud800"], "config": {}}'),
     ("/api/notifications/channels", b'{"channel_type": "webhook", "enabled": "\\ud800", "config": {}}'),
-    ("/api/notification-channels", b'{"name": ["\\ud800"], "channel_type": "webhook", "config": {}}'),
 ])
 async def test_half_a_surrogate_pair_is_refused_when_the_body_is_read(odd_client, path, body):
     answer = await odd_client.post(path, content=body, headers=JSON)

@@ -15,6 +15,9 @@ out: a service whose SLOs saw no requests has no budget, not a full one. So are
 budgets still warming up (under 24 h of history, #199): they swing too much to
 set a zone, a warning or a freeze. So is a low budget spent by too few bad requests
 (SloBudget.drives_zones): one failure isn't a reason to stop deploys.
+
+A freeze stays when an SLO of its service is removed: the budget can read healthy the moment the
+SLO that held it low is gone, which isn't a recovery (held_freezes).
 """
 
 from __future__ import annotations
@@ -24,9 +27,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from agenttel_server.data.storage import storage
-from agenttel_server.models.slo import SloBudget, SloDefinition
+from agenttel_server.models.deployment import DeployFreeze
+from agenttel_server.models.slo import RemovedSlo, SloBudget, SloDefinition
 from agenttel_server.platform.slo.reads import budget_series, burn_series
-from agenttel_server.platform.telemetry_store.series import HOUR, floor_to
+from agenttel_server.platform.telemetry_store.series import HOUR, floor_to, to_utc
 
 
 @dataclass
@@ -49,6 +53,14 @@ class ServiceBudget:
     objective: float
     # The latest covered_from of its SLOs: the shortest history any of them has.
     covered_from: datetime | None = None
+    # The SLO that runs out soonest, for the forecast: spent first, then the soonest with a burn row
+    # firing, at that row's rate. With none, the tightest, and not firing: nothing to project.
+    forecast_slo_id: str = ""
+    forecast_slo_name: str = ""
+    forecast_remaining: float = 1.0
+    forecast_burn_rate: float | None = None
+    forecast_window_days: int = 30
+    forecast_firing: bool = False
 
 
 def summarize(
@@ -78,8 +90,35 @@ def summarize(
             target=tightest_slo.target,
             objective=tightest_slo.objective,
             covered_from=max((b.covered_from for _, b in pairs if b.covered_from), default=None),
+            **_soonest(pairs, tightest_slo, tightest),
         )
     return result
+
+
+def _soonest(
+    pairs: Iterable[tuple[SloDefinition, SloBudget]], tightest_slo: SloDefinition, tightest: SloBudget,
+) -> dict[str, object]:
+    """The forecast fields of ``ServiceBudget``: what runs out soonest across these SLOs."""
+    soonest: tuple[float, SloDefinition, SloBudget, float] | None = None
+    for slo, budget in pairs:
+        burn = float((budget.firing_alert or {}).get("long_burn_rate") or 0.0)  # type: ignore[arg-type]
+        if budget.budget_remaining > 0 and burn <= 1.0:
+            continue  # no burn row firing over 1: it isn't running out
+        hours = 0.0 if budget.budget_remaining <= 0 else budget.budget_remaining * slo.window_days * 24 / burn
+        if soonest is None or hours < soonest[0]:
+            soonest = (hours, slo, budget, burn)
+    if soonest is None:
+        return {
+            "forecast_slo_id": tightest_slo.id, "forecast_slo_name": tightest_slo.name,
+            "forecast_remaining": round(tightest.budget_remaining, 4), "forecast_burn_rate": tightest.burn_rate,
+            "forecast_window_days": tightest_slo.window_days, "forecast_firing": False,
+        }
+    _, slo, budget, burn = soonest
+    return {
+        "forecast_slo_id": slo.id, "forecast_slo_name": slo.name,
+        "forecast_remaining": round(budget.budget_remaining, 4), "forecast_burn_rate": round(burn, 4) if burn else None,
+        "forecast_window_days": slo.window_days, "forecast_firing": True,
+    }
 
 
 def warming_up_services(
@@ -105,6 +144,44 @@ def default_zone(budget_remaining: float) -> str:
 async def load_service_budgets() -> dict[str, ServiceBudget]:
     """The current tenant's service budgets from the saved SLO budgets."""
     return summarize(await storage.list_slos(), await storage.get_all_slo_budgets())
+
+
+def _held(freezes: Iterable[DeployFreeze], removed: Iterable[RemovedSlo]) -> set[str]:
+    """The services among ``freezes`` with an SLO removed while the freeze held."""
+    removals: dict[str, datetime] = {}
+    for slo in removed:
+        at = to_utc(slo.removed_at)
+        removals[slo.service_name] = max(at, removals.get(slo.service_name, at))
+    return {
+        f.service_name for f in freezes
+        if f.service_name in removals and removals[f.service_name] >= to_utc(f.started_at)
+    }
+
+
+async def held_freezes() -> set[str]:
+    """Services whose active freeze the agent won't lift: an SLO of theirs was removed while it
+    held, so only a person lifts it. A freeze started after the removal isn't held."""
+    freezes = await storage.list_active_deploy_freezes()
+    return _held(freezes, await storage.list_removed_slos()) if freezes else set()
+
+
+async def active_freezes() -> list[dict[str, object]]:
+    """Every active freeze, as the freeze status and the insights serve it, whether or not its
+    service has a budget. ``lifts_by_itself`` False: only a person lifts it, because it's held
+    (held_freezes) or its service has no SLOs left to recover."""
+    freezes = await storage.list_active_deploy_freezes()
+    if not freezes:
+        return []
+    held = _held(freezes, await storage.list_removed_slos())
+    with_slos = {slo.service_name for slo in await storage.list_slos()}
+    return [
+        {
+            "service": f.service_name, "reason": f.reason,
+            "started_at": f.started_at.isoformat(), "started_by": f.started_by,
+            "lifts_by_itself": f.service_name not in held and f.service_name in with_slos,
+        }
+        for f in freezes
+    ]
 
 
 BURN_HISTORY_STEP = timedelta(minutes=5)
@@ -137,9 +214,12 @@ async def service_burn_history(
         for point in burns.get(slo.id, []):
             ts = str(point["timestamp"])
             step = by_step.setdefault(slo.service_name, {}).setdefault(
-                ts, {"burn_rate": 0.0, "budget_remaining": None},
+                ts, {"burn_rate": 0.0, "budget_remaining": None, "bad": 0.0},
             )
-            step["burn_rate"] = max(step["burn_rate"] or 0.0, float(point["burn_rate"]))  # type: ignore[arg-type]
+            rate = float(point["burn_rate"])  # type: ignore[arg-type]
+            if rate >= (step["burn_rate"] or 0.0):  # the bad requests behind the burn it reports
+                step["burn_rate"] = rate
+                step["bad"] = float(point.get("bad", 0.0))  # type: ignore[arg-type]
             hour = floor_to(datetime.fromisoformat(ts), HOUR).isoformat()
             remaining = budget_at[slo.id].get(hour)
             if remaining is not None:

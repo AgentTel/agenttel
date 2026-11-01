@@ -90,8 +90,8 @@ export function reportMarkdown(
         sloName(s),
         sloKind(s),
         [RESULT_WORD[s.result], resultValue(s), note].filter(Boolean).join(' · '),
-        formatBudgetLeft(s.budget_left_now),
-        STATUS_LABEL[s.status_now],
+        s.removed_at ? '—' : formatBudgetLeft(s.budget_left_now),
+        s.status_now ? STATUS_LABEL[s.status_now] : '—',
       ]))
     }
     lines.push('')
@@ -127,7 +127,7 @@ export function csvSafe(value: string | number | null | undefined): string | num
 export const CSV_HEADERS = [
   'service', 'operation', 'type', 'target', 'objective', 'window_days', 'result', 'requests', 'errors', 'bad', 'sli',
   'p99_ms', 'budget_used_in_range', 'budget_left_now',
-  'status_now', 'note',
+  'status_now', 'note', 'removed_at',
 ]
 
 /** One row per SLO, with the API's own numbers (fractions as fractions), for a spreadsheet. */
@@ -135,7 +135,8 @@ export function csvRows(report: ReportResponse): (string | number)[][] {
   return report.slos.map(s => [
     s.service, s.operation ?? '', s.type, s.target, s.objective, s.window_days, s.result, s.requests,
     s.errors ?? '', s.bad ?? '', s.sli ?? '', s.p99_ms ?? '',
-    s.budget_used_in_range ?? '', s.budget_left_now ?? '', s.status_now, noteText(s.note, s) ?? '',
+    s.budget_used_in_range ?? '', s.budget_left_now ?? '', s.status_now ?? '', noteText(s.note, s) ?? '',
+    s.removed_at ?? '',
   ].map(csvSafe))
 }
 

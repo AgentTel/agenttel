@@ -121,6 +121,12 @@ export class ResponseError extends Error {
   }
 }
 
+/** The server answered and said no: asking again gets the same answer. */
+export function isRefusal(error: unknown): boolean {
+  if (error instanceof AccessError || error instanceof FieldError) return true
+  return error instanceof ResponseError && error.status >= 400 && error.status < 500
+}
+
 /**
  * The error for a failed response: an AccessError for a refused write, a FieldError
  * for a refused value, else the server's sentence.
@@ -139,12 +145,13 @@ async function responseError(response: Response): Promise<Error> {
   return new ResponseError(response.status, sentenceFrom(body) || (gaveUp ? NO_ANSWER : `API error: ${response.status}`))
 }
 
-/** The server's words: `detail`, a validation error's first message, or `error.message`. */
-function sentenceFrom(body: { detail?: unknown; error?: { message?: unknown } }): string | undefined {
+/** The server's words: `detail`, a validation error's first message, `error.message`, or `error` itself. */
+function sentenceFrom(body: { detail?: unknown; error?: string | { message?: unknown } }): string | undefined {
   if (typeof body?.detail === 'string' && body.detail) return body.detail
   const first = Array.isArray(body?.detail) ? (body.detail[0] as { msg?: unknown } | undefined)?.msg : undefined
   if (typeof first === 'string') return first
-  return typeof body?.error?.message === 'string' ? body.error.message : undefined
+  if (typeof body?.error === 'string' && body.error) return body.error
+  return typeof body?.error === 'object' && typeof body.error?.message === 'string' ? body.error.message : undefined
 }
 
 export async function request<T>(path: string, options?: LongRequest): Promise<T> {
@@ -448,7 +455,18 @@ export const api = {
   },
 
   // Notifications
-  listNotifications: () => request<NotificationRecord[]>('/notifications'),
+  /** The latest records first, filtered on the server. */
+  listNotifications: (params?: { channel_type?: string; status?: string; limit?: number }) => {
+    const sp = new URLSearchParams()
+    if (params?.channel_type) sp.set('channel_type', params.channel_type)
+    if (params?.status) sp.set('status', params.status)
+    if (params?.limit) sp.set('limit', String(params.limit))
+    const qs = sp.toString()
+    return request<NotificationRecord[]>(`/notifications${qs ? `?${qs}` : ''}`)
+  },
+  /** How many records have this status: all of them, not one page's. */
+  countNotifications: async (status: string) =>
+    (await requestPaginated<NotificationRecord[]>(`/notifications?status=${encodeURIComponent(status)}&limit=1`)).meta.total,
 
   // Notification Channels
   /** Who is signed in. With sign-in off, the server's default admin. */
@@ -514,26 +532,32 @@ export const api = {
   getIngestionStats: () => request<IngestionStats>('/ingest/stats'),
 
   // Traces
-  listTraces: (params?: { service_name?: string; min_duration_ms?: number; limit?: number }) => {
+  listTraces: (params?: { service_name?: string; from?: string; to?: string; limit?: number }) => {
     const sp = new URLSearchParams()
     if (params?.service_name) sp.set('service_name', params.service_name)
+    if (params?.from) sp.set('from', params.from)
+    if (params?.to) sp.set('to', params.to)
     if (params?.limit) sp.set('limit', String(params.limit))
     const qs = sp.toString()
     return request<TraceSummary[]>(`/traces${qs ? `?${qs}` : ''}`)
   },
   getTrace: (traceId: string) => request<TraceDetail>(`/traces/${encodeURIComponent(traceId)}`),
   /** Root and child spans at or over the threshold, slowest first, from recent traces. */
-  listSlowTraces: (minDurationMs?: number, params?: { service_name?: string; limit?: number }) => {
+  listSlowTraces: (minDurationMs?: number, params?: { service_name?: string; from?: string; to?: string; limit?: number }) => {
     const sp = new URLSearchParams()
     if (minDurationMs !== undefined) sp.set('min_duration_ms', String(minDurationMs))
     if (params?.service_name) sp.set('service_name', params.service_name)
+    if (params?.from) sp.set('from', params.from)
+    if (params?.to) sp.set('to', params.to)
     if (params?.limit) sp.set('limit', String(params.limit))
     const qs = sp.toString()
     return request<SpanInfo[]>(`/traces/slow${qs ? `?${qs}` : ''}`)
   },
-  listErrorTraces: (params?: { service_name?: string; limit?: number }) => {
+  listErrorTraces: (params?: { service_name?: string; from?: string; to?: string; limit?: number }) => {
     const sp = new URLSearchParams()
     if (params?.service_name) sp.set('service_name', params.service_name)
+    if (params?.from) sp.set('from', params.from)
+    if (params?.to) sp.set('to', params.to)
     if (params?.limit) sp.set('limit', String(params.limit))
     const qs = sp.toString()
     return request<SpanInfo[]>(`/traces/errors${qs ? `?${qs}` : ''}`)
@@ -679,30 +703,6 @@ export const api = {
     request<AgentReasoningTraceInfo>(`/agents/${id}/reasoning/${actionId}`),
   dryRunAgent: (id: string) =>
     request<{ agent_id: string; cycle_duration_ms: number; observations_count: number; proposed_actions: Record<string, unknown>[] }>(`/agents/${id}/dry-run`, { method: 'POST' }),
-
-  // ─── v2: Notification Channels ───
-  listNotificationChannels: () =>
-    request<NotificationChannelDetail[]>('/notification-channels'),
-  createNotificationChannel: (body: CreateNotificationChannelBody) =>
-    request<NotificationChannelDetail>('/notification-channels', { method: 'POST', body: JSON.stringify(body) }),
-  updateNotificationChannel: (id: string, body: Partial<CreateNotificationChannelBody>) =>
-    request<NotificationChannelDetail>(`/notification-channels/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-  deleteNotificationChannel: (id: string) =>
-    request<{ deleted: string }>(`/notification-channels/${id}`, { method: 'DELETE' }),
-  testNotificationChannelV2: (id: string) =>
-    request<NotificationChannelTestResult>(`/notification-channels/${id}/test`, { method: 'POST' }),
-
-  // ─── v2: Notification History ───
-  listNotificationHistory: (params?: { channel_type?: string; status?: string; limit?: number }) => {
-    const sp = new URLSearchParams()
-    if (params?.channel_type) sp.set('channel_type', params.channel_type)
-    if (params?.status) sp.set('status', params.status)
-    if (params?.limit) sp.set('limit', String(params.limit))
-    const qs = sp.toString()
-    return request<NotificationHistoryRecord[]>(`/notification-history${qs ? `?${qs}` : ''}`)
-  },
-  retryNotification: (id: string) =>
-    request<{ id: string; status: string }>(`/notification-history/${id}/retry`, { method: 'POST' }),
 
   // ─── v2: Error Budget Extended ───
   freezeService: (service: string, body?: { initiated_by?: string; note?: string }) =>
@@ -1190,7 +1190,7 @@ export interface SloBudgetHistory {
   points: { at: string; budget_remaining: number | null; partial: boolean }[]
 }
 
-export type SloProposalStatus = 'pending' | 'approved' | 'rejected' | 'snoozed'
+export type SloProposalStatus = 'pending' | 'approved' | 'rejected' | 'snoozed' | 'expired'
 
 /** How likely a proposed target is to hold. */
 export type SloProposalRisk = 'roomy' | 'tight' | 'risky'
@@ -1240,6 +1240,8 @@ export interface SloProposalInfo {
   decided_by?: string | null
   /** When its status last changed (ISO 8601, UTC); null until then. */
   decided_at?: string | null
+  /** Why it closed without a person deciding on it (status expired): "SLO removed". */
+  closed_reason?: string | null
   /** The SLO its accept created (accept or accept-all); null otherwise. */
   slo_id?: string | null
 }
@@ -1286,6 +1288,8 @@ export interface ApprovalInfo {
   /** After approval: whether the action ran. */
   execution_status?: 'executed' | 'failed' | null
   execution_result?: string | null
+  /** Why it closed without anyone deciding on it (status expired): "SLO removed". */
+  closed_reason?: string | null
   incident_id?: string
   related_incident_id?: string
 }
@@ -1359,6 +1363,8 @@ export interface NotificationRecord {
   body: string
   status: string
   created_at: string
+  /** What a sent record leaves unsaid, or why it failed. */
+  note?: string | null
 }
 
 export interface NotificationChannel {
@@ -2151,7 +2157,10 @@ export interface ReportSlo {
   budget_used_in_range: number | null
   /** The saved budget over the SLO's own window, now. */
   budget_left_now: number | null
-  status_now: SloStatusCode
+  /** Null on a removed SLO's row: it has no status now. */
+  status_now: SloStatusCode | null
+  /** Set when the SLO was removed after `from`: its counts stop at the last whole hour before this. */
+  removed_at: string | null
   status_since: string | null
   status_reason: SloStatusReason | null
   burn_rate_now: number | null
@@ -2595,52 +2604,6 @@ export interface TopologyData {
   nodes: TopologyNode[]
   edges: TopologyEdge[]
   summary: TopologySummary
-}
-
-// ─── v2: Notification Extended Types ───
-
-export interface NotificationChannelDetail {
-  id: string
-  name: string
-  channel_type: string
-  enabled: boolean
-  /** Deprecated: the same masked map as config_display. */
-  config: Record<string, string>
-  /** The config with secrets masked; the stored secrets are never returned. */
-  config_display?: Record<string, string>
-  /** `not_sent`: its Test found nothing to refuse, and sent nothing. `failed`: it would be refused. */
-  last_test_status: 'not_sent' | 'failed' | null
-  last_test_at: string | null
-  created_at: string
-}
-
-/** This API's Test checks a channel as a send would, and sends nothing. */
-export interface NotificationChannelTestResult {
-  status: 'not_sent' | 'failed'
-  message: string
-  tested_at: string
-}
-
-export interface CreateNotificationChannelBody {
-  name: string
-  channel_type: string
-  enabled: boolean
-  config: Record<string, string>
-}
-
-export interface NotificationHistoryRecord {
-  id: string
-  channel_type: string
-  channel_name: string
-  recipient: string
-  subject: string
-  body: string
-  status: string
-  alert_rule_id: string | null
-  alert_rule_name: string | null
-  latency_ms: number | null
-  error: string | null
-  created_at: string
 }
 
 // ─── v2: Error Budget Extended Types ───

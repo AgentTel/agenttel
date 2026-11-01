@@ -235,6 +235,16 @@ MIN_LATENCY_TARGET_MS = 0.001
 # /benchmarks. Objectives are fractions. Latency stops at 99.9%, where a budget needs 5,000
 # requests a window to hold 5 slow ones. 90% is the Workbook's own example, though the fastest
 # alert row can't fire below 93.06%, which the burn table shows.
+# How far the SLO agent raises a proposed latency threshold to leave half the budget (agents/slo/agent.py).
+# These two numbers are ours: the guides give the idea, not the figures. The SRE Book, ch. 4: "It's
+# better to start with a loose target that you tighten", and don't adopt values without reflection.
+# The Workbook, ch. 2: current performance can be a starting point if you iterate, on an SLO that's
+# possible to meet "under normal circumstances". So the raise reads normal hours, and a person approves.
+# Past this many times the normal p99, a raise would hide the requests the SLO is there to see.
+PROPOSAL_RAISE_CAP_X_NORMAL_P99 = 2.0
+# Under this many bad requests allowed over the baseline, a share can't be told from a blip.
+PROPOSAL_MIN_ALLOWED_BAD = 5.0
+
 SLO_RULES: dict[str, Any] = {
     "window_days": list(VALID_WINDOW_DAYS),
     "availability_target": {"min": 0.90, "max": 0.99999},

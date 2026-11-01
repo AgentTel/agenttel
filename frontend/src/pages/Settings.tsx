@@ -39,7 +39,7 @@ export function Settings() {
   const { section: requested } = useParams<{ section: string }>()
   const { authEnabled, user } = useAuth()
   const sections = settingsSections({
-    isAdmin: authEnabled === true && user?.role === 'admin',
+    signedIn: authEnabled === true && user != null,
     extensionTabs: extensions.settingsTabs,
   })
   const current = sections.find(s => s.id === requested)

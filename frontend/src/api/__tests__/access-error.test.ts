@@ -122,6 +122,11 @@ describe('a proxy that gave up', () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('nope', { status: 500 }))
     await expect(request('/x', { method: 'POST' })).rejects.toMatchObject({ status: 500, message: 'API error: 500' })
   })
+
+  it("reads the telemetry store's refusal, whose error is a sentence", async () => {
+    respond(422, { data: null, error: 'Query too expensive' })
+    await expect(request('/x')).rejects.toMatchObject({ status: 422, message: 'Query too expensive' })
+  })
 })
 
 describe('a long request', () => {

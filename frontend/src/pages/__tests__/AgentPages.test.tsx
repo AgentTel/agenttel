@@ -238,6 +238,19 @@ describe('agent pages: the shell', () => {
     await waitFor(() => expect(calls.audit).toHaveBeenLastCalledWith(expect.objectContaining({ from: 'now-30d' })))
   })
 
+  it('links to the full audit log from the Activity tab', async () => {
+    setup({ audit: [entry({})] })
+    renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
+    expect(await screen.findByRole('link', { name: 'Full audit log' })).toHaveAttribute('href', '/settings/audit')
+  })
+
+  it('keeps the audit log link when nothing changed', async () => {
+    setup()
+    renderAt('/agents/plain-agent?tab=activity', <AgentDetail />)
+    expect(await screen.findByText('Nothing changed')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'Full audit log' })).toHaveAttribute('href', '/settings/audit')
+  })
+
   it('says when nothing changed', async () => {
     setup()
     renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)

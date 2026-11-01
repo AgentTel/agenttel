@@ -27,14 +27,15 @@ from datetime import datetime, timedelta
 
 from agenttel_server.agents.slo.formatting import tidy_numbers
 from agenttel_server.agents.slo.sample import strip_provisional
-from agenttel_server.models.slo import AGENT_DECIDER, SloProposal, slo_objective
+from agenttel_server.models.slo import AGENT_DECIDER, SloProposal, SloType, slo_objective
 from agenttel_server.models.telemetry_store import SliBucket
 from agenttel_server.platform.slo.proposals import (
-    good_share,
+    enough_to_judge,
     headroom_pct,
     met_pct,
     observed_share,
-    proposal_risk,
+    risk_of,
+    strip_floor_note,
     target_moved,
 )
 from agenttel_server.platform.slo.reads import BASELINE_DAYS
@@ -42,9 +43,26 @@ from agenttel_server.platform.slo.reads import BASELINE_DAYS
 RECHECK_EVERY = timedelta(hours=24)
 
 
+def missing_share(proposal: SloProposal) -> bool:
+    """A pending latency proposal with no observed share, its target the agent's: made under the
+    old rule, or when the store couldn't answer. Its card has no figure until it's checked."""
+    return (
+        proposal.status == "pending" and proposal.slo_type == SloType.LATENCY
+        and proposal.observed_share is None and not proposal.target_edited
+    )
+
+
 def recheck_due(proposal: SloProposal, now: datetime, every: timedelta = RECHECK_EVERY) -> bool:
     """Pending and unchecked for ``every``, or brought back (POST .../restore) since its
-    last check; or snoozed until a time that has passed."""
+    last check; or snoozed until a time that has passed. Without a share (``missing_share``), at
+    once: the first run after an upgrade fills them."""
+    if missing_share(proposal):
+        return True
+    return recheck_timed(proposal, now, every)
+
+
+def recheck_timed(proposal: SloProposal, now: datetime, every: timedelta = RECHECK_EVERY) -> bool:
+    """``recheck_due``, leaving out a missing share."""
     if proposal.status == "pending":
         last_checked = proposal.rechecked_at or proposal.created_at
         # A restore sets decided_at; the re-check bringing a snooze back sets it to rechecked_at.
@@ -86,7 +104,7 @@ def recheck_update(
         target = proposal.proposed_target
         update: dict[str, object] = {
             "headroom_pct": headroom_pct(slo_type, baseline, target),
-            "reasoning": tidy_numbers(strip_provisional(proposal.reasoning)),
+            "reasoning": tidy_numbers(strip_floor_note(strip_provisional(proposal.reasoning))),
             "previous_target": None,
         }
     else:
@@ -109,7 +127,9 @@ def recheck_update(
         "observed_share": share,
         "observed_share_from": window.start.isoformat() if window is not None and share is not None else None,
         "observed_share_days": BASELINE_DAYS if share is not None else None,
-        "risk": proposal_risk(objective, good_share(slo_type, baseline, share), met, data_hours).value,
+        "risk": risk_of(
+            slo_type, objective, baseline, share, met, data_hours, enough_requests=enough_to_judge(window, objective),
+        ).value,
         "rechecked_at": now.isoformat(),
     })
     if proposal.status == "snoozed":

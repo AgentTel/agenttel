@@ -8,6 +8,8 @@ from enum import Enum
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, computed_field
 
+from agenttel_server.models.approval import ApprovalRequest
+
 # The share of its requests a latency SLO promises under its threshold, unless it says otherwise.
 DEFAULT_LATENCY_OBJECTIVE = 0.99
 UNREADABLE_STATEMENT = "Unreadable target"
@@ -16,6 +18,16 @@ UNREADABLE_STATEMENT = "Unreadable target"
 class SloType(str, Enum):
     AVAILABILITY = "availability"
     LATENCY = "latency"
+
+
+# Why what was waiting on an SLO closed when it was removed: approvals and proposals.
+SLO_REMOVED_REASON = "SLO removed"
+
+
+def slo_subject(service: str, operation: str | None, slo_type: str) -> tuple[str, str, str]:
+    """What an SLO is about, for comparing an SLO with a proposal: a service-wide one has no
+    operation on one side and an empty one on the other."""
+    return (service, operation or "", slo_type)
 
 
 def format_ms(value: float) -> str:
@@ -104,6 +116,17 @@ def slo_statement_short(slo_type: SloType, target: float, objective: float) -> s
     raise ValueError(f"Unknown SLO type: {slo_type}")
 
 
+def slo_unmeasurable_reason(slo_type: SloType, operation_name: str | None) -> str | None:
+    """Why this SLO can't be measured, as a status reason. Rollups sum every span kind, so a share
+    of a whole service's spans isn't a share of its requests, in either direction; a row saved
+    before a new one was refused reads as needing an operation rather than as a wrong number."""
+    if slo_type == SloType.AVAILABILITY:
+        return None
+    if slo_type == SloType.LATENCY:
+        return None if (operation_name or "").strip() else "needs_operation"
+    raise ValueError(f"Unknown SLO type: {slo_type}")
+
+
 def slo_bad_noun(slo_type: SloType) -> str:
     """What counts against an SLO's budget, for a sentence: "too few failed requests"."""
     if slo_type == SloType.AVAILABILITY:
@@ -159,6 +182,31 @@ class SloDefinition(BaseModel):
     def bad_noun(self) -> str:
         return slo_bad_noun(self.slo_type)
 
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def unmeasurable_reason(self) -> str | None:
+        return slo_unmeasurable_reason(self.slo_type, self.operation_name)
+
+
+class RemovedSlo(SloDefinition):
+    """An SLO a person removed. Its row and history stay; only get_removed_slo, list_removed_slos
+    and remove_slo return one. Every other read of SLOs leaves it out."""
+
+    removed_at: datetime
+    removed_by: str
+
+    @property
+    def subject(self) -> tuple[str, str, str]:
+        return slo_subject(self.service_name, self.operation_name, self.slo_type.value)
+
+
+class SloRemoval(BaseModel):
+    """What removing an SLO did, all in one transaction."""
+
+    slo: RemovedSlo
+    expired_approvals: list[ApprovalRequest] = Field(default_factory=list)
+    expired_proposals: list[str] = Field(default_factory=list)
+
 
 class BurnWindow(BaseModel):
     """One row of the multiwindow burn table, as the alerts read it (platform/slo/windows.py)."""
@@ -211,7 +259,7 @@ class SloBudget(BaseModel):
     warming_up_until: datetime | None = None
     # One status for every screen (platform/slo/status.py): healthy, at_risk, breached, stale,
     # warming_up or no_data, with why (within_target, alert_firing, low_budget, budget_spent,
-    # low_traffic, warming_up, no_requests, not_measured). status_since is when it last changed:
+    # low_traffic, warming_up, no_requests, needs_operation, not_measured). status_since is when it last changed:
     # the saved row keeps it while the status holds. None until measured.
     status: str | None = None
     status_reason: str | None = None
@@ -222,8 +270,8 @@ class SloBudget(BaseModel):
     # with firing_alert. None until measured. Rates and firing have correction windows removed.
     burn_windows: list[BurnWindow] | None = None
     # The share of good requests over the measured window: availability, or the share under the
-    # threshold. And hours until the budget runs out at the last hour's burn, None at a burn of 1
-    # or under, which never gets there. None, never 0, when there's nothing to measure.
+    # threshold. None, never 0, when there's nothing to measure. Hours until the budget runs out:
+    # 0 once spent, then only while a burn row is firing, at that row's rate (measure.runs_out_in).
     sli: float | None = None
     # The window's requests and bad requests, and how many bad ones the objective allows: the
     # budget as counts. Correction windows removed. None until measured.
@@ -301,6 +349,8 @@ class SloProposal(BaseModel):
     observed_share: float | None = None
     observed_share_from: datetime | None = None
     observed_share_days: int | None = None
+    # Why it closed without a person deciding on it: status expired, "SLO removed".
+    closed_reason: str | None = None
 
     # What its accept would promise, as SloDefinition has them.
     @computed_field  # type: ignore[prop-decorator]
@@ -562,6 +612,8 @@ class SloPreview(BaseModel):
     burn_rate: float | None = None
     exhaustion_hours: float | None = None
     covered_from: datetime | None = None
+    # When warming up ends, as on the budget: "warnings start at 14:20 tomorrow".
+    warming_up_until: datetime | None = None
     # The burn table's rows that would fire, most severe first.
     firing_rows: list[BurnWindow] = Field(default_factory=list)
 

@@ -5,11 +5,13 @@
         └─▶ met_pct(target)   share of those hours the target would have held in
     one bucket over the baseline, with its histogram (reads.baseline_windows)
         ├─▶ observed_share(target)   the share of requests a latency target would have kept
-        └─▶ threshold_floor          the threshold that leaves half the budget on that history
-    met_pct + budget left at the observed share + data_hours ──▶ proposal_risk
-        roomy   met_pct ≥ 99 and at least half the error budget left at the observed share
-        tight   met_pct ≥ 95
-        risky   otherwise, or under 24 h of data
+        └─▶ threshold_floor          the threshold that leaves half the budget on that history,
+                                     bounded (raise_cap, enough_to_judge), with what happened in words
+    met_pct + budget left at the observed share + data_hours + enough to judge ──▶ proposal_risk
+        risky   under 24 h of data, or the budget nearly spent on that share, whatever met_pct says
+        latency, with a share: it decides over the p99 backtest
+                roomy with at least half the budget left and enough requests to judge, otherwise tight
+        else    roomy: met_pct ≥ 99 and at least half left. tight: met_pct ≥ 95. risky: otherwise
     target_moved(old, new) ──▶ a re-check moved the target more than 5 %
     headroom_pct(baseline, target) ──▶ the gap between them, in % of the baseline
 
@@ -19,12 +21,18 @@ Pure functions over readings: no storage, no clock. Shared by the SLO agent
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
+from statistics import median
 
 from agenttel_server.models.slo import ProposalRisk, SloType
 from agenttel_server.models.telemetry_store import SliBucket
-from agenttel_server.platform.slo.windows import Counts, budget_remaining
+from agenttel_server.platform.benchmarks import (
+    PROPOSAL_MIN_ALLOWED_BAD,
+    PROPOSAL_RAISE_CAP_X_NORMAL_P99,
+)
+from agenttel_server.platform.slo.windows import Counts, allowed_bad, budget_remaining
 from agenttel_server.platform.telemetry_store.histogram import bucket_index, quantile, weight_above
 from agenttel_server.platform.telemetry_store.series import floor_to
 
@@ -32,6 +40,8 @@ FULL_DAY_HOURS = 24.0
 ROOMY_MET_PCT = 99.0
 TIGHT_MET_PCT = 95.0
 ROOMY_BUDGET_LEFT = 0.5
+# At or under this, as the red zone starts: accepted, it would be read as spent on its first day.
+NEARLY_SPENT = 0.10
 MOVE_THRESHOLD = 0.05
 
 
@@ -121,10 +131,64 @@ def threshold_floor(window: SliBucket | None, objective: float) -> float | None:
     return quantile(window.latency, 1.0 - (1.0 - objective) / 2.0)
 
 
-def good_share(slo_type: SloType | str, baseline: float | None, share: float | None) -> float | None:
-    """A proposal's share of good requests: availability's observed baseline, or latency's
-    observed share (its baseline is a p99, which says nothing about a budget)."""
-    return baseline if SloType(slo_type) == SloType.AVAILABILITY else share
+def enough_to_judge(window: SliBucket | None, objective: float) -> bool:
+    """Whether a window has enough requests for its share to mean anything at this objective: with a
+    budget of 1.5 requests, one slow request is the whole story. No window read says nothing either way."""
+    return window is None or allowed_bad(window.total, objective) >= PROPOSAL_MIN_ALLOWED_BAD
+
+
+def normal_p99(history: Iterable[Mapping[str, object]]) -> float | None:
+    """The operation's normal p99: the median of its hourly p99s, so an outage hour doesn't move it."""
+    p99s = [float(r["latency_p99_ms"]) for r in history if float(r.get("latency_p99_ms") or 0.0) > 0]  # type: ignore[arg-type]
+    return median(p99s) if p99s else None
+
+
+def raise_cap(history: Iterable[Mapping[str, object]]) -> float | None:
+    """How high a proposed threshold may be raised. None without an hour to read normal from."""
+    normal = normal_p99(history)
+    return normal * PROPOSAL_RAISE_CAP_X_NORMAL_P99 if normal is not None else None
+
+
+def slow_mode(window: SliBucket, threshold_ms: float) -> tuple[float, float | None]:
+    """What sits over a threshold: its share of the window's requests, and about how long they take."""
+    if not window.latency or window.total <= 0:
+        return 0.0, None
+    limit = bucket_index(threshold_ms)
+    over = {index: weight for index, weight in window.latency.items() if index > limit}
+    return sum(over.values()) / window.total, quantile(over, 0.5)
+
+
+def span_words(start: datetime, now: datetime) -> str:
+    """A window in words, for a sentence: "the last 14 days", "the last 9 hours"."""
+    hours = max(0.0, (_utc(now) - _utc(start)).total_seconds() / 3600)
+    if hours >= 48:
+        return f"the last {round(hours / 24)} days"
+    return f"the last {max(1, round(hours))} hour{'' if round(hours) <= 1 else 's'}"
+
+
+# What the agent says of a threshold it kept or raised. Three fixed shapes, so they can go when a
+# person edits the target: then they'd be about a threshold nobody is proposing.
+_FLOOR_NOTES = re.compile(
+    r"\s*(?:[\d.<]+% of requests take about [^.]*(?:\.\d+)?[^.]*\. Raising it far enough to leave half would mean the SLO no longer sees those requests\."
+    r"|Only [\d,]+ requests over [^.]*(?:\.\d+)?[^.]*\. That's too few to judge a budget by, so the threshold isn't raised\."
+    r"|Raised from [^.]*(?:\.\d+)?[^.]*(?:\.\d+)?[^.]* to leave at least half the budget on [^.]*\.)",
+)
+
+
+def strip_floor_note(reasoning: str) -> str:
+    return _FLOOR_NOTES.sub("", reasoning).strip()
+
+
+def risk_of(
+    slo_type: SloType | str, objective: float, availability: float | None, share: float | None, met: float | None, hours: float,
+    *, enough_requests: bool = True,
+) -> ProposalRisk:
+    """A proposal's risk from what it rests on. Availability's share of good requests is its
+    observed baseline, and its hourly backtest measures the same thing. Latency's is its observed
+    share: its baseline and backtest are p99s, which say little about a budget off a 99% objective."""
+    if SloType(slo_type) == SloType.AVAILABILITY:
+        return proposal_risk(objective, availability, met, hours)
+    return proposal_risk(objective, share, met, hours, share_decides=share is not None, enough_requests=enough_requests)
 
 
 def budget_left_at(objective: float, share: float | None) -> float | None:
@@ -140,11 +204,20 @@ def proposal_risk(
     share: float | None,
     met: float | None,
     hours: float,
+    *,
+    share_decides: bool = False,
+    enough_requests: bool = True,
 ) -> ProposalRisk:
     """roomy, tight or risky (module docstring)."""
-    if hours < FULL_DAY_HOURS or met is None:
+    if hours < FULL_DAY_HOURS:
         return ProposalRisk.RISKY
     left = budget_left_at(objective, share)
+    if left is not None and left <= NEARLY_SPENT:
+        return ProposalRisk.RISKY
+    if share_decides and left is not None:
+        return ProposalRisk.ROOMY if left >= ROOMY_BUDGET_LEFT and enough_requests else ProposalRisk.TIGHT
+    if met is None:
+        return ProposalRisk.RISKY
     if met >= ROOMY_MET_PCT and left is not None and left >= ROOMY_BUDGET_LEFT:
         return ProposalRisk.ROOMY
     if met >= TIGHT_MET_PCT:

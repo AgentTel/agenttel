@@ -297,6 +297,18 @@ function historyAmount(ms: number): { amount: string; unit: string; days: number
   return { amount: String(rounded), unit: rounded === 1 ? 'day' : 'days', days: rounded }
 }
 
+/**
+ * How much history there is and where it starts: "4.5 days, since 23 Oct", and
+ * "334 days, since 2 Dec 2025" from another year. Null when there's no valid time.
+ */
+export function formatHistorySpan(iso: string | null | undefined, now: Date = new Date()): string | null {
+  if (!iso) return null
+  const from = dayjs(iso)
+  if (!from.isValid()) return null
+  const { amount, unit } = historyAmount(Math.max(0, now.getTime() - from.valueOf()))
+  return `${amount} ${unit}, since ${from.format(from.isSame(dayjs(now), 'year') ? 'D MMM' : 'D MMM YYYY')}`
+}
+
 export interface CoverageLine {
   /** "Measured over the last 4.5 of 30 days" */
   text: string

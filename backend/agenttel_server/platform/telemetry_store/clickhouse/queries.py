@@ -112,6 +112,24 @@ TRACE_SPANS = f"""
       AND timestamp >= {{start:DateTime64(6, 'UTC')}} AND timestamp < {{end:DateTime64(6, 'UTC')}}
     LIMIT 1 BY trace_id, span_id"""
 
+# A span filtered on itself. The newest or slowest of them, without reading their traces.
+# Sorted without LIMIT BY, which would sort every match; the store drops a retried batch's
+# duplicates from what comes back.
+_FIND_SPANS = f"""
+    SELECT {_SPAN_SELECT}
+    FROM spans
+    WHERE tenant_id = {{tenant_id:String}}
+      AND timestamp >= {{start:DateTime64(6, 'UTC')}} AND timestamp < {{end:DateTime64(6, 'UTC')}}
+      AND ({{service:Nullable(String)}} IS NULL OR service_name = {{service:Nullable(String)}})
+      AND (NOT {{errors_only:Bool}} OR is_error = 1)
+      AND ({{min_duration_ms:Nullable(Float64)}} IS NULL OR duration_ms >= {{min_duration_ms:Nullable(Float64)}})
+    ORDER BY %s
+    LIMIT {{limit:UInt32}}"""
+FIND_SPANS = {
+    "newest": _FIND_SPANS % "timestamp DESC, span_id DESC",
+    "slowest": _FIND_SPANS % "duration_ms DESC, timestamp DESC, span_id DESC",
+}
+
 SEARCH_LOGS = f"""
     SELECT {_LOG_SELECT}
     FROM logs
@@ -231,6 +249,8 @@ def all_templates() -> dict[str, str]:
         "LATEST_METRIC_VALUES": LATEST_METRIC_VALUES,
         "SERVICE_EDGES": SERVICE_EDGES,
     }
+    for order, sql in FIND_SPANS.items():
+        templates[f"FIND_SPANS[{order}]"] = sql
     for resolution, sql in SLI_SERIES.items():
         templates[f"SLI_SERIES[{resolution}]"] = sql
     for resolution, sql in SLI_WINDOW.items():

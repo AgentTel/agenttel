@@ -22,6 +22,8 @@ from agenttel_server.models.telemetry_store import (
     ServiceEdge,
     SliBucket,
     SliSeries,
+    SpanOrder,
+    SpanQuery,
     SpanRecord,
     StoreHealth,
     TraceQuery,
@@ -33,6 +35,7 @@ from agenttel_server.platform.telemetry_store.base import (
     DERIVE_PREFIXES,
     DERIVE_RESOURCE_KEYS,
     MAX_LOGS,
+    MAX_SPANS,
     MAX_TRACES,
     TelemetryStore,
     TelemetryStoreUnavailableError,
@@ -262,6 +265,31 @@ class MemoryTelemetryStore(TelemetryStore):
             summaries.append(summary)
         summaries.sort(key=lambda t: (t.start_time, t.trace_id), reverse=True)
         return summaries[: query.limit]
+
+    async def find_spans(self, tenant_id: str, query: SpanQuery) -> list[SpanRecord]:
+        self._check()
+        check_limit(query.limit, MAX_SPANS)
+        start, end = lookup_window(query.start, query.end, now=self._now())
+        found: dict[tuple[str, str], SpanRecord] = {}
+        for span in self._spans.get(tenant_id, []):
+            if not start <= to_utc(span.end_time) < end:
+                continue
+            if query.service_name and span.service_name != query.service_name:
+                continue
+            if query.errors_only and not span.is_error:
+                continue
+            if query.min_duration_ms is not None and span.duration_ms < query.min_duration_ms:
+                continue
+            found.setdefault((span.trace_id, span.span_id), span)  # once, if a batch was retried
+
+        def newest(span: SpanRecord) -> tuple:
+            return (to_utc(span.end_time), span.span_id)
+
+        def slowest(span: SpanRecord) -> tuple:
+            return (span.duration_ms, *newest(span))
+
+        ranked = sorted(found.values(), key=slowest if query.order == SpanOrder.SLOWEST else newest, reverse=True)
+        return [_as_returned(span) for span in ranked[: query.limit]]
 
     async def search_logs(self, tenant_id: str, query: LogQuery) -> list[LogRecord]:
         self._check()

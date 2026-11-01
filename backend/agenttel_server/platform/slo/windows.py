@@ -259,9 +259,14 @@ def burn_alerts(
 
 
 def hours_until_exhausted(remaining: float | None, burn: float | None, window_days: int) -> float | None:
-    """Hours until the budget is gone at the current burn rate; None if it never would be. A
-    window rolls, so a steady burn of 1 or under settles at 1 − burn left and never reaches zero."""
-    if remaining is None or burn is None or burn <= 1.0:
+    """Hours until the budget is gone at this burn rate: 0 once it's spent, at any burn, and None
+    if it never would be. A window rolls, so a steady burn of 1 or under settles at 1 − burn left
+    and never reaches zero."""
+    if remaining is None:
+        return None
+    if remaining <= 0:
+        return 0.0
+    if burn is None or burn <= 1.0:
         return None
     # At burn rate b the whole budget lasts window/b; the remaining part lasts remaining × window/b.
     return remaining * window_days * 24 / burn

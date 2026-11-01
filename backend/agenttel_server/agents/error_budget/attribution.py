@@ -5,6 +5,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+from agenttel_server.platform.slo.windows import MIN_LONG_BAD
+
 # ---------------------------------------------------------------------------
 # Operation-level attribution
 # ---------------------------------------------------------------------------
@@ -45,6 +47,9 @@ def attribute_burn_to_operations(
         slo_name = str(budget.get("slo_name", ""))
 
         ops = ops_by_service.get(slo_service, [])
+        if str(budget.get("slo_type", "")) == "latency":
+            results.append(_latency_slo_attribution(budget, ops))
+            continue
         if not ops:
             results.append({
                 "slo_id": slo_id,
@@ -174,6 +179,23 @@ def _timed_burns(burn_rate_history: list[dict[str, object]]) -> list[tuple[datet
     return sorted(timed, key=lambda tb: tb[0])
 
 
+def _latency_slo_attribution(budget: dict[str, object], ops: list[dict[str, object]]) -> dict[str, object]:
+    """A latency SLO's burn is on its own operation, whatever the service's errors are doing. A
+    saved service-wide one can't say."""
+    operation = str(budget.get("operation") or "")
+    found = next((op for op in ops if str(op.get("operation", "")) == operation), {})
+    return {
+        "slo_id": str(budget.get("slo_id", "")),
+        "slo_name": str(budget.get("slo_name", "")),
+        "service": str(budget.get("service", "")),
+        "top_burner": operation or "unknown",
+        "burn_contribution_pct": 100.0 if operation else 0.0,
+        "operations": [{
+            "operation": operation, "error_rate": round(float(found.get("error_rate", 0.0)), 6), "contribution_pct": 100.0,
+        }] if operation else [],
+    }
+
+
 def correlate_burn_with_deploys(
     burn_rate_history: list[dict[str, object]],
     deploy_events: list[dict[str, object]],
@@ -226,16 +248,25 @@ def correlate_burn_with_deploys(
         )
         rate_change = rate_after - rate_before
 
-        # A deploy is "likely cause" if burn rate increased > 50%
+        # A real signal first: the budget burning over the sustainable rate after the deploy, on
+        # enough bad requests. One slow request in a quiet stretch, on a burn that is 0 most of the
+        # time, is a rise from zero or a big percentage and says nothing about the deploy.
+        counted = [
+            float(b["bad"]) for b in burn_rate_history
+            if "bad" in b and (ts := _parse_time(b.get("timestamp"))) is not None and deploy_ts <= ts <= deploy_ts + window
+        ]
+        real_signal = rate_after > 1.0 and (not counted or sum(counted) >= MIN_LONG_BAD)
+
+        # A deploy is "likely cause" if, on that signal, burn rate increased > 50%
         if rate_before > 0:
             change_pct = (rate_change / rate_before) * 100.0
-            is_likely = change_pct > 50.0
+            is_likely = real_signal and change_pct > 50.0
             # Confidence is proportional to the magnitude of change,
             # capped at 1.0
             confidence = min(1.0, abs(change_pct) / 100.0)
         else:
             change_pct = 100.0 if rate_after > 0 else 0.0
-            is_likely = rate_after > 0
+            is_likely = real_signal
             confidence = 0.5 if rate_after > 0 else 0.0
 
         results.append({

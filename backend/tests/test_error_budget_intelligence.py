@@ -55,12 +55,23 @@ class TestForecastExhaustion:
         result = forecast_exhaustion(1.0, 2.0, 30)
         assert result["days_until_exhaustion"] == float("inf")
 
-    def test_normal_burn_rate_1x(self):
-        # At burn_rate 1.0 with 50% remaining over 30-day window:
-        # consumed_per_day = 1.0/30, days = 0.5 / (1/30) = 15
-        result = forecast_exhaustion(0.5, 1.0, 30)
-        assert result["days_until_exhaustion"] == pytest.approx(15.0, rel=0.01)
+    def test_a_burn_of_1x_or_under_never_runs_out(self):
+        # The window rolls: a steady burn b settles at 1 - b left.
+        for burn in (1.0, 0.57):
+            result = forecast_exhaustion(0.5, burn, 30)
+            assert result["days_until_exhaustion"] == float("inf")
+            assert result["exhaustion_date"] is None
+            assert result["is_critical"] is False
+            assert "doesn't run out" in result["summary"]
+
+    def test_just_over_1x_runs_out(self):
+        # consumed_per_day = 2.0/30, days = 0.5 / (2/30) = 7.5
+        result = forecast_exhaustion(0.5, 2.0, 30)
+        assert result["days_until_exhaustion"] == pytest.approx(7.5, rel=0.01)
         assert result["is_critical"] is False
+
+    def test_a_spent_budget_at_a_low_burn_is_spent(self):
+        assert forecast_exhaustion(0.0, 0.5, 30)["days_until_exhaustion"] == 0.0
 
     def test_high_burn_rate_critical(self):
         # burn_rate=10.0, budget=5%, window=30
@@ -79,7 +90,7 @@ class TestForecastExhaustion:
         assert "days" in result["summary"]
 
     def test_exhaustion_date_is_future(self):
-        result = forecast_exhaustion(0.5, 1.0, 30)
+        result = forecast_exhaustion(0.5, 2.0, 30)
         if result["exhaustion_date"]:
             exhaust_dt = datetime.fromisoformat(result["exhaustion_date"])
             assert exhaust_dt > datetime.now(timezone.utc)
@@ -524,6 +535,11 @@ class TestHeuristicAnalysisWithForecasting:
                 "min_budget_remaining": 0.03,
                 "avg_burn_rate": 8.0,
                 "max_burn_rate": 10.0,
+                "forecast_remaining": 0.03,
+                "forecast_burn_rate": 10.0,
+                "forecast_window_days": 30,
+                "forecast_firing": True,
+                "forecast_slo_name": "payment availability",
                 "zone": "red",
                 "slos": [],
             },

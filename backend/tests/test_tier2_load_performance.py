@@ -517,7 +517,7 @@ async def test_concurrent_api_writes(client: AsyncClient):
         )
         resp = await client.post(
             "/api/slos",
-            json=slo.model_dump(mode="json"),
+            json=slo.model_dump(mode="json", exclude={"objective"}),  # availability's is its target: a 422
         )
         return resp
 

@@ -39,6 +39,39 @@ scenarios:
         - "reasoning grounds the targets in the observed baseline error rate and p99 rather than inventing numbers"
 
   # ------------------------------------------------------------------
+  # 1b. Spans, so the floor reaches the LLM's proposals: a tail that a threshold near p99 can't hold
+  # ------------------------------------------------------------------
+  - id: plain_otel_floor_with_spans
+    description: >
+      Hourly p99 about 100 ms, with 0.3% of requests at 150 ms. A threshold just over p99 is raised,
+      within twice the normal p99, to leave half the budget. The proposal that reaches the decide
+      step has a raised threshold, and shouldn't be dropped for its headroom.
+    seed:
+      services:
+        - name: search-api
+          tier: standard
+          operations:
+            - name: "GET /search"
+              metrics:
+                computed_error_rate: 0.001
+                computed_baseline_error_rate: 0.001
+                computed_latency_p99_ms: 100.0
+                computed_baseline_latency_p99_ms: 100.0
+                throughput_rpm: 500.0
+      spans:
+        - { service: search-api, operation: "GET /search", requests: 992, latency_ms: 100.0, hours: 72 }
+        - { service: search-api, operation: "GET /search", requests: 8, latency_ms: 150.0, hours: 72 }
+    expected:
+      proposes_slo: true
+      min_proposals: 2
+      max_proposals: 2
+      availability_target: { min: 99.0, max: 99.9 }
+      latency_target_p99_ms: { min: 110, max: 200 }
+    grading:
+      qualitative:
+        - "the latency proposal is not rejected for its headroom over p99"
+
+  # ------------------------------------------------------------------
   # 2. Degraded right now, healthy baseline: don't lock in the incident
   # ------------------------------------------------------------------
   - id: plain_otel_degraded_vs_baseline

@@ -10,15 +10,17 @@ An SLO now:   no_data     no requests in the window
               healthy     otherwise
               stale       its last measurement failed and it read healthy or warming_up: not
                           known to be either (a known breach or risk keeps its word)
-A slice of history, by its burn: up to 1x healthy, up to BREACHED_BURN at_risk, above it breached.
+A slice of history, by its burn: up to 1x healthy, up to the cut-off at_risk, above it breached. The
+cut-off is BREACHED_BURN, or half a full outage's burn where that's lower: at 90% an outage burns
+at 10x at most. And as for the status now, a slice can't read breached on too few bad requests.
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 from agenttel_server.models.slo import SloBudget
-from agenttel_server.platform.slo.windows import SliCounts, burn_rate
+from agenttel_server.platform.slo.windows import MIN_LONG_BAD, SliCounts, burn_rate
 
 LOW_BUDGET = 0.20
 BREACHED_BURN = 10.0
@@ -49,7 +51,18 @@ def slice_status(counts: SliCounts, objective: float) -> str:
         return "no_data"
     if rate <= 1.0:
         return "healthy"
-    return "at_risk" if rate <= BREACHED_BURN else "breached"
+    if rate <= min(BREACHED_BURN, 0.5 / (1.0 - objective)) or counts.bad < MIN_LONG_BAD:
+        return "at_risk"
+    return "breached"
+
+
+def burn_severity(firing_alert: Mapping[str, object] | None, burn: float | None) -> str:
+    """How a tool should rate a budget's burn. Only a firing row goes over medium: it has held windows
+    and enough bad requests behind it, and one slow request in a quiet hour can burn at any rate."""
+    if firing_alert:
+        severity = str(firing_alert.get("severity", "medium"))
+        return severity if severity in ("critical", "high") else "medium"
+    return "medium" if burn is not None and burn > 1.0 else "info"
 
 
 def worst(statuses: Iterable[str]) -> str | None:

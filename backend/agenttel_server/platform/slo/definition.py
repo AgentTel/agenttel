@@ -40,6 +40,8 @@ def sli_counts(slo: SloDefinition, bucket: SliBucket) -> Counts:
     if slo.slo_type == SloType.AVAILABILITY:
         return Counts(bucket.total, bucket.errors)
     if slo.slo_type == SloType.LATENCY:
+        if slo.unmeasurable_reason:
+            return Counts(0.0, 0.0)
         if bucket.latency is None and bucket.total > 0:
             raise RuntimeError(f"SLO {slo.id} is a latency SLO, read without with_latency")
         if not math.isfinite(slo.target) or slo.target <= 0:
@@ -108,6 +110,17 @@ def check_definition(
             raise SloDefinitionError("A new latency SLO needs an operation: a service-wide one can't be measured right")
         return
     raise SloDefinitionError(f"Unknown SLO type: {slo_type}")
+
+
+# What refuses an edit of a latency SLO saved on a whole service: it can't be given an operation,
+# because that would be a different series. A person removes it and makes one.
+NEEDS_OPERATION_MESSAGE = "This SLO covers a whole service, so it can't be measured. Remove it, and create one on an operation."
+
+
+def check_editable(slo: SloDefinition) -> None:
+    """Raises ``SloDefinitionError`` for a saved SLO that can't be edited into something measurable."""
+    if slo.unmeasurable_reason:
+        raise SloDefinitionError(NEEDS_OPERATION_MESSAGE)
 
 
 def with_definition(

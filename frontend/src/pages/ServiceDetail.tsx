@@ -42,7 +42,7 @@ import {
   type StatusBarSegment,
   type TimeChartDeploy,
 } from '@/ui'
-import { keepRange, mapLink, sloSummary } from './Services'
+import { keepRange, mapLink, sloSummary, tracesLink } from './Services'
 
 const KIND_LABEL: Record<NonNullable<TopologyNode['kind']>, string> = {
   service: 'Service',
@@ -419,6 +419,7 @@ interface OperationRow extends OperationInfo {
 
 function OperationsTab({ service, slos, slosFailed }: { service: ServiceDetailInfo; slos: SloInfo[] | null; slosFailed: boolean }) {
   const navigate = useNavigate()
+  const [params] = useSearchParams()
   const rows: OperationRow[] = useMemo(
     () => service.operations.map(op => ({ ...op, slos: slos ? slos.filter(s => s.operation_name === op.name) : null })),
     [service.operations, slos],
@@ -482,7 +483,7 @@ function OperationsTab({ service, slos, slosFailed }: { service: ServiceDetailIn
         getRowId={o => o.name}
         label={`${service.name} operations`}
         initialSorting={[{ id: 'rps', desc: true }]}
-        onOpen={() => navigate(`/traces?service=${encodeURIComponent(service.name)}`)}
+        onOpen={() => navigate(tracesLink(service.name, params))}
         empty="No operations seen yet."
       />
     </div>
@@ -553,6 +554,7 @@ interface TraceRow extends SpanInfo {
 
 function TracesTab({ name }: { name: string }) {
   const navigate = useNavigate()
+  const [params] = useSearchParams()
   const errors = useQuery({
     queryKey: ['traces', 'errors', name],
     queryFn: () => api.listErrorTraces({ service_name: name, limit: 10 }),
@@ -615,7 +617,7 @@ function TracesTab({ name }: { name: string }) {
         title="Recent failed and slow requests"
         description="From the newest traces the server keeps, not the selected range: errors first, newest first, then the slowest spans"
         actions={
-          <Link to={`/traces?service=${encodeURIComponent(name)}`} className="text-[13px] font-medium text-accent-text hover:underline">
+          <Link to={tracesLink(name, params)} className="text-[13px] font-medium text-accent-text hover:underline">
             Open in Traces
           </Link>
         }

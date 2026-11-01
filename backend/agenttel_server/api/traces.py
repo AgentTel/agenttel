@@ -4,20 +4,25 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import deque
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
+from typing import TypeVar
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from agenttel_server.api.response_models import (
     SpanDetailResponse,
     TraceDetailResponse,
     TraceListResponse,
 )
-from agenttel_server.models.telemetry_store import TraceQuery, TraceSummary
+from agenttel_server.api.time_range import optional_range
+from agenttel_server.models.telemetry_store import SpanOrder, SpanQuery, TraceQuery, TraceSummary
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.telemetry_store import telemetry_store
-from agenttel_server.platform.telemetry_store.base import MAX_TRACES
+from agenttel_server.platform.telemetry_store.base import MAX_LOOKUP_RANGE, MAX_TRACES
 from agenttel_server.platform.telemetry_store.traces import span_as_dict
+from agenttel_server.platform.time_range import TimeRange
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/traces", tags=["traces"])
@@ -28,6 +33,8 @@ TRACE_NOT_FOUND = "Trace not found or expired"
 RECENT_LOOKBACKS = (timedelta(hours=1), timedelta(days=1), timedelta(days=7))
 TRACE_FETCH_CONCURRENCY = 8
 
+Query_ = TypeVar("Query_", TraceQuery, SpanQuery)
+
 
 def _build_call_chain(spans: list[dict]) -> list[str]:
     """Build an ordered service call chain from span parent relationships.
@@ -35,15 +42,14 @@ def _build_call_chain(spans: list[dict]) -> list[str]:
     Walks the span tree from root(s) downward, producing a list of distinct
     services in the order they are first encountered (breadth-first).
     """
-    by_id: dict[str, dict] = {}
+    by_id: dict[str, dict] = {s.get("span_id") or s.get("id", ""): s for s in spans}
     children: dict[str, list[str]] = {}
     root_ids: list[str] = []
 
     for s in spans:
         sid = s.get("span_id") or s.get("id", "")
-        by_id[sid] = s
         pid = s.get("parent_span_id")
-        if pid and pid in {sp.get("span_id") or sp.get("id", "") for sp in spans}:
+        if pid and pid in by_id:
             children.setdefault(pid, []).append(sid)
         else:
             root_ids.append(sid)
@@ -54,15 +60,17 @@ def _build_call_chain(spans: list[dict]) -> list[str]:
             key=lambda cid: by_id[cid].get("start_time", ""),
         )
 
-    # BFS to get service order
+    # BFS to get service order. A span id sent twice can make a loop, so each is walked once.
     seen: set[str] = set()
+    walked: set[str] = set()
     chain: list[str] = []
-    queue = list(root_ids)
+    queue = deque(root_ids)
     while queue:
-        sid = queue.pop(0)
+        sid = queue.popleft()
         span = by_id.get(sid)
-        if not span:
+        if not span or sid in walked:
             continue
+        walked.add(sid)
         svc = span.get("service_name", "")
         if svc and svc not in seen:
             seen.add(svc)
@@ -79,25 +87,34 @@ def _find_root_cause_service(spans: list[dict]) -> str | None:
     'Deepest' means the span with the most ancestors in the tree that has
     status_code == 2. This is typically the originating cause of a failure.
     """
-    by_id: dict[str, dict] = {}
     parent_map: dict[str, str] = {}
 
     for s in spans:
         sid = s.get("span_id") or s.get("id", "")
-        by_id[sid] = s
         pid = s.get("parent_span_id")
         if pid:
             parent_map[sid] = pid
 
+    depths: dict[str, int] = {}
+
     def depth(sid: str) -> int:
-        d = 0
+        # Walk up to a span already known, then fill in the way back: a deep chain costs once.
+        path: list[str] = []
+        on_path: set[str] = set()
         current = sid
-        visited: set[str] = set()
-        while current in parent_map and current not in visited:
-            visited.add(current)
+        while current in parent_map and current not in depths and current not in on_path:
+            path.append(current)
+            on_path.add(current)
             current = parent_map[current]
+        if current in on_path:  # a loop: each span in it is as deep as the loop is long
+            loop = path[path.index(current):]
+            del path[-len(loop):]
+            depths.update(dict.fromkeys(loop, len(loop)))
+        d = depths.get(current, 0)
+        for span_id in reversed(path):
             d += 1
-        return d
+            depths[span_id] = d
+        return depths.get(sid, 0)
 
     deepest_svc: str | None = None
     max_depth = -1
@@ -130,24 +147,22 @@ async def _spans_of(traces: list[TraceSummary]) -> list[list[dict]]:
     return list(await asyncio.gather(*(one(t.trace_id) for t in traces)))
 
 
-async def _recent_traces(query: TraceQuery) -> list[TraceSummary]:
-    """``query``'s traces; without a start, the newest ones from the last hour, day or week.
+async def _recent(find: Callable[[str, Query_], Awaitable[list]], query: Query_) -> list:
+    """What ``find`` answers for ``query``; without a start, from the last hour, day or week.
 
-    The store looks at the last hour by default, which left the Traces page
-    empty after an hour without traffic. Widening only when too few came
-    back keeps a busy install's query to the last hour.
+    The store looks at the last hour by default, which would leave the service page's
+    list empty after an hour without traffic. Widening only when too few came back
+    keeps a busy install's query to the last hour.
     """
     if query.start is not None:
-        return await telemetry_store.find_traces(get_tenant_id(), query)
+        return await find(get_tenant_id(), query)
     end = datetime.now(timezone.utc)
-    traces: list[TraceSummary] = []
+    found: list = []
     for lookback in RECENT_LOOKBACKS:
-        traces = await telemetry_store.find_traces(
-            get_tenant_id(), query.model_copy(update={"start": end - lookback, "end": end}),
-        )
-        if len(traces) >= query.limit:
+        found = await find(get_tenant_id(), query.model_copy(update={"start": end - lookback, "end": end}))
+        if len(found) >= query.limit:
             break
-    return traces
+    return found
 
 
 def _since(since: str | None) -> datetime | None:
@@ -165,21 +180,42 @@ def _since(since: str | None) -> datetime | None:
         raise HTTPException(status_code=422, detail="since is out of range") from None
 
 
+async def _lookup_range(time_range: TimeRange | None = Depends(optional_range)) -> TimeRange | None:
+    """The range asked for, if the store can look it up: raw spans are kept 7 days."""
+    if time_range is not None and time_range.end - time_range.start > MAX_LOOKUP_RANGE:
+        raise HTTPException(status_code=422, detail="Traces can be listed over at most 7 days.")
+    return time_range
+
+
+async def _spans(query: SpanQuery, time_range: TimeRange | None) -> list[dict]:
+    if time_range is not None:
+        query = query.model_copy(update={"start": time_range.start, "end": time_range.end})
+    return [span_as_dict(s) for s in await _recent(telemetry_store.find_spans, query)]
+
+
 @router.get("", response_model=TraceListResponse)
 async def list_traces(
     service_name: str | None = Query(None),
     since: str | None = Query(None),
     min_duration_ms: float | None = Query(None, ge=0),
     limit: int = Query(50, ge=1, le=500),
+    time_range: TimeRange | None = Depends(_lookup_range),
 ):
-    """List recent traces, newest first, with optional filters.
+    """List traces, newest first, with optional filters.
+
+    Over ``from`` and ``to`` when given, exactly that range, at most 7 days; otherwise
+    the newest (see ``_recent``).
 
     Returns call_chain (ordered service list) and root_cause_service for error
     traces, computed from each returned trace's spans. At most 100 traces per
     call (the telemetry store's limit), whatever ``limit`` asks for.
     """
-    traces = await _recent_traces(TraceQuery(
-        service_name=service_name, start=_since(since),
+    if since is not None and time_range is not None:
+        raise HTTPException(status_code=422, detail="give either since or from and to, not both")
+    traces = await _recent(telemetry_store.find_traces, TraceQuery(
+        service_name=service_name,
+        start=time_range.start if time_range else _since(since),
+        end=time_range.end if time_range else None,
         min_duration_ms=min_duration_ms, limit=min(limit, MAX_TRACES),
     ))
     enriched = []
@@ -205,35 +241,30 @@ async def list_slow_traces(
     service_name: str | None = Query(None),
     min_duration_ms: float = Query(1000.0, ge=0),
     limit: int = Query(20, ge=1, le=100),
+    time_range: TimeRange | None = Depends(_lookup_range),
 ):
-    """Spans at or over the duration threshold, slowest first, from the slowest recent traces."""
-    traces = await _recent_traces(TraceQuery(
-        service_name=service_name, min_duration_ms=min_duration_ms, limit=limit,
-    ))
-    spans = [
-        span for trace_spans in await _spans_of(traces) for span in trace_spans
-        if span["duration_ms"] >= min_duration_ms
-        and (service_name is None or span["service_name"] == service_name)
-    ]
-    spans.sort(key=lambda s: s["duration_ms"], reverse=True)
-    return {"data": spans[:limit], "error": None}
+    """Spans at or over the duration threshold, slowest first.
+
+    Over ``from`` and ``to`` when given, otherwise the recent ones (see ``_recent``).
+    """
+    query = SpanQuery(
+        service_name=service_name, min_duration_ms=min_duration_ms, order=SpanOrder.SLOWEST, limit=limit,
+    )
+    return {"data": await _spans(query, time_range), "error": None}
 
 
 @router.get("/errors", response_model=TraceListResponse)
 async def list_error_traces(
     service_name: str | None = Query(None),
     limit: int = Query(20, ge=1, le=100),
+    time_range: TimeRange | None = Depends(_lookup_range),
 ):
-    """Error spans from recent failed traces, newest first."""
-    traces = await _recent_traces(TraceQuery(
-        service_name=service_name, errors_only=True, limit=limit,
-    ))
-    spans = [
-        span for trace_spans in await _spans_of(traces) for span in trace_spans
-        if span["is_error"] and (service_name is None or span["service_name"] == service_name)
-    ]
-    spans.sort(key=lambda s: s["end_time"], reverse=True)
-    return {"data": spans[:limit], "error": None}
+    """Error spans, newest first.
+
+    Over ``from`` and ``to`` when given, otherwise the newest (see ``_recent``).
+    """
+    query = SpanQuery(service_name=service_name, errors_only=True, order=SpanOrder.NEWEST, limit=limit)
+    return {"data": await _spans(query, time_range), "error": None}
 
 
 @router.get("/{trace_id}/spans/{span_id}", response_model=SpanDetailResponse)
