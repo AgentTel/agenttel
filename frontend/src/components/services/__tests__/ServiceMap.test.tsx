@@ -92,7 +92,10 @@ function stubWidth(width: number) {
   )
 }
 
-afterEach(() => vi.unstubAllGlobals())
+afterEach(() => {
+  vi.unstubAllGlobals()
+  vi.useRealTimers()
+})
 
 describe('ServiceMap', () => {
   it('draws each node as a button named with its status or kind', () => {
@@ -252,6 +255,7 @@ describe('ServiceMap', () => {
   })
 
   it('never calls a call declared unless the SDK declared it', () => {
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(2026, 9, 29, 14, 0) }) // '3 h ago' reads 'yesterday' once it crosses midnight
     const stale = edge('checkout', 'postgres', { seen: false, declared: false, last_seen: new Date(Date.now() - 3 * 3_600_000).toISOString() })
     expect(edgeText(stale)[1]).toBe('Not seen in the last 10 min')
     expect(edgeText(stale)[2]).toMatch(/^Last seen 3 h ago · \d\d:\d\d$/)
