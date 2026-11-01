@@ -425,6 +425,8 @@ export const api = {
 
   // Notification Channels
   listChannels: () => request<NotificationChannel[]>('/notifications/channels'),
+  /** email_available: the server's own mail can be used here. False doesn't stop a channel with its own smtp_host. */
+  getNotificationCapabilities: () => request<{ email_available: boolean }>('/notifications/capabilities'),
   /** `config` values are JSON: text, numbers, flags, lists, and a headers map of names to values. */
   createChannel: (body: { channel_type: string; enabled: boolean; config: Record<string, unknown> }) =>
     request<NotificationChannel>('/notifications/channels', { method: 'POST', body: JSON.stringify(body) }),

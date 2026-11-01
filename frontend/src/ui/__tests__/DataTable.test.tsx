@@ -218,6 +218,19 @@ describe('DataTable', () => {
       expect(within(first).queryByText('Service')).toBeNull()
     })
 
+    it('gives a full-row cell (a row\'s actions) a line of its own, without a label', () => {
+      stubWidth(400)
+      const columns: ColumnDef<Svc, any>[] = [
+        ...COLUMNS,
+        { id: 'actions', header: 'Actions', meta: { align: 'right', fullRow: true }, cell: () => <button type="button">Send test</button> },
+      ]
+      renderTable({ columns })
+      const first = screen.getAllByRole('listitem')[0]!
+      const cell = within(first).getByRole('button', { name: 'Send test' }).parentElement!
+      expect(cell).toHaveClass('col-span-full', 'justify-end')
+      expect(within(first).queryByText('Actions')).toBeNull()
+    })
+
     it('cards open on click and on Enter, and j/k move between them', async () => {
       stubWidth(400)
       const user = userEvent.setup()

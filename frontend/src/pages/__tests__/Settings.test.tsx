@@ -158,7 +158,7 @@ describe('Settings: sections', () => {
   it('Notifications: the channels', async () => {
     renderAt('/settings/notifications');
     expect(title()).toHaveTextContent('Notifications');
-    expect(await screen.findByRole('heading', { name: /notification channels/i })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Add a channel' })).toBeInTheDocument();
   });
 
   it('Audit log: the log, under Activity', async () => {
