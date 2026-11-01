@@ -271,13 +271,13 @@ class BaseAgent(ABC):
 
     async def stamp_decided(self, action: AgentAction, key: str, value: object = None) -> None:
         """Stamp a decided action's cadence (``key`` from cadence_key): the time, or ``value``.
-        The action keeps the key: a "would have" whose row can't be written gives it back
-        (take_back_stamps), so that the stamp doesn't hold back a row that never was."""
+        The action keeps the key: one that failed, or a "would have" whose row can't be written,
+        gives it back (take_back_stamps), so that the stamp doesn't hold back what never happened."""
         await self.memory.set(key, value if value is not None else datetime.now(timezone.utc).isoformat())  # type: ignore[attr-defined]
         action.stamps.append(key)
 
     async def take_back_stamps(self, action: AgentAction) -> None:
-        """The stamps of a decided action that has no row (see stamp_decided)."""
+        """The stamps of a decided action that failed or has no row (see stamp_decided)."""
         for key in action.stamps:
             await self.memory.set(key, None)  # type: ignore[attr-defined]
 
@@ -554,12 +554,28 @@ class BaseAgent(ABC):
 
             try:
                 result = await self.act(action)
+            except Exception:
+                logger.warning(
+                    "Agent %s action '%s' failed, skipping",
+                    self.id, action.action_type, exc_info=True,
+                )
+                self._emit_log("warn", f"Action {action.action_type} failed", action_type="act")
+                if action.status != "pending_approval":  # past that, its request is saved: another would be a second
+                    with contextlib.suppress(Exception):
+                        await self.take_back_stamps(action)
+                continue
+
+            try:
                 if result.status == RECORDED_ONLY_STATUS:  # act() recorded it only: nothing happened
                     await self.action_handled(result)
                     continue
                 self._append_action(result)
                 executed.append(result)
                 self._emit_log("info", f"Executed: {action.action_type}", action_type="act")
+                if result.status == "failed":  # nothing happened, so it's decided again next cycle
+                    with contextlib.suppress(Exception):
+                        await self.take_back_stamps(action)
+                    continue
                 await self.action_handled(result)
             except Exception:
                 logger.warning(
@@ -591,7 +607,7 @@ class BaseAgent(ABC):
 
     async def action_handled(self, action: AgentAction) -> None:
         """A decided action has its row: it ran, it's waiting for approval, or it's only
-        recorded. Not called in a dry run, or when something stopped it before its row.
+        recorded. Not called in a dry run, when it failed, or when something stopped it before its row.
 
         Where a stamp goes when a lost row couldn't be made up for: one stamped earlier, in
         observe() or decide(), is gone with the row if the cycle stops in between, and a dry run

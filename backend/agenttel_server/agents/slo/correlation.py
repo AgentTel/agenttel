@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 
+from agenttel_server.platform.slo.windows import burn_or_none
+
 
 def correlate_incidents_with_budgets(
     incidents: list[dict], budgets: list[dict]
@@ -23,8 +25,8 @@ def correlate_incidents_with_budgets(
         matching_budgets = budgets_by_service.get(svc, [])
 
         for b in matching_budgets:
-            burn_rate = float(b.get("burn_rate", 0))
-            if burn_rate <= 1.0:
+            burn_rate = burn_or_none(b.get("burn_rate"))
+            if burn_rate is None or burn_rate <= 1.0:  # None: no requests in the last hour
                 continue
 
             budget_remaining = float(b.get("budget_remaining", 1.0))

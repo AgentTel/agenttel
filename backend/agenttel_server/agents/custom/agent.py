@@ -427,9 +427,12 @@ class CustomAgent(BaseAgent):
         return actions
 
     async def take_back_stamps(self, action: AgentAction) -> None:
-        """A rule's cooldown lives on the agent, not in its memory."""
+        """A rule's cooldown lives on the agent, not in its memory, and an alert that never
+        happened isn't one of its fires (only a real one is counted, under the real key)."""
         for key in action.stamps:
             self._last_fired.pop(key, None)
+            if self._fire_counts.get(key, 0) > 0:
+                self._fire_counts[key] -= 1
 
     # ------------------------------------------------------------------
     # act: route through PolicyEngine, execute, audit, notify

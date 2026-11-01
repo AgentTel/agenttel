@@ -32,6 +32,18 @@ class CorrectionWindowRepository:
         )
         await db.commit()
 
+    async def create_if_free(self, tx: Any, tenant_id: str, window: CorrectionWindow) -> bool:
+        """In the caller's transaction: hold the SLO's lock until it ends, so a second request
+        sees this window saved before it checks for an overlap. A constraint can't do this,
+        since rows saved before this check may already overlap."""
+        await tx.execute(
+            "SELECT pg_advisory_xact_lock(hashtextextended(?, 0))", (f"correction_windows/{tenant_id}/{window.slo_id}",),
+        )
+        if await self.overlaps(tx, tenant_id, window.slo_id, window.start, window.end):
+            return False
+        await self.create(tx, tenant_id, window)
+        return True
+
     async def list(
         self, db: Any, tenant_id: str, slo_id: str, ending_after: datetime | None = None,
     ) -> list[CorrectionWindow]:
