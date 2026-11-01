@@ -13,7 +13,9 @@ The Error Budget agent, its insights and the forecast and what-if endpoints all
 read service budgets through here, so they agree. SLOs with no data are left
 out: a service whose SLOs saw no requests has no budget, not a full one. So are
 budgets still warming up (under 24 h of history, #199): they swing too much to
-set a zone, a warning or a freeze.
+set a zone, a warning or a freeze. So are a p99 from before the last hour and a low
+budget spent by too few requests (SloBudget.drives_zones): old news and one failure
+aren't a reason to stop deploys.
 """
 
 from __future__ import annotations
@@ -36,11 +38,12 @@ class ServiceBudget:
     slo_count: int
     min_budget_remaining: float
     avg_budget_remaining: float
-    max_burn_rate: float
-    avg_burn_rate: float
+    # Over the SLOs with requests in the last hour; None when none had any: no rate, not zero.
+    max_burn_rate: float | None
+    avg_burn_rate: float | None
     # The SLO with the least budget left: it sets the zone and the forecast.
     tightest_slo_id: str
-    tightest_burn_rate: float
+    tightest_burn_rate: float | None
     window_days: int
     target: float
     # The latest covered_from of its SLOs: the shortest history any of them has.
@@ -50,25 +53,26 @@ class ServiceBudget:
 def summarize(
     slos: Iterable[SloDefinition], budgets: Mapping[str, SloBudget],
 ) -> dict[str, ServiceBudget]:
-    """Per-service budgets from SLO budgets; SLOs without data, or warming up, don't count."""
+    """Per-service budgets from SLO budgets, from those that can drive a zone."""
     by_service: dict[str, list[tuple[SloDefinition, SloBudget]]] = {}
     for slo in slos:
         budget = budgets.get(slo.id)
-        if budget is not None and budget.has_data and not budget.warming_up:
+        if budget is not None and budget.drives_zones:
             by_service.setdefault(slo.service_name, []).append((slo, budget))
 
     result: dict[str, ServiceBudget] = {}
     for service, pairs in by_service.items():
         tightest_slo, tightest = min(pairs, key=lambda p: p[1].budget_remaining)
+        burns = [b.burn_rate for _, b in pairs if b.burn_rate is not None]
         result[service] = ServiceBudget(
             service=service,
             slo_count=len(pairs),
             min_budget_remaining=round(tightest.budget_remaining, 4),
             avg_budget_remaining=round(sum(b.budget_remaining for _, b in pairs) / len(pairs), 4),
-            max_burn_rate=round(max(b.burn_rate for _, b in pairs), 4),
-            avg_burn_rate=round(sum(b.burn_rate for _, b in pairs) / len(pairs), 4),
+            max_burn_rate=round(max(burns), 4) if burns else None,
+            avg_burn_rate=round(sum(burns) / len(burns), 4) if burns else None,
             tightest_slo_id=tightest_slo.id,
-            tightest_burn_rate=round(tightest.burn_rate, 4),
+            tightest_burn_rate=round(tightest.burn_rate, 4) if tightest.burn_rate is not None else None,
             window_days=tightest_slo.window_days,
             target=tightest_slo.target,
             covered_from=max((b.covered_from for _, b in pairs if b.covered_from), default=None),

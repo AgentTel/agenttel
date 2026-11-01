@@ -20,7 +20,7 @@ from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
 from agenttel_server.middleware.read_only_demo import hide_channel_config, hide_delivery_note
-from agenttel_server.models.notification import NotificationChannel
+from agenttel_server.models.notification import NotificationChannel, NotificationRecord
 from agenttel_server.models.pagination import (
     MAX_OFFSET,
     PaginatedResponse,
@@ -34,6 +34,7 @@ from agenttel_server.platform.channel_secrets import (
     apply_config_edit,
     changed_config_keys,
     check_config_size,
+    hide_recipients,
     mask_config,
     new_config,
 )
@@ -77,16 +78,26 @@ class UpdateChannelBody(BaseModel):
     config: dict | None = None
 
 
-def channel_view(channel: NotificationChannel) -> dict:
+def channel_view(channel: NotificationChannel, user: UserResponse) -> dict:
     """A channel as the API returns it: secrets masked, never the stored values.
 
-    A read-only demo shows no config at all (hide_channel_config).
+    Only an admin sees who an email goes to. A read-only demo shows no config at all (hide_channel_config).
     """
     data = channel.model_dump(exclude={"config"})
     masked = mask_config(channel.config, channel.channel_type)
+    if user.role != Role.ADMIN:
+        masked = hide_recipients(masked)
     data["config_display"] = masked
     data["config"] = masked  # deprecated alias: older clients read config
     return hide_channel_config(data)
+
+
+def _record_view(record: NotificationRecord, user: UserResponse) -> dict:
+    """A delivery record as the API returns it: a digest names one person as its recipient, which only an admin sees."""
+    data = hide_delivery_note(record.model_dump())
+    if user.role != Role.ADMIN and "@" in record.recipient:
+        data["recipient"] = "…"
+    return data
 
 
 def channel_config_error(exc: ChannelConfigError) -> JSONResponse:
@@ -175,6 +186,7 @@ async def list_channels(
     channel_type: str | None = Query(None, pattern=_NO_NUL),
     enabled: bool | None = None,
     pagination: PaginationParams = Depends(),
+    user: UserResponse = Depends(get_current_user),
 ) -> dict:
     total = await storage.count_channels(channel_type=channel_type, enabled=enabled)
     channels = await storage.list_channels(
@@ -186,7 +198,7 @@ async def list_channels(
         sort_order=pagination.sort_order,
     )
     return PaginatedResponse(
-        data=[channel_view(ch) for ch in channels],
+        data=[channel_view(ch, user) for ch in channels],
         meta=PaginationMeta(
             total=total,
             limit=pagination.limit,
@@ -217,7 +229,7 @@ async def create_channel(body: CreateChannelBody, user: UserResponse = Depends(c
     await audit_channel_action(
         user, action_type="add_notification_channel", channel_id=channel.id, channel_type=channel.channel_type,
     )
-    return {"data": channel_view(channel)}
+    return {"data": channel_view(channel, user)}
 
 
 @router.get(
@@ -226,8 +238,8 @@ async def create_channel(body: CreateChannelBody, user: UserResponse = Depends(c
     summary="Get a notification channel",
     description="One channel, with secrets masked in config_display.",
 )
-async def get_channel(channel_id: str) -> dict:
-    return {"data": channel_view(await _stored_channel(channel_id))}
+async def get_channel(channel_id: str, user: UserResponse = Depends(get_current_user)) -> dict:
+    return {"data": channel_view(await _stored_channel(channel_id), user)}
 
 
 @router.patch(
@@ -277,7 +289,7 @@ async def update_channel(
             user, action_type="change_notification_channel", channel_id=channel_id,
             channel_type=channel.channel_type, changed=changed,
         )
-    return {"data": channel_view(channel)}
+    return {"data": channel_view(channel, user)}
 
 
 @router.delete(
@@ -371,6 +383,7 @@ async def list_notifications(
     channel_type: str | None = Query(None, pattern=_NO_NUL),
     status: str | None = Query(None, pattern=_NO_NUL),
     pagination: PaginationParams = Depends(),
+    user: UserResponse = Depends(get_current_user),
 ) -> dict:
     total = await storage.count_notifications(
         channel_type=channel_type, status=status,
@@ -384,7 +397,7 @@ async def list_notifications(
         sort_order=pagination.sort_order,
     )
     return PaginatedResponse(
-        data=[hide_delivery_note(r.model_dump()) for r in records],
+        data=[_record_view(r, user) for r in records],
         meta=PaginationMeta(
             total=total,
             limit=pagination.limit,

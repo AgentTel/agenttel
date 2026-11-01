@@ -15,3 +15,10 @@ def register(ctx: PluginContext) -> None:
     )
 
     ctx.add_agent(lambda runtime: SloAgent(runtime=runtime))
+    ctx.add_viewer_tools("slo-agent", [
+        "get_budget_status",
+        "list_slo_proposals",
+        "get_burn_rate_history",
+        "get_slo_compliance",
+        "forecast_slo_breach",
+    ])

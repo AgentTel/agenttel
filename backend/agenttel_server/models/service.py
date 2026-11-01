@@ -97,7 +97,7 @@ class Service(BaseModel):
 
 
 # A service's status: the worst of its SLOs' (platform/slo/status.py), or no_slo.
-SERVICE_STATUSES = ("breached", "at_risk", "healthy", "warming_up", "no_data", "no_slo")
+SERVICE_STATUSES = ("breached", "at_risk", "stale", "healthy", "warming_up", "no_data", "no_slo")
 
 
 class HealthComponent(BaseModel):
@@ -151,4 +151,4 @@ class ServiceStatusHistory(BaseModel):
     from_: datetime = Field(alias="from")
     to: datetime
     segments: list[StatusSlice]
-    summary: dict[str, float]  # "<status>_pct" for every status in SERVICE_STATUSES
+    summary: dict[str, float]  # "<status>_pct" for every status in SERVICE_STATUSES but stale

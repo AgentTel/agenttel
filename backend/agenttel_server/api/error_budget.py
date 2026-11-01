@@ -131,8 +131,15 @@ async def what_if_scenario(body: WhatIfRequest) -> dict:
         agent._classify_zone(sb.min_budget_remaining, service=body.service)
         if agent else default_zone(sb.min_budget_remaining)
     )
-    current_error_rate = round((1.0 - sb.target) * sb.tightest_burn_rate, 6)
+    # No requests in the last hour: no current rate, so what-if needs one assumed.
+    current_error_rate = (
+        round((1.0 - sb.target) * sb.tightest_burn_rate, 6) if sb.tightest_burn_rate is not None else None
+    )
     assumed = current_error_rate if body.assumed_error_rate is None else body.assumed_error_rate
+    if assumed is None:
+        raise HTTPException(
+            422, f"{body.service} had no requests in the last hour, so there's no current error rate: give assumed_error_rate",
+        )
     result = compute_what_if_scenario(
         current_budget_remaining=sb.min_budget_remaining,
         current_burn_rate=sb.tightest_burn_rate,

@@ -1,0 +1,29 @@
+"""A setting the docs and error messages tell an operator to set has to reach the container."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import pytest
+import yaml
+
+COMPOSE = Path(__file__).resolve().parents[2] / "docker-compose.yml"
+
+
+@pytest.fixture
+def backend() -> dict:
+    return yaml.safe_load(COMPOSE.read_text())["services"]["backend"]
+
+
+@pytest.mark.parametrize("setting", [
+    "MCP_ALLOWED_PRIVATE_DESTINATIONS",
+    "MCP_SERVERS_CONFIG_PATH",
+    "NOTIFY_ALLOWED_PRIVATE_DESTINATIONS",
+])
+def test_the_backend_is_passed(backend, setting):
+    assert f"{setting}=${{{setting}:-}}" in backend["environment"]
+
+
+def test_the_config_file_is_mounted_where_the_setting_says(backend):
+    mounts = [v for v in backend["volumes"] if isinstance(v, str) and "MCP_SERVERS_CONFIG_PATH" in v]
+    assert mounts == ["${MCP_SERVERS_CONFIG_PATH:-/dev/null}:${MCP_SERVERS_CONFIG_PATH:-/etc/agenttel/no_mcp_servers.json}:ro"]

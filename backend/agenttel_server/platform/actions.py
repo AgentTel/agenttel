@@ -11,6 +11,11 @@
 
 Agents own their actions: each one registers a handler per action type with
 ``register_action_handler``. The gate itself knows no agent.
+
+An action that raises says a fixed sentence: the exception's text can hold a connection string
+or the schema's names, so it stays in the log. A tool turns a failed action into an error with
+``action_message``, so ``executed: true`` always means it worked. An action a person asked for
+through a tool (``context.person``) is recorded as theirs.
 """
 
 from __future__ import annotations
@@ -23,7 +28,11 @@ from uuid import uuid4
 from pydantic import BaseModel, Field
 
 from agenttel_server.models.agent import AgentAction
-from agenttel_server.models.capabilities import ToolCallContext
+from agenttel_server.models.capabilities import (
+    ACTION_FAILED_MESSAGE,
+    ToolCallContext,
+    ToolFailedError,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -33,7 +42,7 @@ ActionHandler = Callable[[dict, ToolCallContext, str], Awaitable[dict]]
 _HANDLERS: dict[str, ActionHandler] = {}
 
 
-class PolicyUnreadableError(RuntimeError):
+class PolicyUnreadableError(ToolFailedError):
     """The agent's saved policy couldn't be read. It may be record-only, where nobody is asked and
     nothing runs, so the gate neither asks nor runs: the tool call fails and its answer says why."""
 
@@ -153,7 +162,9 @@ async def execute_or_propose(
         )
 
     if decision == PolicyDecision.RECORD_ONLY.value:
-        await record_action_only(action_id, action_type, agent_id, params, description, service)
+        await record_action_only(
+            action_id, action_type, agent_id, params, description, service, person=context.person or None,
+        )
         return {
             "executed": False,
             "recorded_only": True,
@@ -191,7 +202,7 @@ async def execute_or_propose(
             action_id=action_id,
             action_type=action_type,
             description=description,
-            reasoning=f"{agent_id} proposes: {description}",
+            reasoning=f"{context.person} asked for this: {description}" if context.person else f"{agent_id} proposes: {description}",
             risk_level=risk_level,
             params={**params, "service": service} if service else params,
         )
@@ -203,21 +214,27 @@ async def execute_or_propose(
         }
 
 
-def gate_message(result: dict, asking: str) -> str:
-    """What a tool says about an execute_or_propose result: the action's own message when
-    it ran, the record-only one when it was only recorded, else ``asking``."""
-    if result.get("executed"):
-        return str(result.get("result", {}).get("message", ""))
-    if result.get("recorded_only"):
-        return str(result.get("message", ""))
-    return asking
+def action_message(outcome: dict, awaiting_approval: str) -> str:
+    """What a tool says about ``execute_or_propose``'s outcome: the action's own message when it
+    ran, the record-only one when it was only recorded, else ``awaiting_approval``.
+    ``ToolFailedError`` when the action ran and failed."""
+    if outcome.get("recorded_only"):
+        return str(outcome.get("message", ""))
+    if not outcome.get("executed"):
+        return awaiting_approval
+    result = outcome.get("result", {})
+    if not result.get("success", False):
+        raise ToolFailedError(result.get("message") or ACTION_FAILED_MESSAGE)
+    return result.get("message", "")
 
 
 async def record_action_only(
     action_id: str, action_type: str, agent_id: str, params: dict, description: str, service: str,
+    *,
+    person: str | None = None,
 ) -> None:
     """The one audit row of an action the agent only recorded: the params a real run
-    records, outcome skipped."""
+    records, outcome skipped. ``person`` when a person asked for it: the row is theirs, about the agent."""
     from agenttel_server.models.agent import RECORDED_ONLY_STATUS
     from agenttel_server.platform.audit import audit_logger
     from agenttel_server.platform.policy import RECORDED_ONLY_RESULT
@@ -229,6 +246,7 @@ async def record_action_only(
         input_data=params,
         output_data={"action_id": action_id, "result": RECORDED_ONLY_RESULT},
         status=RECORDED_ONLY_STATUS,
+        person=person,
         service=service or None,
     )
 
@@ -296,7 +314,7 @@ async def _execute_action(
         result["details"] = exec_result.get("details", {})
     except Exception as exc:
         result["success"] = False
-        result["message"] = f"Action failed: {exc}"
+        result["message"] = ACTION_FAILED_MESSAGE
         logger.warning("Action execution failed: %s", exc, exc_info=True)
 
     # Audit log
@@ -308,6 +326,7 @@ async def _execute_action(
             input_data=params,
             output_data=result,
             status="executed" if result["success"] else "failed",
+            person=context.person or None,
         )
     except Exception:
         logger.debug("Audit logging failed", exc_info=True)
