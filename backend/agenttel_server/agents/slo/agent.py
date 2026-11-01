@@ -74,7 +74,7 @@ from agenttel_server.models.telemetry_store import OperationKey
 from agenttel_server.platform.actions import has_action_handler
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.service_summary import record_service_statuses
-from agenttel_server.platform.slo.measure import measure_slos
+from agenttel_server.platform.slo.measure import ALERT_WINDOWS, measure_slos
 from agenttel_server.platform.slo.proposals import data_hours, history_start, met_pct, proposal_risk
 from agenttel_server.platform.slo.reads import baseline_histories
 from agenttel_server.platform.slo.windows import burn_or_none
@@ -88,6 +88,8 @@ logger = logging.getLogger(__name__)
 
 # How long budgets wait through a telemetry store outage before they read as stale.
 STORE_OUTAGE_GRACE = timedelta(minutes=5)
+# The alert table's severities, most severe first (two rows can share one).
+_SEVERITIES = list(dict.fromkeys(row.severity for row in ALERT_WINDOWS))
 
 
 def _target_for_baseline(slo_type: str, baseline: float) -> float:
@@ -820,6 +822,25 @@ class SloAgent(BaseAgent):
         if len(kept) != len(alerts):
             await self.memory.set("active_alerts", kept)
 
+    def _alert_held_back(self, slo_id: str, alert: dict) -> bool:
+        """Whether this SLO's alert of the same or a higher severity fired within the alert's
+        own long window. A higher severity is never held back by a lower one. What's held back
+        is still in the SLO's firing rows and status word, but sends nothing: a slow burn of its
+        own right after a page raises no ticket for up to its row's long window."""
+        severity = alert["severity"]
+        at_or_above = _SEVERITIES[: _SEVERITIES.index(severity) + 1] if severity in _SEVERITIES else [severity]
+        for fired in at_or_above:
+            last_fired = self.cadence_stamp(f"alert_fired_{slo_id}_{fired}")
+            if not last_fired:
+                continue
+            try:
+                last_time = datetime.fromisoformat(str(last_fired))
+                if (datetime.now(timezone.utc) - last_time).total_seconds() < alert["long_window_hours"] * 3600:
+                    return True
+            except (ValueError, TypeError):
+                pass
+        return False
+
     async def _decide_burn_rate_alerts(
         self,
         budgets: list[object],
@@ -828,10 +849,11 @@ class SloAgent(BaseAgent):
 
         An alert fires when both its long and short window burn at or above
         the threshold (Google SRE workbook, ch. 5) on enough failed requests; the
-        most severe one per SLO is raised, at most once per long window. A budget warming
+        most severe one per SLO is raised, unless it's held back (``_alert_held_back``),
+        so that an outage's windows clearing one by one don't each page. A budget warming
         up can alert: observe() only has alerts its rows let fire, the same rows the API's
-        firing flags show. Each service gets one action a run, so one outage is one page:
-        the worst SLO's, listing every SLO in ``params["slos"]``.
+        firing flags show. Each service gets one action a run: the worst SLO's, listing
+        every SLO in ``params["slos"]``.
         """
         by_service: dict[str, list[dict[str, object]]] = {}
         stamps: dict[str, list[str]] = {}
@@ -844,16 +866,9 @@ class SloAgent(BaseAgent):
             burn_rate = burn_or_none(budget.get("burn_rate"))
 
             alert = triggered[0]  # Highest severity
-            stamp = f"alert_fired_{slo_id}_{alert['severity']}"
-            dedup_key = self.cadence_key(stamp)
-            last_fired = self.cadence_stamp(stamp)
-            if last_fired:
-                try:
-                    last_time = datetime.fromisoformat(str(last_fired))
-                    if (datetime.now(timezone.utc) - last_time).total_seconds() < alert["long_window_hours"] * 3600:
-                        continue
-                except (ValueError, TypeError):
-                    pass
+            if self._alert_held_back(slo_id, alert):
+                continue
+            dedup_key = self.cadence_key(f"alert_fired_{slo_id}_{alert['severity']}")
 
             description = (
                 f"SLO {budget.get('slo_name', slo_id)} burning budget at "
