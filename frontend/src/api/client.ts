@@ -621,16 +621,6 @@ export const api = {
   testNotificationChannelV2: (id: string) =>
     request<NotificationChannelTestResult>(`/notification-channels/${id}/test`, { method: 'POST' }),
 
-  // ─── v2: Notification Routing ───
-  listNotificationRoutingRules: () =>
-    request<NotificationRoutingRule[]>('/notification-routing'),
-  createNotificationRoutingRule: (body: CreateNotificationRoutingBody) =>
-    request<NotificationRoutingRule>('/notification-routing', { method: 'POST', body: JSON.stringify(body) }),
-  updateNotificationRoutingRule: (id: string, body: Partial<CreateNotificationRoutingBody>) =>
-    request<NotificationRoutingRule>(`/notification-routing/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-  deleteNotificationRoutingRule: (id: string) =>
-    request<{ deleted: string }>(`/notification-routing/${id}`, { method: 'DELETE' }),
-
   // ─── v2: Notification History ───
   listNotificationHistory: (params?: { channel_type?: string; status?: string; limit?: number }) => {
     const sp = new URLSearchParams()
@@ -2451,26 +2441,6 @@ export interface CreateNotificationChannelBody {
   channel_type: string
   enabled: boolean
   config: Record<string, string>
-}
-
-export interface NotificationRoutingRule {
-  id: string
-  name: string
-  event_type: string
-  severity_filter: string[]
-  service_filter: string[]
-  channel_ids: string[]
-  enabled: boolean
-  created_at: string
-}
-
-export interface CreateNotificationRoutingBody {
-  name: string
-  event_type: string
-  severity_filter: string[]
-  service_filter: string[]
-  channel_ids: string[]
-  enabled: boolean
 }
 
 export interface NotificationHistoryRecord {
