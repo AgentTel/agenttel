@@ -57,7 +57,7 @@ import {
 const BURN_LINES = [1, 6, 14.4]
 
 /** Why "Under 300 ms" isn't exact (M3d). */
-const PRECISION = 'Measured to within about 2% of the threshold, because latency is stored in histogram buckets.'
+const PRECISION = 'Requests within about 2% of the threshold can count as under it, because latency is stored in histogram buckets, so the slow count can run a little low.'
 
 const DOT: Record<SloStatusCode, string> = {
   healthy: 'bg-ok',

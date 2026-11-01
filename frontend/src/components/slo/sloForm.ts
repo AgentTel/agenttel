@@ -68,7 +68,7 @@ export function availabilityHint(rules: SloRules | undefined): string | undefine
 
 export function thresholdHint(rules: SloRules | undefined): string {
   const from = rules ? `, from ${rules.latency_threshold_min_ms}` : ''
-  return `A request slower than this counts against the budget. In milliseconds${from}. Measured to within about 2%.`
+  return `A request slower than this counts against the budget. In milliseconds${from}. Requests within about 2% of it can count as under.`
 }
 
 export function objectiveHint(rules: SloRules | undefined): string {

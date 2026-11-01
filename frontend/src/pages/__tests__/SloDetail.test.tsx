@@ -453,7 +453,7 @@ describe('SLO page', () => {
       expect(screen.getByRole('heading', { level: 1, name: 'POST /checkout latency' })).toBeInTheDocument()
       expect(screen.getByText('99% of requests under 300 ms · 30-day rolling · created by the SLO agent')).toBeInTheDocument()
       const answer = screen.getByRole('region', { name: 'Answer' })
-      expect(within(answer).getByText(/^Under 300 ms, 30-day window/)).toHaveAttribute('title', expect.stringContaining('within about 2%'))
+      expect(within(answer).getByText(/^Under 300 ms, 30-day window/)).toHaveAttribute('title', 'Requests within about 2% of the threshold can count as under it, because latency is stored in histogram buckets, so the slow count can run a little low.')
       expect(within(answer).getByText('99.62%')).toBeInTheDocument()
       expect(within(answer).getByText('vs 99%')).toBeInTheDocument()
       expect(within(answer).getByText('Within objective')).toHaveClass('text-ok-text')
@@ -560,7 +560,7 @@ describe('SLO page', () => {
       const objective = within(dialog).getByLabelText('Objective')
       expect(objective).toHaveValue('99')
       expect(within(dialog).getByRole('button', { name: 'Save target' })).toBeDisabled()
-      expect(within(dialog).getByText(/In milliseconds, from 0\.001\. Measured to within about 2%\./)).toBeInTheDocument()
+      expect(within(dialog).getByText(/In milliseconds, from 0\.001\. Requests within about 2% of it can count as under\./)).toBeInTheDocument()
       expect(within(dialog).getByText(/Between 90% and 99\.9%\./)).toBeInTheDocument()
 
       await userEvent.clear(objective)

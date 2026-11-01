@@ -93,7 +93,7 @@ describe('parseThreshold', () => {
 describe('hints', () => {
   it('are built from the rules', () => {
     expect(availabilityHint(rules)).toBe('Between 90% and 99.999%.')
-    expect(thresholdHint(rules)).toBe('A request slower than this counts against the budget. In milliseconds, from 0.001. Measured to within about 2%.')
+    expect(thresholdHint(rules)).toBe('A request slower than this counts against the budget. In milliseconds, from 0.001. Requests within about 2% of it can count as under.')
     expect(objectiveHint(rules)).toBe('The share of requests that should be under the threshold. Between 90% and 99.9%.')
     expect(thresholdHint({ ...rules, latency_threshold_min_ms: 0.5 })).toContain('from 0.5.')
     expect(objectiveHint({ ...rules, latency_objective: { min: 0.95, max: 0.99, default: 0.99 } })).toContain('Between 95% and 99%.')
