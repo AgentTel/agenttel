@@ -26,6 +26,7 @@ from agenttel_server.auth.storage import auth_storage
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
 from agenttel_server.main import include_mcp_routes
+from agenttel_server.models.agent import AgentConfig
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE, ToolCallContext
 from agenttel_server.platform import actions
 from agenttel_server.platform.context import set_tenant_id
@@ -58,11 +59,13 @@ async def mcp(monkeypatch):
 
 
 async def _operator() -> tuple[str, str, dict[str, str]]:
+    """A new operator in a new tenant whose agent runs a freeze without asking: what happens when it runs."""
     name = f"u{uuid.uuid4().hex[:10]}"
     tenant = f"t-{uuid.uuid4().hex[:8]}"
     user = await auth_storage.create_user(UserCreate(
         username=name, password="a-test-password-1", email=f"{name}@test.local", role=Role.OPERATOR, tenant_id=tenant,
     ))
+    await storage.save_agent_settings(tenant, "error-budget-agent", AgentConfig(policy="auto-approve"), "test")
     token = JWTManager(settings.jwt_secret_key).create_access_token(user.id, name, Role.OPERATOR.value, tenant)
     return name, tenant, {"Authorization": f"Bearer {token}"}
 
@@ -76,7 +79,7 @@ def raising(monkeypatch):
     async def handler(_params: dict, _context: ToolCallContext, _service: str) -> dict:
         raise RuntimeError(f"could not reach {SECRET}")
 
-    monkeypatch.setitem(actions._HANDLERS, "enforce_deploy_freeze", handler)
+    monkeypatch.setitem(actions._HANDLERS, "enforce_deployment_freeze", handler)
 
 
 async def test_a_handler_that_raises_is_an_error_with_a_fixed_sentence(mcp, freeze_tools, raising, caplog):
@@ -100,7 +103,7 @@ async def test_the_audit_row_of_a_failed_action_holds_the_fixed_sentence(mcp, fr
     await mcp.post("/mcp", json=_call(FREEZE, service="pay", reason="r"), headers=operator)
 
     set_tenant_id(tenant)
-    [row] = [e for e in await storage.list_audit_entries(limit=5) if e.action_type == "enforce_deploy_freeze"]
+    [row] = [e for e in await storage.list_audit_entries(limit=5) if e.action_type == "enforce_deployment_freeze"]
     assert row.status == "failed"
     assert "DBSECRET" not in json.dumps(row.output_data, default=str)
 
@@ -109,7 +112,7 @@ async def test_a_handler_that_says_it_failed_is_an_error_with_its_sentence(mcp, 
     async def handler(_params: dict, _context: ToolCallContext, _service: str) -> dict:
         return {"success": False, "message": "That service can't be frozen"}
 
-    monkeypatch.setitem(actions._HANDLERS, "enforce_deploy_freeze", handler)
+    monkeypatch.setitem(actions._HANDLERS, "enforce_deployment_freeze", handler)
     _, _, operator = await _operator()
 
     resp = await mcp.post("/mcp", json=_call(FREEZE, service="pay"), headers=operator)
@@ -151,7 +154,7 @@ async def test_a_value_too_long_to_hold_is_refused_before_anything_runs(mcp, fre
     assert "Input validation failed" in resp.json()["error"]["message"]
     assert "xxxx" not in resp.text
     set_tenant_id(tenant)
-    assert [e for e in await storage.list_audit_entries(limit=5) if e.action_type == "enforce_deploy_freeze"] == []
+    assert [e for e in await storage.list_audit_entries(limit=5) if e.action_type == "enforce_deployment_freeze"] == []
 
 
 async def test_the_longest_service_allowed_fits_the_freeze_table(mcp, freeze_tools):
@@ -195,7 +198,7 @@ async def test_a_freeze_over_mcp_names_the_person(mcp, freeze_tools):
     assert "error" not in resp.json(), resp.text
 
     set_tenant_id(tenant)
-    [row] = [e for e in await storage.list_audit_entries(limit=5) if e.action_type == "enforce_deploy_freeze"]
+    [row] = [e for e in await storage.list_audit_entries(limit=5) if e.action_type == "enforce_deployment_freeze"]
     assert (row.actor_kind, row.actor) == ("person", name)
     active = await storage.get_active_deploy_freeze("pay")
     assert active.started_by == name
@@ -213,13 +216,14 @@ async def test_an_action_over_mcp_that_needs_approval_says_who_asked(mcp, freeze
 
 
 async def test_an_agents_own_action_stays_the_agents(freeze_tools, isolated_test_tenant):
+    await storage.save_agent_settings(isolated_test_tenant, "error-budget-agent", AgentConfig(policy="auto-approve"), "test")
     result = await actions.execute_or_propose(
-        action_type="enforce_deploy_freeze", agent_id="error-budget-agent",
+        action_type="enforce_deployment_freeze", agent_id="error-budget-agent",
         params={"service": "agents-own", "reason": "r"}, description="d", risk_level="high",
         context=ToolCallContext(tenant_id=isolated_test_tenant, caller_agent_id="error-budget-agent"),
         service="agents-own",
     )
 
     assert result["executed"] is True
-    [row] = [e for e in await storage.list_audit_entries(limit=5) if e.action_type == "enforce_deploy_freeze"]
+    [row] = [e for e in await storage.list_audit_entries(limit=5) if e.action_type == "enforce_deployment_freeze"]
     assert (row.actor_kind, row.actor) == ("agent", "error-budget-agent")
