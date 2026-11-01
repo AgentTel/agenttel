@@ -1025,6 +1025,8 @@ export interface SloListParams {
 
 export interface SloBudgetInfo {
   slo: SloInfo
+  /** True while the SLO's service has an active deployment freeze. */
+  service_frozen?: boolean
   budget: {
     budget_remaining: number
     /** The last hour's burn; null without requests in that hour: no rate, not a rate of zero. */

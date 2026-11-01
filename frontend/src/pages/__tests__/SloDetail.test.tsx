@@ -539,7 +539,8 @@ describe('SLO page', () => {
     })
 
     it('says a recorded freeze stays', async () => {
-      withBudget({ budget_remaining: 0, burn_rate: 3, sli: 0.9, status: 'breached' }, { ...checkout, service_frozen: true })
+      // Beside the budget, as the route serves it
+      budgetResult = { data: { slo: checkout, budget: { budget_remaining: 0, burn_rate: 3, sli: 0.9, status: 'breached' }, service_frozen: true }, isLoading: false, isError: false, refetch: vi.fn() }
       renderPage()
       expect(await openFromMenu()).toHaveTextContent(
         "checkout has a freeze recorded. Removing this SLO doesn't lift it. You can lift it on the Error Budget agent page.",

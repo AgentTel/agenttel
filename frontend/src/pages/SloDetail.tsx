@@ -120,7 +120,7 @@ export function SloDetail() {
     )
   }
 
-  return <SloPage slo={slo} budget={budget} status={status} range={range} />
+  return <SloPage slo={slo} budget={budget} status={status} range={range} frozen={!!query.data?.service_frozen} />
 }
 
 /** The fields of a removed SLO's 404; an unknown id's 404 has none. */
@@ -172,11 +172,13 @@ function SloPage({
   budget,
   status,
   range,
+  frozen,
 }: {
   slo: SloInfo
   budget: Budget | null
   status: SloStatusCode
   range: TimeRangeValue
+  frozen: boolean
 }) {
   const [modifying, setModifying] = useState(false)
   const [removing, setRemoving] = useState(false)
@@ -256,7 +258,7 @@ function SloPage({
       {kind === 'availability' && <BurnSection budget={budget} now={new Date()} />}
 
       <ModifyTargetDialog open={modifying} onClose={() => setModifying(false)} slo={slo} p99Ms={budget?.p99_ms} />
-      <RemoveSloDialog open={removing} onClose={() => setRemoving(false)} slo={slo} frozen={!!slo.service_frozen} returnFocus={opener} />
+      <RemoveSloDialog open={removing} onClose={() => setRemoving(false)} slo={slo} frozen={frozen} returnFocus={opener} />
     </div>
   )
 }
