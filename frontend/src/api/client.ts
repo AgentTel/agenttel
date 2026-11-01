@@ -207,7 +207,7 @@ export const api = {
   getAgent: (id: string) => request<AgentInfo>(`/agents/${id}`),
   startAgent: (id: string) => request<unknown>(`/agents/${id}/start`, { method: 'POST' }),
   stopAgent: (id: string) => request<unknown>(`/agents/${id}/stop`, { method: 'POST' }),
-  patchAgentConfig: (id: string, config: Partial<{ policy: string; loop_interval_seconds: number; enabled: boolean }>) =>
+  patchAgentConfig: (id: string, config: Partial<{ policy: string; loop_interval_seconds: number; enabled: boolean; params: Record<string, string | number | boolean> }>) =>
     request<unknown>(`/agents/${id}/config`, { method: 'PATCH', body: JSON.stringify(config) }),
   getAgentInsights: (agentId: string) => request<SloAgentInsights>(`/agents/${agentId}/insights`),
   getErrorBudgetAgentInsights: (agentId: string) =>
