@@ -140,13 +140,16 @@ class MemoryTelemetryStore(TelemetryStore):
         step: timedelta,
         *,
         with_p50: bool = False,
+        with_latency: bool = False,
     ) -> dict[OperationKey, SliSeries]:
         self._check()
         check_keys(keys)
-        return self._series(tenant_id, keys, plan_series(start, end, step, now=self._now()), with_p50=with_p50)
+        plan = plan_series(start, end, step, now=self._now())
+        return self._series(tenant_id, keys, plan, with_p50=with_p50, with_latency=with_latency)
 
     def _series(
-        self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, *, with_p50: bool = False,
+        self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, *,
+        with_p50: bool = False, with_latency: bool = False,
     ) -> dict[OperationKey, SliSeries]:
         services = {k.service_name for k in keys}
         # A bucket retention cut through reads as empty on every store, whatever it still holds.
@@ -163,7 +166,7 @@ class MemoryTelemetryStore(TelemetryStore):
             if span.is_error:
                 cell.errors += span.sample_weight
             histogram.add(cell.latency, span.duration_ms, span.sample_weight)
-        return assemble_series(plan, keys, cells, with_p50=with_p50)
+        return assemble_series(plan, keys, cells, with_p50=with_p50, with_latency=with_latency)
 
     async def sli_window(
         self,
@@ -173,6 +176,7 @@ class MemoryTelemetryStore(TelemetryStore):
         end: datetime,
         *,
         with_p50: bool = False,
+        with_latency: bool = False,
     ) -> dict[OperationKey, SliBucket]:
         self._check()
         check_keys(keys)
@@ -187,7 +191,7 @@ class MemoryTelemetryStore(TelemetryStore):
             if span.is_error:
                 cell.errors += span.sample_weight
             histogram.add(cell.latency, span.duration_ms, span.sample_weight)
-        return assemble_window(plan, keys, cells, with_p50=with_p50)
+        return assemble_window(plan, keys, cells, with_p50=with_p50, with_latency=with_latency)
 
     async def sli_window_start(self, start: datetime, end: datetime) -> datetime:
         self._check()
@@ -195,10 +199,13 @@ class MemoryTelemetryStore(TelemetryStore):
 
     async def sli_inside(
         self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
+        *, with_latency: bool = False,
     ) -> dict[OperationKey, list[SliBucket]]:
         self._check()
         check_keys(keys)
-        return join_inside(keys, [self._series(tenant_id, keys, plan) for plan in plan_inside(start, end)])
+        return join_inside(keys, [
+            self._series(tenant_id, keys, plan, with_latency=with_latency) for plan in plan_inside(start, end)
+        ])
 
     async def sli_first_request(
         self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
