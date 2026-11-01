@@ -32,6 +32,10 @@ declare module '@tanstack/react-table' {
     primary?: boolean
     /** The card's label for this value; defaults to the header when it's a string. */
     label?: string
+    /** In a card, the cell takes a row of its own, aligned to its side: a row's actions. */
+    fullRow?: boolean
+    /** In a card, a value that can wrap: label and value take a row of their own, and it wraps there. */
+    wide?: boolean
   }
 }
 
@@ -287,6 +291,21 @@ export function DataTable<T>({
                   )
                 }
                 const right = cell.column.columnDef.meta?.align === 'right'
+                if (cell.column.columnDef.meta?.wide) {
+                  return (
+                    <div key={cell.id} className="col-span-full flex min-w-0 flex-col gap-0.5">
+                      <span className="text-xs text-text-3">{columnLabel(cell.column)}</span>
+                      <div className="min-w-0 break-words">{content}</div>
+                    </div>
+                  )
+                }
+                if (cell.column.columnDef.meta?.fullRow) {
+                  return (
+                    <div key={cell.id} className={cn('col-span-full flex min-w-0 flex-wrap items-center gap-1.5', right && 'justify-end')}>
+                      {content}
+                    </div>
+                  )
+                }
                 // Label and value share a line when they fit; a wide value drops under its label whole
                 return (
                   <div
