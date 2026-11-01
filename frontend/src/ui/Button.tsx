@@ -50,6 +50,8 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
    * only an admin may take.
    */
   write?: boolean | WriteLevel
+  /** Leaves the look to `className`, for a screen with its own buttons that needs `write`. */
+  bare?: boolean
   /** A refusal the page worked out itself: it stays clickable and explains, as `write` does. */
   refuse?: ReadOnlyReason
 }
@@ -65,11 +67,11 @@ export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button
 })
 
 const PlainButton = forwardRef<HTMLButtonElement, Omit<ButtonProps, 'write' | 'refuse'>>(function PlainButton(
-  { variant = 'secondary', size = 'md', icon, type = 'button', className, children, ...rest },
+  { variant = 'secondary', size = 'md', bare, icon, type = 'button', className, children, ...rest },
   ref,
 ) {
   return (
-    <button ref={ref} type={type} className={cn(BASE, VARIANT[variant], SIZE[size], className)} {...rest}>
+    <button ref={ref} type={type} className={bare ? className : cn(BASE, VARIANT[variant], SIZE[size], className)} {...rest}>
       {icon}
       {children}
     </button>
@@ -110,7 +112,17 @@ const ReadOnlyButton = forwardRef<HTMLButtonElement, ReadOnlyButtonProps>(functi
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
       <Popover.Anchor asChild>
-        <PlainButton ref={ref} {...rest} data-read-only={reason} onClick={() => setOpen(true)} />
+        {/* Never submits a form, and a click stays here instead of opening the row it's in */}
+        <PlainButton
+          ref={ref}
+          {...rest}
+          type="button"
+          data-read-only={reason}
+          onClick={e => {
+            e.stopPropagation()
+            setOpen(true)
+          }}
+        />
       </Popover.Anchor>
       <Popover.Portal>
         <Popover.Content
@@ -122,6 +134,7 @@ const ReadOnlyButton = forwardRef<HTMLButtonElement, ReadOnlyButtonProps>(functi
           collisionPadding={12}
           // The note explains; focus stays on the button
           onOpenAutoFocus={e => e.preventDefault()}
+          onClick={e => e.stopPropagation()}
           className="z-50 max-w-[320px] rounded-lg border border-line bg-surface px-3 py-2 text-[13px] text-text-2 shadow-pop"
         >
           <b className="font-medium text-text">{label}</b> isn&apos;t available. {READ_ONLY_TEXT[reason]}
