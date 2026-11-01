@@ -232,7 +232,11 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
       </Card>
 
       {frozen.length === 0 && freezes.length === 0 && <p className="m-0 text-[13px] text-text-3">No freezes recorded.</p>}
-      <FreezeExplainer open={freezes.length > 0 || budgets.some(b => b.is_frozen || b.zone === 'red')} lift={lift} />
+      <FreezeExplainer
+        open={freezes.length > 0 || budgets.some(b => b.is_frozen || b.zone === 'red')}
+        lift={lift}
+        held={freezes.some(f => !f.lifts_by_itself)}
+      />
     </>
   )
 }
@@ -400,7 +404,7 @@ function FreezeActions({
   return null
 }
 
-function FreezeExplainer({ open, lift }: { open: boolean; lift: string }) {
+function FreezeExplainer({ open, lift, held }: { open: boolean; lift: string; held: boolean }) {
   return (
     <details open={open} className="rounded-token border border-line bg-surface px-4 py-3 text-[13px] text-text-2">
       <summary className="cursor-pointer text-text">
@@ -412,7 +416,10 @@ function FreezeExplainer({ open, lift }: { open: boolean; lift: string }) {
           The agent asks you before it records one. A pipeline step can read it from{' '}
           <code className="break-all font-mono text-xs">GET /api/agents/error-budget-agent/freeze-status</code>.
         </li>
-        <li>It lifts by itself once the budget is back above {lift}. You can lift it sooner.</li>
+        <li>
+          It lifts by itself once the budget is back above {lift}
+          {held ? ", unless one of the service's SLOs was removed" : ''}. You can lift it sooner.
+        </li>
         <li>
           Record each deploy so the agent can tie burn to a release:{' '}
           <code className="break-all font-mono text-xs">POST /api/deployments</code> with{' '}

@@ -402,6 +402,7 @@ describe('Error Budget agent page', () => {
     const verdict = await answer()
     expect(verdict).toHaveTextContent('Hold deploys to checkout')
     expect(verdict).toHaveTextContent('It lifts by itself once the budget is back above 25%.')
+    expect(screen.getByText(/^It lifts by itself once the budget is back above 25%\. You can lift it sooner\.$/)).toBeInTheDocument()
     await userEvent.click(within(verdict).getByRole('button', { name: 'Lift freeze' }))
     await waitFor(() => expect(calls.unfreeze).toHaveBeenCalledWith('checkout'))
   })
@@ -465,6 +466,9 @@ describe('Error Budget agent page: the verdict, exactly', () => {
     expect(rows).toHaveTextContent('Frozen')
     expect(rows).toHaveTextContent('by alice. This one stays until someone lifts it.')
     expect(screen.queryByText('No freezes recorded.')).not.toBeInTheDocument()
+    expect(screen.getByText(/^It lifts by itself once the budget is back above/)).toHaveTextContent(
+      "It lifts by itself once the budget is back above 25%, unless one of the service's SLOs was removed. You can lift it sooner.",
+    )
     await userEvent.click(within(rows).getByRole('button', { name: 'Lift freeze' }))
     await waitFor(() => expect(calls.unfreeze).toHaveBeenCalledWith('payments'))
   })

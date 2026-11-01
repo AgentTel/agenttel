@@ -147,14 +147,14 @@ function RemovedSlo({ removed }: { removed: NonNullable<ReturnType<typeof remove
     <EmptyState
       title="This SLO was removed"
       action={
-        <>
+        <span className="flex flex-wrap justify-center gap-x-5 gap-y-1">
           <Link to={`/settings/audit?${around.toString()}`} className="text-[13px] font-medium text-accent-text hover:underline">
             Open the audit log
           </Link>
           <Link to="/slos" className="text-[13px] font-medium text-accent-text hover:underline">
             All SLOs
           </Link>
-        </>
+        </span>
       }
     >
       <p className="break-words font-medium text-text">{removed.name}</p>
