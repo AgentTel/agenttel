@@ -132,8 +132,10 @@ class ApprovalRepository:
 
             params.slo_id, or params.slos[] with no SLO left that isn't removed
             propose_slo, create_slo   for its service, operation and type
-            a freeze request          for its service: it may rest on this SLO's budget, and
-                                      the agent asks again if the rest still hold it low
+            a freeze request          for its service, when it rests on a budget (it has
+                                      budget_remaining): the agent asks again if the rest still
+                                      hold it low. One a person asked for with a reason of its
+                                      own isn't about this SLO, and stays.
         """
         service, operation, slo_type = slo_subject(slo.service_name, slo.operation_name, slo.slo_type.value)
         async with db.execute(
@@ -160,7 +162,7 @@ class ApprovalRepository:
                  )
                  OR (
                    action_type IN ('enforce_deployment_freeze', 'enforce_deploy_freeze')
-                   AND params->>'service' = ?
+                   AND params->>'service' = ? AND params->'budget_remaining' IS NOT NULL
                  )
                )
                RETURNING *""",

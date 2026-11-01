@@ -18,7 +18,6 @@ from agenttel_server.agents.slo.budget import (
     compute_status_history,
     forecast_target_impact,
 )
-from agenttel_server.agents.slo.formatting import format_slo_target
 from agenttel_server.agents.slo.handlers import forget_removed_slos
 from agenttel_server.api.schemas import (
     SloBudgetEnvelope,
@@ -360,7 +359,7 @@ async def get_budget(slo_id: str) -> dict | JSONResponse:
                 "removed_at": removed.removed_at.isoformat(),
                 "removed_by": removed.removed_by,
                 "name": removed.name,
-                "statement": _statement(removed),
+                "statement": removed.statement,
             })
         raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
 
@@ -376,25 +375,17 @@ async def get_budget(slo_id: str) -> dict | JSONResponse:
     }
 
 
-def _statement(slo: SloDefinition) -> str:
-    """What the SLO promised, in words: "99.9% availability" or "p99 under 300 ms"."""
-    if not math.isfinite(slo.target):
-        return "a target that can't be read"
-    if slo.slo_type == SloType.AVAILABILITY:
-        return f"{slo.target * 100:.10g}% availability"
-    return f"p99 under {format_slo_target(slo.slo_type.value, slo.target)}"
-
-
 @router.delete(
     "/{slo_id}",
     response_model=SloRemovedEnvelope,
     summary="Remove an SLO",
     description="Stop measuring an SLO and take it out of every list. Its row, budget and history "
-    "stay, and the audit log and past Reports keep reading it. In one transaction with the removal, "
+    "stay, and the audit log and past Reports keep reading it (a Report counts it up to the last "
+    "whole hour before its removal). In one transaction with the removal, "
     "and audited: pending approvals on it and pending or snoozed proposals for the same service, "
     "operation and type close with status `expired` and `closed_reason` \"SLO removed\", as does a "
-    "pending freeze request on its service (the agent asks again if its other SLOs still hold the "
-    "budget low). Firing alerts on it close. An active freeze on the service stays until a person "
+    "pending freeze request on its service that rests on a budget (the agent asks again if its "
+    "other SLOs still hold the budget low; one a person asked for with their own reason stays). Firing alerts on it close. An active freeze on the service stays until a person "
     "lifts it. The SLO agent doesn't propose it again; a renamed route is a new operation, and "
     "POST /api/slos adds one back as a new row. 404 for an unknown id, another tenant's, or one "
     "already removed. Operator or admin.",

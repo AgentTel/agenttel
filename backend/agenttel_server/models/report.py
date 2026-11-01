@@ -86,8 +86,9 @@ class ReportSlo(BaseModel):
     quiet_since: datetime | None  # the last request, when it was 24 h or more ago
     days: list[ReportDay]  # aligned with Report.days
     note: ReportNote | None
-    # Set when the SLO was removed after `from`: its counts stop here, and what's about now
-    # (budget_left_now, status_now, burn_rate_now, p99_ms_now, quiet_since...) is null.
+    # Set when the SLO was removed after `from`: its counts stop at the last whole hour before
+    # this, and what's about now (budget_left_now, status_now, burn_rate_now, p99_ms_now,
+    # quiet_since...) is null.
     removed_at: datetime | None = None
 
 

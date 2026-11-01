@@ -32,9 +32,10 @@ async def create_slo(params: dict, context: ToolCallContext, service: str) -> di
             target=float(params.get("target", 0.999)),
             created_by="slo-agent",
         )
-        # A person can always add one back (POST /api/slos, or asking here themselves).
+        # What a person removed comes back through POST /api/slos (the SLOs page), not here: the
+        # tool refuses up front, and this stops a request approved just as the SLO was removed.
         subject = slo_subject(service, slo.operation_name, slo.slo_type.value)
-        if not context.person and any(removed.subject == subject for removed in await storage.list_removed_slos()):
+        if any(removed.subject == subject for removed in await storage.list_removed_slos()):
             logger.info("Not creating the %s SLO on %s: a person removed it", slo.slo_type.value, service)
             return {"success": False, "message": f"This SLO on {service} was removed, so the SLO agent doesn't create it again"}
         await storage.save_slo(slo)

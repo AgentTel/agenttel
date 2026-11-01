@@ -599,6 +599,8 @@ class SloRepository:
         # mutation paths (accept/reject/update_proposal) without needing
         # per-endpoint plumbing. Everything the agent's daily re-check refreshes
         # (target, baseline, headroom, data hours, risk...) is carried across too.
+        # A save read before a removal doesn't undo the expiry: nothing is written, and
+        # closed_reason stays, as this never writes it.
         await db.execute(
             """INSERT INTO slo_proposals
                  (id, tenant_id, agent_id, service_name, operation_name, slo_type,
@@ -624,7 +626,8 @@ class SloRepository:
                  decided_by=excluded.decided_by,
                  decided_at=excluded.decided_at,
                  slo_id=excluded.slo_id,
-                 updated_at=NOW()""",
+                 updated_at=NOW()
+               WHERE slo_proposals.tenant_id = excluded.tenant_id AND slo_proposals.status <> 'expired'""",
             (
                 proposal.id,
                 tenant_id,
