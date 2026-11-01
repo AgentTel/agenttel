@@ -115,7 +115,7 @@ export function statusSentence(
       : `No data: nothing called ${op} in the last ${slo.window_days} days, so there is nothing to measure and nothing can alert.`
   }
   if (status === 'stale') {
-    return `Not measured: the last measurement of this SLO failed, so these figures are older ones and may not hold now.`
+    return `Out of date: the last measurement of this SLO failed, so these figures are older ones and may not hold now.`
   }
   if (status === 'warming_up') {
     const until = budget?.warming_up_until ? ` Warnings and freezes start ${formatWhen(budget.warming_up_until, now)}.` : ''
@@ -143,7 +143,7 @@ export function statusSentence(
 }
 
 function statusWord(status: SloStatusCode): string {
-  return { healthy: 'Healthy', at_risk: 'At risk', breached: 'Breached', stale: 'Not measured', warming_up: 'Warming up', no_data: 'No data' }[status]
+  return { healthy: 'Healthy', at_risk: 'At risk', breached: 'Breached', stale: 'Out of date', warming_up: 'Warming up', no_data: 'No data' }[status]
 }
 
 function capitalise(text: string): string {

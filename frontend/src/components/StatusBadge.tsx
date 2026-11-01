@@ -77,7 +77,7 @@ export interface StatusBadgeProps {
 const STATUS_LABELS: Record<string, string> = {
   at_risk: 'At risk',
   breached: 'Breached',
-  stale: 'Not measured',
+  stale: 'Out of date',
   warming_up: 'Warming up',
   no_data: 'No data',
   no_slo: 'No SLO',
