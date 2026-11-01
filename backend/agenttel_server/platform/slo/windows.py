@@ -50,6 +50,11 @@ MIN_SHORT_LATENCY_REQUESTS = 5.0
 # The fastest row can fire before its long window is held, after this much of it at this volume.
 EARLY_FIRE_HELD = timedelta(minutes=15)
 EARLY_FIRE_REQUESTS = 100.0
+# What's left after subtracting counts, below this share of the window's count, is float residue.
+# A sum drifts at most 2^-52 of itself per term: about 1e-11 over a month of minute buckets, so 1e-9
+# is well clear. Fractional sampling weights can make a real count small, but it would take 1e9
+# of them in the window, against a correction covering all but one, to fall below this.
+SUBTRACTION_RESIDUE = 1e-9
 
 
 @dataclass(frozen=True)
@@ -66,8 +71,10 @@ def without(window: SliCounts, excluded: Iterable[SliCounts]) -> Counts:
     for part in excluded:
         total -= part.total
         errors -= part.errors
-    # Float sums can drift a hair below zero; never report negative counts.
-    return Counts(total=max(total, 0.0), errors=min(max(errors, 0.0), max(total, 0.0)))
+    # Float sums can drift a hair either side of zero: below it is no negative count, above it no count.
+    total = total if total > window.total * SUBTRACTION_RESIDUE else 0.0
+    errors = errors if errors > window.errors * SUBTRACTION_RESIDUE else 0.0
+    return Counts(total=total, errors=min(errors, total))
 
 
 def error_ratio(counts: SliCounts) -> float | None:
