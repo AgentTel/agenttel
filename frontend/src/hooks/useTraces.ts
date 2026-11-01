@@ -27,14 +27,15 @@ interface TabReads {
 
 /**
  * A closed tab's list reads once, for its badge, and not again until it's opened. Opening
- * it reads again if what it holds is stale. What the server refused (a range too long, a
- * query too expensive) isn't asked for again unless someone presses Retry.
+ * it reads again if what it holds is stale. A refusal (a range too long, a query too
+ * expensive) isn't retried. With nothing to show it isn't polled either, until someone
+ * presses Retry; a list that has answered before keeps polling, as it was near the limit.
  */
 function tabOptions({ active, pollMs }: TabReads) {
   return {
     enabled: (query: { state: { data: unknown } }) => active || query.state.data === undefined,
-    refetchInterval: (query: { state: { error: unknown } }) =>
-      active && !isRefusal(query.state.error) ? pollMs : false,
+    refetchInterval: (query: { state: { data: unknown; error: unknown } }) =>
+      active && (query.state.data !== undefined || !isRefusal(query.state.error)) ? pollMs : false,
     retry: (failures: number, error: unknown) => failures < 3 && !isRefusal(error),
   } as const
 }

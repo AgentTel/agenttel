@@ -145,12 +145,13 @@ async function responseError(response: Response): Promise<Error> {
   return new ResponseError(response.status, sentenceFrom(body) || (gaveUp ? NO_ANSWER : `API error: ${response.status}`))
 }
 
-/** The server's words: `detail`, a validation error's first message, or `error.message`. */
-function sentenceFrom(body: { detail?: unknown; error?: { message?: unknown } }): string | undefined {
+/** The server's words: `detail`, a validation error's first message, `error.message`, or `error` itself. */
+function sentenceFrom(body: { detail?: unknown; error?: string | { message?: unknown } }): string | undefined {
   if (typeof body?.detail === 'string' && body.detail) return body.detail
   const first = Array.isArray(body?.detail) ? (body.detail[0] as { msg?: unknown } | undefined)?.msg : undefined
   if (typeof first === 'string') return first
-  return typeof body?.error?.message === 'string' ? body.error.message : undefined
+  if (typeof body?.error === 'string' && body.error) return body.error
+  return typeof body?.error === 'object' && typeof body.error?.message === 'string' ? body.error.message : undefined
 }
 
 export async function request<T>(path: string, options?: LongRequest): Promise<T> {

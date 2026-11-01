@@ -85,7 +85,7 @@ beforeEach(() => {
       const url = new URL(input, 'http://test')
       requests.push(url)
       if (refuse && url.pathname.startsWith('/api/traces')) {
-        return { ok: false, status: 422, json: async () => ({ detail: refuse }) }
+        return { ok: false, status: 422, json: async () => (refuse?.startsWith('Query') ? { data: null, error: refuse } : { detail: refuse }) }
       }
       if (down && url.pathname.startsWith('/api/traces')) {
         return { ok: false, status: 503, json: async () => ({ data: null, error: 'down' }) }
@@ -221,6 +221,21 @@ describe('Traces reads', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
     await vi.advanceTimersByTimeAsync(0)
     expect(counts()).toEqual([2, 1, 1])
+  })
+
+  it('keeps the rows when a poll is refused, says so, and keeps polling', async () => {
+    renderAt('/traces?tab=errors')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(screen.getByText(/^checkouttrace/)).toBeInTheDocument()
+    refuse = 'Query too expensive for the telemetry store; narrow the time range or filters'
+    await vi.advanceTimersByTimeAsync(16_000)
+    expect(screen.getByText(`Couldn't refresh, showing the last answer: ${refuse}`)).toBeInTheDocument()
+    expect(screen.getByText(/^checkouttrace/)).toBeInTheDocument()
+    expect(screen.queryByText('Failed to load traces')).toBeNull()
+    refuse = null
+    await vi.advanceTimersByTimeAsync(15_000)
+    expect(screen.queryByText(/Couldn't refresh/)).toBeNull()
+    expect(counts()[2]).toBe(3)
   })
 
   it('still retries an answer that may change', async () => {

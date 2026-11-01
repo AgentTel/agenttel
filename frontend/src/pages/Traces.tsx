@@ -77,6 +77,11 @@ export function Traces() {
     }, { replace: true })
   }, [activeTab, serviceName, traceIdSearch, minDuration, setSearchParams])
 
+  // A poll that fails keeps what the list last answered, and says so
+  const failed = activeQuery.isError && activeQuery.data === undefined
+  const couldntRefresh = activeQuery.isError && activeQuery.data !== undefined
+  const errorText = activeQuery.error instanceof Error ? activeQuery.error.message : 'Unknown error'
+
   const inScope = `${serviceName ? `from ${serviceName} ` : ''}in this range: ${rangeLabel}.`
 
   const tabs: { key: TabKey; label: string; count?: number }[] = [
@@ -187,11 +192,11 @@ export function Traces() {
       {/* Content */}
       {activeQuery.isLoading && <TablePageSkeleton rows={8} cols={6} />}
 
-      {activeQuery.isError && (
+      {failed && (
         <div className="bg-red-50 border border-red-200 rounded-lg p-6 text-center">
           <h3 className="text-lg font-medium text-red-800 mb-2">Failed to load traces</h3>
           <p className="text-sm text-red-600 mb-4">
-            {activeQuery.error instanceof Error ? activeQuery.error.message : 'Unknown error'}
+            {errorText}
           </p>
           <button
             onClick={() => activeQuery.refetch()}
@@ -202,7 +207,13 @@ export function Traces() {
         </div>
       )}
 
-      {!activeQuery.isLoading && !activeQuery.isError && activeQuery.data?.length === 0 && (
+      {couldntRefresh && (
+        <p role="status" className="text-sm text-surface-500">
+          Couldn&apos;t refresh, showing the last answer: {errorText}
+        </p>
+      )}
+
+      {!activeQuery.isLoading && !failed && activeQuery.data?.length === 0 && (
         <EmptyState
           icon="services"
           title={
@@ -222,7 +233,7 @@ export function Traces() {
         />
       )}
 
-      {!activeQuery.isLoading && !activeQuery.isError && activeQuery.data && activeQuery.data.length > 0 && (
+      {!activeQuery.isLoading && !failed && activeQuery.data && activeQuery.data.length > 0 && (
         activeTab === 'all'
           ? <TraceTable
               traces={activeQuery.data as TraceSummary[]}
