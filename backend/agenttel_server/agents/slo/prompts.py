@@ -241,8 +241,9 @@ Evaluate each proposal against these criteria:
 - **Duplicate check**: Skip if an SLO already exists for this service/operation/type
 - **Target validation**:
   - Availability: Must be between 0.95 and 0.99999
-  - Latency: Must be positive. It can sit well over the baseline P99: a threshold is raised to \
-leave half the budget on observed traffic, however heavy the tail
+  - Latency: Must be positive. It can sit over the baseline P99: a threshold is raised, within \
+twice the normal P99, to leave half the budget on observed traffic. A latency target's headroom \
+is judged by that, not by the range below
   - Target should not be looser than the baseline, UNLESS the reasoning \
 explicitly frames it as a floor / anti-regression target during a degraded \
 or volatile period — accept those.

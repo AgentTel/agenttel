@@ -418,6 +418,7 @@ class SloAgent(BaseAgent):
                             "operation": s.operation_name,
                             "type": s.slo_type.value,
                             "target": s.target,
+                            "objective": s.objective,
                         }
                         for s in existing_slos
                     ],

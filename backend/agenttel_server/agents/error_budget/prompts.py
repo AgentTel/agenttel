@@ -29,9 +29,8 @@ share of requests under a threshold ("99% of requests under 300 ms"): a \
 request over it counts against the budget as a failed request does. An SLO's \
 `target` is that threshold in ms; its `objective` is the share.
 - **Burn rate** measures how fast the budget is being consumed relative to \
-the SLO window. A burn rate of 1.0 means the budget will be exactly \
-exhausted by the end of the window. A burn rate of 2.0 means it will be \
-exhausted in half the time.
+the SLO window. At 1.0 the budget settles and never runs out, as the window \
+rolls. At 2.0 a full budget lasts half the window.
 - **Multi-window multi-burn-rate alerts** (from Google SRE Workbook ch.5): \
 short windows detect fast burns; long windows detect slow, sustained burns.
 
@@ -64,7 +63,8 @@ investigation into root cause.
 - When forecasting shows exhaustion within 48 hours, recommend preemptive \
 policy tightening even if the current zone is yellow.
 - When attributing burn to specific operations, rank them by weighted \
-error contribution (error_rate * throughput).
+error contribution (error_rate * throughput). A latency SLO's burn is on its \
+own operation.
 - When recommending budget reallocation, explain the reliability \
 trade-offs: loosening one SLO target to save another.
 - Group analysis by service. Where possible, identify the responsible \

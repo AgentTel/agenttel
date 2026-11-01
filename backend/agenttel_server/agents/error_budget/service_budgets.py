@@ -172,9 +172,12 @@ async def service_burn_history(
         for point in burns.get(slo.id, []):
             ts = str(point["timestamp"])
             step = by_step.setdefault(slo.service_name, {}).setdefault(
-                ts, {"burn_rate": 0.0, "budget_remaining": None},
+                ts, {"burn_rate": 0.0, "budget_remaining": None, "bad": 0.0},
             )
-            step["burn_rate"] = max(step["burn_rate"] or 0.0, float(point["burn_rate"]))  # type: ignore[arg-type]
+            rate = float(point["burn_rate"])  # type: ignore[arg-type]
+            if rate >= (step["burn_rate"] or 0.0):  # the bad requests behind the burn it reports
+                step["burn_rate"] = rate
+                step["bad"] = float(point.get("bad", 0.0))  # type: ignore[arg-type]
             hour = floor_to(datetime.fromisoformat(ts), HOUR).isoformat()
             remaining = budget_at[slo.id].get(hour)
             if remaining is not None:

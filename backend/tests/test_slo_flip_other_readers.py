@@ -10,11 +10,16 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime, timedelta, timezone
+from types import SimpleNamespace
 
 import pytest
 
 from agenttel_server.agents.coordinator import AgentMessage, coordinator
 from agenttel_server.agents.error_budget import ErrorBudgetAgent
+from agenttel_server.agents.error_budget.attribution import (
+    attribute_burn_to_operations,
+    correlate_burn_with_deploys,
+)
 from agenttel_server.agents.error_budget.forecasting import (
     forecast_exhaustion,
     forecast_exhaustion_with_confidence,
@@ -373,8 +378,8 @@ async def test_the_breach_tool_uses_the_budgets_own_figure_on_its_own_window(mem
     [row] = answer["budgets"]
     assert (row["window_days"], row["exhaustion_hours"]) == (7, 1.7)
 
-    async def ask(message: AgentMessage) -> dict:
-        return answer
+    async def ask(message: AgentMessage) -> SimpleNamespace:
+        return SimpleNamespace(data=answer, success=True, status="ok", error=None)
 
     monkeypatch.setattr(coordinator, "send", ask)
     output = await _tool_forecast_slo_breach(ForecastBreachInput(service=SERVICE), ToolCallContext(tenant_id="ignored", caller_agent_id="slo-agent"))
@@ -407,3 +412,85 @@ async def test_the_compliance_report_doesnt_count_warming_up_as_failing_or_a_ris
     ])
     assert (report["total_slos"], report["compliance_pct"]) == (1, 100.0)
     assert [risk["slo_id"] for risk in report["top_risks"]] == ["m"]
+
+
+# --- A deploy as the likely cause -------------------------------------------------------------------
+
+
+def _deploy_history(deployed: datetime, before: list[tuple[float, float]], after: list[tuple[float, float]]) -> list[dict]:
+    """Five-minute points, (burn, bad), either side of a deploy."""
+    points = [
+        {"timestamp": (deployed - (len(before) - i) * timedelta(minutes=5)).isoformat(), "burn_rate": burn, "bad": bad}
+        for i, (burn, bad) in enumerate(before)
+    ]
+    return points + [
+        {"timestamp": (deployed + (i + 1) * timedelta(minutes=5)).isoformat(), "burn_rate": burn, "bad": bad}
+        for i, (burn, bad) in enumerate(after)
+    ]
+
+
+@pytest.mark.parametrize(("before", "after", "likely"), [
+    ([(0.0, 0.0)] * 6, [(0.08, 1.0)] + [(0.0, 0.0)] * 5, False),  # one slow request, from a burn of 0
+    ([(0.1, 1.0)] * 6, [(0.3, 3.0)] * 6, False),  # triples, and stays well under sustainable
+    ([(0.0, 0.0)] * 6, [(3.0, 0.5)] * 6, False),  # over 1, on 3 bad requests in all
+    ([(0.0, 0.0)] * 6, [(3.0, 2.0)] * 6, True),  # from nothing to a real burn
+    ([(1.0, 10.0)] * 6, [(1.2, 12.0)] * 6, False),  # over 1, but it was already
+    ([(1.0, 10.0)] * 6, [(4.0, 40.0)] * 6, True),
+])
+def test_a_deploy_is_the_likely_cause_only_on_a_real_signal(before, after, likely):
+    deployed = _now() - timedelta(hours=2)
+    [result] = correlate_burn_with_deploys(
+        _deploy_history(deployed, before, after), [{"service": SERVICE, "version": "2", "timestamp": deployed.isoformat()}],
+    )
+    assert result["is_likely_cause"] is likely
+
+
+async def test_a_deploy_warns_once_with_the_services_real_zone(memory_telemetry_store):
+    agent = ErrorBudgetAgent()
+    analysis = {
+        "service_assessments": [{"service": SERVICE, "zone": "yellow", "min_budget_remaining": 0.4}],
+        "deploy_correlations": [{
+            "is_likely_cause": True, "deploy_service": SERVICE, "deploy_version": "2",
+            "deployed_at": "2026-11-01T10:00:00+00:00", "burn_rate_before": 0.1, "burn_rate_after": 3.0, "burn_rate_change": 2.9,
+            "correlation_confidence": 1.0,
+        }],
+    }
+
+    def warnings(actions) -> list:
+        return [a for a in actions if a.action_type == "budget_warning" and "deploy_correlation" in a.params]
+
+    [warning] = warnings(await agent.decide(analysis))
+    assert (warning.params["zone"], warning.params["budget_remaining"]) == ("yellow", 0.4)
+    assert warnings(await agent.decide(analysis)) == []
+
+
+async def test_a_reallocation_is_recommended_once_per_episode(memory_telemetry_store):
+    agent = ErrorBudgetAgent()
+
+    def analysis(zone: str) -> dict:
+        return {
+            "service_assessments": [{"service": "needy", "zone": zone, "min_budget_remaining": 0.05}],
+            "reallocation_recommendations": [{"from_service": "rich", "to_service": "needy", "reasoning": "r"}],
+        }
+
+    def recommended(actions) -> int:
+        return sum(a.action_type == "recommend_budget_reallocation" for a in actions)
+
+    assert recommended(await agent.decide(analysis("red"))) == 1
+    assert recommended(await agent.decide(analysis("red"))) == 0
+    await agent.decide({"service_assessments": [{"service": "needy", "zone": "green", "min_budget_remaining": 0.9}]})
+    assert recommended(await agent.decide(analysis("red"))) == 1
+
+
+def test_a_latency_budgets_burn_is_on_its_own_operation():
+    [result] = attribute_burn_to_operations(
+        [{"slo_id": "s", "slo_name": "n", "service": SERVICE, "slo_type": "latency", "operation": "POST /pay"}],
+        [{"service": SERVICE, "operation": "GET /health", "error_rate": 0.01, "throughput_rpm": 100.0},
+         {"service": SERVICE, "operation": "POST /pay", "error_rate": 0.0, "throughput_rpm": 10.0}],
+    )
+    assert (result["top_burner"], result["burn_contribution_pct"]) == ("POST /pay", 100.0)
+    [whole] = attribute_burn_to_operations(
+        [{"slo_id": "s", "slo_name": "n", "service": SERVICE, "slo_type": "latency", "operation": None}],
+        [{"service": SERVICE, "operation": "GET /health", "error_rate": 0.01, "throughput_rpm": 100.0}],
+    )
+    assert whole["top_burner"] == "unknown"
