@@ -66,6 +66,14 @@ async function fetchWithRetry(url: string, options: LongRequest = {}, retries = 
   }
 }
 
+/** The login is over (a 401, or the live socket's 4001): drop the token and go to sign in. */
+export function sendToSignIn(): void {
+  localStorage.removeItem('agenttel_token')
+  if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
+    window.location.href = '/login'
+  }
+}
+
 function getAuthHeaders(): Record<string, string> {
   const headers: Record<string, string> = { 'Content-Type': 'application/json' }
   const token = localStorage.getItem('agenttel_token')
@@ -146,12 +154,8 @@ export async function request<T>(path: string, options?: LongRequest): Promise<T
   })
 
   if (!response.ok) {
-    // On 401, clear token and redirect to login
     if (response.status === 401) {
-      localStorage.removeItem('agenttel_token')
-      if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
-        window.location.href = '/login'
-      }
+      sendToSignIn()
     }
     throw await responseError(response)
   }
@@ -193,10 +197,7 @@ async function requestPaginated<T>(
   })
   if (!response.ok) {
     if (response.status === 401) {
-      localStorage.removeItem('agenttel_token')
-      if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
-        window.location.href = '/login'
-      }
+      sendToSignIn()
     }
     throw await responseError(response)
   }
@@ -227,10 +228,7 @@ async function requestWithMeta<T, M>(path: string, options?: RequestInit): Promi
   })
   if (!response.ok) {
     if (response.status === 401) {
-      localStorage.removeItem('agenttel_token')
-      if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
-        window.location.href = '/login'
-      }
+      sendToSignIn()
     }
     const errorBody = await response.json().catch(() => ({}))
     throw new Error(errorBody.detail || `API error: ${response.status}`)
