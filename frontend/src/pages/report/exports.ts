@@ -125,7 +125,7 @@ export function csvSafe(value: string | number | null | undefined): string | num
 }
 
 export const CSV_HEADERS = [
-  'service', 'operation', 'type', 'target', 'window_days', 'result', 'requests', 'errors', 'sli',
+  'service', 'operation', 'type', 'target', 'objective', 'window_days', 'result', 'requests', 'errors', 'bad', 'sli',
   'p99_ms', 'budget_used_in_range', 'budget_left_now',
   'status_now', 'note',
 ]
@@ -133,8 +133,8 @@ export const CSV_HEADERS = [
 /** One row per SLO, with the API's own numbers (fractions as fractions), for a spreadsheet. */
 export function csvRows(report: ReportResponse): (string | number)[][] {
   return report.slos.map(s => [
-    s.service, s.operation ?? '', s.type, s.target, s.window_days, s.result, s.requests,
-    s.errors ?? '', s.sli ?? '', s.p99_ms ?? '',
+    s.service, s.operation ?? '', s.type, s.target, s.objective, s.window_days, s.result, s.requests,
+    s.errors ?? '', s.bad ?? '', s.sli ?? '', s.p99_ms ?? '',
     s.budget_used_in_range ?? '', s.budget_left_now ?? '', s.status_now, noteText(s.note, s) ?? '',
   ].map(csvSafe))
 }
