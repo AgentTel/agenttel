@@ -99,6 +99,6 @@ def test_each_agent_registers_its_own_actions():
 
     expected = {
         "create_slo", "adjust_slo_target",
-        "enforce_deploy_freeze", "lift_deploy_freeze",
+        "enforce_deployment_freeze", "lift_deploy_freeze",
     }
     assert expected <= set(actions._HANDLERS)
