@@ -77,7 +77,7 @@ class ReportSlo(BaseModel):
     hours_measured: int | None  # latency only: UTC hours touching the span with requests
     budget_used_in_range: float | None  # availability only: share of the window budget at `to`
     budget_left_now: float | None  # availability only: the saved budget over the SLO's window
-    status_now: str  # healthy, at_risk, breached, warming_up, no_data
+    status_now: str | None  # healthy, at_risk, breached, warming_up, no_data; None: removed
     status_since: datetime | None
     status_reason: str | None
     burn_rate_now: float | None
@@ -86,6 +86,10 @@ class ReportSlo(BaseModel):
     quiet_since: datetime | None  # the last request, when it was 24 h or more ago
     days: list[ReportDay]  # aligned with Report.days
     note: ReportNote | None
+    # Set when the SLO was removed after `from`: its counts stop at the last whole hour before
+    # this, and what's about now (budget_left_now, status_now, burn_rate_now, p99_ms_now,
+    # quiet_since...) is null.
+    removed_at: datetime | None = None
 
 
 class SloResults(BaseModel):

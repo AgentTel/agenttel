@@ -515,6 +515,7 @@ function sloColumns(days: string[]) {
       meta: { label: 'Budget left' },
       cell: ({ row }) => {
         const s = row.original
+        if (s.removed_at || !s.status_now) return <span className="text-text-3">—</span>
         if (s.type === 'latency') {
           return <span className="text-text-3" title="Latency SLOs read in hours over target until request-based budgets land">—</span>
         }
@@ -527,7 +528,11 @@ function sloColumns(days: string[]) {
       meta: { label: 'Status now' },
       cell: ({ row }) => (
         <span className="block py-1 leading-snug">
-          <StatusPill status={row.original.status_now} />
+          {row.original.removed_at || !row.original.status_now ? (
+            <span className="text-text-3">—</span>
+          ) : (
+            <StatusPill status={row.original.status_now} />
+          )}
           {row.original.quiet_since && (
             <span className="block text-[11px] text-text-3">no requests since {when(row.original.quiet_since)}</span>
           )}

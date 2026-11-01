@@ -8,6 +8,8 @@ from enum import Enum
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, computed_field
 
+from agenttel_server.models.approval import ApprovalRequest
+
 # The share of its requests a latency SLO promises under its threshold, unless it says otherwise.
 DEFAULT_LATENCY_OBJECTIVE = 0.99
 UNREADABLE_STATEMENT = "Unreadable target"
@@ -16,6 +18,16 @@ UNREADABLE_STATEMENT = "Unreadable target"
 class SloType(str, Enum):
     AVAILABILITY = "availability"
     LATENCY = "latency"
+
+
+# Why what was waiting on an SLO closed when it was removed: approvals and proposals.
+SLO_REMOVED_REASON = "SLO removed"
+
+
+def slo_subject(service: str, operation: str | None, slo_type: str) -> tuple[str, str, str]:
+    """What an SLO is about, for comparing an SLO with a proposal: a service-wide one has no
+    operation on one side and an empty one on the other."""
+    return (service, operation or "", slo_type)
 
 
 def format_ms(value: float) -> str:
@@ -160,6 +172,26 @@ class SloDefinition(BaseModel):
         return slo_bad_noun(self.slo_type)
 
 
+class RemovedSlo(SloDefinition):
+    """An SLO a person removed. Its row and history stay; only get_removed_slo, list_removed_slos
+    and remove_slo return one. Every other read of SLOs leaves it out."""
+
+    removed_at: datetime
+    removed_by: str
+
+    @property
+    def subject(self) -> tuple[str, str, str]:
+        return slo_subject(self.service_name, self.operation_name, self.slo_type.value)
+
+
+class SloRemoval(BaseModel):
+    """What removing an SLO did, all in one transaction."""
+
+    slo: RemovedSlo
+    expired_approvals: list[ApprovalRequest] = Field(default_factory=list)
+    expired_proposals: list[str] = Field(default_factory=list)
+
+
 class BurnWindow(BaseModel):
     """One row of the multiwindow burn table, as the alerts read it (platform/slo/windows.py)."""
 
@@ -289,6 +321,8 @@ class SloProposal(BaseModel):
     decided_at: datetime | None = None
     # The SLO its accept created (accept, accept-all); None otherwise.
     slo_id: str | None = None
+    # Why it closed without a person deciding on it: status expired, "SLO removed".
+    closed_reason: str | None = None
 
     # What its accept would promise, as SloDefinition has them: latency at the default objective.
     @computed_field  # type: ignore[prop-decorator]

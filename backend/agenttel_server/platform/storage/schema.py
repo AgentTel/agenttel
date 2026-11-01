@@ -94,6 +94,8 @@ slos = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=text("NOW()")),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=text("NOW()")),
     Column("created_by", Text, nullable=False, server_default="manual"),
+    Column("removed_at", DateTime(timezone=True), nullable=True),
+    Column("removed_by", Text, nullable=True),
 )
 
 # ------------------------------------------------------------------

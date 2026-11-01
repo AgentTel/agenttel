@@ -132,7 +132,19 @@ class ServiceBudgetEntry(_Base):
     max_burn_rate: float | None = None  # None when none of its SLOs had requests in the last hour
     zone: str = "green"
     is_frozen: bool = False
+    freeze_lifts_by_itself: bool | None = None  # None: not frozen. False: only a person lifts it
     covered_from: str | None = None  # the latest of its SLOs' covered_from: measured from here
+
+
+class ActiveFreezeEntry(_Base):
+    """An active freeze, whether or not its service has a row in ``service_budgets``."""
+
+    service: str = ""
+    reason: str = ""
+    started_at: str | None = None
+    started_by: str = ""
+    lifts_by_itself: bool = True  # False: an SLO of the service was removed, or none are left
+    has_budget: bool = True  # False: no row in service_budgets, so nothing there to lift it from
 
 
 class ErrorBudgetSummary(_Base):
@@ -163,6 +175,7 @@ class ErrorBudgetAgentInsights(_Base):
     summary: ErrorBudgetSummary = ErrorBudgetSummary()
     service_budgets: list[ServiceBudgetEntry] = []
     warming_up_services: list[str] = []  # under 24 h of history: no zone yet (#199)
+    active_freezes: list[ActiveFreezeEntry] = []
     recent_actions: list[dict] = []
     budget_snapshots: list[dict] = []
     burn_rate_trends: dict[str, list] = {}

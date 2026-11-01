@@ -7,6 +7,7 @@ from datetime import datetime
 from typing import Any
 
 from agenttel_server.models.approval import ApprovalCount, ApprovalRequest, ApprovalStatus
+from agenttel_server.models.slo import SLO_REMOVED_REASON, RemovedSlo, slo_subject
 
 
 def _dt(val: str | None) -> datetime | None:
@@ -123,6 +124,58 @@ class ApprovalRepository:
             row = await cur.fetchone()
         return None if row is None else self._row_to_approval(row)
 
+    async def expire_for_removed_slo(
+        self, db: Any, tenant_id: str, slo: RemovedSlo, at: datetime,
+    ) -> list[ApprovalRequest]:
+        """Close what's waiting on a person about an SLO just removed: status expired, reason
+        "SLO removed". Run in the removal's transaction, after the SLO is marked. Returns them.
+
+            params.slo_id, or params.slos[] with no SLO left that isn't removed
+            propose_slo, create_slo   for its service, operation and type
+            a freeze request          for its service, when it rests on a budget (it has
+                                      budget_remaining): the agent asks again if the rest still
+                                      hold it low. One a person asked for with a reason of its
+                                      own isn't about this SLO, and stays.
+        """
+        service, operation, slo_type = slo_subject(slo.service_name, slo.operation_name, slo.slo_type.value)
+        async with db.execute(
+            """UPDATE approvals SET status = 'expired', closed_reason = ?, resolved_by = ?, resolved_at = ?
+               WHERE tenant_id = ? AND status = 'pending' AND (
+                 (
+                   (params->>'slo_id' = ? OR params->'slos' @> ?::jsonb)
+                   AND NOT EXISTS (
+                     SELECT 1 FROM jsonb_array_elements(
+                       CASE WHEN jsonb_typeof(params->'slos') = 'array' THEN params->'slos' ELSE '[]'::jsonb END
+                     ) entry
+                     WHERE entry->>'slo_id' NOT IN (
+                       SELECT id FROM slos WHERE tenant_id = ? AND removed_at IS NOT NULL
+                     )
+                   )
+                 )
+                 OR (
+                   action_type = 'propose_slo' AND params->>'service' = ?
+                   AND COALESCE(params->>'operation', '') = ? AND params->>'slo_type' = ?
+                 )
+                 OR (
+                   action_type = 'create_slo' AND params->>'service' = ?
+                   AND COALESCE(params->>'operation_name', '') = ? AND params->>'slo_type' = ?
+                 )
+                 OR (
+                   action_type IN ('enforce_deployment_freeze', 'enforce_deploy_freeze')
+                   AND params->>'service' = ? AND params->'budget_remaining' IS NOT NULL
+                 )
+               )
+               RETURNING *""",
+            (
+                SLO_REMOVED_REASON, slo.removed_by, at.isoformat(), tenant_id,
+                slo.id, json.dumps([{"slo_id": slo.id}]), tenant_id,
+                service, operation, slo_type,
+                service, operation, slo_type,
+                service,
+            ),
+        ) as cur:
+            return [self._row_to_approval(r) for r in await cur.fetchall()]
+
     async def record_execution(
         self,
         db: Any,
@@ -227,4 +280,5 @@ class ApprovalRepository:
             execution_status=r["execution_status"],
             execution_result=r["execution_result"],
             executed_at=_dt(r["executed_at"]),
+            closed_reason=r["closed_reason"],
         )

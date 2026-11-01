@@ -108,6 +108,19 @@ describe('Reliability report', () => {
     expect(screen.getByText(/Each cell is a UTC day.*before the store had data, or no requests that day/)).toBeInTheDocument();
   });
 
+  it('shows a removed SLO with a dash for its status and budget, and the page still renders', async () => {
+    getReport.mockResolvedValue(report({ slos: [reportSlo({
+      slo_id: 'gone', status_now: null, budget_left_now: null, status_since: null, status_reason: null,
+      burn_rate_now: null, removed_at: '2026-10-25T09:17:00Z',
+    })] }));
+    render(<ReliabilityReport />);
+    const table = await screen.findByRole('table', { name: 'SLO results' });
+    const row = within(table).getAllByRole('row')[1]!;
+    expect(within(row).getByText('Met')).toBeInTheDocument();
+    expect(within(row).getAllByText('—')).toHaveLength(2);
+    expect(within(row).queryByText(/no requests in the window/)).not.toBeInTheDocument();
+  });
+
   it('lists the services with the status words from the API', async () => {
     render(<ReliabilityReport />);
     const table = await screen.findByRole('table', { name: 'Services' });
