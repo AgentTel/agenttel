@@ -86,7 +86,7 @@ describe('Decisions page', () => {
       approvals: [
         {
           id: 'ap', agent_id: 'error-budget-agent', action_type: 'freeze_deploys', description: 'Freeze deploys to checkout',
-          reasoning: '', risk_level: 'high', status: 'approved', created_at: '2026-10-26T14:02:00Z',
+          reasoning: '', risk_level: 'high', status: 'approved', approver_role: 'operator', created_at: '2026-10-26T14:02:00Z',
           resolved_at: '2026-10-26T14:21:00Z', resolved_by: 'admin', execution_status: 'executed',
         },
       ],

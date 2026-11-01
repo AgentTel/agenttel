@@ -88,18 +88,23 @@ export interface LlmUsageRecord {
 
 // --- Hooks ---
 
-export function useLlmUsageSummary() {
+/** `since` (ISO): count from then, not all time. */
+function sinceQuery(since?: string): string {
+  return since ? `?since=${encodeURIComponent(since)}` : ''
+}
+
+export function useLlmUsageSummary(since?: string) {
   return useQuery({
-    queryKey: ['llmUsage', 'summary'],
-    queryFn: () => fetchLlm<LlmUsageSummary>('/summary'),
+    queryKey: ['llmUsage', 'summary', since],
+    queryFn: () => fetchLlm<LlmUsageSummary>(`/summary${sinceQuery(since)}`),
     refetchInterval: 30000,
   })
 }
 
-export function useLlmUsageByAgent() {
+export function useLlmUsageByAgent(since?: string) {
   return useQuery({
-    queryKey: ['llmUsage', 'byAgent'],
-    queryFn: () => fetchLlm<LlmUsageByAgent[]>('/by-agent'),
+    queryKey: ['llmUsage', 'byAgent', since],
+    queryFn: () => fetchLlm<LlmUsageByAgent[]>(`/by-agent${sinceQuery(since)}`),
     refetchInterval: 30000,
   })
 }

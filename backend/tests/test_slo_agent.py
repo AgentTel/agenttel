@@ -16,7 +16,7 @@ from agenttel_server.models.service import Operation, Service
 from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.measure import measure_slos
-from tests.sli_traffic import write_traffic
+from tests.sli_traffic import write_history, write_traffic
 
 # ---------------------------------------------------------------------------
 # Helpers
@@ -26,12 +26,13 @@ async def _seed_service(
     name: str = "payment-service",
     tier: str = "critical",
     operations: list[tuple[str, dict[str, float]]] | None = None,
+    first_seen: datetime | None = None,
 ) -> None:
     """Seed a service with operations and metrics into storage."""
     svc = Service(
         name=name,
         tier=tier,
-        first_seen=datetime.now(timezone.utc),
+        first_seen=first_seen or datetime.now(timezone.utc),
         last_seen=datetime.now(timezone.utc),
     )
     await storage.save_service(svc)
@@ -98,8 +99,8 @@ async def test_observe_empty_storage():
 
 
 async def test_observe_includes_budget_for_existing_slo(memory_telemetry_store):
-    await _seed_service()
-    await write_traffic(memory_telemetry_store, "payment-service", "POST /api/payments", requests=1000, errors=2)
+    await _seed_service(first_seen=datetime.now(timezone.utc) - timedelta(days=3))  # past warming up: alerts fire
+    await write_traffic(memory_telemetry_store, "payment-service", "POST /api/payments", requests=10_000, errors=20)
     slo = SloDefinition(
         id="slo-1",
         name="payment-avail",
@@ -110,6 +111,7 @@ async def test_observe_includes_budget_for_existing_slo(memory_telemetry_store):
         created_at=datetime.now(timezone.utc) - timedelta(days=1),
     )
     await storage.save_slo(slo)
+    await write_history(memory_telemetry_store, slo.service_name, slo.operation_name)
 
     agent = SloAgent()
     obs = await agent.observe()

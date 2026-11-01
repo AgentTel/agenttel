@@ -6,7 +6,10 @@
 
     relative ──▶ now, now-<n>m, now-<n>h, now-<n>d
     rules ─────▶ from < to, at most 90 days, to no later than now (a client clock up to
-                 a minute ahead is allowed, and its to is read as now)
+                 a minute off is allowed either way: a to ahead of now is read as now, and
+                 a from exactly 90 days before the client's now still fits)
+    a value too large or too old for a date is a bad range, like any other; so is a from
+    before 1970, older than any telemetry and than some stores can read
 
 The server, not the caller, picks the store's resolution for the range.
 """
@@ -27,6 +30,7 @@ WINDOWS: dict[str, timedelta] = {
 DEFAULT_WINDOW = "1h"
 MAX_RANGE = timedelta(days=90)
 CLOCK_SKEW = timedelta(minutes=1)
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 _RELATIVE = re.compile(r"^now(?:-(\d+)([mhd]))?$")
 _UNITS = {"m": "minutes", "h": "hours", "d": "days"}
@@ -102,11 +106,13 @@ def parse_time_range(
         start = parse_time(from_, now) if from_ is not None else end - WINDOWS[default_window]
     except OverflowError:  # to at the start of the calendar
         raise TimeRangeError(_OUT_OF_RANGE) from None
+    if start < _EPOCH:
+        raise TimeRangeError("from can't be before 1970")
     if end > now + CLOCK_SKEW:
         raise TimeRangeError("to is in the future")
     end = min(end, now)
     if start >= end:
         raise TimeRangeError("from must be before to")
-    if end - start > MAX_RANGE:
+    if end - start > MAX_RANGE + CLOCK_SKEW:
         raise TimeRangeError("a range covers at most 90 days")
     return TimeRange(start=start, end=end)

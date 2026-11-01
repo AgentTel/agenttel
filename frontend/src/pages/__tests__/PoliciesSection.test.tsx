@@ -147,6 +147,15 @@ describe('Settings → Agent policies', () => {
     await waitFor(() => expect(sloSelect()).toBeEnabled());
   });
 
+  it('is an admin’s to change: for an operator it reads, and explains', async () => {
+    renderPolicies({ readOnlyDemo: false, role: 'operator' });
+    await waitFor(() => expect(sloSelect().value).toBe('require-approval'));
+    expect(sloSelect()).toBeDisabled();
+    fireEvent.click(screen.getByRole('button', { name: 'Change a policy' }));
+    expect(await screen.findByText(/Only an admin can change this/)).toBeInTheDocument();
+    expect(patchAgentConfig).not.toHaveBeenCalled();
+  });
+
   it('offers "Off: record only", saying what it does', async () => {
     renderPolicies();
     await waitFor(() => expect(sloSelect()).toBeEnabled());

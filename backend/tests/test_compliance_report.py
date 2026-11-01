@@ -107,6 +107,7 @@ async def test_a_report_for_one_service(slo_agent):
         operation_name=f"POST /{tenant}/uncovered", slo_type=SloType.LATENCY, target=300,
     )
     await storage.save_slo(other_slo)
+    await storage.save_slo_budget(SloBudget(slo_id=other_slo.id, budget_remaining=0.9, burn_rate=0.5))
 
     async with _client(tenant) as client:
         whole = (await client.post("/api/agents/slo-agent/generate-report")).json()["data"]
