@@ -25,9 +25,15 @@ config = context.config
 #   DATABASE_URL=postgresql://user:pass@host:5432/agenttel alembic upgrade head
 _db_url_override = os.environ.get("DATABASE_URL", "")
 if _db_url_override:
+    if os.environ.get("DATABASE_PASSWORD_FILE"):
+        # Compose keeps the password in a file; settings puts it in the URL.
+        from agenttel_server.config import settings
+
+        _db_url_override = settings.database_url
     # Alembic runs synchronously — strip async drivers if present
     _db_url_override = _db_url_override.replace("+asyncpg", "")
-    config.set_main_option("sqlalchemy.url", _db_url_override)
+    # This option is interpolated, so a % in an encoded password has to be doubled.
+    config.set_main_option("sqlalchemy.url", _db_url_override.replace("%", "%%"))
 
 # Interpret the config file for Python logging if present.
 if config.config_file_name is not None:
