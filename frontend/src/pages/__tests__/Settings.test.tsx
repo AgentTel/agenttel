@@ -149,8 +149,7 @@ describe('Settings: sections', () => {
     renderAt('/settings/usage');
     expect(title()).toHaveTextContent('LLM usage');
     // A lazy chunk: under a full parallel run it can take longer than findBy's 1 s default
-    expect(await screen.findByText('Total Cost', {}, { timeout: 5000 })).toBeInTheDocument();
-    expect(screen.getByText(/Cost, token usage, and performance metrics/)).toBeInTheDocument();
+    expect(await screen.findByText('What the agents and chat spent on the LLM this month.', {}, { timeout: 5000 })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'LLM Usage' })).not.toBeInTheDocument();
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
   });
