@@ -26,7 +26,7 @@ from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal, Sl
 from agenttel_server.models.telemetry_store import RetentionSettings
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.measure import measure_slos
-from tests.sli_traffic import write_traffic
+from tests.sli_traffic import write_history, write_traffic
 
 SERVICE, OPERATION = "checkout", "POST /pay"
 
@@ -85,6 +85,7 @@ async def test_a_spike_that_has_stopped_does_not_page(memory_telemetry_store):
 
 async def test_a_latency_slo_alerts_on_p99_over_its_target(memory_telemetry_store):
     slo = await _slo(SloType.LATENCY, target=100.0)
+    await write_history(memory_telemetry_store)
     for minutes in range(2, 60, 5):
         await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=100, latency_ms=2000.0, at=_ago(minutes=minutes))
 

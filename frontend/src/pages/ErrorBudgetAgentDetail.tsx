@@ -336,7 +336,7 @@ function FreezeActions({
   if (ask) {
     return (
       <div className="flex flex-wrap items-center gap-2">
-        <Button variant="primary" write onClick={() => actions.approve(ask)}>
+        <Button variant="primary" write={ask.approval.approver_role} onClick={() => actions.approve(ask)}>
           Record freeze
         </Button>
         <Button variant="ghost" write onClick={() => actions.reject(ask)}>

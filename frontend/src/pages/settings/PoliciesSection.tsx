@@ -40,7 +40,7 @@ const SELECT = 'h-control w-full rounded-lg border border-line-strong bg-surface
 export function PoliciesSection() {
   const agents = useAgents()
   const rows = allAgentMeta().flatMap(meta => meta.policy ? [{ id: meta.id, ...meta.policy }] : [])
-  const canWrite = useWriteAccess().check('operator').allowed
+  const canWrite = useWriteAccess().check('admin').allowed
 
   return (
     <div className="space-y-4">
@@ -70,7 +70,7 @@ export function PoliciesSection() {
         <Card className="flex flex-wrap items-center gap-2 px-4 py-3">
           <span className="text-xs text-text-3">Policies are read-only for you.</span>
           <span className="flex-1" />
-          <Button write>Change a policy</Button>
+          <Button write="admin">Change a policy</Button>
         </Card>
       )}
     </div>

@@ -81,6 +81,11 @@ describe('SLO words', () => {
     expect(runsOutText('healthy', budget({ exhaustion_hours: 1500 }), 30)).toBe('Runs out: not at this rate (about 63 days)')
     expect(runsOutText('breached', budget({ budget_remaining: 0 }), 30)).toBe('Runs out: already spent')
   })
+
+  it('says there is no rate when the last hour had no requests, not that nothing is burning', () => {
+    expect(runsOutText('healthy', budget({ burn_rate: null, exhaustion_hours: null }), 30)).toBe('No requests in the last hour')
+    expect(runsOutText('breached', budget({ burn_rate: null, budget_remaining: 0 }), 30)).toBe('Runs out: already spent')
+  })
 })
 
 describe('status history', () => {

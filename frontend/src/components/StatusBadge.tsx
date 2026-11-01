@@ -31,6 +31,7 @@ const variants = {
   // in the design tokens (tokens.css) so dark mode follows
   at_risk: 'bg-warn-soft text-warn-text border-warn-soft',
   breached: 'bg-bad-soft text-bad-text border-bad-soft',
+  stale: 'bg-surface-100 text-surface-600 border-surface-200',
   warming_up: 'bg-surface-100 text-surface-600 border-surface-200',
   no_data: 'bg-surface-100 text-surface-600 border-surface-200',
   no_slo: 'bg-surface-100 text-surface-600 border-surface-200',
@@ -76,6 +77,7 @@ export interface StatusBadgeProps {
 const STATUS_LABELS: Record<string, string> = {
   at_risk: 'At risk',
   breached: 'Breached',
+  stale: 'Out of date',
   warming_up: 'Warming up',
   no_data: 'No data',
   no_slo: 'No SLO',

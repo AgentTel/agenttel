@@ -11,8 +11,7 @@
         R2 slo_series(from, to, 1 h) ──────▶ latency hours over target, the last hour with requests
         R3 slo_series(day of from, to, 1 d) ▶ days[]
         R4 read_slos(availability, now=to) ─▶ the window budget's counts at `to`
-                                               (budget_used_in_range; covered_from without a
-                                               saved budget with data)
+                                               (budget_used_in_range)
         R5 summaries_over(services, strict) ▶ services[] and covered_from
 
     result ─▶ no_data: no requests in the measured span [max(from, covered_from), to)
@@ -67,6 +66,7 @@ from agenttel_server.platform.slo.reads import (
     sli_window,
     slo_key,
     slo_series,
+    slo_window,
     without_corrections,
 )
 from agenttel_server.platform.slo.status import slo_status
@@ -185,7 +185,8 @@ async def _slo_rows(
     budgets: Mapping[str, SloBudget],
 ) -> list[ReportSlo]:
     start, end = time_range.start, time_range.end
-    longest = max(timedelta(days=slo.window_days) for slo in slos)
+    # A saved row with an unreadable window reads as no data (slo_window), and adds no reach.
+    longest = max((w for slo in slos if (w := slo_window(slo))), default=timedelta(0))
     corrections = await storage.list_correction_windows_ending_after(min(start, end - longest))
     corrections_of: dict[str, list[CorrectionWindow]] = {}
     for correction in corrections:
@@ -237,7 +238,7 @@ async def _slo_row(
 ) -> ReportSlo:
     start, end = time_range.start, time_range.end
     is_latency = slo.slo_type == SloType.LATENCY
-    window = timedelta(days=slo.window_days)
+    window = slo_window(slo) or timedelta(0)
 
     # The measured span's counts (R1). Availability: correction windows removed, as the
     # budget does. Latency keeps them: a range p99 can't be recomputed without them.
@@ -254,12 +255,12 @@ async def _slo_row(
         ratio = error_ratio(counts)
         has_requests = ratio is not None
 
-    # History start, as the status bar has it (service_summary._history_start) with the
-    # saved budget; without a saved budget with data, R4's reading at `to` stands in.
-    basis = saved if saved is not None and saved.has_data else None
-    if basis is None and reading is not None:
-        basis = SloBudget(slo_id=slo.id, budget_remaining=1.0, burn_rate=0.0, covered_from=reading.covered_from)
-    history_start = _history_start(service or Service(name=slo.service_name), basis)
+    # History start, as the status bar has it (service_summary._history_start), or later
+    # when the SLO's own traffic began later, as its budget has it.
+    history_start = _history_start(service or Service(name=slo.service_name))
+    if saved is not None and saved.warming_up_until is not None:
+        own_start = to_utc(saved.warming_up_until) - WARMUP
+        history_start = max(history_start, own_start) if history_start is not None else own_start
     warm_until = history_start + WARMUP if history_start is not None else None
 
     result: SloResult
@@ -329,7 +330,9 @@ async def _slo_row(
         warming_up_until=saved.warming_up_until if saved is not None else None,
         quiet_since=_quiet_since(last_seen, now),
         days=days,
-        note=_note(
+        # A row that reads warming_up mustn't read as nothing wrong while an alert fires.
+        note=ReportNote(code="alert_firing", at=None) if result == "warming_up" and has_budget and saved.firing_alert
+        else _note(
             slo, time_range, has_requests=has_requests, first_seen=first_seen, last_seen=last_seen,
             last_hour=last_hour, edits=edits,
         ),

@@ -100,3 +100,29 @@ describe('DecisionCard in the live demo', () => {
     expect(screen.getByText('Baseline')).toBeInTheDocument()
   })
 })
+
+describe('Button bare', () => {
+  it('keeps only its own classes', () => {
+    as({}, <Button bare className="mine">Go</Button>)
+    expect(screen.getByRole('button', { name: 'Go' })).toHaveAttribute('class', 'mine')
+  })
+
+  it('explains without submitting its form or opening the row around it', async () => {
+    const submit = vi.fn((e: React.FormEvent) => e.preventDefault())
+    const row = vi.fn()
+    as(
+      { role: 'viewer' },
+      <div onClick={row}>
+        <form onSubmit={submit}>
+          <Button bare write type="submit" className="mine">Save</Button>
+        </form>
+      </div>,
+    )
+    const button = screen.getByRole('button', { name: 'Save' })
+    expect(button).toHaveClass('mine')
+    await userEvent.click(button)
+    await userEvent.click(await screen.findByText(/You have view-only access/))
+    expect(submit).not.toHaveBeenCalled()
+    expect(row).not.toHaveBeenCalled()
+  })
+})

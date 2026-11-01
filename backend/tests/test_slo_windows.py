@@ -99,3 +99,45 @@ def test_hours_until_exhausted():
 @pytest.mark.parametrize(("errors", "status"), [(5, "healthy"), (10, "healthy"), (50, "at_risk"), (200, "breached")])
 def test_status_from_the_burn_rate(errors, status):
     assert slice_status(Counts(10_000, errors), TARGET) == status
+
+
+def _sum(weights: list[float]) -> float:
+    total = 0.0
+    for weight in weights:
+        total += weight
+    return total
+
+
+def _drifted(weight: float) -> tuple[float, float]:
+    """The same fractional weights summed in two orders, as a store's window and a correction's
+    buckets are: equal counts a hair apart, the larger first."""
+    weights = [weight * (1 + i % 7) for i in range(10_000)]
+    a, b = _sum(sorted(weights)), _sum(sorted(weights, reverse=True))
+    assert a != b, "the two sums should drift, or this tests nothing"
+    return max(a, b), min(a, b)
+
+
+@pytest.mark.parametrize("weight", [1 / 3, 1 / 7, 1 / 0.003])
+def test_a_window_fully_inside_a_correction_has_no_data_not_a_burn_from_dust(weight):
+    whole, part = _drifted(weight)
+
+    left = without(Counts(whole, whole), [Counts(part, part)])
+
+    assert left == Counts(0.0, 0.0)
+    assert burn_rate(left, TARGET) is None  # not 1000x of nothing
+
+
+def test_requests_left_with_only_dust_of_errors_have_no_errors():
+    whole, part = _drifted(1 / 3)
+
+    assert without(Counts(1_000.0, whole), [Counts(400.0, part)]) == Counts(600.0, 0.0)
+
+
+@pytest.mark.parametrize("left", [0.25, 1 / 3, 1.0, 2.5])
+def test_a_real_small_count_stays_however_big_the_correction(left):
+    """A few fractional sampling weights left over a big correction, on requests and errors."""
+    counts = without(Counts(1_000_000 + left, 1_000 + left), [Counts(1_000_000, 1_000)])
+
+    assert counts.total == pytest.approx(left)
+    assert counts.errors == pytest.approx(left)
+    assert without(Counts(left, left), []) == Counts(left, left)  # no correction, nothing to clear

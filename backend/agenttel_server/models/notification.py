@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from typing import Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr
 
 
 class NotificationChannel(BaseModel):
@@ -26,22 +26,6 @@ class CreateNotificationChannelRequest(BaseModel):
     name: str
     channel_type: Literal["slack", "pagerduty", "email", "webhook"]
     config: dict
-
-
-class NotificationRoutingRule(BaseModel):
-    id: str
-    severity: Literal["critical", "high", "medium", "low"] | None = None
-    service_name: str | None = None
-    channel_ids: list[str] = Field(default_factory=list)
-    channel_names: list[str] = Field(default_factory=list)
-    escalation_minutes: int | None = None
-
-
-class CreateNotificationRoutingRequest(BaseModel):
-    severity: Literal["critical", "high", "medium", "low"] | None = None
-    service_name: str | None = None
-    channel_ids: list[str]
-    escalation_minutes: int | None = None
 
 
 # The inbox's kinds and severities (frontend NotificationInboxItem mirrors these).
@@ -72,6 +56,16 @@ class NotificationRecord(BaseModel):
     severity: InboxSeverity = "info"
     link: str = ""  # an app path, e.g. /slos/{id}
     note: str | None = None  # what a sent record leaves unsaid: an address left out, for one
+    # True when it had channels to try and none delivered. One of two failing still reached people, so it stays False. Not stored.
+    _reached_nobody: bool = PrivateAttr(default=False)
+
+    @property
+    def reached_nobody(self) -> bool:
+        return self._reached_nobody
+
+    @reached_nobody.setter
+    def reached_nobody(self, value: bool) -> None:
+        self._reached_nobody = value
 
 
 class SlackChannelConfig(BaseModel):

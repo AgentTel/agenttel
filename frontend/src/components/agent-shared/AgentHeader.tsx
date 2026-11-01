@@ -5,6 +5,7 @@ import relativeTime from 'dayjs/plugin/relativeTime'
 import { AgentThoughtParticles } from './AgentThoughtParticles'
 import { getAgentColor } from './agentColors'
 import { useAgentLoopPhase } from '../../hooks/useAgentLoopPhase'
+import { Button } from '@/ui/Button'
 
 dayjs.extend(relativeTime)
 
@@ -87,21 +88,21 @@ export function AgentHeader({
 
       <div className="flex items-center gap-2 mt-2 sm:mt-0">
         {isRunningOrIdle ? (
-          <button
+          <Button bare write
             onClick={onStop}
             aria-label="Stop agent"
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-md border border-red-200 text-red-700 hover:bg-red-50 transition-colors"
           >
             Stop Agent
-          </button>
+          </Button>
         ) : (
-          <button
+          <Button bare write
             onClick={onStart}
             aria-label="Start agent"
             className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium rounded-md bg-primary-600 text-white hover:bg-primary-700 transition-colors"
           >
             Start Agent
-          </button>
+          </Button>
         )}
         <button
           onClick={onRefresh}
