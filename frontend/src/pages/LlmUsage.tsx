@@ -5,7 +5,7 @@ import { createColumnHelper } from '@tanstack/react-table'
 import { api } from '@/api/client'
 import { agentLabel, getAgentMeta } from '@/agents/meta'
 import { useLlmUsageByAgent, useLlmUsageSummary, type LlmUsageByAgent } from '@/hooks/useLlmUsage'
-import { formatWhen } from '@/lib/format'
+import { asSentence, formatWhen } from '@/lib/format'
 import { Button, Card, DataTable, EmptyState } from '@/ui'
 import { BudgetConfigCard, CostAlertBanner, useLlmBudget } from './settings/LlmBudget'
 
@@ -98,12 +98,20 @@ export function LlmUsage() {
 
   const s = summary.data
   const spend = s.month_to_date_cost_usd ?? s.total_cost_usd
-  const paused = status?.mode === 'paused'
+  // What's stopping the calls, with or without calls this month
+  const pausedBanner = status?.mode === 'paused' && (
+    <p className="rounded-lg border border-line bg-warn-soft px-3.5 py-2.5 text-[13px] text-text">
+      <b className="font-semibold">Paused{status.first_failed_at ? ` since ${formatWhen(status.first_failed_at)}` : ''}.</b>{' '}
+      No calls since then.{status.message ? ` ${asSentence(status.message)}` : ''}{' '}
+      <Link to="/settings/llm" className="text-accent-text hover:underline">Fix it in LLM</Link>
+    </p>
+  )
 
   if (s.total_calls === 0) {
     return (
       <div className="space-y-4">
         {intro}
+        {pausedBanner}
         {status?.mode === 'rules' ? (
           <EmptyState title="No LLM calls: agents are running on rules">
             Add a key in <Link to="/settings/llm" className="text-accent-text hover:underline">LLM</Link> to let them explain their reasoning and answer questions in chat. Calls and spend appear here from the first one.
@@ -119,13 +127,7 @@ export function LlmUsage() {
     <div className="space-y-4">
       {intro}
 
-      {paused && (
-        <p className="rounded-lg border border-line bg-warn-soft px-3.5 py-2.5 text-[13px] text-text">
-          <b className="font-semibold">Paused{status.first_failed_at ? ` since ${formatWhen(status.first_failed_at)}` : ''}.</b>{' '}
-          {status.message && <>No calls since then: {status.message[0]!.toLowerCase()}{status.message.slice(1)}. </>}
-          <Link to="/settings/llm" className="text-accent-text hover:underline">Fix it in LLM</Link>
-        </p>
-      )}
+      {pausedBanner}
       {budget.data && <CostAlertBanner currentSpend={spend} budget={budget.data} />}
 
       <div className="grid grid-cols-2 gap-2.5 lg:grid-cols-4">

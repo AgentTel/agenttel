@@ -105,8 +105,24 @@ describe('Settings → LLM usage', () => {
     usage.summary = SOME;
     render(<LlmUsage />);
     expect(await screen.findByText(/^Paused since /)).toBeInTheDocument();
-    expect(screen.getByText(/No calls since then: the provider rejected the API key\./)).toBeInTheDocument();
+    expect(screen.getByText(/No calls since then\. The provider rejected the API key\./)).toBeInTheDocument();
     expect(screen.getByRole('link', { name: 'Fix it in LLM' })).toHaveAttribute('href', '/settings/llm');
+  });
+
+  it('says it’s paused with no calls this month too: that’s what’s stopping them', async () => {
+    getLLMConfig.mockResolvedValue(mode('paused', { message: 'The provider rejected the API key', first_failed_at: '2026-11-01T00:02:00Z' }));
+    usage.summary = summary({});
+    render(<LlmUsage />);
+    expect(await screen.findByText(/^Paused since /)).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Fix it in LLM' })).toHaveAttribute('href', '/settings/llm');
+    expect(screen.getByText('No LLM calls this month')).toBeInTheDocument();
+  });
+
+  it('leaves the server’s sentence as written: its case, and one full stop', async () => {
+    getLLMConfig.mockResolvedValue(mode('paused', { message: 'OpenAI rejected the API key.' }));
+    usage.summary = SOME;
+    render(<LlmUsage />);
+    expect(await screen.findByText(/^No calls since then\. OpenAI rejected the API key\.$/)).toBeInTheDocument();
   });
 
   it('offers Try again when it doesn’t load', () => {
