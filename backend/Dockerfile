@@ -53,4 +53,4 @@ EXPOSE 8000 4318
 # ingest role scales freely (compose runs it with 2).
 ENV UVICORN_WORKERS=1
 
-CMD ["sh", "-c", "python3 -m uvicorn agenttel_server.main:app --host 0.0.0.0 --port ${PORT} --workers ${UVICORN_WORKERS} --timeout-keep-alive 30"]
+CMD ["sh", "-c", "exec python3 -m uvicorn agenttel_server.main:app --host 0.0.0.0 --port ${PORT} --workers ${UVICORN_WORKERS} --timeout-keep-alive 30"]
