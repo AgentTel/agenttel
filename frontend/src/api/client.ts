@@ -163,6 +163,21 @@ export async function request<T>(path: string, options?: LongRequest): Promise<T
   return envelope.data
 }
 
+/** For the few routes that answer with the object itself, not in the envelope. */
+async function requestPlain<T>(path: string): Promise<T> {
+  const response = await fetchWithRetry(`${BASE_URL}${path}`, { headers: getAuthHeaders() })
+  if (!response.ok) {
+    if (response.status === 401) {
+      localStorage.removeItem('agenttel_token')
+      if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
+        window.location.href = '/login'
+      }
+    }
+    throw await responseError(response)
+  }
+  return (await response.json()) as T
+}
+
 /**
  * Like `request<T>` but also returns the envelope's `meta` block.
  * Used by paginated list endpoints where the frontend needs `total`/`has_more`
@@ -436,6 +451,8 @@ export const api = {
   listNotifications: () => request<NotificationRecord[]>('/notifications'),
 
   // Notification Channels
+  /** Who is signed in. With sign-in off, the server's default admin. */
+  getMe: () => requestPlain<AuthMe>('/auth/me'),
   listChannels: () => request<NotificationChannel[]>('/notifications/channels'),
   /** `config` values are JSON: text, numbers, flags, lists, and a headers map of names to values. */
   createChannel: (body: { channel_type: string; enabled: boolean; config: Record<string, unknown> }) =>
@@ -1630,6 +1647,17 @@ export interface HealthDetail {
   telemetry_store: { status: string; backend: string }
   /** When the caller's telemetry history starts (ISO UTC); null when it has none or the store can't answer. */
   history_from: string | null
+}
+
+/** GET /auth/me: not in the envelope. */
+export interface AuthMe {
+  id: string
+  username: string
+  email: string | null
+  role: string
+  tenant_id: string
+  /** An admin of the install's own tenant: the operator, not a tenant's admin. */
+  is_platform_admin: boolean
 }
 
 /** POST /settings/llm/test: a test prompt to the saved provider. */

@@ -67,6 +67,15 @@ describe('any other failure', () => {
   })
 })
 
+describe('who is signed in', () => {
+  afterEach(() => vi.restoreAllMocks())
+
+  it('reads the profile as the server sends it, not in the envelope', async () => {
+    respond(200, { id: 'u1', username: 'sam', role: 'admin', tenant_id: 'default', is_platform_admin: true })
+    await expect(api.getMe()).resolves.toMatchObject({ username: 'sam', is_platform_admin: true })
+  })
+})
+
 describe('trying again', () => {
   afterEach(() => {
     vi.restoreAllMocks()
