@@ -9,8 +9,9 @@ from __future__ import annotations
 
 import logging
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import patch
 
+import httpx
 import pytest
 
 from agenttel_server.agents.capabilities import capability_registry
@@ -41,25 +42,17 @@ def _make_tools_list_response(tools: list[dict[str, Any]]) -> dict[str, Any]:
     }
 
 
-def _mock_httpx_response(body: dict[str, Any], status_code: int = 200) -> MagicMock:
-    """Create a mock httpx.Response."""
-    mock_resp = MagicMock()
-    mock_resp.status_code = status_code
-    mock_resp.json.return_value = body
-    mock_resp.raise_for_status = MagicMock()
-    return mock_resp
-
-
 def _patch_httpx_client(response_body: dict[str, Any]) -> Any:
-    """Create a context manager that patches httpx.AsyncClient to return a fixed response."""
-    mock_response = _mock_httpx_response(response_body)
+    """Every request a connector makes gets this answer, from a mock transport."""
+    real = httpx.AsyncClient
 
-    mock_client_instance = AsyncMock()
-    mock_client_instance.post = AsyncMock(return_value=mock_response)
-    mock_client_instance.__aenter__ = AsyncMock(return_value=mock_client_instance)
-    mock_client_instance.__aexit__ = AsyncMock(return_value=False)
+    def handle(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json=response_body)
 
-    return patch("agenttel_server.mcp.external_agent.httpx.AsyncClient", return_value=mock_client_instance)
+    return patch(
+        "agenttel_server.mcp.external_agent.httpx.AsyncClient",
+        side_effect=lambda **kw: real(**{**kw, "transport": httpx.MockTransport(handle)}),
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -70,9 +63,9 @@ def _patch_httpx_client(response_body: dict[str, Any]) -> Any:
 @pytest.fixture(autouse=True)
 def _cleanup_registry():
     """Ensure capability_registry is clean before and after each test."""
-    capability_registry.unregister_tools("external:test_server")
+    capability_registry.unregister_tools("external:test_server", tenant_id="test-tenant")
     yield
-    capability_registry.unregister_tools("external:test_server")
+    capability_registry.unregister_tools("external:test_server", tenant_id="test-tenant")
 
 
 # ---------------------------------------------------------------------------
@@ -138,7 +131,7 @@ async def test_rediscover_same_schema_no_warnings(caplog: pytest.LogCaptureFixtu
     with _patch_httpx_client(response_body):
         with caplog.at_level(logging.WARNING, logger="agenttel_server.mcp.external_agent"):
             caplog.clear()
-            await connector.rediscover("test_server")
+            await connector.rediscover("test_server", "test-tenant")
 
     # No version/schema/removal warnings should be logged
     warning_messages = [r.message for r in caplog.records if r.levelno >= logging.WARNING]
@@ -160,7 +153,7 @@ async def test_rediscover_version_change_warns(caplog: pytest.LogCaptureFixture)
     with _patch_httpx_client(_make_tools_list_response([TOOL_V2_VERSION_CHANGE])):
         with caplog.at_level(logging.WARNING, logger="agenttel_server.mcp.external_agent"):
             caplog.clear()
-            await connector.rediscover("test_server")
+            await connector.rediscover("test_server", "test-tenant")
 
     warning_messages = [r.message for r in caplog.records if r.levelno >= logging.WARNING]
     version_warnings = [m for m in warning_messages if "Version change" in m]
@@ -187,7 +180,7 @@ async def test_rediscover_schema_change_warns(caplog: pytest.LogCaptureFixture) 
     with _patch_httpx_client(_make_tools_list_response([TOOL_V2_SCHEMA_CHANGE])):
         with caplog.at_level(logging.WARNING, logger="agenttel_server.mcp.external_agent"):
             caplog.clear()
-            await connector.rediscover("test_server")
+            await connector.rediscover("test_server", "test-tenant")
 
     warning_messages = [r.message for r in caplog.records if r.levelno >= logging.WARNING]
     schema_warnings = [m for m in warning_messages if "Schema change" in m or "inputSchema" in m.lower()]
@@ -207,14 +200,14 @@ async def test_rediscover_removed_tool_warns(caplog: pytest.LogCaptureFixture) -
         await connector.connect(server)
 
     # Verify both tools were registered
-    tools = capability_registry.get_tools("external:test_server")
+    tools = capability_registry.get_tools("external:test_server", tenant_id="test-tenant")
     assert len(tools) == 2
 
     # Rediscover with only one tool (TOOL_EXTRA removed)
     with _patch_httpx_client(_make_tools_list_response([TOOL_V1])):
         with caplog.at_level(logging.WARNING, logger="agenttel_server.mcp.external_agent"):
             caplog.clear()
-            await connector.rediscover("test_server")
+            await connector.rediscover("test_server", "test-tenant")
 
     warning_messages = [r.message for r in caplog.records if r.levelno >= logging.WARNING]
     removed_warnings = [m for m in warning_messages if "removed" in m.lower() or "rollback" in m.lower()]

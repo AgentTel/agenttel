@@ -15,3 +15,8 @@ def register(ctx: PluginContext) -> None:
     )
 
     ctx.add_agent(lambda runtime: ErrorBudgetAgent(runtime=runtime))
+    ctx.add_viewer_tools("error-budget-agent", [
+        "get_budget_status",
+        "check_deploy_safety",
+        "get_budget_report",
+    ])

@@ -66,7 +66,7 @@ export function statusDetail(
   if (sloKind(slo) === 'latency') {
     if (status === 'healthy') return 'Within target'
     if (status === 'at_risk' || status === 'breached') return 'Over target'
-    if (status === 'no_data') return 'No requests in the last hour'
+    if (status === 'no_data') return 'No requests in the last 72 hours'
   }
   switch (status) {
     case 'healthy':
@@ -75,6 +75,8 @@ export function statusDetail(
       return budget?.firing_alert ? `${capitalise(alertName(budget.firing_alert))} firing` : 'Under 20% of the budget left'
     case 'breached':
       return 'Budget spent'
+    case 'stale':
+      return 'Not measured lately'
     case 'warming_up': {
       const hours = warmupHours(budget?.warming_up_until, now)
       return hours == null ? 'Numbers shown, no warnings yet' : `${hours} of 24 h of history · no warnings yet`
@@ -88,7 +90,10 @@ export function statusDetail(
 export function runsOutText(status: SloStatusCode, budget: Budget | null | undefined, windowDays: number): string {
   if (!budget) return 'Runs out: nothing to project'
   if (status === 'warming_up') return 'Runs out: too early to say'
+  if (status === 'stale') return 'Runs out: not measured lately'
   if (status === 'breached' || budget.budget_remaining <= 0) return 'Runs out: already spent'
+  // No requests in the last hour: there is no rate, which isn't the same as a rate that spends nothing.
+  if (budget.burn_rate == null) return 'No requests in the last hour'
   const hours = budget.exhaustion_hours
   if (hours == null) return 'Runs out: not at this rate'
   if (hours > windowDays * 24) return `Runs out: not at this rate (about ${Math.round(hours / 24)} days)`
@@ -106,8 +111,11 @@ export function statusSentence(
   const op = slo.operation_name || slo.service_name
   if (status === 'no_data') {
     return sloKind(slo) === 'latency'
-      ? `No data: nothing called ${op} in the last hour, so there is no p99 to measure and nothing can alert.`
+      ? `No data: nothing called ${op} in the last 72 hours, so there is no p99 to measure and nothing can alert.`
       : `No data: nothing called ${op} in the last ${slo.window_days} days, so there is nothing to measure and nothing can alert.`
+  }
+  if (status === 'stale') {
+    return `Out of date: the last measurement of this SLO failed, so these figures are older ones and may not hold now.`
   }
   if (status === 'warming_up') {
     const until = budget?.warming_up_until ? ` Warnings and freezes start ${formatWhen(budget.warming_up_until, now)}.` : ''
@@ -135,7 +143,7 @@ export function statusSentence(
 }
 
 function statusWord(status: SloStatusCode): string {
-  return { healthy: 'Healthy', at_risk: 'At risk', breached: 'Breached', warming_up: 'Warming up', no_data: 'No data' }[status]
+  return { healthy: 'Healthy', at_risk: 'At risk', breached: 'Breached', stale: 'Out of date', warming_up: 'Warming up', no_data: 'No data' }[status]
 }
 
 function capitalise(text: string): string {

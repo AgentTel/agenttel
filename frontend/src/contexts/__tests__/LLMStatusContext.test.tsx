@@ -34,4 +34,13 @@ describe('LLMStatusProvider', () => {
   it('runs on rules with neither', async () => {
     expect(await statusFor(CONFIG)).toBe('false rules')
   })
+
+  it.each([
+    ['paused', 'true paused'],
+    ['rules', 'true rules'],
+    ['on', 'true null'],
+  ])('takes the mode %s from the status the server keeps', async (mode, shown) => {
+    const status = { mode, provider: 'anthropic', model: 'x' } as LLMConfig['status']
+    expect(await statusFor({ ...CONFIG, api_key_set: true, status })).toBe(shown)
+  })
 })

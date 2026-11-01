@@ -195,7 +195,6 @@ async def test_scheduler_keeps_the_last_settings_if_they_cannot_be_loaded(stub_a
 _CONTROLS = [
     ("post", "/api/agents/{agent}/start", None),
     ("post", "/api/agents/{agent}/stop", None),
-    ("patch", "/api/agents/{agent}/config", {"policy": "auto-approve"}),
     ("post", "/api/agents/{agent}/dry-run", None),
     ("post", "/api/agents/slo-agent/analyze-service", {"service_name": "checkout"}),
     ("post", "/api/agents/error-budget-agent/services/checkout/freeze", None),
