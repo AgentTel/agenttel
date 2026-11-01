@@ -197,6 +197,27 @@ describe('Service page', () => {
     expect(screen.getByTestId('where')).toHaveTextContent('/slos/pay')
   })
 
+  it('opens Traces over what the tab just showed, or the chosen range', async () => {
+    const { unmount } = renderAt('/services/checkout?tab=traces')
+    expect(await screen.findByRole('link', { name: 'Open in Traces' })).toHaveAttribute(
+      'href',
+      '/traces?service=checkout&from=now-7d&to=now',
+    )
+    unmount()
+    renderAt('/services/checkout?tab=traces&from=now-30d&to=now')
+    expect(await screen.findByRole('link', { name: 'Open in Traces' })).toHaveAttribute(
+      'href',
+      '/traces?service=checkout&from=now-7d&to=now',
+    )
+  })
+
+  it('opens Traces from an operation in the same range', async () => {
+    renderAt('/services/checkout?tab=operations&from=now-24h&to=now')
+    const row = (await screen.findAllByRole('row'))[1]!
+    await userEvent.click(row)
+    expect(screen.getByTestId('where')).toHaveTextContent('/traces?service=checkout&from=now-24h&to=now')
+  })
+
   it('lists failed requests first in Traces', async () => {
     renderAt('/services/checkout?tab=traces')
     const row = (await screen.findByText('POST /payments')).closest('tr')!

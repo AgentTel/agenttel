@@ -49,6 +49,16 @@ describe('TopBar', () => {
     expect(screen.getByRole('button', { name: /Time range: Last 6 hours/ })).toBeInTheDocument()
   })
 
+  it('shows the time control on Traces, not on one trace', () => {
+    renderAt('/traces')
+    expect(screen.getByRole('button', { name: /Time range: Last 1 hour/ })).toBeInTheDocument()
+  })
+
+  it('drops the time control on one trace', () => {
+    renderAt('/traces/abc123')
+    expect(screen.queryByRole('button', { name: /Time range/ })).not.toBeInTheDocument()
+  })
+
   it('drops the time control on a page without time', () => {
     renderAt('/settings/llm')
     expect(screen.queryByRole('button', { name: /Time range/ })).not.toBeInTheDocument()

@@ -1,12 +1,50 @@
 import { useQuery } from '@tanstack/react-query'
-import { api } from '../api/client'
+import { api, isRefusal } from '../api/client'
+import { DAY } from '../lib/time-range'
 import type { TraceSummary, TraceDetail, SpanInfo } from '../api/client'
 
-export function useTraces(params?: { service_name?: string; min_duration_ms?: number; limit?: number }) {
+/** What the Traces page's tabs share. Keys hold the range's params (now-1h), not instants. */
+interface TraceFilters {
+  service_name?: string
+  from: string
+  to: string
+}
+
+/**
+ * How often the open tab's list reads again. Long ranges cost the store far more and
+ * change little in 15 s; a paused range doesn't change at all.
+ */
+export function tracePollMs(rangeMs: number, live: boolean): number | false {
+  if (!live) return false
+  return rangeMs >= DAY ? 60_000 : 15_000
+}
+
+/** How a tab's list reads: `active` when it's the open tab, polling every `pollMs`. */
+interface TabReads {
+  active: boolean
+  pollMs: number | false
+}
+
+/**
+ * A closed tab's list reads once, for its badge, and not again until it's opened. Opening
+ * it reads again if what it holds is stale. A refusal (a range too long, a query too
+ * expensive) isn't retried. With nothing to show it isn't polled either, until someone
+ * presses Retry; a list that has answered before keeps polling, as it was near the limit.
+ */
+function tabOptions({ active, pollMs }: TabReads) {
+  return {
+    enabled: (query: { state: { data: unknown } }) => active || query.state.data === undefined,
+    refetchInterval: (query: { state: { data: unknown; error: unknown } }) =>
+      active && (query.state.data !== undefined || !isRefusal(query.state.error)) ? pollMs : false,
+    retry: (failures: number, error: unknown) => failures < 3 && !isRefusal(error),
+  } as const
+}
+
+export function useTraces(params: TraceFilters & { limit?: number }, reads: TabReads) {
   return useQuery({
-    queryKey: ['traces', params?.service_name, params?.limit],
+    queryKey: ['traces', 'list', params],
     queryFn: () => api.listTraces(params),
-    refetchInterval: 15_000,
+    ...tabOptions(reads),
   })
 }
 
@@ -19,19 +57,19 @@ export function useTrace(traceId: string) {
   })
 }
 
-export function useSlowTraces(minDurationMs?: number) {
+export function useSlowTraces(minDurationMs: number, filters: TraceFilters, reads: TabReads) {
   return useQuery({
-    queryKey: ['traces', 'slow', minDurationMs],
-    queryFn: () => api.listSlowTraces(minDurationMs),
-    refetchInterval: 15_000,
+    queryKey: ['traces', 'slow', minDurationMs, filters],
+    queryFn: () => api.listSlowTraces(minDurationMs, filters),
+    ...tabOptions(reads),
   })
 }
 
-export function useErrorTraces() {
+export function useErrorTraces(filters: TraceFilters, reads: TabReads) {
   return useQuery({
-    queryKey: ['traces', 'errors'],
-    queryFn: () => api.listErrorTraces(),
-    refetchInterval: 15_000,
+    queryKey: ['traces', 'errors', filters],
+    queryFn: () => api.listErrorTraces(filters),
+    ...tabOptions(reads),
   })
 }
 
