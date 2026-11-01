@@ -61,7 +61,7 @@ async def test_month_to_date_leaves_out_last_months_calls(client):
 
 
 async def test_month_to_date_ignores_since(client):
-    await _usage(0.5, datetime.now(timezone.utc) - timedelta(minutes=5))
+    await _usage(0.5, datetime.now(timezone.utc))  # not a little before now: that is last month, in a month's first minutes
 
     future = (datetime.now(timezone.utc) + timedelta(days=1)).isoformat()
     summary = (await client.get("/api/llm/usage/summary", params={"since": future})).json()["data"]
