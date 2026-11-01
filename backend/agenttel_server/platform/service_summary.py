@@ -45,7 +45,7 @@ from agenttel_server.platform.slo.status import (
     slo_status,
     worst,
 )
-from agenttel_server.platform.slo.windows import error_ratio
+from agenttel_server.platform.slo.windows import Counts, bad_ratio
 from agenttel_server.platform.storage import storage
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.base import (
@@ -141,7 +141,7 @@ def traffic(bucket: SliBucket | None, end: datetime) -> Traffic:
     return Traffic(
         # Not rounded: a request a day is a tiny rate, not none.
         requests_per_second=bucket.total / seconds if seconds > 0 else 0.0,
-        error_rate=error_ratio(bucket),
+        error_rate=bad_ratio(Counts(bucket.total, bucket.errors)),
         p50_ms=round(bucket.latency_p50_ms, 2) if bucket.latency_p50_ms is not None else None,
         p99_ms=round(bucket.latency_p99_ms, 2) if bucket.latency_p99_ms is not None else None,
     )
@@ -294,7 +294,7 @@ def slo_slice_status(
     if slo.slo_type == SloType.LATENCY:
         status = latency_slice_status(bucket.latency_p99_ms, slo.target)
     else:
-        status = slice_status(bucket, slo.target)
+        status = slice_status(Counts(bucket.total, bucket.errors), slo.target)
     if status != "no_data" and warm_until is not None and start < warm_until:
         return "warming_up"
     return status

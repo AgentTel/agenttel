@@ -304,7 +304,7 @@ def compute_status_history(
         sli_value = float(dp.get("sli", dp.get("error_rate", 0)))
         if slo.slo_type == SloType.AVAILABILITY:
             actual = 1.0 - sli_value  # availability = 1 - error_rate
-            status = slice_status(Counts(total=1.0, errors=sli_value), slo.target)
+            status = slice_status(Counts(total=1.0, bad=sli_value), slo.target)
         else:
             actual = sli_value
             status = latency_slice_status(actual, slo.target)

@@ -12,11 +12,11 @@ from agenttel_server.platform.slo.windows import (
     BurnAlertWindow,
     Counts,
     alert_windows,
+    bad_ratio,
     budget_minutes_remaining,
     budget_remaining,
     burn_alerts,
     burn_rate,
-    error_ratio,
     hours_until_exhausted,
     needed_windows,
     without,
@@ -25,19 +25,19 @@ from agenttel_server.platform.slo.windows import (
 TARGET = 0.999  # 0.1 % of requests may fail
 
 
-def test_burn_rate_is_the_error_ratio_over_the_allowed_ratio():
-    assert burn_rate(Counts(total=10_000, errors=20), TARGET) == pytest.approx(2.0)
-    assert burn_rate(Counts(total=10_000, errors=10), TARGET) == pytest.approx(1.0)
+def test_burn_rate_is_the_bad_ratio_over_the_allowed_ratio():
+    assert burn_rate(Counts(total=10_000, bad=20), TARGET) == pytest.approx(2.0)
+    assert burn_rate(Counts(total=10_000, bad=10), TARGET) == pytest.approx(1.0)
 
 
 def test_burn_rate_is_request_weighted_with_float_sampling_weights():
     # 1-in-10 head sampling: each kept span weighs 10.
-    assert burn_rate(Counts(total=2_500.0, errors=12.5), TARGET) == pytest.approx(5.0)
+    assert burn_rate(Counts(total=2_500.0, bad=12.5), TARGET) == pytest.approx(5.0)
 
 
 @pytest.mark.parametrize("counts", [Counts(0.0, 0.0), Counts(0.0, 3.0)])
 def test_no_requests_is_no_data_not_zero(counts):
-    assert error_ratio(counts) is None
+    assert bad_ratio(counts) is None
     assert burn_rate(counts, TARGET) is None
     assert budget_remaining(counts, TARGET) is None
     assert slice_status(counts, TARGET) == "no_data"
@@ -45,8 +45,8 @@ def test_no_requests_is_no_data_not_zero(counts):
 
 def test_budget_remaining_over_the_slo_window():
     # Half the allowed errors over the window: half the budget left.
-    assert budget_remaining(Counts(total=1_000_000, errors=500), TARGET) == pytest.approx(0.5)
-    assert budget_remaining(Counts(total=1_000_000, errors=3_000), TARGET) == 0.0  # spent, not negative
+    assert budget_remaining(Counts(total=1_000_000, bad=500), TARGET) == pytest.approx(0.5)
+    assert budget_remaining(Counts(total=1_000_000, bad=3_000), TARGET) == 0.0  # spent, not negative
 
 
 def test_budget_minutes_remaining():
@@ -56,8 +56,8 @@ def test_budget_minutes_remaining():
 
 
 def test_correction_windows_count_as_neither_requests_nor_errors():
-    month = Counts(total=1_000_000, errors=1_400)
-    outage_during_maintenance = Counts(total=50_000, errors=1_000)
+    month = Counts(total=1_000_000, bad=1_400)
+    outage_during_maintenance = Counts(total=50_000, bad=1_000)
     remaining = budget_remaining(without(month, [outage_during_maintenance]), TARGET)
     assert remaining == pytest.approx(1 - (400 / 950_000) / 0.001)
 
@@ -139,5 +139,5 @@ def test_a_real_small_count_stays_however_big_the_correction(left):
     counts = without(Counts(1_000_000 + left, 1_000 + left), [Counts(1_000_000, 1_000)])
 
     assert counts.total == pytest.approx(left)
-    assert counts.errors == pytest.approx(left)
+    assert counts.bad == pytest.approx(left)
     assert without(Counts(left, left), []) == Counts(left, left)  # no correction, nothing to clear
