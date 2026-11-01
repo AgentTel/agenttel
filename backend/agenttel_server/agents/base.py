@@ -411,18 +411,15 @@ class BaseAgent(ABC):
         )
 
     def _get_tenant_id(self) -> str:
-        """Return the tenant_id this agent should operate under: the context's, or DEFAULT_TENANT_ID.
+        """Return the tenant_id this agent should operate under: the one in context, always.
 
-        The scheduler sets the ContextVar before calling run_cycle() so that agents process
-        each active tenant in turn. Only the scheduler picks it: a tenant's admin can write
-        ``config.params``, and a value read from there would run a cycle as any other tenant.
+        The scheduler sets the ContextVar before calling run_cycle() so that
+        agents process each active tenant in turn. Nothing in a tenant's settings
+        can name another tenant.
         """
-        from agenttel_server.platform.context import DEFAULT_TENANT_ID, get_tenant_id
+        from agenttel_server.platform.context import get_tenant_id
 
-        current = get_tenant_id()
-        if current and current != DEFAULT_TENANT_ID:
-            return current
-        return DEFAULT_TENANT_ID
+        return get_tenant_id()
 
     async def run_cycle(self) -> list[AgentAction]:
         """Execute one observe → reason → decide → act cycle.
@@ -840,7 +837,7 @@ class BaseAgent(ABC):
         """
         from agenttel_server.agents.capabilities import capability_registry
 
-        return capability_registry.find_tools(need=need, agent_id=agent_id)
+        return capability_registry.find_tools(need=need, agent_id=agent_id, tenant_id=self._get_tenant_id())
 
     def start(self) -> None:
         self.status = AgentStatus.RUNNING

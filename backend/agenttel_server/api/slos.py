@@ -26,7 +26,7 @@ from agenttel_server.api.schemas import (
     SloSeriesEnvelope,
 )
 from agenttel_server.api.time_range import requested_range
-from agenttel_server.auth.dependencies import get_current_user, require_operator
+from agenttel_server.auth.dependencies import require_operator
 from agenttel_server.auth.models import UserResponse
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.data.storage import storage
@@ -305,11 +305,11 @@ class CreateSloRequest(BaseModel):
     "The server assigns a ULID; any client-supplied `id` is ignored so all "
     "SLO ids share one format (#61). `created_by` is set to the authenticated "
     "user (#62), not whatever the client sent. If measuring fails the budget starts as "
-    "\"No data\" and the SLO agent's next run measures it.",
+    "\"No data\" and the SLO agent's next run measures it. Operator or admin.",
 )
 async def create_slo(
     body: CreateSloRequest,
-    user: UserResponse = Depends(get_current_user),
+    user: UserResponse = Depends(require_operator),
 ) -> dict:
     _check_target(body.slo_type, body.target)
     _check_window(body.window_days)
@@ -374,12 +374,12 @@ async def get_budget(slo_id: str) -> dict:
     "PATCH /api/slos/proposals/{id} does; the target accepted is checked either way. The approval, the target, the SLO and the audit "
     "entry are saved in one transaction, or not at all; of two accepts at once, one wins and "
     "the other is a 400. The budget is measured after: if that fails it starts as \"No "
-    "data\" and the SLO agent's next run measures it.",
+    "data\" and the SLO agent's next run measures it. Operator or admin.",
 )
 async def accept_proposal(
     proposal_id: str,
     body: AcceptProposalBody | None = None,
-    user: UserResponse = Depends(get_current_user),
+    user: UserResponse = Depends(require_operator),
 ) -> dict:
     proposal = await storage.get_slo_proposal(proposal_id)
     if proposal is None:
@@ -439,12 +439,12 @@ async def _accept(proposal: SloProposal, username: str) -> SloDefinition | None:
     "/proposals/{proposal_id}/reject",
     response_model=dict,
     summary="Reject an SLO proposal",
-    description="Reject a pending SLO proposal with an optional reason.",
+    description="Reject a pending SLO proposal with an optional reason. Operator or admin.",
 )
 async def reject_proposal(
     proposal_id: str,
     body: RejectProposalBody | None = None,
-    user: UserResponse = Depends(get_current_user),
+    user: UserResponse = Depends(require_operator),
 ) -> dict:
     proposal = await _proposal_in(proposal_id, ("pending",))
 
@@ -554,12 +554,12 @@ def _decision_entry(
     summary="Snooze an SLO proposal (\"Not now\")",
     description="Hold a pending (or already snoozed) proposal back for `days` days (1 to 90, "
     "default 7). When the snooze ends the SLO agent brings it back as pending, re-checked "
-    "against the data since.",
+    "against the data since. Operator or admin.",
 )
 async def snooze_proposal(
     proposal_id: str,
     body: SnoozeProposalBody | None = None,
-    user: UserResponse = Depends(get_current_user),
+    user: UserResponse = Depends(require_operator),
 ) -> dict:
     proposal = await _proposal_in(proposal_id, ("pending", "snoozed"))
     await _snooze(proposal, timedelta(days=(body or SnoozeProposalBody()).days), user.username)
@@ -571,9 +571,10 @@ async def snooze_proposal(
     response_model=SloProposalEnvelope,
     summary="Dismiss an SLO proposal (\"Don't propose this again\")",
     description="Turn down a pending or snoozed proposal for good: its status becomes "
-    "\"rejected\" and the SLO agent never proposes that SLO (service, operation, type) again.",
+    "\"rejected\" and the SLO agent never proposes that SLO (service, operation, type) again. "
+    "Operator or admin.",
 )
-async def dismiss_proposal(proposal_id: str, user: UserResponse = Depends(get_current_user)) -> dict:
+async def dismiss_proposal(proposal_id: str, user: UserResponse = Depends(require_operator)) -> dict:
     proposal = await _proposal_in(proposal_id, ("pending", "snoozed"))
     await _dismiss(proposal, user.username)
     return {"data": proposal.model_dump(), "error": None}
@@ -608,7 +609,9 @@ async def restore_proposal(proposal_id: str, user: UserResponse = Depends(requir
     response_model=dict,
     summary="Update an SLO proposal",
     description="Modify the proposed target of a pending SLO proposal before accepting: a "
-    "fraction between 0 and 1 for availability, at least 0.001 ms for latency (else 422).",
+    "fraction between 0 and 1 for availability, at least 0.001 ms for latency (else 422). "
+    "Operator or admin.",
+    dependencies=[Depends(require_operator)],
 )
 async def update_proposal(proposal_id: str, body: UpdateProposalBody) -> dict:
     proposal = await storage.get_slo_proposal(proposal_id)
@@ -658,9 +661,9 @@ async def _reassess(proposal: SloProposal) -> None:
     summary="Accept all pending proposals",
     description="Bulk-accept all pending SLO proposals, creating active SLOs "
     "with initial budgets. Skips duplicate (service, operation, type) combinations, and leaves "
-    "pending any proposal whose target can't be accepted (`skipped_invalid`).",
+    "pending any proposal whose target can't be accepted (`skipped_invalid`). Operator or admin.",
 )
-async def accept_all_proposals(user: UserResponse = Depends(get_current_user)) -> dict:
+async def accept_all_proposals(user: UserResponse = Depends(require_operator)) -> dict:
     proposals = await storage.list_slo_proposals("pending")
     created = 0
     skipped = 0
@@ -880,12 +883,13 @@ async def get_status_history(
     summary="Update SLO target",
     description="Update an SLO target with impact forecast and audit trail. The target's range "
     "is POST's: a fraction strictly between 0 and 1 for availability, at least 0.001 ms for "
-    "latency (else 422). `previous_target` is null when the saved one wasn't a finite number.",
+    "latency (else 422). `previous_target` is null when the saved one wasn't a finite number. "
+    "Operator or admin.",
 )
 async def patch_slo_target(
     slo_id: str,
     body: SloTargetUpdate,
-    user: UserResponse = Depends(get_current_user),
+    user: UserResponse = Depends(require_operator),
 ) -> dict:
     slo = await storage.get_slo(slo_id)
     if slo is None:
@@ -1091,7 +1095,8 @@ _composite_slos: list[CompositeSloDef] = []
     "/composite",
     status_code=201,
     summary="Create composite SLO",
-    description="Create a composite SLO that aggregates multiple child SLOs.",
+    description="Create a composite SLO that aggregates multiple child SLOs. Operator or admin.",
+    dependencies=[Depends(require_operator)],
 )
 async def create_composite_slo(body: CompositeCreateBody) -> dict:
     from agenttel_server.models.slo import CompositeChildSli

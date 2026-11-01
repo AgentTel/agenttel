@@ -45,6 +45,10 @@ now: naming another of its addresses can pass while that one isn't being answere
 comma-separated list of host names (matched whole, ignoring case; whatever they
 resolve to is allowed) and addresses or CIDRs, in any way of writing them. An entry
 that can't be used is a warning at startup (``warn_about_unusable_allowlist``).
+
+An external MCP server goes through the same check and the same pinned connection, with a
+list of its own, ``MCP_ALLOWED_PRIVATE_DESTINATIONS``: a channel only posts, but a server's
+answer comes back to the tenant, so an entry for a channel mustn't open it to that too.
 """
 
 from __future__ import annotations
@@ -102,6 +106,11 @@ _IPV4_IN_IPV6 = ipaddress.ip_network("::ffff:0:0/96")
 # Longer than any address, with room for leading zeros. Python won't read a decimal over 4300 digits.
 _MAX_NUMBER_PART_LENGTH = 40
 # Names that are this machine wherever they are looked up, so a save can refuse them without asking DNS.
+# The settings that list an install's exceptions. Each caller names its own.
+NOTIFY_ALLOWLIST = "NOTIFY_ALLOWED_PRIVATE_DESTINATIONS"
+MCP_ALLOWLIST = "MCP_ALLOWED_PRIVATE_DESTINATIONS"
+# Top-level domains used for inside networks. A name under one says how the install is laid out.
+_INSIDE_TLDS = frozenset({"internal", "intranet", "private", "local", "localdomain", "lan", "home", "corp"})
 _LOCAL_NAMES = {
     "localhost": "127.0.0.1",
     "localhost.localdomain": "127.0.0.1",
@@ -131,8 +140,8 @@ class DestinationNotAllowedError(ChannelConfigError):
 
     code = "destination_not_allowed"
 
-    def __init__(self, field: str) -> None:
-        how_to_allow = " unless this install lists them in NOTIFY_ALLOWED_PRIVATE_DESTINATIONS" if is_install_tenant() else ""
+    def __init__(self, field: str, allowlist: str = NOTIFY_ALLOWLIST) -> None:
+        how_to_allow = f" unless this install lists them in {allowlist}" if allowlist != NOTIFY_ALLOWLIST or is_install_tenant() else ""
         super().__init__(field, f"{field}: this destination isn't allowed. AgentTel doesn't send to private or internal addresses{how_to_allow}")
 
 
@@ -216,7 +225,7 @@ def _plain_host(host: str) -> str:
 
 
 # ---------------------------------------------------------------------------
-# NOTIFY_ALLOWED_PRIVATE_DESTINATIONS
+# NOTIFY_ALLOWED_PRIVATE_DESTINATIONS, MCP_ALLOWED_PRIVATE_DESTINATIONS
 # ---------------------------------------------------------------------------
 
 
@@ -246,7 +255,7 @@ def _allowlist_network(text: str) -> IpNetwork | None:
 
 
 @lru_cache(maxsize=8)
-def _parse_allowlist(raw: str) -> tuple[frozenset[str], tuple[IpNetwork, ...]]:
+def _parse_allowlist(raw: str, setting: str = NOTIFY_ALLOWLIST) -> tuple[frozenset[str], tuple[IpNetwork, ...]]:
     hosts: set[str] = set()
     networks: list[IpNetwork] = []
     for entry in raw.split(","):
@@ -262,15 +271,18 @@ def _parse_allowlist(raw: str) -> tuple[frozenset[str], tuple[IpNetwork, ...]]:
             else:
                 raise ValueError(text)
         except ValueError:
-            logger.warning(
-                "NOTIFY_ALLOWED_PRIVATE_DESTINATIONS: ignoring %r: not a host name, address or CIDR", entry.strip(),
-            )
+            logger.warning("%s: ignoring %r: not a host name, address or CIDR", setting, entry.strip())
     return frozenset(hosts), tuple(networks)
+
+
+def _allowed_by(setting: str) -> tuple[frozenset[str], tuple[IpNetwork, ...]]:
+    return _parse_allowlist(getattr(settings, setting.lower()), setting)
 
 
 def warn_about_unusable_allowlist() -> None:
     """Called at startup: an entry that can't be used fails closed, and the log is the only place that says so."""
-    _parse_allowlist(settings.notify_allowed_private_destinations)
+    _allowed_by(NOTIFY_ALLOWLIST)
+    _allowed_by(MCP_ALLOWLIST)
 
 
 def _install_allows(address: IpAddress, networks: tuple[IpNetwork, ...]) -> bool:
@@ -303,14 +315,14 @@ def _known_address(name: str) -> IpAddress | None:
     return None if local is None else ipaddress.ip_address(local)
 
 
-def _install_exceptions() -> tuple[frozenset[str], tuple[IpNetwork, ...]]:
-    """What ``NOTIFY_ALLOWED_PRIVATE_DESTINATIONS`` allows for the tenant in context: it is for the install's own services, so only its own tenant."""
-    if not is_install_tenant():
+def _install_exceptions(allowlist: str) -> tuple[frozenset[str], tuple[IpNetwork, ...]]:
+    """What ``allowlist`` allows for the tenant in context. ``NOTIFY_ALLOWED_PRIVATE_DESTINATIONS`` is for the install's own services, so only its own tenant."""
+    if allowlist == NOTIFY_ALLOWLIST and not is_install_tenant():
         return frozenset(), ()
-    return _parse_allowlist(settings.notify_allowed_private_destinations)
+    return _allowed_by(allowlist)
 
 
-def _known_addresses(name: str) -> list[str] | None:
+def _known_addresses(name: str, allowlist: str = NOTIFY_ALLOWLIST) -> list[str] | None:
     """``_known_address`` as a list, or None for a name to ask DNS about.
 
     Raises ``DestinationRefusedError`` when that is internal and this install hasn't allowed it.
@@ -318,13 +330,13 @@ def _known_addresses(name: str) -> list[str] | None:
     known = _known_address(name)
     if known is None:
         return None
-    allowed_hosts, allowed_networks = _install_exceptions()
+    allowed_hosts, allowed_networks = _install_exceptions(allowlist)
     if name not in allowed_hosts and _is_internal(known) and not _install_allows(known, allowed_networks):
         raise DestinationRefusedError
     return [str(known)]
 
 
-def allowed_addresses(host: str) -> list[str]:
+def allowed_addresses(host: str, allowlist: str = NOTIFY_ALLOWLIST) -> list[str]:
     """The addresses to connect to for ``host``. Blocks on DNS: for a worker thread.
 
     Raises ``DestinationRefusedError`` when any of them is internal and this
@@ -333,13 +345,13 @@ def allowed_addresses(host: str) -> list[str]:
     address is refused.
     """
     name = _plain_host(host)
-    known = _known_addresses(name)
+    known = _known_addresses(name, allowlist)
     if known is not None:
         return known
     addresses = _lookup(name)
     if not addresses:
         raise OSError(f"no address for {name}")
-    allowed_hosts, allowed_networks = _install_exceptions()
+    allowed_hosts, allowed_networks = _install_exceptions(allowlist)
     if name in allowed_hosts:
         return addresses
     for text in addresses:
@@ -404,11 +416,11 @@ def within_lookup_limit(lookup: Callable[[str], list[str]], host: str) -> list[s
         raise LookupTimedOutError(f"no answer for {host}") from exc
 
 
-async def _allowed_addresses(host: str) -> list[str]:
+async def _allowed_addresses(host: str, allowlist: str = NOTIFY_ALLOWLIST) -> list[str]:
     """``allowed_addresses`` off the event loop, on the lookup pool, up to the limit. ``OSError`` too when DNS takes too long."""
     try:
         return await asyncio.wait_for(
-            asyncio.wrap_future(_LOOKUP_POOL.submit(contextvars.copy_context().run, allowed_addresses, host)), _LOOKUP_TIMEOUT_SECONDS,
+            asyncio.wrap_future(_LOOKUP_POOL.submit(contextvars.copy_context().run, allowed_addresses, host, allowlist)), _LOOKUP_TIMEOUT_SECONDS,
         )
     except asyncio.TimeoutError as exc:
         raise LookupTimedOutError(f"no answer for {host}") from exc
@@ -430,16 +442,16 @@ def _url_host(url: object) -> str:
     return parsed.raw_host.decode("ascii")
 
 
-async def check_host(host: object) -> None:
+async def check_host(host: object, allowlist: str = NOTIFY_ALLOWLIST) -> None:
     """Before a send: ``DestinationRefusedError`` for a host this install doesn't send to, ``OSError`` for one that doesn't resolve."""
     if not isinstance(host, str):
         raise DestinationRefusedError
-    await _allowed_addresses(host)
+    await _allowed_addresses(host, allowlist)
 
 
-async def check_url(url: object) -> None:
+async def check_url(url: object, allowlist: str = NOTIFY_ALLOWLIST) -> None:
     """``check_host`` for the host of an http(s) URL. Anything but an http(s) URL with a host is refused."""
-    await check_host(_url_host(url))
+    await check_host(_url_host(url), allowlist)
 
 
 def _holds_only_host_text(name: str) -> bool:
@@ -494,6 +506,40 @@ def check_destinations(config: Mapping[str, Any], channel_type: str | None = Non
             raise DestinationNotAllowedError(key) from exc
 
 
+def check_mcp_server_url(url: object) -> None:
+    """A registration's check of an external MCP server's URL, before anything connects, as ``check_destinations`` is a save's.
+
+    ``ChannelConfigError`` when it isn't an http(s) URL, ``DestinationNotAllowedError`` when it is
+    written as an internal address or local name. No DNS question is asked: a name is checked
+    when it is connected to, where refused and not found read the same.
+    """
+    try:
+        host = _url_host(url)
+    except DestinationRefusedError:
+        raise ChannelConfigError("url", "url must be an http:// or https:// URL") from None
+    try:
+        _known_addresses(_plain_host(host), MCP_ALLOWLIST)
+    except DestinationRefusedError as exc:
+        raise DestinationNotAllowedError("url", MCP_ALLOWLIST) from exc
+
+
+def names_internal_mcp_server(url: object) -> bool:
+    """Whether an MCP server's URL says something about the inside of the install: an internal
+    address or local name, one the install lists, or a name under a top-level domain only an
+    inside network has. Asks no DNS. True for what can't be read as a URL."""
+    try:
+        name = _plain_host(_url_host(url))
+        known = _known_address(name)
+    except DestinationRefusedError:
+        return True
+    allowed_hosts, allowed_networks = _allowed_by(MCP_ALLOWLIST)
+    return (
+        name in allowed_hosts
+        or (known is not None and (_is_internal(known) or _install_allows(known, allowed_networks)))
+        or name.rsplit(".", 1)[-1] in _INSIDE_TLDS
+    )
+
+
 # ---------------------------------------------------------------------------
 # The connection
 # ---------------------------------------------------------------------------
@@ -518,14 +564,15 @@ class PinnedTransport(httpx.AsyncBaseTransport):
     client's connect limit, so all of them together stay within it.
     """
 
-    def __init__(self, inner: httpx.AsyncBaseTransport | None = None) -> None:
+    def __init__(self, inner: httpx.AsyncBaseTransport | None = None, allowlist: str = NOTIFY_ALLOWLIST) -> None:
         self._inner = inner or httpx.AsyncHTTPTransport()  # SSL_CERT_FILE still works; a given transport skips env proxies
+        self._allowlist = allowlist
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         host = request.url.raw_host.decode("ascii")
         started = monotonic()
         try:
-            addresses = await _allowed_addresses(host)
+            addresses = await _allowed_addresses(host, self._allowlist)
         except OSError as exc:
             raise httpx.ConnectError("The name didn't resolve", request=request) from exc
         timeouts = request.extensions.get("timeout") or {}
@@ -580,10 +627,10 @@ async def _discard_start_of(answer: httpx.Response) -> None:
                 return
 
 
-def delivery_client(timeout: float = 10.0, *, status_only: bool = False) -> httpx.AsyncClient:
-    """The HTTP client a channel sends with: pinned to checked addresses, and a redirect is an answer, not a new place to send."""
-    transport = _StatusOnlyTransport() if status_only else PinnedTransport()
-    return httpx.AsyncClient(timeout=timeout, transport=transport, follow_redirects=False)
+def delivery_client(timeout: float = 10.0, allowlist: str = NOTIFY_ALLOWLIST, *, status_only: bool = False) -> httpx.AsyncClient:
+    """The HTTP client a channel or an external MCP server is reached with: pinned to checked addresses, and a redirect is an answer, not a new place to send."""
+    transport_type = _StatusOnlyTransport if status_only else PinnedTransport
+    return httpx.AsyncClient(timeout=timeout, transport=transport_type(allowlist=allowlist), follow_redirects=False)
 
 
 async def within_answer_limit(request: Awaitable[httpx.Response]) -> httpx.Response:

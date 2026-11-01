@@ -131,7 +131,7 @@ async def test_tools_list_returns_all_tools(handler_and_tools: McpJsonRpcHandler
     """tools/list returns all 3 registered tools with valid schemas."""
     handler = handler_and_tools
     response = await handler.handle(
-        _jsonrpc_request("tools/list"), tenant_id="test",
+        _jsonrpc_request("tools/list"), tenant_id="test", can_write=True,
     )
 
     assert response["jsonrpc"] == "2.0"
@@ -151,7 +151,7 @@ async def test_tools_list_schema_compliance(handler_and_tools: McpJsonRpcHandler
     """Each tool in tools/list has name, description, inputSchema (type=object), and version."""
     handler = handler_and_tools
     response = await handler.handle(
-        _jsonrpc_request("tools/list"), tenant_id="test",
+        _jsonrpc_request("tools/list"), tenant_id="test", can_write=True,
     )
 
     tools = response["result"]["tools"]
@@ -189,7 +189,7 @@ async def test_tools_call_valid_returns_success(handler_and_tools: McpJsonRpcHan
     for tool_name, args in test_cases:
         response = await handler.handle(
             _jsonrpc_request("tools/call", {"name": tool_name, "arguments": args}),
-            tenant_id="test",
+            tenant_id="test", can_write=True,
         )
         assert response["jsonrpc"] == "2.0", f"Missing jsonrpc for {tool_name}"
         assert response["id"] == 1, f"Missing id for {tool_name}"
@@ -204,7 +204,7 @@ async def test_tools_call_unknown_returns_error(handler_and_tools: McpJsonRpcHan
     handler = handler_and_tools
     response = await handler.handle(
         _jsonrpc_request("tools/call", {"name": "nonexistent_tool", "arguments": {}}),
-        tenant_id="test",
+        tenant_id="test", can_write=True,
     )
 
     assert response["jsonrpc"] == "2.0"
@@ -221,14 +221,14 @@ async def test_tools_call_all_have_valid_envelope(handler_and_tools: McpJsonRpcH
 
     # Get all tool names
     list_resp = await handler.handle(
-        _jsonrpc_request("tools/list"), tenant_id="test",
+        _jsonrpc_request("tools/list"), tenant_id="test", can_write=True,
     )
     tool_names = [t["name"] for t in list_resp["result"]["tools"]]
 
     for tool_name in tool_names:
         response = await handler.handle(
             _jsonrpc_request("tools/call", {"name": tool_name, "arguments": {}}),
-            tenant_id="test",
+            tenant_id="test", can_write=True,
         )
         # Every response must have the JSON-RPC envelope fields
         assert response.get("jsonrpc") == "2.0", (
@@ -249,14 +249,14 @@ async def test_no_500_on_any_tool(handler_and_tools: McpJsonRpcHandler) -> None:
     handler = handler_and_tools
 
     list_resp = await handler.handle(
-        _jsonrpc_request("tools/list"), tenant_id="test",
+        _jsonrpc_request("tools/list"), tenant_id="test", can_write=True,
     )
     tool_names = [t["name"] for t in list_resp["result"]["tools"]]
 
     for tool_name in tool_names:
         response = await handler.handle(
             _jsonrpc_request("tools/call", {"name": tool_name, "arguments": {}}),
-            tenant_id="test",
+            tenant_id="test", can_write=True,
         )
         # The response must always have the jsonrpc field — absence indicates server crash
         assert "jsonrpc" in response, (
