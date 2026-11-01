@@ -47,9 +47,13 @@ const APPROVAL: ApprovalInfo = {
   reasoning: 'Budget 8% left, burning 6x over the last hour.',
   risk_level: 'high',
   status: 'pending',
+  approver_role: 'operator',
   created_at: '2026-10-29T14:02:00Z',
   params: { service: 'checkout' },
 }
+
+/** One only an admin can approve. */
+const ADMIN_APPROVAL: ApprovalInfo = { ...APPROVAL, id: 'ap-admin', action_type: 'update_agent_settings', description: 'Change the agent settings', approver_role: 'admin' }
 
 const AGENTS = [
   { id: 'slo-agent', name: 'SLO Agent', status: 'running', last_run: new Date().toISOString() },
@@ -569,6 +573,44 @@ describe('DecisionQueue: Accept N…', () => {
     await undoPasses()
     expect(await screen.findByText('Created 2 of 3 SLOs')).toBeInTheDocument()
     expect(screen.getByText("Couldn't create 99.9% succeed: someone already decided it")).toBeInTheDocument()
+  })
+})
+
+describe('DecisionQueue: who can approve', () => {
+  const settings = 'Change the agent settings'
+
+  it("explains Approve to an operator on what takes an admin, sends nothing, and leaves Reject open", async () => {
+    const calls = setup({ proposals: [], approvals: [ADMIN_APPROVAL] })
+    renderQueue()
+    const ask = await screen.findByRole('article', { name: settings })
+    const u = user()
+    await u.click(within(ask).getByRole('button', { name: 'Approve' }))
+    expect((await screen.findByText(/Only an admin can change this/)).closest('[role="status"]')).toHaveTextContent("Approve isn't available. Only an admin can change this.")
+    await undoPasses()
+    expect(calls.resolve).not.toHaveBeenCalled()
+    await u.click(within(card(settings)).getByRole('button', { name: 'Reject' }))
+    await undoPasses()
+    expect(calls.resolve.mock.calls).toEqual([['ap-admin', false, undefined, { keepalive: true }]])
+  })
+
+  it('lets an admin approve it', async () => {
+    const calls = setup({ proposals: [], approvals: [ADMIN_APPROVAL] })
+    renderQueue(<DecisionQueue tools />, { role: 'admin' })
+    await user().click(within(await screen.findByRole('article', { name: settings })).getByRole('button', { name: 'Approve' }))
+    await undoPasses()
+    expect(calls.resolve.mock.calls).toEqual([['ap-admin', true, undefined, { keepalive: true }]])
+  })
+
+  it('says so when the server refuses an Approve, as when the role changed with the page open', async () => {
+    const calls = setup({ proposals: [], approvals: [APPROVAL] })
+    calls.resolve.mockRejectedValue(new AccessError('forbidden_role', 'Only an admin can approve this action'))
+    renderQueue()
+    await user().click(within(await screen.findByRole('article', { name: 'Freeze deploys to checkout' })).getByRole('button', { name: 'Approve' }))
+    await undoPasses()
+    expect(await screen.findByText("You can't change this")).toBeInTheDocument()
+    expect(screen.getByText('Only an admin can approve this action')).toBeInTheDocument()
+    // Still waiting: nothing was decided
+    expect(card('Freeze deploys to checkout')).toBeInTheDocument()
   })
 })
 

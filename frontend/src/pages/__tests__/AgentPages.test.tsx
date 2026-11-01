@@ -112,7 +112,7 @@ const proposal = (over: Partial<SloProposalInfo>): SloProposalInfo => ({
 
 const FREEZE: ApprovalInfo = {
   id: 'ap-1', agent_id: 'error-budget-agent', action_type: 'enforce_deployment_freeze', description: 'Freeze deploys to checkout',
-  reasoning: '', risk_level: 'high', status: 'pending', created_at: NOW, params: { service: 'checkout' },
+  reasoning: '', risk_level: 'high', status: 'pending', approver_role: 'operator', created_at: NOW, params: { service: 'checkout' },
 }
 
 function entry(over: Partial<AuditEntryInfo>): AuditEntryInfo {
@@ -368,6 +368,15 @@ describe('Error Budget agent page', () => {
     await user.click(await within(verdict).findByRole('button', { name: 'Record freeze' }))
     await act(() => vi.advanceTimersByTimeAsync(UNDO_MS))
     expect(calls.resolve).toHaveBeenCalledWith('ap-1', true, undefined, { keepalive: true })
+  })
+
+  it("explains Record freeze to an operator when the request takes an admin, and sends nothing", async () => {
+    const calls = setup({ eb: ebInsights({ service_budgets: [budget({ zone: 'red', min_budget_remaining: 8.2 })] }), approvals: [{ ...FREEZE, approver_role: 'admin' }] })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    await userEvent.click(await within(verdict).findByRole('button', { name: 'Record freeze' }))
+    expect(await screen.findByText(/Only an admin can change this/)).toBeInTheDocument()
+    expect(calls.resolve).not.toHaveBeenCalled()
   })
 
   it('lifts a recorded freeze, at the lift threshold from its params', async () => {
