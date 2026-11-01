@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { formatCountOf, formatNames, localInputToIso } from '../format'
+import { asSentence, formatCountOf, formatNames, localInputToIso } from '../format'
 
 describe('localInputToIso', () => {
   it('turns a datetime-local value (local time) into a UTC timestamp', () => {
@@ -316,5 +316,13 @@ describe('formatNames', () => {
     // The server lists 10 of 15 services: "and 12 more", not "and 7 more"
     expect(formatNames(['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'], { total: 15 })).toBe('a, b, c and 12 more')
     expect(formatNames(['a', 'b'], { total: 4 })).toBe('a, b and 2 more')
+  })
+})
+
+describe('asSentence', () => {
+  it('ends a server’s sentence in one stop, and leaves the rest as written', () => {
+    expect(asSentence('OpenAI rejected the API key')).toBe('OpenAI rejected the API key.')
+    expect(asSentence('OpenAI rejected the API key.')).toBe('OpenAI rejected the API key.')
+    expect(asSentence('Still failing?')).toBe('Still failing?')
   })
 })

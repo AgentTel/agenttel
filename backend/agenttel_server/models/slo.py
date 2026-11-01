@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from enum import Enum
 
-from pydantic import AwareDatetime, BaseModel, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
 
 class SloType(str, Enum):
@@ -29,42 +29,88 @@ class SloDefinition(BaseModel):
     created_by: str = "manual"  # "manual" or agent id
 
 
+class BurnWindow(BaseModel):
+    """One row of the multiwindow burn table, as the alerts read it (platform/slo/windows.py)."""
+
+    severity: str
+    long_window_hours: float
+    short_window_minutes: float
+    threshold: float  # the burn rate both windows must reach
+    # The share of this SLO's budget a burn at the threshold spends over the long window.
+    budget_consumed_pct: float
+    # None when the window had no requests: no data, not a burn of zero.
+    long_burn_rate: float | None
+    short_burn_rate: float | None
+    firing: bool
+    # Whether the long window is fully held: by the store, and since the SLO's own first
+    # request. A row that isn't shows its rates over what's held and can't fire, but for the
+    # fastest row on a real outage: 15 minutes held, 100 requests, its budget share spent.
+    covered: bool = True
+    # Whether its windows hold enough failed requests to act on (at least 5 in the long window,
+    # 2 in the short). A row without them shows its rates and can't fire.
+    enough_traffic: bool = True
+
+
 class SloBudget(BaseModel):
     """Current SLO budget state."""
 
     slo_id: str
     budget_remaining: float  # 0.0 to 1.0
-    burn_rate: float  # 1.0 = nominal, >1 = burning fast
+    # The last hour's burn: 1.0 = nominal, >1 = burning fast. None without requests in that
+    # hour (or in the window, has_data False): no rate to report, never a rate of zero.
+    burn_rate: float | None = None
     budget_minutes_remaining: float = 0.0
     computed_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     # False when the SLO window had no requests: then there is no budget to
-    # report (budget_remaining stays 1.0, burn_rate 0.0) and nothing may alert.
+    # report (budget_remaining stays 1.0, burn_rate None) and nothing may alert.
     has_data: bool = True
     # Set when the telemetry store holds less history than the SLO window
     # (shorter retention, or a store started inside the window): the budget
     # covers this time to now, not the whole window. None: the whole window.
     covered_from: datetime | None = None
-    # True while the SLO has under 24 hours of history (from the later of the
-    # store's start and the service's first sighting): the budget is measured
-    # and shown, but drives no zone changes, budget warnings or freezes (#199).
+    # True while the SLO has under 24 hours of history (from the latest of the store's start,
+    # the service's first sighting and the SLO's own first request, never retention): the
+    # budget is measured and shown, but drives no zone changes, budget warnings or freezes
+    # (#199). Burn alerts don't wait for it: a row fires once its own long window is fully held.
     warming_up: bool = False
     # When warming up ends (history start + 24 h), for "warnings start at 14:20 tomorrow".
     warming_up_until: datetime | None = None
-    # One status for every screen (platform/slo/status.py): healthy, at_risk, breached,
-    # warming_up or no_data, with why (within_target, alert_firing, low_budget,
-    # budget_spent, warming_up, no_requests). status_since is when it last changed:
+    # One status for every screen (platform/slo/status.py): healthy, at_risk, breached, stale,
+    # warming_up or no_data, with why (within_target, alert_firing, low_budget, budget_spent,
+    # warming_up, no_requests, not_measured). status_since is when it last changed:
     # the saved row keeps it while the status holds. None until measured.
     status: str | None = None
     status_reason: str | None = None
     status_since: datetime | None = None
     # The most severe firing multiwindow burn alert, or None.
     firing_alert: dict[str, object] | None = None
-    # Availability over the measured window (availability SLOs), the last hour's p99
-    # (latency SLOs), and hours until the budget runs out at the last hour's burn.
+    # Every row of the burn table as of this measurement, so a row's firing always agrees
+    # with firing_alert. Availability SLOs only; None for latency and until measured.
+    # Rates and firing have correction windows removed.
+    burn_windows: list[BurnWindow] | None = None
+    # Availability over the measured window (availability SLOs), the last hour's p99 or in a
+    # quiet hour the most recent one read (latency SLOs), and hours until the budget runs
+    # out at the last hour's burn.
     # None, never 0, when there's nothing to measure.
     sli: float | None = None
     p99_ms: float | None = None
     exhaustion_hours: float | None = None
+    # Latency SLOs in a quiet hour: when the hour p99_ms comes from began. None while it's
+    # the last hour's.
+    p99_at: datetime | None = None
+    # A low budget spent by too few requests to act on (under 5 failures, or a latency SLO's
+    # hour of under 20 requests): shown, but it drives no zone, warning or freeze.
+    low_traffic: bool = False
+    # Set while the last measurement failed, from when: these are older figures, as of
+    # computed_at, and a status that was healthy or warming_up reads stale meanwhile.
+    stale_since: datetime | None = None
+
+    @property
+    def drives_zones(self) -> bool:
+        """Whether this budget can set a zone, warn or freeze: it has data, has its first day
+        of history, enough requests behind it, and isn't a p99 from before the last hour."""
+        quiet_p99 = self.p99_ms is not None and self.burn_rate is None
+        return self.has_data and not self.warming_up and not self.low_traffic and not quiet_p99
 
 
 class ProposalRisk(str, Enum):
@@ -142,7 +188,7 @@ class ChildBudgetEntry(BaseModel):
     slo_id: str
     weight: float
     budget_remaining: float
-    burn_rate: float
+    burn_rate: float | None  # None: no requests in the child's last hour
 
 
 class CompositeBudget(BaseModel):
@@ -176,6 +222,57 @@ class CorrectionWindowCreate(BaseModel):
 # ── T3: Status History & Insights Models ──
 
 
+class SloSeriesBucket(BaseModel):
+    """One bucket of an SLO's chart series."""
+
+    start: datetime
+    total: float  # sum of span sampling weights
+    errors: float
+    sli: float | None  # availability in the bucket; None without requests, and for latency SLOs
+    burn_rate: float | None  # error ratio ÷ allowed ratio, or p99 ÷ target; None without requests
+    p99_ms: float | None  # from the store's histograms; None without requests
+
+
+class SloSeries(BaseModel):
+    """An SLO's chart series over a range (GET /api/slos/{id}/series)."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    slo_id: str
+    # What was counted: the first bucket's start, and the requested end rounded up to the
+    # store's resolution (never past now). Whole hours for a range starting over 7 days ago.
+    from_: datetime = Field(alias="from")
+    to: datetime
+    step_seconds: int
+    # Set when the store's retention starts inside the range: it holds nothing before this
+    # time, so older buckets are deleted history, not hours without requests.
+    covered_from: datetime | None = None
+    buckets: list[SloSeriesBucket]
+
+
+class BudgetHistoryPoint(BaseModel):
+    """An SLO's budget as of ``at``; None only when its window has no requests left to count
+    ("No data"). ``partial``: the store doesn't hold all of this point's window, because of
+    retention or its own start: the figure is over what's held, and a None is held history
+    running out rather than a quiet window."""
+
+    at: datetime
+    budget_remaining: float | None
+    partial: bool = False
+
+
+class SloBudgetHistory(BaseModel):
+    """An SLO's budget over its window (GET /api/slos/{id}/budget-history), oldest first."""
+
+    slo_id: str
+    window_days: int
+    step_seconds: int
+    # Set when the store holds less than some point needs: those points are ``partial``.
+    # When today's window is cut short this is that budget's covered_from.
+    covered_from: datetime | None = None
+    points: list[BudgetHistoryPoint]
+
+
 class StatusSegment(BaseModel):
     start: datetime
     end: datetime
@@ -188,6 +285,8 @@ class StatusHistorySummary(BaseModel):
     at_risk_pct: float = 0.0
     breached_pct: float = 0.0
     no_data_pct: float
+    # The part of the range before the store's coverage: deleted history, not time without requests.
+    not_held_pct: float = 0.0
     # Old names for at_risk_pct and breached_pct, kept for one release.
     warning_pct: float = 0.0
     critical_pct: float = 0.0
@@ -197,6 +296,8 @@ class StatusHistoryResponse(BaseModel):
     slo_id: str
     period_start: datetime
     period_end: datetime
+    # Set when the store holds only part of the range: older time is in no segment.
+    covered_from: datetime | None = None
     segments: list[StatusSegment]
     summary: StatusHistorySummary
 
@@ -261,9 +362,9 @@ class SloInsightsResponse(BaseModel):
 
 
 class SloTargetUpdate(BaseModel):
-    # A fraction for availability (0.9 to 0.99999), milliseconds for latency:
-    # the range depends on the SLO's type, so PATCH /api/slos/{id} checks it.
-    target: float = Field(..., gt=0)
+    # A fraction for availability, milliseconds for latency: the range depends on
+    # the SLO's type, so PATCH /api/slos/{id} checks it as POST does.
+    target: float = Field(..., gt=0, allow_inf_nan=False)
     reason: str = Field(..., min_length=5, max_length=500)
     window_days: int | None = Field(None)
 

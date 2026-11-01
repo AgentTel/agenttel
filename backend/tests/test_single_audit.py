@@ -265,6 +265,7 @@ def _agent_event_cant_go_out(monkeypatch, agent):
 
 def _memory_list_cant_be_written(monkeypatch, agent):
     monkeypatch.setattr(agent.memory, "append_to_list", _down)
+    monkeypatch.setattr(agent.memory, "set", _down)
 
 
 # What runs after an action's row. The Error Budget agent's handlers already guard theirs:

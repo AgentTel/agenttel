@@ -54,7 +54,7 @@ class BurnAlertEntry(_Base):
     service: str = ""
     operation: str = ""
     severity: str = "medium"
-    burn_rate: float = 0.0
+    burn_rate: float | None = None  # the last hour's; None without requests in it
     budget_remaining: float = 0.0
     alert_window: dict = {}
     projected_exhaustion_hours: float = 0.0
@@ -79,7 +79,7 @@ class BudgetHealthEntry(_Base):
     slo_type: str = ""
     target: float = 0.0
     budget_remaining: float = 1.0
-    burn_rate: float = 0.0
+    burn_rate: float | None = None  # the last hour's; None without requests in it
     budget_minutes_remaining: float = 0.0
     has_data: bool = True  # False: nothing served in the SLO window ("No data")
     covered_from: str | None = None  # the store's history starts inside the window: measured from here
@@ -124,7 +124,7 @@ class ServiceBudgetEntry(_Base):
     slo_count: int = 0
     min_budget_remaining: float = 100.0
     avg_budget_remaining: float = 100.0
-    max_burn_rate: float = 0.0
+    max_burn_rate: float | None = None  # None when none of its SLOs had requests in the last hour
     zone: str = "green"
     is_frozen: bool = False
     covered_from: str | None = None  # the latest of its SLOs' covered_from: measured from here
@@ -146,7 +146,7 @@ class ZoneTransition(_Base):
     service: str = ""
     from_zone: str = ""
     to_zone: str = ""
-    burn_rate: float = 0.0
+    burn_rate: float | None = None
     budget_remaining: float = 0.0
     timestamp: str | None = None
 

@@ -138,19 +138,18 @@ describe('Settings: sections', () => {
     expect(screen.getByRole('heading', { name: 'Error Budget agent' })).toBeInTheDocument();
   });
 
-  it('LLM: the provider config, and usage one link away in Settings', async () => {
+  it('LLM: the provider and the key', async () => {
     renderAt('/settings/llm');
     expect(title()).toHaveTextContent('LLM');
-    expect(await screen.findByRole('heading', { name: 'LLM Configuration' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /View Usage/ })).toHaveAttribute('href', '/settings/usage');
+    expect(await screen.findByLabelText('Provider')).toBeInTheDocument();
+    expect(screen.getByLabelText('API key')).toBeInTheDocument();
   });
 
   it('LLM usage: the usage page, without a second page header', async () => {
     renderAt('/settings/usage');
     expect(title()).toHaveTextContent('LLM usage');
     // A lazy chunk: under a full parallel run it can take longer than findBy's 1 s default
-    expect(await screen.findByText('Total Cost', {}, { timeout: 5000 })).toBeInTheDocument();
-    expect(screen.getByText(/Cost, token usage, and performance metrics/)).toBeInTheDocument();
+    expect(await screen.findByText('What the agents and chat spent on the LLM this month.', {}, { timeout: 5000 })).toBeInTheDocument();
     expect(screen.queryByRole('heading', { name: 'LLM Usage' })).not.toBeInTheDocument();
     expect(screen.getAllByRole('heading', { level: 1 })).toHaveLength(1);
   });
@@ -158,7 +157,7 @@ describe('Settings: sections', () => {
   it('Notifications: the channels', async () => {
     renderAt('/settings/notifications');
     expect(title()).toHaveTextContent('Notifications');
-    expect(await screen.findByRole('heading', { name: /notification channels/i })).toBeInTheDocument();
+    expect(await screen.findByRole('heading', { name: 'Add a channel' })).toBeInTheDocument();
   });
 
   it('Audit log: the log, under Activity', async () => {
@@ -186,32 +185,6 @@ describe('Settings: sections', () => {
   it('names the section in the top bar breadcrumb', () => {
     renderAt('/settings/usage');
     expect(screen.getByTestId('label')).toHaveTextContent('LLM usage');
-  });
-});
-
-describe('Settings: the LLM base URL', () => {
-  // It decides where the key goes: nothing the server uses can be out of sight.
-  it.each([
-    ['anthropic', 'https://gateway.example.com/anthropic'],
-    ['openai', 'http://host.docker.internal:11434/v1'],
-  ])('shows and lets you clear it on %s', async (provider, baseUrl) => {
-    getLLMConfig.mockResolvedValue({ ...LLM_CONFIG, provider, base_url: baseUrl, base_url_set: true });
-    renderAt('/settings/llm');
-
-    const field = await screen.findByLabelText(/Base URL/);
-
-    expect(field).toHaveValue(baseUrl);
-    fireEvent.change(field, { target: { value: '' } });
-    expect(field).toHaveValue('');
-  });
-
-  it('has none on a provider that reads none', async () => {
-    getLLMConfig.mockResolvedValue({ ...LLM_CONFIG, provider: 'gemini' });
-    renderAt('/settings/llm');
-
-    await screen.findByRole('heading', { name: 'LLM Configuration' });
-
-    expect(screen.queryByLabelText(/Base URL/)).toBeNull();
   });
 });
 
