@@ -16,6 +16,9 @@ budgets still warming up (under 24 h of history, #199): they swing too much to
 set a zone, a warning or a freeze. So are a p99 from before the last hour and a low
 budget spent by too few requests (SloBudget.drives_zones): old news and one failure
 aren't a reason to stop deploys.
+
+A freeze stays when an SLO of its service is removed: the budget can read healthy the moment the
+SLO that held it low is gone, which isn't a recovery (held_freezes).
 """
 
 from __future__ import annotations
@@ -25,9 +28,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from agenttel_server.data.storage import storage
-from agenttel_server.models.slo import SloBudget, SloDefinition
+from agenttel_server.models.deployment import DeployFreeze
+from agenttel_server.models.slo import RemovedSlo, SloBudget, SloDefinition
 from agenttel_server.platform.slo.reads import budget_series, burn_series
-from agenttel_server.platform.telemetry_store.series import HOUR, floor_to
+from agenttel_server.platform.telemetry_store.series import HOUR, floor_to, to_utc
 
 
 @dataclass
@@ -103,6 +107,44 @@ def default_zone(budget_remaining: float) -> str:
 async def load_service_budgets() -> dict[str, ServiceBudget]:
     """The current tenant's service budgets from the saved SLO budgets."""
     return summarize(await storage.list_slos(), await storage.get_all_slo_budgets())
+
+
+def _held(freezes: Iterable[DeployFreeze], removed: Iterable[RemovedSlo]) -> set[str]:
+    """The services among ``freezes`` with an SLO removed while the freeze held."""
+    removals: dict[str, datetime] = {}
+    for slo in removed:
+        at = to_utc(slo.removed_at)
+        removals[slo.service_name] = max(at, removals.get(slo.service_name, at))
+    return {
+        f.service_name for f in freezes
+        if f.service_name in removals and removals[f.service_name] >= to_utc(f.started_at)
+    }
+
+
+async def held_freezes() -> set[str]:
+    """Services whose active freeze the agent won't lift: an SLO of theirs was removed while it
+    held, so only a person lifts it. A freeze started after the removal isn't held."""
+    freezes = await storage.list_active_deploy_freezes()
+    return _held(freezes, await storage.list_removed_slos()) if freezes else set()
+
+
+async def active_freezes() -> list[dict[str, object]]:
+    """Every active freeze, as the freeze status and the insights serve it, whether or not its
+    service has a budget. ``lifts_by_itself`` False: only a person lifts it, because it's held
+    (held_freezes) or its service has no SLOs left to recover."""
+    freezes = await storage.list_active_deploy_freezes()
+    if not freezes:
+        return []
+    held = _held(freezes, await storage.list_removed_slos())
+    with_slos = {slo.service_name for slo in await storage.list_slos()}
+    return [
+        {
+            "service": f.service_name, "reason": f.reason,
+            "started_at": f.started_at.isoformat(), "started_by": f.started_by,
+            "lifts_by_itself": f.service_name not in held and f.service_name in with_slos,
+        }
+        for f in freezes
+    ]
 
 
 BURN_HISTORY_STEP = timedelta(minutes=5)

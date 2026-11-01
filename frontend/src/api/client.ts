@@ -1128,7 +1128,7 @@ export interface SloBudgetHistory {
   points: { at: string; budget_remaining: number | null; partial: boolean }[]
 }
 
-export type SloProposalStatus = 'pending' | 'approved' | 'rejected' | 'snoozed'
+export type SloProposalStatus = 'pending' | 'approved' | 'rejected' | 'snoozed' | 'expired'
 
 /** How likely a proposed target is to hold. */
 export type SloProposalRisk = 'roomy' | 'tight' | 'risky'
@@ -1168,6 +1168,8 @@ export interface SloProposalInfo {
   decided_by?: string | null
   /** When its status last changed (ISO 8601, UTC); null until then. */
   decided_at?: string | null
+  /** Why it closed without a person deciding on it (status expired): "SLO removed". */
+  closed_reason?: string | null
   /** The SLO its accept created (accept or accept-all); null otherwise. */
   slo_id?: string | null
 }
@@ -1214,6 +1216,8 @@ export interface ApprovalInfo {
   /** After approval: whether the action ran. */
   execution_status?: 'executed' | 'failed' | null
   execution_result?: string | null
+  /** Why it closed without anyone deciding on it (status expired): "SLO removed". */
+  closed_reason?: string | null
   incident_id?: string
   related_incident_id?: string
 }
@@ -2060,7 +2064,10 @@ export interface ReportSlo {
   budget_used_in_range: number | null
   /** Availability only: the saved budget over the SLO's own window, now. */
   budget_left_now: number | null
-  status_now: SloStatusCode
+  /** Null on a removed SLO's row: it has no status now. */
+  status_now: SloStatusCode | null
+  /** Set when the SLO was removed after `from`: its counts stop at the last whole hour before this. */
+  removed_at: string | null
   status_since: string | null
   status_reason: SloStatusReason | null
   burn_rate_now: number | null

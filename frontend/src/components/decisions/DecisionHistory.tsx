@@ -47,7 +47,9 @@ function proposalRows(proposals: SloProposalInfo[], agentName: (id: string) => s
         ? `Accepted${ps.some(p => p.target_edited) ? ', target changed' : ''}`
         : first.status === 'snoozed'
           ? `Not now · back ${formatWhen(first.snoozed_until)}`
-          : "Won't propose again"
+          : first.status === 'expired'
+            ? `Closed: ${first.closed_reason ?? 'no longer needed'}`
+            : "Won't propose again"
     return {
       key,
       at: decidedAt(first)!,
@@ -76,7 +78,9 @@ function approvalRows(approvals: ApprovalInfo[], agentName: (id: string) => stri
             : 'Approved'
           : a.status === 'rejected'
             ? 'Rejected'
-            : 'Expired: nobody decided in time',
+            : a.closed_reason
+              ? `Closed: ${a.closed_reason}`
+              : 'Expired: nobody decided in time',
       by: a.resolved_by,
     }))
 }
@@ -161,6 +165,9 @@ function RowActions({ proposals }: { proposals: SloProposalInfo[] }) {
   const agentName = useAgentNames()
   const [busy, setBusy] = useState(false)
   const first = proposals[0]!
+
+  // Closed because its SLO was removed: the API won't bring it back.
+  if (first.status === 'expired') return null
 
   if (first.status === 'approved') {
     const made = proposals.filter((p): p is SloProposalInfo & { slo_id: string } => !!p.slo_id)
