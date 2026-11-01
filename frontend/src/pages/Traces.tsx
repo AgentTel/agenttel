@@ -7,6 +7,8 @@ import { EmptyState } from '../components/EmptyState'
 import { StatusBadge } from '../components/StatusBadge'
 import { TablePageSkeleton } from '../components/Spinner'
 import { useTableKeyboardNav } from '../hooks/useTableKeyboardNav'
+import { useTimeRangeDefault } from '../contexts/TimeRangeContext'
+import { DEFAULT_FROM, pagePreset, type PagePreset } from '../lib/time-range'
 import { timeAgo } from '../utils'
 import type { TraceSummary, SpanInfo } from '../api/client'
 import { spanIsError } from '../lib/spans'
@@ -15,6 +17,9 @@ import { ArrowRight, AlertTriangle, Search } from 'lucide-react'
 type TabKey = 'all' | 'slow' | 'errors'
 
 const ROWS_PER_PAGE = 30
+
+/** Raw spans are kept 7 days and the server looks up no more than that, so no longer choices. */
+const TRACE_PRESETS: PagePreset[] = ['now-15m', 'now-1h', 'now-6h', 'now-24h', 'now-7d'].map(from => pagePreset(from))
 
 export function Traces() {
   const navigate = useNavigate()
@@ -30,6 +35,10 @@ export function Traces() {
   // Pagination
   const [page, setPage] = useState(0)
 
+  // The top bar's range, in the URL
+  const { from, to, label: rangeLabel } = useTimeRangeDefault(DEFAULT_FROM, { presets: TRACE_PRESETS })
+  const filters = { service_name: serviceName || undefined, from, to }
+
   // Fetch services for the dropdown
   const services = useServices()
   const serviceNames = useMemo(
@@ -38,28 +47,33 @@ export function Traces() {
   )
 
   // Data hooks
-  const allTraces = useTraces({
-    service_name: serviceName || undefined,
-    limit,
-  })
-  const slowTraces = useSlowTraces(minDuration)
-  const errorTraces = useErrorTraces()
+  const allTraces = useTraces({ ...filters, limit })
+  const slowTraces = useSlowTraces(minDuration, filters)
+  const errorTraces = useErrorTraces(filters)
 
   // Select data based on active tab
   const activeQuery = activeTab === 'all' ? allTraces : activeTab === 'slow' ? slowTraces : errorTraces
 
   // Reset page on tab/filter change
-  useEffect(() => { setPage(0) }, [activeTab, serviceName, traceIdSearch, minDuration])
+  useEffect(() => { setPage(0) }, [activeTab, serviceName, traceIdSearch, minDuration, from, to])
 
-  // Sync state to URL params
+  // Sync state to URL params. The range isn't this page's state: it stays as the URL has it.
   useEffect(() => {
-    const params: Record<string, string> = {}
-    if (activeTab !== 'all') params.tab = activeTab
-    if (serviceName) params.service = serviceName
-    if (traceIdSearch) params.trace_id = traceIdSearch
-    if (activeTab === 'slow' && minDuration !== 1000) params.min_duration = String(minDuration)
-    setSearchParams(params, { replace: true })
+    setSearchParams(current => {
+      const params = new URLSearchParams()
+      for (const key of ['from', 'to']) {
+        const value = current.get(key)
+        if (value) params.set(key, value)
+      }
+      if (activeTab !== 'all') params.set('tab', activeTab)
+      if (serviceName) params.set('service', serviceName)
+      if (traceIdSearch) params.set('trace_id', traceIdSearch)
+      if (activeTab === 'slow' && minDuration !== 1000) params.set('min_duration', String(minDuration))
+      return params
+    }, { replace: true })
   }, [activeTab, serviceName, traceIdSearch, minDuration, setSearchParams])
+
+  const inScope = `${serviceName ? `from ${serviceName} ` : ''}in this range: ${rangeLabel}.`
 
   const tabs: { key: TabKey; label: string; count?: number }[] = [
     { key: 'all', label: 'All Traces', count: allTraces.data?.length },
@@ -196,10 +210,10 @@ export function Traces() {
           }
           description={
             activeTab === 'all'
-              ? 'Traces appear when AgentTel-instrumented services send span data.'
+              ? `Nothing ${inScope} Try a longer range. Traces appear when AgentTel-instrumented services send span data.`
               : activeTab === 'slow'
-              ? `No traces exceeding ${minDuration}ms. Try lowering the threshold.`
-              : 'No traces with error spans detected.'
+              ? `Nothing over ${minDuration}ms ${inScope} Try a longer range or a lower threshold.`
+              : `No error spans ${inScope} Try a longer range.`
           }
         />
       )}

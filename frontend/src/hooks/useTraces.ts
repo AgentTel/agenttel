@@ -2,9 +2,16 @@ import { useQuery } from '@tanstack/react-query'
 import { api } from '../api/client'
 import type { TraceSummary, TraceDetail, SpanInfo } from '../api/client'
 
-export function useTraces(params?: { service_name?: string; min_duration_ms?: number; limit?: number }) {
+/** What the Traces page's tabs share. Keys hold the range's params (now-1h), not instants. */
+interface TraceFilters {
+  service_name?: string
+  from: string
+  to: string
+}
+
+export function useTraces(params: TraceFilters & { limit?: number }) {
   return useQuery({
-    queryKey: ['traces', params?.service_name, params?.limit],
+    queryKey: ['traces', 'list', params],
     queryFn: () => api.listTraces(params),
     refetchInterval: 15_000,
   })
@@ -19,18 +26,18 @@ export function useTrace(traceId: string) {
   })
 }
 
-export function useSlowTraces(minDurationMs?: number) {
+export function useSlowTraces(minDurationMs: number, filters: TraceFilters) {
   return useQuery({
-    queryKey: ['traces', 'slow', minDurationMs],
-    queryFn: () => api.listSlowTraces(minDurationMs),
+    queryKey: ['traces', 'slow', minDurationMs, filters],
+    queryFn: () => api.listSlowTraces(minDurationMs, filters),
     refetchInterval: 15_000,
   })
 }
 
-export function useErrorTraces() {
+export function useErrorTraces(filters: TraceFilters) {
   return useQuery({
-    queryKey: ['traces', 'errors'],
-    queryFn: () => api.listErrorTraces(),
+    queryKey: ['traces', 'errors', filters],
+    queryFn: () => api.listErrorTraces(filters),
     refetchInterval: 15_000,
   })
 }

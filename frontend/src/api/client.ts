@@ -512,26 +512,32 @@ export const api = {
   getIngestionStats: () => request<IngestionStats>('/ingest/stats'),
 
   // Traces
-  listTraces: (params?: { service_name?: string; min_duration_ms?: number; limit?: number }) => {
+  listTraces: (params?: { service_name?: string; from?: string; to?: string; limit?: number }) => {
     const sp = new URLSearchParams()
     if (params?.service_name) sp.set('service_name', params.service_name)
+    if (params?.from) sp.set('from', params.from)
+    if (params?.to) sp.set('to', params.to)
     if (params?.limit) sp.set('limit', String(params.limit))
     const qs = sp.toString()
     return request<TraceSummary[]>(`/traces${qs ? `?${qs}` : ''}`)
   },
   getTrace: (traceId: string) => request<TraceDetail>(`/traces/${encodeURIComponent(traceId)}`),
   /** Root and child spans at or over the threshold, slowest first, from recent traces. */
-  listSlowTraces: (minDurationMs?: number, params?: { service_name?: string; limit?: number }) => {
+  listSlowTraces: (minDurationMs?: number, params?: { service_name?: string; from?: string; to?: string; limit?: number }) => {
     const sp = new URLSearchParams()
     if (minDurationMs !== undefined) sp.set('min_duration_ms', String(minDurationMs))
     if (params?.service_name) sp.set('service_name', params.service_name)
+    if (params?.from) sp.set('from', params.from)
+    if (params?.to) sp.set('to', params.to)
     if (params?.limit) sp.set('limit', String(params.limit))
     const qs = sp.toString()
     return request<SpanInfo[]>(`/traces/slow${qs ? `?${qs}` : ''}`)
   },
-  listErrorTraces: (params?: { service_name?: string; limit?: number }) => {
+  listErrorTraces: (params?: { service_name?: string; from?: string; to?: string; limit?: number }) => {
     const sp = new URLSearchParams()
     if (params?.service_name) sp.set('service_name', params.service_name)
+    if (params?.from) sp.set('from', params.from)
+    if (params?.to) sp.set('to', params.to)
     if (params?.limit) sp.set('limit', String(params.limit))
     const qs = sp.toString()
     return request<SpanInfo[]>(`/traces/errors${qs ? `?${qs}` : ''}`)

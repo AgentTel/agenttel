@@ -6,18 +6,20 @@ import asyncio
 import logging
 from datetime import datetime, timedelta, timezone
 
-from fastapi import APIRouter, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query
 
 from agenttel_server.api.response_models import (
     SpanDetailResponse,
     TraceDetailResponse,
     TraceListResponse,
 )
+from agenttel_server.api.time_range import optional_range
 from agenttel_server.models.telemetry_store import TraceQuery, TraceSummary
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.telemetry_store import telemetry_store
-from agenttel_server.platform.telemetry_store.base import MAX_TRACES
+from agenttel_server.platform.telemetry_store.base import MAX_LOOKUP_RANGE, MAX_TRACES
 from agenttel_server.platform.telemetry_store.traces import span_as_dict
+from agenttel_server.platform.time_range import TimeRange
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/traces", tags=["traces"])
@@ -165,21 +167,63 @@ def _since(since: str | None) -> datetime | None:
         raise HTTPException(status_code=422, detail="since is out of range") from None
 
 
+async def _lookup_range(time_range: TimeRange | None = Depends(optional_range)) -> TimeRange | None:
+    """The range asked for, if the store can look it up: raw spans are kept 7 days."""
+    if time_range is not None and time_range.end - time_range.start > MAX_LOOKUP_RANGE:
+        raise HTTPException(status_code=422, detail="Traces can be listed over at most 7 days.")
+    return time_range
+
+
+def _span_query(
+    service_name: str | None, time_range: TimeRange | None, limit: int, **filters: bool | float,
+) -> TraceQuery:
+    """The traces to read for ``limit`` spans of a service or of everything.
+
+    A trace with the service in it can have failed or been slow somewhere else, so
+    the newest ``limit`` of them may hold none of the spans asked for while older
+    ones in the range do. A service over a range reads as many traces as the store
+    allows.
+    """
+    return TraceQuery(
+        service_name=service_name,
+        start=time_range.start if time_range else None,
+        end=time_range.end if time_range else None,
+        limit=MAX_TRACES if service_name and time_range else limit,
+        **filters,
+    )
+
+
+def _span_fits(span: dict, service_name: str | None, time_range: TimeRange | None) -> bool:
+    """A trace comes back whole, so a span of it can be another service's or past the range."""
+    if service_name is not None and span["service_name"] != service_name:
+        return False
+    # By when it ended, as the store picks traces
+    return time_range is None or time_range.start <= datetime.fromisoformat(span["end_time"]) < time_range.end
+
+
 @router.get("", response_model=TraceListResponse)
 async def list_traces(
     service_name: str | None = Query(None),
     since: str | None = Query(None),
     min_duration_ms: float | None = Query(None, ge=0),
     limit: int = Query(50, ge=1, le=500),
+    time_range: TimeRange | None = Depends(_lookup_range),
 ):
-    """List recent traces, newest first, with optional filters.
+    """List traces, newest first, with optional filters.
+
+    Over ``from`` and ``to`` when given, exactly that range, at most 7 days; otherwise
+    the newest (see ``_recent_traces``).
 
     Returns call_chain (ordered service list) and root_cause_service for error
     traces, computed from each returned trace's spans. At most 100 traces per
     call (the telemetry store's limit), whatever ``limit`` asks for.
     """
+    if since is not None and time_range is not None:
+        raise HTTPException(status_code=422, detail="give either since or from and to, not both")
     traces = await _recent_traces(TraceQuery(
-        service_name=service_name, start=_since(since),
+        service_name=service_name,
+        start=time_range.start if time_range else _since(since),
+        end=time_range.end if time_range else None,
         min_duration_ms=min_duration_ms, limit=min(limit, MAX_TRACES),
     ))
     enriched = []
@@ -205,15 +249,16 @@ async def list_slow_traces(
     service_name: str | None = Query(None),
     min_duration_ms: float = Query(1000.0, ge=0),
     limit: int = Query(20, ge=1, le=100),
+    time_range: TimeRange | None = Depends(_lookup_range),
 ):
-    """Spans at or over the duration threshold, slowest first, from the slowest recent traces."""
-    traces = await _recent_traces(TraceQuery(
-        service_name=service_name, min_duration_ms=min_duration_ms, limit=limit,
-    ))
+    """Spans at or over the duration threshold, slowest first, from the newest slow traces.
+
+    Over ``from`` and ``to`` when given, otherwise the newest (see ``_recent_traces``).
+    """
+    traces = await _recent_traces(_span_query(service_name, time_range, limit, min_duration_ms=min_duration_ms))
     spans = [
         span for trace_spans in await _spans_of(traces) for span in trace_spans
-        if span["duration_ms"] >= min_duration_ms
-        and (service_name is None or span["service_name"] == service_name)
+        if span["duration_ms"] >= min_duration_ms and _span_fits(span, service_name, time_range)
     ]
     spans.sort(key=lambda s: s["duration_ms"], reverse=True)
     return {"data": spans[:limit], "error": None}
@@ -223,14 +268,16 @@ async def list_slow_traces(
 async def list_error_traces(
     service_name: str | None = Query(None),
     limit: int = Query(20, ge=1, le=100),
+    time_range: TimeRange | None = Depends(_lookup_range),
 ):
-    """Error spans from recent failed traces, newest first."""
-    traces = await _recent_traces(TraceQuery(
-        service_name=service_name, errors_only=True, limit=limit,
-    ))
+    """Error spans from failed traces, newest first.
+
+    Over ``from`` and ``to`` when given, otherwise the newest (see ``_recent_traces``).
+    """
+    traces = await _recent_traces(_span_query(service_name, time_range, limit, errors_only=True))
     spans = [
         span for trace_spans in await _spans_of(traces) for span in trace_spans
-        if span["is_error"] and (service_name is None or span["service_name"] == service_name)
+        if span["is_error"] and _span_fits(span, service_name, time_range)
     ]
     spans.sort(key=lambda s: s["end_time"], reverse=True)
     return {"data": spans[:limit], "error": None}
