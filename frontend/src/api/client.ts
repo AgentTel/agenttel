@@ -115,6 +115,8 @@ export class ResponseError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** The response's own fields, beside its sentence: a removed SLO's 404 says who and when. */
+    readonly body?: Record<string, unknown>,
   ) {
     super(message)
     this.name = 'ResponseError'
@@ -142,7 +144,7 @@ async function responseError(response: Response): Promise<Error> {
     return new FieldError(code, field, body.error.message || body.detail || 'That value isn’t valid')
   }
   const gaveUp = response.status === 502 || response.status === 504
-  return new ResponseError(response.status, sentenceFrom(body) || (gaveUp ? NO_ANSWER : `API error: ${response.status}`))
+  return new ResponseError(response.status, sentenceFrom(body) || (gaveUp ? NO_ANSWER : `API error: ${response.status}`), body)
 }
 
 /** The server's words: `detail`, a validation error's first message, `error.message`, or `error` itself. */
@@ -371,6 +373,8 @@ export const api = {
   createSlo: (body: { name: string; service_name: string; operation_name: string; slo_type: string; target: number; window_days: number }) =>
     request<SloInfo>('/slos', { method: 'POST', body: JSON.stringify(body) }),
   getSlobudget: (id: string) => request<SloBudgetInfo>(`/slos/${id}/budget`),
+  /** Removes an SLO: it stops being measured and leaves every list; its history stays. Operator or admin. 404 for an unknown or already removed one. */
+  removeSlo: (id: string) => request<{ id: string; removed_at: string; removed_by: string }>(`/slos/${id}`, { method: 'DELETE' }),
   listProposals: () => request<SloProposalInfo[]>('/slos/proposals'),
   /**
    * Proposals with one status, or every status with 'all' (Decisions → History); up to `limit`
@@ -931,7 +935,11 @@ export interface SloInfo {
   operation_name: string | null
   slo_type: string
   target: number
+  /** Its promise in words: "99.9% availability", "99% of requests under 300 ms". */
+  statement: string
   window_days: number
+  /** True while this SLO's service has an active deployment freeze. */
+  service_frozen?: boolean
   /** "slo-agent" for an accepted proposal, else the person who created it. */
   created_by?: string
   /** When the SLO was created (ISO). */
@@ -1030,6 +1038,8 @@ export interface SloListParams {
 
 export interface SloBudgetInfo {
   slo: SloInfo
+  /** True while the SLO's service has an active deployment freeze. */
+  service_frozen?: boolean
   budget: {
     budget_remaining: number
     /** The last hour's burn; null without requests in that hour: no rate, not a rate of zero. */
@@ -1546,8 +1556,21 @@ export interface ErrorBudgetServiceStatus {
   max_burn_rate: number | null
   zone: 'green' | 'yellow' | 'orange' | 'red'
   is_frozen: boolean
+  /** Null when it isn't frozen. False: only a person lifts it (an SLO of the service was removed). */
+  freeze_lifts_by_itself?: boolean | null
   /** The shortest history of the service's SLOs: its budget covers this time to now. */
   covered_from?: string | null
+}
+
+export interface ActiveFreeze {
+  service: string
+  reason: string
+  started_at: string | null
+  started_by: string
+  /** False: an SLO of the service was removed, or none are left, so only a person lifts it. */
+  lifts_by_itself: boolean
+  /** False: no row in `service_budgets`, so nothing there to lift it from. */
+  has_budget: boolean
 }
 
 export interface ErrorBudgetAgentInsights {
@@ -1560,6 +1583,8 @@ export interface ErrorBudgetAgentInsights {
     total_actions: number
   }
   service_budgets: ErrorBudgetServiceStatus[]
+  /** Every active freeze, whether or not its service has a row in `service_budgets`. */
+  active_freezes?: ActiveFreeze[]
   /** Services whose SLOs all have under 24 hours of history: no zone yet. */
   warming_up_services?: string[]
   recent_actions: Record<string, unknown>[]

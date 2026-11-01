@@ -31,7 +31,8 @@ import {
   dayLabel,
   needsYou,
   noteText,
-  resultValue,
+  removedText,
+  resultOverRange,
   routineLeftOut,
   serviceSlos,
   sloKind,
@@ -229,7 +230,7 @@ export function ReliabilityReport() {
         <SectionHeader title="SLO results" className="!mb-0" actions={<Note>{`met over ${rangeName} · budget left now, over each SLO’s own window`}</Note>} />
         {data.slos.length ? (
           <>
-            <DataTable data={data.slos} columns={sloColumns(data.days)} getRowId={s => s.slo_id} label="SLO results" />
+            <DataTable data={data.slos} columns={sloColumns(data.days, data.to)} getRowId={s => s.slo_id} label="SLO results" />
             <p className="mt-1.5 text-xs text-text-3">
               Each cell is a UTC day; past a month, a week. Warming-up days (an SLO’s first 24 h of data) are shown and counted.
               Hatched days have no data: before the store had data, or no requests that day.
@@ -463,7 +464,7 @@ const RESULT_PILL: Record<ReportSlo['result'], { tone: 'ok' | 'bad' | 'nodata'; 
   no_data: { tone: 'nodata', text: 'Not counted' },
 }
 
-function sloColumns(days: string[]) {
+function sloColumns(days: string[], to: string) {
   return [
     slo.display({
       id: 'slo',
@@ -472,7 +473,7 @@ function sloColumns(days: string[]) {
       cell: ({ row }) => (
         <span className="block min-w-48 whitespace-normal py-1 leading-snug">
           <span className="font-medium">{sloName(row.original)}</span>
-          <span className="text-text-3"> · {sloKind(row.original)}</span>
+          <span className="text-text-3"> · {[sloKind(row.original), removedText(row.original)].filter(Boolean).join(' · ')}</span>
         </span>
       ),
     }),
@@ -488,7 +489,7 @@ function sloColumns(days: string[]) {
         return (
           <span className="block min-w-44 whitespace-normal py-1 leading-snug">
             <Pill tone={pill.tone} dot="none">{pill.text}</Pill>
-            <span className="ml-1.5 tabular-nums">{reason ?? resultValue(s)}</span>
+            <span className="ml-1.5 tabular-nums">{reason ?? resultOverRange(s, to)}</span>
             {note && <span className="block text-[11px] text-text-3">{note}</span>}
           </span>
         )
