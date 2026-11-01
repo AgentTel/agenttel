@@ -3,16 +3,22 @@
 Provides detailed information about telemetry ingestion status, per-service
 activity, and storage backend health — useful for debugging onboarding
 issues and monitoring data flow.
+
+    any signed-in user ──▶ the tenant's services, ingest keys and span/metric/log totals
+    the platform admin ──▶ the install's totals and table sizes instead (every tenant's)
 """
 
 from __future__ import annotations
 
 import logging
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Depends, Query
 
+from agenttel_server.auth.dependencies import get_current_user, is_platform_admin
+from agenttel_server.auth.models import UserResponse
 from agenttel_server.config import settings
 from agenttel_server.data.storage import storage
+from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.ingest_keys import key_is_revoked
 from agenttel_server.platform.ingest_stats import ingest_stats
 from agenttel_server.platform.retention import retention_policy
@@ -25,6 +31,7 @@ router = APIRouter()
 @router.get("/ingestion", tags=["diagnostics"])
 async def ingestion_diagnostics(
     hours: int = Query(default=24, ge=1, le=168, description="Lookback hours"),
+    user: UserResponse = Depends(get_current_user),
 ) -> dict:
     """Return detailed ingestion diagnostics.
 
@@ -46,7 +53,11 @@ async def ingestion_diagnostics(
         logger.exception("Failed to list services for diagnostics")
 
     # Ingestion throughput stats
-    stats = await ingest_stats.get_stats()
+    platform_admin = is_platform_admin(user)
+    if platform_admin:
+        stats = await ingest_stats.get_stats()
+    else:
+        stats = (await ingest_stats.get_tenant_stats(get_tenant_id()))["all_time"]
 
     # API key summary
     key_summary: list[dict] = []
@@ -63,12 +74,15 @@ async def ingestion_diagnostics(
     except Exception:
         logger.exception("Failed to list ingest keys for diagnostics")
 
-    # Storage backend info and table sizes
-    table_sizes: dict[str, int] = {}
-    try:
-        table_sizes = await retention_policy.get_table_sizes(storage.db)
-    except Exception:
-        logger.debug("Could not retrieve table sizes for diagnostics")
+    # Storage backend info, and for the platform admin table sizes
+    storage_info: dict[str, object] = {"backend": settings.storage_backend}
+    if platform_admin:
+        table_sizes: dict[str, int] = {}
+        try:
+            table_sizes = await retention_policy.get_table_sizes(storage.db)
+        except Exception:
+            logger.debug("Could not retrieve table sizes for diagnostics")
+        storage_info["table_sizes"] = table_sizes
 
     return {
         "data": {
@@ -77,10 +91,7 @@ async def ingestion_diagnostics(
             "ingestion": stats,
             "api_keys": key_summary,
             "api_keys_count": len(key_summary),
-            "storage": {
-                "backend": settings.storage_backend,
-                "table_sizes": table_sizes,
-            },
+            "storage": storage_info,
             "lookback_hours": hours,
         },
         "error": None,

@@ -26,7 +26,7 @@ from agenttel_server.models.approval import ApprovalDecision
 from agenttel_server.models.events import EventType
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
 from agenttel_server.platform.approval import approval_workflow
-from tests.sli_traffic import write_traffic
+from tests.sli_traffic import write_history, write_traffic
 
 
 @pytest.fixture
@@ -110,6 +110,7 @@ async def test_uc01_budget_remaining_for_a_steady_error_rate(memory_telemetry_st
 
 async def test_uc02_burn_rate_is_error_rate_over_allowed_error_rate(memory_telemetry_store):
     await _slo()
+    await write_history(memory_telemetry_store, "checkout", "")
     await write_traffic(memory_telemetry_store, "checkout", "", requests=10_000, errors=20)  # 0.2% in the last hour
 
     budget = (await ErrorBudgetAgent().observe())["budgets"][0]

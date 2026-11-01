@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from httpx import AsyncClient
 
+from agenttel_server.auth import dependencies
 from agenttel_server.platform.ingest_stats import ingest_stats
 
 
@@ -131,7 +132,8 @@ async def test_otlp_metrics_histogram(client: AsyncClient):
     assert data["processed"] >= 4
 
 
-async def test_ingest_stats_recorded(client: AsyncClient):
+async def test_ingest_stats_recorded(client: AsyncClient, monkeypatch, isolated_test_tenant):
+    monkeypatch.setattr(dependencies, "PLATFORM_TENANT", isolated_test_tenant)  # the caller is the platform admin
     key = await _create_key(client)
     await ingest_stats.reset()
 

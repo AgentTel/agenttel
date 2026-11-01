@@ -116,7 +116,7 @@ async def test_accept_all_records_who_and_when_on_each_one(client):
 
     resp = await client.post("/api/slos/proposals/accept-all")
 
-    assert resp.json()["data"] == {"created": 2, "skipped_duplicates": 1}
+    assert resp.json()["data"] == {"created": 2, "skipped_duplicates": 1, "skipped_invalid": 0}
     for proposal in (first, duplicate, other):
         stored = await storage.get_slo_proposal(proposal.id)
         assert stored.status == "approved"

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from agenttel_server.auth import dependencies
 from agenttel_server.platform.storage.connection import _normalize_sql
 
 
@@ -170,7 +171,8 @@ class TestIngestStatsEndpoint:
     """Test the /api/ingest/stats endpoint."""
 
     @pytest.mark.asyncio
-    async def test_ingest_stats_endpoint(self, client):
+    async def test_ingest_stats_endpoint(self, client, monkeypatch, isolated_test_tenant):
+        monkeypatch.setattr(dependencies, "PLATFORM_TENANT", isolated_test_tenant)  # the caller is the platform admin
         response = await client.get("/api/ingest/stats")
         assert response.status_code == 200
         data = response.json()

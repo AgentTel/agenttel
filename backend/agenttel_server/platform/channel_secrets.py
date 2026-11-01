@@ -132,6 +132,7 @@ _TRIMMED_KEYS = frozenset({"url", "webhook_url", "smtp_host"})
 # Where an email channel keeps who it mails, in the order they are read. ``address`` is
 # what the Settings form saves; the other channel form saves ``to`` or ``recipients``.
 EMAIL_RECIPIENT_KEYS = ("recipients", "to", "address")
+_RECIPIENT_FIELDS = frozenset({*EMAIL_RECIPIENT_KEYS, "cc"})
 MAX_CHANNEL_ADDRESSES = 100  # on one channel, counted after splitting: one comma-separated string is one value to ``check_config_size``
 # One address, as it goes on an SMTP RCPT line: no name, no list, no ESMTP parameters, no
 # control character or line break. ASCII: smtplib can't send anything else without SMTPUTF8.
@@ -1018,6 +1019,15 @@ def mask_config(config: dict[str, Any], channel_type: str | None = None) -> dict
     be) is shown masked too, and so is a header name that isn't a token.
     """
     return _hide_keys(_mask_values(config, channel_type), ())
+
+
+def hide_recipients(masked: dict[str, Any]) -> dict[str, Any]:
+    """``mask_config``'s answer for someone who isn't an admin: who an email goes to is a mask per address, so the count still shows."""
+    hidden = dict(masked)
+    for key in _RECIPIENT_FIELDS & masked.keys():
+        marks = ["…" for _ in email_addresses(masked[key])]
+        hidden[key] = ", ".join(marks) if isinstance(masked[key], str) else marks
+    return hidden
 
 
 def _key_shown(parent: Path, key: Any) -> bool:

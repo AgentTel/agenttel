@@ -69,7 +69,7 @@ async def _stale_proposal(slo_type: SloType, target: float, made: timedelta = ti
 
 
 async def test_a_stale_provisional_proposal_is_refreshed(heuristic_slo_agent, memory_telemetry_store):
-    await seed_operation()
+    await seed_operation(history=False)
     await _hourly_traffic(memory_telemetry_store, hours=4 * 24 + 3)
     proposal = await _stale_proposal(SloType.AVAILABILITY, 0.999)
 
@@ -91,7 +91,7 @@ async def test_a_stale_provisional_proposal_is_refreshed(heuristic_slo_agent, me
 async def test_rechecked_at_is_set_every_time_previous_target_only_on_a_big_move(
     heuristic_slo_agent, memory_telemetry_store,
 ):
-    await seed_operation()
+    await seed_operation(history=False)
     await _hourly_traffic(memory_telemetry_store, hours=48)
     proposal = await _stale_proposal(SloType.LATENCY, 500.0)  # far from a ~100 ms p99
 
@@ -111,7 +111,7 @@ async def test_rechecked_at_is_set_every_time_previous_target_only_on_a_big_move
 
 
 async def test_a_recent_proposal_isnt_rechecked_yet(heuristic_slo_agent, memory_telemetry_store):
-    await seed_operation()
+    await seed_operation(history=False)
     await _hourly_traffic(memory_telemetry_store, hours=3)
     proposal = await _stale_proposal(SloType.LATENCY, 500.0, made=timedelta(hours=5))
 
@@ -122,7 +122,7 @@ async def test_a_recent_proposal_isnt_rechecked_yet(heuristic_slo_agent, memory_
 
 
 async def test_a_target_a_person_set_is_kept(client, heuristic_slo_agent, memory_telemetry_store):
-    await seed_operation()
+    await seed_operation(history=False)
     await _hourly_traffic(memory_telemetry_store, hours=48)
     proposal = await _stale_proposal(SloType.LATENCY, 108.0)
     resp = await client.patch(f"/api/slos/proposals/{proposal.id}", json={"proposed_target": 90.0})
@@ -141,7 +141,7 @@ async def test_a_target_a_person_set_is_kept(client, heuristic_slo_agent, memory
 
 
 async def test_a_new_proposal_carries_its_evidence(heuristic_slo_agent, memory_telemetry_store):
-    await seed_operation()
+    await seed_operation(history=False)
     await storage.record_metrics(SERVICE, OPERATION, {"computed_span_count": 600.0})  # enough to propose
     await _hourly_traffic(memory_telemetry_store, hours=3)
 
