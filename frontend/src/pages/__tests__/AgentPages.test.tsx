@@ -56,6 +56,7 @@ function slo(over: Partial<SloInfo>): SloInfo {
     operation_name: 'POST /checkout',
     slo_type: 'availability',
     target: 0.9789,
+    statement: '97.89% availability',
     window_days: 30,
     burn_rate: 0.197,
     budget_remaining: 0.7614,
@@ -440,6 +441,32 @@ describe('Error Budget agent page: the verdict, exactly', () => {
     await act(() => vi.advanceTimersByTimeAsync(UNDO_MS + 100))
     expect(calls.resolve).toHaveBeenCalledWith('ap-1', false, undefined, { keepalive: true })
     await waitFor(() => expect(calls.eb.mock.calls.length).toBeGreaterThan(before))
+  })
+
+  it('says a held freeze stays until someone lifts it', async () => {
+    setup({ eb: ebInsights({ service_budgets: [budget({ is_frozen: true, zone: 'red', min_budget_remaining: 5, freeze_lifts_by_itself: false })] }) })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    await waitFor(() => expect(verdict).toHaveTextContent('This one stays until someone lifts it.'))
+    expect(verdict).not.toHaveTextContent('It lifts by itself')
+  })
+
+  it('offers Lift freeze for a frozen service with no budget left', async () => {
+    const calls = setup({
+      slos: [],
+      eb: ebInsights({
+        service_budgets: [],
+        active_freezes: [{ service: 'payments', reason: 'budget spent', started_at: NOW, started_by: 'alice', lifts_by_itself: false, has_budget: false }],
+      }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const rows = await screen.findByRole('list', { name: 'Service budgets' })
+    expect(rows).toHaveTextContent('payments')
+    expect(rows).toHaveTextContent('Frozen')
+    expect(rows).toHaveTextContent('by alice. This one stays until someone lifts it.')
+    expect(screen.queryByText('No freezes recorded.')).not.toBeInTheDocument()
+    await userEvent.click(within(rows).getByRole('button', { name: 'Lift freeze' }))
+    await waitFor(() => expect(calls.unfreeze).toHaveBeenCalledWith('payments'))
   })
 
   it('says a latency budget in p99 terms, and a spent budget as spent', async () => {

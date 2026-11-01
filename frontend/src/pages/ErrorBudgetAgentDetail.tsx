@@ -1,7 +1,7 @@
 import type { ReactNode } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useMutation, useQueryClient } from '@tanstack/react-query'
-import { api, type AgentInfo, type ErrorBudgetServiceStatus, type SloInfo } from '../api/client'
+import { api, type ActiveFreeze, type AgentInfo, type ErrorBudgetServiceStatus, type SloInfo } from '../api/client'
 import { useErrorBudgetAgentInsights } from '../hooks/useAgentInsights'
 import { useServices } from '../hooks/useServices'
 import { useSlos } from '../hooks/useSlos'
@@ -130,6 +130,9 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
   const shortest = budgets.filter(b => b.covered_from).sort((a, b) => b.covered_from!.localeCompare(a.covered_from!))[0]
   const coverage = shortest ? formatCoverage(shortest.covered_from, tightest(allSlos, shortest.service)?.window_days ?? 30) : null
   const frozen = Object.values(insights.data.freeze_history).flat()
+  const freezes = insights.data.active_freezes ?? []
+  // Nothing in the budgets above to lift these from
+  const frozenWithoutBudget = freezes.filter(f => !f.has_budget)
 
   return (
     <>
@@ -155,7 +158,7 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
           title="Services"
           description="Each budget is its tightest SLO's; burn over the last hour."
         />
-        {budgets.length + warming.length === 0 ? (
+        {budgets.length + warming.length + frozenWithoutBudget.length === 0 ? (
           <p className="m-0 px-4 py-3 text-[13px] text-text-2">No service has a budget yet. The agent starts one for every SLO you accept.</p>
         ) : (
           <ul aria-label="Service budgets" className="m-0 mt-2 list-none p-0">
@@ -186,6 +189,9 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
               .map(s => (
                 <BudgetRow key={s.id} slo={s} muted name={sloLabel(s)} sub={sloTargetText(s)} />
               ))}
+            {frozenWithoutBudget.map(f => (
+              <FrozenWithoutBudget key={f.service} freeze={f} />
+            ))}
           </ul>
         )}
         {services.isError && !services.data ? (
@@ -225,8 +231,8 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
         )}
       </Card>
 
-      {frozen.length === 0 && <p className="m-0 text-[13px] text-text-3">No freezes recorded.</p>}
-      <FreezeExplainer open={budgets.some(b => b.is_frozen || b.zone === 'red')} lift={lift} />
+      {frozen.length === 0 && freezes.length === 0 && <p className="m-0 text-[13px] text-text-3">No freezes recorded.</p>}
+      <FreezeExplainer open={freezes.length > 0 || budgets.some(b => b.is_frozen || b.zone === 'red')} lift={lift} />
     </>
   )
 }
@@ -311,6 +317,44 @@ function DeployVerdict({
  * pipeline. Only the agent's own freeze request shows here. Anything else it asks, such
  * as an override, is in Decisions with its own words.
  */
+/** Lifting a freeze: a person's call, wherever the page offers it. */
+function useLiftFreeze(service: string) {
+  const qc = useQueryClient()
+  return useMutation({
+    mutationFn: () => api.unfreezeService(service),
+    onSuccess: () => {
+      toastDone(`Freeze lifted on ${service}`)
+      void qc.invalidateQueries({ queryKey: ['agent-insights'] })
+      void qc.invalidateQueries({ queryKey: ['slos'] })
+    },
+    onError: (err: Error) => toastFailed(`Couldn't lift the freeze on ${service}`, err.message),
+  })
+}
+
+const HELD = 'This one stays until someone lifts it.'
+
+/** A frozen service with no budget left, its last SLO removed: this row is the only place to lift it. */
+function FrozenWithoutBudget({ freeze }: { freeze: ActiveFreeze }) {
+  const lift = useLiftFreeze(freeze.service)
+  return (
+    <li className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-line px-4 py-3 last:border-b-0">
+      <div className="min-w-0">
+        <div className="inline-flex flex-wrap items-center gap-1.5 break-words text-[13px] font-semibold text-text">
+          {freeze.service}
+          <Tag>Frozen</Tag>
+        </div>
+        <div className="text-xs text-text-3">
+          No budget{freeze.started_at ? ` · freeze recorded ${formatWhen(freeze.started_at)}` : ''}
+          {freeze.started_by ? ` by ${freeze.started_by}` : ''}. {freeze.lifts_by_itself ? '' : HELD}
+        </div>
+      </div>
+      <Button write onClick={() => lift.mutate()} disabled={lift.isPending}>
+        Lift freeze
+      </Button>
+    </li>
+  )
+}
+
 function FreezeActions({
   budget,
   ask,
@@ -323,15 +367,7 @@ function FreezeActions({
   reaskHours: number
 }) {
   const actions = useDecisionActions()
-  const qc = useQueryClient()
-  const lift = useMutation({
-    mutationFn: () => api.unfreezeService(budget.service),
-    onSuccess: () => {
-      toastDone(`Freeze lifted on ${budget.service}`)
-      void qc.invalidateQueries({ queryKey: ['agent-insights'] })
-    },
-    onError: (err: Error) => toastFailed(`Couldn't lift the freeze on ${budget.service}`, err.message),
-  })
+  const lift = useLiftFreeze(budget.service)
 
   if (ask) {
     return (
@@ -355,7 +391,9 @@ function FreezeActions({
         <Button write onClick={() => lift.mutate()} disabled={lift.isPending}>
           Lift freeze
         </Button>
-        <span className="text-xs text-text-3">It lifts by itself once the budget is back above {liftAt}.</span>
+        <span className="text-xs text-text-3">
+          {budget.freeze_lifts_by_itself === false ? HELD : `It lifts by itself once the budget is back above ${liftAt}.`}
+        </span>
       </div>
     )
   }
