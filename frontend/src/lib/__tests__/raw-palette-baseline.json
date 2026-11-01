@@ -26,7 +26,7 @@
   "pages/LlmUsage.tsx": 33,
   "pages/Login.tsx": 6,
   "pages/Notifications.tsx": 23,
-  "pages/Settings.tsx": 31,
+  "pages/Settings.tsx": 14,
   "pages/Signup.tsx": 23,
   "pages/TraceDetail.tsx": 42,
   "pages/Traces.tsx": 16

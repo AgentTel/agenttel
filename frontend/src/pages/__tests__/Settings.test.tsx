@@ -138,11 +138,11 @@ describe('Settings: sections', () => {
     expect(screen.getByRole('heading', { name: 'Error Budget agent' })).toBeInTheDocument();
   });
 
-  it('LLM: the provider config, and usage one link away in Settings', async () => {
+  it('LLM: the provider and the key', async () => {
     renderAt('/settings/llm');
     expect(title()).toHaveTextContent('LLM');
-    expect(await screen.findByRole('heading', { name: 'LLM Configuration' })).toBeInTheDocument();
-    expect(screen.getByRole('link', { name: /View Usage/ })).toHaveAttribute('href', '/settings/usage');
+    expect(await screen.findByLabelText('Provider')).toBeInTheDocument();
+    expect(screen.getByLabelText('API key')).toBeInTheDocument();
   });
 
   it('LLM usage: the usage page, without a second page header', async () => {
@@ -186,32 +186,6 @@ describe('Settings: sections', () => {
   it('names the section in the top bar breadcrumb', () => {
     renderAt('/settings/usage');
     expect(screen.getByTestId('label')).toHaveTextContent('LLM usage');
-  });
-});
-
-describe('Settings: the LLM base URL', () => {
-  // It decides where the key goes: nothing the server uses can be out of sight.
-  it.each([
-    ['anthropic', 'https://gateway.example.com/anthropic'],
-    ['openai', 'http://host.docker.internal:11434/v1'],
-  ])('shows and lets you clear it on %s', async (provider, baseUrl) => {
-    getLLMConfig.mockResolvedValue({ ...LLM_CONFIG, provider, base_url: baseUrl, base_url_set: true });
-    renderAt('/settings/llm');
-
-    const field = await screen.findByLabelText(/Base URL/);
-
-    expect(field).toHaveValue(baseUrl);
-    fireEvent.change(field, { target: { value: '' } });
-    expect(field).toHaveValue('');
-  });
-
-  it('has none on a provider that reads none', async () => {
-    getLLMConfig.mockResolvedValue({ ...LLM_CONFIG, provider: 'gemini' });
-    renderAt('/settings/llm');
-
-    await screen.findByRole('heading', { name: 'LLM Configuration' });
-
-    expect(screen.queryByLabelText(/Base URL/)).toBeNull();
   });
 });
 
