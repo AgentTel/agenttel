@@ -209,6 +209,31 @@ def test_the_redis_healthcheck_fails_when_auth_does(compose):
     assert "grep -q PONG" in " ".join(compose["redis"]["healthcheck"]["test"])
 
 
+@pytest.mark.parametrize("password", ["a1b2c3", "-starts-with-a-dash"])
+def test_the_clickhouse_healthcheck_keeps_the_password_out_of_the_process_list(compose, tmp_path, password):
+    file = tmp_path / "password"
+    file.write_text(password)
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    client = bin_dir / "clickhouse-client"
+    client.write_text('#!/bin/sh\nprintf %s "$*" > "$OUT.argv"\nprintf %s "$CLICKHOUSE_PASSWORD" > "$OUT.env"\n')
+    client.chmod(0o755)
+    kind, command = compose["clickhouse"]["healthcheck"]["test"]
+    assert kind == "CMD-SHELL"
+    # Compose turns $$ into $ before the container's shell sees it.
+    command = command.replace("$$", "$").replace("/run/secrets/clickhouse/password", str(file))
+
+    subprocess.run(
+        ["sh", "-c", command],
+        env={"PATH": f"{bin_dir}:{os.environ['PATH']}", "OUT": str(tmp_path / "seen")},
+        check=True,
+    )
+
+    assert password not in command
+    assert password not in (tmp_path / "seen.argv").read_text()
+    assert (tmp_path / "seen.env").read_text() == password
+
+
 def settings_with_files(tmp_path: Path, **passwords: str) -> Settings:
     files = {}
     for name, password in passwords.items():
