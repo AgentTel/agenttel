@@ -504,6 +504,18 @@ describe('Error Budget agent page: the verdict, exactly', () => {
     expect(verdict).not.toHaveTextContent('%')
   })
 
+  it('still lists a low-traffic SLO, which no zone reads', async () => {
+    setup({
+      slos: [slo({ service_name: 'quiet', operation_name: 'GET /q', statement: '99% of requests under 1 ms', budget_low_traffic: true, budget_status: 'at_risk', budget_status_reason: 'low_traffic', budget_remaining: 0 })],
+      eb: ebInsights({ service_budgets: [] }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const rows = await screen.findByRole('list', { name: 'Service budgets' })
+    expect(rows).toHaveTextContent('quiet · GET /q')
+    expect(rows).toHaveTextContent('99% of requests under 1 ms')
+    expect(screen.queryByText(/No service has a budget yet/)).not.toBeInTheDocument()
+  })
+
   it('says a budget burning at 1× or under will not run out, and only a quiet hour is not burning', async () => {
     setup({ slos: [slo({ burn_rate: 0.5, budget_exhaustion_hours: null })] })
     const { unmount } = renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)

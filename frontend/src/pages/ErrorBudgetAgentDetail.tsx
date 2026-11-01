@@ -133,6 +133,9 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
   const freezes = insights.data.active_freezes ?? []
   // Nothing in the budgets above to lift these from
   const frozenWithoutBudget = freezes.filter(f => !f.has_budget)
+  // Too few bad requests to set a zone: no service row above, but still a budget to show
+  const lowTraffic = allSlos.filter(s => s.budget_low_traffic && !budgets.some(b => b.service === s.service_name))
+  const noDataSlos = allSlos.filter(s => s.budget_status === 'no_data')
 
   return (
     <>
@@ -158,7 +161,7 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
           title="Services"
           description="Each budget is its tightest SLO's; burn over the last hour."
         />
-        {budgets.length + warming.length + frozenWithoutBudget.length === 0 ? (
+        {budgets.length + warming.length + frozenWithoutBudget.length + lowTraffic.length + noDataSlos.length === 0 ? (
           <p className="m-0 px-4 py-3 text-[13px] text-text-2">No service has a budget yet. The agent starts one for every SLO you accept.</p>
         ) : (
           <ul aria-label="Service budgets" className="m-0 mt-2 list-none p-0">
@@ -184,11 +187,12 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
               .map(s => (
                 <BudgetRow key={s.id} slo={s} name={sloLabel(s)} sub={s.statement} />
               ))}
-            {allSlos
-              .filter(s => s.budget_status === 'no_data')
-              .map(s => (
-                <BudgetRow key={s.id} slo={s} muted name={sloLabel(s)} sub={s.statement} />
-              ))}
+            {lowTraffic.map(s => (
+              <BudgetRow key={s.id} slo={s} name={sloLabel(s)} sub={s.statement} />
+            ))}
+            {noDataSlos.map(s => (
+              <BudgetRow key={s.id} slo={s} muted name={sloLabel(s)} sub={s.statement} />
+            ))}
             {frozenWithoutBudget.map(f => (
               <FrozenWithoutBudget key={f.service} freeze={f} />
             ))}
