@@ -39,6 +39,10 @@ class SloProposalEntry(_Base):
     operation_name: str = ""
     slo_type: str = "availability"
     proposed_target: float = 0.0
+    objective: float = 0.0
+    threshold_ms: float | None = None  # latency's target; None for availability
+    statement: str = ""
+    bad_noun: str = ""
     observed_baseline: float = 0.0
     reasoning: str = ""
     status: str = "pending"
