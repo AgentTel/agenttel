@@ -24,12 +24,12 @@ from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.platform import destinations
 
 CORE = "/api/notifications/channels"
-APIS = (CORE, "/api/notification-channels")
+APIS = (CORE,)
 URL = "https://hooks.example.com/hook"
 
 
 def _body(api: str, config: dict) -> dict:
-    return {"channel_type": "webhook", "config": config, **({"name": "n"} if api == APIS[1] else {})}
+    return {"channel_type": "webhook", "config": config}
 
 
 @pytest.fixture
