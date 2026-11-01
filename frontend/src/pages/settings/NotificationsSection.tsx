@@ -120,7 +120,7 @@ export function NotificationsSection() {
     col.display({
       id: 'to',
       header: 'Sends to',
-      meta: { label: 'Sends to' },
+      meta: { label: 'Sends to', wide: true },
       cell: ({ row }) => {
         const to = sendsTo(row.original)
         return to ? <span className="font-mono text-xs text-text-2">{to}</span> : <span className="text-text-3">—</span>
@@ -129,7 +129,7 @@ export function NotificationsSection() {
     col.display({
       id: 'test',
       header: 'Last test',
-      meta: { label: 'Last test' },
+      meta: { label: 'Last test', wide: true },
       cell: ({ row }) => {
         const t = lastTest(row.original, tests[row.original.id])
         return (

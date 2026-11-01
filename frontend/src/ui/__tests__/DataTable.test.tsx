@@ -231,6 +231,20 @@ describe('DataTable', () => {
       expect(within(first).queryByText('Actions')).toBeNull()
     })
 
+    it('gives a wide value its own row in a card, under its label', () => {
+      stubWidth(400)
+      const columns: ColumnDef<Svc, any>[] = [
+        ...COLUMNS,
+        { id: 'note', header: 'Last test', meta: { wide: true }, cell: () => <span>A long sentence from the server that has to wrap</span> },
+      ]
+      renderTable({ columns })
+      const first = screen.getAllByRole('listitem')[0]!
+      const cell = within(first).getByText('Last test').parentElement!
+      expect(cell).toHaveClass('col-span-full')
+      expect(cell).not.toHaveClass('whitespace-nowrap')
+      expect(within(cell).getByText(/has to wrap/)).toBeInTheDocument()
+    })
+
     it('cards open on click and on Enter, and j/k move between them', async () => {
       stubWidth(400)
       const user = userEvent.setup()
