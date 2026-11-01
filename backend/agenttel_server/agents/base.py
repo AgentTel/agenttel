@@ -560,8 +560,9 @@ class BaseAgent(ABC):
                     self.id, action.action_type, exc_info=True,
                 )
                 self._emit_log("warn", f"Action {action.action_type} failed", action_type="act")
-                with contextlib.suppress(Exception):
-                    await self.take_back_stamps(action)
+                if action.status != "pending_approval":  # past that, its request is saved: another would be a second
+                    with contextlib.suppress(Exception):
+                        await self.take_back_stamps(action)
                 continue
 
             try:
