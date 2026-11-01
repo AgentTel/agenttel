@@ -14,6 +14,8 @@ export const MINUTE = 60_000
 export const HOUR = 60 * MINUTE
 export const DAY = 24 * HOUR
 export const MAX_RANGE_MS = 90 * DAY
+/** Traces and spans are looked up over at most this: raw spans aren't kept longer. */
+export const MAX_TRACE_RANGE_MS = 7 * DAY
 const CLOCK_SKEW_MS = MINUTE
 
 export const NOW = 'now'
@@ -138,6 +140,24 @@ export function paramsError(from: string, to: string, now: Date): string | null 
   const r = resolveRange(from, to, now)
   if (!r) return TYPING_HINT
   return rangeError(r.start, r.end, now)
+}
+
+/** Why a page that looks at most `maxMs` back refuses a pair of params; null when it fits. */
+export function rangeOverPageLimit(from: string, to: string, maxMs: number, now: Date): string | null {
+  const r = resolveRange(from, to, now)
+  if (!r || r.end.getTime() - r.start.getTime() <= maxMs) return null
+  return `This page covers at most ${Math.round(maxMs / DAY)} days.`
+}
+
+/**
+ * The range, its start moved up so it covers at most `maxMs` and still ends where it did:
+ * now-30d to now becomes now-7d to now.
+ */
+export function capRange(from: string, to: string, maxMs: number, now: Date): { from: string; to: string } {
+  const r = resolveRange(from, to, now)
+  if (!r || r.end.getTime() - r.start.getTime() <= maxMs) return { from, to }
+  const offset = relativeOffset(to)
+  return { from: offset == null ? toParam(new Date(r.end.getTime() - maxMs)) : relativeFrom(offset + maxMs), to }
 }
 
 /**

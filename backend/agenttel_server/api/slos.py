@@ -8,10 +8,13 @@ from datetime import datetime, timedelta, timezone
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
+from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from ulid import ULID
 
+from agenttel_server.agents.memory import memory_for
 from agenttel_server.agents.slo.budget import compute_composite_budget, compute_status_history
+from agenttel_server.agents.slo.handlers import forget_removed_slos
 from agenttel_server.api.schemas import (
     SloBudgetEnvelope,
     SloBudgetHistoryEnvelope,
@@ -20,6 +23,7 @@ from agenttel_server.api.schemas import (
     SloPreviewEnvelope,
     SloProposalEnvelope,
     SloProposalListResponse,
+    SloRemovedEnvelope,
     SloSeriesEnvelope,
 )
 from agenttel_server.api.time_range import requested_range
@@ -27,11 +31,13 @@ from agenttel_server.auth.dependencies import require_operator
 from agenttel_server.auth.models import UserResponse
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.data.storage import storage
+from agenttel_server.models.approval import ApprovalRequest
 from agenttel_server.models.pagination import PaginatedResponse, PaginationMeta, PaginationParams
 from agenttel_server.models.slo import (
     CompositeSloDef,
     CorrectionWindow,
     CorrectionWindowCreate,
+    RemovedSlo,
     SloBudget,
     SloDefinition,
     SloPreview,
@@ -72,6 +78,7 @@ from agenttel_server.platform.telemetry_store import (
 )
 from agenttel_server.platform.telemetry_store.series import HOUR
 from agenttel_server.platform.time_range import TimeRange, TimeRangeError, parse_time_range
+from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
 
@@ -140,7 +147,7 @@ SNOOZE_DAYS = 7
 SNOOZE_FOR = timedelta(days=SNOOZE_DAYS)
 
 # GET /api/slos/proposals?status=...; "all" (or none) lists every status.
-PROPOSAL_STATUSES = ("pending", "approved", "rejected", "snoozed")
+PROPOSAL_STATUSES = ("pending", "approved", "rejected", "snoozed", "expired")
 # POST .../restore brings these back to pending; a dismissed proposal is "rejected".
 RESTORABLE_STATUSES = ("snoozed", "rejected")
 # A rejection with a reason is noted at the end of the reasoning; a restore takes it off
@@ -449,11 +456,23 @@ async def preview_slo(body: SloPreviewRequest) -> dict:
     "`budget` is null until measured, or with no requests in the window "
     "(\"No data\"). A read touches no telemetry: these are the figures "
     "saved by the last measurement, as of `computed_at`; `stale_since` is set while the last "
-    "measurement failed, and a healthy or warming_up status then reads `stale`.",
+    "measurement failed, and a healthy or warming_up status then reads `stale`. `service_frozen` "
+    "says the service has an active deployment freeze. A removed SLO answers 404 with `removed_at`, "
+    "`removed_by`, `name` and `statement` beside `detail`, so an old link can say so; an unknown id "
+    "is a plain 404.",
 )
-async def get_budget(slo_id: str) -> dict:
+async def get_budget(slo_id: str) -> dict | JSONResponse:
     slo = await storage.get_slo(slo_id)
     if slo is None:
+        removed = await storage.get_removed_slo(slo_id)
+        if removed is not None:
+            return JSONResponse(status_code=404, content={
+                "detail": f"SLO {removed.name} was removed",
+                "removed_at": removed.removed_at.isoformat(),
+                "removed_by": removed.removed_by,
+                "name": removed.name,
+                "statement": removed.statement,
+            })
         raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
 
     budget = await storage.get_slo_budget(slo_id)
@@ -462,9 +481,85 @@ async def get_budget(slo_id: str) -> dict:
             "slo": slo.model_dump(),
             # None until measured, or while the window has no requests ("No data")
             "budget": budget.model_dump() if budget and budget.has_data else None,
+            "service_frozen": await storage.get_active_deploy_freeze(slo.service_name) is not None,
         },
         "error": None,
     }
+
+
+@router.delete(
+    "/{slo_id}",
+    response_model=SloRemovedEnvelope,
+    summary="Remove an SLO",
+    description="Stop measuring an SLO and take it out of every list. Its row, budget and history "
+    "stay, and the audit log and past Reports keep reading it (a Report counts it up to the last "
+    "whole hour before its removal). In one transaction with the removal, "
+    "and audited: pending approvals on it and pending or snoozed proposals for the same service, "
+    "operation and type close with status `expired` and `closed_reason` \"SLO removed\", as does a "
+    "pending freeze request on its service that rests on a budget (the agent asks again if its "
+    "other SLOs still hold the budget low; one a person asked for with their own reason stays). Firing alerts on it close. An active freeze on the service stays until a person "
+    "lifts it. The SLO agent doesn't propose it again; a renamed route is a new operation, and "
+    "POST /api/slos adds one back as a new row. 404 for an unknown id, another tenant's, or one "
+    "already removed. Operator or admin.",
+)
+async def remove_slo(slo_id: str, user: UserResponse = Depends(require_operator)) -> dict:
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+
+    memory = await memory_for("slo-agent")
+    firing = memory.get("active_alerts", []) or []
+    audit = audit_logger.entry(
+        agent_id="user",
+        action_type="slo_removed",
+        description=f"Removed SLO {slo.name}",
+        input_data={
+            "slo_id": slo.id, "name": slo.name, "service": slo.service_name, "operation": slo.operation_name,
+            "slo_type": slo.slo_type.value, "target": _finite(slo.target), "window_days": slo.window_days,
+        },
+        output_data={"closed_alerts": [
+            {"severity": alert.get("severity"), "fired_at": alert.get("fired_at")}
+            for alert in firing if isinstance(alert, dict) and alert.get("slo_id") == slo.id
+        ]},
+        status="executed",
+        person=user.username,
+        service=slo.service_name,
+        operation=slo.operation_name,
+    )
+    removal = await storage.remove_slo(slo_id, user.username, audit)
+    if removal is None:  # another request removed it first
+        raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+
+    try:
+        await forget_removed_slos(memory, {slo_id})
+    except Exception:  # the removal is committed: the SLO agent's next run does this
+        logger.warning("Alerts on removed SLO %s not closed yet", slo_id, exc_info=True)
+    await _announce_expired(removal.slo, removal.expired_approvals)
+    return {
+        "data": {
+            "id": removal.slo.id,
+            "removed_at": removal.slo.removed_at,
+            "removed_by": removal.slo.removed_by,
+        },
+        "error": None,
+    }
+
+
+async def _announce_expired(slo: RemovedSlo, approvals: list[ApprovalRequest]) -> None:
+    """Open approval screens drop the cards that just closed. They're closed either way."""
+    for approval in approvals:
+        try:
+            await event_bus.publish(
+                "approval_resolved",
+                {
+                    "approval_id": approval.id, "status": approval.status.value, "decided_by": slo.removed_by,
+                    "action_type": approval.action_type, "execution_status": None,
+                    "closed_reason": approval.closed_reason,
+                },
+                agent_id=approval.agent_id,
+            )
+        except Exception:
+            logger.warning("Failed to announce approval %s closed", approval.id, exc_info=True)
 
 
 @router.post(
@@ -820,7 +915,8 @@ async def accept_all_proposals(user: UserResponse = Depends(require_operator)) -
     response_model=SloProposalListResponse,
     summary="List SLO proposals",
     description="Return a paginated list of SLO proposals generated by agents, "
-    "optionally filtered by status: pending, approved, rejected (dismissed) or snoozed; "
+    "optionally filtered by status: pending, approved, rejected (dismissed), snoozed or expired "
+    "(`closed_reason`: its SLO was removed); "
     "`all` or no status lists every one.",
 )
 async def list_proposals(
@@ -1058,7 +1154,6 @@ async def patch_slo_target(
     )
 
     # Update memory
-    from agenttel_server.agents.memory import memory_for
     memory = await memory_for("slo-agent")
     await memory.set(f"target_history_{slo_id}", {
         "previous": previous_target,

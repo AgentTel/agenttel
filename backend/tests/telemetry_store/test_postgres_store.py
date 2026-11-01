@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 import asyncio
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
-from agenttel_server.models.telemetry_store import OperationKey, SpanRecord
-from agenttel_server.platform.telemetry_store.postgres import SLI_INDEX, PostgresTelemetryStore
+import pytest
+
+from agenttel_server.models.telemetry_store import OperationKey, SpanQuery, SpanRecord, TraceQuery
+from agenttel_server.platform.telemetry_store.base import TelemetryQueryLimitError
+from agenttel_server.platform.telemetry_store.postgres import (
+    LOOKUP_TIMEOUT_MS,
+    SLI_INDEX,
+    PostgresTelemetryStore,
+)
 from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, floor_to
 
 
@@ -17,6 +25,37 @@ async def _index_valid(pg) -> bool | None:
             "SELECT i.indisvalid FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = $1",
             SLI_INDEX,
         )
+
+
+async def test_a_lookup_stops_at_its_time_limit_and_leaves_the_connection_as_it_was(_pg_storage, monkeypatch):
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    async with store._lookup_conn() as conn:
+        assert await conn.fetchval("SHOW statement_timeout") == f"{LOOKUP_TIMEOUT_MS // 1000}s"
+
+    monkeypatch.setattr("agenttel_server.platform.telemetry_store.postgres.LOOKUP_TIMEOUT_MS", 50)
+    started = time.perf_counter()
+    with pytest.raises(TelemetryQueryLimitError):
+        async with store._lookup_conn() as conn:
+            await conn.fetch("SELECT pg_sleep(5)")
+    assert time.perf_counter() - started < 3
+
+    async with _pg_storage.pool.acquire() as conn:
+        assert await conn.fetchval("SHOW statement_timeout") == "0"
+
+
+@pytest.mark.parametrize(("find", "query"), [("find_traces", TraceQuery()), ("find_spans", SpanQuery())])
+async def test_trace_and_span_lookups_run_under_the_time_limit(_pg_storage, find, query):
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    seen: list[str] = []
+    original = store._lookup_conn
+
+    def spying():
+        seen.append(find)
+        return original()
+
+    store._lookup_conn = spying
+    assert await getattr(store, find)("no-such-tenant", query) == []
+    assert seen == [find]
 
 
 async def test_the_sli_index_is_built_once_and_rebuilt_when_invalid(_pg_storage):

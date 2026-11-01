@@ -32,6 +32,23 @@ function ReportPage() {
   return null
 }
 
+function ShortPage() {
+  useTimeRangeDefault('now-1h', { maxRangeMs: 7 * 24 * 3600 * 1000 })
+  return null
+}
+
+function renderShortPage(url = '/short') {
+  return render(
+    <MemoryRouter initialEntries={[url]}>
+      <TimeRangeProvider>
+        <ShortPage />
+        <TimeControl />
+        <Search />
+      </TimeRangeProvider>
+    </MemoryRouter>,
+  )
+}
+
 function renderReport(url = '/report') {
   return render(
     <MemoryRouter initialEntries={[url]}>
@@ -58,6 +75,25 @@ afterEach(() => {
 })
 
 describe('TimeControl', () => {
+  it("refuses a typed range longer than the page can answer, and keeps the page's range", async () => {
+    renderShortPage()
+    await userEvent.click(trigger())
+    const input = screen.getByRole('textbox', { name: 'Type a range' })
+    await userEvent.type(input, '8d{Enter}')
+    expect(screen.getByRole('alert')).toHaveTextContent('This page covers at most 7 days.')
+    expect(search()).toBe('')
+    await userEvent.clear(input)
+    await userEvent.type(input, '7d{Enter}')
+    expect(search()).toBe('?from=now-7d&to=now')
+  })
+
+  it("takes the API's longest range on a page with no limit of its own", async () => {
+    renderAt()
+    await userEvent.click(trigger())
+    await userEvent.type(screen.getByRole('textbox', { name: 'Type a range' }), '30d{Enter}')
+    expect(search()).toBe('?from=now-30d&to=now')
+  })
+
   it('names the range and whether it is live', () => {
     renderAt('/?from=now-6h&to=now')
     expect(trigger()).toHaveAccessibleName('Time range: Last 6 hours, live')

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Collection
 from datetime import datetime, timezone
 
 from ulid import ULID
@@ -14,7 +15,7 @@ from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.notifications import notification_service
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
-from agenttel_server.models.slo import ProposalRisk, SloProposal, SloType
+from agenttel_server.models.slo import ProposalRisk, SloProposal, SloType, slo_subject
 from agenttel_server.platform.notifications import inbox_severity
 from agenttel_server.platform.slo.windows import burn_or_none, burn_words
 from agenttel_server.ws.events import event_bus
@@ -79,6 +80,70 @@ async def _remember_active_alerts(memory: AgentMemory, alerts: list[dict[str, ob
         await memory.set("active_alerts", [*kept, *alerts][-max_items:])
     except Exception:
         logger.warning("Failed to add to active_alerts in the SLO agent's memory", exc_info=True)
+
+
+async def forget_removed_slos(memory: AgentMemory, slo_ids: Collection[str]) -> list[dict[str, object]]:
+    """Take removed SLOs out of what the agent's memory shows as current: firing alerts,
+    recommendations and incident impacts. Returns the alerts this closed. report_history stays:
+    it's what was reported at the time."""
+    closed: list[dict[str, object]] = []
+    if not slo_ids:
+        return closed
+    for key in ("active_alerts", "recommendations", "incident_correlations"):
+        entries = memory.get(key, []) or []
+        if not isinstance(entries, list):
+            continue
+        kept = [e for e in entries if not (isinstance(e, dict) and e.get("slo_id") in slo_ids)]
+        if len(kept) != len(entries):
+            await memory.set(key, kept)
+            if key == "active_alerts":
+                closed = [e for e in entries if isinstance(e, dict) and e.get("slo_id") in slo_ids]
+    return closed
+
+
+async def refuse_if_slo_removed(agent_id: str, action: AgentAction) -> AgentAction | None:
+    """An action that was waiting when its SLO was removed, or decided just before: it stops here
+    with a sentence, audited. None when it can go on. An alert about several SLOs goes on
+    without the removed ones."""
+    params = action.params
+    sentence = ""
+    removed = {slo.id: slo for slo in await storage.list_removed_slos()}
+    if action.action_type == "propose_slo":
+        subject = slo_subject(
+            str(params.get("service", "")), str(params.get("operation", "")) or None,
+            str(params.get("slo_type", SloType.AVAILABILITY.value)),
+        )
+        if any(slo.subject == subject for slo in removed.values()):
+            sentence = (
+                f"The {subject[2]} SLO for {subject[1] or 'the whole service'} on {subject[0]} was removed, "
+                "so the SLO agent doesn't propose it again"
+            )
+    else:
+        entries = params.get("slos") or [params]
+        gone = [removed[e["slo_id"]] for e in entries if isinstance(e, dict) and e.get("slo_id") in removed]
+        if not gone:
+            return None
+        kept = [e for e in entries if not (isinstance(e, dict) and e.get("slo_id") in removed)]
+        if kept and params.get("slos"):
+            action.params = {**kept[0], "slos": kept}
+            return None
+        sentence = f"SLO {gone[0].name} was removed, so this wasn't done"
+    if not sentence:
+        return None
+    logger.info("Agent %s: %s", agent_id, sentence)
+    action.status = "failed"
+    action.executed_at = datetime.now(timezone.utc)
+    action.result = sentence
+    await audit_logger.log_action(
+        agent_id=agent_id,
+        action_type=action.action_type,
+        description=action.description,
+        input_data=params,
+        output_data={"result": sentence},
+        status="failed",
+        outcome_detail=sentence,
+    )
+    return action
 
 
 async def execute_slo_proposal(

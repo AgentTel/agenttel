@@ -121,6 +121,12 @@ export class ResponseError extends Error {
   }
 }
 
+/** The server answered and said no: asking again gets the same answer. */
+export function isRefusal(error: unknown): boolean {
+  if (error instanceof AccessError || error instanceof FieldError) return true
+  return error instanceof ResponseError && error.status >= 400 && error.status < 500
+}
+
 /**
  * The error for a failed response: an AccessError for a refused write, a FieldError
  * for a refused value, else the server's sentence.
@@ -139,12 +145,13 @@ async function responseError(response: Response): Promise<Error> {
   return new ResponseError(response.status, sentenceFrom(body) || (gaveUp ? NO_ANSWER : `API error: ${response.status}`))
 }
 
-/** The server's words: `detail`, a validation error's first message, or `error.message`. */
-function sentenceFrom(body: { detail?: unknown; error?: { message?: unknown } }): string | undefined {
+/** The server's words: `detail`, a validation error's first message, `error.message`, or `error` itself. */
+function sentenceFrom(body: { detail?: unknown; error?: string | { message?: unknown } }): string | undefined {
   if (typeof body?.detail === 'string' && body.detail) return body.detail
   const first = Array.isArray(body?.detail) ? (body.detail[0] as { msg?: unknown } | undefined)?.msg : undefined
   if (typeof first === 'string') return first
-  return typeof body?.error?.message === 'string' ? body.error.message : undefined
+  if (typeof body?.error === 'string' && body.error) return body.error
+  return typeof body?.error === 'object' && typeof body.error?.message === 'string' ? body.error.message : undefined
 }
 
 export async function request<T>(path: string, options?: LongRequest): Promise<T> {
@@ -523,26 +530,32 @@ export const api = {
   getIngestionStats: () => request<IngestionStats>('/ingest/stats'),
 
   // Traces
-  listTraces: (params?: { service_name?: string; min_duration_ms?: number; limit?: number }) => {
+  listTraces: (params?: { service_name?: string; from?: string; to?: string; limit?: number }) => {
     const sp = new URLSearchParams()
     if (params?.service_name) sp.set('service_name', params.service_name)
+    if (params?.from) sp.set('from', params.from)
+    if (params?.to) sp.set('to', params.to)
     if (params?.limit) sp.set('limit', String(params.limit))
     const qs = sp.toString()
     return request<TraceSummary[]>(`/traces${qs ? `?${qs}` : ''}`)
   },
   getTrace: (traceId: string) => request<TraceDetail>(`/traces/${encodeURIComponent(traceId)}`),
   /** Root and child spans at or over the threshold, slowest first, from recent traces. */
-  listSlowTraces: (minDurationMs?: number, params?: { service_name?: string; limit?: number }) => {
+  listSlowTraces: (minDurationMs?: number, params?: { service_name?: string; from?: string; to?: string; limit?: number }) => {
     const sp = new URLSearchParams()
     if (minDurationMs !== undefined) sp.set('min_duration_ms', String(minDurationMs))
     if (params?.service_name) sp.set('service_name', params.service_name)
+    if (params?.from) sp.set('from', params.from)
+    if (params?.to) sp.set('to', params.to)
     if (params?.limit) sp.set('limit', String(params.limit))
     const qs = sp.toString()
     return request<SpanInfo[]>(`/traces/slow${qs ? `?${qs}` : ''}`)
   },
-  listErrorTraces: (params?: { service_name?: string; limit?: number }) => {
+  listErrorTraces: (params?: { service_name?: string; from?: string; to?: string; limit?: number }) => {
     const sp = new URLSearchParams()
     if (params?.service_name) sp.set('service_name', params.service_name)
+    if (params?.from) sp.set('from', params.from)
+    if (params?.to) sp.set('to', params.to)
     if (params?.limit) sp.set('limit', String(params.limit))
     const qs = sp.toString()
     return request<SpanInfo[]>(`/traces/errors${qs ? `?${qs}` : ''}`)
@@ -1115,7 +1128,7 @@ export interface SloBudgetHistory {
   points: { at: string; budget_remaining: number | null; partial: boolean }[]
 }
 
-export type SloProposalStatus = 'pending' | 'approved' | 'rejected' | 'snoozed'
+export type SloProposalStatus = 'pending' | 'approved' | 'rejected' | 'snoozed' | 'expired'
 
 /** How likely a proposed target is to hold. */
 export type SloProposalRisk = 'roomy' | 'tight' | 'risky'
@@ -1155,6 +1168,8 @@ export interface SloProposalInfo {
   decided_by?: string | null
   /** When its status last changed (ISO 8601, UTC); null until then. */
   decided_at?: string | null
+  /** Why it closed without a person deciding on it (status expired): "SLO removed". */
+  closed_reason?: string | null
   /** The SLO its accept created (accept or accept-all); null otherwise. */
   slo_id?: string | null
 }
@@ -1201,6 +1216,8 @@ export interface ApprovalInfo {
   /** After approval: whether the action ran. */
   execution_status?: 'executed' | 'failed' | null
   execution_result?: string | null
+  /** Why it closed without anyone deciding on it (status expired): "SLO removed". */
+  closed_reason?: string | null
   incident_id?: string
   related_incident_id?: string
 }
@@ -2047,7 +2064,10 @@ export interface ReportSlo {
   budget_used_in_range: number | null
   /** Availability only: the saved budget over the SLO's own window, now. */
   budget_left_now: number | null
-  status_now: SloStatusCode
+  /** Null on a removed SLO's row: it has no status now. */
+  status_now: SloStatusCode | null
+  /** Set when the SLO was removed after `from`: its counts stop at the last whole hour before this. */
+  removed_at: string | null
   status_since: string | null
   status_reason: SloStatusReason | null
   burn_rate_now: number | null

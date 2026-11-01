@@ -7,6 +7,7 @@ import { Banner } from '@/ui/Banner'
 import { Button } from '@/ui/Button'
 import { EmptyState } from '@/ui/EmptyState'
 import { toastDone, toastFailed } from '@/ui/toast'
+import { FullAuditLogLink } from '../FullAuditLogLink'
 import { opLabel, targetsPhrase } from './useDecisionActions'
 import { useAgentNames } from './useDecisionQueue'
 
@@ -46,7 +47,9 @@ function proposalRows(proposals: SloProposalInfo[], agentName: (id: string) => s
         ? `Accepted${ps.some(p => p.target_edited) ? ', target changed' : ''}`
         : first.status === 'snoozed'
           ? `Not now · back ${formatWhen(first.snoozed_until)}`
-          : "Won't propose again"
+          : first.status === 'expired'
+            ? `Closed: ${first.closed_reason ?? 'no longer needed'}`
+            : "Won't propose again"
     return {
       key,
       at: decidedAt(first)!,
@@ -75,7 +78,9 @@ function approvalRows(approvals: ApprovalInfo[], agentName: (id: string) => stri
             : 'Approved'
           : a.status === 'rejected'
             ? 'Rejected'
-            : 'Expired: nobody decided in time',
+            : a.closed_reason
+              ? `Closed: ${a.closed_reason}`
+              : 'Expired: nobody decided in time',
       by: a.resolved_by,
     }))
 }
@@ -118,7 +123,7 @@ export function DecisionHistory() {
   }
   if (rows.length === 0) {
     return (
-      <EmptyState title="No decisions yet">
+      <EmptyState title="No decisions yet" action={<FullAuditLogLink className="text-[13px]" />}>
         What you accept, snooze or turn down here is listed with who decided it and when.
       </EmptyState>
     )
@@ -127,7 +132,7 @@ export function DecisionHistory() {
   return (
     <div className="grid gap-2">
       <p className="m-0 text-xs text-text-3">
-        Every decision on an agent&apos;s proposal or request, newest first{rows.length === ROWS ? `; the latest ${ROWS}` : ''}.
+        Every decision on an agent&apos;s proposal or request, newest first{rows.length === ROWS ? `; the latest ${ROWS}` : ''}. <FullAuditLogLink />
       </p>
       <ul aria-label="Decision history" className="m-0 list-none rounded-token border border-line bg-surface p-0">
         {rows.map(r => (
@@ -160,6 +165,9 @@ function RowActions({ proposals }: { proposals: SloProposalInfo[] }) {
   const agentName = useAgentNames()
   const [busy, setBusy] = useState(false)
   const first = proposals[0]!
+
+  // Closed because its SLO was removed: the API won't bring it back.
+  if (first.status === 'expired') return null
 
   if (first.status === 'approved') {
     const made = proposals.filter((p): p is SloProposalInfo & { slo_id: string } => !!p.slo_id)

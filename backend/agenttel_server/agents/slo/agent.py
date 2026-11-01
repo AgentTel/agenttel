@@ -46,6 +46,8 @@ from agenttel_server.agents.slo.handlers import (
     execute_slo_proposal,
     execute_slo_report,
     execute_target_recommendation,
+    forget_removed_slos,
+    refuse_if_slo_removed,
 )
 from agenttel_server.agents.slo.learning import (
     summarize_slo_learning,
@@ -85,6 +87,7 @@ from agenttel_server.models.slo import (
     slo_objective,
     slo_statement,
     slo_statement_short,
+    slo_subject,
 )
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket
 from agenttel_server.platform.actions import has_action_handler
@@ -154,6 +157,24 @@ def _short_statement(slo: SloDefinition, target: float) -> str:
     return slo_statement_short(slo.slo_type, target, slo_objective(slo.slo_type, target, slo.latency_objective))
 
 
+def _without_removed(
+    proposals: list[dict[str, object]], removed: set[tuple[str, str, str]],
+) -> list[dict[str, object]]:
+    """The proposals, from the LLM or the heuristics, for what a person hasn't removed."""
+    kept: list[dict[str, object]] = []
+    for proposal in proposals:
+        slo_type = _slo_type(proposal.get("type")).value
+        service, operation = str(proposal.get("service", "")), str(proposal.get("operation", "") or "")
+        if slo_subject(service, operation, slo_type) in removed:
+            logger.info(
+                "Not proposing the %s SLO for %s on %s: a person removed it",
+                slo_type, operation or "the whole service", service,
+            )
+            continue
+        kept.append(proposal)
+    return kept
+
+
 def _entry_hours(entry: dict[str, object], now: datetime) -> float:
     """Hours of data behind an operation's numbers (observe() sets history_start)."""
     start = entry.get("history_start")
@@ -210,7 +231,7 @@ def with_threshold_floor(
         slow, about = slow_mode(window, target)
         left = budget_left_at(objective, observed_share(SloType.LATENCY, target, window)) or 0.0
         return {**proposal, "reasoning": (
-            f"{opening} {slow * 100:.1f}% of requests take about {format_ms(float(f"{about or floor:.2g}"))}, so "
+            f"{opening} {slow * 100:.1f}% of requests take about {format_ms(float(format(about or floor, '.2g')))}, so "
             f"{format_threshold(target)} leaves {left * 100:.0f}% of the budget. Raising it far enough to leave half "
             "would mean the SLO no longer sees those requests."
         )}
@@ -355,6 +376,7 @@ class SloAgent(BaseAgent):
             store_answered = False
         await self._mark_unmeasured(existing_slos, statuses, store_answered, now)
         await self._clear_resolved_alerts(statuses)
+        await forget_removed_slos(self.memory, {slo.id for slo in await storage.list_removed_slos()})
 
         for slo in existing_slos:
             status = statuses.get(slo.id)
@@ -440,6 +462,8 @@ class SloAgent(BaseAgent):
             (p.service_name, p.operation_name, p.slo_type.value)
             for p in await storage.list_slo_proposals("snoozed")
         }
+        # And SLOs a person removed: a renamed route is a new operation, so it's still proposed.
+        removed = {slo.subject for slo in await storage.list_removed_slos()}
 
         uncovered = [
             # The LLM sees the flag; cap_provisional enforces it either way.
@@ -495,7 +519,7 @@ class SloAgent(BaseAgent):
             except Exception as e:
                 log_llm_fallback(logger, "LLM analysis failed, falling back to heuristics", e)
                 proposals = self._heuristic_proposals(uncovered)
-            proposals = cap_provisional(proposals, provisional)
+            proposals = _without_removed(cap_provisional(proposals, provisional), removed)
             entries = {(e["service"], e["operation"]): e for e in uncovered}
             histories_now = self._histories_by_tenant.get(get_tenant_id(), {})
             proposals = [p for p in proposals if (p.get("service"), p.get("operation"), p.get("type")) not in declined]
@@ -640,7 +664,7 @@ class SloAgent(BaseAgent):
             (p.service_name, p.operation_name, p.slo_type.value)
             for status in ("rejected", "snoozed")
             for p in await storage.list_slo_proposals(status)
-        }
+        } | {slo.subject for slo in await storage.list_removed_slos()}
         for svc, op, slo_type in subjects:
             await self.end_would_have("propose_slo", {"service": svc, "operation": op, "slo_type": slo_type})
 
@@ -1344,6 +1368,9 @@ class SloAgent(BaseAgent):
     async def execute(self, action: AgentAction) -> AgentAction:
         """Carry out an action that policy or a person approved."""
         try:
+            refused = await refuse_if_slo_removed(self.id, action)
+            if refused is not None:
+                return refused
             if action.action_type == "propose_slo":
                 action = await execute_slo_proposal(self.id, self.memory, action)
                 if action.status == "executed":

@@ -282,7 +282,7 @@ describe('Connect your app: who can see keys', () => {
     expect(await screen.findByText(/Keys are shown only to admins/)).toBeInTheDocument()
     expect(snippet()).toHaveTextContent('X-AgentTel-API-Key=YOUR_INGEST_KEY')
     fireEvent.click(screen.getByRole('button', { name: 'Create key' }))
-    expect(await screen.findByText(/You have view-only access/)).toBeInTheDocument()
+    expect(await screen.findByText(/Only an admin can change this/)).toBeInTheDocument()
     fireEvent.click(await screen.findByRole('button', { name: 'Revoke first-app' }))
     expect(screen.queryByRole('group', { name: 'Revoke first-app' })).not.toBeInTheDocument()
     expect(api.createFirstAppKey).not.toHaveBeenCalled()
