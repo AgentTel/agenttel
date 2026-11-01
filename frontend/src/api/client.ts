@@ -640,8 +640,6 @@ export const api = {
     request<{ service: string; frozen: boolean; started_at: string }>(`/error-budget/services/${encodeURIComponent(service)}/freeze`, { method: 'POST', body: JSON.stringify(body || {}) }),
   unfreezeService: (service: string, body?: { initiated_by?: string; note?: string }) =>
     request<{ service: string; frozen: boolean }>(`/error-budget/services/${encodeURIComponent(service)}/unfreeze`, { method: 'POST', body: JSON.stringify(body || {}) }),
-  overrideFreezeService: (service: string) =>
-    request<{ service: string; approval_status: string; action_id: string }>(`/error-budget/services/${encodeURIComponent(service)}/override`, { method: 'POST' }),
   /** Leave out assumed_error_rate to model the service's current error rate. */
   whatIfScenario: (body: { service: string; assumed_error_rate?: number }) =>
     request<WhatIfScenarioResult>('/error-budget/what-if', { method: 'POST', body: JSON.stringify(body) }),
