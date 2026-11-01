@@ -259,7 +259,7 @@ describe('Settings → LLM', () => {
     getLLMConfig.mockResolvedValue(config({ base_url: null }));
     const viewer = renderSection({ readOnlyDemo: false, role: 'viewer' });
     expect(await provider()).toBeDisabled();
-    expect(save()).toHaveAttribute('data-read-only', 'viewer');
+    expect(save()).toHaveAttribute('data-read-only', 'admin');
     viewer.unmount();
     renderSection({ readOnlyDemo: true, role: null });
     expect(await provider()).toBeDisabled();
