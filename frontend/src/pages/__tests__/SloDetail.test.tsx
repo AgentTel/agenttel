@@ -592,6 +592,22 @@ describe('SLO page', () => {
       )
     })
 
+    it('says a correction leaves p99 as it was', () => {
+      withBudget(measured, latencySlo)
+      corrections = [{ start: new Date(NOW - 3 * H).toISOString(), end: new Date(NOW - 2 * H).toISOString() } as CorrectionWindowInfo]
+      renderPage()
+      expect(screen.getByText(/left out of the budget and burn-rate alerts\. The status bar and charts, p99 included, still show what the service did\./)).toBeInTheDocument()
+    })
+
+    it('reads a quiet hour as that, with no p99 and no rate', () => {
+      withBudget({ ...measured, p99_ms: null, burn_rate: null }, latencySlo)
+      renderPage()
+      const answer = screen.getByRole('region', { name: 'Answer' })
+      expect(within(answer).getByText(/no requests in the last hour/)).toBeInTheDocument()
+      expect(within(answer).getByText('Nothing counted in the last hour')).toBeInTheDocument()
+      expect(within(answer).queryByText(/p99, last hour/)).not.toBeInTheDocument()
+    })
+
     it('still lets you save when the preview has no answer', async () => {
       withBudget(measured, latencySlo)
       previewAnswer = null

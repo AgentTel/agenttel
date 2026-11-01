@@ -146,7 +146,7 @@ export function ModifyTargetDialog({ open, onClose, slo }: ModifyTargetDialogPro
             </p>
           </div>
         )}
-        <div id={liveId} aria-live="polite" className="text-text-2 empty:hidden">
+        <div id={liveId} aria-live="polite" className="rounded-lg bg-surface-2 px-2.5 py-2 text-text-2 empty:hidden">
           {valid && <LiveLine slo={slo} value={value} objective={objective} same={same} preview={preview} />}
         </div>
         <div>

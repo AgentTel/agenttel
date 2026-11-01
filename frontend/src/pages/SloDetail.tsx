@@ -174,7 +174,7 @@ function SloPage({
         <b className="font-semibold text-text">{range.label}</b>
         <span>· the burn-down always shows the {slo.window_days}-day window</span>
       </p>
-      <CorrectionsNote sloId={slo.id} range={range} />
+      <CorrectionsNote slo={slo} range={range} />
 
       <StatusSection slo={slo} warm={!!budget?.warming_up} range={range} />
       <ChartsSection slo={slo} budget={budget} range={range} />
@@ -247,7 +247,7 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
     const sli = budget.sli
     const within = sli != null && sli >= slo.objective
     // p99 is a number to read: small, under the figure, and it decides nothing
-    const p99 = latency ? ` · ${budget.p99_ms == null ? 'no requests in the last hour' : `p99, last hour ${formatMs(budget.p99_ms)}`}` : ''
+    const p99 = latency ? (budget.p99_ms == null ? 'no requests in the last hour' : `p99, last hour ${formatMs(budget.p99_ms)}`) : null
     cells = (
       <>
         <Metric label="Status" value={<StatusPill status={status} />} detail={statusDetail(slo, status, budget, now)} />
@@ -266,7 +266,12 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
                   {latency ? (within ? 'Within objective' : 'Below objective') : within ? 'Within target' : 'Under target'}
                 </span>
               )}
-              {p99}
+              {p99 && (
+                <>
+                  {' · '}
+                  <span className="whitespace-nowrap">{p99}</span>
+                </>
+              )}
             </>
           }
         />
@@ -407,7 +412,7 @@ function ChartsSection({
           {...common}
           label={`SLI of ${sloTitle(slo)}, ${range.label}`}
           series={[{ name: 'SLI', points: line(b => b.sli), tone: warm ? 'text-3' : 'accent' }]}
-          target={{ value: slo.objective, label: target }}
+          target={{ value: slo.objective, label: target, labelBelow: latency }}
           formatValue={v => formatPercent(v)}
           yMin={yMin}
           yMax={1}
@@ -568,8 +573,8 @@ function BurnSection({ slo, budget, now }: { slo: SloInfo; budget: Budget | null
  * Corrections come out of the budget and burn rates, and stay in the status bar and charts,
  * which show what the service did. They can disagree over the same outage, so say why.
  */
-function CorrectionsNote({ sloId, range }: { sloId: string; range: TimeRangeValue }) {
-  const { data } = useSloCorrectionWindows(sloId)
+function CorrectionsNote({ slo, range }: { slo: SloInfo; range: TimeRangeValue }) {
+  const { data } = useSloCorrectionWindows(slo.id)
   const from = range.start.getTime()
   const to = range.end.getTime()
   const inView = (data ?? []).filter(c => Date.parse(c.end) > from && Date.parse(c.start) < to)
@@ -578,7 +583,8 @@ function CorrectionsNote({ sloId, range }: { sloId: string; range: TimeRangeValu
   const what = inView.length === 1 && first ? `The correction from ${formatWhen(first.start)} to ${formatWhen(first.end)} is` : `${inView.length} corrections in this range are`
   return (
     <p className="text-[13px] text-text-2">
-      {what} left out of the budget and burn-rate alerts. The status bar and charts still show what the service did.
+      {what} left out of the budget and burn-rate alerts. The status bar and charts{sloKind(slo) === 'latency' ? ', p99 included,' : ''} still show
+      what the service did.
     </p>
   )
 }

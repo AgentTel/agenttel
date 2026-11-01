@@ -111,7 +111,8 @@ describe('heldPhrase', () => {
 
   it('names what is held when history is short', () => {
     expect(heldPhrase(ago(9.4), 30, NOW)).toBe('the last 9 h')
-    expect(heldPhrase(ago(24 * 5.5), 14, NOW)).toBe('the last 5 days')
+    expect(heldPhrase(ago(24 * 5.5), 14, NOW)).toBe('the last 5.5 days')
+    expect(heldPhrase(ago(24 * 10.8), 30, NOW)).toBe('the last 11 days')
     expect(heldPhrase(ago(0.5), 30, NOW)).toBe('the last 30 min')
   })
 })

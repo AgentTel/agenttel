@@ -98,9 +98,11 @@ export function heldPhrase(from: string | null | undefined, windowDays: number, 
   if (!Number.isFinite(start)) return whole
   const hours = Math.max(0, now.getTime() - start) / 3_600_000
   if (hours < 1) return `the last ${Math.max(1, Math.round(hours * 60))} min`
-  if (hours < 48) return `the last ${Math.floor(hours)} h`
-  const days = Math.floor(hours / 24)
-  return days >= windowDays ? whole : `the last ${days} days`
+  if (Math.round(hours) < 24) return `the last ${Math.round(hours)} h`
+  // Rounded as the SLO page's "Measured over the last 4.5 of 30 days", so the two agree
+  const days = hours / 24
+  const rounded = Number(days.toFixed(days >= 9.95 ? 0 : 1))
+  return rounded >= windowDays ? whole : `the last ${rounded} ${rounded === 1 ? 'day' : 'days'}`
 }
 
 /** Long enough that a pause, not each key, asks: every preview reads the store. */
