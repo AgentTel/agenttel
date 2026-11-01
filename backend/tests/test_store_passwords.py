@@ -205,6 +205,40 @@ def test_the_one_shot_uses_an_image_the_stack_already_has(compose):
     assert compose["secrets-init"]["image"] == compose["redis"]["image"]
 
 
+@pytest.mark.parametrize("contents", [None, ""])
+def test_redis_wont_start_with_no_password_on_file(compose, tmp_path, contents):
+    file = tmp_path / "password"
+    if contents is not None:
+        file.write_text(contents)
+    _, _, command = compose["redis"]["command"]
+    command = command.replace("$$", "$").replace("/run/secrets/redis/password", str(file))
+
+    done = subprocess.run(["sh", "-c", command], capture_output=True, text=True)
+
+    assert done.returncode != 0
+    assert "docker-entrypoint.sh: not found" not in done.stderr  # it never got as far as starting
+
+
+@pytest.mark.parametrize(("contents", "started"), [(None, False), ("", False), ("a1b2c3", True)])
+def test_clickhouse_wont_start_with_no_password_on_file(compose, tmp_path, contents, started):
+    file = tmp_path / "password"
+    if contents is not None:
+        file.write_text(contents)
+    entrypoint = tmp_path / "entrypoint.sh"
+    entrypoint.write_text(f"#!/bin/sh\ntouch {tmp_path}/started\n")
+    entrypoint.chmod(0o755)
+    kind, flag, command = compose["clickhouse"]["entrypoint"]
+    command = command.replace("/run/secrets/clickhouse/password", str(file)).replace("/entrypoint.sh", str(entrypoint))
+
+    subprocess.run([kind, flag, command], check=False)
+
+    assert (tmp_path / "started").exists() is started
+
+
+def test_shell_scripts_stay_lf_on_any_checkout():
+    assert "*.sh text eol=lf" in (ROOT / ".gitattributes").read_text()
+
+
 def test_the_redis_healthcheck_fails_when_auth_does(compose):
     assert "grep -q PONG" in " ".join(compose["redis"]["healthcheck"]["test"])
 

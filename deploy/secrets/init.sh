@@ -9,7 +9,8 @@
 #   2. Already on file: kept, so restarts and recreated containers get the same one.
 #   3. Data in the store's volume but nothing on file: an install from before this step,
 #      on the old shared default. It keeps that, as Postgres holds its password in its data
-#      and a new one would lock the backend out.
+#      and a new one would lock the backend out. A password volume that was lost looks the
+#      same from here, so the warning says both.
 #   4. Otherwise a new random one.
 #
 # Never prints a password.
@@ -43,8 +44,9 @@ settle() {
     fi
 
     if [ "$value" = "$old_default" ]; then
-        log "WARNING: $store is on the old shared default password, from an install before" \
-            "passwords were generated. See \"Store passwords\" in SECURITY.md to change it."
+        log "WARNING: $store is on the old shared default password: its volume has data with no" \
+            "password on file, so it's an install from before passwords were generated, or one that" \
+            "lost its password volume. See \"Store passwords\" in SECURITY.md."
     fi
 
     chown "0:$READER_GID" "$dir"

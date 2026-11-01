@@ -1,0 +1,2 @@
+# Mounted into Linux containers: a CRLF checkout would stop them starting.
+*.sh text eol=lf
