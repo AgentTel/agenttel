@@ -179,8 +179,8 @@ function SloPage({
       </p>
       {kind === 'availability' && <CorrectionsNote sloId={slo.id} range={range} />}
 
-      <StatusSection slo={slo} status={status} range={range} />
-      <ChartsSection slo={slo} budget={budget} status={status} range={range} />
+      <StatusSection slo={slo} warm={!!budget?.warming_up} range={range} />
+      <ChartsSection slo={slo} budget={budget} range={range} />
       {kind === 'availability' && <BurnSection budget={budget} now={new Date()} />}
 
       <ModifyTargetDialog open={modifying} onClose={() => setModifying(false)} slo={slo} p99Ms={budget?.p99_ms} />
@@ -221,14 +221,16 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
   const now = new Date()
   const kind = sloKind(slo)
   const target = formatSloTarget(kind, slo.target)
-  const warm = status === 'warming_up'
+  // warming_up can hold while an alert fires and the status reads At risk
+  const warm = !!budget?.warming_up
+  const warmHours = warmupHours(budget?.warming_up_until, now) ?? 0
   // Latency SLOs count hours over target in their window, from the status history
   const latencyHistory = useSloStatusHistory(slo.id, `${slo.window_days}d`, {
     enabled: kind === 'latency' && HISTORY_PERIODS.has(slo.window_days),
   })
   const coverage = formatCoverage(budget?.covered_from, slo.window_days, now)
   const coverageLine = warm ? (
-    `Measured over the last ${warmupHours(budget?.warming_up_until, now) ?? 0} h · warnings start ${formatWhen(budget?.warming_up_until, now)}`
+    `Measured over ${warmHours ? `the last ${warmHours} h` : 'less than 1 h'} · budget warnings start ${formatWhen(budget?.warming_up_until, now)}`
   ) : coverage ? (
     <Coverage explanation={coverage.explanation}>{coverage.text}</Coverage>
   ) : (
@@ -287,7 +289,7 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
           compare={`vs ${target}`}
           detail={
             warm
-              ? `Over ${warmupHours(budget.warming_up_until, now) ?? 0} h so far`
+              ? `Over ${warmHours ? `${warmHours} h` : 'less than 1 h'} so far`
               : sli == null
                 ? 'No requests'
                 : sli >= slo.target
@@ -295,7 +297,7 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
                   : 'Under target'
           }
         />
-        <Metric label="Budget left" value={formatBudgetLeft(budget.budget_remaining)} tone={TONE[status]} detail={coverageLine} />
+        <Metric label="Budget left" value={formatBudgetLeft(budget.budget_remaining)} tone={warm ? undefined : TONE[status]} detail={coverageLine} />
         <Metric
           label="Burn, last 1 h"
           value={budget.burn_rate == null ? <Muted>No data</Muted> : formatBurn(budget.burn_rate)}
@@ -325,17 +327,17 @@ function Muted({ children }: { children: string }) {
 
 // ─── Status over the range ───
 
-function StatusSection({ slo, status, range }: { slo: SloInfo; status: SloStatusCode; range: TimeRangeValue }) {
+function StatusSection({ slo, warm, range }: { slo: SloInfo; warm: boolean; range: TimeRangeValue }) {
   const history = useSloStatusHistoryInRange(slo.id, { from: range.from, to: range.to })
   const kind = sloKind(slo)
-  // No zones while warming up (DS6): every measured slice is drawn as warming up
+  // No zones while warming up (DS6): every measured slice is drawn as warming up, firing or not
   const segments: StatusBarSegment[] = useMemo(
     () =>
       (history.data?.segments ?? []).map(s => ({
         ...s,
-        status: status === 'warming_up' && s.status !== 'no_data' ? 'warming_up' : s.status,
+        status: warm && s.status !== 'no_data' ? 'warming_up' : s.status,
       })),
-    [history.data, status],
+    [history.data, warm],
   )
 
   return (
@@ -378,12 +380,10 @@ function stepText(seconds: number): string {
 function ChartsSection({
   slo,
   budget,
-  status,
   range,
 }: {
   slo: SloInfo
   budget: Budget | null
-  status: SloStatusCode
   range: TimeRangeValue
 }) {
   const kind = sloKind(slo)
@@ -403,7 +403,7 @@ function ChartsSection({
   const errorTotal = measured.reduce((sum, b) => sum + b.errors, 0)
   const step = series ? `${stepText(series.step_seconds)} buckets` : 'Buckets'
   const target = formatSloTarget(kind, slo.target)
-  const warm = status === 'warming_up'
+  const warm = !!budget?.warming_up
   const common = {
     from: series?.from ?? range.start,
     to: series?.to ?? range.end,

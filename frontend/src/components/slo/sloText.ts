@@ -79,7 +79,7 @@ export function statusDetail(
       return budget?.computed_at ? `Figures from ${formatWhen(budget.computed_at, now)}` : 'The last measurement failed'
     case 'warming_up': {
       const hours = warmupHours(budget?.warming_up_until, now)
-      return hours == null ? 'Numbers shown, no warnings yet' : `${hours} of 24 h of history · no warnings yet`
+      return hours == null ? 'Numbers shown, no budget warnings yet' : `${hours} of 24 h of history · no budget warnings yet`
     }
     case 'no_data':
       return `No requests in ${windowDays} days`
@@ -89,7 +89,8 @@ export function statusDetail(
 /** "Runs out in 16 h at this rate", from the API's exhaustion_hours. */
 export function runsOutText(status: SloStatusCode, budget: Budget | null | undefined, windowDays: number): string {
   if (!budget) return 'Runs out: nothing to project'
-  if (status === 'warming_up') return 'Runs out: too early to say'
+  // warming_up can hold while an alert fires and the status reads At risk
+  if (budget.warming_up) return 'Runs out: too early to say'
   if (status === 'stale') return 'Runs out: figures out of date'
   if (status === 'breached' || budget.budget_remaining <= 0) return 'Runs out: already spent'
   // Nothing counted in the last hour (no requests, or a correction covers it): there is no rate, which isn't
@@ -134,8 +135,8 @@ function statusReasonSentence(
     return `Out of date: the last measurement of this SLO failed, so these figures are older ones and may not hold now.`
   }
   if (status === 'warming_up') {
-    const until = budget?.warming_up_until ? ` Warnings and freezes start ${formatWhen(budget.warming_up_until, now)}.` : ''
-    return `Warming up: budgets swing on a few hours of data, so this SLO shows its numbers but raises no warnings or freezes until it has 24 h of history.${until}`
+    const until = budget?.warming_up_until ? ` Budget warnings and freezes start ${formatWhen(budget.warming_up_until, now)}.` : ''
+    return `Warming up: budgets swing on a few hours of data, so this SLO shows its numbers but raises no budget warnings or freezes until it has 24 h of history.${until} Burn alerts can fire before then, once their windows fill.`
   }
   if (sloKind(slo) === 'latency') {
     const p99 = formatMs(budget?.p99_ms)

@@ -66,10 +66,12 @@ describe('SLO words', () => {
   })
 
   it('never calls warming up or no data a full budget', () => {
-    const warm = budget({ status: 'warming_up', warming_up_until: new Date(NOW.getTime() + 15 * H).toISOString() })
+    const warm = budget({ status: 'warming_up', warming_up: true, warming_up_until: new Date(NOW.getTime() + 15 * H).toISOString() })
     expect(warmupHours(warm.warming_up_until, NOW)).toBe(9)
-    expect(statusDetail(checkout, 'warming_up', warm, NOW)).toBe('9 of 24 h of history · no warnings yet')
+    expect(statusDetail(checkout, 'warming_up', warm, NOW)).toBe('9 of 24 h of history · no budget warnings yet')
     expect(runsOutText('warming_up', warm, 30)).toBe('Runs out: too early to say')
+    // A firing alert reads At risk, and the budget is still too young to project
+    expect(runsOutText('at_risk', { ...warm, budget_remaining: 0, exhaustion_hours: 0 }, 30)).toBe('Runs out: too early to say')
     expect(statusDetail(checkout, 'no_data', null, NOW)).toBe('No requests in 30 days')
     expect(runsOutText('no_data', null, 30)).toBe('Runs out: nothing to project')
     expect(statusSentence(checkout, 'no_data', null, NOW)).toBe(
@@ -181,5 +183,19 @@ describe('parseTarget', () => {
     expect(parseTarget('latency', '750 ms')).toEqual({ value: 750, error: '' })
     expect(parseTarget('latency', '12.5').error).toBe('Enter whole milliseconds, like 750.')
     expect(parseTarget('latency', '0').error).toBe('Enter a target above 0 ms.')
+  })
+
+  it('says warming up holds back budget warnings and freezes, not burn alerts', () => {
+    const until = new Date(NOW.getTime() + 15 * H).toISOString()
+    const fixed =
+      'Warming up: budgets swing on a few hours of data, so this SLO shows its numbers but raises no budget warnings or freezes until it has 24 h of history.'
+    const alerts = 'Burn alerts can fire before then, once their windows fill.'
+    expect(statusSentence(checkout, 'warming_up', budget({ warming_up: true, warming_up_until: until }), NOW)).toMatch(
+      new RegExp(`^${fixed} Budget warnings and freezes start .+\\. ${alerts}$`),
+    )
+    expect(statusSentence(checkout, 'warming_up', budget({ warming_up: true, warming_up_until: null }), NOW)).toBe(`${fixed} ${alerts}`)
+    expect(statusDetail(checkout, 'warming_up', budget({ warming_up: true, warming_up_until: null }), NOW)).toBe(
+      'Numbers shown, no budget warnings yet',
+    )
   })
 })

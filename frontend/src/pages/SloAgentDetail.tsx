@@ -130,7 +130,7 @@ function Overview({ agentId, staleSince }: { agentId: string; staleSince: string
       <FiringAlerts slos={list} />
 
       {warmingUntil && (
-        <Banner title="Budgets warming up.">Zones and warnings start {formatWhen(warmingUntil)}.</Banner>
+        <Banner title="Budgets warming up.">Zones and budget warnings start {formatWhen(warmingUntil)}.</Banner>
       )}
 
       <Card padding="none">

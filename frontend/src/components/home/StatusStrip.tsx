@@ -110,7 +110,7 @@ export function StatusStrip({ stage, v, slos, agents, decisions, decisionsFailed
     items.push(
       <Item key="warming">
         <Coverage
-          explanation={`Under 24 h of history a budget is shown, but drives no zone, warning or freeze. Zones start ${formatWhen(warmingUntil)}.`}
+          explanation={`Under 24 h of history a budget is shown, but drives no zone, budget warning or freeze. Zones start ${formatWhen(warmingUntil)}.`}
         >
           budgets warming up{hours != null ? ` (${Math.floor(hours)} of 24 h)` : ''}
         </Coverage>

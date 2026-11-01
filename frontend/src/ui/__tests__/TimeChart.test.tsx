@@ -2,7 +2,7 @@ import { afterEach, describe, it, expect, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { CSSProperties } from 'react'
 import { ThemeProvider, useTheme } from '@/contexts/ThemeContext'
-import { TimeChart, buildTimeChartOption, gapRanges, hasChartData, yBounds, type ChartPalette, type ChartPoint, type TimeChartData, tickCount } from '../TimeChart'
+import { TimeChart, buildTimeChartOption, clearLineLabels, gapRanges, hasChartData, yBounds, type ChartPalette, type ChartPoint, type TimeChartData, tickCount } from '../TimeChart'
 
 // The chart itself draws on a canvas jsdom doesn't have: capture the option instead
 const charts = vi.hoisted(() => ({ options: [] as unknown[] }))
@@ -407,5 +407,57 @@ describe('tickCount', () => {
     expect(tickCount(1400)).toBe(8)
     expect(tickCount(undefined)).toBeUndefined()
     expect(tickCount(0)).toBeUndefined()
+  })
+})
+
+describe('line labels', () => {
+  it('keeps the highest and each that clears the one above it', () => {
+    expect([...clearLineLabels([1, 6, 14.4], 10)]).toEqual([14.4, 6, 1])
+    // 8.4 apart is 12.6 px, too close; 13.4 apart is 20.1 px
+    expect([...clearLineLabels([1, 6, 14.4], 1.5)]).toEqual([14.4, 1])
+    expect([...clearLineLabels([1, 6, 14.4], 0.13)]).toEqual([14.4])
+  })
+
+  it('keeps them all with no scale to measure by', () => {
+    expect([...clearLineLabels([1, 6, 14.4], null)]).toEqual([1, 6, 14.4])
+  })
+
+  it('draws every line at a high scale, with only the top label', () => {
+    const option: any = buildTimeChartOption(
+      {
+        from: at(0),
+        to: at(24),
+        bucketMs: H,
+        now: at(1000),
+        series: [{ name: 'Burn rate', points: points(range(0, 24), 900) }],
+        lines: [1, 6, 14.4].map(v => ({ value: v, label: `${v}×` })),
+        yMin: 0,
+        yMax: 1000,
+      },
+      PALETTE,
+      { heightPx: 190 },
+    )
+    const marks = option.series.flatMap((s: any) => s.markLine?.data ?? [])
+    expect(marks.map((m: any) => m.yAxis)).toEqual([1, 6, 14.4])
+    expect(marks.map((m: any) => m.label.show)).toEqual([false, false, true])
+  })
+
+  it('labels every line when the scale has room', () => {
+    const option: any = buildTimeChartOption(
+      {
+        from: at(0),
+        to: at(24),
+        bucketMs: H,
+        now: at(1000),
+        series: [{ name: 'Burn rate', points: points(range(0, 24), 10) }],
+        lines: [1, 6, 14.4].map(v => ({ value: v, label: `${v}×` })),
+        yMin: 0,
+        yMax: 20,
+      },
+      PALETTE,
+      { heightPx: 190 },
+    )
+    const marks = option.series.flatMap((s: any) => s.markLine?.data ?? [])
+    expect(marks.map((m: any) => m.label.show)).toEqual([true, true, true])
   })
 })
