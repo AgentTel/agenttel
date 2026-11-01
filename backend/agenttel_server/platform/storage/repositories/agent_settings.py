@@ -15,12 +15,13 @@ _COLUMNS = "tenant_id, agent_id, enabled, policy, loop_interval_seconds, params"
 
 
 def _config(row) -> AgentConfig:
-    params = row[5]
+    params = json.loads(row[5]) if isinstance(row[5], str) else row[5]
     return AgentConfig(
         enabled=row[2],
         policy=row[3],
         loop_interval_seconds=row[4],
-        params=json.loads(params) if isinstance(params, str) else params,
+        # A row saved when this key could name another tenant: an agent works for the one in context.
+        params={key: value for key, value in params.items() if key != "tenant_id"},
     )
 
 

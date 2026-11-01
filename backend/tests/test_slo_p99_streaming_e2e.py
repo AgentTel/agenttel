@@ -16,6 +16,7 @@ import pytest
 
 from agenttel_server.agents.slo.agent import SloAgent
 from agenttel_server.data.storage import storage
+from agenttel_server.models.service import Service
 from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.redis_client import redis_client
@@ -23,6 +24,8 @@ from agenttel_server.platform.telemetry.derive import derive_pass
 from agenttel_server.platform.telemetry.ingestion import telemetry_ingestion
 from agenttel_server.platform.telemetry.sketch_aggregator import sketch_aggregator
 from agenttel_server.platform.telemetry.sketches import sketch_store
+from agenttel_server.platform.telemetry_store import telemetry_store
+from tests.sli_traffic import write_history
 
 
 @pytest.fixture(autouse=True)
@@ -69,6 +72,13 @@ def _build_slo(tenant_id: str, slo_id: str) -> SloDefinition:
     )
 
 
+async def _service_past_warming_up() -> None:
+    """A row fires once its long window is held, and ingest would date a new service to these
+    spans, so it has days of history. Warming up itself wouldn't stop these alerts."""
+    await storage.save_service(Service(name="inventory-service", first_seen=datetime.now(timezone.utc) - timedelta(days=3)))
+    await write_history(telemetry_store, "inventory-service", "GET /api/inventory")
+
+
 def _spike_span(duration_ms: float, recorded_at: str) -> dict:
     """Mimic the #58 bug: SDK keeps reporting a stale 50ms baseline while
     real spans are at duration_ms.
@@ -91,6 +101,7 @@ async def test_sustained_latency_injection_fires_critical_alert(_redis_ready) ->
     tenant_id = get_tenant_id()
     slo = _build_slo(tenant_id, "test-slo-p99-e2e")
     await storage.save_slo(slo)
+    await _service_past_warming_up()
 
     agent = SloAgent()
     now = datetime.now(timezone.utc)
@@ -139,6 +150,7 @@ async def test_budget_reads_real_latency_even_without_streaming_p99(monkeypatch)
     monkeypatch.setattr(settings, "slo_streaming_p99_enabled", False)
     slo = _build_slo(get_tenant_id(), "test-slo-p99-e2e-disabled")
     await storage.save_slo(slo)
+    await _service_past_warming_up()
 
     now = datetime.now(timezone.utc)
     await telemetry_ingestion.ingest_spans([_spike_span(4000.0, now.isoformat()) for _ in range(100)])

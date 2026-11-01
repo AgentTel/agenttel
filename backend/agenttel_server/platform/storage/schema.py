@@ -103,7 +103,7 @@ slo_budgets = Table(
     target_metadata,
     Column("slo_id", Text, ForeignKey("slos.id"), primary_key=True),
     Column("budget_remaining", Float, nullable=False),
-    Column("burn_rate", Float, nullable=False),
+    Column("burn_rate", Float, nullable=True),
     Column("budget_minutes_remaining", Float, nullable=False, server_default="0"),
     Column("computed_at", Text, nullable=False),
 )

@@ -48,11 +48,12 @@ const STATUS_PILL: Record<Exclude<StatusWord, 'no_slo'>, { tone: PillTone; dot: 
   healthy: { tone: 'ok', dot: 'solid' },
   at_risk: { tone: 'warn', dot: 'solid' },
   breached: { tone: 'bad', dot: 'solid' },
+  stale: { tone: 'nodata', dot: 'dashed' },
   warming_up: { tone: 'wu', dot: 'hollow' },
   no_data: { tone: 'nodata', dot: 'dashed' },
 }
 
-/** An SLO's or a service's status, in one of the five words (or "No SLO"). */
+/** An SLO's or a service's status, in one of its words (or "No SLO"). */
 export function StatusPill({ status, className }: { status: StatusWord; className?: string }) {
   if (status === 'no_slo') {
     return <span className={cn('whitespace-nowrap text-[12.5px] text-text-3', className)}>{STATUS_LABEL.no_slo}</span>

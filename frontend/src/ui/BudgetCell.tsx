@@ -17,6 +17,7 @@ const TONE: Record<SloStatusCode, { fill: string; value: string }> = {
   healthy: { fill: 'bg-ok', value: 'text-ok-text' },
   at_risk: { fill: 'bg-warn', value: 'text-warn-text' },
   breached: { fill: 'bg-bad', value: 'text-bad-text' },
+  stale: { fill: 'bg-nodata', value: 'text-text-3' },
   warming_up: { fill: 'bg-wu', value: 'text-text' },
   no_data: { fill: '', value: 'text-text-3' },
 }
