@@ -1,5 +1,5 @@
 import { useQuery, useQueries } from '@tanstack/react-query'
-import { api, type SloListParams, type SloListPaginated } from '../api/client'
+import { api, type SloListParams, type SloListPaginated, type TimeRangeParams } from '../api/client'
 
 export function useSlos(options?: { refetchInterval?: number }) {
   return useQuery({ queryKey: ['slos'], queryFn: api.listSlos, ...options })
@@ -38,6 +38,36 @@ export function useSloStatusHistory(sloId: string, period: string, options?: { e
   return useQuery({
     queryKey: ['slo-status-history', sloId, period],
     queryFn: () => api.getSloStatusHistory(sloId, period),
+    enabled: !!sloId && (options?.enabled ?? true),
+    refetchInterval: 60_000,
+  })
+}
+
+/** The status history over the top bar's range, in slices that follow it. */
+export function useSloStatusHistoryInRange(sloId: string, range: TimeRangeParams) {
+  return useQuery({
+    queryKey: ['slo-status-history', sloId, range.from, range.to],
+    queryFn: () => api.getSloStatusHistoryInRange(sloId, range),
+    enabled: !!sloId,
+    refetchInterval: 60_000,
+  })
+}
+
+/** Requests, errors, SLI, burn rate and p99 per bucket over the top bar's range. */
+export function useSloSeries(sloId: string, range: TimeRangeParams) {
+  return useQuery({
+    queryKey: ['slo-series', sloId, range.from, range.to],
+    queryFn: () => api.getSloSeries(sloId, range),
+    enabled: !!sloId,
+    refetchInterval: 30_000,
+  })
+}
+
+/** The budget as of each step of the SLO's own window: it ignores the top bar. */
+export function useSloBudgetHistory(sloId: string, options?: { enabled?: boolean }) {
+  return useQuery({
+    queryKey: ['slo-budget-history', sloId],
+    queryFn: () => api.getSloBudgetHistory(sloId),
     enabled: !!sloId && (options?.enabled ?? true),
     refetchInterval: 60_000,
   })

@@ -259,6 +259,46 @@ describe('buildTimeChartOption', () => {
   })
 })
 
+describe('readings and extra lines', () => {
+  const data = (over: Partial<TimeChartData> = {}): TimeChartData => ({
+    series: [{ name: 'Budget left', points: points(range(0, 5), 0.7), endLabel: '70.0%' }],
+    from: at(0),
+    to: at(5),
+    bucketMs: H,
+    now: at(5),
+    ...over,
+  })
+  const seriesOf = (o: ReturnType<typeof buildTimeChartOption>) => o.series as { id: string; endLabel?: { show: boolean; formatter: () => string }; markLine?: { data: { name: string; yAxis?: number }[] } }[]
+
+  it('does not dash the last point of readings, as a reading is not a bucket filling up', () => {
+    const o = buildTimeChartOption(data({ readings: true }), PALETTE)
+    expect(seriesOf(o).map(s => s.id)).toEqual(['s0'])
+    expect(seriesOf(buildTimeChartOption(data(), PALETTE)).map(s => s.id)).toContain('s0:partial')
+  })
+
+  it('labels the line at its end', () => {
+    const o = buildTimeChartOption(data({ readings: true }), PALETTE)
+    expect(seriesOf(o)[0]?.endLabel?.formatter()).toBe('70.0%')
+  })
+
+  it('draws extra lines without stretching the axis to them', () => {
+    const o = buildTimeChartOption(data({ lines: [{ value: 6, label: '6×' }], readings: true }), PALETTE)
+    expect(seriesOf(o)[0]?.markLine?.data).toEqual([expect.objectContaining({ name: '6×', yAxis: 6 })])
+    expect((o.yAxis as { max?: number }).max).toBeUndefined()
+  })
+
+  it('keeps a count axis on whole numbers', () => {
+    expect((buildTimeChartOption(data({ yWhole: true }), PALETTE).yAxis as { minInterval?: number }).minInterval).toBe(1)
+    expect((buildTimeChartOption(data(), PALETTE).yAxis as { minInterval?: number }).minInterval).toBeUndefined()
+  })
+
+  it('can format the axis apart from the tooltip', () => {
+    const o = buildTimeChartOption(data({ formatValue: v => `${v} exact`, formatAxis: v => `${v} round` }), PALETTE)
+    const label = (o.yAxis as { axisLabel: { formatter: (v: number) => string } }).axisLabel
+    expect(label.formatter(1)).toBe('1 round')
+  })
+})
+
 describe('chart helpers', () => {
   it('gapRanges treats the range edges as data', () => {
     expect(gapRanges([], at(0), at(4), 1.5 * H)).toEqual([[at(0), at(4)]])

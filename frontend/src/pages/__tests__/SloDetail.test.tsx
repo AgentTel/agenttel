@@ -3,7 +3,7 @@ import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
-import type { SloBudgetInfo, SloInfo, StatusHistoryResponse } from '@/api/client'
+import type { BurnWindow, CorrectionWindowInfo, SloBudgetInfo, SloInfo, SloSeries, StatusHistoryResponse } from '@/api/client'
 import { WriteAccessProvider } from '@/ui'
 
 // The SLO page (mock 3): the answer row from the API's status, the status bar and
@@ -26,21 +26,62 @@ const checkout: SloInfo = {
 const mutate = vi.fn()
 let budgetResult: { data?: SloBudgetInfo; isLoading: boolean; isError: boolean; error?: Error | null; refetch: () => void }
 let history: StatusHistoryResponse
+let series: SloSeries
+let corrections: CorrectionWindowInfo[]
+const historyRange = vi.fn()
+let seriesQuery: { data?: unknown; error?: Error | null }
+let burnDownQuery: { data?: unknown; error?: Error | null }
 
 vi.mock('@/hooks/useSlos', () => ({
   useSloBudget: () => budgetResult,
   useSloStatusHistory: () => ({ data: history, isLoading: false, isError: false, refetch: vi.fn() }),
+  useSloStatusHistoryInRange: (_id: string, range: unknown) => {
+    historyRange(range)
+    return { data: history, isLoading: false, isError: false, refetch: vi.fn() }
+  },
+  useSloSeries: () => ({ data: series, isLoading: false, error: null, refetch: vi.fn(), ...seriesQuery }),
+  useSloBudgetHistory: () => ({
+    data: {
+      slo_id: 'slo-1',
+      window_days: 30,
+      step_seconds: 21_600,
+      covered_from: null,
+      points: [{ at: new Date(NOW).toISOString(), budget_remaining: 0.749, partial: false }],
+    },
+    isLoading: false,
+    error: null,
+    refetch: vi.fn(),
+    ...burnDownQuery,
+  }),
 }))
-vi.mock('@/hooks/useSloAgent', () => ({ useEditSloTarget: () => ({ mutate, isPending: false }) }))
+vi.mock('@/hooks/useSloAgent', () => ({
+  useEditSloTarget: () => ({ mutate, isPending: false }),
+  useSloCorrectionWindows: () => ({ data: corrections }),
+}))
 vi.mock('@/hooks/useDeployments', () => ({ useDeployments: () => ({ data: [] }) }))
-vi.mock('@/hooks/useMetrics', async importOriginal => ({
-  ...(await importOriginal<typeof import('@/hooks/useMetrics')>()),
-  useRangeTimeseries: () => ({ data: [], isLoading: false }),
-}))
 vi.mock('@/contexts/ThemeContext', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }))
 vi.mock('echarts-for-react/lib/core', () => ({ default: () => null }))
 
 import { SloDetail } from '../SloDetail'
+
+const row = (over: Partial<BurnWindow>): BurnWindow => ({
+  severity: 'critical',
+  long_window_hours: 1,
+  short_window_minutes: 5,
+  threshold: 14.4,
+  budget_consumed_pct: 2,
+  long_burn_rate: 0.31,
+  short_burn_rate: 0.2,
+  firing: false,
+  covered: true,
+  enough_traffic: true,
+  ...over,
+})
+
+const burnCells = (name: string) => {
+  const table = screen.getByRole('table', { name: 'Burn-rate alerts' })
+  return within(within(table).getByRole('row', { name: new RegExp(name) })).getAllByRole('cell')
+}
 
 function withBudget(budget: SloBudgetInfo['budget'], slo: SloInfo = checkout) {
   budgetResult = { data: { slo, budget }, isLoading: false, isError: false, refetch: vi.fn() }
@@ -68,6 +109,18 @@ function renderPage({ url = '/slos/slo-1', role = 'operator' }: { url?: string; 
 
 beforeEach(() => {
   mutate.mockClear()
+  historyRange.mockClear()
+  corrections = []
+  seriesQuery = {}
+  burnDownQuery = {}
+  series = {
+    slo_id: 'slo-1',
+    from: new Date(NOW - 30 * 24 * H).toISOString(),
+    to: new Date(NOW).toISOString(),
+    step_seconds: 21_600,
+    covered_from: null,
+    buckets: [],
+  }
   history = {
     slo_id: 'slo-1',
     period_start: new Date(NOW - 30 * 24 * H).toISOString(),
@@ -110,8 +163,8 @@ describe('SLO page', () => {
     const answer = screen.getByRole('region', { name: 'Answer' })
     expect(within(answer).getByText('Burn, last 1 h')).toBeInTheDocument()
     expect(within(answer).queryByText('0×')).not.toBeInTheDocument()
-    expect(within(answer).getByText('—')).toBeInTheDocument()
-    expect(within(answer).getByText('No requests in the last hour')).toBeInTheDocument()
+    expect(within(answer).getByText('No data')).toBeInTheDocument()
+    expect(within(answer).getByText('Nothing counted in the last hour')).toBeInTheDocument()
   })
 
   it('shows No data with no budget, never a full one', () => {
@@ -137,6 +190,162 @@ describe('SLO page', () => {
     expect(screen.getByText('Last 24 hours')).toBeInTheDocument()
     expect(screen.getByText('Runs out: too early to say')).toBeInTheDocument()
     expect(screen.getByText(/^9 of 24 h of history/)).toBeInTheDocument()
+  })
+
+  it('opens at the 24 hours when warming up with an alert firing, reading At risk', () => {
+    withBudget({ budget_remaining: 0.9, burn_rate: 20, sli: 0.99, status: 'at_risk', warming_up: true })
+    renderPage()
+    expect(screen.getByText('Last 24 hours')).toBeInTheDocument()
+    expect(within(screen.getByRole('region', { name: 'Answer' })).getByText('At risk')).toBeInTheDocument()
+  })
+
+  it('says the p99 is old in a quiet hour, not that it is the last hour', () => {
+    const at = new Date(NOW - 5 * H).toISOString()
+    withBudget({ budget_remaining: 0.9, burn_rate: null, p99_ms: 659, p99_at: at, status: 'healthy' }, { ...checkout, slo_type: 'latency', target: 725 })
+    renderPage()
+    expect(screen.getByText('p99, last hour with requests')).toBeInTheDocument()
+    expect(screen.queryByText('p99, last hour')).not.toBeInTheDocument()
+    expect(screen.getByText(/^Healthy: the most recent hour with requests \(.*\) had a p99 of 659 ms/)).toBeInTheDocument()
+  })
+
+  it('says Out of date, and from when, never Not measured', () => {
+    const budget = { budget_remaining: 0.7, burn_rate: 0.4, sli: 0.99, status: 'stale' as const, stale_since: new Date(NOW - H).toISOString(), computed_at: new Date(NOW - 2 * H).toISOString() }
+    withBudget({ ...budget, burn_windows: [row({})] })
+    renderPage()
+    const answer = screen.getByRole('region', { name: 'Answer' })
+    expect(within(answer).getByText('Out of date')).toBeInTheDocument()
+    expect(within(answer).getByText(/^Figures from /)).toBeInTheDocument()
+    expect(within(answer).getByText('Runs out: figures out of date')).toBeInTheDocument()
+    expect(within(answer).queryByText(/not measured/i)).not.toBeInTheDocument()
+    expect(screen.getByText(/the rows the agent alerts on · figures from /)).toBeInTheDocument()
+  })
+
+  it('draws the burn-down and burn chart for availability, and the range says the burn-down ignores it', () => {
+    renderPage()
+    expect(screen.getByRole('heading', { name: 'Error budget left' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Burn rate' })).toBeInTheDocument()
+    expect(screen.getByText('always the 30-day SLO window')).toBeInTheDocument()
+    expect(screen.getByText('· the burn-down always shows the 30-day window')).toBeInTheDocument()
+    expect(historyRange).toHaveBeenCalledWith({ from: 'now-30d', to: 'now' })
+  })
+
+  it('keeps a drawn chart when a refresh fails', () => {
+    seriesQuery = { error: new Error('API error: 503') }
+    burnDownQuery = { error: new Error('API error: 503') }
+    renderPage()
+    expect(screen.queryByText(/Couldn't load this chart/)).not.toBeInTheDocument()
+    expect(screen.getByRole('img', { name: /^Error budget left of / })).toBeInTheDocument()
+  })
+
+  it('says a chart could not load when there is nothing to draw', () => {
+    seriesQuery = { data: undefined, error: new Error('API error: 503') }
+    burnDownQuery = { data: undefined, error: new Error('API error: 503') }
+    renderPage()
+    // The burn-down, SLI, burn rate and errors charts
+    expect(screen.getAllByText(/Couldn't load this chart/)).toHaveLength(4)
+    expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(4)
+  })
+
+  it('has no burn sections for a latency SLO', () => {
+    withBudget({ budget_remaining: 0.9, burn_rate: 0.91, p99_ms: 659, status: 'healthy' }, { ...checkout, slo_type: 'latency', target: 725 })
+    renderPage()
+    expect(screen.queryByRole('heading', { name: 'Error budget left' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Burn rate' })).not.toBeInTheDocument()
+    expect(screen.queryByRole('heading', { name: 'Burn-rate alerts' })).not.toBeInTheDocument()
+    expect(screen.queryByText(/burn-down/)).not.toBeInTheDocument()
+  })
+
+  describe('burn-rate alerts', () => {
+    const budget = { budget_remaining: 0.7, burn_rate: 0.4, sli: 0.99, status: 'healthy' as const }
+
+    it('shows both medium rows, one per long window', () => {
+      withBudget({
+        ...budget,
+        burn_windows: [
+          row({ severity: 'medium', long_window_hours: 24, short_window_minutes: 120, threshold: 3, budget_consumed_pct: 10 }),
+          row({ severity: 'medium', long_window_hours: 72, short_window_minutes: 360, threshold: 1, budget_consumed_pct: 10 }),
+        ],
+      })
+      renderPage()
+      expect(burnCells('24 h')[1]).toHaveTextContent('24 h · 0.31×')
+      expect(burnCells('24 h')[2]).toHaveTextContent('2 h · 0.2×')
+      expect(burnCells('72 h')[3]).toHaveTextContent('1×')
+      expect(burnCells('72 h')[4]).toHaveTextContent('10%')
+    })
+
+    it('reds the rates on a firing row, with the threshold as served', () => {
+      withBudget({ ...budget, burn_windows: [row({ long_burn_rate: 20, short_burn_rate: 30, firing: true })] })
+      renderPage()
+      const cells = burnCells('1 h')
+      expect(cells[3]).toHaveTextContent('14.4×')
+      expect(cells[5]).toHaveTextContent('Firing')
+      expect(within(cells[1]!).getByText('20×')).toHaveClass('text-bad-text')
+    })
+
+    it('does not colour a rate over its threshold on a row that cannot fire', () => {
+      withBudget({ ...budget, burn_windows: [row({ long_burn_rate: 20, short_burn_rate: 30, enough_traffic: false })] })
+      renderPage()
+      const cells = burnCells('1 h')
+      expect(within(cells[1]!).getByText('20×')).not.toHaveClass('text-bad-text')
+      expect(cells[5]).toHaveTextContent('Too few failures')
+      expect(cells[5]).not.toHaveTextContent('Firing')
+    })
+
+    it('reads a row short of history as that, never as healthy', () => {
+      withBudget({ ...budget, burn_windows: [row({ covered: false })] })
+      renderPage()
+      expect(burnCells('1 h')[5]).toHaveTextContent('Not enough history')
+    })
+
+    it('fires on the fastest row with its window not yet held', () => {
+      withBudget({ ...budget, burn_windows: [row({ covered: false, firing: true, long_burn_rate: 50, short_burn_rate: 50 })] })
+      renderPage()
+      expect(burnCells('1 h')[5]).toHaveTextContent('Firing')
+    })
+
+    it('shows a null rate as No data', () => {
+      withBudget({ ...budget, burn_windows: [row({ long_burn_rate: null, short_burn_rate: null })] })
+      renderPage()
+      const cells = burnCells('1 h')
+      expect(cells[1]).toHaveTextContent('1 h · No data')
+      expect(cells[5]).toHaveTextContent('No data')
+    })
+
+    it('says when the rows come, before the next agent run', () => {
+      withBudget({ ...budget, burn_windows: null })
+      renderPage()
+      expect(screen.getByText("The burn rates appear after the SLO agent's next run.")).toBeInTheDocument()
+    })
+
+    it('says there is nothing to show without a budget', () => {
+      withBudget(null)
+      renderPage()
+      expect(screen.getByText('Nothing measured, so there are no burn rates to show.')).toBeInTheDocument()
+    })
+  })
+
+  describe('corrections', () => {
+    const window = (startH: number, endH: number): CorrectionWindowInfo => ({
+      id: `c${startH}`,
+      slo_id: 'slo-1',
+      start: new Date(NOW - startH * H).toISOString(),
+      end: new Date(NOW - endH * H).toISOString(),
+      reason: 'load test',
+      created_by: 'admin',
+      created_at: new Date(NOW).toISOString(),
+    })
+
+    it('says a correction in view is out of the budget and still in the charts', () => {
+      corrections = [window(5, 3)]
+      renderPage()
+      expect(screen.getByText(/^The correction from .* is left out of the budget and burn-rate alerts\./)).toBeInTheDocument()
+    })
+
+    it('says nothing about a correction outside the range', () => {
+      corrections = [window(50, 48)]
+      renderPage({ url: '/slos/slo-1?from=now-6h&to=now' })
+      expect(screen.queryByText(/left out of the budget/)).not.toBeInTheDocument()
+    })
   })
 
   it('opens at the SLO window, and the status bar zooms the range', async () => {

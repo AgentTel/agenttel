@@ -1,4 +1,4 @@
-import type { FiringBurnAlert, SloBudgetInfo, SloInfo, SloStatusCode, StatusSegment } from '@/api/client'
+import type { BurnWindow, FiringBurnAlert, SloBudgetHistory, SloBudgetInfo, SloInfo, SloStatusCode, StatusSegment } from '@/api/client'
 import { formatBurn, formatHours, formatMs, formatPercent, formatSince, formatSloTarget, formatWhen } from '@/lib/format'
 
 /**
@@ -76,7 +76,7 @@ export function statusDetail(
     case 'breached':
       return 'Budget spent'
     case 'stale':
-      return 'Not measured lately'
+      return budget?.computed_at ? `Figures from ${formatWhen(budget.computed_at, now)}` : 'The last measurement failed'
     case 'warming_up': {
       const hours = warmupHours(budget?.warming_up_until, now)
       return hours == null ? 'Numbers shown, no warnings yet' : `${hours} of 24 h of history · no warnings yet`
@@ -90,10 +90,11 @@ export function statusDetail(
 export function runsOutText(status: SloStatusCode, budget: Budget | null | undefined, windowDays: number): string {
   if (!budget) return 'Runs out: nothing to project'
   if (status === 'warming_up') return 'Runs out: too early to say'
-  if (status === 'stale') return 'Runs out: not measured lately'
+  if (status === 'stale') return 'Runs out: figures out of date'
   if (status === 'breached' || budget.budget_remaining <= 0) return 'Runs out: already spent'
-  // No requests in the last hour: there is no rate, which isn't the same as a rate that spends nothing.
-  if (budget.burn_rate == null) return 'No requests in the last hour'
+  // Nothing counted in the last hour (no requests, or a correction covers it): there is no rate, which isn't
+  // the same as a rate that spends nothing.
+  if (budget.burn_rate == null) return 'Nothing counted in the last hour'
   const hours = budget.exhaustion_hours
   if (hours == null) return 'Runs out: not at this rate'
   if (hours > windowDays * 24) return `Runs out: not at this rate (about ${Math.round(hours / 24)} days)`
@@ -102,6 +103,21 @@ export function runsOutText(status: SloStatusCode, budget: Budget | null | undef
 
 /** The sentence under the answer row: what the status means for this SLO, in plain words. */
 export function statusSentence(
+  slo: SloInfo,
+  status: SloStatusCode,
+  budget: Budget | null | undefined,
+  now: Date,
+): string {
+  const sentence = statusReasonSentence(slo, status, budget, now)
+  const notes: string[] = []
+  if (budget?.stale_since && status !== 'stale') {
+    notes.push(`The last measurement failed, so these figures are ${budget.computed_at ? `from ${formatWhen(budget.computed_at, now)}` : 'older ones'}.`)
+  }
+  if (budget?.low_traffic) notes.push('Too few requests to act on, so no warning or freeze follows.')
+  return [sentence, ...notes].join(' ')
+}
+
+function statusReasonSentence(
   slo: SloInfo,
   status: SloStatusCode,
   budget: Budget | null | undefined,
@@ -123,10 +139,14 @@ export function statusSentence(
   }
   if (sloKind(slo) === 'latency') {
     const p99 = formatMs(budget?.p99_ms)
+    // A quiet hour keeps the p99 of the most recent hour with requests: say the figure is old
+    const reading = budget?.p99_at
+      ? `the most recent hour with requests (${formatWhen(budget.p99_at, now)}) had a p99 of ${p99}`
+      : `the last hour's p99 is ${p99}`
     if (status === 'healthy') {
-      return `Healthy: the last hour's p99 is ${p99}, under the ${target} target. A latency SLO is measured as the last hour's p99 against its target.`
+      return `Healthy: ${reading}, under the ${target} target. A latency SLO is measured as the last hour's p99 against its target.`
     }
-    return `${statusWord(status)}: the last hour's p99 is ${p99}, over the ${target} target.`
+    return `${statusWord(status)}: ${reading}, over the ${target} target.`
   }
   if (status === 'healthy') return 'Healthy: the SLI is above target and no burn-rate alert is firing.'
   if (status === 'breached') {
@@ -138,7 +158,7 @@ export function statusSentence(
   return (
     `At risk: the ${alertName(alert)} has been firing${since}. Errors ran at ${formatBurn(alert.long_burn_rate)} the sustainable rate ` +
     `over the last ${windowText(alert.long_window_hours)} and ${formatBurn(alert.short_burn_rate)} over the last ` +
-    `${windowText(alert.short_window_minutes / 60)}. Both are over the ${formatBurn(alert.threshold)} line.`
+    `${windowText(alert.short_window_minutes / 60)}. Both are over the ${alert.threshold}× line.`
   )
 }
 
@@ -167,10 +187,34 @@ export function hoursOverTarget(segments: readonly StatusSegment[]): { over: num
   return { over, measured }
 }
 
-/** The status-history period that covers a view starting at `start`: the API serves 7, 28, 30 and 90 days. */
-export function historyPeriod(start: Date, now: Date): '7d' | '30d' | '90d' {
-  const days = (now.getTime() - start.getTime()) / 86_400_000
-  if (days <= 7) return '7d'
-  if (days <= 30) return '30d'
-  return '90d'
+/**
+ * What a burn row's Firing cell says when it isn't firing. A rate over its threshold doesn't
+ * make a row fire, and a row short of history or failures isn't healthy, so these are its words.
+ */
+export function burnRowQuiet(row: Pick<BurnWindow, 'covered' | 'enough_traffic' | 'long_burn_rate' | 'short_burn_rate' | 'threshold'>): string {
+  if (!row.covered) return 'Not enough history'
+  if (row.long_burn_rate == null || row.short_burn_rate == null) return 'No data'
+  const over = row.long_burn_rate >= row.threshold && row.short_burn_rate >= row.threshold
+  return over && row.enough_traffic === false ? 'Too few failures' : 'No'
+}
+
+/** "line at 1×, the sustainable rate" or "lines at 1×, 6× and 14.4×". */
+export function burnLinesText(lines: readonly number[]): string {
+  const words = lines.map(l => `${l}×`)
+  if (words.length < 2) return 'line at 1×, the sustainable rate'
+  return `lines at ${words.slice(0, -1).join(', ')} and ${words[words.length - 1]}`
+}
+
+/**
+ * Whether the burn-down's points rest on all of the window. A point with a figure and `partial`
+ * is over what the store holds, and can swing; nothing else warns of that.
+ */
+export function budgetHistoryNote(history: Pick<SloBudgetHistory, 'points'>, now: Date): string | null {
+  const shown = history.points.filter(p => p.budget_remaining != null)
+  const partial = shown.filter(p => p.partial)
+  if (!partial.length) return null
+  const last = partial[partial.length - 1]
+  return last === shown[shown.length - 1]
+    ? 'over the history held so far, so it can swing'
+    : `points up to ${formatWhen(last?.at, now)} rest on part of the window`
 }
