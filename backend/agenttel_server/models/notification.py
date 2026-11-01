@@ -28,22 +28,6 @@ class CreateNotificationChannelRequest(BaseModel):
     config: dict
 
 
-class NotificationRoutingRule(BaseModel):
-    id: str
-    severity: Literal["critical", "high", "medium", "low"] | None = None
-    service_name: str | None = None
-    channel_ids: list[str] = Field(default_factory=list)
-    channel_names: list[str] = Field(default_factory=list)
-    escalation_minutes: int | None = None
-
-
-class CreateNotificationRoutingRequest(BaseModel):
-    severity: Literal["critical", "high", "medium", "low"] | None = None
-    service_name: str | None = None
-    channel_ids: list[str]
-    escalation_minutes: int | None = None
-
-
 # The inbox's kinds and severities (frontend NotificationInboxItem mirrors these).
 InboxEventType = Literal["incident", "approval", "slo_alert", "agent_action", "agent_error", "system"]
 InboxSeverity = Literal["critical", "high", "medium", "low", "info"]
