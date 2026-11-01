@@ -44,6 +44,11 @@ from agenttel_server.models.slo import (
 from agenttel_server.models.telemetry_store import OperationKey
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.charts import budget_history, chart_series, chart_step
+from agenttel_server.platform.slo.definition import (
+    SloDefinitionError,
+    check_definition,
+    check_window,
+)
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.proposals import headroom_pct, met_pct, proposal_risk
 from agenttel_server.platform.slo.reads import (
@@ -62,10 +67,6 @@ from agenttel_server.platform.telemetry_store.series import HOUR
 from agenttel_server.platform.time_range import TimeRange, TimeRangeError, parse_time_range
 
 logger = logging.getLogger(__name__)
-
-
-# Below this a p99 over the target can overflow; no real latency target is this small.
-MIN_LATENCY_TARGET_MS = 0.001
 
 
 def _finite(value: float) -> float | None:
@@ -152,29 +153,27 @@ class SnoozeProposalBody(BaseModel):
 
 
 # A person's target for a proposal: PATCH .../{id} and POST .../accept validate it alike
-# (the type's range is checked against the proposal: _check_target).
+# (the type's range is checked against the proposal: _check_definition).
 ProposalTarget = Annotated[float, Field(
-    description="New proposed target, in the proposal's unit: a fraction between 0 and 1 for "
+    description="New proposed target, in the proposal's unit: a fraction from 0.9 to 0.99999 for "
     "availability (0.999), a positive number of milliseconds for latency (250)",
 )]
 
 
-def _check_target(slo_type: SloType, target: float) -> None:
-    """422 unless ``target`` is a finite number in range for ``slo_type``: a fraction
-    strictly between 0 and 1 for availability, at least MIN_LATENCY_TARGET_MS for latency.
-    The one range POST, PATCH and a proposal's accept all use."""
-    if not math.isfinite(target):
-        raise HTTPException(status_code=422, detail="The target must be a finite number")
-    if slo_type == SloType.AVAILABILITY and not 0 < target < 1:
-        raise HTTPException(
-            status_code=422,
-            detail="An availability target is a fraction between 0 and 1, such as 0.999",
-        )
-    if slo_type == SloType.LATENCY and target < MIN_LATENCY_TARGET_MS:
-        raise HTTPException(
-            status_code=422,
-            detail=f"A latency target is a number of milliseconds of at least {MIN_LATENCY_TARGET_MS}, such as 250",
-        )
+def _check_definition(slo_type: SloType, target: float, **rest: object) -> None:
+    """``check_definition``, the one set of rules POST, PATCH and a proposal's accept all use,
+    with what it refuses as a 422."""
+    try:
+        check_definition(slo_type, target, **rest)  # type: ignore[arg-type]
+    except SloDefinitionError as refused:
+        raise HTTPException(status_code=422, detail=str(refused)) from refused
+
+
+def _check_window(window_days: int) -> None:
+    try:
+        check_window(window_days)
+    except SloDefinitionError as refused:
+        raise HTTPException(status_code=422, detail=str(refused)) from refused
 
 
 class UpdateProposalBody(BaseModel):
@@ -260,15 +259,6 @@ async def list_slos(
     return body
 
 
-# The windows an SLO can have (POST and PATCH /api/slos, composites).
-VALID_WINDOW_DAYS = (7, 28, 30, 90)
-
-
-def _check_window(window_days: int) -> None:
-    if window_days not in VALID_WINDOW_DAYS:
-        raise HTTPException(status_code=422, detail="window_days must be one of: 7, 28, 30, 90")
-
-
 # Stripped first: a name of spaces is empty. An operation's name can be blank (the whole
 # service); the lengths are well over any real name, and well under what a store can be
 # asked for: a read with a 150,000-character name fails.
@@ -298,10 +288,10 @@ class CreateSloRequest(BaseModel):
     response_model=SloDetailEnvelope,
     summary="Create an SLO",
     description="Create a new SLO definition for a service or operation and measure its budget. "
-    "`target` is a fraction strictly between 0 and 1 for availability, at least 0.001 ms for "
+    "`target` is a fraction from 0.9 to 0.99999 for availability, at least 0.001 ms for "
     "latency; `window_days` is 7, 28, 30 or 90; `name` and `service_name` are stripped and can't "
-    "be empty (else 422); `operation_name` is stripped, and blank means the whole service; "
-    "each is at most 512 characters (else 422). "
+    "be empty (else 422); `operation_name` is stripped, and blank means the whole service, which "
+    "a new latency SLO can't be (else 422); each is at most 512 characters (else 422). "
     "The server assigns a ULID; any client-supplied `id` is ignored so all "
     "SLO ids share one format (#61). `created_by` is set to the authenticated "
     "user (#62), not whatever the client sent. If measuring fails the budget starts as "
@@ -311,8 +301,9 @@ async def create_slo(
     body: CreateSloRequest,
     user: UserResponse = Depends(require_operator),
 ) -> dict:
-    _check_target(body.slo_type, body.target)
-    _check_window(body.window_days)
+    _check_definition(
+        body.slo_type, body.target, window_days=body.window_days, new=True, operation_name=body.operation_name,
+    )
     slo = SloDefinition(
         id=str(ULID()),
         name=body.name,
@@ -369,7 +360,7 @@ async def get_budget(slo_id: str) -> dict:
     response_model=SloDetailEnvelope,
     summary="Accept an SLO proposal",
     description="Convert a pending SLO proposal into an active SLO definition and measure its "
-    "budget. An optional body `{\"target\": number}` (a fraction between 0 and 1 for "
+    "budget. An optional body `{\"target\": number}` (a fraction from 0.9 to 0.99999 for "
     "availability, at least 0.001 ms for latency; else 422) sets the target first, as "
     "PATCH /api/slos/proposals/{id} does; the target accepted is checked either way. The approval, the target, the SLO and the audit "
     "entry are saved in one transaction, or not at all; of two accepts at once, one wins and "
@@ -386,7 +377,7 @@ async def accept_proposal(
         raise HTTPException(status_code=404, detail="Proposal not found")
     target = body.target if body else None
     if target is not None:
-        _check_target(proposal.slo_type, target)
+        _check_definition(proposal.slo_type, target)
     if proposal.status != "pending":
         raise HTTPException(status_code=400, detail=f"Proposal is {proposal.status}")
 
@@ -412,7 +403,7 @@ async def _accept(proposal: SloProposal, username: str) -> SloDefinition | None:
     request decided it first. A 422, with nothing saved, when its target isn't one POST
     would take: a proposal's target can come from an LLM.
     """
-    _check_target(proposal.slo_type, proposal.proposed_target)
+    _check_definition(proposal.slo_type, proposal.proposed_target, new=True, operation_name=proposal.operation_name)
     slo = SloDefinition(
         id=str(ULID()),
         name=f"{proposal.service_name}-{proposal.slo_type.value}-{proposal.operation_name}",
@@ -609,7 +600,7 @@ async def restore_proposal(proposal_id: str, user: UserResponse = Depends(requir
     response_model=dict,
     summary="Update an SLO proposal",
     description="Modify the proposed target of a pending SLO proposal before accepting: a "
-    "fraction between 0 and 1 for availability, at least 0.001 ms for latency (else 422). "
+    "fraction from 0.9 to 0.99999 for availability, at least 0.001 ms for latency (else 422). "
     "Operator or admin.",
     dependencies=[Depends(require_operator)],
 )
@@ -617,7 +608,7 @@ async def update_proposal(proposal_id: str, body: UpdateProposalBody) -> dict:
     proposal = await storage.get_slo_proposal(proposal_id)
     if proposal is None:
         raise HTTPException(status_code=404, detail="Proposal not found")
-    _check_target(proposal.slo_type, body.proposed_target)
+    _check_definition(proposal.slo_type, body.proposed_target)
     if proposal.status != "pending":
         raise HTTPException(
             status_code=400, detail=f"Cannot edit {proposal.status} proposal"
@@ -882,7 +873,7 @@ async def get_status_history(
     "/{slo_id}",
     summary="Update SLO target",
     description="Update an SLO target with impact forecast and audit trail. The target's range "
-    "is POST's: a fraction strictly between 0 and 1 for availability, at least 0.001 ms for "
+    "is POST's: a fraction from 0.9 to 0.99999 for availability, at least 0.001 ms for "
     "latency (else 422). `previous_target` is null when the saved one wasn't a finite number. "
     "Operator or admin.",
 )
@@ -895,9 +886,7 @@ async def patch_slo_target(
     if slo is None:
         raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
 
-    _check_target(slo.slo_type, body.target)
-    if body.window_days is not None:
-        _check_window(body.window_days)
+    _check_definition(slo.slo_type, body.target, window_days=body.window_days)
 
     # A saved row can hold a target JSON and agent memory can't: this PATCH may be its repair.
     previous_target = _finite(slo.target)

@@ -103,7 +103,7 @@ def budget_left_at(slo_type: SloType | str, target: float, observed: float | Non
         return latency_budget_remaining(observed / target)
     if not 0.0 <= observed <= 1.0:
         return None
-    return budget_remaining(Counts(total=1.0, errors=1.0 - observed), target)
+    return budget_remaining(Counts(total=1.0, bad=1.0 - observed), target)
 
 
 def proposal_risk(

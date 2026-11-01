@@ -3,20 +3,22 @@
 Pure functions over SLI buckets (``TelemetryStore.sli_series``): no storage,
 no clock. The definitions are the Google SRE Workbook's (ch. 2 and 5):
 
-    error ratio over W   = errors in W ÷ requests in W        (request-weighted)
-    burn rate over W     = error ratio over W ÷ (1 − target)
-    budget consumed      = errors in the SLO window ÷ (requests in it × (1 − target))
+    bad ratio over W     = bad requests in W ÷ requests in W  (request-weighted)
+    burn rate over W     = bad ratio over W ÷ (1 − target)
+    budget consumed      = bad requests in the SLO window ÷ (requests in it × (1 − target))
     alert                = long AND short window both at or above the burn threshold
 
-``total`` and ``errors`` are floats (sums of span sampling weights). A window
+``total`` and ``bad`` are floats (sums of span sampling weights), and ``bad`` is whatever
+counts against the SLO: an SLI bucket has no ``bad``, so it has to be turned into counts first
+(``definition.sli_counts``), and passing one straight in raises. A window
 with no requests has no ratio: these functions return None ("No data"),
 never 0, so a service that went quiet never looks healthy or burning.
 
 Correction windows are removed by subtracting the buckets wholly inside them
 from the window's bucket (``without``), so what they cover counts neither as
-requests nor as errors, and nothing outside them is removed.
+requests nor as bad requests, and nothing outside them is removed.
 
-A row fires on enough failed requests (MIN_LONG_ERRORS, MIN_SHORT_ERRORS), since one failure
+A row fires on enough bad requests (MIN_LONG_BAD, MIN_SHORT_BAD), since one bad request
 on a quiet service can burn at any rate, and when its long window is fully held. The fastest
 row has one exception, for a real outage in a window that's only partly held (``may_fire_early``).
 
@@ -38,12 +40,12 @@ class SliCounts(Protocol):
     """The part of an SLI bucket these functions read."""
 
     total: float
-    errors: float
+    bad: float
 
 
-# Failed requests a row's windows need before it can fire, however fast they burn.
-MIN_LONG_ERRORS = 5.0
-MIN_SHORT_ERRORS = 2.0
+# Bad requests a row's windows need before it can fire, however fast they burn.
+MIN_LONG_BAD = 5.0
+MIN_SHORT_BAD = 2.0
 # Requests a latency row's windows need: the p99 of a few requests is just the slowest of them.
 MIN_LONG_LATENCY_REQUESTS = 20.0
 MIN_SHORT_LATENCY_REQUESTS = 5.0
@@ -59,34 +61,34 @@ SUBTRACTION_RESIDUE = 1e-9
 
 @dataclass(frozen=True)
 class Counts:
-    """Requests and errors over some span of time (float sampling weights)."""
+    """Requests and bad requests over some span of time (float sampling weights)."""
 
     total: float
-    errors: float
+    bad: float
 
 
 def without(window: SliCounts, excluded: Iterable[SliCounts]) -> Counts:
     """The window's counts minus the counts of correction windows inside it."""
-    total, errors = window.total, window.errors
+    total, bad = window.total, window.bad
     for part in excluded:
         total -= part.total
-        errors -= part.errors
+        bad -= part.bad
     # Float sums can drift a hair either side of zero: below it is no negative count, above it no count.
     total = total if total > window.total * SUBTRACTION_RESIDUE else 0.0
-    errors = errors if errors > window.errors * SUBTRACTION_RESIDUE else 0.0
-    return Counts(total=total, errors=min(errors, total))
+    bad = bad if bad > window.bad * SUBTRACTION_RESIDUE else 0.0
+    return Counts(total=total, bad=min(bad, total))
 
 
-def error_ratio(counts: SliCounts) -> float | None:
-    """Errors ÷ requests, or None when there were no requests."""
+def bad_ratio(counts: SliCounts) -> float | None:
+    """Bad requests ÷ requests, or None when there were no requests."""
     if counts.total <= 0:
         return None
-    return min(counts.errors / counts.total, 1.0)
+    return min(counts.bad / counts.total, 1.0)
 
 
 def burn_rate(counts: SliCounts, target: float) -> float | None:
     """How fast the budget burns: 1.0 spends exactly the budget over the SLO window."""
-    ratio = error_ratio(counts)
+    ratio = bad_ratio(counts)
     if ratio is None or not 0.0 < target < 1.0:  # a target out of range allows no ratio
         return None
     return ratio / (1.0 - target)
@@ -173,7 +175,7 @@ def needed_windows(windows: Iterable[BurnAlertWindow]) -> set[timedelta]:
 class BurnRow:
     """One row of the table as measured. A burn rate is None when its window had no requests.
     ``covered``: the row's long window is fully held. ``enough_traffic``: its windows hold
-    enough failed requests to act on. It fires with both, or early (``may_fire_early``)."""
+    enough bad requests to act on. It fires with both, or early (``may_fire_early``)."""
 
     window: BurnAlertWindow
     long_burn: float | None
@@ -183,11 +185,11 @@ class BurnRow:
     enough_traffic: bool = True
 
 
-def enough_errors(long_counts: SliCounts | None, short_counts: SliCounts | None) -> bool:
-    """Whether a row's windows hold enough failed requests to fire on."""
+def enough_bad(long_counts: SliCounts | None, short_counts: SliCounts | None) -> bool:
+    """Whether a row's windows hold enough bad requests to fire on."""
     return (
         long_counts is not None and short_counts is not None
-        and long_counts.errors >= MIN_LONG_ERRORS and short_counts.errors >= MIN_SHORT_ERRORS
+        and long_counts.bad >= MIN_LONG_BAD and short_counts.bad >= MIN_SHORT_BAD
     )
 
 
@@ -211,7 +213,7 @@ def burn_rows(
     """Every row of the table with its burn rates and whether it fires: its long window is
     fully held (in ``covered``; None means all are, ``early`` lists any let through before
     that), its long and short windows both burn at or above the threshold, and they hold
-    enough failed requests.
+    enough bad requests.
 
     A window with no requests (or missing counts) has no burn rate and can't fire: no
     data is not an outage. Nor can a row whose long window isn't held: minutes of data
@@ -224,7 +226,7 @@ def burn_rows(
         long_burn = burn_rate(long_counts, target) if long_counts is not None else None
         short_burn = burn_rate(short_counts, target) if short_counts is not None else None
         held = covered is None or row.long in covered
-        enough = enough_errors(long_counts, short_counts)
+        enough = enough_bad(long_counts, short_counts)
         firing = (
             (held or row.long in early) and enough
             and long_burn is not None and short_burn is not None
