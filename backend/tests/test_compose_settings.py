@@ -7,6 +7,8 @@ from pathlib import Path
 import pytest
 import yaml
 
+from agenttel_server.config import Settings
+
 COMPOSE = Path(__file__).resolve().parents[2] / "docker-compose.yml"
 
 
@@ -22,6 +24,11 @@ def backend() -> dict:
 ])
 def test_the_backend_is_passed(backend, setting):
     assert f"{setting}=${{{setting}:-}}" in backend["environment"]
+
+
+def test_mcp_is_off_unless_the_install_turns_it_on(backend):
+    assert "MCP_ENABLED=${MCP_ENABLED:-false}" in backend["environment"]
+    assert Settings.model_fields["mcp_enabled"].default is False
 
 
 def test_the_config_file_is_mounted_where_the_setting_says(backend):
