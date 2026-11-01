@@ -287,6 +287,11 @@ describe('readings and extra lines', () => {
     expect((o.yAxis as { max?: number }).max).toBeUndefined()
   })
 
+  it('keeps a count axis on whole numbers', () => {
+    expect((buildTimeChartOption(data({ yWhole: true }), PALETTE).yAxis as { minInterval?: number }).minInterval).toBe(1)
+    expect((buildTimeChartOption(data(), PALETTE).yAxis as { minInterval?: number }).minInterval).toBeUndefined()
+  })
+
   it('can format the axis apart from the tooltip', () => {
     const o = buildTimeChartOption(data({ formatValue: v => `${v} exact`, formatAxis: v => `${v} round` }), PALETTE)
     const label = (o.yAxis as { axisLabel: { formatter: (v: number) => string } }).axisLabel

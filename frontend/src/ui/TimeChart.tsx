@@ -63,6 +63,8 @@ export interface TimeChartData {
   yMax?: number
   /** Ticks every this much, when the axis's own pick would crowd its top: a 0 to 100% axis at 25%. */
   yInterval?: number
+  /** The values are counts: no tick between whole numbers, which would read 0, 0, 1, 1, 1. */
+  yWhole?: boolean
   /** The current time, to tell whether the last bucket is finished. Defaults to Date.now(). */
   now?: number
 }
@@ -510,6 +512,7 @@ export function buildTimeChartOption(
       min: yMinBound,
       max: yMaxBound,
       interval: data.yInterval,
+      minInterval: data.yWhole ? 1 : undefined,
       splitNumber: 4,
       axisLine: { show: false },
       axisTick: { show: false },
@@ -562,6 +565,7 @@ export function TimeChart({
   yMin,
   yMax,
   yInterval,
+  yWhole,
   now,
 }: TimeChartProps) {
   const palette = useChartPalette()
@@ -573,11 +577,11 @@ export function TimeChart({
       empty
         ? null
         : buildTimeChartOption(
-            { series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, now },
+            { series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now },
             palette,
             { widthPx },
           ),
-    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, now, palette, widthPx],
+    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, palette, widthPx],
   )
 
   if (!option) {

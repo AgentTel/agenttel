@@ -431,6 +431,7 @@ function ChartsSection({
             series={[{ name: 'Requests', points: line(b => b.total), tone: 'text-3' }]}
             formatValue={formatCount}
             yMin={0}
+            yWhole
           />
         </ChartCard>
       </div>
@@ -482,6 +483,7 @@ function ChartsSection({
           series={[{ name: 'Errors', points: line(b => b.errors), tone: 'text-3' }]}
           formatValue={formatCount}
           yMin={0}
+          yWhole
         />
       </ChartCard>
     </div>
