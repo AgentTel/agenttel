@@ -1055,6 +1055,8 @@ export interface ApprovalInfo {
   reasoning: string
   risk_level: string
   status: string
+  /** The least role that can approve this. Anyone who can approve one can reject any. */
+  approver_role: 'operator' | 'admin'
   created_at: string
   resolved_at?: string | null
   resolved_by?: string | null
