@@ -94,8 +94,10 @@ export function SloDetail() {
     )
   }
 
-  if (query.isError || !slo) {
-    const missing = !query.isError || /not found/i.test(query.error?.message ?? '')
+  // error stays set after a failed refresh with the SLO still held: keep the page, unless it's gone
+  const gone = query.isError && /not found/i.test(query.error?.message ?? '')
+  if (gone || !slo) {
+    const missing = gone || !query.isError
     return (
       <EmptyState
         title={missing ? 'SLO not found' : "Couldn't load this SLO"}
@@ -343,7 +345,7 @@ function StatusSection({ slo, status, range }: { slo: SloInfo; status: SloStatus
         title={`Status · ${range.label}`}
         description="60 cells · worst status in each · click a cell to zoom in"
       />
-      {history.isError ? (
+      {history.isError && !history.data ? (
         <p className="text-[13px] text-text-2">
           Couldn&apos;t load the status history.{' '}
           <button type="button" onClick={() => history.refetch()} className="font-medium text-accent-text hover:underline">
