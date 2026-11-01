@@ -149,6 +149,71 @@ def test_merge_adds_counts_and_empty_has_no_percentile():
     assert histogram.quantile({}, 0.99) is None
 
 
+def test_weight_above_leaves_the_thresholds_own_bucket_under_it():
+    index = histogram.bucket_index(300.0)
+    buckets = {index - 1: 1.0, index: 2.0, index + 1: 4.0, index + 2: 8.0}
+    assert histogram.weight_above(buckets, 300.0) == 12.0
+    assert histogram.weight_above(buckets, histogram.bucket_value(index)) == 12.0  # anywhere inside it
+    assert histogram.weight_above(buckets, histogram.bucket_value(index - 1)) == 14.0  # one bucket lower
+    assert histogram.weight_above(buckets, histogram.bucket_value(index + 1)) == 8.0  # one bucket higher
+
+
+def test_weight_above_at_exactly_the_threshold_and_inside_its_bucket():
+    buckets: dict[int, float] = {}
+    histogram.add(buckets, 300.0)  # met the promise
+    histogram.add(buckets, 304.0)  # over by less than the histogram can see
+    assert histogram.weight_above(buckets, 300.0) == 0.0
+    histogram.add(buckets, 305.0, weight=3.0)  # the next bucket
+    assert histogram.weight_above(buckets, 300.0) == 3.0
+
+
+@pytest.mark.parametrize("exponent", range(-9, 31))
+def test_weight_above_at_powers_of_two_which_end_a_bucket(exponent):
+    threshold = 2.0**exponent
+    buckets: dict[int, float] = {}
+    histogram.add(buckets, threshold * 0.9999)
+    histogram.add(buckets, threshold)
+    assert histogram.weight_above(buckets, threshold) == 0.0
+    histogram.add(buckets, threshold * 1.0001)
+    assert histogram.weight_above(buckets, threshold) == 1.0
+
+
+def test_weight_above_at_the_zero_bucket_and_the_smallest_duration():
+    buckets: dict[int, float] = {}
+    histogram.add(buckets, 0.0, weight=2.0)
+    histogram.add(buckets, histogram.ZERO_THRESHOLD_MS, weight=3.0)  # also the zero bucket
+    assert histogram.weight_above(buckets, histogram.ZERO_THRESHOLD_MS) == 0.0
+    assert histogram.weight_above(buckets, 0.0) == 0.0
+    histogram.add(buckets, 0.0010001, weight=5.0)
+    assert histogram.weight_above(buckets, histogram.ZERO_THRESHOLD_MS) == 5.0
+    assert histogram.weight_above(buckets, 0.0) == 5.0
+
+
+def test_weight_above_counts_sampling_weights_and_an_empty_histogram_has_none():
+    buckets: dict[int, float] = {}
+    histogram.add(buckets, 10.0, weight=90.0)
+    histogram.add(buckets, 1000.0, weight=10.0)  # one sampled span standing for 10
+    assert histogram.weight_above(buckets, 500.0) == 10.0
+    assert histogram.weight_above({}, 500.0) == 0.0
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_a_slow_share_within_the_budget_agrees_with_the_quantile(seed):
+    """The verdict from counting and the verdict from the percentile can't disagree: at most
+    1 - q of the weight is over T exactly when the q quantile's bucket is T's or below."""
+    rng = random.Random(seed)
+    buckets: dict[int, float] = {}
+    for _ in range(5000):
+        histogram.add(buckets, rng.lognormvariate(math.log(80), 0.9), weight=rng.choice([1.0, 1.0, 1.0, 10.0]))
+    total = sum(buckets.values())
+    for q in (0.5, 0.9, 0.99, 0.999):
+        at = histogram.bucket_index(histogram.quantile(buckets, q))
+        for index in buckets:
+            threshold = histogram.bucket_value(index)
+            within = histogram.weight_above(buckets, threshold) <= (1 - q) * total
+            assert within == (at <= index), (q, index)
+
+
 # --- attribute read-back ----------------------------------------------------------
 
 

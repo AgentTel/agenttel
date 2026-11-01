@@ -51,7 +51,7 @@ from agenttel_server.platform.dispatchers.slack import SlackDispatcher
 from agenttel_server.platform.dispatchers.webhook import WebhookDispatcher
 from agenttel_server.platform.notifications import notification_service
 
-CHANNEL_APIS = ("/api/notifications/channels", "/api/notification-channels")
+CHANNEL_APIS = ("/api/notifications/channels",)
 PUBLIC = "93.184.216.34"
 PUBLIC_V6 = "2606:2800:220:1:248:1893:25c8:1946"
 NOT_ALLOWED = "This destination isn't allowed"
@@ -268,14 +268,12 @@ def test_a_usable_allowlist_entry_logs_nothing(allow, entry, caplog):
 
 
 # ---------------------------------------------------------------------------
-# Refused when saved, on both channel APIs: addresses and local names, never a DNS question
+# Refused when saved: addresses and local names, never a DNS question
 # ---------------------------------------------------------------------------
 
 
 async def _post(client, api: str, channel_type: str, config: dict) -> httpx.Response:
     body: dict = {"channel_type": channel_type, "config": config}
-    if api == "/api/notification-channels":
-        body["name"] = "a channel"
     return await client.post(api, json=body)
 
 
@@ -287,20 +285,11 @@ async def _saved_channel(client, api: str, channel_type: str, config: dict) -> s
 
 async def _store_as_is(api: str, channel_id: str, config: dict) -> None:
     """A config saved before this rule."""
-    if api == "/api/notification-channels":
-        from agenttel_server.api.notification_channels import _channels
-
-        _channels[channel_id]["config"] = config
-        return
     channel = await storage.get_channel(channel_id)
     await storage.save_channel(channel.model_copy(update={"config": config}))
 
 
 async def _stored_config(api: str, channel_id: str) -> dict:
-    if api == "/api/notification-channels":
-        from agenttel_server.api.notification_channels import _channels
-
-        return _channels[channel_id]["config"]
     return (await storage.get_channel(channel_id)).config
 
 
@@ -512,10 +501,9 @@ async def test_an_email_channel_without_a_mail_server_saves_and_is_checked_at_se
 ])
 async def test_a_config_with_a_broken_character_is_a_422_on_create_and_edit(client, api, config):
     """JSON can carry half a surrogate pair, and no text can be stored or answered with one."""
-    name = ', "name": "a channel"' if api == CHANNEL_APIS[1] else ""
     raw = json.dumps(config).encode()
     created = await client.post(
-        api, content=b'{"channel_type": "webhook", "config": ' + raw + name.encode() + b"}",
+        api, content=b'{"channel_type": "webhook", "config": ' + raw + b"}",
         headers={"Content-Type": "application/json"},
     )
     assert created.status_code == 422, created.text
@@ -530,21 +518,9 @@ async def test_a_config_with_a_broken_character_is_a_422_on_create_and_edit(clie
     assert await _stored_config(api, channel_id) == {"url": "https://hooks.example.com/in"}
 
 
-@pytest.mark.parametrize(("api", "body"), [
-    (CHANNEL_APIS[1], b'{"name": "\\ud800", "channel_type": "webhook", "config": {}}'),
-    (CHANNEL_APIS[0], b'{"channel_type": "\\ud800", "config": {}}'),
-])
-async def test_a_broken_character_in_the_name_or_type_is_a_422_too(client, api, body):
-    resp = await client.post(api, content=body, headers={"Content-Type": "application/json"})
-    assert (resp.status_code, resp.json()["error"]["code"]) == (422, "invalid_input"), resp.text
-
-
-async def test_a_broken_character_in_a_new_name_is_a_422(client):
-    api = CHANNEL_APIS[1]
-    channel_id = await _saved_channel(client, api, "webhook", {"url": "https://hooks.example.com/in"})
-    resp = await client.patch(
-        f"{api}/{channel_id}", content=b'{"name": "\\ud800"}', headers={"Content-Type": "application/json"},
-    )
+async def test_a_broken_character_in_the_type_is_a_422_too(client):
+    body = b'{"channel_type": "\\ud800", "config": {}}'
+    resp = await client.post(CHANNEL_APIS[0], content=body, headers={"Content-Type": "application/json"})
     assert (resp.status_code, resp.json()["error"]["code"]) == (422, "invalid_input"), resp.text
 
 
@@ -784,26 +760,6 @@ async def test_a_real_send_records_a_refused_destination_and_doesnt_retry(client
     no_wait.assert_not_awaited()
 
 
-# -- The in-memory API's Test sends nothing, and says so ---------------------
-
-
-@pytest.mark.parametrize(("channel_type", "config"), [
-    ("webhook", {"url": "https://hooks.example.com/in"}),
-    ("slack", {"webhook_url": "https://hooks.example.com/in"}),
-    ("email", {"smtp_host": "mail.example.com"}),
-])
-async def test_the_other_apis_test_says_it_sent_nothing(client, channel_type, config):
-    api = CHANNEL_APIS[1]
-    channel_id = await _saved_channel(client, api, channel_type, config)
-    with _no_connection(), patch.object(email_module, "PinnedSMTP", side_effect=AssertionError("connected")):
-        resp = await client.post(f"{api}/{channel_id}/test")
-    data = resp.json()["data"]
-    assert data["status"] == "not_sent"
-    assert data["message"] == "This Test sends nothing: it only checks that the destination is allowed"
-    assert "latency_ms" not in data
-    assert (await client.get(f"{api}/{channel_id}")).json()["data"]["last_test_status"] == "not_sent"
-
-
 @pytest.mark.parametrize(("channel_type", "config", "stored", "message"), [
     ("email", {"address": "a@example.com"}, None, NO_MAIL_SERVER),
     ("webhook", {"url": "http://redis/in"}, None, UNDELIVERABLE),
@@ -813,8 +769,8 @@ async def test_the_other_apis_test_says_it_sent_nothing(client, channel_type, co
     ("slack", {"webhook_url": "https://hooks.example.com/in"}, {"webhook_url": "http://127.0.0.1/in"}, NOT_ALLOWED),
     ("pagerduty", {"key": "abc"}, None, "AgentTel can't send to pagerduty channels"),
 ])
-async def test_the_other_apis_test_refuses_what_the_real_path_refuses(client, answers, channel_type, config, stored, message):
-    api = CHANNEL_APIS[1]
+async def test_a_test_refuses_what_a_send_refuses(client, answers, channel_type, config, stored, message):
+    api = CHANNEL_APIS[0]
     answers["hooks.example.com"] = [PUBLIC]
     answers["redis"] = ["172.18.0.5"]
     channel_id = await _saved_channel(client, api, channel_type, config)
@@ -822,9 +778,7 @@ async def test_the_other_apis_test_refuses_what_the_real_path_refuses(client, an
         await _store_as_is(api, channel_id, stored)
     with _no_connection(), patch.object(email_module, "PinnedSMTP", side_effect=AssertionError("connected")):
         resp = await client.post(f"{api}/{channel_id}/test")
-    data = resp.json()["data"]
-    assert (data["status"], data["message"]) == ("failed", message)
-    assert "latency_ms" not in data
+    assert resp.json()["data"] == {"delivered": False, "message": message, "channel_id": channel_id}
     assert (await client.get(f"{api}/{channel_id}")).json()["data"]["last_test_status"] == "failed"
 
 
@@ -844,20 +798,6 @@ async def test_a_core_test_answers_plainly_and_keeps_the_outcome(client, channel
 
     assert resp.status_code == 200
     assert resp.json()["data"] == {"delivered": False, "message": NOT_ALLOWED, "channel_id": channel_id}
-    assert (await client.get(f"{api}/{channel_id}")).json()["data"]["last_test_status"] == "failed"
-
-
-async def test_the_other_apis_test_refuses_too(client):
-    api = CHANNEL_APIS[1]
-    channel_id = await _saved_channel(client, api, "webhook", {"url": "https://hooks.example.com/in"})
-    await _store_as_is(api, channel_id, {"url": "http://169.254.169.254/latest/meta-data"})
-
-    resp = await client.post(f"{api}/{channel_id}/test")
-
-    assert resp.status_code == 200
-    data = resp.json()["data"]
-    assert (data["status"], data["message"]) == ("failed", NOT_ALLOWED)
-    assert "169.254" not in resp.text
     assert (await client.get(f"{api}/{channel_id}")).json()["data"]["last_test_status"] == "failed"
 
 
@@ -1381,7 +1321,7 @@ def test_verifies_tls_reads_only_explicit_false_as_off():
 
 
 @pytest.mark.parametrize("api", CHANNEL_APIS)
-async def test_turning_verify_ssl_off_is_refused_on_both_apis(client, api):
+async def test_turning_verify_ssl_off_is_refused(client, api):
     channel_id = await _saved_channel(client, api, "email", EMAIL)
     refused = await client.patch(f"{api}/{channel_id}", json={"config": {**EMAIL, "password": "…", "verify_ssl": False}})
     assert refused.status_code == 422, refused.text
@@ -1396,7 +1336,7 @@ def test_the_ip_rules_read_a_mapped_address_as_its_ipv4():
 
 
 @pytest.mark.parametrize("host", ["mail.stra\u00dfe.example", "mail.STRA\u1e9eE.example", "mail.\u03c2.example", "mail.a\u200db.example", "mail.a\u200cb.example"], ids=ascii)
-@pytest.mark.parametrize("api", ["/api/notifications/channels", "/api/notification-channels"])
+@pytest.mark.parametrize("api", CHANNEL_APIS)
 async def test_a_host_that_can_name_two_domains_asks_for_its_xn_form(client, api, host):
     """It isn't a private address: the refusal says what to type."""
     body = {"name": "n", "channel_type": "email", "config": {"smtp_host": host, "to": "a@example.com"}}

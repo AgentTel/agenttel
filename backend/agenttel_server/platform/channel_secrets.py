@@ -1131,8 +1131,7 @@ def apply_config_edit(
     ``partial`` (``PATCH /api/notifications/channels/{id}``) is a JSON Merge
     Patch of the top-level keys: a key sent as null is removed, a key left out
     keeps its stored value, a key sent replaces the stored value whole (a
-    headers map or a nested object too). Otherwise (``PATCH
-    /api/notification-channels/{id}``) ``update`` replaces ``stored``.
+    headers map or a nested object too). Otherwise ``update`` replaces ``stored``.
 
     A value sent back exactly as it was shown, at the same place (same key,
     same header, same position), where it was shown masked, keeps the stored

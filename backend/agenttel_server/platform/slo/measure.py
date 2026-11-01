@@ -37,16 +37,16 @@ from agenttel_server.platform.benchmarks import BURN_RATE_ALERT_WINDOWS
 from agenttel_server.platform.slo.reads import CURRENT, SloReading, read_slos
 from agenttel_server.platform.slo.status import slo_status
 from agenttel_server.platform.slo.windows import (
-    MIN_LONG_ERRORS,
+    MIN_LONG_BAD,
     MIN_LONG_LATENCY_REQUESTS,
     MIN_SHORT_LATENCY_REQUESTS,
     alert_windows,
+    bad_ratio,
     budget_minutes_remaining,
     budget_remaining,
     burn_alerts,
     burn_rate,
     burn_rows,
-    error_ratio,
     hours_until_exhausted,
     latency_budget_remaining,
     latency_burn,
@@ -90,7 +90,7 @@ def window_budget(slo: SloDefinition, reading: SloReading) -> SloBudget:
             return SloBudget(slo_id=slo.id, budget_remaining=1.0, burn_rate=None, has_data=False)
         current = burn_rate(reading.current, slo.target)
         minutes = budget_minutes_remaining(remaining, slo.target, slo.window_days) or 0.0
-        errors = error_ratio(reading.slo_window)
+        bad = bad_ratio(reading.slo_window)
         exhaustion = hours_until_exhausted(remaining, current, slo.window_days)
         return SloBudget(
             slo_id=slo.id,
@@ -98,10 +98,10 @@ def window_budget(slo: SloDefinition, reading: SloReading) -> SloBudget:
             burn_rate=round(current, 4) if current is not None else None,
             budget_minutes_remaining=round(minutes, 2),
             covered_from=reading.covered_from,
-            sli=round(1.0 - errors, 6) if errors is not None else None,
+            sli=round(1.0 - bad, 6) if bad is not None else None,
             exhaustion_hours=round(exhaustion, 1) if exhaustion is not None else None,
             low_traffic=(
-                0.0 < reading.slo_window.errors < MIN_LONG_ERRORS and remaining < THIN_BUDGET
+                0.0 < reading.slo_window.bad < MIN_LONG_BAD and remaining < THIN_BUDGET
             ),
         )
 

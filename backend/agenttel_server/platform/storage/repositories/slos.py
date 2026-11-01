@@ -83,11 +83,12 @@ class SloRepository:
         await db.execute(
             """INSERT INTO slos
                  (id, tenant_id, name, service_name, operation_name, slo_type, target,
-                  window_days, created_at, updated_at, created_by)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)
+                  window_days, latency_objective, created_at, updated_at, created_by)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?)
                ON CONFLICT(id) DO UPDATE SET
                  name=excluded.name, target=excluded.target,
                  window_days=excluded.window_days,
+                 latency_objective=excluded.latency_objective,
                  updated_at=NOW()""",
             (
                 slo.id,
@@ -98,6 +99,7 @@ class SloRepository:
                 slo.slo_type.value,
                 slo.target,
                 slo.window_days,
+                slo.latency_objective,
                 slo.created_at,
                 slo.created_by,
             ),
@@ -113,14 +115,14 @@ class SloRepository:
             return None
         return self._row_to_slo(row)
 
-    _UPDATABLE_FIELDS = ("name", "target", "window_days", "slo_type")
+    _UPDATABLE_FIELDS = ("name", "target", "window_days", "slo_type", "latency_objective")
 
     async def update_slo(
         self, db: Any, tenant_id: str, slo_id: str, fields: dict[str, Any]
     ) -> SloDefinition | None:
         """Partial UPDATE of an SLO. Returns the updated row, or None if not found.
 
-        Only `name`, `target`, `window_days`, `slo_type` may be updated.
+        Only `name`, `target`, `window_days`, `slo_type`, `latency_objective` may be updated.
         `updated_at` is set to NOW() by the database; `created_at` and
         `created_by` are immutable through this path.
         """
@@ -310,7 +312,7 @@ class SloRepository:
 
         sql = f"""
             SELECT s.id, s.name, s.service_name, s.operation_name, s.slo_type,
-                   s.target, s.window_days, s.created_at, s.updated_at, s.created_by,
+                   s.target, s.window_days, s.latency_objective, s.created_at, s.updated_at, s.created_by,
                    CASE WHEN b.has_data THEN b.burn_rate END AS burn_rate,
                    CASE WHEN b.has_data THEN b.budget_remaining END AS budget_remaining,
                    CASE WHEN b.has_data THEN b.budget_minutes_remaining END AS budget_minutes_remaining,
@@ -338,6 +340,7 @@ class SloRepository:
             rows = await cur.fetchall()
         return [
             {
+                **self._row_to_definition(r),
                 "id": r["id"],
                 "name": r["name"],
                 "service_name": r["service_name"],
@@ -366,6 +369,17 @@ class SloRepository:
             for r in rows
         ]
 
+    def _row_to_definition(self, r: Any) -> dict[str, Any]:
+        """What a list row can't select: the fields SloDefinition computes from what it stores."""
+        slo = self._row_to_slo(r)
+        return {
+            "objective": slo.objective,
+            "threshold_ms": slo.threshold_ms,
+            "statement": slo.statement,
+            "statement_short": slo.statement_short,
+            "bad_noun": slo.bad_noun,
+        }
+
     def _row_to_slo(self, r: Any) -> SloDefinition:
         # asyncpg returns TIMESTAMPTZ as timezone-aware datetime directly —
         # no fromisoformat() needed after the 009 migration.
@@ -377,6 +391,7 @@ class SloRepository:
             slo_type=SloType(r["slo_type"]),
             target=r["target"],
             window_days=r["window_days"],
+            latency_objective=r["latency_objective"],
             created_at=r["created_at"],
             updated_at=r.get("updated_at"),
             created_by=r["created_by"],
