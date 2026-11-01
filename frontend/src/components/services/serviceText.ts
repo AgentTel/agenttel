@@ -2,7 +2,7 @@ import type { ServiceInfo, SloInfo } from '@/api/client'
 import { formatBudgetLeft, formatHours, formatMs, formatPercent, formatRate, formatWhen } from '@/lib/format'
 import { STATUS_LABEL, STATUS_RANK } from '@/ui'
 import { statusOf } from '../slo/sloColumns'
-import { sloTitle } from '../slo/sloText'
+import { needsOperation, sloTitle } from '../slo/sloText'
 
 /**
  * The words on the service page (mock 5): one sentence that answers "is it OK, and if
@@ -114,6 +114,7 @@ export function serviceVerdict(
         )
       }
     case 'no_data':
+      if (needsOperation(worst)) return `${title} needs an operation, so it isn't measured. Over ${window} ${traffic}.`
       return `Its SLOs saw no requests in their windows, so they can't alert. Over ${window} ${traffic}.`
   }
 }

@@ -6,6 +6,7 @@ import { DecisionQueue, useDecisionQueue } from '../decisions'
 import { formatNames, formatRate, formatWhen } from '../../lib/format'
 import { Button, BudgetCell, EmptyState, STATUS_RANK, Tabs, buttonClassName, type TabItem } from '../../ui'
 import { warmingHours } from './ErrorBudgetAgentCard'
+import { noDataText } from '../slo/sloText'
 
 /** SLOs Observe lists before "All SLOs". */
 const OBSERVE_ROWS = 8
@@ -99,6 +100,7 @@ function ObservePanel({ v, slos }: { v: TelemetryVerification | undefined; slos:
                   status={slo.budget_status ?? 'no_data'}
                   remaining={slo.budget_remaining}
                   windowDays={slo.window_days}
+                  noDataText={noDataText(slo)}
                   warmingUpHours={slo.budget_warming_up ? warmingHours(slo.budget_warming_up_until) : null}
                 />
               </li>

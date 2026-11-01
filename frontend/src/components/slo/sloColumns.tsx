@@ -3,7 +3,7 @@ import type { ColumnDef } from '@tanstack/react-table'
 import type { SloInfo, SloStatusCode } from '@/api/client'
 import { formatBurn, formatSince } from '@/lib/format'
 import { BudgetCell, STATUS_RANK, StatusPill } from '@/ui'
-import { sloTitle } from './sloText'
+import { noDataText, sloTitle } from './sloText'
 
 export function statusOf(slo: SloInfo): SloStatusCode {
   return slo.budget_status ?? 'no_data'
@@ -69,7 +69,7 @@ export function useSloColumns(): ColumnDef<SloInfo, unknown>[] {
         cell: ({ row }) => {
           const slo = row.original
           const status = statusOf(slo)
-          return <BudgetCell status={status} remaining={status === 'no_data' ? null : slo.budget_remaining} windowDays={slo.window_days} />
+          return <BudgetCell status={status} remaining={status === 'no_data' ? null : slo.budget_remaining} windowDays={slo.window_days} noDataText={noDataText(slo)} />
         },
       },
       {

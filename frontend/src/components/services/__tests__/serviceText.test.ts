@@ -51,6 +51,11 @@ describe('service verdict', () => {
     )
   })
 
+  it('says a whole-service latency SLO needs an operation, not that nothing called it', () => {
+    const slos = [slo({ slo_type: 'latency', operation_name: null, name: 'checkout latency', budget_status: 'no_data', unmeasurable_reason: 'needs_operation' })]
+    expect(serviceVerdict(service({ status: 'no_data' }), slos, 0, 'Last 1 hour', NOW)).toMatch(/^checkout latency needs an operation, so it isn't measured\. Over the last 1 hour it served/)
+  })
+
   it('never calls a service healthy without an SLO, and points to proposals', () => {
     expect(serviceVerdict(service({ status: 'no_slo' }), [], 2, 'Last 1 hour', NOW)).toBe(
       'No SLO yet, so nothing here can be at risk. Over the last 1 hour it served 38.2/s with 0.13% errors and a p99 of 520 ms. The SLO agent has 2 proposals for it waiting in Decisions.',

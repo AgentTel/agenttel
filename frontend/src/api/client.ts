@@ -951,6 +951,8 @@ export interface SloInfo {
   window_days: number
   /** True while this SLO's service has an active deployment freeze. */
   service_frozen?: boolean
+  /** Why it has no budget however much traffic it sees: a latency SLO saved on a whole service. */
+  unmeasurable_reason?: 'needs_operation' | null
   /** "slo-agent" for an accepted proposal, else the person who created it. */
   created_by?: string
   /** When the SLO was created (ISO). */
@@ -991,7 +993,7 @@ export interface SloInfo {
 /** healthy; at_risk: a burn alert firing or under 20% of the budget left; breached: the budget is spent; stale: its last measurement failed, and it last read healthy or warming up. */
 export type SloStatusCode = 'healthy' | 'at_risk' | 'breached' | 'stale' | 'warming_up' | 'no_data'
 export type SloStatusReason =
-  | 'within_target' | 'alert_firing' | 'low_budget' | 'low_traffic' | 'budget_spent' | 'warming_up' | 'no_requests' | 'not_measured'
+  | 'within_target' | 'alert_firing' | 'low_budget' | 'low_traffic' | 'budget_spent' | 'warming_up' | 'no_requests' | 'needs_operation' | 'not_measured'
 
 export interface FiringBurnAlert {
   severity: string
@@ -1121,7 +1123,8 @@ export interface SloPreviewBody {
   target: number
   /** Latency only. */
   objective?: number
-  window_days: number
+  /** Left out: the saved SLO's window with `slo_id`, else 30 days. */
+  window_days?: number
   slo_id?: string
 }
 
@@ -1137,6 +1140,8 @@ export interface SloPreview {
   status: SloStatusCode | null
   status_reason: SloStatusReason | null
   warming_up: boolean
+  /** On a young operation `covered_from` is still the store's start: this says how young. */
+  warming_up_until?: string | null
   low_traffic: boolean
   sli: number | null
   bad: number | null
@@ -2172,8 +2177,10 @@ export interface ReportSlo {
   errors: number | null
   /** What counted against it, correction windows removed. */
   bad: number | null
-  /** 1 - bad/requests, 0-1: availability, or the share under the threshold. */
+  /** 1 - bad/requests, 0-1, over the range: availability, or the share under the threshold. */
   sli: number | null
+  /** The saved budget's share of good requests over the SLO's own window, as of now: the figure on its page. */
+  sli_now?: number | null
   /** Latency only: over the range, from the merged histogram. */
   p99_ms: number | null
   /** The share of the window budget at `to` that bad requests in the range spent (can exceed 1). */
@@ -2655,9 +2662,13 @@ export interface WhatIfScenarioResult {
 
 export interface ServiceForecastResult {
   service: string
-  hours_to_exhaustion: number
-  best_case_hours: number
-  worst_case_hours: number
+  /** What runs out soonest, across the SLOs that can set a zone. */
+  slo_id?: string | null
+  slo_name?: string | null
+  hours_to_exhaustion: number | null
+  /** Null when nothing's firing. */
+  best_case_hours: number | null
+  worst_case_hours: number | null
   confidence: string
   /** Null without requests in the last hour. */
   burn_rate_current: number | null

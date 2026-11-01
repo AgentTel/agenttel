@@ -3,7 +3,7 @@ import { useQuery } from '@tanstack/react-query'
 import { api, type SloPreview, type SloPreviewBody, type SloRules } from '@/api/client'
 import { useBenchmarks } from '@/hooks/useAgentInsights'
 import { formatObjective, formatThreshold } from '@/lib/format'
-import type { SloKind } from './sloText'
+import { warmupHours, type SloKind } from './sloText'
 
 /**
  * What the SLO forms share (Create, Modify target, the proposal editor): one unit per
@@ -103,6 +103,16 @@ export function heldPhrase(from: string | null | undefined, windowDays: number, 
   const days = hours / 24
   const rounded = Number(days.toFixed(days >= 9.95 ? 0 : 1))
   return rounded >= windowDays ? whole : `the last ${rounded} ${rounded === 1 ? 'day' : 'days'}`
+}
+
+/**
+ * What a preview's figures are over: on a young operation its own hours, since `covered_from`
+ * is the store's start there, else what's held of the window.
+ */
+export function previewSpan(preview: Pick<SloPreview, 'covered_from' | 'warming_up_until'>, windowDays: number, now: Date = new Date()): string {
+  const hours = warmupHours(preview.warming_up_until, now)
+  if (hours == null) return heldPhrase(preview.covered_from, windowDays, now)
+  return hours ? `the last ${hours} h` : 'less than 1 h'
 }
 
 /** Long enough that a pause, not each key, asks: every preview reads the store. */

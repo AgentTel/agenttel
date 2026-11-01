@@ -285,7 +285,11 @@ function DeployVerdict({
         question="Can I deploy?"
         tone="info"
         headline="No budgets to judge yet"
-        detail="The agent gives deploy advice from error budgets, and starts one for every SLO you accept."
+        detail={
+          slos.length
+            ? 'No budget can set a zone yet: too few bad requests or under 24 h of history.'
+            : 'The agent gives deploy advice from error budgets, and starts one for every SLO you accept.'
+        }
         staleSince={staleSince}
       >
         {children}

@@ -7,7 +7,7 @@ import { cn } from '@/lib/utils'
 import { Button, StatusPill } from '@/ui'
 import {
   availabilityHint,
-  heldPhrase,
+  previewSpan,
   objectiveHint,
   parseAvailabilityTarget,
   parseObjective,
@@ -73,7 +73,6 @@ export function ModifyTargetDialog({ open, onClose, slo }: ModifyTargetDialogPro
           slo_type: slo.slo_type,
           target: value,
           ...(latency && objective != null ? { objective } : {}),
-          window_days: slo.window_days,
           slo_id: slo.id,
         }
       : null,
@@ -267,7 +266,7 @@ function PreviewFacts({ slo, preview, threshold }: { slo: SloInfo; preview: SloP
     : `At the current SLI of ${formatPercent(preview.sli)},`
   const firing = preview.firing_rows[0]
   const coverage = formatCoverage(preview.covered_from, slo.window_days)
-  const measured = preview.warming_up ? `Budget measured over ${heldPhrase(preview.covered_from, slo.window_days)}.` : coverage ? `Budget ${coverage.text.charAt(0).toLowerCase()}${coverage.text.slice(1)}.` : null
+  const measured = preview.warming_up ? `Budget measured over ${previewSpan(preview, slo.window_days)}.` : coverage ? `Budget ${coverage.text.charAt(0).toLowerCase()}${coverage.text.slice(1)}.` : null
   return (
     <>
       {' '}

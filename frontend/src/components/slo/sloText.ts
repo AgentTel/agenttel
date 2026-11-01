@@ -28,6 +28,16 @@ export function thresholdText(slo: Pick<SloInfo, 'threshold_ms'>): string {
   return slo.threshold_ms != null && Number.isFinite(slo.threshold_ms) ? formatThreshold(slo.threshold_ms) : 'the threshold'
 }
 
+/** A latency SLO saved on a whole service: it isn't measured, however much traffic it sees. */
+export function needsOperation(slo: Pick<SloInfo, 'unmeasurable_reason'>): boolean {
+  return slo.unmeasurable_reason === 'needs_operation'
+}
+
+/** The budget cell's words for a row with no budget, when they aren't "no requests in the window". */
+export function noDataText(slo: Pick<SloInfo, 'unmeasurable_reason'>): string | undefined {
+  return needsOperation(slo) ? 'needs an operation' : undefined
+}
+
 /** "1 h", "30 min": an alert window's length. */
 export function windowText(hours: number): string {
   return hours >= 1 ? `${Number(hours.toFixed(1))} h` : `${Math.round(hours * 60)} min`
@@ -55,7 +65,7 @@ export function warmupHours(warmingUpUntil: string | null | undefined, now: Date
 
 /** One line under the status pill: why it has that status. */
 export function statusDetail(
-  slo: Pick<SloInfo, 'window_days'>,
+  slo: Pick<SloInfo, 'window_days' | 'unmeasurable_reason'>,
   status: SloStatusCode,
   budget: Budget | null | undefined,
   now: Date,
@@ -76,7 +86,7 @@ export function statusDetail(
       return hours == null ? 'Numbers shown, no budget warnings yet' : `${hours} of 24 h of history · no budget warnings yet`
     }
     case 'no_data':
-      return `No requests in ${windowDays} days`
+      return needsOperation(slo) ? 'Needs an operation' : `No requests in ${windowDays} days`
   }
 }
 
@@ -90,9 +100,9 @@ export function runsOutText(status: SloStatusCode, budget: Budget | null | undef
   // Nothing counted in the last hour (no requests, or a correction covers it): there is no rate, which isn't
   // the same as a rate that spends nothing.
   if (budget.burn_rate == null) return 'Nothing counted in the last hour'
-  // Null at a burn of 1 or under, which never gets there
+  // Only while a burn row fires: a short spike over 1 doesn't mean the budget is going
   const hours = budget.exhaustion_hours
-  if (hours == null) return 'Runs out: not at this rate'
+  if (hours == null) return budget.burn_rate > 1 ? 'Runs out: only if this lasts' : 'Runs out: not at this rate'
   return `Runs out in ${formatHours(hours)} at this rate`
 }
 
@@ -130,6 +140,7 @@ function statusReasonSentence(
   const target = latency ? formatObjective(slo.objective) : formatSloTarget('availability', slo.target)
   const op = slo.operation_name || slo.service_name
   if (status === 'no_data') {
+    if (needsOperation(slo)) return `No data: this SLO covers all of ${slo.service_name}, so it isn't measured.`
     return `No data: nothing called ${op} in the last ${slo.window_days} days, so there is nothing to measure and nothing can alert.`
   }
   if (status === 'stale') {

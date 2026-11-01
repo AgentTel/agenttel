@@ -8,6 +8,7 @@ import { formatCountOf, formatWhen } from '../../lib/format'
 import { cn } from '../../lib/utils'
 import { BudgetCell, STATUS_RANK } from '../../ui'
 import { deployAnswer, worstFirst, type DeployAnswer } from '../agent-page/deployAdvice'
+import { noDataText } from '../slo/sloText'
 import { AgentCard, CardFailed, CardLoading } from './AgentCard'
 
 export interface ErrorBudgetAgentCardProps {
@@ -91,6 +92,7 @@ export function ErrorBudgetAgentCard({ agent }: ErrorBudgetAgentCardProps) {
                 status={slo.budget_status ?? 'no_data'}
                 remaining={slo.budget_remaining}
                 windowDays={slo.window_days}
+                noDataText={noDataText(slo)}
                 warmingUpHours={slo.budget_warming_up ? warmingHours(slo.budget_warming_up_until) : null}
               />
             </li>

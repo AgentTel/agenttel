@@ -14,6 +14,7 @@ import {
 } from '@/api/client'
 import { DecisionQueue } from '@/components/decisions'
 import { useSetPageLabel } from '@/components/layout/PageTitleContext'
+import { noDataText } from '@/components/slo/sloText'
 import { healthBreakdown, serviceVerdict, sloCount, windowPhrase, worstSlo } from '@/components/services/serviceText'
 import { statusOf, useSloColumns } from '@/components/slo/sloColumns'
 import { useTimeRange, type TimeRangeValue } from '@/contexts/TimeRangeContext'
@@ -455,7 +456,7 @@ function OperationsTab({ service, slos, slosFailed }: { service: ServiceDetailIn
           const slo = worstSlo(row.original.slos)
           if (!slo) return <span className="text-text-3">—</span>
           const status = statusOf(slo)
-          return <BudgetCell status={status} remaining={status === 'no_data' ? null : slo.budget_remaining} windowDays={slo.window_days} />
+          return <BudgetCell status={status} remaining={status === 'no_data' ? null : slo.budget_remaining} windowDays={slo.window_days} noDataText={noDataText(slo)} />
         },
       },
       { id: 'rps', header: 'Requests', meta: { align: 'right' }, accessorFn: o => o.throughput_rpm / 60, sortDescFirst: true, cell: ({ getValue }) => formatRate(getValue() as number) },

@@ -4,6 +4,7 @@ import {
   budgetHistoryNote,
   burnLinesText,
   burnRowQuiet,
+  noDataText,
   runsOutText,
   sloDefinitionText,
   sloTitle,
@@ -126,6 +127,22 @@ describe('SLO words', () => {
     expect(runsOutText('at_risk', budget({ exhaustion_hours: 16.2 }))).toBe('Runs out in 16 h at this rate')
     expect(runsOutText('healthy', budget({ exhaustion_hours: null }))).toBe('Runs out: not at this rate')
     expect(runsOutText('breached', budget({ budget_remaining: 0 }))).toBe('Runs out: already spent')
+  })
+
+  it('says only if this lasts over 1 with no row firing, for both kinds of SLO', () => {
+    expect(runsOutText('healthy', budget({ burn_rate: 8, exhaustion_hours: null }))).toBe('Runs out: only if this lasts')
+    expect(runsOutText('healthy', budget({ burn_rate: 1, exhaustion_hours: null }))).toBe('Runs out: not at this rate')
+    expect(runsOutText('at_risk', budget({ burn_rate: 8, exhaustion_hours: 3 }))).toBe('Runs out in 3 h at this rate')
+    // Spent is spent, whatever the last hour did
+    expect(runsOutText('at_risk', budget({ burn_rate: 0.2, budget_remaining: 0, exhaustion_hours: 0 }))).toBe('Runs out: already spent')
+  })
+
+  it('says a whole-service latency SLO needs an operation, not that nothing called it', () => {
+    const wide: SloInfo = { ...latency, operation_name: null, unmeasurable_reason: 'needs_operation' }
+    expect(statusDetail(wide, 'no_data', null, NOW)).toBe('Needs an operation')
+    expect(statusSentence(wide, 'no_data', null, NOW)).toBe("No data: this SLO covers all of checkout, so it isn't measured.")
+    expect(noDataText(wide)).toBe('needs an operation')
+    expect(noDataText(latency)).toBeUndefined()
   })
 
   it('says there is no rate when the last hour had no requests, not that nothing is burning', () => {

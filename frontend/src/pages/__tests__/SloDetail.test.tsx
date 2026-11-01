@@ -583,7 +583,6 @@ describe('SLO page', () => {
         slo_type: 'latency',
         target: 300,
         objective: 0.999,
-        window_days: 30,
         slo_id: 'slo-1',
       })
       expect(within(dialog).getByText(/allows 0\.1% of requests to be slower\./)).toHaveTextContent(/Over the window, 99\.62% were under 300 ms, so the budget would already be spent/)
@@ -596,6 +595,45 @@ describe('SLO page', () => {
         { sloId: 'slo-1', body: { target: 300, objective: 0.999, reason: 'Changed on the SLO page' } },
         expect.anything(),
       )
+    })
+
+    it('says only if this lasts at a burn over 1 with no alert firing', () => {
+      withBudget({ ...measured, burn_rate: 8, exhaustion_hours: null }, latencySlo)
+      renderPage()
+      const answer = screen.getByRole('region', { name: 'Answer' })
+      expect(within(answer).getByText('8×')).toBeInTheDocument()
+      expect(within(answer).getByText('Runs out: only if this lasts')).toBeInTheDocument()
+    })
+
+    describe('saved on a whole service', () => {
+      const wide: SloInfo = { ...latencySlo, operation_name: null, name: 'checkout latency', unmeasurable_reason: 'needs_operation' }
+      const unmeasured = { budget_remaining: 1, burn_rate: null, status: 'no_data' as const, status_reason: 'needs_operation' as const }
+
+      it('says what it needs, not that nothing called it, and offers Remove and Create', async () => {
+        withBudget(unmeasured, wide)
+        renderPage()
+        expect(screen.getByText('This SLO needs an operation')).toBeInTheDocument()
+        expect(
+          screen.getByText(/It covers all of checkout\. A latency SLO counts slow requests on one operation, so this one isn't measured and sets no zone, warning or freeze\. Remove it, and create one on the operation you care about\./),
+        ).toBeInTheDocument()
+        const answer = screen.getByRole('region', { name: 'Answer' })
+        expect(within(answer).getByText("No data: this SLO covers all of checkout, so it isn't measured.")).toBeInTheDocument()
+        expect(within(answer).queryByText(/No requests/)).not.toBeInTheDocument()
+        expect(screen.queryByText(/route was renamed/)).not.toBeInTheDocument()
+
+        await userEvent.click(screen.getByRole('button', { name: 'Remove SLO' }))
+        await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Keep' }))
+        await userEvent.click(screen.getByRole('button', { name: 'Create SLO' }))
+        expect(await screen.findByRole('dialog', { name: 'Create SLO' })).toBeInTheDocument()
+      })
+
+      it('explains Modify target instead of opening it', async () => {
+        withBudget(unmeasured, wide)
+        renderPage()
+        await userEvent.click(screen.getByRole('button', { name: 'Modify target' }))
+        expect(await screen.findByRole('status')).toHaveTextContent("Modify target isn't available. This SLO needs an operation.")
+        expect(screen.queryByRole('dialog', { name: 'Modify target' })).not.toBeInTheDocument()
+      })
     })
 
     it('says a correction leaves p99 as it was', () => {

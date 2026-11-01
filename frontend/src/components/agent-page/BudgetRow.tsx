@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import type { SloInfo } from '../../api/client'
 import { formatBurn } from '../../lib/format'
+import { noDataText } from '../slo/sloText'
 import { BudgetCell } from '@/ui/BudgetCell'
 import { StatusPill } from '@/ui/Pill'
 
@@ -34,7 +35,7 @@ export function BudgetRow({ name, sub, slo, muted }: { name: ReactNode; sub: Rea
         <div className="text-xs text-text-3">{sub}</div>
       </div>
       <div className="grid gap-0.5 text-[13px]">
-        <BudgetCell status={status} remaining={slo.budget_remaining} windowDays={slo.window_days} warmingUpHours={warmingHours(slo)} />
+        <BudgetCell status={status} remaining={slo.budget_remaining} windowDays={slo.window_days} warmingUpHours={warmingHours(slo)} noDataText={noDataText(slo)} />
         {burn && <span className="text-xs tabular-nums text-text-2">{burn}</span>}
       </div>
       {/* With no data the cell already says so */}

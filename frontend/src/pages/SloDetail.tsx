@@ -5,12 +5,14 @@ import { MoreHorizontal } from 'lucide-react'
 import { ResponseError, type SloInfo, type SloStatusCode } from '@/api/client'
 import { useSetPageLabel } from '@/components/layout/PageTitleContext'
 import { BurnTable } from '@/components/slo/BurnTable'
+import { CreateSloDialog } from '@/components/slo/CreateSloDialog'
 import { ModifyTargetDialog } from '@/components/slo/ModifyTargetDialog'
 import { RemoveSloDialog } from '@/components/slo/RemoveSloDialog'
 import {
   budgetHistoryNote,
   burnLinesText,
   runsOutText,
+  needsOperation,
   sloDefinitionText,
   sloKind,
   sloStatus,
@@ -186,6 +188,9 @@ function SloPage({
   const menuButton = useRef<HTMLButtonElement>(null)
   const cardButton = useRef<HTMLButtonElement>(null)
   const [opener, setOpener] = useState<RefObject<HTMLElement>>(menuButton)
+  const [creating, setCreating] = useState(false)
+  // A saved service-wide latency SLO: the API refuses a new target, and the card says what to do instead
+  const unmeasurable = needsOperation(slo)
   const createdBy = !slo.created_by ? null : slo.created_by === 'slo-agent' ? 'the SLO agent' : slo.created_by
 
   return (
@@ -204,7 +209,7 @@ function SloPage({
           </p>
         </div>
         <div className="flex flex-none gap-2 max-sm:w-full">
-          <Button write onClick={() => setModifying(true)} className="max-sm:flex-1">
+          <Button write refuse={unmeasurable ? 'needs_operation' : undefined} onClick={() => setModifying(true)} className="max-sm:flex-1">
             Modify target
           </Button>
           <MoreMenu
@@ -220,7 +225,33 @@ function SloPage({
 
       <AnswerRow slo={slo} budget={budget} status={status} />
 
-      {status === 'no_data' && (
+      {unmeasurable ? (
+        <Card className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 border-l-[3px] border-l-nodata">
+          <div className="min-w-0 flex-[1_1_280px]">
+            <p className="text-[13px] font-semibold text-text">This SLO needs an operation</p>
+            <p className="mt-1 max-w-[62ch] text-[13px] text-text-2">
+              It covers all of {slo.service_name}. A latency SLO counts slow requests on one operation, so this one isn&apos;t measured and
+              sets no zone, warning or freeze. Remove it, and create one on the operation you care about.
+            </p>
+          </div>
+          <div className="flex flex-none gap-2">
+            <Button
+              ref={cardButton}
+              variant="danger"
+              write
+              onClick={() => {
+                setOpener(cardButton)
+                setRemoving(true)
+              }}
+            >
+              Remove SLO
+            </Button>
+            <Button write onClick={() => setCreating(true)}>
+              Create SLO
+            </Button>
+          </div>
+        </Card>
+      ) : status === 'no_data' && (
         <Card className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 border-l-[3px] border-l-nodata">
           <div className="min-w-0 flex-[1_1_280px]">
             <p className="text-[13px] font-semibold text-text">
@@ -257,6 +288,7 @@ function SloPage({
       <BurnSection slo={slo} budget={budget} now={new Date()} />
 
       <ModifyTargetDialog open={modifying} onClose={() => setModifying(false)} slo={slo} />
+      {unmeasurable && <CreateSloDialog open={creating} onClose={() => setCreating(false)} />}
       <RemoveSloDialog open={removing} onClose={() => setRemoving(false)} slo={slo} frozen={frozen} returnFocus={opener} />
     </div>
   )
@@ -322,9 +354,13 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
     cells = (
       <>
         <Metric label="Status" value={<StatusPill status={status} />} detail={statusDetail(slo, status, budget, now)} />
-        <Metric label={sliLabel} value={<Muted>No requests</Muted>} detail={`${latency ? 'Objective' : 'Target'} ${target}`} />
-        <Metric label="Budget left" value={<Muted>Not measured</Muted>} detail={`Over the full ${window}`} />
-        <Metric label="Burn, last 1 h" value={<Muted>No data</Muted>} detail="No requests in the last hour" />
+        <Metric
+          label={sliLabel}
+          value={<Muted>{needsOperation(slo) ? 'Not measured' : 'No requests'}</Muted>}
+          detail={`${latency ? 'Objective' : 'Target'} ${target}`}
+        />
+        <Metric label="Budget left" value={<Muted>Not measured</Muted>} detail={needsOperation(slo) ? 'Needs an operation' : `Over the full ${window}`} />
+        <Metric label="Burn, last 1 h" value={<Muted>No data</Muted>} detail={needsOperation(slo) ? 'Needs an operation' : 'No requests in the last hour'} />
       </>
     )
   } else {

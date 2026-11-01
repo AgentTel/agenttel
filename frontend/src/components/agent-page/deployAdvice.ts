@@ -43,15 +43,17 @@ export function tightest(slos: SloInfo[], service: string) {
 }
 
 /**
- * When the budget runs out, from the API's exhaustion hours, which are null at a burn of 1
- * or under: "won't run out this window", "runs out in about 10 h at this burn", "budget spent".
+ * When the budget runs out, from the API's exhaustion hours, which are null unless a burn row
+ * fires: "won't run out this window", "only runs out if this burn lasts", "runs out in about 10 h
+ * at this burn", "budget spent".
  */
 function runsOut(slo: SloInfo | undefined): string | null {
   if (!slo) return null
   if ((slo.budget_remaining ?? 1) <= 0 || slo.budget_status_reason === 'budget_spent') return 'budget spent'
   if (slo.burn_rate == null) return "isn't burning"
+  // Only while a burn row fires: over 1 without one is a spike, which may not last
   const hours = slo.budget_exhaustion_hours
-  if (hours == null) return "won't run out this window"
+  if (hours == null) return slo.burn_rate > 1 ? 'only runs out if this burn lasts' : "won't run out this window"
   return `runs out in about ${formatHours(hours)} at this burn`
 }
 

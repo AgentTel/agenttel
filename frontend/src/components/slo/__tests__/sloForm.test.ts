@@ -7,6 +7,7 @@ import {
   parseAvailabilityTarget,
   parseObjective,
   parseThreshold,
+  previewSpan,
   previewStatement,
   previewStatementShort,
   thresholdHint,
@@ -97,6 +98,19 @@ describe('hints', () => {
     expect(objectiveHint(rules)).toBe('The share of requests that should be under the threshold. Between 90% and 99.9%.')
     expect(thresholdHint({ ...rules, latency_threshold_min_ms: 0.5 })).toContain('from 0.5.')
     expect(objectiveHint({ ...rules, latency_objective: { min: 0.95, max: 0.99, default: 0.99 } })).toContain('Between 95% and 99%.')
+  })
+})
+
+describe('previewSpan', () => {
+  const NOW = new Date('2026-11-01T12:00:00Z')
+  const inHours = (h: number) => new Date(NOW.getTime() + h * 3_600_000).toISOString()
+
+  it("names a young operation's own hours, not the store's history", () => {
+    const store = new Date(NOW.getTime() - 11 * 86_400_000).toISOString()
+    expect(previewSpan({ covered_from: store, warming_up_until: inHours(15) }, 30, NOW)).toBe('the last 9 h')
+    expect(previewSpan({ covered_from: store, warming_up_until: inHours(23.75) }, 30, NOW)).toBe('less than 1 h')
+    expect(previewSpan({ covered_from: store, warming_up_until: null }, 30, NOW)).toBe('the last 11 days')
+    expect(previewSpan({ covered_from: null }, 30, NOW)).toBe('the last 30 days')
   })
 })
 

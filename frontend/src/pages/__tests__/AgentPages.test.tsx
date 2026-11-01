@@ -488,6 +488,22 @@ describe('Error Budget agent page: the verdict, exactly', () => {
     expect(verdict).not.toHaveTextContent('p99')
   })
 
+  it('says a burn over 1 with no alert firing only runs out if it lasts', async () => {
+    setup({ slos: [slo({ burn_rate: 8, budget_exhaustion_hours: null })] })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    expect(verdict).toHaveTextContent('only runs out if this burn lasts')
+    expect(verdict).not.toHaveTextContent("won't run out this window")
+  })
+
+  it('says why there is no answer when no budget can set a zone yet, with no percentage', async () => {
+    setup({ eb: ebInsights({ service_budgets: [] }) })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    expect(verdict).toHaveTextContent('No budget can set a zone yet: too few bad requests or under 24 h of history.')
+    expect(verdict).not.toHaveTextContent('%')
+  })
+
   it('says a budget burning at 1× or under will not run out, and only a quiet hour is not burning', async () => {
     setup({ slos: [slo({ burn_rate: 0.5, budget_exhaustion_hours: null })] })
     const { unmount } = renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)

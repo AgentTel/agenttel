@@ -107,6 +107,18 @@ describe('SLO list', () => {
     expect(within(lat!).getByText('1.4×')).toBeInTheDocument()
   })
 
+  it('says a whole-service latency SLO needs an operation, under No data', () => {
+    const wide = row({ id: 'wide', operation_name: null, name: 'search latency', slo_type: 'latency', budget_status: 'no_data', budget_remaining: null, unmeasurable_reason: 'needs_operation' })
+    slosResult = { ...slosResult, data: [wide, ...SLOS] }
+    renderList()
+    const rows = bodyRows()
+    const wideRow = rows.find(r => within(r).queryByText('search latency'))!
+    expect(within(wideRow).getByText('needs an operation')).toBeInTheDocument()
+    expect(within(wideRow).queryByText('no requests in the window')).not.toBeInTheDocument()
+    // A row nothing called keeps its own words
+    expect(rows.some(r => within(r).queryByText('no requests in the window'))).toBe(true)
+  })
+
   it('opens an SLO with the keyboard: j moves, Enter opens', async () => {
     renderList()
     const [first] = bodyRows()
