@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import json
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import datetime, timedelta
 from typing import Any
 
 from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS
 from agenttel_server.models.slo import ProposalRisk, SloBudget, SloDefinition, SloProposal, SloType
-from agenttel_server.platform.slo.status import slo_status
+from agenttel_server.platform.slo.status import SEVERITY, STALE_OVER, slo_status
 from agenttel_server.platform.storage.repositories.audit import _json_object, _stored_time
 
 # Allowed sort columns -- used to prevent SQL injection
 _SLO_SORT_COLUMNS = {"id", "name", "service_name", "slo_type", "target", "created_at"}
 # Budget columns live in slo_budgets; sorted via the LEFT JOIN with NULLS LAST.
 _SLO_BUDGET_SORT_COLUMNS = {"burn_rate", "budget_remaining", "budget_minutes_remaining"}
+# The SLO list's default: status severity, then burn rate.
+SORT_BY_STATUS = "status"
 _PROPOSAL_SORT_COLUMNS = {
     "id", "service_name", "slo_type", "proposed_target", "created_at", "status", "decided_at",
 }
@@ -44,9 +47,13 @@ def _budget(row: Any) -> SloBudget:
         status_reason=row["status_reason"],
         status_since=_dt(row["status_since"]),
         firing_alert=json.loads(row["firing_alert"]) if row["firing_alert"] else None,
+        burn_windows=json.loads(row["burn_windows"]) if row["burn_windows"] else None,
         sli=row["sli"],
         p99_ms=row["p99_ms"],
         exhaustion_hours=row["exhaustion_hours"],
+        p99_at=_dt(row["p99_at"]),
+        low_traffic=bool(row["low_traffic"]),
+        stale_since=_dt(row["stale_since"]),
     )
 
 
@@ -233,6 +240,7 @@ class SloRepository:
               COUNT(*) FILTER (WHERE b.status = 'at_risk') AS at_risk,
               COUNT(*) FILTER (WHERE b.status = 'breached') AS breached,
               COUNT(*) FILTER (WHERE b.status = 'warming_up') AS warming_up,
+              COUNT(*) FILTER (WHERE b.status = 'stale') AS stale,
               COUNT(*) FILTER (WHERE b.slo_id IS NULL OR b.status = 'no_data') AS no_data
             FROM slos s
             LEFT JOIN slo_budgets b ON b.slo_id = s.id
@@ -240,7 +248,7 @@ class SloRepository:
         """
         async with db.execute(sql, params) as cur:
             row = await cur.fetchone()
-        keys = ("burning", "healthy", "at_risk", "breached", "warming_up", "no_data")
+        keys = ("burning", "healthy", "at_risk", "breached", "warming_up", "stale", "no_data")
         return {key: int((row[key] if row else 0) or 0) for key in keys}
 
     async def list_slos_with_budgets(
@@ -281,7 +289,16 @@ class SloRepository:
         where_clause = "WHERE " + " AND ".join(where_parts)
 
         direction = "ASC" if sort_order.lower() == "asc" else "DESC"
-        if sort_by and sort_by in _SLO_BUDGET_SORT_COLUMNS:
+        if sort_by == SORT_BY_STATUS:
+            # Worst status first, then the hottest: a breached SLO in a quiet hour has no
+            # burn rate, and stays above every healthy one.
+            ranks = " ".join(f"WHEN '{status}' THEN {rank}" for rank, status in enumerate(SEVERITY))
+            order = (
+                f"ORDER BY CASE WHEN b.slo_id IS NULL OR NOT b.has_data THEN {len(SEVERITY)} "
+                f"ELSE CASE b.status {ranks} ELSE {len(SEVERITY)} END END, "
+                "CASE WHEN b.has_data THEN b.burn_rate END DESC NULLS LAST, s.created_at DESC"
+            )
+        elif sort_by and sort_by in _SLO_BUDGET_SORT_COLUMNS:
             order = (
                 f"ORDER BY CASE WHEN b.has_data THEN b.{sort_by} END {direction} NULLS LAST, "
                 "s.created_at DESC"
@@ -305,6 +322,7 @@ class SloRepository:
                    CASE WHEN b.slo_id IS NULL THEN 'no_data' ELSE b.status END AS budget_status,
                    CASE WHEN b.slo_id IS NULL THEN 'no_requests' ELSE b.status_reason END AS budget_status_reason,
                    b.status_since AS budget_status_since,
+                   b.stale_since AS budget_stale_since,
                    CASE WHEN b.has_data THEN b.sli END AS budget_sli,
                    CASE WHEN b.has_data THEN b.exhaustion_hours END AS budget_exhaustion_hours
             FROM slos s
@@ -341,6 +359,7 @@ class SloRepository:
                 "budget_status": r["budget_status"],
                 "budget_status_reason": r["budget_status_reason"],
                 "budget_status_since": r["budget_status_since"],
+                "budget_stale_since": r["budget_stale_since"],
                 "budget_sli": r["budget_sli"],
                 "budget_exhaustion_hours": r["budget_exhaustion_hours"],
             }
@@ -379,8 +398,8 @@ class SloRepository:
             """INSERT INTO slo_budgets
                  (slo_id, budget_remaining, burn_rate, budget_minutes_remaining, computed_at, has_data,
                   covered_from, warming_up, warming_up_until, status, status_reason, status_since,
-                  firing_alert, sli, p99_ms, exhaustion_hours)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  firing_alert, burn_windows, sli, p99_ms, exhaustion_hours, p99_at, low_traffic, stale_since)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(slo_id) DO UPDATE SET
                  budget_remaining=excluded.budget_remaining,
                  burn_rate=excluded.burn_rate,
@@ -397,9 +416,13 @@ class SloRepository:
                  status=excluded.status,
                  status_reason=excluded.status_reason,
                  firing_alert=excluded.firing_alert,
+                 burn_windows=excluded.burn_windows,
                  sli=excluded.sli,
                  p99_ms=excluded.p99_ms,
-                 exhaustion_hours=excluded.exhaustion_hours""",
+                 exhaustion_hours=excluded.exhaustion_hours,
+                 p99_at=excluded.p99_at,
+                 low_traffic=excluded.low_traffic,
+                 stale_since=excluded.stale_since""",
             (
                 budget.slo_id,
                 budget.budget_remaining,
@@ -414,10 +437,35 @@ class SloRepository:
                 budget.status_reason,
                 (budget.status_since or budget.computed_at).isoformat(),
                 json.dumps(budget.firing_alert) if budget.firing_alert else None,
+                json.dumps([w.model_dump() for w in budget.burn_windows]) if budget.burn_windows else None,
                 budget.sli,
                 budget.p99_ms,
                 budget.exhaustion_hours,
+                budget.p99_at.isoformat() if budget.p99_at else None,
+                budget.low_traffic,
+                budget.stale_since.isoformat() if budget.stale_since else None,
             ),
+        )
+        await db.commit()
+
+    async def mark_slo_budgets_stale(
+        self, db: Any, tenant_id: str, slo_ids: Sequence[str], at: datetime,
+    ) -> None:
+        """See ``Storage.mark_slo_budgets_stale``. The figures and computed_at stay as they were."""
+        if not slo_ids:
+            return
+        over = ", ".join(f"'{status}'" for status in STALE_OVER)
+        marks = ", ".join("?" for _ in slo_ids)
+        when = at.isoformat()
+        await db.execute(
+            f"""UPDATE slo_budgets SET
+                 stale_since = COALESCE(stale_since, ?),
+                 status_since = CASE WHEN status IN ({over}) THEN ? ELSE status_since END,
+                 status_reason = CASE WHEN status IN ({over}) THEN 'not_measured' ELSE status_reason END,
+                 status = CASE WHEN status IN ({over}) THEN 'stale' ELSE status END
+               WHERE slo_id IN ({marks})
+                 AND slo_id IN (SELECT id FROM slos WHERE tenant_id = ?)""",
+            (when, when, *slo_ids, tenant_id),
         )
         await db.commit()
 

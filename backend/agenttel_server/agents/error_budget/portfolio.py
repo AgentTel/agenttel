@@ -4,6 +4,8 @@ suggests budget reallocation strategies."""
 
 from __future__ import annotations
 
+from agenttel_server.platform.slo.windows import burn_or_none
+
 # ---------------------------------------------------------------------------
 # Zone/tier weights and thresholds
 # ---------------------------------------------------------------------------
@@ -38,7 +40,7 @@ def compute_portfolio_view(
             service: str
             tier: str ("critical", "standard", "background")
             budget_remaining: float (0.0-1.0)
-            burn_rate: float
+            burn_rate: float | None (None without requests in the last hour)
             zone: str ("green", "yellow", "orange", "red")
             slo_count: int
 
@@ -112,7 +114,7 @@ def compute_portfolio_view(
             "service": str(s.get("service", "")),
             "tier": str(s.get("tier", "standard")),
             "budget_remaining": float(s.get("budget_remaining", 1.0)),
-            "burn_rate": float(s.get("burn_rate", 0.0)),
+            "burn_rate": burn_or_none(s.get("burn_rate")),
             "zone": str(s.get("zone", "green")),
         }
         for s in sorted_services[:3]
@@ -316,8 +318,8 @@ def suggest_budget_reallocation(
 
     for sb in service_budgets:
         zone = str(sb.get("zone", "green"))
-        burn_rate = float(sb.get("burn_rate", 0.0))
-        if zone == "green" and burn_rate < 0.5:
+        burn_rate = burn_or_none(sb.get("burn_rate"))
+        if zone == "green" and burn_rate is not None and burn_rate < 0.5:
             donors.append(sb)
         elif zone in ("red", "orange"):
             recipients.append(sb)

@@ -37,7 +37,7 @@ from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal, Sl
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.health import HealthScore, health_scorer
-from agenttel_server.platform.slo.measure import WARMUP
+from agenttel_server.platform.slo.measure import WARMUP, warm_up_start
 from agenttel_server.platform.slo.reads import sli_window, slo_series
 from agenttel_server.platform.slo.status import (
     latency_slice_status,
@@ -47,6 +47,7 @@ from agenttel_server.platform.slo.status import (
 )
 from agenttel_server.platform.slo.windows import error_ratio
 from agenttel_server.platform.storage import storage
+from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.base import (
     TelemetryQueryLimitError,
     TelemetryRequestError,
@@ -274,11 +275,11 @@ async def summarize_services(
 # --- status history ----------------------------------------------------------------------------
 
 
-def _history_start(service: Service, budget: SloBudget | None) -> datetime | None:
+def _history_start(service: Service) -> datetime | None:
     """When an SLO's history begins: the later of the service's first sighting and the
-    store's coverage (as measure.py has it), or None when neither is known."""
-    starts = [to_utc(t) for t in (service.first_seen, budget.covered_from if budget else None) if t is not None]
-    return max(starts) if starts else None
+    store's start (as measure.py has it), or None when neither is known. Never retention,
+    which would keep a long-lived service warming up forever."""
+    return warm_up_start(service.first_seen, getattr(telemetry_store, "started_at", None))
 
 
 def slo_slice_status(
@@ -303,8 +304,9 @@ def _summary(segments: Sequence[StatusSlice], seconds: float) -> dict[str, float
     spent = dict.fromkeys(SERVICE_STATUSES, 0.0)
     for seg in segments:
         spent[seg.status] += (seg.end - seg.start).total_seconds()
+    # A slice of history has a burn or it doesn't: "stale" is only ever now.
     return {f"{status}_pct": round(100.0 * spent[status] / seconds, 1) if seconds > 0 else 0.0
-            for status in SERVICE_STATUSES}
+            for status in SERVICE_STATUSES if status != "stale"}
 
 
 async def status_history(service: Service, time_range: TimeRange, slices: int) -> ServiceStatusHistory:
@@ -328,9 +330,8 @@ async def status_history(service: Service, time_range: TimeRange, slices: int) -
     slos = await storage.list_slos(service.name)
     if slos:
         series = await slo_series(get_tenant_id(), slos, start, end, step)
-        budgets = await storage.get_all_slo_budgets()
     else:
-        series, budgets = {}, {}
+        series = {}
     any_series = next(iter(series.values()), None)
     if any_series is not None:
         bucket_starts = [b.start for b in any_series.buckets]
@@ -341,7 +342,7 @@ async def status_history(service: Service, time_range: TimeRange, slices: int) -
 
     warm_until: dict[str, datetime | None] = {}
     for slo in slos:
-        begin = _history_start(service, budgets.get(slo.id))
+        begin = _history_start(service)
         warm_until[slo.id] = begin + WARMUP if begin is not None else None
     buckets = {slo_id: {b.start: b for b in found.buckets} for slo_id, found in series.items()}
     segments: list[StatusSlice] = []

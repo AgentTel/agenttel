@@ -81,7 +81,7 @@ export function serviceVerdict(
   }
   if (!slos) {
     const counts = service.slo_counts ?? {}
-    const parts = (['breached', 'at_risk', 'warming_up', 'healthy', 'no_data'] as const)
+    const parts = (['breached', 'at_risk', 'stale', 'warming_up', 'healthy', 'no_data'] as const)
       .filter(k => counts[k])
       .map(k => `${counts[k]} ${STATUS_LABEL[k].toLowerCase()}`)
     return `Its ${count === 1 ? 'SLO' : `${count} SLOs`}: ${parts.join(' · ')}. Over ${window} ${traffic}.`
@@ -100,6 +100,8 @@ export function serviceVerdict(
       const runsOut = worst.budget_exhaustion_hours != null ? `, and at this rate it runs out in ${formatHours(worst.budget_exhaustion_hours)}` : ''
       return `${title} is at risk: ${formatBudgetLeft(worst.budget_remaining)} of its budget is left${runsOut}.`
     }
+    case 'stale':
+      return `${title} couldn't be measured lately, so its figures are older ones and may not hold now. Over ${window} ${traffic}.`
     case 'warming_up':
       return `${service.name}'s SLOs are warming up: they are measured, but raise no warnings until they have 24 hours of history. Over ${window} ${traffic}.`
     case 'healthy':
