@@ -101,7 +101,7 @@ def _record_view(record: NotificationRecord, user: UserResponse) -> dict:
 
 
 def channel_config_error(exc: ChannelConfigError) -> JSONResponse:
-    """The 422 for a channel config that can't be saved, on both channel APIs.
+    """The 422 for a channel config that can't be saved.
 
     ``error.code`` is ``masked_secret``, ``destination_changed``,
     ``destination_not_allowed``, ``invalid_headers`` or ``invalid_config``;
@@ -117,7 +117,7 @@ def channel_config_error(exc: ChannelConfigError) -> JSONResponse:
 
 
 def new_channel_config(config: dict, channel_type: str) -> dict:
-    """A new channel's config to save, on both channel APIs: readable, no mask, and a destination this install sends to."""
+    """A new channel's config to save: readable, no mask, and a destination this install sends to."""
     check_config_size({"channel_type": channel_type})  # the type is stored and answered with, as the config is
     if NUL in channel_type:
         raise ChannelConfigError("channel_type", "channel_type can't hold a NUL character")
@@ -126,9 +126,9 @@ def new_channel_config(config: dict, channel_type: str) -> dict:
     return saved
 
 
-def edited_channel_config(stored: dict, update: dict, *, partial: bool, channel_type: str | None) -> dict:
-    """The config to save for an edit, on both channel APIs: ``apply_config_edit``, and a destination this install sends to."""
-    saved = apply_config_edit(stored, update, partial=partial, channel_type=channel_type)
+def edited_channel_config(stored: dict, update: dict, *, channel_type: str | None) -> dict:
+    """The config to save for an edit: ``apply_config_edit``, and a destination this install sends to."""
+    saved = apply_config_edit(stored, update, partial=True, channel_type=channel_type)
     check_destinations(saved, channel_type)
     return saved
 
@@ -145,7 +145,7 @@ async def audit_channel_action(
     changed: list[str] | None = None,
     status: str = "executed",
 ) -> None:
-    """Record a person's change to a channel, on both channel APIs. Which keys changed, never a value."""
+    """Record a person's change to a channel. Which keys changed, never a value."""
     kind = channel_type if channel_type in _SHOWN_CHANNEL_TYPES else "other"
     description = f"{ACTION_LABELS[action_type]} ({kind})"
     input_data: dict[str, object] = {"channel_id": channel_id, "channel_type": kind}
@@ -276,7 +276,7 @@ async def update_channel(
     if body.config is not None:
         try:
             changes["config"] = edited_channel_config(
-                channel.config, body.config, partial=True, channel_type=channel.channel_type,
+                channel.config, body.config, channel_type=channel.channel_type,
             )
         except ChannelConfigError as exc:
             return channel_config_error(exc)

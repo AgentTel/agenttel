@@ -426,16 +426,6 @@ class NotificationService:
         )
         return ChannelTestResult(delivered=outcome.delivered, message=describe_test(channel, outcome))
 
-    async def refusal(self, channel: NotificationChannel) -> str | None:
-        """What would stop a delivery through this channel before anything is sent, in plain words, or None. Sends nothing."""
-        if channel.channel_type == "in_app":
-            return None
-        dispatcher = self._dispatchers.get(channel.channel_type)
-        if dispatcher is None:
-            return f"AgentTel can't send to {channel.channel_type} channels"
-        outcome = await dispatcher.refusal(channel)
-        return None if outcome is None else describe_test(channel, outcome)
-
     async def _dispatch_until(
         self,
         ends_at: float | None,
