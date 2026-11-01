@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AccessError, FieldError, api, type LLMConfig, type LlmStatus, type LlmTestResult } from '@/api/client'
 import { useLLMStatus } from '@/contexts/LLMStatusContext'
 import { useMe } from '@/hooks/useMe'
-import { formatChartTime, formatWhen } from '@/lib/format'
+import { asSentence, formatChartTime, formatWhen } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Button, Card, EmptyState, Switch, toastDone, toastFailed, toastRefused, useWriteAccess, type ReadOnlyReason } from '@/ui'
 import {
@@ -57,10 +57,6 @@ export function LlmSection() {
       )}
     </div>
   )
-}
-
-function sentence(text: string): string {
-  return /[.!?:]$/.test(text) ? text : `${text}.`
 }
 
 function LlmCard({ config }: { config: LLMConfig }) {
@@ -341,7 +337,7 @@ function StatusRow({ config, refuse, testing, onTest }: {
       title: 'LLM reasoning paused',
       body: (
         <>
-          {sentence(status?.message || config.llm_disabled_reason || 'The provider stopped answering')}{' '}
+          {asSentence(status?.message || config.llm_disabled_reason || 'The provider stopped answering')}{' '}
           {status?.first_failed_at && `Paused since ${formatWhen(status.first_failed_at)}. `}
           Agents are on rules meanwhile{nextTry(status) ? `, and try again at ${nextTry(status)}.` : ', and try again on their next cycle.'}
         </>
