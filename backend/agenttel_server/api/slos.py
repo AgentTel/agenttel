@@ -133,6 +133,7 @@ async def _first_budget(slo: SloDefinition) -> None:
 # older POST .../reject with this reason); "Never" (POST .../dismiss, or reject
 # with any other reason) is final: the agent never proposes that SLO again.
 MAX_WINDOW_DAYS = 3650
+DEFAULT_WINDOW_DAYS = 30
 SNOOZE_REASON = "snoozed_7d"
 SNOOZE_DAYS = 7
 SNOOZE_FOR = timedelta(days=SNOOZE_DAYS)
@@ -306,6 +307,8 @@ class SloPreviewRequest(CreateSloRequest):
 
     name: _SloName = "preview"
     slo_id: str | None = None
+    # Left out: the saved SLO's window, or 30 days for a new one.
+    window_days: int | None = Field(None, ge=1, le=MAX_WINDOW_DAYS)
 
 
 @router.post(
@@ -346,7 +349,7 @@ def _new_definition(body: CreateSloRequest, *, slo_id: str, created_by: str = "m
         operation_name=body.operation_name or None,
         slo_type=body.slo_type,
         target=body.target,
-        window_days=body.window_days,
+        window_days=body.window_days if body.window_days is not None else DEFAULT_WINDOW_DAYS,
         created_by=created_by,
     ), objective=body.objective)
 
@@ -361,8 +364,12 @@ async def _edited_definition(body: SloPreviewRequest) -> SloDefinition:
         != (body.service_name, body.operation_name or None, body.slo_type)
     ):
         raise HTTPException(status_code=422, detail=f"That service, operation and type aren't those of SLO {body.slo_id}")
-    _check_definition(saved.slo_type, body.target, body.objective, window_days=body.window_days)
-    return with_definition(saved, body.target, body.objective).model_copy(update={"window_days": body.window_days})
+    _check_definition(
+        saved.slo_type, body.target, body.objective, window_days=body.window_days,
+        new=True, operation_name=saved.operation_name,
+    )
+    edited = with_definition(saved, body.target, body.objective)
+    return edited if body.window_days is None else edited.model_copy(update={"window_days": body.window_days})
 
 
 def _preview_of(slo: SloDefinition, status: SloStatus) -> SloPreview:
@@ -377,6 +384,7 @@ def _preview_of(slo: SloDefinition, status: SloStatus) -> SloPreview:
         status=budget.status,
         status_reason=budget.status_reason,
         warming_up=budget.warming_up,
+        warming_up_until=budget.warming_up_until,
         low_traffic=budget.low_traffic,
         sli=budget.sli,
         bad=budget.bad,
@@ -396,7 +404,8 @@ def _preview_of(slo: SloDefinition, status: SloStatus) -> SloPreview:
     description="What this definition would measure now: its budget, status and the burn-table rows "
     "that would fire, on the same rules and reads as a saved SLO. It saves nothing and asks for no "
     "approval. The body is POST /api/slos's, without `name`, and takes the same ranges (else 422). "
-    "With `slo_id` it's an edit of that saved SLO, so its correction windows count, and a service, "
+    "With `slo_id` it's an edit of that saved SLO, so its correction windows count and `window_days` "
+    "left out keeps its own window (30 days for a new one), and a service, "
     "operation or type that isn't that SLO's is a 422 (an unknown id, 404). `budget_remaining` is "
     "null when `has_data` is false: no requests in the window, no budget, never a full one. 503 when "
     "the telemetry store can't answer, 422 when it refuses the read as too costly.",
@@ -1003,7 +1012,10 @@ async def patch_slo_target(
     if slo is None:
         raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
 
-    _check_definition(slo.slo_type, body.target, body.objective, window_days=body.window_days)
+    _check_definition(
+        slo.slo_type, body.target, body.objective, window_days=body.window_days,
+        new=True, operation_name=slo.operation_name,
+    )
 
     # A saved row can hold a target JSON and agent memory can't: this PATCH may be its repair.
     previous_target = _finite(slo.target)
@@ -1029,14 +1041,12 @@ async def patch_slo_target(
     objective_changed = body.objective is not None and body.objective != previous_objective
     if objective_changed:
         edit.update(previous_objective=previous_objective, new_objective=body.objective)
+    edit.update(previous_statement=previous_statement, new_statement=slo.statement)
     await audit_logger.log_action(
         agent_id="user",
         action_type="slo_target_edited",
         description=(
             f"SLO {slo.name} changed from {previous_statement} to {slo.statement}: {body.reason}"
-            if objective_changed else
-            f"SLO {slo.name} target changed from "
-            f"{previous_target if previous_target is not None else 'an unreadable value'} to {body.target}: {body.reason}"
         ),
         input_data=edit,
         status="executed",

@@ -387,6 +387,7 @@ class SloRepository:
             "threshold_ms": slo.threshold_ms,
             "statement": slo.statement,
             "statement_short": slo.statement_short,
+            "unmeasurable_reason": slo.unmeasurable_reason,
             "bad_noun": slo.bad_noun,
         }
 

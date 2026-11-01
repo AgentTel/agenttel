@@ -1417,6 +1417,12 @@ class SloAgent(BaseAgent):
                             "burn_rate": b.burn_rate,
                             "budget_minutes_remaining": b.budget_minutes_remaining,
                             "has_data": b.has_data,
+                            "statement": slo.statement,
+                            "window_days": slo.window_days,
+                            "exhaustion_hours": b.exhaustion_hours,
+                            "firing_alert": b.firing_alert,
+                            "low_traffic": b.low_traffic,
+                            "warming_up": b.warming_up,
                         })
                 return {"status": "ok", "service": service, "budgets": budgets}
 

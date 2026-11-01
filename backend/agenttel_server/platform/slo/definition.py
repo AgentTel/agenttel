@@ -40,6 +40,8 @@ def sli_counts(slo: SloDefinition, bucket: SliBucket) -> Counts:
     if slo.slo_type == SloType.AVAILABILITY:
         return Counts(bucket.total, bucket.errors)
     if slo.slo_type == SloType.LATENCY:
+        if slo.unmeasurable_reason:
+            return Counts(0.0, 0.0)
         if bucket.latency is None and bucket.total > 0:
             raise RuntimeError(f"SLO {slo.id} is a latency SLO, read without with_latency")
         if not math.isfinite(slo.target) or slo.target <= 0:
@@ -79,8 +81,8 @@ def check_definition(
 ) -> None:
     """Raises ``SloDefinitionError`` unless this is a definition an SLO can be given. None for
     ``objective`` or ``window_days`` means it isn't being set. ``new`` is for an SLO being
-    created, which a latency SLO has to do on an operation (``operation_name``): rollups sum
-    every span kind, so a service-wide share of slow requests would be wrong.
+    created or edited, which a latency SLO has to be on an operation (``operation_name``): rollups
+    sum every span kind, so a service-wide share of slow requests would be wrong.
     """
     if not math.isfinite(target):
         raise SloDefinitionError("The target must be a finite number")
@@ -105,7 +107,7 @@ def check_definition(
                 f"A latency objective is a fraction from {allowed['min']} to {allowed['max']}, such as 0.99",
             )
         if new and not (operation_name or "").strip():
-            raise SloDefinitionError("A new latency SLO needs an operation: a service-wide one can't be measured right")
+            raise SloDefinitionError("A latency SLO needs an operation: a service-wide one can't be measured right")
         return
     raise SloDefinitionError(f"Unknown SLO type: {slo_type}")
 

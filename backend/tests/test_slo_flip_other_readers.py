@@ -13,16 +13,27 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from agenttel_server.agents.coordinator import AgentMessage
+from agenttel_server.agents.coordinator import AgentMessage, coordinator
 from agenttel_server.agents.error_budget import ErrorBudgetAgent
+from agenttel_server.agents.error_budget.forecasting import (
+    forecast_exhaustion,
+    forecast_exhaustion_with_confidence,
+)
 from agenttel_server.agents.error_budget.service_budgets import summarize
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.agents.slo.agent import SloAgent
 from agenttel_server.agents.slo.reports import generate_compliance_report
+from agenttel_server.agents.slo.tools import ForecastBreachInput, _tool_forecast_slo_breach
 from agenttel_server.data.storage import storage
 from agenttel_server.models.audit import AuditQuery
+from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.service import Operation, Service
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal, SloType
+from agenttel_server.platform.audit_labels import action_label_for
+from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.slo.measure import measure_slos
+from agenttel_server.platform.slo.status import slice_status
+from agenttel_server.platform.slo.windows import Counts
 from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, floor_to
 from tests.sli_traffic import OPERATION, SERVICE, write_traffic
 
@@ -129,16 +140,72 @@ async def test_the_forecasts_pair_the_tightest_slos_budget_with_its_own_burn_and
     summary = {
         "service": SERVICE, "slo_count": 2, "avg_budget_remaining": 0.65, "min_budget_remaining": sb.min_budget_remaining,
         "avg_burn_rate": 4.9, "max_burn_rate": sb.max_burn_rate,
-        "tightest_burn_rate": sb.tightest_burn_rate, "tightest_window_days": sb.window_days,
+        "forecast_slo_name": sb.forecast_slo_name, "forecast_remaining": sb.forecast_remaining,
+        "forecast_burn_rate": sb.forecast_burn_rate, "forecast_window_days": sb.forecast_window_days,
+        "forecast_firing": sb.forecast_firing,
         "zone": "yellow", "slos": [],
     }
 
     analysis = agent._heuristic_analysis([summary], [])
     assessment = analysis["service_assessments"][0]
 
-    # The mixed pair would be 0.4 x 720 / 8.3 = 34.7 h, and read 1.4 d in the sentence.
-    assert "CRITICAL" in assessment["deployment_recommendation"]
-    assert "44" in assessment["deployment_recommendation"] or "1.9 days" in assessment["deployment_recommendation"]
+    # No burn row firing anywhere: neither the 1.5 nor the 8.3 is a projection.
+    assert "CRITICAL" not in assessment["deployment_recommendation"]
+    assert "isn't running out" in assessment["reasoning"]
+
+
+async def test_the_forecast_reports_the_soonest_across_slos_and_names_it():
+    """Availability 40% left, not burning; latency 98% left and a row firing at 100x."""
+    tight = SloDefinition(id="tight", name="checkout availability", service_name=SERVICE, slo_type=SloType.AVAILABILITY, target=0.999)
+    fast = SloDefinition(id="fast", name="checkout latency", service_name=SERVICE, operation_name=OPERATION, slo_type=SloType.LATENCY, target=300.0)
+    budgets = {
+        "tight": SloBudget(slo_id="tight", budget_remaining=0.4, burn_rate=0.0),
+        "fast": SloBudget(slo_id="fast", budget_remaining=0.98, burn_rate=100.0, firing_alert={"severity": "critical", "long_burn_rate": 100.0}),
+    }
+    sb = summarize([tight, fast], budgets)[SERVICE]
+    assert sb.tightest_slo_id == "tight"  # it still sets the zone
+    assert (sb.forecast_slo_id, sb.forecast_burn_rate, sb.forecast_firing) == ("fast", 100.0, True)
+
+    forecast = forecast_exhaustion_with_confidence(
+        sb.forecast_remaining, sb.forecast_burn_rate, sb.forecast_window_days, sustained=sb.forecast_firing,
+        slo_name=sb.forecast_slo_name,
+    )
+    assert forecast["hours_to_exhaustion"] == pytest.approx(7.06, abs=0.01)
+    assert forecast["summary"].startswith("checkout latency: Runs out in")
+    assert forecast["is_critical"] is True
+
+
+@pytest.mark.parametrize("burn", [None, 0.0, 0.5, 1.0, 3.0])
+def test_a_spent_budget_reads_the_same_at_any_burn(burn):
+    forecast = forecast_exhaustion(0.0, burn, 30, sustained=False)
+    assert (forecast["hours_until_exhaustion"], forecast["is_critical"], forecast["summary"]) == (
+        0.0, True, "Budget is already exhausted",
+    )
+
+
+def test_an_hour_just_over_1_on_a_nearly_empty_budget_isnt_critical():
+    """The false "Budget exhausts in 1.9 days": 6.4% left, last hour at 1.03, no row firing."""
+    forecast = forecast_exhaustion(0.0644, 1.0337, 30, sustained=False)
+    assert forecast["is_critical"] is False and forecast["exhaustion_date"] is None
+    assert "isn't running out" in forecast["summary"]
+    # The same numbers with a row firing do project.
+    assert forecast_exhaustion(0.0644, 1.0337, 30)["is_critical"] is True
+
+
+def test_a_90_percent_objective_can_read_breached():
+    """A full outage burns at 10x at 90%: it has to be able to get past the cut-off."""
+    assert slice_status(Counts(1000.0, 999.0), 0.90) == "breached"
+    assert slice_status(Counts(1000.0, 400.0), 0.90) == "at_risk"
+    assert slice_status(Counts(1000.0, 999.0), 0.93) == "breached"
+    # At 95% and up the cut-off is the 10x it always was.
+    assert slice_status(Counts(1000.0, 500.0), 0.95) == "at_risk"
+    assert slice_status(Counts(1000.0, 501.0), 0.95) == "breached"
+    assert slice_status(Counts(10_000.0, 101.0), 0.999) == "breached"
+
+
+def test_a_slice_of_too_few_requests_cant_read_breached():
+    assert slice_status(Counts(2.0, 2.0), 0.99) == "at_risk"  # burn 100, as the status now reads it
+    assert slice_status(Counts(5.0, 5.0), 0.99) == "breached"
 
 
 async def test_a_tightest_slo_settling_under_1x_isnt_critical_whatever_the_other_burns(memory_telemetry_store):
@@ -147,8 +214,7 @@ async def test_a_tightest_slo_settling_under_1x_isnt_critical_whatever_the_other
     sb = summarize(slos, budgets)[SERVICE]
     summary = {
         "service": SERVICE, "slo_count": 2, "avg_budget_remaining": 0.65, "min_budget_remaining": sb.min_budget_remaining,
-        "avg_burn_rate": 4.4, "max_burn_rate": sb.max_burn_rate,
-        "tightest_burn_rate": sb.tightest_burn_rate, "tightest_window_days": sb.window_days,
+        "avg_burn_rate": 4.4, "max_burn_rate": sb.max_burn_rate, "forecast_firing": False,
         "zone": "yellow", "slos": [],
     }
     assessment = agent._heuristic_analysis([summary], [])["service_assessments"][0]
@@ -195,7 +261,7 @@ async def test_a_target_only_edit_keeps_the_old_note_and_says_nothing_of_objecti
     page = await storage.query_audit_entries(AuditQuery(action_types=("slo_target_edited",)), limit=5)
     [entry] = [e for e in page.entries if e.input_data.get("slo_id") == slo.id]
     assert "previous_objective" not in entry.input_data
-    assert "target changed from 300.0 to 400.0" in entry.description
+    assert "changed from 99% of requests under 300 ms to 99% of requests under 400 ms" in entry.description
 
 
 @pytest.mark.parametrize("fields", [{"objective": 0.8}, {"objective": 0.9995}, {"objective": 2.0}])
@@ -240,7 +306,27 @@ async def test_the_deploy_check_reads_only_budgets_that_can_set_a_zone(memory_te
     answer = await agent._handle_can_deploy(message)
 
     assert answer["can_deploy"] is True  # two slow requests of 150 aren't a reason to stop deploys
-    assert answer["zone"] == "green"
+    # And never a made-up "healthy at 100%": there's no budget to go on, so it says that.
+    assert answer["zone"] is None and answer["budget_remaining"] is None
+    assert "No budget can set a zone" in answer["reason"]
+
+
+async def test_budget_status_and_report_show_a_thin_budget_without_a_zone(memory_telemetry_store):
+    await _seed()
+    quiet = await _slo()
+    await storage.save_slo_budget(SloBudget(slo_id=quiet.id, budget_remaining=0.0, burn_rate=None, low_traffic=True))
+    agent = ErrorBudgetAgent()
+
+    status = await agent._handle_budget_status(AgentMessage(
+        from_agent="ci", to_agent=agent.id, query="budget_status", params={"service": SERVICE},
+    ))
+    assert status["overall_zone"] is None
+    [row] = status["budgets"]
+    assert (row["zone"], row["budget_remaining"], row["low_traffic"]) == (None, 0.0, True)
+
+    report = await agent._handle_budget_report()
+    [service] = [s for s in report["services"] if s["service"] == SERVICE]
+    assert (service["zone"], service["min_budget_remaining"]) == (None, None)
 
 
 async def test_the_insights_proposals_carry_the_share(client, memory_telemetry_store):
@@ -254,3 +340,70 @@ async def test_the_insights_proposals_carry_the_share(client, memory_telemetry_s
     assert (row["observed_share"], row["observed_share_days"]) == (0.993, 14)
     assert row["statement_short"] == "99% under 8 ms"
     assert isinstance(row["observed_share_from"], str)
+
+
+async def test_a_saved_service_wide_latency_slo_reads_as_not_measurable(client, memory_telemetry_store):
+    """Rollups sum every span kind, so its share is of spans, not requests, wrong in both directions."""
+    await _seed()
+    slo = SloDefinition(id=str(uuid.uuid4()), name="whole", service_name=SERVICE, slo_type=SloType.LATENCY, target=300.0)
+    await storage.save_slo(slo)
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=200, latency_ms=900.0, at=_now() - timedelta(minutes=5))
+
+    status = (await measure_slos(get_tenant_id(), [slo]))[slo.id]
+
+    budget = status.budget
+    assert (budget.has_data, budget.drives_zones, budget.status, budget.status_reason) == (False, False, "no_data", "needs_operation")
+    assert status.alerts == [] and budget.bad is None
+    await storage.save_slo_budget(budget)
+    [row] = [r for r in (await client.get("/api/slos")).json()["data"] if r["id"] == slo.id]
+    assert (row["unmeasurable_reason"], row["budget_status_reason"], row["budget_remaining"]) == ("needs_operation", "needs_operation", None)
+    assert (await client.get(f"/api/slos/{slo.id}/budget")).json()["data"]["slo"]["unmeasurable_reason"] == "needs_operation"
+
+
+async def test_the_breach_tool_uses_the_budgets_own_figure_on_its_own_window(memory_telemetry_store, monkeypatch):
+    """A 7-day SLO at 50x on half its budget: 1.7 h, where 720 h would say 7.2 h."""
+    await _seed()
+    slo = await _slo(window_days=7)
+    await storage.save_slo_budget(SloBudget(
+        slo_id=slo.id, budget_remaining=0.5, burn_rate=50.0, exhaustion_hours=1.7,
+        firing_alert={"severity": "critical", "long_burn_rate": 50.0},
+    ))
+    agent = SloAgent()
+    answer = await agent.handle_message(AgentMessage(from_agent="t", to_agent=agent.id, query="budget_status", params={"service": SERVICE}))
+    [row] = answer["budgets"]
+    assert (row["window_days"], row["exhaustion_hours"]) == (7, 1.7)
+
+    async def ask(message: AgentMessage) -> dict:
+        return answer
+
+    monkeypatch.setattr(coordinator, "send", ask)
+    output = await _tool_forecast_slo_breach(ForecastBreachInput(service=SERVICE), ToolCallContext(tenant_id="ignored", caller_agent_id="slo-agent"))
+    [forecast] = output.forecasts
+    assert (forecast.hours_to_breach, forecast.risk_level) == (1.7, "critical")
+
+
+def test_a_row_is_what_makes_a_burn_critical():
+    from agenttel_server.agents.slo.tools import SLOBudgetItem, SLOBudgetStatusOutput
+
+    quiet = SLOBudgetStatusOutput(service="s", budgets=[SLOBudgetItem(slo_name="q", burn_rate=11.1, budget_remaining=0.99)]).to_synthesis()
+    assert (quiet.severity, quiet.root_cause) == ("medium", None)  # one slow request in nine
+    firing = SLOBudgetStatusOutput(service="s", budgets=[SLOBudgetItem(
+        slo_name="q", burn_rate=11.1, budget_remaining=0.5, firing_alert={"severity": "critical"},
+    )]).to_synthesis()
+    assert firing.severity == "critical" and firing.root_cause
+
+
+def test_a_row_waiting_on_a_person_reads_asked():
+    assert action_label_for("enforce_deployment_freeze", "pending") == "Asked to record a freeze"
+    assert action_label_for("enforce_deployment_freeze", "executed") == "Recorded a freeze"
+
+
+async def test_the_compliance_report_doesnt_count_warming_up_as_failing_or_a_risk(memory_telemetry_store):
+    from agenttel_server.agents.memory import memory_for
+
+    report = await generate_compliance_report(await memory_for("slo-agent"), [
+        {"slo_id": "w", "service": "s", "budget_remaining": 0.0, "burn_rate": 5.0, "warming_up": True},
+        {"slo_id": "m", "service": "s", "budget_remaining": 0.5, "burn_rate": 0.5},
+    ])
+    assert (report["total_slos"], report["compliance_pct"]) == (1, 100.0)
+    assert [risk["slo_id"] for risk in report["top_risks"]] == ["m"]

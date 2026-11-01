@@ -91,7 +91,7 @@ async def generate_compliance_report(
 
     # Top 5 risks: sorted by budget_remaining ascending
     top_risks = sorted(
-        with_budget, key=lambda b: float(b["budget_remaining"])
+        measured, key=lambda b: float(b["budget_remaining"])
     )[:5]
     top_risks_out = [
         {

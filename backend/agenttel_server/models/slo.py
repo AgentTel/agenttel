@@ -104,6 +104,17 @@ def slo_statement_short(slo_type: SloType, target: float, objective: float) -> s
     raise ValueError(f"Unknown SLO type: {slo_type}")
 
 
+def slo_unmeasurable_reason(slo_type: SloType, operation_name: str | None) -> str | None:
+    """Why this SLO can't be measured, as a status reason. Rollups sum every span kind, so a share
+    of a whole service's spans isn't a share of its requests, in either direction; a row saved
+    before a new one was refused reads as needing an operation rather than as a wrong number."""
+    if slo_type == SloType.AVAILABILITY:
+        return None
+    if slo_type == SloType.LATENCY:
+        return None if (operation_name or "").strip() else "needs_operation"
+    raise ValueError(f"Unknown SLO type: {slo_type}")
+
+
 def slo_bad_noun(slo_type: SloType) -> str:
     """What counts against an SLO's budget, for a sentence: "too few failed requests"."""
     if slo_type == SloType.AVAILABILITY:
@@ -159,6 +170,11 @@ class SloDefinition(BaseModel):
     def bad_noun(self) -> str:
         return slo_bad_noun(self.slo_type)
 
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def unmeasurable_reason(self) -> str | None:
+        return slo_unmeasurable_reason(self.slo_type, self.operation_name)
+
 
 class BurnWindow(BaseModel):
     """One row of the multiwindow burn table, as the alerts read it (platform/slo/windows.py)."""
@@ -211,7 +227,7 @@ class SloBudget(BaseModel):
     warming_up_until: datetime | None = None
     # One status for every screen (platform/slo/status.py): healthy, at_risk, breached, stale,
     # warming_up or no_data, with why (within_target, alert_firing, low_budget, budget_spent,
-    # low_traffic, warming_up, no_requests, not_measured). status_since is when it last changed:
+    # low_traffic, warming_up, no_requests, needs_operation, not_measured). status_since is when it last changed:
     # the saved row keeps it while the status holds. None until measured.
     status: str | None = None
     status_reason: str | None = None
@@ -222,8 +238,8 @@ class SloBudget(BaseModel):
     # with firing_alert. None until measured. Rates and firing have correction windows removed.
     burn_windows: list[BurnWindow] | None = None
     # The share of good requests over the measured window: availability, or the share under the
-    # threshold. And hours until the budget runs out at the last hour's burn, None at a burn of 1
-    # or under, which never gets there. None, never 0, when there's nothing to measure.
+    # threshold. None, never 0, when there's nothing to measure. Hours until the budget runs out:
+    # 0 once spent, then only while a burn row is firing, at that row's rate (measure.runs_out_in).
     sli: float | None = None
     # The window's requests and bad requests, and how many bad ones the objective allows: the
     # budget as counts. Correction windows removed. None until measured.
@@ -562,6 +578,8 @@ class SloPreview(BaseModel):
     burn_rate: float | None = None
     exhaustion_hours: float | None = None
     covered_from: datetime | None = None
+    # When warming up ends, as on the budget: "warnings start at 14:20 tomorrow".
+    warming_up_until: datetime | None = None
     # The burn table's rows that would fire, most severe first.
     firing_rows: list[BurnWindow] = Field(default_factory=list)
 

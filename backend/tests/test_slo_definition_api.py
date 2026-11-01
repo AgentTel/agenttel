@@ -244,14 +244,17 @@ async def test_a_new_service_wide_availability_slo_is_still_taken(client, memory
     assert resp.json()["data"]["operation_name"] is None
 
 
-async def test_a_saved_service_wide_latency_slo_stays_editable(client, memory_telemetry_store):
+async def test_a_saved_service_wide_latency_slo_needs_an_operation_to_be_edited(client, memory_telemetry_store):
     slo = _slo()
     await storage.save_slo(slo)
 
     resp = await client.patch(f"/api/slos/{slo.id}", json={"target": 450.0, "reason": "more room"})
 
-    assert resp.status_code == 200, resp.text
-    assert (await storage.get_slo(slo.id)).target == 450.0
+    assert resp.status_code == 422
+    assert "operation" in resp.text
+    assert (await storage.get_slo(slo.id)).target == slo.target
+    # And it says so wherever it's listed.
+    assert (await client.get("/api/slos")).json()["data"][0]["unmeasurable_reason"] == "needs_operation"
 
 
 # --- The SLO agent's actions ------------------------------------------------------------------------
@@ -295,10 +298,11 @@ async def test_the_action_refuses_a_target_out_of_range(slo_type, target, bad):
     assert (await storage.get_slo(slo.id)).target == target
 
 
-async def test_the_action_adjusts_a_saved_service_wide_latency_slo():
+async def test_the_action_refuses_a_saved_service_wide_latency_slo():
     slo = _slo()
     await storage.save_slo(slo)
-    assert (await adjust_slo_target({"slo_id": slo.id, "new_target": 450.0}, _ctx(), SERVICE))["success"]
+    result = await adjust_slo_target({"slo_id": slo.id, "new_target": 450.0}, _ctx(), SERVICE)
+    assert result["success"] is False and "operation" in result["message"]
 
 
 @pytest.fixture

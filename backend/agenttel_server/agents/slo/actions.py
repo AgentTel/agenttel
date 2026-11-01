@@ -59,7 +59,7 @@ async def adjust_slo_target(params: dict, context: ToolCallContext, service: str
         current = await storage.get_slo(slo_id)
         if current is None:
             return {"success": False, "message": f"SLO {slo_id} not found"}
-        check_definition(current.slo_type, float(new_target), objective)
+        check_definition(current.slo_type, float(new_target), objective, new=True, operation_name=current.operation_name)
         fields = {"target": new_target, **({"latency_objective": objective} if objective is not None else {})}
         updated = await storage.update_slo(slo_id, fields)
     except SloDefinitionError as refused:

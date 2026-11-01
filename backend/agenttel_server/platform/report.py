@@ -311,6 +311,7 @@ async def _slo_row(
         p99_ms=round(p99, 2) if p99 is not None else None,
         budget_used_in_range=budget_used,
         budget_left_now=saved.budget_remaining if saved is not None and has_budget else None,
+        sli_now=saved.sli if saved is not None and has_budget else None,
         status_now=(saved.status or slo_status(saved)) if saved is not None and has_budget else "no_data",
         status_since=saved.status_since if saved is not None else None,
         status_reason=saved.status_reason if saved is not None else None,

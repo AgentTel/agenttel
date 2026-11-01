@@ -194,8 +194,22 @@ def test_a_spent_budget_on_too_few_requests_reads_at_risk_for_every_kind(kind):
 
 @each_kind
 def test_it_runs_out_only_over_a_burn_of_one_for_every_kind(kind):
-    assert _measured(kind.slo, _reading(kind, 100_000.0, 900.0), NOW - timedelta(days=60), None, NOW).budget.exhaustion_hours is None
-    assert _measured(kind.slo, _reading(kind, 100_000.0, 1000.0), NOW - timedelta(days=60), None, NOW).budget.exhaustion_hours is None
+    def hours(total: float, bad: float, reading: SloReading | None = None) -> float | None:
+        reading = reading or _reading(kind, total, bad)
+        return _measured(kind.slo, reading, NOW - timedelta(days=60), None, NOW).budget.exhaustion_hours
+
+    assert hours(100_000.0, 900.0) is None  # no burn row firing
+    assert hours(100_000.0, 1000.0) == 0.0  # spent, whatever the burn
+    assert hours(100_000.0, 20_000.0) == 0.0
+    # A nearly empty budget, and a last hour just over 1, with no row firing: it isn't running out.
+    near = _reading(kind, 100_000.0, 990.0)
+    near.current = sli_counts(kind.slo, kind.bucket(1000.0, 11.0))
+    assert hours(0, 0, near) is None
+    # A fast burn on a budget with plenty left: a row is firing, at that row's rate.
+    firing = _reading(kind, 100_000.0, 500.0)
+    fast = sli_counts(kind.slo, kind.bucket(1000.0, 200.0))
+    firing.by_window = {**firing.by_window, timedelta(hours=1): fast, timedelta(minutes=5): fast}
+    assert hours(0, 0, firing) == pytest.approx(0.5 * 720 / 20.0, abs=0.1)
 
 
 @pytest.mark.parametrize(("objective", "rows"), [

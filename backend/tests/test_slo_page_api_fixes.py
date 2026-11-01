@@ -219,7 +219,7 @@ async def test_get_budget_reads_null_burn_when_the_last_hour_is_quiet(client, me
     budget = (await client.get(f"/api/slos/{slo.id}/budget")).json()["data"]["budget"]
 
     assert budget["burn_rate"] is None
-    assert budget["exhaustion_hours"] is None
+    assert budget["exhaustion_hours"] == 0.0  # spent reads the same at any burn
     assert budget["budget_remaining"] == 0.0
     assert (await storage.get_slo_budget(slo.id)).burn_rate is None
 
@@ -771,12 +771,12 @@ async def test_a_merged_segments_sli_weighs_its_requests(client, memory_telemetr
     slo = await _slo()
     hour = floor_to(_now(), HOUR)
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=100_000, errors=50_000, at=hour - 2 * HOUR + timedelta(minutes=1))
-    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=2, errors=2, at=hour - HOUR + timedelta(minutes=1))
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=10, errors=10, at=hour - HOUR + timedelta(minutes=1))
 
     data = (await client.get(f"/api/slos/{slo.id}/status-history", params={"period": "7d"})).json()["data"]
 
     [segment] = [s for s in data["segments"] if s["status"] == "breached"]
-    assert segment["avg_sli"] == 0.49999  # 50,000 of 100,002 good, not the slices' mean of 0.25
+    assert segment["avg_sli"] == 0.49995  # 50,000 of 100,010 good, not the slices' mean of 0.25
 
 
 async def test_a_merged_latency_segment_is_good_requests_over_all_of_them(client, memory_telemetry_store):

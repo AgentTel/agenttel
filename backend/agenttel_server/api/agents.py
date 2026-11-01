@@ -726,9 +726,11 @@ async def generate_report(
             "slo_type": slo.slo_type.value,
             "target": slo.target,
             "statement_short": slo.statement_short,
-            # No data isn't a full budget: the report counts it neither way.
+            # No data isn't a full budget: the report counts it neither way. Nor does it count
+            # a budget still warming up as failing.
             "budget_remaining": budget.budget_remaining if budget and budget.has_data else None,
             "burn_rate": budget.burn_rate if budget else None,
+            "warming_up": bool(budget and budget.has_data and budget.warming_up),
         })
 
     # Call the standalone report generator (Issue #16)

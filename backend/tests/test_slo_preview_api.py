@@ -189,12 +189,33 @@ async def test_what_a_preview_says_is_what_a_save_measures(client, memory_teleme
     )
 
 
-async def test_a_saved_service_wide_latency_slo_can_be_previewed(client, memory_telemetry_store):
+async def test_a_saved_service_wide_latency_slo_needs_an_operation_to_preview(client, memory_telemetry_store):
     await _service()
     slo = SloDefinition(id=str(uuid.uuid4()), name="n", service_name=SERVICE, slo_type=SloType.LATENCY, target=300.0)
     await storage.save_slo(slo)
     response = await client.post("/api/slos/preview", json=_body(operation_name=None, slo_id=slo.id))
-    assert response.status_code == 200, response.text
+    assert response.status_code == 422
+    assert "operation" in response.text
+
+
+async def test_an_edit_left_without_a_window_keeps_the_saved_one(client, memory_telemetry_store):
+    await _service()
+    await write_history(memory_telemetry_store)
+    # 200 slow, 20 days ago: in a 30-day window, not in a 7-day one.
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=200, latency_ms=900.0, at=_ago(days=20))
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=9800, latency_ms=100.0, at=_ago(minutes=10))
+    slo = await _saved(window_days=7)
+
+    assert (await _preview(client, slo_id=slo.id))["bad"] == 0.0
+    assert (await _preview(client))["bad"] == 200.0  # new: 30 days
+    assert (await _preview(client, slo_id=slo.id, window_days=30))["bad"] == 200.0
+
+
+async def test_a_new_operation_says_when_warming_up_ends(client, memory_telemetry_store):
+    await _service()
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=100, latency_ms=100.0, at=_ago(minutes=20))
+    data = await _preview(client)
+    assert data["warming_up"] is True and data["warming_up_until"] is not None
 
 
 async def test_an_unknown_slo_is_a_404_and_someone_elses_details_a_422(client, memory_telemetry_store):

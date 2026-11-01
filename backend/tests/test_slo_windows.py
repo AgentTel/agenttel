@@ -93,6 +93,8 @@ def test_hours_until_exhausted():
     # Half the budget left, burning at 2× over a 30-day window: 7.5 days.
     assert hours_until_exhausted(0.5, 2.0, 30) == pytest.approx(180.0)
     assert hours_until_exhausted(0.5, 0.0, 30) is None
+    assert hours_until_exhausted(0.0, 0.0, 30) == 0.0  # spent, at any burn
+    assert hours_until_exhausted(0.0, None, 30) == 0.0
     # A rolling window settles at 1 − burn: a steady burn of 1 or under never gets there.
     assert hours_until_exhausted(0.5, 1.0, 30) is None
     assert hours_until_exhausted(0.429, 0.57, 30) is None

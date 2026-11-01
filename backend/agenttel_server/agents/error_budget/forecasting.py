@@ -4,6 +4,7 @@ for error budget exhaustion, burn rate trends, and recovery scenarios."""
 from __future__ import annotations
 
 import math
+from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 
 
@@ -11,6 +12,9 @@ def forecast_exhaustion(
     budget_remaining: float,
     burn_rate: float | None,
     window_days: int = 30,
+    *,
+    sustained: bool = True,
+    slo_name: str | None = None,
 ) -> dict[str, object]:
     """Simple linear forecast of when an error budget will be fully exhausted.
 
@@ -19,43 +23,57 @@ def forecast_exhaustion(
     under it never runs out: the window rolls, so a steady burn settles at
     1 − burn left.
 
+    A spent budget reads the same at any burn. ``sustained`` False says no burn row is
+    firing, so nothing has held long enough, on enough bad requests, to project: an hour
+    just over 1 on a nearly empty budget isn't "in 1.9 days". True is for a rate that has
+    held, or one being supposed (what-if). Only a sustained rate can be critical.
+
     Args:
         budget_remaining: Fraction of budget remaining (0.0 - 1.0).
         burn_rate: Current burn rate multiplier (1.0 = nominal); None without
             requests in the last hour, which leaves nothing to project.
         window_days: Total SLO window in days.
+        sustained: Whether a burn row is firing at this rate (above).
+        slo_name: The SLO this is about, named in the summary.
 
     Returns:
         A dict with ``days_until_exhaustion``, ``hours_until_exhaustion``,
         ``exhaustion_date`` (ISO-8601), ``is_critical`` (< 2 days), and
         a human-readable ``summary`` string.
     """
+    named = f"{slo_name}: " if slo_name else ""
+    if budget_remaining <= 0:
+        return {
+            "days_until_exhaustion": 0.0,
+            "hours_until_exhaustion": 0.0,
+            "exhaustion_date": datetime.now(timezone.utc).isoformat(),
+            "is_critical": True,
+            "summary": f"{named}Budget is already exhausted",
+        }
+    if not sustained:
+        return {
+            "days_until_exhaustion": float("inf"),
+            "hours_until_exhaustion": float("inf"),
+            "exhaustion_date": None,
+            "is_critical": False,
+            "summary": f"{named}No burn alert is firing, so it isn't running out at this rate",
+        }
     if burn_rate is None:
         return {
             "days_until_exhaustion": float("inf"),
             "hours_until_exhaustion": float("inf"),
             "exhaustion_date": None,
             "is_critical": False,
-            "summary": "No requests in the last hour, so there is no rate to project",
+            "summary": f"{named}No requests in the last hour, so there is no rate to project",
         }
 
-    if burn_rate <= 0 or budget_remaining >= 1.0 or (burn_rate <= 1.0 and budget_remaining > 0):
+    if burn_rate <= 1.0 or budget_remaining >= 1.0:
         return {
             "days_until_exhaustion": float("inf"),
             "hours_until_exhaustion": float("inf"),
             "exhaustion_date": None,
             "is_critical": False,
-            "summary": "At this rate the budget doesn't run out",
-        }
-
-    if budget_remaining <= 0:
-        now = datetime.now(timezone.utc)
-        return {
-            "days_until_exhaustion": 0.0,
-            "hours_until_exhaustion": 0.0,
-            "exhaustion_date": now.isoformat(),
-            "is_critical": True,
-            "summary": "Budget is already exhausted",
+            "summary": f"{named}At this rate the budget doesn't run out",
         }
 
     # At burn_rate == 1.0, the full budget (1.0) would be consumed in
@@ -74,9 +92,9 @@ def forecast_exhaustion(
         exhaustion_date = (now + timedelta(days=days_left)).isoformat()
         is_critical = days_left < 2.0
         if days_left < 1.0:
-            summary = f"{hours_left:.1f} hours at current burn rate"
+            summary = f"{named}Runs out in {hours_left:.1f} hours at the current burn"
         else:
-            summary = f"{days_left:.1f} days at current burn rate"
+            summary = f"{named}Runs out in {days_left:.1f} days at the current burn"
 
     return {
         "days_until_exhaustion": round(days_left, 2),
@@ -85,6 +103,18 @@ def forecast_exhaustion(
         "is_critical": is_critical,
         "summary": summary,
     }
+
+
+def service_forecast(summary: Mapping[str, object]) -> dict[str, object]:
+    """The forecast for a service's summary (service_budgets.ServiceBudget's forecast fields): its
+    soonest-running-out SLO, on that SLO's own budget, burn and window, and named."""
+    return forecast_exhaustion(
+        float(summary.get("forecast_remaining", summary.get("min_budget_remaining", 1.0))),  # type: ignore[arg-type]
+        summary.get("forecast_burn_rate"),  # type: ignore[arg-type]
+        int(summary.get("forecast_window_days", 30)),  # type: ignore[call-overload]
+        sustained=bool(summary.get("forecast_firing")),
+        slo_name=str(summary["forecast_slo_name"]) if summary.get("forecast_firing") else None,
+    )
 
 
 def detect_burn_trend(
@@ -189,6 +219,9 @@ def forecast_exhaustion_with_confidence(
     burn_rate: float | None,
     window_days: int = 30,
     burn_rate_history: list[dict[str, object]] | None = None,
+    *,
+    sustained: bool = True,
+    slo_name: str | None = None,
 ) -> dict[str, object]:
     """Forecast budget exhaustion with confidence bands based on burn rate variance.
 
@@ -205,7 +238,7 @@ def forecast_exhaustion_with_confidence(
         Dict with hours_to_exhaustion, best_case_hours, worst_case_hours,
         confidence level, and detailed forecast.
     """
-    base = forecast_exhaustion(budget_remaining, burn_rate, window_days)
+    base = forecast_exhaustion(budget_remaining, burn_rate, window_days, sustained=sustained, slo_name=slo_name)
     base_hours = base["hours_until_exhaustion"]
 
     if burn_rate_history is None:
@@ -214,7 +247,7 @@ def forecast_exhaustion_with_confidence(
     # Extract historical burn rates
     rates = [float(h.get("burn_rate", 0)) for h in burn_rate_history if h.get("burn_rate") is not None]
 
-    if len(rates) < 5:
+    if len(rates) < 5 or not sustained or budget_remaining <= 0:
         confidence = "low"
         best_hours = None
         worst_hours = None

@@ -49,6 +49,14 @@ class ServiceBudget:
     objective: float
     # The latest covered_from of its SLOs: the shortest history any of them has.
     covered_from: datetime | None = None
+    # The SLO that runs out soonest, for the forecast: spent first, then the soonest with a burn row
+    # firing, at that row's rate. With none, the tightest, and not firing: nothing to project.
+    forecast_slo_id: str = ""
+    forecast_slo_name: str = ""
+    forecast_remaining: float = 1.0
+    forecast_burn_rate: float | None = None
+    forecast_window_days: int = 30
+    forecast_firing: bool = False
 
 
 def summarize(
@@ -78,8 +86,35 @@ def summarize(
             target=tightest_slo.target,
             objective=tightest_slo.objective,
             covered_from=max((b.covered_from for _, b in pairs if b.covered_from), default=None),
+            **_soonest(pairs, tightest_slo, tightest),
         )
     return result
+
+
+def _soonest(
+    pairs: Iterable[tuple[SloDefinition, SloBudget]], tightest_slo: SloDefinition, tightest: SloBudget,
+) -> dict[str, object]:
+    """The forecast fields of ``ServiceBudget``: what runs out soonest across these SLOs."""
+    soonest: tuple[float, SloDefinition, SloBudget, float] | None = None
+    for slo, budget in pairs:
+        burn = float((budget.firing_alert or {}).get("long_burn_rate") or 0.0)  # type: ignore[arg-type]
+        if budget.budget_remaining > 0 and burn <= 1.0:
+            continue  # no burn row firing over 1: it isn't running out
+        hours = 0.0 if budget.budget_remaining <= 0 else budget.budget_remaining * slo.window_days * 24 / burn
+        if soonest is None or hours < soonest[0]:
+            soonest = (hours, slo, budget, burn)
+    if soonest is None:
+        return {
+            "forecast_slo_id": tightest_slo.id, "forecast_slo_name": tightest_slo.name,
+            "forecast_remaining": round(tightest.budget_remaining, 4), "forecast_burn_rate": tightest.burn_rate,
+            "forecast_window_days": tightest_slo.window_days, "forecast_firing": False,
+        }
+    _, slo, budget, burn = soonest
+    return {
+        "forecast_slo_id": slo.id, "forecast_slo_name": slo.name,
+        "forecast_remaining": round(budget.budget_remaining, 4), "forecast_burn_rate": round(burn, 4) if burn else None,
+        "forecast_window_days": slo.window_days, "forecast_firing": True,
+    }
 
 
 def warming_up_services(

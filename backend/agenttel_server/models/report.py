@@ -81,6 +81,7 @@ class ReportSlo(BaseModel):
     p99_ms: float | None  # latency only: over the range, from the merged histogram
     budget_used_in_range: float | None  # share of the window budget at `to`
     budget_left_now: float | None  # the saved budget over the SLO's window
+    sli_now: float | None  # the saved budget's share of good requests over the SLO's window: as of now, not the range
     status_now: str  # healthy, at_risk, breached, warming_up, no_data
     status_since: datetime | None
     status_reason: str | None

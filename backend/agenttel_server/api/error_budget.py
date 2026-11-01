@@ -145,6 +145,7 @@ async def what_if_scenario(body: WhatIfRequest) -> dict:
         current_burn_rate=sb.tightest_burn_rate,
         assumed_error_rate=assumed,
         target=sb.objective,
+        window_days=sb.window_days,
     )
     # No burn means the budget never runs out: null, since JSON has no infinity.
     for key in ("projected_exhaustion_hours", "projected_exhaustion_days"):
@@ -175,16 +176,22 @@ async def service_forecast(service: str) -> dict:
 
     slos, sb = await _measured_budgets(service)
     try:
-        history = (await service_burn_history(get_tenant_id(), slos, datetime.now(timezone.utc))).get(service, [])
+        # The bands read the SLO the forecast is about, not the service's fastest.
+        about = [slo for slo in slos if slo.id == sb.forecast_slo_id]
+        history = (await service_burn_history(get_tenant_id(), about, datetime.now(timezone.utc))).get(service, [])
     except TelemetryStoreUnavailableError:
         history = []
 
     result = forecast_exhaustion_with_confidence(
-        budget_remaining=sb.min_budget_remaining,
-        burn_rate=sb.tightest_burn_rate,
-        window_days=sb.window_days,
+        budget_remaining=sb.forecast_remaining,
+        burn_rate=sb.forecast_burn_rate,
+        window_days=sb.forecast_window_days,
         burn_rate_history=history,
+        sustained=sb.forecast_firing,
+        slo_name=sb.forecast_slo_name if sb.forecast_firing else None,
     )
+    result["slo_id"] = sb.forecast_slo_id
+    result["slo_name"] = sb.forecast_slo_name
     result["service"] = service
 
     return {"data": result, "error": None}

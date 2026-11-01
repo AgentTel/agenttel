@@ -129,6 +129,7 @@ class TestToSynthesis:
                     slo_name="avail",
                     burn_rate=12.0,
                     budget_remaining=0.05,
+                    firing_alert={"severity": "critical", "threshold": 14.4},
                 )
             ],
         )
