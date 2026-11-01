@@ -15,7 +15,7 @@ from ulid import ULID
 
 from agenttel_server.agents.slo.agent import with_threshold_floor
 from agenttel_server.agents.slo.benchmarks import latency_target_ms
-from agenttel_server.agents.slo.recheck import recheck_update
+from agenttel_server.agents.slo.recheck import recheck_due, recheck_update
 from agenttel_server.data.storage import storage
 from agenttel_server.models.slo import ProposalRisk, SloProposal, SloType
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket
@@ -30,7 +30,7 @@ from agenttel_server.platform.slo.proposals import (
 from agenttel_server.platform.slo.reads import baseline_windows
 from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
 from agenttel_server.platform.telemetry_store import histogram as hist
-from tests.sli_traffic import OPERATION, SERVICE, seed_operation, write_traffic
+from tests.sli_traffic import OPERATION, SERVICE, save_slo, seed_operation, write_traffic
 
 NOW = datetime(2026, 11, 1, 12, 0, tzinfo=timezone.utc)
 
@@ -335,3 +335,85 @@ async def test_an_objective_patched_earlier_reaches_the_slo(client, memory_telem
 
     data = response.json()["data"]
     assert (data["target"], data["objective"], data["statement"]) == (120.0, 0.95, "95% of requests under 120 ms")
+
+
+# --- The re-check -----------------------------------------------------------------------------------
+
+
+async def test_a_proposal_with_no_share_is_checked_on_the_first_run(heuristic_slo_agent, memory_telemetry_store):
+    """Made under the old rule, checked an hour ago: its card has no figure, and it's still due."""
+    await _operation()
+    for h in range(1, 72):
+        await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, latency_ms=80.0, at=_ago(hours=h, minutes=1))
+    proposal = await _pending(110.0, rechecked_at=_ago(hours=1))
+    assert recheck_due(proposal, _ago())
+
+    await heuristic_slo_agent.run_cycle()
+
+    stored = await storage.get_slo_proposal(proposal.id)
+    assert stored.observed_share == 1.0 and stored.rechecked_at > proposal.rechecked_at
+    # With a share, or a person's own target, it waits its day again.
+    assert not recheck_due(stored, _ago())
+    assert not recheck_due((await _pending(110.0, target_edited=True, rechecked_at=_ago(hours=1))), _ago())
+
+
+async def test_a_store_failure_on_a_recheck_leaves_the_proposal_and_tries_again(heuristic_slo_agent, memory_telemetry_store, monkeypatch):
+    from agenttel_server.agents.slo import agent as agent_module
+
+    async def down(*args: object, **kwargs: object) -> dict:
+        raise TelemetryStoreUnavailableError("down")
+
+    await _operation()
+    await _heavy_tail(memory_telemetry_store)
+    proposal = await _pending(
+        500.0, observed_share=0.999, observed_share_days=14, rechecked_at=_ago(days=2), risk=ProposalRisk.ROOMY,
+    )
+    monkeypatch.setattr(agent_module, "baseline_windows", down)
+
+    await heuristic_slo_agent.run_cycle()
+
+    stored = await storage.get_slo_proposal(proposal.id)
+    assert (stored.proposed_target, stored.observed_share, stored.risk) == (500.0, 0.999, ProposalRisk.ROOMY)
+    assert stored.rechecked_at == proposal.rechecked_at
+    assert recheck_due(stored, _ago())  # so the next cycle retries
+
+
+async def test_the_share_says_when_its_traffic_began(memory_telemetry_store):
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=10, latency_ms=100.0, at=_ago(days=3))
+    key = OperationKey(SERVICE, OPERATION)
+    window = (await baseline_windows(get_tenant_id(), [key], _ago()))[key]
+    assert _ago(days=3, minutes=2) < window.start < _ago(days=2, hours=23)
+
+
+# --- Saved SLOs: advice from the budget -------------------------------------------------------------
+
+
+async def _shift(agent, store, direction: str, target: float, *, slow: float = 0.0) -> list:
+    """Hours of traffic at 100 ms with this share at 800 ms, a saved SLO, and a p99 shift."""
+    await _operation()
+    for h in range(1, 48):
+        at = _ago(hours=h, minutes=1)
+        await write_traffic(store, SERVICE, OPERATION, requests=1000 * (1 - slow), latency_ms=100.0, at=at)
+        if slow:
+            await write_traffic(store, SERVICE, OPERATION, requests=1000 * slow, latency_ms=800.0, at=at)
+    await save_slo(SloType.LATENCY, target)
+    return await agent._decide_target_adjustments([{
+        "service": SERVICE, "operation": OPERATION, "metric": "latency_p99_ms", "direction": direction,
+        "previous_avg": 80.0, "current_avg": 100.0, "change_pct": 25.0, "reasoning": "r",
+    }])
+
+
+async def test_a_p99_shift_doesnt_warn_while_the_budget_is_fine(heuristic_slo_agent, memory_telemetry_store):
+    assert await _shift(heuristic_slo_agent, memory_telemetry_store, "loosen", 110.0) == []
+
+
+async def test_a_warning_says_it_in_statements_when_the_budget_is_short(heuristic_slo_agent, memory_telemetry_store):
+    [warning] = await _shift(heuristic_slo_agent, memory_telemetry_store, "loosen", 110.0, slow=0.009)
+    assert "Target 99% under 110 ms no longer fits; 99% under " in warning.description
+    assert warning.params["suggested_target"] > 790  # at or above the floor, not p99 x 1.35
+
+
+async def test_a_tightening_never_goes_under_the_floor(heuristic_slo_agent, memory_telemetry_store):
+    [advice] = await _shift(heuristic_slo_agent, memory_telemetry_store, "tighten", 2000.0, slow=0.008)
+    assert advice.params["new_target"] > 790  # 135 ms would leave 20% on this traffic
+    assert "Old target 99% under 2000 ms" in advice.description

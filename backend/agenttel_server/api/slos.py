@@ -49,13 +49,7 @@ from agenttel_server.platform.slo.definition import (
     with_definition,
 )
 from agenttel_server.platform.slo.measure import SloStatus, measure_slos
-from agenttel_server.platform.slo.proposals import (
-    good_share,
-    headroom_pct,
-    met_pct,
-    observed_share,
-    proposal_risk,
-)
+from agenttel_server.platform.slo.proposals import headroom_pct, met_pct, observed_share, risk_of
 from agenttel_server.platform.slo.reads import (
     BASELINE_DAYS,
     baseline_histories,
@@ -766,9 +760,8 @@ async def _reassess(proposal: SloProposal) -> None:
     proposal.observed_share = share
     proposal.observed_share_from = window.start if window is not None and share is not None else None
     proposal.observed_share_days = BASELINE_DAYS if share is not None else None
-    proposal.risk = proposal_risk(
-        proposal.objective, good_share(proposal.slo_type, proposal.observed_baseline, share),
-        proposal.met_pct, proposal.data_hours,
+    proposal.risk = risk_of(
+        proposal.slo_type, proposal.objective, proposal.observed_baseline, share, proposal.met_pct, proposal.data_hours,
     )
 
 

@@ -7,9 +7,10 @@
         ├─▶ observed_share(target)   the share of requests a latency target would have kept
         └─▶ threshold_floor          the threshold that leaves half the budget on that history
     met_pct + budget left at the observed share + data_hours ──▶ proposal_risk
-        roomy   met_pct ≥ 99 and at least half the error budget left at the observed share
-        tight   met_pct ≥ 95
-        risky   otherwise, or under 24 h of data
+        risky   under 24 h of data, or the budget nearly spent on that share, whatever met_pct says
+        latency, with a share: it decides over the p99 backtest
+                roomy with at least half the budget left, otherwise tight
+        else    roomy: met_pct ≥ 99 and at least half left. tight: met_pct ≥ 95. risky: otherwise
     target_moved(old, new) ──▶ a re-check moved the target more than 5 %
     headroom_pct(baseline, target) ──▶ the gap between them, in % of the baseline
 
@@ -32,6 +33,8 @@ FULL_DAY_HOURS = 24.0
 ROOMY_MET_PCT = 99.0
 TIGHT_MET_PCT = 95.0
 ROOMY_BUDGET_LEFT = 0.5
+# At or under this, as the red zone starts: accepted, it would be read as spent on its first day.
+NEARLY_SPENT = 0.10
 MOVE_THRESHOLD = 0.05
 
 
@@ -121,10 +124,15 @@ def threshold_floor(window: SliBucket | None, objective: float) -> float | None:
     return quantile(window.latency, 1.0 - (1.0 - objective) / 2.0)
 
 
-def good_share(slo_type: SloType | str, baseline: float | None, share: float | None) -> float | None:
-    """A proposal's share of good requests: availability's observed baseline, or latency's
-    observed share (its baseline is a p99, which says nothing about a budget)."""
-    return baseline if SloType(slo_type) == SloType.AVAILABILITY else share
+def risk_of(
+    slo_type: SloType | str, objective: float, availability: float | None, share: float | None, met: float | None, hours: float,
+) -> ProposalRisk:
+    """A proposal's risk from what it rests on. Availability's share of good requests is its
+    observed baseline, and its hourly backtest measures the same thing. Latency's is its observed
+    share: its baseline and backtest are p99s, which say little about a budget off a 99% objective."""
+    if SloType(slo_type) == SloType.AVAILABILITY:
+        return proposal_risk(objective, availability, met, hours)
+    return proposal_risk(objective, share, met, hours, share_decides=share is not None)
 
 
 def budget_left_at(objective: float, share: float | None) -> float | None:
@@ -140,11 +148,19 @@ def proposal_risk(
     share: float | None,
     met: float | None,
     hours: float,
+    *,
+    share_decides: bool = False,
 ) -> ProposalRisk:
     """roomy, tight or risky (module docstring)."""
-    if hours < FULL_DAY_HOURS or met is None:
+    if hours < FULL_DAY_HOURS:
         return ProposalRisk.RISKY
     left = budget_left_at(objective, share)
+    if left is not None and left <= NEARLY_SPENT:
+        return ProposalRisk.RISKY
+    if share_decides and left is not None:
+        return ProposalRisk.ROOMY if left >= ROOMY_BUDGET_LEFT else ProposalRisk.TIGHT
+    if met is None:
+        return ProposalRisk.RISKY
     if met >= ROOMY_MET_PCT and left is not None and left >= ROOMY_BUDGET_LEFT:
         return ProposalRisk.ROOMY
     if met >= TIGHT_MET_PCT:

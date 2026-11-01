@@ -27,6 +27,9 @@ ALERT_NAMES_LISTED = 10
 
 def _format_target(action: AgentAction, key: str) -> str:
     """A target from the action's params in its unit, or as given if it isn't a number."""
+    statement = action.params.get(f"{key}_statement")
+    if statement:
+        return str(statement)
     value = action.params.get(key)
     try:
         return format_slo_target(str(action.params.get("slo_type", "")), float(value))  # type: ignore[arg-type]

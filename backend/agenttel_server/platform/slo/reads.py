@@ -526,5 +526,11 @@ async def baseline_windows(
     tenant_id: str, keys: Sequence[OperationKey], now: datetime,
 ) -> dict[OperationKey, SliBucket]:
     """One bucket per operation over the same 14 days, with its histogram: the share a latency
-    proposal's threshold would have kept. Its ``start`` says when less than 14 days is held."""
-    return await sli_window(tenant_id, keys, now - timedelta(days=BASELINE_DAYS), now, with_latency=True)
+    proposal's threshold would have kept. Its ``start`` says what was really counted: the key's own
+    first request, or when the store's holdings begin, if either is later than 14 days ago."""
+    found = await sli_window(tenant_id, keys, now - timedelta(days=BASELINE_DAYS), now, with_latency=True)
+    firsts = await _first_requests(tenant_id, list(found), now)
+    return {
+        key: bucket.model_copy(update={"start": first}) if (first := firsts.get(key)) and first > bucket.start else bucket
+        for key, bucket in found.items()
+    }
