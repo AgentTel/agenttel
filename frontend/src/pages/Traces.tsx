@@ -209,7 +209,7 @@ export function Traces() {
 
       {couldntRefresh && (
         <p role="status" className="text-sm text-surface-500">
-          Couldn&apos;t refresh, showing the last answer: {errorText}
+          Couldn&apos;t refresh, showing the last list: {errorText}
         </p>
       )}
 
@@ -227,7 +227,7 @@ export function Traces() {
             activeTab === 'all'
               ? `Nothing ${inScope} Try a longer range. Traces appear when AgentTel-instrumented services send span data.`
               : activeTab === 'slow'
-              ? `Nothing over ${minDuration}ms ${inScope} Try a longer range or a lower threshold.`
+              ? `Nothing over ${minDuration} ms ${inScope} Try a longer range or a lower threshold.`
               : `No error spans ${inScope} Try a longer range.`
           }
         />

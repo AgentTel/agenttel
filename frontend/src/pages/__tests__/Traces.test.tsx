@@ -159,7 +159,7 @@ describe('Traces time range', () => {
     renderAt('/traces')
     expect(await screen.findByText(/Nothing in this range: Last 1 hour\. Try a longer range\./)).toBeInTheDocument()
     await userEvent.click(tab(/Slow Traces/))
-    expect(await screen.findByText(/Nothing over 1000ms in this range: Last 1 hour\./)).toBeInTheDocument()
+    expect(await screen.findByText(/Nothing over 1000 ms in this range: Last 1 hour\./)).toBeInTheDocument()
     await userEvent.click(tab(/Error Traces/))
     expect(await screen.findByText(/No error spans in this range: Last 1 hour\./)).toBeInTheDocument()
   })
@@ -229,7 +229,7 @@ describe('Traces reads', () => {
     expect(screen.getByText(/^checkouttrace/)).toBeInTheDocument()
     refuse = 'Query too expensive for the telemetry store; narrow the time range or filters'
     await vi.advanceTimersByTimeAsync(16_000)
-    expect(screen.getByText(`Couldn't refresh, showing the last answer: ${refuse}`)).toBeInTheDocument()
+    expect(screen.getByText(`Couldn't refresh, showing the last list: ${refuse}`)).toBeInTheDocument()
     expect(screen.getByText(/^checkouttrace/)).toBeInTheDocument()
     expect(screen.queryByText('Failed to load traces')).toBeNull()
     refuse = null
