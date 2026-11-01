@@ -487,7 +487,10 @@ def _service_row(service: Service, summary: ServiceSummary, results: SloResults,
     )
 
 
-_PROPOSAL_STATUS = {"approved": "accepted", "pending": "waiting", "snoozed": "snoozed", "rejected": "dismissed"}
+_PROPOSAL_STATUS = {
+    "approved": "accepted", "pending": "waiting", "snoozed": "snoozed", "rejected": "dismissed",
+    "expired": "dismissed",  # its SLO was removed: made stays the sum
+}
 
 
 def _summary(

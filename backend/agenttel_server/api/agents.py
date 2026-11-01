@@ -439,6 +439,7 @@ async def _error_budget_agent_insights(agent: object) -> dict:
     # left out: they have no budget, not a full one. Services still warming up
     # (under 24 h of history, #199) have no zone yet: they're listed apart.
     from agenttel_server.agents.error_budget.service_budgets import (
+        active_freezes,
         default_zone,
         service_burn_history,
         summarize,
@@ -464,7 +465,8 @@ async def _error_budget_agent_insights(agent: object) -> dict:
         return None if fraction is None else round(fraction * 100, 2)
 
     zone_counts = {"green": 0, "yellow": 0, "orange": 0, "red": 0}
-    frozen_services = {f.service_name for f in await storage.list_active_deploy_freezes()}
+    freezes = await active_freezes()
+    lifts_by_itself = {str(f["service"]): bool(f["lifts_by_itself"]) for f in freezes}
     service_budgets: dict[str, dict] = {}
     for svc, sb in by_service.items():
         zone = zone_fn(sb.min_budget_remaining, svc)
@@ -476,11 +478,11 @@ async def _error_budget_agent_insights(agent: object) -> dict:
             "avg_budget_remaining": _pct(sb.avg_budget_remaining),
             "max_burn_rate": sb.max_burn_rate,
             "zone": zone,
-            "is_frozen": svc in frozen_services,
+            "is_frozen": svc in lifts_by_itself,
+            "freeze_lifts_by_itself": lifts_by_itself.get(svc),
             "covered_from": sb.covered_from.isoformat() if sb.covered_from else None,
         }
 
-    frozen_count = sum(1 for sb in service_budgets.values() if sb["is_frozen"])
     at_risk = zone_counts.get("orange", 0) + zone_counts.get("red", 0)
 
     # Burn rate trends: each service's 5-minute burn and the hour's budget, last day
@@ -561,12 +563,15 @@ async def _error_budget_agent_insights(agent: object) -> dict:
         "summary": {
             "total_services": len(service_budgets),
             "zone_counts": zone_counts,
-            "frozen_services": frozen_count,
+            "frozen_services": len(freezes),
             "services_at_risk": at_risk,
             "total_actions": len(audit_entries),
         },
         "service_budgets": list(service_budgets.values()),
         "warming_up_services": warming,
+        # Every active freeze, with has_budget False for a service with no row above (its only
+        # SLO was removed, or it has no measured budget): the row can't offer its Lift freeze.
+        "active_freezes": [{**f, "has_budget": f["service"] in service_budgets} for f in freezes],
         "recent_actions": actions[-20:] if isinstance(actions, list) else [],
         "budget_snapshots": budget_snapshots[-10:] if isinstance(budget_snapshots, list) else [],
         "burn_rate_trends": burn_rate_trends,
@@ -1121,11 +1126,9 @@ async def error_budget_zone_distribution() -> dict:
     summary="Error Budget freeze status",
 )
 async def error_budget_freeze_status() -> dict:
-    freezes = [
-        {"service": f.service_name, "reason": f.reason, "started_at": f.started_at.isoformat(), "started_by": f.started_by}
-        for f in await storage.list_active_deploy_freezes()
-    ]
-    return {"data": {"active_freezes": freezes}, "error": None}
+    from agenttel_server.agents.error_budget.service_budgets import active_freezes
+
+    return {"data": {"active_freezes": await active_freezes()}, "error": None}
 
 
 @router.post(

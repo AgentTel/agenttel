@@ -7,10 +7,22 @@ from enum import Enum
 
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
 
+from agenttel_server.models.approval import ApprovalRequest
+
 
 class SloType(str, Enum):
     AVAILABILITY = "availability"
     LATENCY = "latency"
+
+
+# Why what was waiting on an SLO closed when it was removed: approvals and proposals.
+SLO_REMOVED_REASON = "SLO removed"
+
+
+def slo_subject(service: str, operation: str | None, slo_type: str) -> tuple[str, str, str]:
+    """What an SLO is about, for comparing an SLO with a proposal: a service-wide one has no
+    operation on one side and an empty one on the other."""
+    return (service, operation or "", slo_type)
 
 
 class SloDefinition(BaseModel):
@@ -27,6 +39,26 @@ class SloDefinition(BaseModel):
     # DB-driven on every save_slo (via NOW() in the upsert). None until persisted.
     updated_at: datetime | None = None
     created_by: str = "manual"  # "manual" or agent id
+
+
+class RemovedSlo(SloDefinition):
+    """An SLO a person removed. Its row and history stay; only get_removed_slo, list_removed_slos
+    and remove_slo return one. Every other read of SLOs leaves it out."""
+
+    removed_at: datetime
+    removed_by: str
+
+    @property
+    def subject(self) -> tuple[str, str, str]:
+        return slo_subject(self.service_name, self.operation_name, self.slo_type.value)
+
+
+class SloRemoval(BaseModel):
+    """What removing an SLO did, all in one transaction."""
+
+    slo: RemovedSlo
+    expired_approvals: list[ApprovalRequest] = Field(default_factory=list)
+    expired_proposals: list[str] = Field(default_factory=list)
 
 
 class BurnWindow(BaseModel):
@@ -158,6 +190,8 @@ class SloProposal(BaseModel):
     decided_at: datetime | None = None
     # The SLO its accept created (accept, accept-all); None otherwise.
     slo_id: str | None = None
+    # Why it closed without a person deciding on it: status expired, "SLO removed".
+    closed_reason: str | None = None
 
 
 # decided_by on a proposal whose status the agent changed itself.

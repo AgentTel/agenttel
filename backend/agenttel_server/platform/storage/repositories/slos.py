@@ -9,7 +9,15 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS
-from agenttel_server.models.slo import ProposalRisk, SloBudget, SloDefinition, SloProposal, SloType
+from agenttel_server.models.slo import (
+    SLO_REMOVED_REASON,
+    ProposalRisk,
+    RemovedSlo,
+    SloBudget,
+    SloDefinition,
+    SloProposal,
+    SloType,
+)
 from agenttel_server.platform.slo.status import SEVERITY, STALE_OVER, slo_status
 from agenttel_server.platform.storage.repositories.audit import _json_object, _stored_time
 
@@ -25,6 +33,37 @@ _PROPOSAL_SORT_COLUMNS = {
 # slo_id of an approved proposal the start-up backfill checked and could not link to an
 # SLO: later starts skip it, and it reads as None (backfill_proposal_slo_ids).
 UNLINKED_SLO_ID = ""
+
+
+# A removed SLO keeps its row and history, and no read of SLOs returns it: every read below
+# goes through _live_slos or names this. A reader of removed rows calls get_removed_slo or
+# list_removed_slos, and tests/test_slo_remove.py fails on a read of the table elsewhere.
+LIVE = "removed_at IS NULL"
+
+
+def _live_slos(
+    tenant_id: str,
+    *,
+    alias: str = "",
+    service_name: str | None = None,
+    slo_type: str | None = None,
+    search: str | None = None,
+) -> tuple[str, list[object]]:
+    """The WHERE clause of a read that lists SLOs, and its params: the tenant's, not removed."""
+    column = f"{alias}." if alias else ""
+    parts: list[str] = [f"{column}tenant_id = ?", f"{column}{LIVE}"]
+    params: list[object] = [tenant_id]
+    if service_name:
+        parts.append(f"{column}service_name = ?")
+        params.append(service_name)
+    if slo_type:
+        parts.append(f"{column}slo_type = ?")
+        params.append(slo_type)
+    if search:
+        parts.append(f"(LOWER({column}name) LIKE ? OR LOWER({column}service_name) LIKE ?)")
+        pattern = f"%{search.lower()}%"
+        params.extend([pattern, pattern])
+    return "WHERE " + " AND ".join(parts), params
 
 
 def _dt(value: Any) -> datetime | None:
@@ -88,7 +127,8 @@ class SloRepository:
                ON CONFLICT(id) DO UPDATE SET
                  name=excluded.name, target=excluded.target,
                  window_days=excluded.window_days,
-                 updated_at=NOW()""",
+                 updated_at=NOW()
+               WHERE slos.tenant_id = excluded.tenant_id AND slos.removed_at IS NULL""",
             (
                 slo.id,
                 tenant_id,
@@ -107,11 +147,60 @@ class SloRepository:
     async def get_slo(
         self, db: Any, tenant_id: str, slo_id: str
     ) -> SloDefinition | None:
-        async with db.execute("SELECT * FROM slos WHERE tenant_id = ? AND id = ?", (tenant_id, slo_id)) as cur:
+        async with db.execute(
+            f"SELECT * FROM slos WHERE tenant_id = ? AND id = ? AND {LIVE}", (tenant_id, slo_id),
+        ) as cur:
             row = await cur.fetchone()
         if row is None:
             return None
         return self._row_to_slo(row)
+
+    async def get_removed_slo(self, db: Any, tenant_id: str, slo_id: str) -> RemovedSlo | None:
+        """The SLO if it was removed: for saying so, never for measuring or listing it."""
+        async with db.execute(
+            "SELECT * FROM slos WHERE tenant_id = ? AND id = ? AND removed_at IS NOT NULL", (tenant_id, slo_id),
+        ) as cur:
+            row = await cur.fetchone()
+        return None if row is None else self._row_to_removed(row)
+
+    async def list_removed_slos(self, db: Any, tenant_id: str) -> list[RemovedSlo]:
+        """The tenant's removed SLOs, newest removal first: what the SLO agent doesn't propose
+        again, and the freezes that stay until a person lifts them."""
+        async with db.execute(
+            "SELECT * FROM slos WHERE tenant_id = ? AND removed_at IS NOT NULL ORDER BY removed_at DESC", (tenant_id,),
+        ) as cur:
+            rows = await cur.fetchall()
+        return [self._row_to_removed(r) for r in rows]
+
+    async def mark_slo_removed(self, db: Any, tenant_id: str, slo_id: str, removed_by: str) -> RemovedSlo | None:
+        """Mark the SLO removed, only if it isn't yet: None if there's nothing to remove.
+        Run in the removal's transaction. removed_at is the database clock, as updated_at is."""
+        async with db.execute(
+            f"""UPDATE slos SET removed_at = NOW(), removed_by = ?, updated_at = NOW()
+                WHERE tenant_id = ? AND id = ? AND {LIVE}
+                RETURNING *""",
+            (removed_by, tenant_id, slo_id),
+        ) as cur:
+            row = await cur.fetchone()
+        return None if row is None else self._row_to_removed(row)
+
+    async def expire_waiting_proposals(self, db: Any, tenant_id: str, slo: RemovedSlo) -> list[str]:
+        """End the pending and snoozed proposals for what was removed (same service, operation
+        and type), which would otherwise wait or come back from a snooze. Returns their ids.
+        Run in the removal's transaction."""
+        async with db.execute(
+            """UPDATE slo_proposals SET
+                 status = 'expired', closed_reason = ?, snoozed_until = NULL,
+                 decided_by = ?, decided_at = NOW(), updated_at = NOW()
+               WHERE tenant_id = ? AND status IN ('pending', 'snoozed')
+                 AND service_name = ? AND COALESCE(operation_name, '') = ? AND slo_type = ?
+               RETURNING id""",
+            (
+                SLO_REMOVED_REASON, slo.removed_by, tenant_id,
+                slo.service_name, slo.operation_name or "", slo.slo_type.value,
+            ),
+        ) as cur:
+            return [r["id"] for r in await cur.fetchall()]
 
     _UPDATABLE_FIELDS = ("name", "target", "window_days", "slo_type")
 
@@ -139,7 +228,7 @@ class SloRepository:
         set_clause = ", ".join(f"{col} = ?" for col in updates) + ", updated_at = NOW()"
         params: list[object] = list(updates.values())
         params.extend([tenant_id, slo_id])
-        sql = f"UPDATE slos SET {set_clause} WHERE tenant_id = ? AND id = ? RETURNING *"
+        sql = f"UPDATE slos SET {set_clause} WHERE tenant_id = ? AND id = ? AND {LIVE} RETURNING *"
         async with db.execute(sql, params) as cur:
             row = await cur.fetchone()
         await db.commit()
@@ -159,15 +248,7 @@ class SloRepository:
         sort_by: str | None = None,
         sort_order: str = "desc",
     ) -> list[SloDefinition]:
-        where_parts: list[str] = ["tenant_id = ?"]
-        params: list[object] = [tenant_id]
-        if service_name:
-            where_parts.append("service_name = ?")
-            params.append(service_name)
-        if slo_type:
-            where_parts.append("slo_type = ?")
-            params.append(slo_type)
-        where_clause = "WHERE " + " AND ".join(where_parts)
+        where_clause, params = _live_slos(tenant_id, service_name=service_name, slo_type=slo_type)
         order = _order_clause(_SLO_SORT_COLUMNS, sort_by, sort_order, "created_at ASC")
         sql = f"SELECT * FROM slos {where_clause} {order}"
         if limit is not None:
@@ -186,19 +267,7 @@ class SloRepository:
         slo_type: str | None = None,
         search: str | None = None,
     ) -> int:
-        where_parts: list[str] = ["tenant_id = ?"]
-        params: list[object] = [tenant_id]
-        if service_name:
-            where_parts.append("service_name = ?")
-            params.append(service_name)
-        if slo_type:
-            where_parts.append("slo_type = ?")
-            params.append(slo_type)
-        if search:
-            where_parts.append("(LOWER(name) LIKE ? OR LOWER(service_name) LIKE ?)")
-            pattern = f"%{search.lower()}%"
-            params.extend([pattern, pattern])
-        where_clause = "WHERE " + " AND ".join(where_parts)
+        where_clause, params = _live_slos(tenant_id, service_name=service_name, slo_type=slo_type, search=search)
         sql = f"SELECT COUNT(*) FROM slos {where_clause}"
         async with db.execute(sql, params) as cur:
             row = await cur.fetchone()
@@ -220,19 +289,9 @@ class SloRepository:
         count_slos / list_slos_with_budgets apply, so meta.total ==
         burning + healthy + no_data.
         """
-        where_parts: list[str] = ["s.tenant_id = ?"]
-        params: list[object] = [tenant_id]
-        if service_name:
-            where_parts.append("s.service_name = ?")
-            params.append(service_name)
-        if slo_type:
-            where_parts.append("s.slo_type = ?")
-            params.append(slo_type)
-        if search:
-            where_parts.append("(LOWER(s.name) LIKE ? OR LOWER(s.service_name) LIKE ?)")
-            pattern = f"%{search.lower()}%"
-            params.extend([pattern, pattern])
-        where_clause = "WHERE " + " AND ".join(where_parts)
+        where_clause, params = _live_slos(
+            tenant_id, alias="s", service_name=service_name, slo_type=slo_type, search=search,
+        )
         sql = f"""
             SELECT
               COUNT(*) FILTER (WHERE b.has_data AND b.burn_rate > 1.0) AS burning,
@@ -274,19 +333,9 @@ class SloRepository:
         Filters: service_name, slo_type, search (matches name OR service_name).
         Sort: SLO columns (s.*) or budget columns (b.*) with NULLS LAST for budgets.
         """
-        where_parts: list[str] = ["s.tenant_id = ?"]
-        params: list[object] = [tenant_id]
-        if service_name:
-            where_parts.append("s.service_name = ?")
-            params.append(service_name)
-        if slo_type:
-            where_parts.append("s.slo_type = ?")
-            params.append(slo_type)
-        if search:
-            where_parts.append("(LOWER(s.name) LIKE ? OR LOWER(s.service_name) LIKE ?)")
-            pattern = f"%{search.lower()}%"
-            params.extend([pattern, pattern])
-        where_clause = "WHERE " + " AND ".join(where_parts)
+        where_clause, params = _live_slos(
+            tenant_id, alias="s", service_name=service_name, slo_type=slo_type, search=search,
+        )
 
         direction = "ASC" if sort_order.lower() == "asc" else "DESC"
         if sort_by == SORT_BY_STATUS:
@@ -324,7 +373,11 @@ class SloRepository:
                    b.status_since AS budget_status_since,
                    b.stale_since AS budget_stale_since,
                    CASE WHEN b.has_data THEN b.sli END AS budget_sli,
-                   CASE WHEN b.has_data THEN b.exhaustion_hours END AS budget_exhaustion_hours
+                   CASE WHEN b.has_data THEN b.exhaustion_hours END AS budget_exhaustion_hours,
+                   EXISTS (
+                     SELECT 1 FROM deploy_freezes f
+                     WHERE f.tenant_id = s.tenant_id AND f.service_name = s.service_name AND f.lifted_at IS NULL
+                   ) AS service_frozen
             FROM slos s
             LEFT JOIN slo_budgets b ON b.slo_id = s.id
             {where_clause}
@@ -362,6 +415,7 @@ class SloRepository:
                 "budget_stale_since": r["budget_stale_since"],
                 "budget_sli": r["budget_sli"],
                 "budget_exhaustion_hours": r["budget_exhaustion_hours"],
+                "service_frozen": r["service_frozen"],
             }
             for r in rows
         ]
@@ -380,6 +434,13 @@ class SloRepository:
             created_at=r["created_at"],
             updated_at=r.get("updated_at"),
             created_by=r["created_by"],
+        )
+
+    def _row_to_removed(self, r: Any) -> RemovedSlo:
+        return RemovedSlo(
+            **self._row_to_slo(r).model_dump(),
+            removed_at=r["removed_at"],
+            removed_by=r["removed_by"] or "",
         )
 
     # ------------------------------------------------------------------
@@ -422,7 +483,10 @@ class SloRepository:
                  exhaustion_hours=excluded.exhaustion_hours,
                  p99_at=excluded.p99_at,
                  low_traffic=excluded.low_traffic,
-                 stale_since=excluded.stale_since""",
+                 stale_since=excluded.stale_since
+               WHERE NOT EXISTS (
+                 SELECT 1 FROM slos s WHERE s.id = slo_budgets.slo_id AND s.removed_at IS NOT NULL
+               )""",
             (
                 budget.slo_id,
                 budget.budget_remaining,
@@ -464,7 +528,7 @@ class SloRepository:
                  status_reason = CASE WHEN status IN ({over}) THEN 'not_measured' ELSE status_reason END,
                  status = CASE WHEN status IN ({over}) THEN 'stale' ELSE status END
                WHERE slo_id IN ({marks})
-                 AND slo_id IN (SELECT id FROM slos WHERE tenant_id = ?)""",
+                 AND slo_id IN (SELECT id FROM slos WHERE tenant_id = ? AND removed_at IS NULL)""",
             (when, when, *slo_ids, tenant_id),
         )
         await db.commit()
@@ -475,7 +539,7 @@ class SloRepository:
         async with db.execute(
             """SELECT b.* FROM slo_budgets b
                JOIN slos s ON b.slo_id = s.id
-               WHERE s.tenant_id = ? AND b.slo_id = ?""",
+               WHERE s.tenant_id = ? AND b.slo_id = ? AND s.removed_at IS NULL""",
             (tenant_id, slo_id),
         ) as cur:
             row = await cur.fetchone()
@@ -491,7 +555,7 @@ class SloRepository:
         async with db.execute(
             """SELECT b.* FROM slo_budgets b
                JOIN slos s ON b.slo_id = s.id
-               WHERE s.tenant_id = ?""",
+               WHERE s.tenant_id = ? AND s.removed_at IS NULL""",
             (tenant_id,),
         ) as cur:
             rows = await cur.fetchall()
@@ -658,6 +722,8 @@ class SloRepository:
                duplicate, or an accept from before accepts were audited)
             3. else none: ``slo_id`` = UNLINKED_SLO_ID marks it checked
 
+        A removed SLO is still linked: this is the history of what the accept created.
+
         Every approved proposal ends linked or marked, and every accept since records
         ``slo_id`` itself, so a later start finds nothing to do and reads no audit
         rows. Only fills NULLs and never deletes: safe from two workers at once.
@@ -733,6 +799,7 @@ class SloRepository:
             decided_by=r.get("decided_by"),
             decided_at=r.get("decided_at"),
             slo_id=r.get("slo_id") or None,  # UNLINKED_SLO_ID: checked, no SLO to link
+            closed_reason=r.get("closed_reason"),
         )
 
     # ------------------------------------------------------------------
@@ -768,6 +835,7 @@ class SloRepository:
                 ON sl.service_name = o.service_name
                 AND sl.operation_name = o.name
                 AND sl.tenant_id = ?
+                AND sl.removed_at IS NULL
             WHERE o.tenant_id = ?
               AND (o.span_kind NOT IN ({placeholders}) OR sl.id IS NOT NULL)
             GROUP BY o.service_name, s.tier, o.name,
