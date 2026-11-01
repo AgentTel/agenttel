@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from datetime import datetime, timezone
 
 from fastapi import APIRouter, HTTPException, Query
 
@@ -18,6 +19,7 @@ from agenttel_server.api.response_models import (
     LlmUsageSummaryResponse,
 )
 from agenttel_server.data.storage import storage
+from agenttel_server.models.pagination import MAX_OFFSET
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/llm", tags=["llm-usage"])
@@ -33,7 +35,7 @@ async def list_llm_usage(
     model: str | None = Query(None),
     since: str | None = Query(None),
     limit: int = Query(100, ge=1, le=1000),
-    offset: int = Query(0, ge=0),
+    offset: int = Query(0, ge=0, le=MAX_OFFSET),
 ):
     """List LLM usage records with optional filters."""
     records = await storage.list_llm_usage(
@@ -42,14 +44,44 @@ async def list_llm_usage(
     return {"data": records, "error": None}
 
 
+def _month_start(now: datetime | None = None) -> str:
+    """The 1st of the current month, 00:00 UTC, as the ISO string usage rows are compared with."""
+    now = now or datetime.now(timezone.utc)
+    return now.astimezone(timezone.utc).replace(
+        day=1, hour=0, minute=0, second=0, microsecond=0,
+    ).isoformat()
+
+
+async def _summary_with_month_to_date(agent_id: str | None = None, since: str | None = None) -> dict:
+    """The usage summary plus month-to-date calls and cost, and the success rate.
+
+    ``success_rate`` is a percentage (0-100) of the summarised calls, and null
+    when there were none. Month to date ignores ``since``: it always starts on
+    the 1st of the current month (UTC).
+    """
+    summary = dict(await storage.get_llm_usage_summary(agent_id=agent_id, since=since) or {})
+    total_calls = int(summary.get("total_calls") or 0)
+    successful = int(summary.get("successful_calls") or 0)
+    summary["success_rate"] = round(successful / total_calls * 100, 1) if total_calls else None
+    return {**summary, **await _month_to_date(agent_id)}
+
+
+async def _month_to_date(agent_id: str | None = None) -> dict:
+    """``month_to_date_calls`` and ``month_to_date_cost_usd``, from the 1st of this month (UTC)."""
+    month = await storage.get_llm_usage_summary(agent_id=agent_id, since=_month_start()) or {}
+    return {
+        "month_to_date_calls": int(month.get("total_calls") or 0),
+        "month_to_date_cost_usd": round(float(month.get("total_cost_usd") or 0.0), 6),
+    }
+
+
 @router.get("/usage/summary", response_model=LlmUsageSummaryResponse)
 async def get_llm_usage_summary(
     agent_id: str | None = Query(None),
     since: str | None = Query(None),
 ):
-    """Get aggregated LLM usage summary."""
-    summary = await storage.get_llm_usage_summary(agent_id=agent_id, since=since)
-    return {"data": summary, "error": None}
+    """Get aggregated LLM usage summary, with month-to-date calls and cost (from the 1st, UTC)."""
+    return {"data": await _summary_with_month_to_date(agent_id=agent_id, since=since), "error": None}
 
 
 @router.get("/usage/by-agent", response_model=LlmCostByAgentResponse)

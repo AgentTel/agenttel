@@ -154,9 +154,15 @@ def _since(since: str | None) -> datetime | None:
     if not since:
         return None
     try:
-        return datetime.fromisoformat(since.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(since.replace("Z", "+00:00"))
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=f"Invalid since timestamp: {exc}") from exc
+    if parsed.tzinfo is None:
+        return parsed
+    try:
+        return parsed.astimezone(timezone.utc)
+    except OverflowError:  # a time at the end of the calendar, with an offset that takes it past
+        raise HTTPException(status_code=422, detail="since is out of range") from None
 
 
 @router.get("", response_model=TraceListResponse)

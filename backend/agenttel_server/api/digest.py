@@ -9,18 +9,35 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timedelta, timezone
 from html import escape
+from time import monotonic
 
-from fastapi import APIRouter
-from pydantic import BaseModel, Field
+from fastapi import APIRouter, Depends
+from pydantic import BaseModel, Field, field_validator
 
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.api.response_models import DigestPreviewResponse, DigestSendResponse
+from agenttel_server.auth.dependencies import require_role
+from agenttel_server.auth.models import Role, UserResponse
 from agenttel_server.core.health import health_scorer
 from agenttel_server.data.storage import storage
+from agenttel_server.platform.channel_secrets import (
+    ANOTHER_DOMAIN_MESSAGE,
+    distinct_addresses,
+    is_plain_address,
+    names_another_domain,
+    tidy_address,
+)
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+
+MAX_RECIPIENTS = 50
+# Inside a request, and a mail server can stall on each address in turn: past this, the rest aren't
+# tried. frontend/nginx.conf has this route's proxy_read_timeout, which must stay above it and the channel being tried.
+_TIME_BUDGET_SECONDS = 120.0
+_NO_EMAIL_CHANNEL = "No email channel is set up"
+_TOOK_TOO_LONG = "Sending took too long"
 
 
 class DigestSendBody(BaseModel):
@@ -28,8 +45,20 @@ class DigestSendBody(BaseModel):
 
     recipients: list[str] = Field(
         default_factory=list,
-        description="Email addresses to send the digest to",
+        max_length=MAX_RECIPIENTS,
+        description=f"Email addresses to send the digest to: at most {MAX_RECIPIENTS}, each one plain address",
     )
+
+    @field_validator("recipients", mode="after")
+    @classmethod
+    def _plain_addresses(cls, recipients: list[str]) -> list[str]:
+        """Each one plain address, each once. The message doesn't repeat what was sent."""
+        tidied = [tidy_address(recipient) for recipient in recipients]
+        if any(names_another_domain(recipient) for recipient in tidied):
+            raise ValueError(f"a recipient's domain: {ANOTHER_DOMAIN_MESSAGE}")
+        if not all(is_plain_address(recipient) for recipient in tidied):
+            raise ValueError("each recipient must be one plain email address, like team@example.com")
+        return distinct_addresses(tidied)
 
 
 async def _build_digest_content() -> dict:
@@ -141,38 +170,82 @@ async def _build_digest_content() -> dict:
     }
 
 
+def _what_happened(delivered: int, requested: int, not_tried: int, stopped_because: str | None, first_problem: str | None) -> str | None:
+    """A plain sentence when not everyone got the digest, with why when it is known and nobody did."""
+    if not requested:
+        return "No recipients were given, so nothing was sent"
+    if not_tried:
+        return f"{stopped_because}, so {not_tried} of {requested} recipients weren't tried"
+    if delivered == 0 and first_problem:
+        return f"Delivered to 0 of {requested} recipients: {first_problem}"
+    if delivered < requested:
+        return f"Delivered to {delivered} of {requested} recipients"
+    return None
+
+
 @router.post(
     "/send",
     response_model=DigestSendResponse,
     summary="Send weekly digest",
     description="Trigger delivery of the weekly reliability digest to specified recipients. "
-    "If no recipients are provided, the digest is generated but not delivered.",
+    "If no recipients are provided, the digest is generated but not delivered. "
+    f"At most {MAX_RECIPIENTS}, each one plain address, or the answer is a 422. Each recipient gets "
+    "one copy, through the first email channel that delivers it. ``recipients_count`` counts the "
+    "recipients an email reached, and ``status`` is ``sent`` only when there are any: otherwise "
+    "``generated``. ``requested_count`` is how many different addresses were asked for. A channel "
+    "that fails before any recipient comes up, or times out on two in a row, isn't used again for this "
+    "request. When none is left, or the request has run for two minutes, the rest aren't tried: "
+    "``not_tried_count`` says how many. The channel being tried when the two minutes end can run past "
+    "them. ``message`` is a plain sentence when not everyone got it, "
+    "otherwise null. Admins only: it mails the addresses given through the channels the admin set up.",
 )
-async def send_digest(body: DigestSendBody | None = None) -> dict:
+async def send_digest(
+    body: DigestSendBody | None = None, _user: UserResponse = Depends(require_role(Role.ADMIN)),
+) -> dict:
     recipients = body.recipients if body and body.recipients else []
     content = await _build_digest_content()
 
-    # If notification service is available, attempt delivery
     delivered_count = 0
+    not_tried_count = 0
+    stopped_because: str | None = None
+    first_problem: str | None = None
     if recipients:
-        try:
-            from agenttel_server.core.notifications import notification_service
+        from agenttel_server.core.notifications import GivenUp, notification_service
 
-            for recipient in recipients:
-                await notification_service.send(
+        given_up = GivenUp(deadline=monotonic() + _TIME_BUDGET_SECONDS)  # one dead mail server costs one wait
+        for position, recipient in enumerate(recipients):
+            if given_up.channels and not await notification_service.has_channel_left("email", given_up):
+                stopped_because = given_up.reason or _TOOK_TOO_LONG
+            elif given_up.out_of_time():
+                stopped_because = _TOOK_TOO_LONG
+            if stopped_because:
+                not_tried_count = len(recipients) - position
+                break
+            try:
+                record = await notification_service.send(
                     channel_type="email",
                     recipient=recipient,
                     subject=content["subject"],
                     body=content["body_text"],
+                    once=True,
+                    given_up=given_up,
                 )
+            except Exception as exc:  # the rest still go. Only the type: a mail error can quote a login
+                logger.warning("Failed to deliver the digest to a recipient: %s", type(exc).__name__)
+                continue
+            # With no email channel the record is the inbox's, as sent: no email went anywhere.
+            if record.channel_type == "email" and record.status == "sent":
                 delivered_count += 1
-        except Exception:
-            logger.warning("Failed to deliver digest to some recipients", exc_info=True)
+            else:
+                first_problem = first_problem or (record.error if record.channel_type == "email" else _NO_EMAIL_CHANNEL)
 
     return {
         "data": {
             "status": "sent" if delivered_count > 0 else "generated",
             "recipients_count": delivered_count,
+            "requested_count": len(recipients),
+            "not_tried_count": not_tried_count,
+            "message": _what_happened(delivered_count, len(recipients), not_tried_count, stopped_because, first_problem),
             "subject": content["subject"],
         },
         "error": None,

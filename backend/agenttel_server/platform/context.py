@@ -20,6 +20,10 @@ _tenant_id_var: ContextVar[str | None] = ContextVar("tenant_id", default=None)
 
 DEFAULT_TENANT_ID = "default"
 
+# The install's own tenant: its admin is the platform admin, and only it uses what the
+# operator set up for the install, such as the server's mail settings.
+PLATFORM_TENANT = DEFAULT_TENANT_ID
+
 
 def get_tenant_id() -> str:
     """Return the current tenant_id from request context.
@@ -38,6 +42,14 @@ def set_tenant_id(tenant_id: str) -> None:
 def clear_tenant_id() -> None:
     """Clear tenant_id (reset to None)."""
     _tenant_id_var.set(None)
+
+
+def is_install_tenant() -> bool:
+    """Whether the tenant in context is the install's own. No tenant in context is no one's: this fails closed.
+
+    Unlike ``get_tenant_id``, which storage reads, it doesn't fall back to the default tenant.
+    """
+    return _tenant_id_var.get() == PLATFORM_TENANT
 
 
 @contextmanager

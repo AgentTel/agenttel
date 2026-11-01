@@ -16,7 +16,8 @@ class NotificationChannel(BaseModel):
     channel_type: str  # "slack", "pagerduty", "email", "webhook"
     enabled: bool = True
     config: dict = Field(default_factory=dict)
-    last_test_status: str | None = None
+    # The last Test: whether it was delivered, and when (ISO-8601, UTC). Set only by the Test.
+    last_test_status: Literal["delivered", "failed"] | None = None
     last_test_at: str | None = None
     created_at: str = Field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
 
@@ -70,6 +71,7 @@ class NotificationRecord(BaseModel):
     event_type: InboxEventType = "system"
     severity: InboxSeverity = "info"
     link: str = ""  # an app path, e.g. /slos/{id}
+    note: str | None = None  # what a sent record leaves unsaid: an address left out, for one
 
 
 class SlackChannelConfig(BaseModel):

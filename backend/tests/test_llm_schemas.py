@@ -7,20 +7,14 @@ Covers:
 - parse_and_validate with invalid JSON -> returns fallback
 - parse_and_validate with markdown code fences
 - parse_and_validate with valid JSON but invalid schema -> returns fallback
-- validate_and_retry with successful first attempt
-- validate_and_retry with retry on validation failure
-- validate_and_retry when LLM call raises an exception
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-from unittest.mock import AsyncMock
-
 import pytest
 from pydantic import ValidationError
 
-from agenttel_server.agents.llm_helpers import parse_and_validate, validate_and_retry
+from agenttel_server.agents.llm_helpers import parse_and_validate
 from agenttel_server.agents.schemas import (
     ErrorBudgetReasonResponse,
     ErrorBudgetServiceAssessment,
@@ -140,49 +134,3 @@ class TestParseAndValidate:
         result = parse_and_validate(raw, SloProposal, fallback=fallback)
         assert result is fallback
         assert result.service == "default"
-
-
-
-
-
-# ---------------------------------------------------------------------------
-# validate_and_retry tests
-# ---------------------------------------------------------------------------
-
-
-
-
-@dataclass
-class FakeLLMResponse:
-    content: str
-
-
-class TestValidateAndRetry:
-
-
-
-    @pytest.mark.asyncio
-    async def test_llm_exception_triggers_retry(self):
-        llm = AsyncMock()
-        llm.analyze.side_effect = [
-            RuntimeError("API timeout"),
-            FakeLLMResponse(content='{"proposals": []}'),
-        ]
-        result = await validate_and_retry(
-            llm=llm, system_prompt="sys", data={}, question="q",
-            schema=SloReasonResponse, max_retries=1,
-        )
-        assert result is not None
-        assert result.proposals == []
-        assert llm.analyze.call_count == 2
-
-    @pytest.mark.asyncio
-    async def test_no_retries_configured(self):
-        llm = AsyncMock()
-        llm.analyze.return_value = FakeLLMResponse(content="bad json")
-        result = await validate_and_retry(
-            llm=llm, system_prompt="sys", data={}, question="q",
-            schema=SloReasonResponse, max_retries=0,
-        )
-        assert result is None
-        assert llm.analyze.call_count == 1

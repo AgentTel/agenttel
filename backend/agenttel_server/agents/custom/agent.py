@@ -520,7 +520,7 @@ class CustomAgent(BaseAgent):
         return action
 
     async def _send_notifications(self, action: AgentAction) -> None:
-        """Send notifications to all configured channels."""
+        """Send notifications to all configured channels, without waiting for a server a tenant named."""
         severity = str(action.params.get("severity", "medium")).upper()
         subject = (
             f"[{severity}] {self.name}: {action.params.get('rule_name', 'Alert')}"
@@ -529,7 +529,7 @@ class CustomAgent(BaseAgent):
 
         for channel in self._notification_channels:
             try:
-                await notification_service.send(
+                await notification_service.send_later(
                     channel_type=channel,
                     recipient="ops-team",
                     subject=subject,

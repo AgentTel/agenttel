@@ -31,6 +31,7 @@ from agenttel_server.models.audit import (
     AuditQuery,
     AuditSummaryMeta,
 )
+from agenttel_server.models.pagination import MAX_OFFSET
 from agenttel_server.platform.audit_labels import (
     agent_display_name,
     audit_view,
@@ -76,7 +77,7 @@ async def list_audit(
     to: str | None = Query(None, description="End (exclusive): ISO 8601, now or now-<n><m|h|d>"),
     limit: int = Query(50, ge=1, le=200, description="Entries per page"),
     cursor: str | None = Query(None, description="meta.next_cursor from the previous page"),
-    offset: int = Query(0, ge=0, description="Entries to skip; older callers only, use cursor"),
+    offset: int = Query(0, ge=0, le=MAX_OFFSET, description="Entries to skip; older callers only, use cursor"),
 ) -> dict:
     if cursor is not None and offset:
         raise HTTPException(status_code=422, detail="give either cursor or offset, not both")

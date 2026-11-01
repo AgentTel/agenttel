@@ -6,7 +6,7 @@
     ingest (/v1/*, /api/ingest/spans) ───────────▶ through: the route checks the ingest key,
                                                    so the demo's traffic generator keeps sending
     any other method on any path ────────────────▶ 403 read_only_demo, before the body is read
-    a notification channel, read ────────────────▶ config {} (webhook URLs, tokens): hide_channel_config
+    a notification channel, read ────────────────▶ config and config_display {}: hide_channel_config
 
 Every path, not only /api: POST /mcp can create SLOs too. Sign-up, adding users and
 password changes are refused like everything else. A pure ASGI middleware, so a
@@ -37,11 +37,21 @@ def demo_allows(method: str, path: str) -> bool:
 
 
 def hide_channel_config(channel: dict) -> dict:
-    """A notification channel as a read-only demo shows it: ``config`` is ``{}``, so no
-    webhook URL, token or address reaches a visitor. Unchanged outside a demo."""
+    """A notification channel as a read-only demo shows it: ``config`` and
+    ``config_display`` are ``{}``, so no webhook URL, token or address (not even
+    masked) reaches a visitor. Unchanged outside a demo."""
     if not settings.read_only_demo:
         return channel
-    return {**channel, "config": {}}
+    hidden = {**channel, "config": {}}
+    if "config_display" in channel:
+        hidden["config_display"] = {}
+    return hidden
+
+
+def hide_delivery_note(record: dict) -> dict:
+    """A notification record as a read-only demo shows it: a failure's ``note`` can
+    name a channel's host, so it is left out. Unchanged outside a demo."""
+    return {**record, "note": None} if settings.read_only_demo else record
 
 
 class ReadOnlyDemo:

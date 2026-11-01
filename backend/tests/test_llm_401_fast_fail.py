@@ -113,7 +113,9 @@ class TestAuthErrorFastFail:
             await resilient.complete("sys", "hello")
 
         assert ks.is_disabled
-        assert "401" in ks.reason or "AuthError" in ks.reason or "exhausted" in ks.reason
+        # A reason code and a plain sentence; the provider's text stays in the log.
+        assert ks.reason_code == "invalid_key"
+        assert ks.reason == "The provider rejected the API key"
 
     @pytest.mark.asyncio
     async def test_401_primary_not_retried_fallback_still_tried(self):

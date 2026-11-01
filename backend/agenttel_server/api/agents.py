@@ -647,6 +647,9 @@ async def update_config(
     # edits one setting doesn't reset the others.
     changes = update.model_dump(exclude_unset=True, exclude_none=True)
     changed_fields = sorted(changes)
+    # A cycle's tenant comes only from the scheduler: see BaseAgent._get_tenant_id.
+    if "tenant_id" in changes.get("params", {}):
+        raise HTTPException(status_code=422, detail="params can't set the tenant an agent runs for")
     saved = await _settings_to_edit(agent)
     params = {**saved.params, **changes.pop("params", {})}
     config = saved.model_copy(update={**changes, "params": params})

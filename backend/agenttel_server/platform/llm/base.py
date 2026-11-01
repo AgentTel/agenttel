@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 
@@ -41,17 +42,53 @@ def llm_configured() -> bool:
     return bool(settings.llm_api_key)
 
 
+# A provider's error body can repeat the key it was sent. Where its text is still printed,
+# the key comes out of it: the configured one, one masked with stars (OpenAI's
+# "sk-abcde*****wxyz") or dots ("abcdefgh...wxyz"), and anything else shaped like one. A
+# shorter configured key is a placeholder (Ollama takes "ollama").
+_KEY_SHAPED = re.compile(r"\bsk-[A-Za-z0-9_\-]{3,}")
+# Bounded, on both sides of the mask: an error body can be any length.
+_KEY_MASKED = re.compile(r"[^\s'\":,*.…]{0,64}(?:\*{3,}|\.{3,}|…)[^\s'\":,.]{0,64}")
+_SHORTEST_REAL_KEY = 8
+_MAX_CAUSES_SCRUBBED = 6
+
+
+def redact_llm_key(text: str) -> str:
+    """``text`` from a provider, safe to log: no API key in it."""
+    key = settings.llm_api_key
+    if key and len(key) >= _SHORTEST_REAL_KEY:
+        text = text.replace(key, "…")
+    return _KEY_SHAPED.sub("…", _KEY_MASKED.sub("…", text))
+
+
+def scrub_llm_error(exc: BaseException) -> None:
+    """Take any API key out of ``exc`` and what caused it, in place, so no trace printed later can show one."""
+    seen: set[int] = set()
+    current: BaseException | None = exc
+    while current is not None and id(current) not in seen and len(seen) < _MAX_CAUSES_SCRUBBED:
+        seen.add(id(current))
+        current.args = tuple(redact_llm_key(arg) if isinstance(arg, str) else arg for arg in current.args)
+        current = current.__cause__ or current.__context__
+
+
 def log_llm_fallback(log: logging.Logger, message: str, exc: BaseException) -> None:
     """Log an agent falling back to heuristics after an LLM call raised ``exc``.
 
     An LLM that is off (no key, the background scope switched off, or the
     killswitch, which logs once when it trips) is the agents' normal rules-only
-    mode, so it logs at debug. Anything else is a real failure: a warning.
+    mode, so it logs at debug. Anything else is a real failure: a warning that says
+    the type and status of what caused it. Never its text or a trace of it: a provider
+    can echo the key in any form, and no pattern catches them all.
     """
     if isinstance(exc, LLMDisabledError):
         log.debug("%s: %s", message, exc, stacklevel=2)
     else:
-        log.warning("%s: %s", message, exc, exc_info=exc, stacklevel=2)
+        from agenttel_server.platform.llm.resilience import (
+            llm_error_summary,  # it imports this module
+        )
+
+        scrub_llm_error(exc)
+        log.warning("%s: %s", message, llm_error_summary(exc.__cause__ or exc.__context__ or exc), stacklevel=2)
 
 
 @dataclass
@@ -91,6 +128,10 @@ class LLMProvider(ABC):
         max_tokens: int = 2048,
     ) -> LLMResponse:
         """Analyze structured data with a question."""
+
+
+# What ``_create_provider`` can build, and all Settings offers.
+KNOWN_PROVIDERS = frozenset({"anthropic", "openai", "gemini"})
 
 
 def _create_provider(name: str) -> LLMProvider | None:

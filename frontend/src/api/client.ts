@@ -57,7 +57,7 @@ export class AccessError extends Error {
 
 /**
  * A value the server refused, naming the field it belongs to (422 with an error code:
- * masked_secret, destination_changed, invalid_headers…), so a form can show the
+ * masked_secret, destination_changed, destination_not_allowed, invalid_headers, invalid_base_url…), so a form can show the
  * message on that input. `field` is a dotted path such as "headers.Authorization".
  */
 export class FieldError extends Error {
@@ -386,8 +386,18 @@ export const api = {
 
   // Notification Channels
   listChannels: () => request<NotificationChannel[]>('/notifications/channels'),
-  createChannel: (body: { channel_type: string; enabled: boolean; config: Record<string, string> }) =>
+  /** `config` values are JSON: text, numbers, flags, lists, and a headers map of names to values. */
+  createChannel: (body: { channel_type: string; enabled: boolean; config: Record<string, unknown> }) =>
     request<NotificationChannel>('/notifications/channels', { method: 'POST', body: JSON.stringify(body) }),
+  getChannel: (id: string) => request<NotificationChannel>(`/notifications/channels/${id}`),
+  /**
+   * `config` is a JSON Merge Patch of the top-level keys: null removes a key, a key left out keeps
+   * its stored value, a key sent replaces it whole. A secret sent back as config_display shows it,
+   * at the same place, keeps its stored value; a new URL needs the secrets typed again. Values are
+   * JSON (null to remove a key, a headers map of names to values, ...).
+   */
+  updateChannel: (id: string, body: { enabled?: boolean; config?: Record<string, unknown> }) =>
+    request<NotificationChannel>(`/notifications/channels/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteChannel: (id: string) =>
     request<{ deleted: string }>(`/notifications/channels/${id}`, { method: 'DELETE' }),
 
@@ -523,7 +533,7 @@ export const api = {
   markAllNotificationsRead: () =>
     request<{ status: string }>('/notifications/mark-all-read', { method: 'POST' }),
   testNotificationChannel: (channelId: string) =>
-    request<{ status: string }>(`/notifications/channels/${channelId}/test`, { method: 'POST' }),
+    request<ChannelTestResult>(`/notifications/channels/${channelId}/test`, { method: 'POST' }),
 
   // ─── v2: Settings (Layer 2) ───
   /** GET /api/health/detail. Diagnostics, served without the {data, error} envelope. */
@@ -601,7 +611,7 @@ export const api = {
   deleteNotificationChannel: (id: string) =>
     request<{ deleted: string }>(`/notification-channels/${id}`, { method: 'DELETE' }),
   testNotificationChannelV2: (id: string) =>
-    request<{ channel_id: string; status: string; message: string }>(`/notification-channels/${id}/test`, { method: 'POST' }),
+    request<NotificationChannelTestResult>(`/notification-channels/${id}/test`, { method: 'POST' }),
 
   // ─── v2: Notification Routing ───
   listNotificationRoutingRules: () =>
@@ -1133,8 +1143,36 @@ export interface NotificationChannel {
   id: string
   channel_type: string
   enabled: boolean
-  config: Record<string, string>
+  /** Deprecated: the same masked map as config_display. */
+  config: Record<string, unknown>
+  /**
+   * The config with secrets masked: http(s) URLs as the registrable part of the
+   * host plus the last 4 characters when the path, query and fragment have 12 or
+   * more ("example.com/…a1b2"; shared hosts such as "hooks.slack.com" whole; "…"
+   * when the host could be the secret: not an IP address, localhost or a DNS name
+   * ending in a known top-level domain), anything else with a scheme and values under
+   * password-like keys as "…", tokens, keys and header values as "…a1b2" or "…".
+   * Values are JSON: headers are a map of names to values. The stored secrets
+   * are never returned. For email, a missing or null smtp_host or smtp_port
+   * means the dispatcher's default (localhost:587), so removing one that isn't
+   * the default is a destination change, and so is turning use_tls or verify_ssl
+   * off: the password has to be typed again. A Slack channel's url is shown and
+   * saved as webhook_url.
+   */
+  config_display?: Record<string, unknown>
+  /** How the last Test went; null before the first Test (absent from an older server). */
+  last_test_status?: 'delivered' | 'failed' | null
+  /** When the last Test ran (ISO-8601, UTC); null before the first Test. */
+  last_test_at?: string | null
   created_at?: string
+}
+
+/** POST /notifications/channels/{id}/test: one attempt, in plain words. */
+export interface ChannelTestResult {
+  delivered: boolean
+  /** e.g. "Delivered to #reliability", "Slack said the webhook is gone (404)" */
+  message: string
+  channel_id?: string
 }
 
 export interface TimeseriesPoint {
@@ -1487,7 +1525,11 @@ export interface TeamUser {
 export interface LLMConfig {
   provider: string
   model: string
-  /** OpenAI-compatible server (Ollama, vLLM, LM Studio); '' = api.openai.com. Null unless the platform admin asks. */
+  /**
+   * OpenAI-compatible server (Ollama, vLLM, LM Studio); '' = api.openai.com. Only for the
+   * platform admin, and never with a user name or password in it: null for anyone else. In a
+   * read-only demo, null unless auth is on and it is the platform admin.
+   */
   base_url: string | null
   /** Whether a base URL is saved, for anyone signed in. */
   base_url_set: boolean
@@ -1495,9 +1537,38 @@ export interface LLMConfig {
   fallback_provider: string
   background_agents_enabled: boolean
   llm_disabled?: boolean
+  /** Why the killswitch tripped, as a plain sentence (the same as status.message). */
   llm_disabled_reason?: string
   llm_disabled_at?: string | null
+  /** Why saving didn't re-enable the LLM, as a plain sentence. */
   reenable_error?: string
+  status?: LlmStatus
+}
+
+/** How agents reason now: with the model, on rules (no key), or paused after provider failures. */
+export type LlmMode = 'rules' | 'on' | 'paused'
+
+/** Why the provider failed. */
+export type LlmFailureReason = 'invalid_key' | 'quota' | 'rate_limited' | 'unreachable' | 'timeout' | 'other'
+
+/** GET /settings/llm → status. Built from server memory: cheap to poll, no provider call. */
+export interface LlmStatus {
+  mode: LlmMode
+  /** Set only when paused. */
+  reason: LlmFailureReason | null
+  /** The reason as one plain sentence, e.g. "The provider rejected the API key". Set only when paused. */
+  message: string | null
+  /** When this outage started; null unless paused. */
+  first_failed_at: string | null
+  /** The last failed try; null unless paused. */
+  last_try_at: string | null
+  /** When the pause ends and one call is tried again; null unless paused. */
+  next_try_at: string | null
+  /** The last successful call since the server started; null before the first. */
+  last_call_at: string | null
+  provider: string
+  /** The configured model, else the provider's default. */
+  model: string
 }
 
 /** The parts of GET /api/health/detail the UI reads. */
@@ -1513,8 +1584,11 @@ export interface HealthDetail {
 /** POST /settings/llm/test: a test prompt to the saved provider. */
 export interface LlmTestResult {
   success: boolean
-  /** Why it failed, when success is false. */
+  /** Why it failed, when success is false: the same plain sentence as message. */
   error?: string
+  /** Why it failed, as one plain sentence (never the provider's error text). */
+  message?: string
+  reason?: LlmFailureReason | null
   latency_ms?: number
   provider?: string
   model?: string
@@ -1601,6 +1675,11 @@ export interface LlmUsageSummaryInfo {
   avg_latency_ms: number
   successful_calls: number
   failed_calls: number
+  /** Percent (0-100) of the summarised calls that succeeded; null with no calls. */
+  success_rate?: number | null
+  /** Calls and cost from the 1st of this month, UTC (whatever `since` is). */
+  month_to_date_calls?: number
+  month_to_date_cost_usd?: number
 }
 
 export interface LlmCostByAgent {
@@ -2241,10 +2320,21 @@ export interface NotificationChannelDetail {
   name: string
   channel_type: string
   enabled: boolean
+  /** Deprecated: the same masked map as config_display. */
   config: Record<string, string>
-  last_test_status: string | null
+  /** The config with secrets masked; the stored secrets are never returned. */
+  config_display?: Record<string, string>
+  /** `not_sent`: its Test found nothing to refuse, and sent nothing. `failed`: it would be refused. */
+  last_test_status: 'not_sent' | 'failed' | null
   last_test_at: string | null
   created_at: string
+}
+
+/** This API's Test checks a channel as a send would, and sends nothing. */
+export interface NotificationChannelTestResult {
+  status: 'not_sent' | 'failed'
+  message: string
+  tested_at: string
 }
 
 export interface CreateNotificationChannelBody {

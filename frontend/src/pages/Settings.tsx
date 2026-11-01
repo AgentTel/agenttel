@@ -138,6 +138,16 @@ function LLMTab() {
 // Notification Channels Section
 // ---------------------------------------------------------------------------
 
+/** The config to show: config_display (secrets masked), or config from an older server. */
+function shownConfig(ch: NotificationChannel): Record<string, unknown> {
+  return ch.config_display ?? ch.config ?? {}
+}
+
+/** Headers and lists come as JSON values; masked secrets are already strings. */
+function configValue(value: unknown): string {
+  return typeof value === 'string' ? value : JSON.stringify(value)
+}
+
 function NotificationChannelsSection() {
   const [channels, setChannels] = useState<NotificationChannel[]>([])
   const [loading, setLoading] = useState(true)
@@ -272,13 +282,13 @@ function NotificationChannelsSection() {
                     )}
                   </div>
                 </div>
-                {/* Show config values */}
-                {Object.keys(ch.config).length > 0 && (
+                {/* Show config values, secrets masked */}
+                {Object.keys(shownConfig(ch)).length > 0 && (
                   <div className="mt-3 ml-5 space-y-1">
-                    {Object.entries(ch.config).map(([key, value]) => (
+                    {Object.entries(shownConfig(ch)).map(([key, value]) => (
                       <div key={key} className="text-xs">
                         <span className="text-surface-500">{key}: </span>
-                        <span className="text-surface-700 font-mono">{value}</span>
+                        <span className="text-surface-700 font-mono">{configValue(value)}</span>
                       </div>
                     ))}
                   </div>
@@ -435,8 +445,8 @@ const PROVIDER_MODELS: Record<string, { label: string; models: { value: string; 
 
 function apiKeyProblem(provider: string, key: string, baseUrl: string): string {
   if (!key) return ''
-  if (provider === 'anthropic' && !key.startsWith('sk-ant-')) return 'Anthropic keys must start with "sk-ant-"'
-  // OpenAI-compatible servers use their own keys (Ollama accepts any value).
+  // A gateway or an OpenAI-compatible server uses its own keys (Ollama accepts any value).
+  if (provider === 'anthropic' && !baseUrl && !key.startsWith('sk-ant-')) return 'Anthropic keys must start with "sk-ant-"'
   if (provider === 'openai' && !baseUrl && !key.startsWith('sk-')) return 'OpenAI keys must start with "sk-"'
   if (provider === 'gemini' && !key.startsWith('AIza')) return 'Google AI keys must start with "AIza"'
   return ''
@@ -622,8 +632,8 @@ export function LLMConfigSection() {
           </select>
         </div>
 
-        {/* Base URL (OpenAI-compatible servers) */}
-        {provider === 'openai' && (
+        {/* Base URL: it decides where the key goes, so it is always visible where it applies */}
+        {(provider === 'openai' || provider === 'anthropic') && (
           <div>
             <label htmlFor="llm-base-url" className="text-sm font-medium text-surface-700 block mb-1">
               Base URL <span className="font-normal text-surface-500">(optional)</span>
@@ -638,13 +648,19 @@ export function LLMConfigSection() {
                 // Back to OpenAI: a self-hosted model name means nothing there.
                 if (!val.trim() && !availableModels.some(m => m.value === model)) setModel('')
               }}
-              placeholder="https://api.openai.com/v1"
+              placeholder={provider === 'anthropic' ? 'https://api.anthropic.com' : 'https://api.openai.com/v1'}
               className="w-full max-w-lg bg-surface-50 border border-surface-200 rounded-md px-3 py-2 text-sm text-surface-700 placeholder-surface-400 focus:outline-none focus:border-primary-600"
             />
-            <p className="text-xs text-surface-500 mt-1">
-              For Ollama, vLLM, LM Studio or another OpenAI-compatible server, e.g.{' '}
-              <code>http://host.docker.internal:11434/v1</code>. Leave empty for OpenAI.
-            </p>
+            {provider === 'anthropic' ? (
+              <p className="text-xs text-surface-500 mt-1">
+                For a gateway that speaks the Anthropic API. The API key goes to it. Leave empty for Anthropic.
+              </p>
+            ) : (
+              <p className="text-xs text-surface-500 mt-1">
+                For Ollama, vLLM, LM Studio or another OpenAI-compatible server, e.g.{' '}
+                <code>http://host.docker.internal:11434/v1</code>. Leave empty for OpenAI.
+              </p>
+            )}
           </div>
         )}
 
