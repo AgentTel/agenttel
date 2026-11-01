@@ -7,9 +7,10 @@ import { WriteAccessProvider, type WriteAccessInput } from '../../ui/WriteAccess
 
 // Settings → Notifications (mock 6): channels, Send test, masked secrets, the form.
 
-const { listChannels, getNotificationCapabilities, createChannel, updateChannel, deleteChannel, testNotificationChannel, toastDone, toastFailed } = vi.hoisted(() => ({
+const { listChannels, getNotificationCapabilities, getMe, createChannel, updateChannel, deleteChannel, testNotificationChannel, toastDone, toastFailed } = vi.hoisted(() => ({
   listChannels: vi.fn(),
   getNotificationCapabilities: vi.fn(),
+  getMe: vi.fn(),
   createChannel: vi.fn(),
   updateChannel: vi.fn(),
   deleteChannel: vi.fn(),
@@ -20,7 +21,7 @@ const { listChannels, getNotificationCapabilities, createChannel, updateChannel,
 
 vi.mock('../../api/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../api/client')>();
-  return { ...actual, api: { ...actual.api, listChannels, getNotificationCapabilities, createChannel, updateChannel, deleteChannel, testNotificationChannel } };
+  return { ...actual, api: { ...actual.api, listChannels, getNotificationCapabilities, getMe, createChannel, updateChannel, deleteChannel, testNotificationChannel } };
 });
 vi.mock('../../ui/toast', () => ({ toastDone, toastFailed, toastRefused: vi.fn() }));
 
@@ -37,13 +38,16 @@ const WEBHOOK: NotificationChannel = {
 
 function renderSection(access: WriteAccessInput = { readOnlyDemo: false, role: 'admin' }) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
-  return render(
-    <QueryClientProvider client={client}>
-      <WriteAccessProvider {...access}>
-        <NotificationsSection />
-      </WriteAccessProvider>
-    </QueryClientProvider>,
-  );
+  return {
+    client,
+    ...render(
+      <QueryClientProvider client={client}>
+        <WriteAccessProvider {...access}>
+          <NotificationsSection />
+        </WriteAccessProvider>
+      </QueryClientProvider>,
+    ),
+  };
 }
 
 const rowOf = async (name: string) => within((await screen.findByText(name)).closest('tr') as HTMLElement);
@@ -52,6 +56,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   listChannels.mockResolvedValue([SLACK, WEBHOOK, { id: 'i1', channel_type: 'in_app', enabled: true, config: {} }]);
   getNotificationCapabilities.mockResolvedValue({ email_available: false });
+  getMe.mockResolvedValue({ is_platform_admin: true });
 });
 
 describe('Settings → Notifications', () => {
@@ -101,6 +106,13 @@ describe('Settings → Notifications', () => {
     expect(screen.queryByRole('button', { name: /^Email/ })).not.toBeInTheDocument();
   });
 
+  it('names the SMTP settings only to the platform admin, who can set them', async () => {
+    getMe.mockResolvedValue({ is_platform_admin: false });
+    renderSection();
+    expect(await screen.findByText('Email isn’t available on this install.')).toBeInTheDocument();
+    expect(screen.queryByText(/SMTP_HOST/)).not.toBeInTheDocument();
+  });
+
   it('offers Email when the server’s mail can be used, and saves the address', async () => {
     getNotificationCapabilities.mockResolvedValue({ email_available: true });
     const saved = { id: 'e1', channel_type: 'email', enabled: true, config: {}, config_display: { name: 'On-call', address: 'team@example.com' } };
@@ -143,6 +155,19 @@ describe('Settings → Notifications', () => {
     await user.click(slack.getByRole('button', { name: 'Send test' }));
     expect(await slack.findByText(/^Still trying/)).toBeInTheDocument();
     expect(toastFailed).not.toHaveBeenCalled();
+  });
+
+  it('takes the channel’s answer when it comes, even with its clock behind the browser’s', async () => {
+    testNotificationChannel.mockRejectedValue(new ResponseError(504, 'The server didn’t answer in time.'));
+    const user = userEvent.setup();
+    const client = renderSection();
+    const slack = await rowOf('#reliability');
+    await user.click(slack.getByRole('button', { name: 'Send test' }));
+    await slack.findByText(/^Still trying/);
+    listChannels.mockResolvedValue([{ ...SLACK, last_test_status: 'delivered', last_test_at: '2020-01-01T00:00:00Z' }]);
+    await client.client.invalidateQueries({ queryKey: ['notifications', 'channels'] });
+    await waitFor(() => expect(screen.getByText(/^Delivered · /)).toBeInTheDocument());
+    expect(screen.queryByText(/^Still trying/)).not.toBeInTheDocument();
   });
 
   it('tells a webhook author to finish before answering, under the URL', async () => {

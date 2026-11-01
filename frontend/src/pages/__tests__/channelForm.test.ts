@@ -2,7 +2,7 @@ import { describe, it, expect, vi, afterEach } from 'vitest';
 import type { NotificationChannel } from '../../api/client';
 import {
   channelName, createConfig, editPatch, formFromChannel, formProblem, lastTest, looksLikeMask, mustRetype, newRow,
-  sendsTo, slotOf, withDestination, withHeaderName,
+  STILL_TRYING_LIMIT_MS, sendsTo, settledTests, slotOf, withDestination, withHeaderName,
 } from '../settings/channelForm';
 
 // The channel form against the server's secret rules (mock 6; the main session's channel rules).
@@ -113,10 +113,33 @@ describe('channel form', () => {
       expect(lastTest({}, undefined).text).toBe('Not tested yet');
     });
 
-    it('says still trying until the stored status is newer than the attempt', () => {
-      const trying = { delivered: false, stillTrying: true, message: 'Still trying.', at: '2026-10-29T14:29:30Z' };
+    it('says still trying until the stored time differs from before the test, whatever the clocks say', () => {
+      const trying = { delivered: false, stillTrying: true, message: 'Still trying.', at: '2026-10-29T14:29:30Z', previousAt: '2026-10-29T12:30:00Z' };
       expect(lastTest({ last_test_status: 'failed', last_test_at: '2026-10-29T12:30:00Z' }, trying)).toEqual({ text: 'Still trying.', failed: false });
-      expect(lastTest({ last_test_status: 'delivered', last_test_at: '2026-10-29T14:30:30Z' }, trying).text).toMatch(/^Delivered · /);
+      // The server's clock behind the browser's: earlier than the attempt, and still the answer
+      expect(lastTest({ last_test_status: 'delivered', last_test_at: '2026-10-29T14:20:00Z' }, trying).text).toMatch(/^Delivered · /);
+      // No test before this one
+      expect(lastTest({ last_test_status: null, last_test_at: null }, { ...trying, previousAt: null }).text).toBe('Still trying.');
+    });
+
+    it('ends a still-trying test when the channel answers, or says no result came at the limit', () => {
+      const at = '2026-10-29T14:00:00Z';
+      const start = new Date(at).getTime();
+      const tests = {
+        c1: { delivered: false, stillTrying: true, message: 'Still trying.', at, previousAt: null },
+        c2: { delivered: true, message: 'Delivered', at },
+      };
+      const unanswered = [{ id: 'c1', last_test_at: null }, { id: 'c2', last_test_at: at }];
+      expect(settledTests(tests, unanswered, start + 1000)).toBe(tests);
+
+      const answered = settledTests(tests, [{ id: 'c1', last_test_at: '2026-10-29T13:59:00Z' }], start + 1000);
+      expect(answered.c1).toBeUndefined();
+      expect(answered.c2).toBe(tests.c2);
+
+      const late = settledTests(tests, unanswered, start + STILL_TRYING_LIMIT_MS);
+      expect(late.c1).toEqual({ delivered: false, message: 'No result came back. Send another test to check.', at });
+      expect(lastTest({ last_test_status: null, last_test_at: null }, late.c1).failed).toBe(true);
+      expect(settledTests(late, unanswered, start + STILL_TRYING_LIMIT_MS + 1)).toBe(late);
     });
   });
 });

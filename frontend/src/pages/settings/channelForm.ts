@@ -265,6 +265,35 @@ export interface SessionTest {
   at: string
   /** The proxy gave up waiting (a 504) while the try runs on: the stored status will say. */
   stillTrying?: boolean
+  /** The stored last_test_at from before this test. Any other value is the answer: no clocks compared. */
+  previousAt?: string | null
+}
+
+/** The server gives one try about 9 minutes, so past 10 the result isn't coming. */
+export const STILL_TRYING_LIMIT_MS = 600_000
+
+/**
+ * The visit's tests once the list has moved on: a still-trying test the server has
+ * answered gives way to the stored status, and one past the limit says so. The same
+ * object when nothing changed.
+ */
+export function settledTests(
+  tests: Record<string, SessionTest>,
+  channels: Pick<NotificationChannel, 'id' | 'last_test_at'>[],
+  now: number,
+): Record<string, SessionTest> {
+  let next = tests
+  for (const ch of channels) {
+    const t = tests[ch.id]
+    if (!t?.stillTrying) continue
+    if ((ch.last_test_at ?? null) !== (t.previousAt ?? null)) {
+      next = { ...next }
+      delete next[ch.id]
+    } else if (now - new Date(t.at).getTime() >= STILL_TRYING_LIMIT_MS) {
+      next = { ...next, [ch.id]: { delivered: false, message: 'No result came back. Send another test to check.', at: t.at } }
+    }
+  }
+  return next
 }
 
 /**
@@ -276,8 +305,8 @@ export function lastTest(
   ch: Pick<NotificationChannel, 'last_test_status' | 'last_test_at'>,
   session: SessionTest | undefined,
 ): { text: string; failed: boolean } {
-  const storedSince = session && ch.last_test_at && new Date(ch.last_test_at) >= new Date(session.at)
-  if (session?.stillTrying && !storedSince) return { text: session.message, failed: false }
+  const answered = session?.stillTrying && (ch.last_test_at ?? null) !== (session.previousAt ?? null)
+  if (session?.stillTrying && !answered) return { text: session.message, failed: false }
   if (session && !session.stillTrying) return { text: `${session.message} · ${formatWhen(session.at)}`, failed: !session.delivered }
   if (ch.last_test_status && ch.last_test_at) {
     const failed = ch.last_test_status === 'failed'

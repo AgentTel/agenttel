@@ -1,11 +1,13 @@
-import { useId, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useId, useState, type FormEvent, type ReactNode } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { createColumnHelper } from '@tanstack/react-table'
 import { AccessError, FieldError, ResponseError, api, type NotificationChannel } from '@/api/client'
+import { useMe } from '@/hooks/useMe'
 import { cn } from '@/lib/utils'
 import { Button, Card, DataTable, EmptyState, Pill, toastDone, toastFailed, toastRefused } from '@/ui'
 import {
   KINDS,
+  STILL_TRYING_LIMIT_MS,
   TYPE_LABEL,
   canEdit,
   channelName,
@@ -20,6 +22,7 @@ import {
   mustRetype,
   newRow,
   sendsTo,
+  settledTests,
   slotOf,
   withDestination,
   withHeaderName,
@@ -33,8 +36,6 @@ const INPUT = 'h-control w-full rounded-lg border border-line-strong bg-surface 
 const QUERY_KEY = ['notifications', 'channels']
 /** While a test runs on past the proxy, the stored result is read this often. */
 const STILL_TRYING_POLL_MS = 15_000
-/** The server gives one try about 9 minutes, so past 10 the result isn't coming. */
-const STILL_TRYING_LIMIT_MS = 600_000
 
 function refused(err: unknown, what: string) {
   if (err instanceof AccessError) toastRefused(err.code, err.message)
@@ -55,18 +56,25 @@ export function NotificationsSection() {
   const channels = useQuery({
     queryKey: QUERY_KEY,
     queryFn: api.listChannels,
-    refetchInterval: query => {
-      const waiting = (query.state.data ?? []).some(ch => {
-        const t = tests[ch.id]
-        return t?.stillTrying
-          && Date.now() - new Date(t.at).getTime() < STILL_TRYING_LIMIT_MS
-          && !(ch.last_test_at && new Date(ch.last_test_at) >= new Date(t.at))
-      })
-      return waiting ? STILL_TRYING_POLL_MS : false
-    },
+    refetchInterval: () => (Object.values(tests).some(t => t.stillTrying) ? STILL_TRYING_POLL_MS : false),
   })
   const capabilities = useQuery({ queryKey: ['notifications', 'capabilities'], queryFn: api.getNotificationCapabilities })
   const emailAvailable = capabilities.data?.email_available === true
+  const me = useMe()
+
+  // A still-trying test ends when the channel answers, or at the limit
+  useEffect(() => {
+    const list = channels.data ?? []
+    const settled = settledTests(tests, list, Date.now())
+    if (settled !== tests) {
+      setTests(settled)
+      return
+    }
+    const ends = Object.values(tests).filter(t => t.stillTrying).map(t => new Date(t.at).getTime() + STILL_TRYING_LIMIT_MS)
+    if (!ends.length) return
+    const timer = setTimeout(() => setTests(t => settledTests(t, channels.data ?? [], Date.now())), Math.max(Math.min(...ends) - Date.now(), 0))
+    return () => clearTimeout(timer)
+  }, [tests, channels.data])
 
   const test = useMutation({
     mutationFn: (ch: NotificationChannel) => api.testNotificationChannel(ch.id),
@@ -82,7 +90,13 @@ export function NotificationsSection() {
       if (err instanceof ResponseError && err.status === 504) {
         setTests(t => ({
           ...t,
-          [ch.id]: { delivered: false, stillTrying: true, message: 'Still trying. The result shows here when it finishes.', at: new Date().toISOString() },
+          [ch.id]: {
+            delivered: false,
+            stillTrying: true,
+            message: 'Still trying. The result shows here when it finishes.',
+            at: new Date().toISOString(),
+            previousAt: ch.last_test_at ?? null,
+          },
         }))
         void queryClient.invalidateQueries({ queryKey: QUERY_KEY })
         return
@@ -217,7 +231,9 @@ export function NotificationsSection() {
             {!emailAvailable && (
               <div aria-disabled="true" className="grid gap-1 rounded-token border border-line bg-surface px-3.5 py-3 text-[13px] opacity-75">
                 <b className="font-semibold">Email</b>
-                <span className="text-[12.5px] text-text-2">Needs SMTP on the server: set SMTP_HOST and SMTP_PORT.</span>
+                <span className="text-[12.5px] text-text-2">
+                  {me.data?.is_platform_admin ? 'Needs SMTP on the server: set SMTP_HOST and SMTP_PORT.' : 'Email isn’t available on this install.'}
+                </span>
               </div>
             )}
           </div>
