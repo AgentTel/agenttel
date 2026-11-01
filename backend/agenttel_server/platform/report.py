@@ -6,18 +6,17 @@
         correction windows ending after min(from, to − longest window) ·
         SLO edits since `from` (pages of 1,000)
     telemetry store (batched, ≤ 1,000 keys a call):
-        R1 sli_window(SLO keys, from, to) ──▶ requests, errors, the range p99
-           (+ one read per correction window inside the range: availability counts)
-        R2 slo_series(from, to, 1 h) ──────▶ latency hours over target, the last hour with requests
+        R1 sli_window(SLO keys, from, to) ──▶ requests, bad requests, the range p99
+           (+ one read per correction window inside the range)
+        R2 slo_series(from, to, 1 h) ──────▶ the last hour with requests
         R3 slo_series(day of from, to, 1 d) ▶ days[]
-        R4 read_slos(availability, now=to) ─▶ the window budget's counts at `to`
+        R4 read_slos(SLOs, now=to) ─────────▶ the window budget's counts at `to`
                                                (budget_used_in_range)
         R5 summaries_over(services, strict) ▶ services[] and covered_from
 
     result ─▶ no_data: no requests in the measured span [max(from, covered_from), to)
               warming_up: requests, and the history start is later than to − 24 h
-              availability: met when sli ≥ target; latency: met when the range p99 ≤ target
-              (the backtest's tolerance, proposals.hour_met)
+              met when sli ≥ objective (proposals.ratio_met), else missed
 
 A read writes nothing. Nothing here imports an agent.
 """
@@ -49,7 +48,6 @@ from agenttel_server.models.slo import (
     SloBudget,
     SloDefinition,
     SloProposal,
-    SloType,
 )
 from agenttel_server.models.telemetry_store import SliBucket, SliSeries
 from agenttel_server.platform.context import get_tenant_id
@@ -58,8 +56,9 @@ from agenttel_server.platform.service_summary import (
     slo_slice_status,
     summaries_over,
 )
+from agenttel_server.platform.slo.definition import needs_latency
 from agenttel_server.platform.slo.measure import WARMUP
-from agenttel_server.platform.slo.proposals import hour_met
+from agenttel_server.platform.slo.proposals import ratio_met
 from agenttel_server.platform.slo.reads import (
     SloReading,
     read_slos,
@@ -70,7 +69,7 @@ from agenttel_server.platform.slo.reads import (
     without_corrections,
 )
 from agenttel_server.platform.slo.status import slo_status
-from agenttel_server.platform.slo.windows import bad_ratio
+from agenttel_server.platform.slo.windows import allowed_bad, bad_ratio
 from agenttel_server.platform.storage import storage
 from agenttel_server.platform.telemetry_store.series import floor_to, to_utc
 from agenttel_server.platform.time_range import TimeRange
@@ -169,6 +168,7 @@ class _Edit:
     at: datetime
     target_changed: bool
     previous_target: float | None
+    previous_objective: float | None
     window_changed: bool
     previous_window_days: int | None
 
@@ -194,11 +194,10 @@ async def _slo_rows(
     edits = await _edits_since(start)
 
     keys = [slo_key(slo) for slo in slos]
-    measured = await sli_window(tenant_id, keys, start, end)  # R1
-    hourly = await slo_series(tenant_id, slos, start, end, HOUR)  # R2
+    measured = await sli_window(tenant_id, keys, start, end, with_latency=needs_latency(slos))  # R1
+    hourly = await slo_series(tenant_id, slos, start, end, HOUR, counting=False)  # R2
     daily = await slo_series(tenant_id, slos, day_starts[0], end, DAY)  # R3
-    availability = [slo for slo in slos if slo.slo_type == SloType.AVAILABILITY]
-    readings = await read_slos(tenant_id, availability, end, (), corrections=corrections)  # R4
+    readings = await read_slos(tenant_id, slos, end, (), corrections=corrections)  # R4
 
     rows = []
     for slo in slos:
@@ -237,23 +236,16 @@ async def _slo_row(
     edits: Sequence[_Edit],
 ) -> ReportSlo:
     start, end = time_range.start, time_range.end
-    is_latency = slo.slo_type == SloType.LATENCY
+    is_latency = needs_latency([slo])
     window = slo_window(slo) or timedelta(0)
 
-    # The measured span's counts (R1). Availability: correction windows removed, as the
-    # budget does. Latency keeps them: a range p99 can't be recomputed without them.
-    errors: float | None = None
-    ratio: float | None = None  # availability: errors ÷ requests
-    p99: float | None = None  # latency
-    if is_latency:
-        requests = bucket.total if bucket else 0.0
-        p99 = bucket.latency_p99_ms if bucket and bucket.total > 0 else None
-        has_requests = p99 is not None
-    else:
-        counts, _ = await without_corrections(tenant_id, slo, bucket, corrections, start, end)
-        requests, errors = counts.total, counts.bad
-        ratio = bad_ratio(counts)
-        has_requests = ratio is not None
+    # The measured span's counts (R1), correction windows removed, as the budget does. A range
+    # p99 keeps what they cover: it can't be recomputed without it.
+    counts, _ = await without_corrections(tenant_id, slo, bucket, corrections, start, end)
+    requests, bad = counts.total, counts.bad
+    ratio = bad_ratio(counts)
+    has_requests = ratio is not None
+    p99 = bucket.latency_p99_ms if is_latency and bucket and bucket.total > 0 else None
 
     # History start, as the status bar has it (service_summary._history_start), or later
     # when the SLO's own traffic began later, as its budget has it.
@@ -269,19 +261,13 @@ async def _slo_row(
     elif history_start is not None and history_start > end - WARMUP:
         result = "warming_up"
     else:
-        reading_now = {"latency_p99_ms": p99} if is_latency else {"error_rate": ratio}
-        result = "missed" if hour_met(slo.slo_type, slo.target, reading_now) is False else "met"
+        result = "met" if ratio_met(ratio, slo.objective) else "missed"
 
-    # R2: the UTC hours touching the span that had requests (correction windows kept).
-    hours_measured = hours_over = 0
+    # R2: the last UTC hour touching the span that had requests (correction windows kept).
     last_hour: datetime | None = None
     for hour in hourly.buckets if hourly else []:
-        if hour.total <= 0:
-            continue
-        last_hour = hour.start
-        hours_measured += 1
-        if is_latency and hour_met(SloType.LATENCY, slo.target, {"latency_p99_ms": hour.latency_p99_ms}) is False:
-            hours_over += 1
+        if hour.total > 0:
+            last_hour = hour.start
 
     # R3: each UTC day's real status, and whether it was in the first 24 h of history.
     by_day = {b.start: b for b in daily.buckets} if daily else {}
@@ -296,12 +282,12 @@ async def _slo_row(
             warming_up=found.total > 0 and warm_until is not None and day < warm_until,
         ))
 
-    # The share of the window budget at `to` that errors inside the range spent (R4 for the
-    # window; the range's own errors when the range fits in the window, else the window's).
+    # The share of the window budget at `to` that bad requests inside the range spent (R4 for the
+    # window; the range's own when the range fits in the window, else the window's).
     budget_used: float | None = None
-    if not is_latency and reading is not None and reading.slo_window.total > 0 and slo.target < 1.0:
-        spent = errors if start >= end - window else reading.slo_window.bad
-        budget_used = round((spent or 0.0) / ((1.0 - slo.target) * reading.slo_window.total), 4)
+    if reading is not None and reading.slo_window.total > 0 and slo.objective < 1.0:
+        spent = bad if start >= end - window else reading.slo_window.bad
+        budget_used = round(spent / allowed_bad(reading.slo_window.total, slo.objective), 4)
 
     has_budget = saved is not None and saved.has_data
     first_seen = to_utc(service.first_seen) if service is not None and service.first_seen is not None else None
@@ -311,17 +297,20 @@ async def _slo_row(
         operation=slo.operation_name or None,
         type=slo.slo_type,
         target=slo.target,
+        objective=slo.objective,
+        threshold_ms=slo.threshold_ms,
+        statement=slo.statement,
+        statement_short=slo.statement_short,
         window_days=slo.window_days,
         created_at=slo.created_at,
         result=result,
         requests=round(requests, 3),
-        errors=round(errors, 3) if errors is not None else None,
+        errors=round(bad, 3) if not is_latency else None,
+        bad=round(bad, 3),
         sli=round(1.0 - ratio, 6) if ratio is not None else None,
         p99_ms=round(p99, 2) if p99 is not None else None,
-        hours_over_target=hours_over if is_latency else None,
-        hours_measured=hours_measured if is_latency else None,
         budget_used_in_range=budget_used,
-        budget_left_now=saved.budget_remaining if saved is not None and has_budget and not is_latency else None,
+        budget_left_now=saved.budget_remaining if saved is not None and has_budget else None,
         status_now=(saved.status or slo_status(saved)) if saved is not None and has_budget else "no_data",
         status_since=saved.status_since if saved is not None else None,
         status_reason=saved.status_reason if saved is not None else None,
@@ -391,13 +380,14 @@ def _note(
 
 
 def _edit_note(edits: Sequence[_Edit]) -> ReportNote | None:
-    """target_changed (the first target edit, the target the range started with, and the
-    window it started with when that changed too), else window_changed."""
+    """target_changed (the first edit of the target or objective, what the range started with,
+    and the window it started with when that changed too), else window_changed."""
     targets = [e for e in edits if e.target_changed]
     windows = [e for e in edits if e.window_changed]
     if targets:
         return ReportNote(
             code="target_changed", at=targets[0].at, previous_target=targets[0].previous_target,
+            previous_objective=targets[0].previous_objective,
             previous_window_days=windows[0].previous_window_days if windows else None,
         )
     if windows:
@@ -437,6 +427,7 @@ def _edit(entry: AuditEntry) -> tuple[str, _Edit] | None:
     """(slo_id, the change) from a slo_target_edited row (PATCH /api/slos/{id}) or an
     adjust_slo_target run row (whose handler's details carry the target before and after)."""
     data = entry.input_data
+    previous_objective, new_objective = _number(data.get("previous_objective")), _number(data.get("new_objective"))
     slo_id = data.get("slo_id")
     if not isinstance(slo_id, str) or not slo_id:
         return None
@@ -450,13 +441,14 @@ def _edit(entry: AuditEntry) -> tuple[str, _Edit] | None:
         previous_window, new_window = _number(data.get("previous_window_days")), _number(data.get("new_window_days"))
     window_changed = previous_window is not None and new_window is not None and previous_window != new_window
     # Agent edits recorded before the handler kept the previous target count as a change.
-    target_changed = previous is None or new is None or previous != new
+    target_changed = previous is None or new is None or previous != new or previous_objective != new_objective
     if not target_changed and not window_changed:
         return None
     return slo_id, _Edit(
         at=to_utc(entry.timestamp),
         target_changed=target_changed,
         previous_target=previous,
+        previous_objective=previous_objective,
         window_changed=window_changed,
         previous_window_days=int(previous_window) if window_changed and previous_window is not None else None,
     )

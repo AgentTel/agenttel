@@ -9,7 +9,11 @@ from ulid import ULID
 from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.platform.actions import register_action_handler
-from agenttel_server.platform.slo.definition import SloDefinitionError, check_definition
+from agenttel_server.platform.slo.definition import (
+    SloDefinitionError,
+    check_definition,
+    with_definition,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -19,11 +23,13 @@ async def create_slo(params: dict, context: ToolCallContext, service: str) -> di
 
     slo_type = params.get("slo_type", "availability")
     slo_name = params.get("slo_name") or f"{service}-{slo_type}"
+    objective = params.get("objective")
     try:
         check_definition(
-            SloType(slo_type), float(params.get("target", 0.999)), new=True, operation_name=params.get("operation_name"),
+            SloType(slo_type), float(params.get("target", 0.999)), objective,
+            new=True, operation_name=params.get("operation_name"),
         )
-        slo = SloDefinition(
+        slo = with_definition(SloDefinition(
             id=str(ULID()),  # server-assigned, like POST /api/slos
             name=slo_name,
             service_name=service,
@@ -31,9 +37,9 @@ async def create_slo(params: dict, context: ToolCallContext, service: str) -> di
             slo_type=SloType(slo_type),
             target=float(params.get("target", 0.999)),
             created_by="slo-agent",
-        )
+        ), objective=objective)
         await storage.save_slo(slo)
-        return {"success": True, "message": f"Created SLO: {slo_name} (target {slo.target})", "slo_id": slo.id}
+        return {"success": True, "message": f"Created SLO: {slo_name} ({slo.statement})", "slo_id": slo.id}
     except SloDefinitionError as refused:
         return {"success": False, "message": str(refused)}
     except Exception:
@@ -48,12 +54,14 @@ async def adjust_slo_target(params: dict, context: ToolCallContext, service: str
 
     slo_id = params.get("slo_id", "")
     new_target = params.get("new_target", 0)
+    objective = params.get("objective")
     try:
         current = await storage.get_slo(slo_id)
         if current is None:
             return {"success": False, "message": f"SLO {slo_id} not found"}
-        check_definition(current.slo_type, float(new_target))
-        updated = await storage.update_slo(slo_id, {"target": new_target})
+        check_definition(current.slo_type, float(new_target), objective)
+        fields = {"target": new_target, **({"latency_objective": objective} if objective is not None else {})}
+        updated = await storage.update_slo(slo_id, fields)
     except SloDefinitionError as refused:
         return {"success": False, "message": str(refused)}
     except Exception:
@@ -63,8 +71,14 @@ async def adjust_slo_target(params: dict, context: ToolCallContext, service: str
         return {"success": False, "message": f"SLO {slo_id} not found"}
     return {
         "success": True,
-        "message": f"Adjusted SLO target to {new_target}",
-        "details": {"slo_id": slo_id, "previous_target": current.target, "new_target": updated.target},
+        "message": f"Adjusted SLO to {updated.statement}",
+        "details": {
+            "slo_id": slo_id, "previous_target": current.target, "new_target": updated.target,
+            **(
+                {"previous_objective": current.objective, "new_objective": updated.objective}
+                if updated.objective != current.objective and objective is not None else {}
+            ),
+        },
     }
 
 

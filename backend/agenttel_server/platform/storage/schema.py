@@ -107,6 +107,9 @@ slo_budgets = Table(
     Column("burn_rate", Float, nullable=True),
     Column("budget_minutes_remaining", Float, nullable=False, server_default="0"),
     Column("computed_at", Text, nullable=False),
+    Column("bad", Float, nullable=True),
+    Column("total", Float, nullable=True),
+    Column("allowed_bad", Float, nullable=True),
 )
 
 # ------------------------------------------------------------------
@@ -127,6 +130,10 @@ slo_proposals = Table(
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=text("NOW()")),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=text("NOW()")),
     Column("status", Text, nullable=False, server_default="pending"),
+    Column("latency_objective", Float, nullable=False, server_default="0.99"),
+    Column("observed_share", Float, nullable=True),
+    Column("observed_share_from", DateTime(timezone=True), nullable=True),
+    Column("observed_share_days", Integer, nullable=True),
 )
 
 # ------------------------------------------------------------------

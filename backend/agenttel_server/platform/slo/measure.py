@@ -6,18 +6,22 @@
                           covered_from set when the store's history is shorter
                           than the window; warming_up under 24 h since the SLO key's own
                           first request, the service's first sighting or the store's start,
-                          never from retention; sli, p99_ms, exhaustion_hours)
+                          never from retention; sli, bad, total, allowed_bad, exhaustion_hours,
+                          and a latency SLO's last-hour p99 to read)
         window_alerts ──▶ multiwindow burn alerts, most severe first: a row fires when its
                           long window is fully held (by the store, and by the key's own
                           traffic), both windows burn over the threshold and they hold
-                          enough failed requests, warming up or not; the fastest row can
+                          enough bad requests, warming up or not; the fastest row can
                           fire on a real outage after 15 minutes (windows.may_fire_early);
                           the rows, firing_alert and the SLO agent's alerts all agree
         slo_status ─────▶ budget.status + status_reason + firing_alert: one word
                           for every screen (status.py); the saved row keeps
                           status_since while the status holds
         burn_window_table ▶ budget.burn_windows: every row of the alert table, from
-                          the same rows the alerts come from (availability SLOs)
+                          the same rows the alerts come from
+
+Every kind of SLO goes through this one path: what's bad comes from ``definition.sli_counts``,
+and everything here reads ``slo.objective``, never a target that can be milliseconds.
 
 Shared by the SLO agent (which saves the budgets each run), the Error Budget
 agent and the SLO API, so all three agree on one budget. One SLO that can't be
@@ -32,24 +36,22 @@ from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-from agenttel_server.models.slo import BurnWindow, SloBudget, SloDefinition, SloType
+from agenttel_server.models.slo import BurnWindow, SloBudget, SloDefinition
 from agenttel_server.platform.benchmarks import BURN_RATE_ALERT_WINDOWS
-from agenttel_server.platform.slo.reads import CURRENT, SloReading, read_slos
+from agenttel_server.platform.slo.reads import SloReading, read_slos
 from agenttel_server.platform.slo.status import slo_status
 from agenttel_server.platform.slo.windows import (
     MIN_LONG_BAD,
-    MIN_LONG_LATENCY_REQUESTS,
-    MIN_SHORT_LATENCY_REQUESTS,
     alert_windows,
+    allowed_bad,
     bad_ratio,
     budget_minutes_remaining,
     budget_remaining,
     burn_alerts,
     burn_rate,
     burn_rows,
+    can_fire,
     hours_until_exhausted,
-    latency_budget_remaining,
-    latency_burn,
     may_fire_early,
     needed_windows,
     shown_burn,
@@ -68,57 +70,38 @@ ALERT_WINDOWS = alert_windows(BURN_RATE_ALERT_WINDOWS)
 # swings, so it's shown but drives no zones, warnings or freezes. Burn alerts have their
 # own guard: a row fires only when its long window is fully held.
 WARMUP = timedelta(hours=24)
-# Budget left under this, spent by too few failures to act on: drives no zone or freeze.
+# Budget left under this, spent by too few bad requests to act on: drives no zone or freeze.
 THIN_BUDGET = 0.5
 
 
 def window_budget(slo: SloDefinition, reading: SloReading) -> SloBudget:
-    """An SLO's budget from the SLI series (runtime PR b2).
-
-    Availability: errors over the SLO window (correction windows removed) ÷
-    (requests × (1 − target)); the burn rate shown is the last hour's, None
-    without requests in that hour. Latency keeps today's rule, p99 against the
-    target, from the last hour's p99; in a quiet hour the budget keeps the p99 of the
-    most recent hour with requests and says when (``p99_at``), and the burn rate is None,
-    as for availability. No requests in the availability window, or in the last 72 hours
-    for latency, means no budget to report: ``has_data`` False, and nothing downstream
-    may alert on it.
+    """An SLO's budget from the SLI series (runtime PR b2): its bad requests over the SLO window
+    (correction windows removed) ÷ (requests × (1 − objective)). The burn rate shown is the last
+    hour's, None without requests in that hour. No requests in the window means no budget to
+    report: ``has_data`` False, and nothing downstream may alert on it.
     """
-    if slo.slo_type == SloType.AVAILABILITY:
-        remaining = budget_remaining(reading.slo_window, slo.target)
-        if remaining is None:
-            return SloBudget(slo_id=slo.id, budget_remaining=1.0, burn_rate=None, has_data=False)
-        current = burn_rate(reading.current, slo.target)
-        minutes = budget_minutes_remaining(remaining, slo.target, slo.window_days) or 0.0
-        bad = bad_ratio(reading.slo_window)
-        exhaustion = hours_until_exhausted(remaining, current, slo.window_days)
-        return SloBudget(
-            slo_id=slo.id,
-            budget_remaining=round(remaining, 4),
-            burn_rate=round(current, 4) if current is not None else None,
-            budget_minutes_remaining=round(minutes, 2),
-            covered_from=reading.covered_from,
-            sli=round(1.0 - bad, 6) if bad is not None else None,
-            exhaustion_hours=round(exhaustion, 1) if exhaustion is not None else None,
-            low_traffic=(
-                0.0 < reading.slo_window.bad < MIN_LONG_BAD and remaining < THIN_BUDGET
-            ),
-        )
-
-    current_p99 = reading.p99_by_window.get(CURRENT)
-    p99 = current_p99 if current_p99 is not None else reading.recent_p99
-    rate = latency_burn(p99, slo.target)
-    if p99 is None or rate is None:
+    objective = slo.objective
+    window = reading.slo_window
+    remaining = budget_remaining(window, objective)
+    if remaining is None:
         return SloBudget(slo_id=slo.id, budget_remaining=1.0, burn_rate=None, has_data=False)
-    current = latency_burn(current_p99, slo.target)
-    remaining = latency_budget_remaining(rate)
+    current = burn_rate(reading.current, objective)
+    minutes = budget_minutes_remaining(remaining, objective, slo.window_days) or 0.0
+    bad = bad_ratio(window)
+    exhaustion = hours_until_exhausted(remaining, current, slo.window_days)
     return SloBudget(
         slo_id=slo.id,
         budget_remaining=round(remaining, 4),
         burn_rate=round(current, 4) if current is not None else None,
-        p99_ms=round(p99, 2),
-        p99_at=reading.recent_p99_at if current_p99 is None else None,
-        low_traffic=current_p99 is not None and remaining < 1.0 and reading.current.total < MIN_LONG_LATENCY_REQUESTS,
+        budget_minutes_remaining=round(minutes, 2),
+        covered_from=reading.covered_from,
+        sli=round(1.0 - bad, 6) if bad is not None else None,
+        bad=round(window.bad, 3),
+        total=round(window.total, 3),
+        allowed_bad=round(allowed_bad(window.total, objective), 3),
+        p99_ms=round(reading.current_p99, 2) if reading.current_p99 is not None else None,
+        exhaustion_hours=round(exhaustion, 1) if exhaustion is not None else None,
+        low_traffic=0.0 < window.bad < MIN_LONG_BAD and remaining < THIN_BUDGET,
     )
 
 
@@ -145,7 +128,7 @@ def covered_windows(reading: SloReading, first_seen: datetime | None, now: datet
     seen = to_utc(first_seen) if first_seen is not None else None
     first = reading.first_request
     covered = set()
-    for window in {*reading.by_window, *reading.p99_by_window}:
+    for window in reading.by_window:
         start = now - window
         if (
             _read_reached(reading, window, now)
@@ -158,12 +141,12 @@ def covered_windows(reading: SloReading, first_seen: datetime | None, now: datet
 
 def early_windows(slo: SloDefinition, reading: SloReading, covered: Collection[timedelta], now: datetime) -> set[timedelta]:
     """The fastest row, when its long window is only partly held and the outage is real
-    (``may_fire_early``). Availability only: a p99 over part of a window has no budget spent."""
+    (``may_fire_early``)."""
     row = ALERT_WINDOWS[0]
-    if slo.slo_type != SloType.AVAILABILITY or row.long in covered or reading.first_request is None:
+    if row.long in covered or reading.first_request is None:
         return set()
     held_from = max(to_utc(reading.first_request), reading.window_starts.get(row.long, now - row.long))
-    return {row.long} if may_fire_early(row, reading.by_window.get(row.long), slo.target, now - held_from) else set()
+    return {row.long} if may_fire_early(row, reading.by_window.get(row.long), slo.objective, now - held_from) else set()
 
 
 def window_alerts(
@@ -172,53 +155,23 @@ def window_alerts(
 ) -> list[dict]:
     """Multiwindow burn alerts for an SLO from its reading, most severe first: the rows whose
     long window is in ``covered`` (None: all of them) or ``early``, whose two windows burn over
-    the threshold and hold enough requests to act on, warming up or not."""
+    the threshold and hold enough bad requests to act on, warming up or not."""
     if not budget.has_data:
         return []
-    table = ALERT_WINDOWS
-    if slo.slo_type == SloType.AVAILABILITY:
-        fired = burn_alerts(reading.by_window, slo.target, table, covered, early)
-    else:
-        # Latency: a window's burn is its p99 against the target.
-        fired = []
-        for row in table:
-            long_burn = latency_burn(reading.p99_by_window.get(row.long), slo.target)
-            short_burn = latency_burn(reading.p99_by_window.get(row.short), slo.target)
-            if long_burn is None or short_burn is None or (covered is not None and row.long not in covered):
-                continue
-            if not _enough_latency_requests(reading, row.long, row.short):
-                continue
-            if long_burn >= row.threshold and short_burn >= row.threshold:
-                fired.append({
-                    "severity": row.severity, "threshold": row.threshold,
-                    "long_window_hours": row.long.total_seconds() / 3600,
-                    "short_window_minutes": row.short.total_seconds() / 60,
-                    "long_burn_rate": long_burn, "short_burn_rate": short_burn,
-                    "covered": True,
-                })
+    fired = burn_alerts(reading.by_window, slo.objective, ALERT_WINDOWS, covered, early)
     for alert in fired:
         hours = hours_until_exhausted(budget.budget_remaining, float(alert["long_burn_rate"]), slo.window_days)
         alert["projected_exhaustion_hours"] = round(hours, 1) if hours is not None else None
     return fired
 
 
-def _enough_latency_requests(reading: SloReading, long: timedelta, short: timedelta) -> bool:
-    """Whether a latency row's windows hold enough requests for a p99 to mean anything."""
-    long_counts, short_counts = reading.by_window.get(long), reading.by_window.get(short)
-    return (
-        long_counts is not None and short_counts is not None
-        and long_counts.total >= MIN_LONG_LATENCY_REQUESTS and short_counts.total >= MIN_SHORT_LATENCY_REQUESTS
-    )
-
-
 def burn_window_table(
     slo: SloDefinition, reading: SloReading, budget: SloBudget, covered: Collection[timedelta] | None = None,
     early: Collection[timedelta] = (),
 ) -> list[BurnWindow] | None:
-    """Every row of the alert table for an availability SLO, None for a latency SLO or
-    no data. A row fires when the alert does: these are the rows ``window_alerts`` reads.
-    A rate just under the threshold reads as under it."""
-    if slo.slo_type != SloType.AVAILABILITY or not budget.has_data:
+    """Every row of the alert table, None with no data. A row fires when the alert does: these
+    are the rows ``window_alerts`` reads. A rate just under the threshold reads as under it."""
+    if not budget.has_data:
         return None
     window = timedelta(days=slo.window_days)
     return [
@@ -234,8 +187,9 @@ def burn_window_table(
             firing=row.firing,
             covered=row.covered,
             enough_traffic=row.enough_traffic,
+            can_fire=can_fire(row.window.threshold, slo.objective),
         )
-        for row in burn_rows(reading.by_window, slo.target, ALERT_WINDOWS, covered, early)
+        for row in burn_rows(reading.by_window, slo.objective, ALERT_WINDOWS, covered, early)
     ]
 
 
@@ -357,5 +311,5 @@ def status_reason(status: str, budget: SloBudget, alerts: list[dict]) -> str:
         "no_data": "no_requests",
         "warming_up": "warming_up",
         "breached": "budget_spent",
-        "at_risk": "alert_firing" if alerts else "low_budget",
+        "at_risk": "alert_firing" if alerts else "low_traffic" if budget.low_traffic else "low_budget",
     }.get(status, "within_target")

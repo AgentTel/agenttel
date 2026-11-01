@@ -177,9 +177,12 @@ class BurnWindow(BaseModel):
     # request. A row that isn't shows its rates over what's held and can't fire, but for the
     # fastest row on a real outage: 15 minutes held, 100 requests, its budget share spent.
     covered: bool = True
-    # Whether its windows hold enough failed requests to act on (at least 5 in the long window,
+    # Whether its windows hold enough bad requests to act on (at least 5 in the long window,
     # 2 in the short). A row without them shows its rates and can't fire.
     enough_traffic: bool = True
+    # Whether any traffic can reach this row's threshold at this SLO's objective: a full outage
+    # burns at 1 ÷ (1 − objective), so at 90% the 14.4x row can never fire.
+    can_fire: bool = True
 
 
 class SloBudget(BaseModel):
@@ -208,7 +211,7 @@ class SloBudget(BaseModel):
     warming_up_until: datetime | None = None
     # One status for every screen (platform/slo/status.py): healthy, at_risk, breached, stale,
     # warming_up or no_data, with why (within_target, alert_firing, low_budget, budget_spent,
-    # warming_up, no_requests, not_measured). status_since is when it last changed:
+    # low_traffic, warming_up, no_requests, not_measured). status_since is when it last changed:
     # the saved row keeps it while the status holds. None until measured.
     status: str | None = None
     status_reason: str | None = None
@@ -216,21 +219,22 @@ class SloBudget(BaseModel):
     # The most severe firing multiwindow burn alert, or None.
     firing_alert: dict[str, object] | None = None
     # Every row of the burn table as of this measurement, so a row's firing always agrees
-    # with firing_alert. Availability SLOs only; None for latency and until measured.
-    # Rates and firing have correction windows removed.
+    # with firing_alert. None until measured. Rates and firing have correction windows removed.
     burn_windows: list[BurnWindow] | None = None
-    # Availability over the measured window (availability SLOs), the last hour's p99 or in a
-    # quiet hour the most recent one read (latency SLOs), and hours until the budget runs
-    # out at the last hour's burn.
-    # None, never 0, when there's nothing to measure.
+    # The share of good requests over the measured window: availability, or the share under the
+    # threshold. And hours until the budget runs out at the last hour's burn, None at a burn of 1
+    # or under, which never gets there. None, never 0, when there's nothing to measure.
     sli: float | None = None
+    # The window's requests and bad requests, and how many bad ones the objective allows: the
+    # budget as counts. Correction windows removed. None until measured.
+    bad: float | None = None
+    total: float | None = None
+    allowed_bad: float | None = None
+    # Latency SLOs: the last hour's p99. To read, not to judge by: it decides nothing.
     p99_ms: float | None = None
     exhaustion_hours: float | None = None
-    # Latency SLOs in a quiet hour: when the hour p99_ms comes from began. None while it's
-    # the last hour's.
-    p99_at: datetime | None = None
-    # A low budget spent by too few requests to act on (under 5 failures, or a latency SLO's
-    # hour of under 20 requests): shown, but it drives no zone, warning or freeze.
+    # A low budget spent by too few bad requests to act on (under 5): reads at_risk rather than
+    # breached, and drives no zone, warning or freeze.
     low_traffic: bool = False
     # Set while the last measurement failed, from when: these are older figures, as of
     # computed_at, and a status that was healthy or warming_up reads stale meanwhile.
@@ -239,9 +243,8 @@ class SloBudget(BaseModel):
     @property
     def drives_zones(self) -> bool:
         """Whether this budget can set a zone, warn or freeze: it has data, has its first day
-        of history, enough requests behind it, and isn't a p99 from before the last hour."""
-        quiet_p99 = self.p99_ms is not None and self.burn_rate is None
-        return self.has_data and not self.warming_up and not self.low_traffic and not quiet_p99
+        of history and enough bad requests behind it."""
+        return self.has_data and not self.warming_up and not self.low_traffic
 
 
 class ProposalRisk(str, Enum):
@@ -289,12 +292,21 @@ class SloProposal(BaseModel):
     decided_at: datetime | None = None
     # The SLO its accept created (accept, accept-all); None otherwise.
     slo_id: str | None = None
+    # Latency proposals only: the share of requests to be under the target, as on an SLO.
+    latency_objective: float = DEFAULT_LATENCY_OBJECTIVE
+    # Latency proposals: the share of requests under the proposed target over the last
+    # observed_share_days days, counted from observed_share_from, which is later when less is
+    # held. Refreshed by the daily re-check. None for availability (observed_baseline is its
+    # share), and until read.
+    observed_share: float | None = None
+    observed_share_from: datetime | None = None
+    observed_share_days: int | None = None
 
-    # What its accept would promise, as SloDefinition has them: latency at the default objective.
+    # What its accept would promise, as SloDefinition has them.
     @computed_field  # type: ignore[prop-decorator]
     @property
     def objective(self) -> float:
-        return slo_objective(self.slo_type, self.proposed_target, DEFAULT_LATENCY_OBJECTIVE)
+        return slo_objective(self.slo_type, self.proposed_target, self.latency_objective)
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -384,10 +396,11 @@ class SloSeriesBucket(BaseModel):
 
     start: datetime
     total: float  # sum of span sampling weights
-    errors: float
-    sli: float | None  # availability in the bucket; None without requests, and for latency SLOs
-    burn_rate: float | None  # error ratio ÷ allowed ratio, or p99 ÷ target; None without requests
-    p99_ms: float | None  # from the store's histograms; None without requests
+    errors: float  # failed requests, whatever the SLO counts as bad
+    bad: float  # what counts against this SLO: failed requests, or those over the threshold
+    sli: float | None  # the share of good requests in the bucket; None without requests
+    burn_rate: float | None  # bad ratio ÷ allowed ratio; None without requests
+    p99_ms: float | None  # from the store's histograms, to read; None without requests
 
 
 class SloSeries(BaseModel):
@@ -524,6 +537,33 @@ class SloTargetUpdate(BaseModel):
     target: float = Field(..., gt=0, allow_inf_nan=False)
     reason: str = Field(..., min_length=5, max_length=500)
     window_days: int | None = Field(None)
+    # A latency SLO's objective. None keeps what's saved; an availability SLO is a 422.
+    objective: float | None = Field(None, allow_inf_nan=False)
+
+
+class SloPreview(BaseModel):
+    """What an unsaved definition would measure now (POST /api/slos/preview)."""
+
+    objective: float
+    threshold_ms: float | None
+    statement: str
+    statement_short: str
+    has_data: bool
+    # None without requests in the window: no budget to show, never a full one.
+    budget_remaining: float | None
+    status: str | None
+    status_reason: str | None
+    warming_up: bool = False
+    low_traffic: bool = False
+    sli: float | None = None
+    bad: float | None = None
+    total: float | None = None
+    allowed_bad: float | None = None
+    burn_rate: float | None = None
+    exhaustion_hours: float | None = None
+    covered_from: datetime | None = None
+    # The burn table's rows that would fire, most severe first.
+    firing_rows: list[BurnWindow] = Field(default_factory=list)
 
 
 class AnalyzeServiceRequest(BaseModel):

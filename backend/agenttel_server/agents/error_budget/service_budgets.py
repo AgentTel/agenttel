@@ -13,9 +13,8 @@ The Error Budget agent, its insights and the forecast and what-if endpoints all
 read service budgets through here, so they agree. SLOs with no data are left
 out: a service whose SLOs saw no requests has no budget, not a full one. So are
 budgets still warming up (under 24 h of history, #199): they swing too much to
-set a zone, a warning or a freeze. So are a p99 from before the last hour and a low
-budget spent by too few requests (SloBudget.drives_zones): old news and one failure
-aren't a reason to stop deploys.
+set a zone, a warning or a freeze. So is a low budget spent by too few bad requests
+(SloBudget.drives_zones): one failure isn't a reason to stop deploys.
 """
 
 from __future__ import annotations
@@ -46,6 +45,8 @@ class ServiceBudget:
     tightest_burn_rate: float | None
     window_days: int
     target: float
+    # The share of requests the tightest SLO promises.
+    objective: float
     # The latest covered_from of its SLOs: the shortest history any of them has.
     covered_from: datetime | None = None
 
@@ -75,6 +76,7 @@ def summarize(
             tightest_burn_rate=round(tightest.burn_rate, 4) if tightest.burn_rate is not None else None,
             window_days=tightest_slo.window_days,
             target=tightest_slo.target,
+            objective=tightest_slo.objective,
             covered_from=max((b.covered_from for _, b in pairs if b.covered_from), default=None),
         )
     return result

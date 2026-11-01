@@ -3,8 +3,11 @@
     hourly SLI readings (reads.baseline_histories, hours with requests, oldest first)
         ├─▶ history_start ──▶ data_hours ──▶ provisional under 24 h (the SLO agent)
         └─▶ met_pct(target)   share of those hours the target would have held in
-    met_pct + budget left at the observed rate + data_hours ──▶ proposal_risk
-        roomy   met_pct ≥ 99 and at least half the error budget left at the observed rate
+    one bucket over the baseline, with its histogram (reads.baseline_windows)
+        ├─▶ observed_share(target)   the share of requests a latency target would have kept
+        └─▶ threshold_floor          the threshold that leaves half the budget on that history
+    met_pct + budget left at the observed share + data_hours ──▶ proposal_risk
+        roomy   met_pct ≥ 99 and at least half the error budget left at the observed share
         tight   met_pct ≥ 95
         risky   otherwise, or under 24 h of data
     target_moved(old, new) ──▶ a re-check moved the target more than 5 %
@@ -20,7 +23,9 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 
 from agenttel_server.models.slo import ProposalRisk, SloType
-from agenttel_server.platform.slo.windows import Counts, budget_remaining, latency_budget_remaining
+from agenttel_server.models.telemetry_store import SliBucket
+from agenttel_server.platform.slo.windows import Counts, budget_remaining
+from agenttel_server.platform.telemetry_store.histogram import bucket_index, quantile, weight_above
 from agenttel_server.platform.telemetry_store.series import floor_to
 
 FULL_DAY_HOURS = 24.0
@@ -62,16 +67,24 @@ def data_hours(start: datetime | None, now: datetime) -> float:
     return round(max(0.0, (now - _utc(start)).total_seconds() / 3600), 1)
 
 
+def ratio_met(ratio: float, objective: float) -> bool:
+    """Whether a bad ratio is within what an objective allows."""
+    return ratio <= (1.0 - objective) + 1e-12
+
+
 def hour_met(slo_type: SloType | str, target: float, reading: Mapping[str, object]) -> bool | None:
-    """Whether one hour stayed within ``target``; None when the hour has no
-    reading for this SLI (a latency SLO and an hour without a p99)."""
+    """Whether one hour stayed within ``target``; None when the hour has no reading for this SLI
+    (a latency SLO and an hour without a p99). A latency hour compares buckets: a p99 in the
+    threshold's bucket reads a little over a threshold it met, and the budget counts that bucket
+    as under it. It's the p99 against the threshold, which is a slow share of 1% only at 99%:
+    the backtest is a rough history, and ``observed_share`` is what the budget would see."""
     if SloType(slo_type) == SloType.LATENCY:
         p99 = float(reading.get("latency_p99_ms") or 0.0)  # type: ignore[arg-type]
-        return None if p99 <= 0 else p99 <= target + 1e-9
+        return None if p99 <= 0 else bucket_index(p99) <= bucket_index(target)
     error_rate = reading.get("error_rate")
     if error_rate is None:
         return None
-    return float(error_rate) <= (1.0 - target) + 1e-12  # type: ignore[arg-type]
+    return ratio_met(float(error_rate), target)  # type: ignore[arg-type]
 
 
 def met_pct(
@@ -91,32 +104,47 @@ def met_pct(
     return round(met / judged * 100, 2) if judged else None
 
 
-def budget_left_at(slo_type: SloType | str, target: float, observed: float | None) -> float | None:
-    """Share of the error budget left if the operation keeps its observed rate:
-    an availability (0.998) or a p99 in ms. The same rule as the SLO's budget
-    (windows.py), so it matches what the SLO page would show."""
-    if observed is None:
+def observed_share(slo_type: SloType | str, target: float, window: SliBucket | None) -> float | None:
+    """The share of a window's requests under a latency proposal's threshold, by the rule its
+    budget would use. None for availability, whose share is its baseline, and without a histogram."""
+    if SloType(slo_type) != SloType.LATENCY or window is None or not window.latency or window.total <= 0:
         return None
-    if SloType(slo_type) == SloType.LATENCY:
-        if target <= 0 or observed <= 0:
-            return None
-        return latency_budget_remaining(observed / target)
-    if not 0.0 <= observed <= 1.0:
+    return round(1.0 - weight_above(window.latency, target) / window.total, 6)
+
+
+def threshold_floor(window: SliBucket | None, objective: float) -> float | None:
+    """The latency that leaves at least half the budget on this window's traffic: the quantile
+    1 − (1 − objective) ÷ 2. A threshold at or above it (rounded up) keeps a slow share of at most
+    half what's allowed. None without a histogram."""
+    if window is None or not window.latency:
         return None
-    return budget_remaining(Counts(total=1.0, bad=1.0 - observed), target)
+    return quantile(window.latency, 1.0 - (1.0 - objective) / 2.0)
+
+
+def good_share(slo_type: SloType | str, baseline: float | None, share: float | None) -> float | None:
+    """A proposal's share of good requests: availability's observed baseline, or latency's
+    observed share (its baseline is a p99, which says nothing about a budget)."""
+    return baseline if SloType(slo_type) == SloType.AVAILABILITY else share
+
+
+def budget_left_at(objective: float, share: float | None) -> float | None:
+    """Share of the error budget left if the operation keeps this share of good requests. The
+    same rule as the SLO's budget (windows.py), so it matches what the SLO page would show."""
+    if share is None or not 0.0 <= share <= 1.0:
+        return None
+    return budget_remaining(Counts(total=1.0, bad=1.0 - share), objective)
 
 
 def proposal_risk(
-    slo_type: SloType | str,
-    target: float,
-    observed: float | None,
+    objective: float,
+    share: float | None,
     met: float | None,
     hours: float,
 ) -> ProposalRisk:
     """roomy, tight or risky (module docstring)."""
     if hours < FULL_DAY_HOURS or met is None:
         return ProposalRisk.RISKY
-    left = budget_left_at(slo_type, target, observed)
+    left = budget_left_at(objective, share)
     if met >= ROOMY_MET_PCT and left is not None and left >= ROOMY_BUDGET_LEFT:
         return ProposalRisk.ROOMY
     if met >= TIGHT_MET_PCT:

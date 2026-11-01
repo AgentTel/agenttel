@@ -133,7 +133,7 @@ async def what_if_scenario(body: WhatIfRequest) -> dict:
     )
     # No requests in the last hour: no current rate, so what-if needs one assumed.
     current_error_rate = (
-        round((1.0 - sb.target) * sb.tightest_burn_rate, 6) if sb.tightest_burn_rate is not None else None
+        round((1.0 - sb.objective) * sb.tightest_burn_rate, 6) if sb.tightest_burn_rate is not None else None
     )
     assumed = current_error_rate if body.assumed_error_rate is None else body.assumed_error_rate
     if assumed is None:
@@ -144,7 +144,7 @@ async def what_if_scenario(body: WhatIfRequest) -> dict:
         current_budget_remaining=sb.min_budget_remaining,
         current_burn_rate=sb.tightest_burn_rate,
         assumed_error_rate=assumed,
-        target=sb.target,
+        target=sb.objective,
     )
     # No burn means the budget never runs out: null, since JSON has no infinity.
     for key in ("projected_exhaustion_hours", "projected_exhaustion_days"):

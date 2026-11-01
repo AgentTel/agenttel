@@ -5,6 +5,7 @@
     snoozed, and snoozed_until has passed ───────┴──▶ today's data, same heuristics as a new proposal
         ├─ proposed_target, observed_baseline, headroom_pct, reasoning
         ├─ data_hours, provisional (under 24 h), met_pct, risk
+        ├─ a latency proposal's observed share over the baseline, and the window it read
         ├─ rechecked_at = now, on every re-check
         ├─ previous_target = the old target when it moved more than 5 %, else cleared
         └─ a snoozed proposal comes back as pending (decided_by "agent", decided_at = now)
@@ -26,13 +27,17 @@ from datetime import datetime, timedelta
 
 from agenttel_server.agents.slo.formatting import tidy_numbers
 from agenttel_server.agents.slo.sample import strip_provisional
-from agenttel_server.models.slo import AGENT_DECIDER, SloProposal
+from agenttel_server.models.slo import AGENT_DECIDER, SloProposal, slo_objective
+from agenttel_server.models.telemetry_store import SliBucket
 from agenttel_server.platform.slo.proposals import (
+    good_share,
     headroom_pct,
     met_pct,
+    observed_share,
     proposal_risk,
     target_moved,
 )
+from agenttel_server.platform.slo.reads import BASELINE_DAYS
 
 RECHECK_EVERY = timedelta(hours=24)
 
@@ -65,12 +70,14 @@ def recheck_update(
     data_hours: float,
     provisional: bool,
     now: datetime,
+    window: SliBucket | None = None,
 ) -> dict[str, object]:
     """The fields a re-check sets on ``proposal`` (JSON-shaped, for the action's params).
 
     ``fresh`` is the proposal today's data gives for the same operation and
-    type (``target``, ``baseline``, ``headroom_pct``, ``reasoning``); ``history``
-    the operation's hourly readings for the backtest.
+    type (``target``, ``baseline``, ``headroom_pct``, ``reasoning``), its threshold floor
+    already applied; ``history`` the operation's hourly readings for the backtest, ``window``
+    its one bucket over the same baseline for a latency proposal's observed share.
     """
     slo_type = proposal.slo_type
     baseline = float(fresh["baseline"])  # type: ignore[arg-type]
@@ -92,12 +99,17 @@ def recheck_update(
             "previous_target": proposal.proposed_target if moved else None,
         }
     met = met_pct(history, slo_type, target)
+    share = observed_share(slo_type, target, window)
+    objective = slo_objective(slo_type, target, proposal.latency_objective)
     update.update({
         "observed_baseline": baseline,
         "data_hours": data_hours,
         "provisional": provisional,
         "met_pct": met,
-        "risk": proposal_risk(slo_type, target, baseline, met, data_hours).value,
+        "observed_share": share,
+        "observed_share_from": window.start.isoformat() if window is not None and share is not None else None,
+        "observed_share_days": BASELINE_DAYS if share is not None else None,
+        "risk": proposal_risk(objective, good_share(slo_type, baseline, share), met, data_hours).value,
         "rechecked_at": now.isoformat(),
     })
     if proposal.status == "snoozed":

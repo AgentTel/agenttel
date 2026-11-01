@@ -83,7 +83,11 @@ class BudgetHealthEntry(_Base):
     operation_name: str = ""
     slo_type: str = ""
     target: float = 0.0
-    budget_remaining: float = 1.0
+    objective: float = 0.0
+    threshold_ms: float | None = None  # latency's target; None for availability
+    statement: str = ""
+    statement_short: str = ""
+    budget_remaining: float | None = None  # None: not measured, or nothing served in the window
     burn_rate: float | None = None  # the last hour's; None without requests in it
     budget_minutes_remaining: float = 0.0
     has_data: bool = True  # False: nothing served in the SLO window ("No data")

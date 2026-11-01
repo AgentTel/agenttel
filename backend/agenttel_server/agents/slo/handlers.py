@@ -99,6 +99,9 @@ async def execute_slo_proposal(
         data_hours=float(action.params.get("data_hours", 0.0)),  # type: ignore[arg-type]
         risk=ProposalRisk(str(action.params.get("risk", ProposalRisk.RISKY.value))),
         met_pct=float(met_pct) if met_pct is not None else None,  # type: ignore[arg-type]
+        observed_share=action.params.get("observed_share"),  # type: ignore[arg-type]
+        observed_share_from=action.params.get("observed_share_from"),  # type: ignore[arg-type]
+        observed_share_days=action.params.get("observed_share_days"),  # type: ignore[arg-type]
     )
     await storage.save_slo_proposal(proposal)
     action.status = "executed"

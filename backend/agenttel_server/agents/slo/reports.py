@@ -32,8 +32,10 @@ async def generate_compliance_report(
     if not budgets:
         return None
 
-    # A budget still warming up counts neither way: it can't be a breach yet.
-    measured = [b for b in budgets if not b.get("warming_up")]
+    # A budget still warming up counts neither way: it can't be a breach yet. Nor does one with
+    # no data, which is no budget at all.
+    with_budget = [b for b in budgets if b.get("budget_remaining") is not None]
+    measured = [b for b in with_budget if not b.get("warming_up")]
     total_slos = len(measured)
     slos_meeting_target = sum(1 for b in measured if meets_target(b))
     # None, not 0 %, when every SLO is still warming up: nothing was measured.
@@ -59,10 +61,10 @@ async def generate_compliance_report(
     service_breakdown: list[dict] = []
     for svc, svc_budgets in sorted(services_map.items()):
         burn_rates = [float(b["burn_rate"]) for b in svc_budgets if b.get("burn_rate") is not None]
-        counted = [b for b in svc_budgets if not b.get("warming_up")]
+        counted = [b for b in svc_budgets if not b.get("warming_up") and b.get("budget_remaining") is not None]
         slo_count = len(counted)
         meeting_count = sum(1 for b in counted if meets_target(b))
-        remaining = [float(b.get("budget_remaining", 0)) for b in svc_budgets]
+        remaining = [float(b["budget_remaining"]) for b in svc_budgets if b.get("budget_remaining") is not None]
         svc_compliance = round(meeting_count / slo_count * 100, 1) if slo_count > 0 else None
 
         prev_pct = prev_service_compliance.get(svc)
@@ -83,13 +85,13 @@ async def generate_compliance_report(
             "worst_burn_rate": round(max(burn_rates), 2) if burn_rates else None,
             "avg_budget_remaining": round(
                 sum(remaining) / len(remaining), 4
-            ) if remaining else 0.0,
+            ) if remaining else None,
             "trend": trend,
         })
 
     # Top 5 risks: sorted by budget_remaining ascending
     top_risks = sorted(
-        budgets, key=lambda b: float(b.get("budget_remaining", 1.0))
+        with_budget, key=lambda b: float(b["budget_remaining"])
     )[:5]
     top_risks_out = [
         {

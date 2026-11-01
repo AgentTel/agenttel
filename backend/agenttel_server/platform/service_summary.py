@@ -33,18 +33,14 @@ from agenttel_server.models.service import (
     ServiceSummary,
     StatusSlice,
 )
-from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal, SloType
+from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.health import HealthScore, health_scorer
+from agenttel_server.platform.slo.definition import sli_counts
 from agenttel_server.platform.slo.measure import WARMUP, warm_up_start
 from agenttel_server.platform.slo.reads import sli_window, slo_series
-from agenttel_server.platform.slo.status import (
-    latency_slice_status,
-    slice_status,
-    slo_status,
-    worst,
-)
+from agenttel_server.platform.slo.status import slice_status, slo_status, worst
 from agenttel_server.platform.slo.windows import Counts, bad_ratio
 from agenttel_server.platform.storage import storage
 from agenttel_server.platform.telemetry_store import telemetry_store
@@ -285,16 +281,13 @@ def _history_start(service: Service) -> datetime | None:
 def slo_slice_status(
     slo: SloDefinition, bucket: SliBucket, start: datetime, warm_until: datetime | None,
 ) -> str:
-    """One SLO's status over the slice starting at ``start``: by its burn (availability)
-    or its p99 against the target (latency), and warming_up in its first 24 h of history.
+    """One SLO's status over the slice starting at ``start``: by its burn, and warming_up in
+    its first 24 h of history.
 
     The caller skips slices from before the SLO existed (the status bar does; the Report
     measures an SLO created inside its range over the whole range).
     """
-    if slo.slo_type == SloType.LATENCY:
-        status = latency_slice_status(bucket.latency_p99_ms, slo.target)
-    else:
-        status = slice_status(Counts(bucket.total, bucket.errors), slo.target)
+    status = slice_status(sli_counts(slo, bucket), slo.objective)
     if status != "no_data" and warm_until is not None and start < warm_until:
         return "warming_up"
     return status
@@ -317,8 +310,7 @@ async def status_history(service: Service, time_range: TimeRange, slices: int) -
     so there are ``slices`` or ``slices`` + 1 of them, the first and last clipped to the
     range; a range too short for that many minutes gets one slice per minute.
 
-        per SLO and slice ──▶ its burn (availability) or p99 against the target (latency)
-                              ──▶ slice_status / latency_slice_status
+        per SLO and slice ──▶ its burn ──▶ slice_status
                               warming_up in its first 24 h, skipped before it was created
         per slice ─────────▶ the worst of them, or no_slo before the first SLO existed
 

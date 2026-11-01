@@ -6,7 +6,6 @@ with the Error Budget agent and the SLO API).
 
 from __future__ import annotations
 
-import math
 from datetime import datetime, timedelta, timezone
 
 from agenttel_server.models.slo import (
@@ -15,12 +14,11 @@ from agenttel_server.models.slo import (
     CompositeSloDef,
     SloBudget,
     SloDefinition,
-    SloType,
     StatusHistoryResponse,
     StatusHistorySummary,
     StatusSegment,
 )
-from agenttel_server.platform.slo.status import latency_slice_status, slice_status
+from agenttel_server.platform.slo.status import slice_status
 from agenttel_server.platform.slo.windows import Counts
 
 # ---------------------------------------------------------------------------
@@ -260,14 +258,13 @@ def compute_status_history(
     step: timedelta = timedelta(hours=1),
     covered_from: datetime | None = None,
 ) -> StatusHistoryResponse:
-    """Status segments for an SLO over [period_start, period_end) from its SLI per ``step``.
+    """Status segments for an SLO over [period_start, period_end) from its counts per ``step``.
 
     A segment is clipped to the range. Time without requests is in no segment and counts
     as no data, so neighbouring segments merge only when nothing lies between them. Time
     before ``covered_from`` is in no segment either and counts apart, as not held: deleted
-    history isn't time without requests. A merged availability segment's SLI is good requests
-    over all requests in it, so a busy hour weighs more than a quiet one; a merged latency
-    segment's is the mean of its p99s, since a p99 can't be recomputed from them.
+    history isn't time without requests. A merged segment's SLI is good requests over all
+    requests in it, so a busy hour weighs more than a quiet one.
     """
     held_from = min(max(period_start, covered_from), period_end) if covered_from is not None else period_start
     total_duration = (period_end - period_start).total_seconds()
@@ -285,11 +282,11 @@ def compute_status_history(
             summary=StatusHistorySummary(healthy_pct=0, no_data_pct=round(100 - not_held_pct, 1), not_held_pct=not_held_pct),
         )
 
-    # A series keeps a part-hour's rounding; the SLI of an availability slice shows to 6 places,
-    # so a slice over budget can't round to 100%. A latency slice's "SLI" is its p99.
-    digits = 6 if slo.slo_type == SloType.AVAILABILITY else 4
+    # A series keeps a part-hour's rounding; a slice's SLI shows to 6 places, so a slice over
+    # budget can't round to 100%.
+    digits = 6
     segments: list[StatusSegment] = []
-    weights: list[tuple[float, float]] = []
+    counts: list[Counts] = []
     for dp in sli_data_points:
         try:
             ts = datetime.fromisoformat(str(dp.get("timestamp", "")))
@@ -299,36 +296,27 @@ def compute_status_history(
         if end <= start:
             continue
 
-        # The shared slice rule (platform/slo/status.py): by burn rate for availability,
-        # by p99 against the target for latency.
-        sli_value = float(dp.get("sli", dp.get("error_rate", 0)))
-        if slo.slo_type == SloType.AVAILABILITY:
-            actual = 1.0 - sli_value  # availability = 1 - error_rate
-            status = slice_status(Counts(total=1.0, bad=sli_value), slo.target)
-        else:
-            actual = sli_value
-            status = latency_slice_status(actual, slo.target)
-
-        segments.append(StatusSegment(start=start, end=end, status=status, avg_sli=round(actual, digits)))
-        # What the merge below weighs: requests and errors for availability; a latency
-        # slice counts once, for the mean of its p99s.
-        weights.append(
-            (float(dp.get("total", 1.0)), float(dp.get("errors", sli_value)))  # type: ignore[arg-type]
-            if slo.slo_type == SloType.AVAILABILITY else (1.0, actual)
-        )
+        slice_counts = Counts(total=float(dp["total"]), bad=float(dp["bad"]))  # type: ignore[arg-type]
+        # The shared slice rule (platform/slo/status.py).
+        status = slice_status(slice_counts, slo.objective)
+        segments.append(StatusSegment(
+            start=start, end=end, status=status, avg_sli=round(1.0 - slice_counts.bad / slice_counts.total, digits),
+        ))
+        counts.append(slice_counts)
 
     # Merge touching same-status segments; a merged segment's SLI comes from the summed counts.
     merged: list[StatusSegment] = []
-    summed: list[tuple[float, float]] = []
-    for seg, (total, amount) in zip(segments, weights, strict=True):
+    summed: list[Counts] = []
+    for seg, part in zip(segments, counts, strict=True):
         if merged and merged[-1].status == seg.status and merged[-1].end == seg.start:
-            total, amount = summed[-1][0] + total, summed[-1][1] + amount
-            summed[-1] = (total, amount)
-            sli = 1.0 - amount / total if slo.slo_type == SloType.AVAILABILITY else amount / total
-            merged[-1] = StatusSegment(start=merged[-1].start, end=seg.end, status=seg.status, avg_sli=round(sli, digits))
+            whole = Counts(summed[-1].total + part.total, summed[-1].bad + part.bad)
+            summed[-1] = whole
+            merged[-1] = StatusSegment(
+                start=merged[-1].start, end=seg.end, status=seg.status, avg_sli=round(1.0 - whole.bad / whole.total, digits),
+            )
         else:
             merged.append(seg)
-            summed.append((total, amount))
+            summed.append(part)
 
     if not merged:
         merged = [StatusSegment(
@@ -364,54 +352,6 @@ def compute_status_history(
         segments=merged,
         summary=summary,
     )
-
-
-# ---------------------------------------------------------------------------
-# T6: Target impact forecast
-# ---------------------------------------------------------------------------
-
-
-def forecast_target_impact(
-    slo: SloDefinition,
-    new_target: float,
-    burn_history: list[dict],
-) -> dict:
-    """Replay historical burn rate against a new target to forecast impact."""
-    if slo.slo_type == SloType.AVAILABILITY:
-        new_error_budget = 1.0 - new_target
-        old_error_budget = 1.0 - slo.target
-        allowed_downtime_minutes = new_error_budget * slo.window_days * 24 * 60
-
-        alert_count = 0
-        for entry in burn_history:
-            raw_burn = float(entry.get("burn_rate", 0))
-            # Scale burn rate to new target
-            if new_error_budget > 0 and old_error_budget > 0:
-                scaled_burn = raw_burn * (old_error_budget / new_error_budget)
-            else:
-                scaled_burn = raw_burn
-            if scaled_burn > 1.0:
-                alert_count += 1
-
-        samples = len(burn_history) or 1
-        estimated_alerts_per_month = round(alert_count / max(samples / 720, 1), 1)
-        current_headroom_pct = round(
-            (old_error_budget - new_error_budget) / old_error_budget * 100, 1
-        ) if old_error_budget > 0 else 0.0
-    else:
-        allowed_downtime_minutes = 0.0
-        alert_count = sum(1 for e in burn_history if float(e.get("burn_rate", 0)) > 1.0)
-        samples = len(burn_history) or 1
-        estimated_alerts_per_month = round(alert_count / max(samples / 720, 1), 1)
-        # A saved row whose target gives no finite ratio has no headroom to compare with.
-        headroom = (new_target - slo.target) / slo.target * 100 if slo.target > 0 else 0.0
-        current_headroom_pct = round(headroom, 1) if math.isfinite(headroom) else 0.0
-
-    return {
-        "estimated_alerts_per_month": estimated_alerts_per_month,
-        "allowed_downtime_minutes": round(allowed_downtime_minutes, 2),
-        "current_headroom_pct": current_headroom_pct,
-    }
 
 
 # ---------------------------------------------------------------------------

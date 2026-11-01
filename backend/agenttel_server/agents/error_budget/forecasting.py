@@ -15,9 +15,9 @@ def forecast_exhaustion(
     """Simple linear forecast of when an error budget will be fully exhausted.
 
     The model assumes the current ``burn_rate`` stays constant.  A burn rate
-    of 1.0 means the budget is consumed exactly at the rate that would
-    exhaust it by the end of the SLO window.  A burn rate of 2.0 means it
-    will be consumed in half the remaining window.
+    of 2.0 means it will be consumed in half the remaining window.  At 1.0 or
+    under it never runs out: the window rolls, so a steady burn settles at
+    1 − burn left.
 
     Args:
         budget_remaining: Fraction of budget remaining (0.0 - 1.0).
@@ -39,13 +39,13 @@ def forecast_exhaustion(
             "summary": "No requests in the last hour, so there is no rate to project",
         }
 
-    if burn_rate <= 0 or budget_remaining >= 1.0:
+    if burn_rate <= 0 or budget_remaining >= 1.0 or (burn_rate <= 1.0 and budget_remaining > 0):
         return {
             "days_until_exhaustion": float("inf"),
             "hours_until_exhaustion": float("inf"),
             "exhaustion_date": None,
             "is_critical": False,
-            "summary": "Budget is not being consumed at the current rate",
+            "summary": "At this rate the budget doesn't run out",
         }
 
     if budget_remaining <= 0:
