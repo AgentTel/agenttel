@@ -104,6 +104,16 @@ describe('SLO page', () => {
     expect(within(answer).getByText('Healthy: the SLI is above target and no burn-rate alert is firing.')).toBeInTheDocument()
   })
 
+  it('shows no burn rate when the last hour had no requests, never 0×', () => {
+    withBudget({ budget_remaining: 0.749, burn_rate: null, sli: 0.9947, status: 'healthy', status_reason: 'within_target', exhaustion_hours: null })
+    renderPage()
+    const answer = screen.getByRole('region', { name: 'Answer' })
+    expect(within(answer).getByText('Burn, last 1 h')).toBeInTheDocument()
+    expect(within(answer).queryByText('0×')).not.toBeInTheDocument()
+    expect(within(answer).getByText('—')).toBeInTheDocument()
+    expect(within(answer).getByText('No requests in the last hour')).toBeInTheDocument()
+  })
+
   it('shows No data with no budget, never a full one', () => {
     withBudget(null)
     renderPage()

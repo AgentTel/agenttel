@@ -388,7 +388,7 @@ export const api = {
       ...init,
     }),
   acceptAllProposals: () =>
-    request<{ created: number; skipped_duplicates: number }>('/slos/proposals/accept-all', { method: 'POST' }),
+    request<{ created: number; skipped_duplicates: number; skipped_invalid: number }>('/slos/proposals/accept-all', { method: 'POST' }),
   rejectProposal: (proposalId: string, reason?: string) =>
     request<{ status: string; proposal_id: string }>(`/slos/proposals/${proposalId}/reject`, {
       method: 'POST',
@@ -633,6 +633,14 @@ export const api = {
   // ─── v2: SLO Agent V2 APIs ───
   getSloStatusHistory: (sloId: string, period = '30d') =>
     request<StatusHistoryResponse>(`/slos/${sloId}/status-history?period=${period}`),
+  /** The status history over a range rather than a period. */
+  getSloStatusHistoryInRange: (sloId: string, range?: TimeRangeParams) =>
+    request<StatusHistoryResponse>(`/slos/${sloId}/status-history${rangeQuery(range)}`),
+  /** Requests, errors, SLI, burn rate and p99 per bucket over a range. */
+  getSloSeries: (sloId: string, range?: TimeRangeParams) =>
+    request<SloSeries>(`/slos/${sloId}/series${rangeQuery(range)}`),
+  /** The budget over the SLO's window; the last point is as of now. */
+  getSloBudgetHistory: (sloId: string) => request<SloBudgetHistory>(`/slos/${sloId}/budget-history`),
   getSloCorrectionWindows: (sloId: string) =>
     request<CorrectionWindowInfo[]>(`/slos/${sloId}/correction-windows`),
   createCorrectionWindow: (sloId: string, body: CorrectionWindowCreateBody) =>
@@ -680,16 +688,6 @@ export const api = {
     request<{ deleted: string }>(`/notification-channels/${id}`, { method: 'DELETE' }),
   testNotificationChannelV2: (id: string) =>
     request<NotificationChannelTestResult>(`/notification-channels/${id}/test`, { method: 'POST' }),
-
-  // ─── v2: Notification Routing ───
-  listNotificationRoutingRules: () =>
-    request<NotificationRoutingRule[]>('/notification-routing'),
-  createNotificationRoutingRule: (body: CreateNotificationRoutingBody) =>
-    request<NotificationRoutingRule>('/notification-routing', { method: 'POST', body: JSON.stringify(body) }),
-  updateNotificationRoutingRule: (id: string, body: Partial<CreateNotificationRoutingBody>) =>
-    request<NotificationRoutingRule>(`/notification-routing/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-  deleteNotificationRoutingRule: (id: string) =>
-    request<{ deleted: string }>(`/notification-routing/${id}`, { method: 'DELETE' }),
 
   // ─── v2: Notification History ───
   listNotificationHistory: (params?: { channel_type?: string; status?: string; limit?: number }) => {
@@ -824,11 +822,11 @@ export interface AgentAction {
   tenant_id: string | null
 }
 
-/** A service's status: the worst of its SLOs' (breached > at_risk > healthy > warming_up > no_data), or no_slo. */
-export type ServiceStatus = 'breached' | 'at_risk' | 'healthy' | 'warming_up' | 'no_data' | 'no_slo'
+/** A service's status: the worst of its SLOs' (breached > at_risk > stale > healthy > warming_up > no_data), or no_slo. */
+export type ServiceStatus = 'breached' | 'at_risk' | 'stale' | 'healthy' | 'warming_up' | 'no_data' | 'no_slo'
 
 /** An SLO's status, as counted in ServiceInfo.slo_counts. */
-export type SloStatus = 'breached' | 'at_risk' | 'healthy' | 'warming_up' | 'no_data'
+export type SloStatus = 'breached' | 'at_risk' | 'stale' | 'healthy' | 'warming_up' | 'no_data'
 
 /** The app-wide range as useTimeRange() gives it: the params, not resolved instants. */
 export type TimeRangeParams = Pick<SummaryRange, 'from' | 'to'>
@@ -953,6 +951,8 @@ export interface SloInfo {
   budget_warming_up?: boolean
   /** When warming up ends: zones, warnings and freezes start then. */
   budget_warming_up_until?: string | null
+  /** Set while the last measurement failed, from when: the figures are as of budget_computed_at. */
+  budget_stale_since?: string | null
   /** One status for every screen, served by the API. */
   budget_status?: SloStatusCode
   budget_status_reason?: SloStatusReason | null
@@ -964,10 +964,10 @@ export interface SloInfo {
   budget_exhaustion_hours?: number | null
 }
 
-/** healthy; at_risk: a burn alert firing or under 20% of the budget left; breached: the budget is spent. */
-export type SloStatusCode = 'healthy' | 'at_risk' | 'breached' | 'warming_up' | 'no_data'
+/** healthy; at_risk: a burn alert firing or under 20% of the budget left; breached: the budget is spent; stale: its last measurement failed, and it last read healthy or warming up. */
+export type SloStatusCode = 'healthy' | 'at_risk' | 'breached' | 'stale' | 'warming_up' | 'no_data'
 export type SloStatusReason =
-  | 'within_target' | 'alert_firing' | 'low_budget' | 'budget_spent' | 'warming_up' | 'no_requests'
+  | 'within_target' | 'alert_firing' | 'low_budget' | 'budget_spent' | 'warming_up' | 'no_requests' | 'not_measured'
 
 export interface FiringBurnAlert {
   severity: string
@@ -977,6 +977,8 @@ export interface FiringBurnAlert {
   long_burn_rate: number
   short_burn_rate: number
   projected_exhaustion_hours?: number | null
+  /** False when the fastest row fired on a real outage before its long window was fully held. */
+  covered?: boolean
 }
 
 export interface SloListPaginationMeta {
@@ -987,11 +989,13 @@ export interface SloListPaginationMeta {
 }
 
 export interface SloListSummary {
-  /** Counts by status: healthy + at_risk + breached + warming_up + no_data = the filtered total. */
+  /** Counts by status: healthy + at_risk + breached + stale + warming_up + no_data = the filtered total. */
   healthy: number
   at_risk?: number
   breached?: number
   warming_up?: number
+  /** Their last measurement failed, and they last read healthy or warming up. */
+  stale?: number
   /** No budget measured, or no requests in the window. */
   no_data: number
   /** Old: SLOs with burn_rate > 1. Kept for one release. */
@@ -1029,7 +1033,8 @@ export interface SloBudgetInfo {
   slo: SloInfo
   budget: {
     budget_remaining: number
-    burn_rate: number
+    /** The last hour's burn; null without requests in that hour: no rate, not a rate of zero. */
+    burn_rate: number | null
     /** Set when the telemetry store's history starts inside the SLO window: the budget covers this time to now. */
     covered_from?: string | null
     /** True while the SLO has under 24 hours of history: shown, but no zones, warnings or freezes. */
@@ -1039,13 +1044,87 @@ export interface SloBudgetInfo {
     status_reason?: SloStatusReason | null
     status_since?: string | null
     firing_alert?: FiringBurnAlert | null
+    /** Every row of the burn table, measured with firing_alert. Availability SLOs only; null for latency. */
+    burn_windows?: BurnWindow[] | null
     /** Availability over the measured window (availability SLOs). */
     sli?: number | null
-    /** The last hour's p99 (latency SLOs). */
+    /** The last hour's p99, or in a quiet hour that of the most recent hour with requests in the last 72 (latency SLOs). */
     p99_ms?: number | null
+    /** When the hour p99_ms comes from began; null while it's the last hour's. */
+    p99_at?: string | null
     /** Hours until the budget runs out at the last hour's burn; null when it isn't burning. */
     exhaustion_hours?: number | null
+    /** A low budget spent by too few requests to act on: shown, but it drives no zone, warning or freeze. */
+    low_traffic?: boolean
+    /** Set while the last measurement failed, from when: the figures are as of computed_at. */
+    stale_since?: string | null
   } | null
+}
+
+/** One row of the multiwindow burn table (GET /slos/{id}/budget). */
+export interface BurnWindow {
+  severity: string
+  long_window_hours: number
+  short_window_minutes: number
+  /** The burn rate both windows must reach. */
+  threshold: number
+  /** The share of this SLO's budget a burn at the threshold spends over the long window. */
+  budget_consumed_pct: number
+  /** Null when the window had no requests: no data, not a burn of zero. */
+  long_burn_rate: number | null
+  short_burn_rate: number | null
+  /** Burns both windows over the threshold on enough failed requests, with its long window fully held. Warming up doesn't stop it. The fastest row alone can also fire with covered false, on a real outage. */
+  firing: boolean
+  /** False while the long window isn't fully held (the store's start, retention, an SLO whose own traffic is newer): the rates are over what's held, and only the fastest row can fire, on a real outage. */
+  covered: boolean
+  /** False while its windows hold too few failed requests to act on (under 5 in the long, 2 in the short): the rates show, and the row can't fire. */
+  enough_traffic?: boolean
+}
+
+/** One bucket of GET /slos/{id}/series. */
+export interface SloSeriesBucket {
+  start: string
+  total: number
+  errors: number
+  /** Availability in the bucket; null without requests and for latency SLOs. */
+  sli: number | null
+  /** Error ratio over the allowed ratio, or p99 over the target; null without requests. */
+  burn_rate: number | null
+  p99_ms: number | null
+}
+
+/**
+ * GET /slos/{id}/series. `from` and `to` are what was counted, which can be wider than asked: `from` is the
+ * first bucket's start, `to` the asked end rounded up to the store's resolution (whole hours for a range
+ * starting over 7 days ago), never past now. The last bucket is still filling up when `to` is now.
+ */
+export interface SloSeries {
+  slo_id: string
+  from: string
+  to: string
+  /** The step used: a range starting over 7 days ago has whole hours. */
+  step_seconds: number
+  /** Set when retention starts inside the range: buckets before it are deleted history, not hours without requests. */
+  covered_from: string | null
+  buckets: SloSeriesBucket[]
+}
+
+/**
+ * GET /slos/{id}/budget-history: oldest first, the last point as of now. Null is "No data" (no requests, or part
+ * of the point's window is gone), never a full budget. A latency point is the worst hour of the step ending at it.
+ */
+export interface SloBudgetHistory {
+  slo_id: string
+  window_days: number
+  step_seconds: number
+  /** Set when the store holds less than some point needs: those points are `partial`. */
+  covered_from: string | null
+  /**
+   * `partial`: the store doesn't hold all of this point's window, so the figure is over what's
+   * held. A null is a window with no requests left to count: with `partial` it's history
+   * running out, without it a quiet window.
+   */
+  points: { at: string; budget_remaining: number | null; partial: boolean }[]
 }
 
 export type SloProposalStatus = 'pending' | 'approved' | 'rejected' | 'snoozed'
@@ -1262,7 +1341,8 @@ export interface BurnRateAlert {
   service: string
   operation: string
   severity: 'critical' | 'high' | 'medium'
-  burn_rate: number
+  /** The last hour's burn; null without requests in that hour. */
+  burn_rate: number | null
   budget_remaining: number
   alert_window: {
     long_window_hours: number
@@ -1309,15 +1389,18 @@ export interface IncidentBudgetCorrelation {
 }
 
 export interface SloComplianceReport {
+  /** SLOs with requests in the last hour: one without counts neither way. */
   total_slos: number
   slos_meeting_target: number
-  compliance_pct: number
+  /** Null when no SLO had requests in the last hour: nothing was measured. */
+  compliance_pct: number | null
   service_breakdown: {
     service: string
     slo_count: number
     meeting_count: number
-    compliance_pct: number
-    worst_burn_rate: number
+    compliance_pct: number | null
+    /** Null when none of the service's SLOs had requests in the last hour. */
+    worst_burn_rate: number | null
     avg_budget_remaining: number
     trend: 'improving' | 'degrading' | 'stable' | 'new'
   }[]
@@ -1326,7 +1409,7 @@ export interface SloComplianceReport {
     slo_name: string
     service: string
     operation: string
-    burn_rate: number
+    burn_rate: number | null
     budget_remaining: number
   }[]
   coverage_gaps: {
@@ -1345,7 +1428,7 @@ export interface OperationSloStatus {
   slo_id: string
   target: number
   budget_remaining: number
-  burn_rate: number
+  burn_rate: number | null
 }
 
 export interface OperationCoverage {
@@ -1377,7 +1460,8 @@ export interface BudgetHealth {
   slo_type: string
   target: number
   budget_remaining: number
-  burn_rate: number
+  /** The last hour's burn; null without requests in that hour. */
+  burn_rate: number | null
   budget_minutes_remaining: number
   /** False: nothing measured yet, or nothing served in the SLO window ("No data"). */
   has_data?: boolean
@@ -1449,7 +1533,8 @@ export interface ErrorBudgetServiceStatus {
   min_budget_remaining: number
   /** Average budget remaining as a percentage (0-100), NOT a fraction (0.0-1.0) */
   avg_budget_remaining: number
-  max_burn_rate: number
+  /** Null when none of its SLOs had requests in the last hour. */
+  max_burn_rate: number | null
   zone: 'green' | 'yellow' | 'orange' | 'red'
   is_frozen: boolean
   /** The shortest history of the service's SLOs: its budget covers this time to now. */
@@ -1858,7 +1943,15 @@ export interface IngestionDiagnostics {
     first_seen: string | null
   }[]
   services_count: number
-  ingestion: IngestionStats
+  /** The tenant's own totals; the platform admin gets the install's, with the fields marked optional. */
+  ingestion: {
+    spans: { total: number; errors: number; error_rate_pct: number; per_second?: number }
+    metrics: { total: number }
+    logs: { total: number }
+    last_ingest_at?: string | null
+    uptime_seconds?: number
+    redis_backed?: boolean
+  }
   api_keys: {
     id: string
     name: string
@@ -1869,7 +1962,8 @@ export interface IngestionDiagnostics {
   api_keys_count: number
   storage: {
     backend: string
-    table_sizes: Record<string, number>
+    /** The platform admin only. */
+    table_sizes?: Record<string, number>
   }
   lookback_hours: number
 }
@@ -1895,6 +1989,7 @@ export type ReportSloResult = 'met' | 'missed' | 'warming_up' | 'no_data'
 export type ReportDayStatus = 'healthy' | 'at_risk' | 'breached' | 'no_data'
 /** When several apply, the first in this order wins. */
 export type ReportNoteCode =
+  | 'alert_firing' // still warming up, and a burn alert is firing now
   | 'first_span_after_range' // the service's first span is after `to`; at = first_seen
   | 'no_requests_since' // no requests in the range; at = the last request before `from`, or null
   | 'target_changed' // at = the first edit; previous_target = the target at `from`
@@ -2199,6 +2294,8 @@ export interface StatusHistorySummary {
   at_risk_pct: number
   breached_pct: number
   no_data_pct: number
+  /** The part of the range before `covered_from`: deleted history, not time without requests. */
+  not_held_pct: number
   /** Old names for at_risk_pct and breached_pct, kept for one release. */
   warning_pct: number
   critical_pct: number
@@ -2208,6 +2305,8 @@ export interface StatusHistoryResponse {
   slo_id: string
   period_start: string
   period_end: string
+  /** Set when the store holds only part of the range: older time is in no segment. */
+  covered_from: string | null
   segments: StatusSegment[]
   summary: StatusHistorySummary
 }
@@ -2249,7 +2348,7 @@ export interface ChildBudgetEntry {
   slo_id: string
   weight: number
   budget_remaining: number
-  burn_rate: number
+  burn_rate: number | null
 }
 
 export interface CompositeBudgetInfo {
@@ -2423,26 +2522,6 @@ export interface CreateNotificationChannelBody {
   config: Record<string, string>
 }
 
-export interface NotificationRoutingRule {
-  id: string
-  name: string
-  event_type: string
-  severity_filter: string[]
-  service_filter: string[]
-  channel_ids: string[]
-  enabled: boolean
-  created_at: string
-}
-
-export interface CreateNotificationRoutingBody {
-  name: string
-  event_type: string
-  severity_filter: string[]
-  service_filter: string[]
-  channel_ids: string[]
-  enabled: boolean
-}
-
 export interface NotificationHistoryRecord {
   id: string
   channel_type: string
@@ -2464,9 +2543,9 @@ export interface NotificationHistoryRecord {
 export interface WhatIfScenarioResult {
   service: string
   /** The error rate today, of the service's tightest availability SLO. */
-  current_error_rate: number
-  /** The burn rate today, of the service's tightest availability SLO. */
-  current_burn_rate: number
+  current_error_rate: number | null
+  /** The burn rate today, of the service's tightest availability SLO; null without requests in the last hour. */
+  current_burn_rate: number | null
   assumed_error_rate: number
   current_budget_remaining: number
   current_zone: string
@@ -2477,7 +2556,8 @@ export interface WhatIfScenarioResult {
   projected_exhaustion_date: string | null
   projected_zone: string
   projected_is_critical: boolean
-  burn_rate_delta: number
+  /** Null when there's no current rate to compare with. */
+  burn_rate_delta: number | null
   summary: string
 }
 
@@ -2487,7 +2567,8 @@ export interface ServiceForecastResult {
   best_case_hours: number
   worst_case_hours: number
   confidence: string
-  burn_rate_current: number
+  /** Null without requests in the last hour. */
+  burn_rate_current: number | null
   is_critical: boolean
 }
 

@@ -66,6 +66,7 @@ from agenttel_server.data.query import query_engine
 from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import get_provider_for_scope, log_llm_fallback
 from agenttel_server.models.agent import AgentAction
+from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.models.events import AgentEvent, EventType
 from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS
 from agenttel_server.models.slo import SloDefinition, SloType
@@ -73,20 +74,30 @@ from agenttel_server.models.telemetry_store import OperationKey
 from agenttel_server.platform.actions import has_action_handler
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.service_summary import record_service_statuses
-from agenttel_server.platform.slo.measure import measure_slos
+from agenttel_server.platform.slo.measure import ALERT_WINDOWS, measure_slos
 from agenttel_server.platform.slo.proposals import data_hours, history_start, met_pct, proposal_risk
 from agenttel_server.platform.slo.reads import baseline_histories
-from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
+from agenttel_server.platform.slo.windows import burn_or_none
+from agenttel_server.platform.telemetry_store import (
+    TelemetryQueryLimitError,
+    TelemetryStoreUnavailableError,
+)
+from agenttel_server.platform.telemetry_store.series import to_utc
 
 logger = logging.getLogger(__name__)
+
+# How long budgets wait through a telemetry store outage before they read as stale.
+STORE_OUTAGE_GRACE = timedelta(minutes=5)
+# The alert table's severities, most severe first (two rows can share one).
+_SEVERITIES = list(dict.fromkeys(row.severity for row in ALERT_WINDOWS))
 
 
 def _target_for_baseline(slo_type: str, baseline: float) -> float:
     """The target a baseline supports with proposal headroom: availability
-    allows 3x the baseline error rate (kept within 90 % to 99.999 %), latency
-    1.35x the baseline p99."""
+    allows 3x the baseline error rate (kept within 90 % to 99.99 %: to 4 places anything
+    higher is 100 %, which no target can be), latency 1.35x the baseline p99."""
     if slo_type == "availability":
-        return round(min(max(1.0 - baseline * 3, 0.9), 0.99999), 4)
+        return min(round(max(1.0 - baseline * 3, 0.9), 4), 0.9999)
     return latency_target_ms(baseline * 1.35)
 
 
@@ -179,7 +190,9 @@ class SloAgent(BaseAgent):
             operations ──▶ services[] (+ percentile baselines from 14 days of hourly SLI)
             SLOs ──▶ measure_slos ──▶ budgets[] (+ burn_alerts), saved for the API
                  ──▶ each service's status from the saved budgets (status_since on a change)
-            telemetry store down ──▶ budgets left as last saved, no alerts this run
+            telemetry store down, or a read too costly ──▶ budgets left as last saved,
+                                                           no alerts for them this run, marked
+                                                           stale (a store outage after 5 minutes)
         """
         services = await query_engine.list_services()
         if not services:
@@ -203,7 +216,7 @@ class SloAgent(BaseAgent):
             histories = await baseline_histories(
                 tenant_id, [OperationKey(e["service"], e["operation"] or None) for e in all_metrics], now,
             )
-        except TelemetryStoreUnavailableError:
+        except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
             logger.warning("Telemetry store unavailable: SLO baselines skipped this run")
             histories, history_read = {}, False
         self._histories_by_tenant[tenant_id] = histories
@@ -236,11 +249,15 @@ class SloAgent(BaseAgent):
 
         # Budgets and burn alerts for existing SLOs, from the SLI series.
         existing_slos = await storage.list_slos()
+        store_answered = True
         try:
             statuses = await measure_slos(tenant_id, existing_slos, now)
-        except TelemetryStoreUnavailableError:
-            logger.warning("Telemetry store unavailable: SLO budgets left as last saved")
+        except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
+            logger.warning("Telemetry store can't answer: SLO budgets left as last saved")
             statuses = {}
+            store_answered = False
+        await self._mark_unmeasured(existing_slos, statuses, store_answered, now)
+        await self._clear_resolved_alerts(statuses)
 
         for slo in existing_slos:
             status = statuses.get(slo.id)
@@ -767,6 +784,63 @@ class SloAgent(BaseAgent):
             params={"rechecks": rechecks},
         )]
 
+    async def _mark_unmeasured(
+        self, slos: list[SloDefinition], statuses: dict, store_answered: bool, now: datetime,
+    ) -> None:
+        """The SLOs that couldn't be measured say so rather than keep reading as healthy: at once
+        when only they failed, after STORE_OUTAGE_GRACE when no SLO could be read, so a blip of
+        the store doesn't redden every screen."""
+        missing = [slo.id for slo in slos if slo.id not in statuses]
+        if not missing:
+            return
+        if not store_answered:
+            saved = await storage.get_all_slo_budgets()
+            cutoff = now - STORE_OUTAGE_GRACE
+            missing = [
+                slo_id for slo_id in missing
+                if (b := saved.get(slo_id)) is not None and to_utc(b.computed_at) < cutoff
+            ]
+        try:
+            await storage.mark_slo_budgets_stale(missing, now)
+        except Exception:
+            logger.warning("Unmeasured SLO budgets not marked stale this run", exc_info=True)
+
+    async def _clear_resolved_alerts(self, statuses: dict) -> None:
+        """An alert leaves ``active_alerts`` once its row stops firing; an SLO not measured this
+        run keeps its alerts."""
+        alerts = self.memory.get("active_alerts", []) or []
+        if not isinstance(alerts, list):
+            return
+
+        def still_firing(alert: object) -> bool:
+            if not isinstance(alert, dict) or alert.get("slo_id") not in statuses:
+                return True
+            hours = (alert.get("alert_window") or {}).get("long_window_hours")
+            return any(fired["long_window_hours"] == hours for fired in statuses[alert["slo_id"]].alerts)
+
+        kept = [alert for alert in alerts if still_firing(alert)]
+        if len(kept) != len(alerts):
+            await self.memory.set("active_alerts", kept)
+
+    def _alert_held_back(self, slo_id: str, alert: dict) -> bool:
+        """Whether this SLO's alert of the same or a higher severity fired within the alert's
+        own long window. A higher severity is never held back by a lower one. What's held back
+        is still in the SLO's firing rows and status word, but sends nothing: a slow burn of its
+        own right after a page raises no ticket for up to its row's long window."""
+        severity = alert["severity"]
+        at_or_above = _SEVERITIES[: _SEVERITIES.index(severity) + 1] if severity in _SEVERITIES else [severity]
+        for fired in at_or_above:
+            last_fired = self.cadence_stamp(f"alert_fired_{slo_id}_{fired}")
+            if not last_fired:
+                continue
+            try:
+                last_time = datetime.fromisoformat(str(last_fired))
+                if (datetime.now(timezone.utc) - last_time).total_seconds() < alert["long_window_hours"] * 3600:
+                    return True
+            except (ValueError, TypeError):
+                pass
+        return False
+
     async def _decide_burn_rate_alerts(
         self,
         budgets: list[object],
@@ -774,62 +848,79 @@ class SloAgent(BaseAgent):
         """Burn rate alert actions from the multiwindow alerts observe() measured.
 
         An alert fires when both its long and short window burn at or above
-        the threshold (Google SRE workbook, ch. 5); the most severe one per
-        SLO is raised, at most once per long window.
+        the threshold (Google SRE workbook, ch. 5) on enough failed requests; the
+        most severe one per SLO is raised, unless it's held back (``_alert_held_back``),
+        so that an outage's windows clearing one by one don't each page. A budget warming
+        up can alert: observe() only has alerts its rows let fire, the same rows the API's
+        firing flags show. Each service gets one action a run: the worst SLO's, listing
+        every SLO in ``params["slos"]``.
         """
-        actions: list[AgentAction] = []
+        by_service: dict[str, list[dict[str, object]]] = {}
+        stamps: dict[str, list[str]] = {}
         for budget in budgets:
             slo_id = str(budget.get("slo_id", ""))
             triggered = budget.get("burn_alerts") or []
             if not slo_id or not triggered:
                 continue
-            burn_rate = float(budget.get("burn_rate", 0))
+            # The last hour's; None without requests in it, though a longer alert window can still fire.
+            burn_rate = burn_or_none(budget.get("burn_rate"))
 
             alert = triggered[0]  # Highest severity
-            stamp = f"alert_fired_{slo_id}_{alert['severity']}"
-            dedup_key = self.cadence_key(stamp)
-            last_fired = self.cadence_stamp(stamp)
-            if last_fired:
-                try:
-                    last_time = datetime.fromisoformat(str(last_fired))
-                    if (datetime.now(timezone.utc) - last_time).total_seconds() < alert["long_window_hours"] * 3600:
-                        continue
-                except (ValueError, TypeError):
-                    pass
+            if self._alert_held_back(slo_id, alert):
+                continue
+            dedup_key = self.cadence_key(f"alert_fired_{slo_id}_{alert['severity']}")
 
+            description = (
+                f"SLO {budget.get('slo_name', slo_id)} burning budget at "
+                f"{alert['long_burn_rate']:.1f}x over {alert['long_window_hours']:g}h "
+                f"and {alert['short_burn_rate']:.1f}x over {alert['short_window_minutes']:g}m "
+                f"(threshold {alert['threshold']}x). "
+                f"Budget remaining: "
+                f"{float(budget.get('budget_remaining', 0)) * 100:.1f}%."
+            )
+            by_service.setdefault(str(budget.get("service", "")), []).append({
+                "threshold": alert["threshold"],
+                "description": description,
+                "slo_id": slo_id,
+                "slo_name": budget.get("slo_name", slo_id),
+                "service": budget.get("service", ""),
+                "operation": budget.get("operation", ""),
+                "burn_rate": burn_rate,
+                "budget_remaining": budget.get("budget_remaining", 0),
+                "severity": alert["severity"],
+                "alert_window": {
+                    "long_window_hours": alert["long_window_hours"],
+                    "short_window_minutes": alert["short_window_minutes"],
+                    "long_avg_burn_rate": round(float(alert["long_burn_rate"]), 4),
+                    "short_avg_burn_rate": round(float(alert["short_burn_rate"]), 4),
+                },
+                "projected_exhaustion_hours": alert.get("projected_exhaustion_hours"),
+                "warming_up": bool(budget.get("warming_up", False)),
+            })
+            stamps.setdefault(str(budget.get("service", "")), []).append(dedup_key)
+
+        actions: list[AgentAction] = []
+        for service, entries in by_service.items():
+            entries.sort(key=lambda entry: float(entry["threshold"]), reverse=True)  # type: ignore[arg-type]
+            worst = entries[0]
+            severity = str(worst["severity"]).upper()
+            description = f"ALERT [{severity}]: {worst['description']}"
+            if len(entries) > 1:
+                description = (
+                    f"ALERT [{severity}]: {len(entries)} SLOs on {service} burning budget. "
+                    f"The worst: {worst['description']}"
+                )
+            slos = [{k: v for k, v in entry.items() if k not in ("threshold", "description")} for entry in entries]
             action = AgentAction(
                 id=str(ULID()),
                 agent_id=self.id,
                 action_type="burn_rate_alert",
-                description=(
-                    f"ALERT [{alert['severity'].upper()}]: SLO "
-                    f"{budget.get('slo_name', slo_id)} burning budget at "
-                    f"{alert['long_burn_rate']:.1f}x over {alert['long_window_hours']:g}h "
-                    f"and {alert['short_burn_rate']:.1f}x over {alert['short_window_minutes']:g}m "
-                    f"(threshold {alert['threshold']}x). "
-                    f"Budget remaining: "
-                    f"{float(budget.get('budget_remaining', 0)) * 100:.1f}%."
-                ),
-                params={
-                    "slo_id": slo_id,
-                    "slo_name": budget.get("slo_name", slo_id),
-                    "service": budget.get("service", ""),
-                    "operation": budget.get("operation", ""),
-                    "burn_rate": burn_rate,
-                    "budget_remaining": budget.get("budget_remaining", 0),
-                    "severity": alert["severity"],
-                    "alert_window": {
-                        "long_window_hours": alert["long_window_hours"],
-                        "short_window_minutes": alert["short_window_minutes"],
-                        "long_avg_burn_rate": round(float(alert["long_burn_rate"]), 4),
-                        "short_avg_burn_rate": round(float(alert["short_burn_rate"]), 4),
-                    },
-                    "projected_exhaustion_hours": alert.get("projected_exhaustion_hours"),
-                    "warming_up": bool(budget.get("warming_up", False)),
-                },
+                description=description,
+                params={**slos[0], "slos": slos},
             )
             actions.append(action)
-            await self.stamp_decided(action, dedup_key)
+            for key in stamps[service]:
+                await self.stamp_decided(action, key)
         return actions
 
     async def _decide_target_adjustments(
@@ -1027,8 +1118,8 @@ class SloAgent(BaseAgent):
                     action_type="generate_slo_report",
                     description=(
                         f"SLO Compliance Report: "
-                        f"{report['slos_meeting_target']}/{report['total_slos']} "
-                        f"SLOs meeting target ({report['compliance_pct']}%)"
+                        f"{report['slos_meeting_target']}/{report['total_slos']} SLOs meeting target"
+                        + (f" ({report['compliance_pct']}%)" if report["compliance_pct"] is not None else "")
                     ),
                     params={"report": report},
                 )
@@ -1130,7 +1221,7 @@ class SloAgent(BaseAgent):
             logger.exception("Handler execution failed for action %s: %s", action.id, e)
             action.status = "failed"
             action.executed_at = datetime.now(timezone.utc)
-            action.result = f"Execution failed: {e}"
+            action.result = ACTION_FAILED_MESSAGE
             await audit_logger.log_action(
                 agent_id=self.id,
                 action_type=action.action_type,
@@ -1186,18 +1277,19 @@ class SloAgent(BaseAgent):
 
             # Track SLO breaches for learning
             # A budget under 24 h of history isn't a breach to learn from (#199)
-            if action.action_type == "burn_rate_alert" and not action.params.get("warming_up"):
-                budget_remaining = float(action.params.get("budget_remaining", 1.0))
-                if budget_remaining <= 0:
+            if action.action_type == "burn_rate_alert":
+                for entry in action.params.get("slos") or [action.params]:
+                    if entry.get("warming_up") or float(entry.get("budget_remaining", 1.0)) > 0:
+                        continue
                     track_slo_breach(
                         self.memory,
-                        slo_id=str(action.params.get("slo_id", "")),
+                        slo_id=str(entry.get("slo_id", "")),
                         breach_details={
-                            "service": action.params.get("service", ""),
-                            "operation": action.params.get("operation", ""),
-                            "burn_rate": action.params.get("burn_rate", 0),
-                            "budget_remaining": budget_remaining,
-                            "slo_created_at": action.params.get("slo_created_at", ""),
+                            "service": entry.get("service", ""),
+                            "operation": entry.get("operation", ""),
+                            "burn_rate": burn_or_none(entry.get("burn_rate")),
+                            "budget_remaining": float(entry.get("budget_remaining", 1.0)),
+                            "slo_created_at": entry.get("slo_created_at", ""),
                         },
                     )
 

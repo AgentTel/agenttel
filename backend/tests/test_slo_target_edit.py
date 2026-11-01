@@ -44,7 +44,7 @@ async def test_an_availability_target_is_edited_as_a_fraction(client):
 
 @pytest.mark.parametrize(("slo_type", "current", "bad"), [
     (SloType.AVAILABILITY, 0.999, 99.9),  # a percentage, not a fraction
-    (SloType.AVAILABILITY, 0.999, 0.5),
+    (SloType.AVAILABILITY, 0.999, 1.0),
     (SloType.LATENCY, 200.0, 0),
     (SloType.LATENCY, 200.0, -5),
 ])
