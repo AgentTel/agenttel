@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import deque
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timedelta, timezone
+from typing import TypeVar
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -15,7 +17,7 @@ from agenttel_server.api.response_models import (
     TraceListResponse,
 )
 from agenttel_server.api.time_range import optional_range
-from agenttel_server.models.telemetry_store import TraceQuery, TraceSummary
+from agenttel_server.models.telemetry_store import SpanOrder, SpanQuery, TraceQuery, TraceSummary
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.base import MAX_LOOKUP_RANGE, MAX_TRACES
@@ -30,6 +32,8 @@ TRACE_NOT_FOUND = "Trace not found or expired"
 # Without a start, lists look back this far, widening until they have enough traces.
 RECENT_LOOKBACKS = (timedelta(hours=1), timedelta(days=1), timedelta(days=7))
 TRACE_FETCH_CONCURRENCY = 8
+
+Query_ = TypeVar("Query_", TraceQuery, SpanQuery)
 
 
 def _build_call_chain(spans: list[dict]) -> list[str]:
@@ -143,24 +147,22 @@ async def _spans_of(traces: list[TraceSummary]) -> list[list[dict]]:
     return list(await asyncio.gather(*(one(t.trace_id) for t in traces)))
 
 
-async def _recent_traces(query: TraceQuery) -> list[TraceSummary]:
-    """``query``'s traces; without a start, the newest ones from the last hour, day or week.
+async def _recent(find: Callable[[str, Query_], Awaitable[list]], query: Query_) -> list:
+    """What ``find`` answers for ``query``; without a start, from the last hour, day or week.
 
-    The store looks at the last hour by default, which left the Traces page
-    empty after an hour without traffic. Widening only when too few came
-    back keeps a busy install's query to the last hour.
+    The store looks at the last hour by default, which would leave the service page's
+    list empty after an hour without traffic. Widening only when too few came back
+    keeps a busy install's query to the last hour.
     """
     if query.start is not None:
-        return await telemetry_store.find_traces(get_tenant_id(), query)
+        return await find(get_tenant_id(), query)
     end = datetime.now(timezone.utc)
-    traces: list[TraceSummary] = []
+    found: list = []
     for lookback in RECENT_LOOKBACKS:
-        traces = await telemetry_store.find_traces(
-            get_tenant_id(), query.model_copy(update={"start": end - lookback, "end": end}),
-        )
-        if len(traces) >= query.limit:
+        found = await find(get_tenant_id(), query.model_copy(update={"start": end - lookback, "end": end}))
+        if len(found) >= query.limit:
             break
-    return traces
+    return found
 
 
 def _since(since: str | None) -> datetime | None:
@@ -185,31 +187,10 @@ async def _lookup_range(time_range: TimeRange | None = Depends(optional_range)) 
     return time_range
 
 
-def _span_query(
-    service_name: str | None, time_range: TimeRange | None, limit: int, **filters: bool | float,
-) -> TraceQuery:
-    """The traces to read for ``limit`` spans of a service or of everything.
-
-    A trace with the service in it can have failed or been slow somewhere else, so
-    the newest ``limit`` of them may hold none of the spans asked for while older
-    ones in the range do. A service over a range reads as many traces as the store
-    allows.
-    """
-    return TraceQuery(
-        service_name=service_name,
-        start=time_range.start if time_range else None,
-        end=time_range.end if time_range else None,
-        limit=MAX_TRACES if service_name and time_range else limit,
-        **filters,
-    )
-
-
-def _span_fits(span: dict, service_name: str | None, time_range: TimeRange | None) -> bool:
-    """A trace comes back whole, so a span of it can be another service's or past the range."""
-    if service_name is not None and span["service_name"] != service_name:
-        return False
-    # By when it ended, as the store picks traces
-    return time_range is None or time_range.start <= datetime.fromisoformat(span["end_time"]) < time_range.end
+async def _spans(query: SpanQuery, time_range: TimeRange | None) -> list[dict]:
+    if time_range is not None:
+        query = query.model_copy(update={"start": time_range.start, "end": time_range.end})
+    return [span_as_dict(s) for s in await _recent(telemetry_store.find_spans, query)]
 
 
 @router.get("", response_model=TraceListResponse)
@@ -223,7 +204,7 @@ async def list_traces(
     """List traces, newest first, with optional filters.
 
     Over ``from`` and ``to`` when given, exactly that range, at most 7 days; otherwise
-    the newest (see ``_recent_traces``).
+    the newest (see ``_recent``).
 
     Returns call_chain (ordered service list) and root_cause_service for error
     traces, computed from each returned trace's spans. At most 100 traces per
@@ -231,7 +212,7 @@ async def list_traces(
     """
     if since is not None and time_range is not None:
         raise HTTPException(status_code=422, detail="give either since or from and to, not both")
-    traces = await _recent_traces(TraceQuery(
+    traces = await _recent(telemetry_store.find_traces, TraceQuery(
         service_name=service_name,
         start=time_range.start if time_range else _since(since),
         end=time_range.end if time_range else None,
@@ -262,17 +243,14 @@ async def list_slow_traces(
     limit: int = Query(20, ge=1, le=100),
     time_range: TimeRange | None = Depends(_lookup_range),
 ):
-    """Spans at or over the duration threshold, slowest first, from the newest slow traces.
+    """Spans at or over the duration threshold, slowest first.
 
-    Over ``from`` and ``to`` when given, otherwise the newest (see ``_recent_traces``).
+    Over ``from`` and ``to`` when given, otherwise the recent ones (see ``_recent``).
     """
-    traces = await _recent_traces(_span_query(service_name, time_range, limit, min_duration_ms=min_duration_ms))
-    spans = [
-        span for trace_spans in await _spans_of(traces) for span in trace_spans
-        if span["duration_ms"] >= min_duration_ms and _span_fits(span, service_name, time_range)
-    ]
-    spans.sort(key=lambda s: s["duration_ms"], reverse=True)
-    return {"data": spans[:limit], "error": None}
+    query = SpanQuery(
+        service_name=service_name, min_duration_ms=min_duration_ms, order=SpanOrder.SLOWEST, limit=limit,
+    )
+    return {"data": await _spans(query, time_range), "error": None}
 
 
 @router.get("/errors", response_model=TraceListResponse)
@@ -281,17 +259,12 @@ async def list_error_traces(
     limit: int = Query(20, ge=1, le=100),
     time_range: TimeRange | None = Depends(_lookup_range),
 ):
-    """Error spans from failed traces, newest first.
+    """Error spans, newest first.
 
-    Over ``from`` and ``to`` when given, otherwise the newest (see ``_recent_traces``).
+    Over ``from`` and ``to`` when given, otherwise the newest (see ``_recent``).
     """
-    traces = await _recent_traces(_span_query(service_name, time_range, limit, errors_only=True))
-    spans = [
-        span for trace_spans in await _spans_of(traces) for span in trace_spans
-        if span["is_error"] and _span_fits(span, service_name, time_range)
-    ]
-    spans.sort(key=lambda s: s["end_time"], reverse=True)
-    return {"data": spans[:limit], "error": None}
+    query = SpanQuery(service_name=service_name, errors_only=True, order=SpanOrder.NEWEST, limit=limit)
+    return {"data": await _spans(query, time_range), "error": None}
 
 
 @router.get("/{trace_id}/spans/{span_id}", response_model=SpanDetailResponse)
