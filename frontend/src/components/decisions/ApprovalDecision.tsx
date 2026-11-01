@@ -59,7 +59,8 @@ export function ApprovalDecision({ item, onDecided, onRestored }: { item: Approv
       meta={meta}
       title={approval.description}
       evidence={evidence}
-      accept={{ label: 'Approve', onClick: () => actions.approve(item) }}
+      // Approving takes the role the action itself needs; rejecting any of them, an operator
+      accept={{ label: 'Approve', write: approval.approver_role, onClick: () => actions.approve(item) }}
       // Reject is final, so it's a button of its own, not under "Not now". Requests have no
       // snooze in the API yet, so there's no "Not now" for them.
       secondary={{ label: 'Reject', onClick: () => actions.reject(item) }}
