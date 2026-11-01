@@ -409,7 +409,8 @@ function ChartsSection({
     deploys,
     height: 190,
   }
-  const state = { loading: query.isLoading, error: query.error, onRetry: () => void query.refetch() }
+  // error stays set after a failed refresh with the last figures still held: keep drawing those
+  const state = { loading: query.isLoading, error: query.data ? null : query.error, onRetry: () => void query.refetch() }
 
   if (kind === 'latency') {
     return (
@@ -503,7 +504,7 @@ function BurnDownCard({ slo, budget, warm }: { slo: SloInfo; budget: Budget | nu
       title="Error budget left"
       description={`always the ${slo.window_days}-day SLO window${note ? ` · ${note}` : ''}`}
       loading={query.isLoading}
-      error={query.error}
+      error={query.data ? null : query.error}
       onRetry={() => void query.refetch()}
     >
       <TimeChart

@@ -29,6 +29,8 @@ let history: StatusHistoryResponse
 let series: SloSeries
 let corrections: CorrectionWindowInfo[]
 const historyRange = vi.fn()
+let seriesQuery: { data?: unknown; error?: Error | null }
+let burnDownQuery: { data?: unknown; error?: Error | null }
 
 vi.mock('@/hooks/useSlos', () => ({
   useSloBudget: () => budgetResult,
@@ -37,7 +39,7 @@ vi.mock('@/hooks/useSlos', () => ({
     historyRange(range)
     return { data: history, isLoading: false, isError: false, refetch: vi.fn() }
   },
-  useSloSeries: () => ({ data: series, isLoading: false, error: null, refetch: vi.fn() }),
+  useSloSeries: () => ({ data: series, isLoading: false, error: null, refetch: vi.fn(), ...seriesQuery }),
   useSloBudgetHistory: () => ({
     data: {
       slo_id: 'slo-1',
@@ -49,6 +51,7 @@ vi.mock('@/hooks/useSlos', () => ({
     isLoading: false,
     error: null,
     refetch: vi.fn(),
+    ...burnDownQuery,
   }),
 }))
 vi.mock('@/hooks/useSloAgent', () => ({
@@ -108,6 +111,8 @@ beforeEach(() => {
   mutate.mockClear()
   historyRange.mockClear()
   corrections = []
+  seriesQuery = {}
+  burnDownQuery = {}
   series = {
     slo_id: 'slo-1',
     from: new Date(NOW - 30 * 24 * H).toISOString(),
@@ -222,6 +227,23 @@ describe('SLO page', () => {
     expect(screen.getByText('always the 30-day SLO window')).toBeInTheDocument()
     expect(screen.getByText('· the burn-down always shows the 30-day window')).toBeInTheDocument()
     expect(historyRange).toHaveBeenCalledWith({ from: 'now-30d', to: 'now' })
+  })
+
+  it('keeps a drawn chart when a refresh fails', () => {
+    seriesQuery = { error: new Error('API error: 503') }
+    burnDownQuery = { error: new Error('API error: 503') }
+    renderPage()
+    expect(screen.queryByText(/Couldn't load this chart/)).not.toBeInTheDocument()
+    expect(screen.getByRole('img', { name: /^Error budget left of / })).toBeInTheDocument()
+  })
+
+  it('says a chart could not load when there is nothing to draw', () => {
+    seriesQuery = { data: undefined, error: new Error('API error: 503') }
+    burnDownQuery = { data: undefined, error: new Error('API error: 503') }
+    renderPage()
+    // The burn-down, SLI, burn rate and errors charts
+    expect(screen.getAllByText(/Couldn't load this chart/)).toHaveLength(4)
+    expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(4)
   })
 
   it('has no burn sections for a latency SLO', () => {
