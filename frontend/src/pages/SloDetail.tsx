@@ -276,16 +276,21 @@ function SloPage({
         </Card>
       )}
 
-      <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] text-text-2">
-        <span>Charts and status follow the top-bar range:</span>
-        <b className="font-semibold text-text">{range.label}</b>
-        <span>· the burn-down always shows the {slo.window_days}-day window</span>
-      </p>
-      <CorrectionsNote slo={slo} range={range} />
+      {/* Nothing below it is measured: the card says so, and an empty bar or a "0 slow" chart wouldn't */}
+      {!unmeasurable && (
+        <>
+          <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[13px] text-text-2">
+            <span>Charts and status follow the top-bar range:</span>
+            <b className="font-semibold text-text">{range.label}</b>
+            <span>· the burn-down always shows the {slo.window_days}-day window</span>
+          </p>
+          <CorrectionsNote slo={slo} range={range} />
 
-      <StatusSection slo={slo} warm={!!budget?.warming_up} range={range} />
-      <ChartsSection slo={slo} budget={budget} range={range} />
-      <BurnSection slo={slo} budget={budget} now={new Date()} />
+          <StatusSection slo={slo} warm={!!budget?.warming_up} range={range} />
+          <ChartsSection slo={slo} budget={budget} range={range} />
+          <BurnSection slo={slo} budget={budget} now={new Date()} />
+        </>
+      )}
 
       <ModifyTargetDialog open={modifying} onClose={() => setModifying(false)} slo={slo} />
       {unmeasurable && <CreateSloDialog open={creating} onClose={() => setCreating(false)} />}

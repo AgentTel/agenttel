@@ -194,6 +194,13 @@ describe('DecisionQueue: what it shows', () => {
     await user().click(within(pay).getByRole('button', { name: 'Evidence' }))
     expect(pay).toHaveTextContent('4 d 12 h of traffic')
     expect(pay).toHaveTextContent('Within target in 96% of past hours')
+    // Each word by its own rule: the share for latency, the backtest for availability
+    expect(pay).toHaveTextContent('Availability risk words')
+    expect(pay).toHaveTextContent('Roomy: within target in 99% of past hours or more')
+    expect(pay).toHaveTextContent('Latency risk words')
+    expect(pay).toHaveTextContent('Roomy: at least half the error budget left on recent traffic, with enough requests to judge.')
+    expect(within(pay).getByText('Roomy').closest('[title]')).toHaveAttribute('title', expect.stringContaining('within target in 99%'))
+    expect(within(pay).getByText('Tight').closest('[title]')).toHaveAttribute('title', expect.stringContaining('on recent traffic'))
     expect(pay).toHaveTextContent('99.98% · 99.68% under 725 ms · p99 659 ms')
     expect(pay).toHaveTextContent('Measured 99.98% over 4 days.')
   })

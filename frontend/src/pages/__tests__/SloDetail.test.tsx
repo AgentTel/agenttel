@@ -620,6 +620,12 @@ describe('SLO page', () => {
         expect(within(answer).getByText("No data: this SLO covers all of checkout, so it isn't measured.")).toBeInTheDocument()
         expect(within(answer).queryByText(/No requests/)).not.toBeInTheDocument()
         expect(screen.queryByText(/route was renamed/)).not.toBeInTheDocument()
+        // Nothing below the card: it isn't measured, so nothing there could say otherwise
+        expect(screen.queryByText(/Charts and status follow/)).not.toBeInTheDocument()
+        expect(screen.queryByRole('group', { name: /status, / })).not.toBeInTheDocument()
+        for (const name of ['Error budget left', 'Slow requests', 'Burn rate', 'p99 latency', 'Burn-rate alerts']) {
+          expect(screen.queryByRole('heading', { name })).not.toBeInTheDocument()
+        }
 
         await userEvent.click(screen.getByRole('button', { name: 'Remove SLO' }))
         await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Keep' }))

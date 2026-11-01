@@ -291,7 +291,7 @@ function DeployVerdict({
         headline="No budgets to judge yet"
         detail={
           slos.length
-            ? 'No budget can set a zone yet: too few bad requests or under 24 h of history.'
+            ? 'No budget can set a zone yet: too few slow or failed requests, or under 24 h of history.'
             : 'The agent gives deploy advice from error budgets, and starts one for every SLO you accept.'
         }
         staleSince={staleSince}

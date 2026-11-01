@@ -500,7 +500,7 @@ describe('Error Budget agent page: the verdict, exactly', () => {
     setup({ eb: ebInsights({ service_budgets: [] }) })
     renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
     const verdict = await answer()
-    expect(verdict).toHaveTextContent('No budget can set a zone yet: too few bad requests or under 24 h of history.')
+    expect(verdict).toHaveTextContent('No budget can set a zone yet: too few slow or failed requests, or under 24 h of history.')
     expect(verdict).not.toHaveTextContent('%')
   })
 

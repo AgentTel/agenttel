@@ -209,13 +209,13 @@ export function formatRate(perSecond: number | null | undefined): string {
 
 /**
  * A burn rate, as a multiple of the rate that spends the budget exactly over
- * its window: "0.17×", "6.2×", "12×". A dash when there's no value.
+ * its window: "0.17×", "1.03×", "6.2×", "12×". A dash when there's no value.
  */
 export function formatBurn(rate: number | null | undefined): string {
   if (rate == null || !Number.isFinite(rate) || rate < 0) return '—'
   if (rate === 0) return '0×'
   if (rate < 0.005) return '<0.01×'
-  const digits = rate >= 9.95 ? 0 : rate >= 0.995 ? 1 : 2
+  const digits = rate >= 9.95 ? 0 : rate >= 2 ? 1 : 2
   return `${Number(rate.toFixed(digits))}×`
 }
 

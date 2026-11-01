@@ -18,15 +18,25 @@ const RISK: Record<SloProposalRisk, { label: string; tone: PillTone }> = {
   risky: { label: 'Risky', tone: 'bad' },
 }
 
-/** The one rule behind every risk word (C8); the backend applies it to an hourly backtest. */
-export const RISK_RULE =
-  'Roomy: within target in 99% of past hours or more, with at least half the error budget left. ' +
-  'Tight: within target in 95% of past hours or more. Risky: less, or under 24 h of data.'
+/**
+ * The rule behind a proposal's risk word, as the backend's `proposal_risk` applies it: a latency
+ * proposal with a share read from recent traffic goes by that, anything else by its hourly backtest.
+ */
+export function riskRule(p: Pick<SloProposalInfo, 'slo_type' | 'observed_share'>): string {
+  return p.slo_type === 'latency' && p.observed_share != null
+    ? 'Roomy: at least half the error budget left on recent traffic, with enough requests to judge. Tight: less than that. Risky: 10% or less, or under 24 h of data.'
+    : 'Roomy: within target in 99% of past hours or more, with at least half the error budget left. Tight: within target in 95% of past hours or more. Risky: less, or 10% of the budget or less, or under 24 h of data.'
+}
 
-export function RiskPill({ risk }: { risk: SloProposalRisk }) {
+/** The rule behind a card's overall word: that of the proposal which set it. */
+export function itemRiskRule(item: Pick<ProposalItem, 'proposals' | 'risk'>): string {
+  return riskRule(item.proposals.find(p => p.risk === item.risk) ?? item.proposals[0]!)
+}
+
+export function RiskPill({ risk, rule }: { risk: SloProposalRisk; rule: string }) {
   const { label, tone } = RISK[risk]
   return (
-    <span title={RISK_RULE}>
+    <span title={rule}>
       <Pill tone={tone}>{label}</Pill>
     </span>
   )
@@ -125,7 +135,11 @@ function evidence(item: ProposalItem) {
   for (const p of item.proposals) {
     if (p.reasoning) rows.push({ term: `Why ${typeName(p).toLowerCase()}`, detail: <span className="whitespace-pre-line">{p.reasoning}</span> })
   }
-  if (item.risk) rows.push({ term: 'Risk words', detail: RISK_RULE })
+  // One row when both of the card's words go by one rule, else one for each
+  const rated = item.proposals.filter(p => p.risk)
+  const rules = new Set(rated.map(riskRule))
+  if (rules.size === 1) rows.push({ term: 'Risk words', detail: riskRule(rated[0]!) })
+  else for (const p of rated) rows.push({ term: `${typeName(p)} risk words`, detail: riskRule(p) })
   return rows
 }
 
@@ -178,7 +192,7 @@ export function ProposalDecision({ item, onDecided, onRestored }: { item: Propos
       agent={agentName(item.agentId)}
       meta={meta}
       title={opLabel(item)}
-      lines={item.proposals.map(p => ({ content: targetLine(p), aside: p.risk ? <RiskPill risk={p.risk} /> : undefined }))}
+      lines={item.proposals.map(p => ({ content: targetLine(p), aside: p.risk ? <RiskPill risk={p.risk} rule={riskRule(p)} /> : undefined }))}
       evidence={evidence(item)}
       accept={{ label: 'Accept', onClick: () => actions.accept(item) }}
       secondary={{ label: 'Change target', onClick: () => setEditing(true) }}
@@ -392,7 +406,7 @@ function ChangeTargets({
             'Changed from the proposal.'
           ) : (
             <>
-              The proposed targets. {item.risk && <RiskPill risk={item.risk} />}
+              The proposed targets. {item.risk && <RiskPill risk={item.risk} rule={itemRiskRule(item)} />}
             </>
           )
         ) : (
