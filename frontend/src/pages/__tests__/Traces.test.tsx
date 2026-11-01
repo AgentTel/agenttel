@@ -1,11 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { TimeRangeProvider } from '@/contexts/TimeRangeContext'
 import { TimeControl } from '@/ui/TimeControl'
+import { tracePollMs } from '@/hooks/useTraces'
+import { DAY, HOUR } from '@/lib/time-range'
 import { Traces } from '../Traces'
+import { tracesLink } from '../Services'
 
 // The page against the real hooks and API client: only fetch is stubbed, so these read
 // the requests the server would get.
@@ -27,6 +30,7 @@ const SPANS = [span('checkouttrace', 'checkout'), span('accountstrace', 'account
 let requests: URL[]
 let refuse: string | null
 let noSpans: boolean
+let down: boolean
 
 function answer(url: URL) {
   if (url.pathname === '/api/services') return [{ name: 'checkout' }, { name: 'accounts' }]
@@ -74,6 +78,7 @@ beforeEach(() => {
   requests = []
   refuse = null
   noSpans = false
+  down = false
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: string) => {
@@ -81,6 +86,9 @@ beforeEach(() => {
       requests.push(url)
       if (refuse && url.pathname.startsWith('/api/traces')) {
         return { ok: false, status: 422, json: async () => ({ detail: refuse }) }
+      }
+      if (down && url.pathname.startsWith('/api/traces')) {
+        return { ok: false, status: 503, json: async () => ({ data: null, error: 'down' }) }
       }
       return { ok: true, status: 200, json: async () => ({ data: answer(url), error: null }) }
     }),
@@ -154,6 +162,131 @@ describe('Traces time range', () => {
     expect(await screen.findByText(/Nothing over 1000ms in this range: Last 1 hour\./)).toBeInTheDocument()
     await userEvent.click(tab(/Error Traces/))
     expect(await screen.findByText(/No error spans in this range: Last 1 hour\./)).toBeInTheDocument()
+  })
+})
+
+describe('Traces reads', () => {
+  const LISTS = ['/api/traces', '/api/traces/slow', '/api/traces/errors']
+  const counts = () => LISTS.map(path => requests.filter(u => u.pathname === path).length)
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval', 'Date'] })
+  })
+
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('reads every list once for its badge, then polls only the open tab', async () => {
+    renderAt('/traces')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(counts()).toEqual([1, 1, 1])
+    await vi.advanceTimersByTimeAsync(45_000)
+    expect(counts()).toEqual([4, 1, 1])
+  })
+
+  it('reads a tab again when it opens, then polls that one instead', async () => {
+    renderAt('/traces')
+    await vi.advanceTimersByTimeAsync(20_000)
+    expect(counts()).toEqual([2, 1, 1])
+    fireEvent.click(tab(/Error Traces/))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(counts()).toEqual([2, 1, 2])
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(counts()).toEqual([2, 1, 4])
+  })
+
+  it('polls a range of a day or more once a minute', async () => {
+    renderAt('/traces?from=now-7d&to=now')
+    await vi.advanceTimersByTimeAsync(59_000)
+    expect(counts()).toEqual([1, 1, 1])
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(counts()).toEqual([2, 1, 1])
+  })
+
+  it('never polls a paused range', async () => {
+    const at = new Date(Date.now() - HOUR).toISOString()
+    renderAt(`/traces?from=${at}&to=${new Date(Date.now() - 1000).toISOString()}`)
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(counts()).toEqual([1, 1, 1])
+  })
+
+  it("doesn't ask again for what the server refused, until Retry", async () => {
+    refuse = 'Traces can be listed over at most 7 days.'
+    renderAt('/traces?from=now-30d&to=now')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(screen.getByText('Traces can be listed over at most 7 days.')).toBeInTheDocument()
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(counts()).toEqual([1, 1, 1])
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(counts()).toEqual([2, 1, 1])
+  })
+
+  it('still retries an answer that may change', async () => {
+    down = true
+    renderAt('/traces')
+    // The client's own retries of a 5xx, then the query's
+    await vi.advanceTimersByTimeAsync(60_000)
+    expect(counts()[0]).toBeGreaterThan(3)
+  })
+
+  it('knows how often to read', () => {
+    expect(tracePollMs(HOUR, true)).toBe(15_000)
+    expect(tracePollMs(DAY - 1, true)).toBe(15_000)
+    expect(tracePollMs(DAY, true)).toBe(60_000)
+    expect(tracePollMs(7 * DAY, true)).toBe(60_000)
+    expect(tracePollMs(HOUR, false)).toBe(false)
+  })
+})
+
+describe('A typed range on Traces', () => {
+  const type = async (text: string) => {
+    await userEvent.click(trigger())
+    await userEvent.type(screen.getByRole('textbox', { name: 'Type a range' }), `${text}{Enter}`)
+  }
+
+  it('over 7 days is refused in the control, and never asked for', async () => {
+    renderAt('/traces')
+    await type('30d')
+    expect(screen.getByRole('alert')).toHaveTextContent('This page covers at most 7 days.')
+    expect(where()).toBe('/traces')
+    expect(requests.some(u => u.searchParams.get('from') === 'now-30d')).toBe(false)
+  })
+
+  it('of exactly 7 days is taken', async () => {
+    renderAt('/traces')
+    await type('7d')
+    expect(where()).toBe('/traces?from=now-7d&to=now')
+  })
+})
+
+describe('A link to a service\'s traces', () => {
+  const NOW_AT = new Date('2026-10-29T14:00:00Z')
+  const link = (search: string) => {
+    const [path, query] = tracesLink('a b', new URLSearchParams(search), NOW_AT).split('?')
+    return { path, ...Object.fromEntries(new URLSearchParams(query)) }
+  }
+
+  it('with no range chosen looks as far back as Traces can', () => {
+    expect(link('tab=traces')).toEqual({ path: '/traces', service: 'a b', from: 'now-7d', to: 'now' })
+  })
+
+  it('keeps a chosen range', () => {
+    expect(link('from=now-24h&to=now')).toMatchObject({ from: 'now-24h', to: 'now' })
+    expect(link('from=now-7d&to=now')).toMatchObject({ from: 'now-7d', to: 'now' })
+  })
+
+  it('cuts a longer range to the last 7 days of it', () => {
+    expect(link('from=now-30d&to=now')).toMatchObject({ from: 'now-7d', to: 'now' })
+    expect(link('from=now-30d&to=now-1d')).toMatchObject({ from: 'now-8d', to: 'now-1d' })
+    const paused = link('from=2026-09-01T00:00:00Z&to=2026-10-01T00:00:00Z')
+    expect(paused.to).toBe('2026-10-01T00:00:00Z')
+    expect(new Date(paused.from!).toISOString()).toBe('2026-09-24T00:00:00.000Z')
+  })
+
+  it('treats a range it can\'t read as none', () => {
+    expect(link('from=bogus')).toMatchObject({ from: 'now-7d', to: 'now' })
   })
 })
 

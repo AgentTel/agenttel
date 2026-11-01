@@ -1,6 +1,6 @@
 import { useState, useMemo, useEffect, useCallback } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
-import { useTraces, useSlowTraces, useErrorTraces } from '../hooks/useTraces'
+import { tracePollMs, useTraces, useSlowTraces, useErrorTraces } from '../hooks/useTraces'
 import { useServices } from '../hooks/useServices'
 import { PageHeader } from '../components/PageHeader'
 import { EmptyState } from '../components/EmptyState'
@@ -8,7 +8,7 @@ import { StatusBadge } from '../components/StatusBadge'
 import { TablePageSkeleton } from '../components/Spinner'
 import { useTableKeyboardNav } from '../hooks/useTableKeyboardNav'
 import { useTimeRangeDefault } from '../contexts/TimeRangeContext'
-import { DEFAULT_FROM, pagePreset, type PagePreset } from '../lib/time-range'
+import { DEFAULT_FROM, MAX_TRACE_RANGE_MS, pagePreset, type PagePreset } from '../lib/time-range'
 import { timeAgo } from '../utils'
 import type { TraceSummary, SpanInfo } from '../api/client'
 import { spanIsError } from '../lib/spans'
@@ -36,8 +36,12 @@ export function Traces() {
   const [page, setPage] = useState(0)
 
   // The top bar's range, in the URL
-  const { from, to, label: rangeLabel } = useTimeRangeDefault(DEFAULT_FROM, { presets: TRACE_PRESETS })
+  const { from, to, start, end, live, label: rangeLabel } = useTimeRangeDefault(DEFAULT_FROM, {
+    presets: TRACE_PRESETS,
+    maxRangeMs: MAX_TRACE_RANGE_MS,
+  })
   const filters = { service_name: serviceName || undefined, from, to }
+  const pollMs = tracePollMs(end.getTime() - start.getTime(), live)
 
   // Fetch services for the dropdown
   const services = useServices()
@@ -47,9 +51,9 @@ export function Traces() {
   )
 
   // Data hooks
-  const allTraces = useTraces({ ...filters, limit })
-  const slowTraces = useSlowTraces(minDuration, filters)
-  const errorTraces = useErrorTraces(filters)
+  const allTraces = useTraces({ ...filters, limit }, { active: activeTab === 'all', pollMs })
+  const slowTraces = useSlowTraces(minDuration, filters, { active: activeTab === 'slow', pollMs })
+  const errorTraces = useErrorTraces(filters, { active: activeTab === 'errors', pollMs })
 
   // Select data based on active tab
   const activeQuery = activeTab === 'all' ? allTraces : activeTab === 'slow' ? slowTraces : errorTraces

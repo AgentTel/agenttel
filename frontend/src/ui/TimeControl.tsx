@@ -1,7 +1,7 @@
 import { useId, useRef, useState, type FormEvent } from 'react'
 import * as Popover from '@radix-ui/react-popover'
 import { Clock } from 'lucide-react'
-import { usePagePresets, useTimeRange } from '@/contexts/TimeRangeContext'
+import { usePageMaxRange, usePagePresets, useTimeRange } from '@/contexts/TimeRangeContext'
 import {
   PRESETS,
   TYPING_HINT,
@@ -9,6 +9,7 @@ import {
   paramsError,
   parseTypedRange,
   presetFor,
+  rangeOverPageLimit,
   shortRangeLabel,
   type PagePreset,
 } from '@/lib/time-range'
@@ -28,6 +29,7 @@ const USUAL: PagePreset[] = PRESETS.map(p => ({ label: p.label, hint: p.shortcut
 export function TimeControl({ className }: { className?: string }) {
   const { from, to, live, label, setRange, setLive } = useTimeRange()
   const pagePresets = usePagePresets()
+  const maxRangeMs = usePageMaxRange()
   const [open, setOpen] = useState(false)
   const [text, setText] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -59,7 +61,10 @@ export function TimeControl({ className }: { className?: string }) {
     e.preventDefault()
     const now = new Date()
     const typed = parseTypedRange(text, now)
-    const problem = typed ? paramsError(typed.from, typed.to, now) : TYPING_HINT
+    const problem = typed
+      ? paramsError(typed.from, typed.to, now) ??
+        (maxRangeMs == null ? null : rangeOverPageLimit(typed.from, typed.to, maxRangeMs, now))
+      : TYPING_HINT
     if (problem || !typed) {
       setError(problem)
       return

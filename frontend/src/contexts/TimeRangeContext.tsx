@@ -56,7 +56,9 @@ interface Shared {
   now: number
   /** The mounted page's own presets for the time control, or null for the usual ones. */
   presets: readonly PagePreset[] | null
-  register: (id: string, from: string, presets?: readonly PagePreset[]) => void
+  /** The longest range the mounted page can answer, or null for the API's. */
+  maxRangeMs: number | null
+  register: (id: string, from: string, presets?: readonly PagePreset[], maxRangeMs?: number) => void
   unregister: (id: string) => void
 }
 
@@ -64,9 +66,12 @@ const TimeRangeContext = createContext<Shared | null>(null)
 
 export function TimeRangeProvider({ children }: { children: ReactNode }) {
   const [params] = useSearchParams()
-  const [defaults, setDefaults] = useState<{ id: string; from: string; presets?: readonly PagePreset[] }[]>([])
+  const [defaults, setDefaults] = useState<
+    { id: string; from: string; presets?: readonly PagePreset[]; maxRangeMs?: number }[]
+  >([])
   const defaultFrom = defaults[defaults.length - 1]?.from ?? DEFAULT_FROM
   const presets = defaults[defaults.length - 1]?.presets ?? null
+  const maxRangeMs = defaults[defaults.length - 1]?.maxRangeMs ?? null
 
   // A new range reads the clock afresh, so it never starts up to 30 s stale
   const key = `${params.get('from')}|${params.get('to')}|${defaultFrom}`
@@ -82,16 +87,16 @@ export function TimeRangeProvider({ children }: { children: ReactNode }) {
     return () => clearInterval(id)
   }, [live])
 
-  const register = useCallback((id: string, from: string, presets?: readonly PagePreset[]) => {
-    setDefaults(ds => [...ds.filter(d => d.id !== id), { id, from, presets }])
+  const register = useCallback((id: string, from: string, presets?: readonly PagePreset[], maxRangeMs?: number) => {
+    setDefaults(ds => [...ds.filter(d => d.id !== id), { id, from, presets, maxRangeMs }])
   }, [])
   const unregister = useCallback((id: string) => {
     setDefaults(ds => ds.filter(d => d.id !== id))
   }, [])
 
   const shared = useMemo<Shared>(
-    () => ({ defaultFrom, now: clock.at, presets, register, unregister }),
-    [defaultFrom, clock.at, presets, register, unregister],
+    () => ({ defaultFrom, now: clock.at, presets, maxRangeMs, register, unregister }),
+    [defaultFrom, clock.at, presets, maxRangeMs, register, unregister],
   )
   return <TimeRangeContext.Provider value={shared}>{children}</TimeRangeContext.Provider>
 }
@@ -165,25 +170,34 @@ export function usePagePresets(): readonly PagePreset[] | null {
   return useContext(TimeRangeContext)?.presets ?? null
 }
 
+/** The longest range the mounted page can answer, or null when that's the API's. */
+export function usePageMaxRange(): number | null {
+  return useContext(TimeRangeContext)?.maxRangeMs ?? null
+}
+
 /**
  * Declares this page's range when the URL names none: an SLO page opens at its
  * 30-day window. The top bar's control follows it while the page is mounted. Returns
  * the range resolved with that default straight away, so the page's own first fetch
  * asks for the right window; hooks below the page pick the default up on the next render.
  * `presets` (a module constant, so it's stable) replaces the control's usual list.
+ * `maxRangeMs` is the longest range the page can answer: the control refuses a longer typed one.
  */
-export function useTimeRangeDefault(from: string, options: { presets?: readonly PagePreset[] } = {}): TimeRangeValue {
+export function useTimeRangeDefault(
+  from: string,
+  options: { presets?: readonly PagePreset[]; maxRangeMs?: number } = {},
+): TimeRangeValue {
   const shared = useContext(TimeRangeContext)
   const id = useId()
   const register = shared?.register
   const unregister = shared?.unregister
-  const { presets } = options
+  const { presets, maxRangeMs } = options
   // Before paint, so the control never flashes the app default
   useLayoutEffect(() => {
     if (!register || !unregister) return
-    register(id, from, presets)
+    register(id, from, presets, maxRangeMs)
     return () => unregister(id)
-  }, [register, unregister, id, from, presets])
+  }, [register, unregister, id, from, presets, maxRangeMs])
   const [mountedAt] = useState(Date.now)
   return useRange(from, shared?.now ?? mountedAt)
 }

@@ -121,6 +121,12 @@ export class ResponseError extends Error {
   }
 }
 
+/** The server answered and said no: asking again gets the same answer. */
+export function isRefusal(error: unknown): boolean {
+  if (error instanceof AccessError || error instanceof FieldError) return true
+  return error instanceof ResponseError && error.status >= 400 && error.status < 500
+}
+
 /**
  * The error for a failed response: an AccessError for a refused write, a FieldError
  * for a refused value, else the server's sentence.
