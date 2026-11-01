@@ -31,12 +31,12 @@ from agenttel_server.platform.dispatchers.email import EmailDispatcher
 from agenttel_server.platform.dispatchers.slack import SlackDispatcher
 from agenttel_server.platform.dispatchers.webhook import WebhookDispatcher
 
-APIS = ("/api/notifications/channels", "/api/notification-channels")
+APIS = ("/api/notifications/channels",)
 SMTP_HOST_MESSAGE = "smtp_host must be a host name; put the port in smtp_port"
 
 
 def _body(api: str, config: dict) -> dict:
-    return {"channel_type": "email", "config": config, **({"name": "n"} if api == APIS[1] else {})}
+    return {"channel_type": "email", "config": config}
 
 
 @pytest.fixture
@@ -243,9 +243,8 @@ async def test_what_a_paste_leaves_around_a_header_value_is_trimmed_on_save(clie
     answer = await client.post(api, json={"name": "n", "channel_type": "webhook", "config": {"url": header_hook.url, "headers": {"Authorization": value}}})
     assert answer.status_code in (200, 201), answer.text
     channel_id = answer.json()["data"]["id"]
-    if api == APIS[0]:
-        stored = await storage.get_channel(channel_id)
-        assert stored.config["headers"]["Authorization"] == "Bearer HDRSECRET"
+    stored = await storage.get_channel(channel_id)
+    assert stored.config["headers"]["Authorization"] == "Bearer HDRSECRET"
 
 
 @pytest.mark.parametrize("api", APIS)

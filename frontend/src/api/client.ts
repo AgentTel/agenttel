@@ -446,7 +446,18 @@ export const api = {
   },
 
   // Notifications
-  listNotifications: () => request<NotificationRecord[]>('/notifications'),
+  /** The latest records first, filtered on the server. */
+  listNotifications: (params?: { channel_type?: string; status?: string; limit?: number }) => {
+    const sp = new URLSearchParams()
+    if (params?.channel_type) sp.set('channel_type', params.channel_type)
+    if (params?.status) sp.set('status', params.status)
+    if (params?.limit) sp.set('limit', String(params.limit))
+    const qs = sp.toString()
+    return request<NotificationRecord[]>(`/notifications${qs ? `?${qs}` : ''}`)
+  },
+  /** How many records have this status: all of them, not one page's. */
+  countNotifications: async (status: string) =>
+    (await requestPaginated<NotificationRecord[]>(`/notifications?status=${encodeURIComponent(status)}&limit=1`)).meta.total,
 
   // Notification Channels
   /** Who is signed in. With sign-in off, the server's default admin. */
@@ -677,30 +688,6 @@ export const api = {
     request<AgentReasoningTraceInfo>(`/agents/${id}/reasoning/${actionId}`),
   dryRunAgent: (id: string) =>
     request<{ agent_id: string; cycle_duration_ms: number; observations_count: number; proposed_actions: Record<string, unknown>[] }>(`/agents/${id}/dry-run`, { method: 'POST' }),
-
-  // ─── v2: Notification Channels ───
-  listNotificationChannels: () =>
-    request<NotificationChannelDetail[]>('/notification-channels'),
-  createNotificationChannel: (body: CreateNotificationChannelBody) =>
-    request<NotificationChannelDetail>('/notification-channels', { method: 'POST', body: JSON.stringify(body) }),
-  updateNotificationChannel: (id: string, body: Partial<CreateNotificationChannelBody>) =>
-    request<NotificationChannelDetail>(`/notification-channels/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-  deleteNotificationChannel: (id: string) =>
-    request<{ deleted: string }>(`/notification-channels/${id}`, { method: 'DELETE' }),
-  testNotificationChannelV2: (id: string) =>
-    request<NotificationChannelTestResult>(`/notification-channels/${id}/test`, { method: 'POST' }),
-
-  // ─── v2: Notification History ───
-  listNotificationHistory: (params?: { channel_type?: string; status?: string; limit?: number }) => {
-    const sp = new URLSearchParams()
-    if (params?.channel_type) sp.set('channel_type', params.channel_type)
-    if (params?.status) sp.set('status', params.status)
-    if (params?.limit) sp.set('limit', String(params.limit))
-    const qs = sp.toString()
-    return request<NotificationHistoryRecord[]>(`/notification-history${qs ? `?${qs}` : ''}`)
-  },
-  retryNotification: (id: string) =>
-    request<{ id: string; status: string }>(`/notification-history/${id}/retry`, { method: 'POST' }),
 
   // ─── v2: Error Budget Extended ───
   freezeService: (service: string, body?: { initiated_by?: string; note?: string }) =>
@@ -1287,6 +1274,8 @@ export interface NotificationRecord {
   body: string
   status: string
   created_at: string
+  /** What a sent record leaves unsaid, or why it failed. */
+  note?: string | null
 }
 
 export interface NotificationChannel {
@@ -2506,52 +2495,6 @@ export interface TopologyData {
   nodes: TopologyNode[]
   edges: TopologyEdge[]
   summary: TopologySummary
-}
-
-// ─── v2: Notification Extended Types ───
-
-export interface NotificationChannelDetail {
-  id: string
-  name: string
-  channel_type: string
-  enabled: boolean
-  /** Deprecated: the same masked map as config_display. */
-  config: Record<string, string>
-  /** The config with secrets masked; the stored secrets are never returned. */
-  config_display?: Record<string, string>
-  /** `not_sent`: its Test found nothing to refuse, and sent nothing. `failed`: it would be refused. */
-  last_test_status: 'not_sent' | 'failed' | null
-  last_test_at: string | null
-  created_at: string
-}
-
-/** This API's Test checks a channel as a send would, and sends nothing. */
-export interface NotificationChannelTestResult {
-  status: 'not_sent' | 'failed'
-  message: string
-  tested_at: string
-}
-
-export interface CreateNotificationChannelBody {
-  name: string
-  channel_type: string
-  enabled: boolean
-  config: Record<string, string>
-}
-
-export interface NotificationHistoryRecord {
-  id: string
-  channel_type: string
-  channel_name: string
-  recipient: string
-  subject: string
-  body: string
-  status: string
-  alert_rule_id: string | null
-  alert_rule_name: string | null
-  latency_ms: number | null
-  error: string | null
-  created_at: string
 }
 
 // ─── v2: Error Budget Extended Types ───
