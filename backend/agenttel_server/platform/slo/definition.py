@@ -81,8 +81,8 @@ def check_definition(
 ) -> None:
     """Raises ``SloDefinitionError`` unless this is a definition an SLO can be given. None for
     ``objective`` or ``window_days`` means it isn't being set. ``new`` is for an SLO being
-    created or edited, which a latency SLO has to be on an operation (``operation_name``): rollups
-    sum every span kind, so a service-wide share of slow requests would be wrong.
+    created, which a latency SLO has to do on an operation (``operation_name``): rollups sum
+    every span kind, so a service-wide share of slow requests would be wrong.
     """
     if not math.isfinite(target):
         raise SloDefinitionError("The target must be a finite number")
@@ -107,9 +107,20 @@ def check_definition(
                 f"A latency objective is a fraction from {allowed['min']} to {allowed['max']}, such as 0.99",
             )
         if new and not (operation_name or "").strip():
-            raise SloDefinitionError("A latency SLO needs an operation: a service-wide one can't be measured right")
+            raise SloDefinitionError("A new latency SLO needs an operation: a service-wide one can't be measured right")
         return
     raise SloDefinitionError(f"Unknown SLO type: {slo_type}")
+
+
+# What refuses an edit of a latency SLO saved on a whole service: it can't be given an operation,
+# because that would be a different series. A person removes it and makes one.
+NEEDS_OPERATION_MESSAGE = "This SLO covers a whole service, so it can't be measured. Remove it, and create one on an operation."
+
+
+def check_editable(slo: SloDefinition) -> None:
+    """Raises ``SloDefinitionError`` for a saved SLO that can't be edited into something measurable."""
+    if slo.unmeasurable_reason:
+        raise SloDefinitionError(NEEDS_OPERATION_MESSAGE)
 
 
 def with_definition(

@@ -12,6 +12,7 @@ from agenttel_server.platform.actions import register_action_handler
 from agenttel_server.platform.slo.definition import (
     SloDefinitionError,
     check_definition,
+    check_editable,
     with_definition,
 )
 
@@ -68,7 +69,8 @@ async def adjust_slo_target(params: dict, context: ToolCallContext, service: str
             if removed is not None:
                 return {"success": False, "message": f"SLO {removed.name} was removed, so its target can't change"}
             return {"success": False, "message": f"SLO {slo_id} not found"}
-        check_definition(current.slo_type, float(new_target), objective, new=True, operation_name=current.operation_name)
+        check_editable(current)
+        check_definition(current.slo_type, float(new_target), objective)
         fields = {"target": new_target, **({"latency_objective": objective} if objective is not None else {})}
         updated = await storage.update_slo(slo_id, fields)
     except SloDefinitionError as refused:

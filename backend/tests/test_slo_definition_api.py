@@ -251,7 +251,7 @@ async def test_a_saved_service_wide_latency_slo_needs_an_operation_to_be_edited(
     resp = await client.patch(f"/api/slos/{slo.id}", json={"target": 450.0, "reason": "more room"})
 
     assert resp.status_code == 422
-    assert "operation" in resp.text
+    assert resp.json()["detail"] == "This SLO covers a whole service, so it can't be measured. Remove it, and create one on an operation."
     assert (await storage.get_slo(slo.id)).target == slo.target
     # And it says so wherever it's listed.
     assert (await client.get("/api/slos")).json()["data"][0]["unmeasurable_reason"] == "needs_operation"
@@ -334,7 +334,8 @@ async def test_the_tool_refuses_before_asking_anyone_to_approve(asked, fields, s
 
 @pytest.mark.parametrize(("slo", "new_target", "says"), [
     (_slo(SloType.AVAILABILITY, 0.999), 99.9, "0.9"),
-    (_slo(SloType.LATENCY, 300.0), 0.0, "milliseconds"),
+    (_slo(SloType.LATENCY, 300.0, operation_name=OPERATION), 0.0, "milliseconds"),
+    (_slo(SloType.LATENCY, 300.0), 450.0, "covers a whole service"),
 ])
 async def test_the_adjust_tool_refuses_before_asking_anyone_to_approve(asked, slo, new_target, says):
     await storage.save_slo(slo)

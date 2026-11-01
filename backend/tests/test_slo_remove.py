@@ -1101,7 +1101,7 @@ async def test_past_events_print_the_name_they_had(client):
 
     rows = (await client.get("/api/audit", params={"service": service})).json()["data"]
     described = {row["action_type"]: row["description"] for row in rows}
-    assert described["slo_target_edited"].startswith("SLO checkout before target changed")
+    assert described["slo_target_edited"].startswith("SLO checkout before changed from 99.9% availability to 99% availability")
     assert described["slo_removed"] == "Removed SLO checkout after"
     assert all(slo.id not in row["description"] for row in rows)
 
@@ -1193,7 +1193,7 @@ async def test_a_latency_slo_stops_counting_there_too(client, memory_telemetry_s
 
     assert (row["requests"], row["result"]) == (1000, "met")
     assert row["p99_ms"] <= 300.0
-    assert row["hours_over_target"] == 0
+    assert (row["bad"], row["sli"]) == (0, 1.0)
 
 
 async def test_a_range_after_the_removal_doesnt_show_it(client, memory_telemetry_store):

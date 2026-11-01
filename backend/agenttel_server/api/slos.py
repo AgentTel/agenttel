@@ -51,6 +51,7 @@ from agenttel_server.platform.slo.charts import budget_history, chart_series, ch
 from agenttel_server.platform.slo.definition import (
     SloDefinitionError,
     check_definition,
+    check_editable,
     check_window,
     with_definition,
 )
@@ -187,6 +188,13 @@ def _check_definition(slo_type: SloType, target: float, objective: float | None 
     with what it refuses as a 422."""
     try:
         check_definition(slo_type, target, objective, **rest)  # type: ignore[arg-type]
+    except SloDefinitionError as refused:
+        raise HTTPException(status_code=422, detail=str(refused)) from refused
+
+
+def _check_editable(slo: SloDefinition) -> None:
+    try:
+        check_editable(slo)
     except SloDefinitionError as refused:
         raise HTTPException(status_code=422, detail=str(refused)) from refused
 
@@ -372,10 +380,8 @@ async def _edited_definition(body: SloPreviewRequest) -> SloDefinition:
         != (body.service_name, body.operation_name or None, body.slo_type)
     ):
         raise HTTPException(status_code=422, detail=f"That service, operation and type aren't those of SLO {body.slo_id}")
-    _check_definition(
-        saved.slo_type, body.target, body.objective, window_days=body.window_days,
-        new=True, operation_name=saved.operation_name,
-    )
+    _check_editable(saved)
+    _check_definition(saved.slo_type, body.target, body.objective, window_days=body.window_days)
     edited = with_definition(saved, body.target, body.objective)
     return edited if body.window_days is None else edited.model_copy(update={"window_days": body.window_days})
 
@@ -515,7 +521,7 @@ async def remove_slo(slo_id: str, user: UserResponse = Depends(require_operator)
         description=f"Removed SLO {slo.name}",
         input_data={
             "slo_id": slo.id, "name": slo.name, "service": slo.service_name, "operation": slo.operation_name,
-            "slo_type": slo.slo_type.value, "target": _finite(slo.target), "window_days": slo.window_days,
+            "slo_type": slo.slo_type.value, "statement": slo.statement, "target": _finite(slo.target), "window_days": slo.window_days,
         },
         output_data={"closed_alerts": [
             {"severity": alert.get("severity"), "fired_at": alert.get("fired_at")}
@@ -1110,10 +1116,8 @@ async def patch_slo_target(
     if slo is None:
         raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
 
-    _check_definition(
-        slo.slo_type, body.target, body.objective, window_days=body.window_days,
-        new=True, operation_name=slo.operation_name,
-    )
+    _check_editable(slo)
+    _check_definition(slo.slo_type, body.target, body.objective, window_days=body.window_days)
 
     # A saved row can hold a target JSON and agent memory can't: this PATCH may be its repair.
     previous_target = _finite(slo.target)
