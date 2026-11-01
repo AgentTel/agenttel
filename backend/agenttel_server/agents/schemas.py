@@ -66,8 +66,9 @@ class ErrorBudgetServiceAssessment(BaseModel):
     zone: str = "green"
     avg_budget_remaining: float = 1.0
     min_budget_remaining: float = 1.0
-    avg_burn_rate: float = 0.0
-    max_burn_rate: float = 0.0
+    # None without requests in the last hour: no rate, not a rate of zero.
+    avg_burn_rate: float | None = None
+    max_burn_rate: float | None = None
     needs_freeze: bool = False
     can_lift_freeze: bool = False
     deployment_recommendation: str = ""

@@ -32,24 +32,43 @@ _STEP_BUCKET = "toDateTime(intDiv(toUInt32(bucket), {step:UInt32}) * {step:UInt3
 
 _SLI_TABLES = {MINUTE: "sli_minute", HOUR: "sli_hour"}
 
+# Only what the keys ask for: a service read whole, else the operations named. A service read
+# whole is one row per bucket, under '', beside any of its operations a key names: the reader's
+# limit on rows is then about the keys, not about how many operations a service has.
+_KEY_FILTER = """service_name IN {services:Array(String)}
+          AND (has({whole_services:Array(String)}, service_name) OR operation_name IN {operations:Array(String)})"""
+_KEY_OPERATION = """if(has({whole_services:Array(String)}, service_name)
+                  AND NOT has({operations:Array(String)}, operation_name), '', operation_name)"""
+
 SLI_SERIES = {
     resolution: f"""
-        SELECT service_name, operation_name, {_STEP_BUCKET} AS step_bucket,
+        SELECT service_name, {_KEY_OPERATION} AS key_operation, {_STEP_BUCKET} AS step_bucket,
                sum(total), sum(errors), sumMap(latency_buckets)
         FROM {table}
         WHERE tenant_id = {{tenant_id:String}}
-          AND service_name IN {{services:Array(String)}}
+          AND {_KEY_FILTER}
           AND bucket >= {{start:DateTime64(6, 'UTC')}} AND bucket < {{end:DateTime64(6, 'UTC')}}
-        GROUP BY service_name, operation_name, step_bucket"""
+        GROUP BY service_name, key_operation, step_bucket"""
     for resolution, table in _SLI_TABLES.items()
 }
 
 SLI_WINDOW = {
     resolution: f"""
-        SELECT service_name, operation_name, sum(total), sum(errors), sumMap(latency_buckets)
+        SELECT service_name, {_KEY_OPERATION} AS key_operation, sum(total), sum(errors), sumMap(latency_buckets)
         FROM {table}
         WHERE tenant_id = {{tenant_id:String}}
-          AND service_name IN {{services:Array(String)}}
+          AND {_KEY_FILTER}
+          AND bucket >= {{start:DateTime64(6, 'UTC')}} AND bucket < {{end:DateTime64(6, 'UTC')}}
+        GROUP BY service_name, key_operation"""
+    for resolution, table in _SLI_TABLES.items()
+}
+
+SLI_FIRST = {
+    resolution: f"""
+        SELECT service_name, operation_name, min(bucket)
+        FROM {table}
+        WHERE tenant_id = {{tenant_id:String}}
+          AND {_KEY_FILTER}
           AND bucket >= {{start:DateTime64(6, 'UTC')}} AND bucket < {{end:DateTime64(6, 'UTC')}}
         GROUP BY service_name, operation_name"""
     for resolution, table in _SLI_TABLES.items()
@@ -216,6 +235,8 @@ def all_templates() -> dict[str, str]:
         templates[f"SLI_SERIES[{resolution}]"] = sql
     for resolution, sql in SLI_WINDOW.items():
         templates[f"SLI_WINDOW[{resolution}]"] = sql
+    for resolution, sql in SLI_FIRST.items():
+        templates[f"SLI_FIRST[{resolution}]"] = sql
     for resolution, sql in METRIC_SERIES.items():
         templates[f"METRIC_SERIES[{resolution}]"] = sql
     for table, sql in DELETE_TENANT.items():

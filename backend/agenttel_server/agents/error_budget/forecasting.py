@@ -9,7 +9,7 @@ from datetime import datetime, timedelta, timezone
 
 def forecast_exhaustion(
     budget_remaining: float,
-    burn_rate: float,
+    burn_rate: float | None,
     window_days: int = 30,
 ) -> dict[str, object]:
     """Simple linear forecast of when an error budget will be fully exhausted.
@@ -21,7 +21,8 @@ def forecast_exhaustion(
 
     Args:
         budget_remaining: Fraction of budget remaining (0.0 - 1.0).
-        burn_rate: Current burn rate multiplier (1.0 = nominal).
+        burn_rate: Current burn rate multiplier (1.0 = nominal); None without
+            requests in the last hour, which leaves nothing to project.
         window_days: Total SLO window in days.
 
     Returns:
@@ -29,6 +30,15 @@ def forecast_exhaustion(
         ``exhaustion_date`` (ISO-8601), ``is_critical`` (< 2 days), and
         a human-readable ``summary`` string.
     """
+    if burn_rate is None:
+        return {
+            "days_until_exhaustion": float("inf"),
+            "hours_until_exhaustion": float("inf"),
+            "exhaustion_date": None,
+            "is_critical": False,
+            "summary": "No requests in the last hour, so there is no rate to project",
+        }
+
     if burn_rate <= 0 or budget_remaining >= 1.0:
         return {
             "days_until_exhaustion": float("inf"),
@@ -176,7 +186,7 @@ def detect_burn_trend(
 
 def forecast_exhaustion_with_confidence(
     budget_remaining: float,
-    burn_rate: float,
+    burn_rate: float | None,
     window_days: int = 30,
     burn_rate_history: list[dict[str, object]] | None = None,
 ) -> dict[str, object]:
@@ -187,7 +197,7 @@ def forecast_exhaustion_with_confidence(
 
     Args:
         budget_remaining: Fraction of budget remaining (0.0 - 1.0).
-        burn_rate: Current burn rate multiplier.
+        burn_rate: Current burn rate multiplier; None without requests in the last hour.
         window_days: Total SLO window in days.
         burn_rate_history: List of {burn_rate, timestamp} dicts for variance.
 
@@ -248,7 +258,7 @@ def forecast_exhaustion_with_confidence(
         "best_case_hours": _safe_round(best_hours),
         "worst_case_hours": _safe_round(worst_hours),
         "confidence": confidence,
-        "burn_rate_current": round(burn_rate, 4),
+        "burn_rate_current": round(burn_rate, 4) if burn_rate is not None else None,
         "is_critical": base["is_critical"],
         "summary": base["summary"],
         "samples_used": len(rates),
@@ -257,7 +267,7 @@ def forecast_exhaustion_with_confidence(
 
 def compute_what_if_scenario(
     current_budget_remaining: float,
-    current_burn_rate: float,
+    current_burn_rate: float | None,
     assumed_error_rate: float,
     target: float = 0.999,
     window_days: int = 30,
@@ -269,7 +279,8 @@ def compute_what_if_scenario(
 
     Args:
         current_budget_remaining: Current budget fraction (0.0 - 1.0).
-        current_burn_rate: Current burn rate multiplier.
+        current_burn_rate: Current burn rate multiplier; None without requests in the
+            last hour (then there is no change to report).
         assumed_error_rate: Hypothetical error rate to model.
         target: SLO target (e.g. 0.999 for 99.9%).
         window_days: SLO window in days.
@@ -286,7 +297,7 @@ def compute_what_if_scenario(
 
     forecast = forecast_exhaustion(current_budget_remaining, projected_burn_rate, window_days)
 
-    burn_rate_delta = projected_burn_rate - current_burn_rate
+    burn_rate_delta = projected_burn_rate - current_burn_rate if current_burn_rate is not None else None
 
     # Zone classification based on budget + burn rate
     if current_budget_remaining > 0.5 and projected_burn_rate < 1.0:
@@ -301,16 +312,18 @@ def compute_what_if_scenario(
     if projected_burn_rate > 2.0:
         projected_zone = "red" if current_budget_remaining < 0.25 else "orange"
 
-    if burn_rate_delta > 0:
-        direction = "increase"
+    if burn_rate_delta is None:
+        change = "no requests in the last hour to compare with"
+    elif burn_rate_delta > 0:
+        change = f"increase of {burn_rate_delta:.2f}x"
     elif burn_rate_delta < 0:
-        direction = "decrease"
+        change = f"decrease of {abs(burn_rate_delta):.2f}x"
     else:
-        direction = "no change"
+        change = "no change of 0.00x"
 
     summary = (
         f"At {assumed_error_rate:.4%} error rate, burn rate would be "
-        f"{projected_burn_rate:.2f}x ({direction} of {abs(burn_rate_delta):.2f}x). "
+        f"{projected_burn_rate:.2f}x ({change}). "
         f"{forecast['summary']}"
     )
 
@@ -321,14 +334,14 @@ def compute_what_if_scenario(
         "projected_exhaustion_date": forecast["exhaustion_date"],
         "projected_zone": projected_zone,
         "projected_is_critical": forecast["is_critical"],
-        "burn_rate_delta": round(burn_rate_delta, 4),
+        "burn_rate_delta": round(burn_rate_delta, 4) if burn_rate_delta is not None else None,
         "summary": summary,
     }
 
 
 def compute_recovery_scenario(
     current_remaining: float,
-    current_burn_rate: float,
+    current_burn_rate: float | None,
     target_remaining: float,
     window_days: int = 30,
 ) -> dict[str, object]:
@@ -345,7 +358,8 @@ def compute_recovery_scenario(
 
     Args:
         current_remaining: Current budget fraction (0.0 - 1.0).
-        current_burn_rate: Current burn rate multiplier.
+        current_burn_rate: Current burn rate multiplier; None without requests in the
+            last hour (no reduction to ask for).
         target_remaining: Desired budget fraction to recover to.
         window_days: SLO window length in days.
 
@@ -381,7 +395,7 @@ def compute_recovery_scenario(
     #   => X = 1 - deficit
     required_rate = max(0.0, 1.0 - deficit)
 
-    if current_burn_rate > 0:
+    if current_burn_rate is not None and current_burn_rate > 0:
         reduction_pct = round(
             ((current_burn_rate - required_rate) / current_burn_rate) * 100.0, 2
         )

@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 from datetime import datetime, timezone
 
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Depends, HTTPException
 from ulid import ULID
 
 from agenttel_server.api.response_models import (
@@ -20,6 +20,8 @@ from agenttel_server.api.response_models import (
     DataSourceRotateResponse,
     DataSourceUsageResponse,
 )
+from agenttel_server.auth.dependencies import require_role
+from agenttel_server.auth.models import Role
 from agenttel_server.data.storage import storage
 from agenttel_server.middleware.ingest_auth import ingest_key_cache
 from agenttel_server.models.ingest_key import IngestKeyCreate, IngestKeyResponse
@@ -29,12 +31,14 @@ from agenttel_server.platform.ingest_keys import key_is_revoked, new_ingest_key
 logger = logging.getLogger(__name__)
 
 router = APIRouter()
+# A key lets an app send telemetry into the tenant: admins only, as for the first-run key.
+_admin = [Depends(require_role(Role.ADMIN))]
 
 # A rotated key keeps working this long, so apps can switch to the new one.
 ROTATION_GRACE_HOURS = 24
 
 
-@router.post("/api/data-sources/keys", tags=["data-sources"], response_model=DataSourceCreateResponse)
+@router.post("/api/data-sources/keys", tags=["data-sources"], response_model=DataSourceCreateResponse, dependencies=_admin)
 async def create_ingest_key(body: IngestKeyCreate) -> dict:
     """Create a new ingestion API key.
 
@@ -88,7 +92,7 @@ async def get_key_usage(key_id: str) -> dict:
     raise HTTPException(status_code=501, detail="Per-key usage isn't tracked yet; usage is counted per tenant")
 
 
-@router.post("/api/data-sources/keys/{key_id}/rotate", tags=["data-sources"], response_model=DataSourceRotateResponse)
+@router.post("/api/data-sources/keys/{key_id}/rotate", tags=["data-sources"], response_model=DataSourceRotateResponse, dependencies=_admin)
 async def rotate_ingest_key(key_id: str) -> dict:
     """Rotate an ingestion key.
 
@@ -138,7 +142,7 @@ async def rotate_ingest_key(key_id: str) -> dict:
     }
 
 
-@router.delete("/api/data-sources/keys/{key_id}", tags=["data-sources"], response_model=DataSourceRevokeResponse)
+@router.delete("/api/data-sources/keys/{key_id}", tags=["data-sources"], response_model=DataSourceRevokeResponse, dependencies=_admin)
 async def revoke_ingest_key(key_id: str) -> dict:
     """Revoke an ingestion key."""
     success = await storage.revoke_ingest_key(key_id)
@@ -170,6 +174,7 @@ async def get_key_usage_alias(key_id: str) -> dict:
     tags=["data-sources"],
     response_model=DataSourceRotateResponse,
     summary="Rotate key (alias)",
+    dependencies=_admin,
 )
 async def rotate_ingest_key_alias(key_id: str) -> dict:
     """Alias for /api/data-sources/keys/{key_id}/rotate."""

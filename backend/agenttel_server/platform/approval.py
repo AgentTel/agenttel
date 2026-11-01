@@ -22,6 +22,7 @@ from ulid import ULID
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.approval import ApprovalDecision, ApprovalRequest, ApprovalStatus
+from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.platform.audit import audit_logger
 from agenttel_server.platform.audit_facts import NOT_RUNNING_SUFFIX
 from agenttel_server.platform.notifications import inbox_severity, notification_service
@@ -83,31 +84,34 @@ class ApprovalWorkflow:
             "description": description,
             "risk_level": risk_level,
         }
-        await event_bus.publish(
-            "approval_created",
-            event_data,
-            agent_id=agent_id,
-        )
-        # Also publish as approval_requested for frontend query invalidation
-        await event_bus.publish(
-            "approval_requested",
-            event_data,
-            agent_id=agent_id,
-        )
+        try:  # the request is saved and on the Approvals page: telling people can fail without undoing that
+            await event_bus.publish(
+                "approval_created",
+                event_data,
+                agent_id=agent_id,
+            )
+            # Also publish as approval_requested for frontend query invalidation
+            await event_bus.publish(
+                "approval_requested",
+                event_data,
+                agent_id=agent_id,
+            )
 
-        # Notify about the new approval request
-        await notification_service.send(
-            channel_type="in_app",
-            recipient="approvers",
-            subject=f"Approval needed: {action_type} [{risk_level}]",
-            body=(
-                f"Agent {agent_id} requests approval for '{action_type}': "
-                f"{description}. Risk level: {risk_level}."
-            ),
-            event_type="approval",
-            severity=inbox_severity(risk_level),
-            link="/approvals",
-        )
+            # Notify about the new approval request
+            await notification_service.send(
+                channel_type="in_app",
+                recipient="approvers",
+                subject=f"Approval needed: {action_type} [{risk_level}]",
+                body=(
+                    f"Agent {agent_id} requests approval for '{action_type}': "
+                    f"{description}. Risk level: {risk_level}."
+                ),
+                event_type="approval",
+                severity=inbox_severity(risk_level),
+                link="/approvals",
+            )
+        except Exception:
+            logger.warning("Approval request %s is saved, but telling people about it failed", request.id, exc_info=True)
 
         return request
 
@@ -185,9 +189,9 @@ class ApprovalWorkflow:
                     done = await executor(action)
                     outcome = "executed" if done.status == "executed" else "failed"
                     result = done.result or ""
-                except Exception as exc:
+                except Exception:
                     logger.exception("Approved action %s (%s) failed", request.action_id, request.action_type)
-                    outcome, result = "failed", f"Execution failed: {exc}"
+                    outcome, result = "failed", ACTION_FAILED_MESSAGE
             run_logged = written.rows > 0
 
         executed_at = datetime.now(timezone.utc)

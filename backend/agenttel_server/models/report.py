@@ -18,6 +18,7 @@ SloResult = Literal["met", "missed", "warming_up", "no_data"]
 # One UTC day's status by the status bars' slice rule (never replaced by warming_up).
 DayStatus = Literal["healthy", "at_risk", "breached", "no_data"]
 NoteCode = Literal[
+    "alert_firing",  # still warming up, and a burn alert is firing now; at = None
     "first_span_after_range",  # the service's first span is after `to`; at = first_seen
     "no_requests_since",  # no requests in the range; at = the last request before `from`, or None
     "target_changed",  # at = the first edit; previous_target = the target at `from`

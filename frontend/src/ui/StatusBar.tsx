@@ -92,6 +92,7 @@ const FILL: Record<SloStatusCode, string> = {
   healthy: 'bg-ok',
   at_risk: 'bg-warn',
   breached: 'bg-bad',
+  stale: '',
   warming_up: 'bg-wu',
   no_data: '',
 }
