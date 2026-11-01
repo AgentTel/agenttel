@@ -228,6 +228,13 @@ async def execute_burn_rate_alert(
         names = [str(entry.get("slo_name", "unknown")) for entry in entries[1:ALERT_NAMES_LISTED]]
         rest = len(entries) - ALERT_NAMES_LISTED
         also = f" Also burning: {', '.join(names)}" + (f" and {rest} more." if rest > 0 else ".")
+
+    async def try_again() -> None:
+        """A page that didn't get out holds nothing back: its stamps also stop the rows below it (see
+        ``_alert_held_back``), so a lost first page would otherwise silence the rest of the outage."""
+        for key in action.stamps:
+            await memory.set(key, None)
+
     try:
         await notification_service.send_later(
             channel_type=channel,
@@ -242,9 +249,11 @@ async def execute_burn_rate_alert(
             event_type="slo_alert",
             severity=inbox_severity(severity),
             link=_slo_link(action),
+            on_not_sent=try_again,
         )
     except Exception:
         logger.warning("Failed to send burn rate alert notification for %s", slo_name)
+        await try_again()
 
     # Store in active_alerts memory: observe() takes each out when its row stops firing.
     await _remember_active_alerts(

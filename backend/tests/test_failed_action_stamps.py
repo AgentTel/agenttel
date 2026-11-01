@@ -3,13 +3,19 @@ the next one back. An action that ran, or waits for a person, keeps them."""
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 
 from agenttel_server.agents.custom.agent import CustomAgent
 from agenttel_server.agents.slo import agent as slo_agent_module
 from agenttel_server.agents.slo.agent import SloAgent
 from agenttel_server.core.audit import audit_logger
+from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction, AgentConfig, AgentStatus
+from agenttel_server.models.notification import NotificationChannel, NotificationRecord
+from agenttel_server.platform import approval as approval_module
+from agenttel_server.platform.notifications import notification_service
 
 
 def _budget(slo_id: str) -> dict:
@@ -137,3 +143,89 @@ async def test_a_custom_rule_that_fails_gets_its_cooldown_back_and_counts_no_fir
         assert await agent.act_on_decided(decided) == []
 
     assert agent.get_rule_stats()["errors::checkout::POST /pay"]["fire_count"] == 0
+
+
+# --- a request that is saved stays one request ------------------------------------------------
+
+
+async def test_a_failure_after_a_request_is_saved_keeps_its_stamps(agent, monkeypatch):
+    async def act(action: AgentAction) -> AgentAction:
+        action.status = "pending_approval"
+        raise RuntimeError("the audit write is down")
+
+    monkeypatch.setattr(agent, "act", act)
+    decided = await agent._decide_burn_rate_alerts(BUDGETS)
+
+    await agent.act_on_decided(decided)
+
+    assert all(_stamps(agent))
+    assert await agent._decide_burn_rate_alerts(BUDGETS) == []
+
+
+async def test_a_request_is_saved_even_if_telling_people_fails(monkeypatch):
+    monkeypatch.setattr(approval_module.notification_service, "send", _down)
+
+    request = await approval_module.approval_workflow.create_request(
+        agent_id="slo-agent", action_id=str(uuid.uuid4()), action_type="note", description="A note", reasoning="because",
+    )
+
+    assert (await storage.get_approval(request.id)).status.value == "pending"
+
+
+# --- a page that didn't get out -----------------------------------------------------------------
+
+
+async def _slack_channel() -> None:
+    await storage.save_channel(NotificationChannel(id=str(uuid.uuid4()), channel_type="slack", config={"webhook_url": "https://hooks.slack.com/services/x"}))
+
+
+def _send_ends_as(monkeypatch, status: str) -> list[str]:
+    sent: list[str] = []
+
+    async def send(**kwargs) -> NotificationRecord:
+        sent.append(kwargs["channel_type"])
+        return NotificationRecord(id=str(uuid.uuid4()), channel_type=kwargs["channel_type"], status=status)
+
+    monkeypatch.setattr(notification_service, "send", send)
+    return sent
+
+
+async def test_a_page_that_couldnt_be_started_is_decided_again(agent, monkeypatch):
+    monkeypatch.setattr(notification_service, "send_later", _down)
+    await agent.act_on_decided(await agent._decide_burn_rate_alerts(BUDGETS))
+
+    assert not any(_stamps(agent))
+    assert len(await agent._decide_burn_rate_alerts(BUDGETS)) == 1
+
+
+async def test_a_page_the_server_refused_in_the_background_is_decided_again(agent, monkeypatch):
+    await _slack_channel()
+    sent = _send_ends_as(monkeypatch, "failed")
+
+    await agent.act_on_decided(await agent._decide_burn_rate_alerts(BUDGETS))
+    await notification_service.stop_background_sends(grace_seconds=5)
+
+    assert sent == ["slack"]
+    assert not any(_stamps(agent))
+    assert len(await agent._decide_burn_rate_alerts(BUDGETS)) == 1
+
+
+async def test_a_page_that_got_out_keeps_its_stamps(agent, monkeypatch):
+    await _slack_channel()
+    _send_ends_as(monkeypatch, "sent")
+
+    await agent.act_on_decided(await agent._decide_burn_rate_alerts(BUDGETS))
+    await notification_service.stop_background_sends(grace_seconds=5)
+
+    assert all(_stamps(agent))
+    assert await agent._decide_burn_rate_alerts(BUDGETS) == []
+
+
+async def test_a_page_past_what_can_wait_is_decided_again(agent, monkeypatch):
+    await _slack_channel()
+    monkeypatch.setattr(notification_service._background, "add", lambda *args: False)
+
+    await agent.act_on_decided(await agent._decide_burn_rate_alerts(BUDGETS))
+
+    assert not any(_stamps(agent))
+

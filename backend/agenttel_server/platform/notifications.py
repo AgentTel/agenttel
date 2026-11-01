@@ -112,6 +112,15 @@ class _Message:
     link: str
 
 
+async def _tell_not_sent(on_not_sent: _Work | None) -> None:
+    if on_not_sent is None:
+        return
+    try:
+        await on_not_sent()
+    except Exception as exc:
+        logger.warning("A caller couldn't be told a notification wasn't sent: %s", type(exc).__name__)
+
+
 class _BackgroundSends:
     """Runs sends off the caller's task: holds the only reference to each, and bounds how many run at once.
 
@@ -321,6 +330,7 @@ class NotificationService:
         event_type: InboxEventType = "system",
         severity: InboxSeverity = "info",
         link: str = "",
+        on_not_sent: _Work | None = None,
     ) -> None:
         """``send``, for an agent's cycle: it doesn't wait for a server a tenant named.
 
@@ -330,15 +340,17 @@ class NotificationService:
         tenant's sends of this type already at their limit it waits its turn, and past what can wait it isn't
         tried, which its record says too. In the app, or with no channel of the type, which ``send``
         delivers in the app, nothing leaves the backend and the record is the delivery, so that one
-        is done by the time this returns, and can raise as ``send`` does.
+        is done by the time this returns, and can raise as ``send`` does. ``on_not_sent`` runs when a
+        send in the background ends without delivering, so that the caller can try again.
         """
         message = _Message(channel_type, recipient, subject, body, event_type, severity, link)
         if channel_type == "in_app" or not any(ch.channel_type == channel_type and ch.enabled for ch in await storage.list_channels()):
             await self._send(message)
             return
-        if not self._background.add(channel_type, partial(self._send_within_limit, message), partial(self._record_not_sent, message, SERVER_STOPPED_MESSAGE)):
+        if not self._background.add(channel_type, partial(self._send_within_limit, message, on_not_sent), partial(self._record_not_sent, message, SERVER_STOPPED_MESSAGE)):
             logger.warning("Too many '%s' notifications are waiting for this tenant; not trying this one", channel_type)
             await self._record_not_sent(message, TOO_MANY_WAITING_MESSAGE)
+            await _tell_not_sent(on_not_sent)
 
     async def stop_background_sends(self, *, grace_seconds: float = _STOPPING_GRACE_SECONDS) -> None:
         """Called at shutdown, before storage closes. What can't finish in ``grace_seconds`` ends, and its record says so."""
@@ -350,12 +362,17 @@ class NotificationService:
             event_type=message.event_type, severity=message.severity, link=message.link, **limit,
         )
 
-    async def _send_within_limit(self, message: _Message) -> None:
+    async def _send_within_limit(self, message: _Message, on_not_sent: _Work | None = None) -> None:
         try:
-            await self._send(message, within_seconds=_SEND_LIMIT_SECONDS)
+            record = await self._send(message, within_seconds=_SEND_LIMIT_SECONDS)
         except asyncio.CancelledError:
             await self._record_not_sent(message, SERVER_STOPPED_MESSAGE)
             raise
+        except Exception:
+            await _tell_not_sent(on_not_sent)
+            raise
+        if record.status == "failed":
+            await _tell_not_sent(on_not_sent)
 
     async def _record_not_sent(self, message: _Message, reason: str) -> None:
         """The record of a send that didn't get as far as saying what it did. One that can't be saved is logged, as in ``send``."""
