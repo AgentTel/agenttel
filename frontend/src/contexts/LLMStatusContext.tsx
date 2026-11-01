@@ -69,12 +69,15 @@ export function LLMStatusProvider({ children }: { children: ReactNode }) {
         }))
       } else if (detail.type === 'llm_enabled') {
         setStatus(prev => ({ ...prev, llmDisabled: false, reason: '', disabledAt: null, serverMode: prev.serverMode === 'paused' ? 'on' : prev.serverMode }))
+      } else if (detail.type === 'ws_reconnected') {
+        // Either event may have gone out while the socket was away
+        refresh()
       }
     }
 
     window.addEventListener('agenttel:ws', handleWsMessage)
     return () => window.removeEventListener('agenttel:ws', handleWsMessage)
-  }, [])
+  }, [refresh])
 
   const value = useMemo<LLMStatusContextValue>(() => {
     // Without a key the agents run on rules, whatever the server says about errors: "paused"

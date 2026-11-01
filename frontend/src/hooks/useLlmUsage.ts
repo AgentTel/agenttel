@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { sendToSignIn } from '../api/client'
 
 const BASE_URL = '/api/llm/usage'
 
@@ -16,10 +17,7 @@ async function fetchLlm<T>(path: string): Promise<T> {
   const res = await fetch(`${BASE_URL}${path}`, { headers })
   if (!res.ok) {
     if (res.status === 401) {
-      localStorage.removeItem('agenttel_token')
-      if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
-        window.location.href = '/login'
-      }
+      sendToSignIn()
     }
     const errorBody = await res.json().catch(() => ({}))
     throw new Error(errorBody.detail || `API error: ${res.status}`)
