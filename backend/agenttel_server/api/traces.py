@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections import deque
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
@@ -37,15 +38,14 @@ def _build_call_chain(spans: list[dict]) -> list[str]:
     Walks the span tree from root(s) downward, producing a list of distinct
     services in the order they are first encountered (breadth-first).
     """
-    by_id: dict[str, dict] = {}
+    by_id: dict[str, dict] = {s.get("span_id") or s.get("id", ""): s for s in spans}
     children: dict[str, list[str]] = {}
     root_ids: list[str] = []
 
     for s in spans:
         sid = s.get("span_id") or s.get("id", "")
-        by_id[sid] = s
         pid = s.get("parent_span_id")
-        if pid and pid in {sp.get("span_id") or sp.get("id", "") for sp in spans}:
+        if pid and pid in by_id:
             children.setdefault(pid, []).append(sid)
         else:
             root_ids.append(sid)
@@ -56,15 +56,17 @@ def _build_call_chain(spans: list[dict]) -> list[str]:
             key=lambda cid: by_id[cid].get("start_time", ""),
         )
 
-    # BFS to get service order
+    # BFS to get service order. A span id sent twice can make a loop, so each is walked once.
     seen: set[str] = set()
+    walked: set[str] = set()
     chain: list[str] = []
-    queue = list(root_ids)
+    queue = deque(root_ids)
     while queue:
-        sid = queue.pop(0)
+        sid = queue.popleft()
         span = by_id.get(sid)
-        if not span:
+        if not span or sid in walked:
             continue
+        walked.add(sid)
         svc = span.get("service_name", "")
         if svc and svc not in seen:
             seen.add(svc)
@@ -81,25 +83,34 @@ def _find_root_cause_service(spans: list[dict]) -> str | None:
     'Deepest' means the span with the most ancestors in the tree that has
     status_code == 2. This is typically the originating cause of a failure.
     """
-    by_id: dict[str, dict] = {}
     parent_map: dict[str, str] = {}
 
     for s in spans:
         sid = s.get("span_id") or s.get("id", "")
-        by_id[sid] = s
         pid = s.get("parent_span_id")
         if pid:
             parent_map[sid] = pid
 
+    depths: dict[str, int] = {}
+
     def depth(sid: str) -> int:
-        d = 0
+        # Walk up to a span already known, then fill in the way back: a deep chain costs once.
+        path: list[str] = []
+        on_path: set[str] = set()
         current = sid
-        visited: set[str] = set()
-        while current in parent_map and current not in visited:
-            visited.add(current)
+        while current in parent_map and current not in depths and current not in on_path:
+            path.append(current)
+            on_path.add(current)
             current = parent_map[current]
+        if current in on_path:  # a loop: each span in it is as deep as the loop is long
+            loop = path[path.index(current):]
+            del path[-len(loop):]
+            depths.update(dict.fromkeys(loop, len(loop)))
+        d = depths.get(current, 0)
+        for span_id in reversed(path):
             d += 1
-        return d
+            depths[span_id] = d
+        return depths.get(sid, 0)
 
     deepest_svc: str | None = None
     max_depth = -1
