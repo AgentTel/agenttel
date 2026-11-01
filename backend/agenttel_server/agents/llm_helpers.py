@@ -5,8 +5,6 @@ Provides utilities for:
 - ``parse_and_validate`` — synchronous JSON parse + Pydantic validation with
   markdown code-fence stripping.  Returns a validated model instance or a
   caller-supplied fallback.
-- ``validate_and_retry`` — async wrapper that calls an LLM, validates the
-  response, and optionally retries with error feedback on failure.
 - ``compact_operations`` / ``compact_metrics`` — compact TSV serialization
   for structured data, reducing token usage by ~50% vs JSON.
 """
@@ -158,62 +156,3 @@ def parse_and_validate(
             exc,
         )
         return fallback
-
-
-async def validate_and_retry(
-    llm: object,
-    system_prompt: str,
-    data: dict,
-    question: str,
-    schema: type[T],
-    max_retries: int = 1,
-) -> T | None:
-    """Call the LLM, validate the response, and retry with error feedback on failure.
-
-    Parameters
-    ----------
-    llm:
-        An object with an ``analyze(system_prompt, data, question)`` async method
-        (i.e. an ``LLMProvider`` instance).
-    system_prompt:
-        System prompt passed to the LLM.
-    data:
-        Structured data dict passed to the LLM.
-    question:
-        The question / user prompt.
-    schema:
-        A Pydantic v2 ``BaseModel`` subclass to validate against.
-    max_retries:
-        How many *additional* attempts to make after the first failure.
-
-    Returns
-    -------
-    A validated instance of *schema*, or ``None`` if all attempts fail.
-    """
-    last_error: str | None = None
-
-    for attempt in range(1 + max_retries):
-        try:
-            q = question
-            if attempt > 0 and last_error:
-                q = (
-                    question
-                    + "\n\nYour previous response had validation errors:\n"
-                    + last_error
-                    + "\nPlease return valid JSON matching the required format."
-                )
-
-            response = await llm.analyze(  # type: ignore[union-attr]
-                system_prompt=system_prompt,
-                data=data,
-                question=q,
-            )
-            result = parse_and_validate(response.content, schema)
-            if result is not None:
-                return result
-            last_error = "Response did not match the expected JSON schema."
-        except Exception as exc:
-            logger.warning("LLM call failed (attempt %d): %s", attempt + 1, exc)
-            last_error = str(exc)
-
-    return None

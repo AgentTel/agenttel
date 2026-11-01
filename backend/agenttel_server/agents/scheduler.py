@@ -8,6 +8,10 @@ for that tenant and how often: a stopped agent or one whose policy is
 ``disabled`` doesn't run, and ``loop_interval_seconds`` is kept per
 (agent, tenant). Settings are reloaded every tick, so a change made
 through any worker applies within a second.
+
+Everything here runs on one task, one agent and one tenant at a time, so nothing a cycle awaits
+may wait on a server a tenant named: an alert to a channel goes through
+``notification_service.send_later``.
 """
 
 from __future__ import annotations
@@ -19,12 +23,10 @@ import time
 from typing import TYPE_CHECKING
 
 from agenttel_server.agents.registry import agent_registry
-from agenttel_server.core.audit import audit_logger
-from agenttel_server.models.agent import AgentAction, AgentStatus
+from agenttel_server.models.agent import RECORDED_ONLY_STATUS, AgentAction, AgentStatus
 
 if TYPE_CHECKING:
     from agenttel_server.agents.base import BaseAgent
-from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
 
@@ -135,21 +137,13 @@ class AgentScheduler:
                             continue  # Not yet time for this agent and tenant
                         self._last_run[key] = time.monotonic()
 
-                        actions = await agent.run_cycle()
+                        # An action only recorded (record-only) has its one audit row
+                        # already and must not read as done: no second row, no event.
+                        actions = [
+                            a for a in await agent.run_cycle() if a.status != RECORDED_ONLY_STATUS
+                        ]
                         await self._record_actions(agent, actions)
-                        for action in actions:
-                            await event_bus.publish(
-                                "action_executed",
-                                {
-                                    "action_id": action.id,
-                                    "action_type": action.action_type,
-                                    "description": action.description,
-                                    "status": action.status,
-                                    "result": action.result,
-                                    "tenant_id": tenant_id,
-                                },
-                                agent_id=agent.id,
-                            )
+                        await agent.announce_actions(actions, tenant_id)
                     except Exception:
                         logger.exception(
                             "Scheduler error for agent %s tenant %s",
@@ -168,17 +162,7 @@ class AgentScheduler:
     @staticmethod
     async def _record_actions(agent: BaseAgent, actions: list[AgentAction]) -> None:
         """Audit what a cycle did, once: agents that audit their own actions already have (#198)."""
-        if agent.audits_own_actions:
-            return
-        for action in actions:
-            await audit_logger.log_action(
-                agent_id=agent.id,
-                action_type=action.action_type,
-                description=action.description,
-                input_data=action.params,
-                output_data={"result": action.result},
-                status=action.status,
-            )
+        await agent.audit_actions(actions)
 
     @property
     def is_running(self) -> bool:

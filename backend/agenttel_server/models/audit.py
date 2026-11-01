@@ -10,7 +10,11 @@ from pydantic import BaseModel, ConfigDict, Field
 # Who acted: an agent (or the platform itself), or a person through the API.
 ActorKind = Literal["agent", "person"]
 # How an action ended, whatever status its writer used (platform/audit_facts.py).
-AuditOutcome = Literal["executed", "denied", "pending", "failed"]
+# skipped: the agent's policy is record-only, so it only recorded what it would have done.
+AuditOutcome = Literal["executed", "denied", "pending", "failed", "skipped"]
+# The outcome of an action only recorded: nothing happened, so readers that count what
+# agents did leave it out (AuditLogger.list_actions).
+RECORDED_ONLY_OUTCOME: AuditOutcome = "skipped"
 
 
 class AuditEntry(BaseModel):
@@ -46,6 +50,7 @@ class AuditQuery(BaseModel):
     actor_kind: ActorKind | None = None
     action_types: tuple[str, ...] = ()  # any of these (empty: any type)
     exclude_action_types: tuple[str, ...] = ()  # e.g. the routine ones
+    exclude_outcomes: tuple[AuditOutcome, ...] = ()  # e.g. the actions only recorded
     start: datetime | None = None  # inclusive
     end: datetime | None = None  # exclusive
 
@@ -59,15 +64,15 @@ class AuditPage(BaseModel):
 
 
 class AuditActivityCount(BaseModel):
-    """How many audit rows in a range stand for one kind of action carried out or refused
-    (storage.audit_activity): by actor, action type, outcome and the service and operation
-    the action was about. Rows waiting for approval and approval decisions aren't counted,
-    except a decision that stands in for a run that wrote no row of its own."""
+    """How many audit rows in a range stand for one kind of action carried out, refused or
+    only recorded (storage.audit_activity): by actor, action type, outcome and the service
+    and operation the action was about. Rows waiting for approval and approval decisions
+    aren't counted, except a decision that stands in for a run that wrote no row of its own."""
 
     actor_kind: ActorKind
     actor: str
     action_type: str
-    outcome: AuditOutcome  # executed, failed or denied
+    outcome: AuditOutcome  # executed, failed, denied or skipped
     service: str | None = None
     operation: str | None = None
     count: int
@@ -77,11 +82,13 @@ class AuditActivityCount(BaseModel):
 
 
 class ActivityOutcomes(BaseModel):
-    """Actions in the range by how they ended: ran, failed, or refused by policy."""
+    """Actions in the range by how they ended: ran, failed, or refused by policy; and
+    skipped, the ones an agent set to record-only only recorded (not in ``count``)."""
 
     executed: int = 0
     failed: int = 0
     denied: int = 0
+    skipped: int = 0
 
 
 class ActivityApprovals(BaseModel):
@@ -106,10 +113,10 @@ class ActivityGroup(BaseModel):
     actor_kind: ActorKind
     actor: str  # an agent id, or a person's username
     actor_label: str  # "SLO agent", "AgentTel", a username, "Someone"
-    action_label: str  # "Proposed an SLO"
+    action_label: str  # "Proposed an SLO"; "Would have proposed an SLO" for skipped rows
     action_types: list[str]  # the action types merged under the label (the UI's stable key)
     routine: bool = False
-    count: int  # executed + failed + denied
+    count: int  # executed + failed + denied (never skipped)
     outcomes: ActivityOutcomes
     approvals: ActivityApprovals
     subjects: list[ActivitySubject]  # up to 5, most frequent first

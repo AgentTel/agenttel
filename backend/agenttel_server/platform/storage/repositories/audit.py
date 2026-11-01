@@ -12,8 +12,19 @@ import logging
 from datetime import datetime, timezone
 from typing import Any
 
-from agenttel_server.models.audit import AuditActivityCount, AuditEntry, AuditPage, AuditQuery
-from agenttel_server.platform.audit_facts import NOT_RUNNING_SUFFIX, audit_facts, counts_as_action
+from agenttel_server.models.audit import (
+    RECORDED_ONLY_OUTCOME,
+    AuditActivityCount,
+    AuditEntry,
+    AuditPage,
+    AuditQuery,
+)
+from agenttel_server.platform.audit_facts import (
+    NOT_RUNNING_SUFFIX,
+    audit_facts,
+    counts_as_action,
+    unfilled_row_status,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -104,21 +115,40 @@ class AuditRepository:
 
         ``after`` is the (timestamp, id) of the previous page's last entry.
         """
-        where, params = self._where(tenant_id, query)
-        if after is not None:
-            where.append("(timestamp, id) < (?, ?)")
-            params.extend(after)
-        sql = (
-            f"SELECT * FROM audit_entries WHERE {' AND '.join(where)} "
-            "ORDER BY timestamp DESC, id DESC LIMIT ? OFFSET ?"
-        )
-        params.extend([limit + 1, offset])
+        sql, params = self._page_sql(tenant_id, query, limit=limit, offset=offset, after=after)
         async with db.execute(sql, params) as cur:
             rows = await cur.fetchall()
         more = len(rows) > limit
         rows = rows[:limit]
         next_key = (rows[-1]["timestamp"], rows[-1]["id"]) if more and rows else None
         return AuditPage(entries=[self._row_to_audit(r) for r in rows], next_key=next_key)
+
+    def _page_sql(
+        self,
+        tenant_id: str,
+        query: AuditQuery,
+        *,
+        limit: int,
+        offset: int = 0,
+        after: tuple[str, str] | None = None,
+    ) -> tuple[str, list[object]]:
+        where, params = self._where(tenant_id, query)
+        order = "timestamp DESC, id DESC"
+        if query.exclude_outcomes == (RECORDED_ONLY_OUTCOME,):
+            # Left out, the newest rows can all be only recorded (a long record-only period),
+            # and idx_audit_ts would walk every one of them on each read. The planner can't
+            # see that, so it's told which order to use: tenant first (not an equality, or it
+            # drops it from the order) is the order of idx_audit_tenant_time_not_skipped alone.
+            where[0], params[0] = "tenant_id = ANY(?::text[])", [tenant_id]
+            order = f"tenant_id, {order}"
+        if after is not None:
+            where.append("(timestamp, id) < (?, ?)")
+            params.extend(after)
+        sql = (
+            f"SELECT * FROM audit_entries WHERE {' AND '.join(where)} "
+            f"ORDER BY {order} LIMIT ? OFFSET ?"
+        )
+        return sql, [*params, limit + 1, offset]
 
     async def count_audit_entries(
         self,
@@ -137,8 +167,8 @@ class AuditRepository:
     async def audit_activity(
         self, db: Any, tenant_id: str, start: datetime, end: datetime,
     ) -> list[AuditActivityCount]:
-        """Rows in [start, end) that stand for an action carried out or refused, grouped by
-        actor, action type, outcome, service and operation (audit_facts.counts_as_action).
+        """Rows in [start, end) that stand for an action carried out, refused or only recorded,
+        grouped by actor, action type, outcome, service and operation (audit_facts.counts_as_action).
 
         One grouped query over the rows with facts (idx_audit_tenant_time), and one read of
         the rows still missing them (before the start-up backfill reaches them), whose facts
@@ -150,7 +180,7 @@ class AuditRepository:
                 FROM audit_entries
                 WHERE tenant_id = ? AND timestamp >= ? AND timestamp < ?
                   AND actor_kind IS NOT NULL
-                  AND outcome IN ('executed', 'failed', 'denied')
+                  AND outcome IN ('executed', 'failed', 'denied', 'skipped')
                   AND NOT ({_DECISION} AND NOT {_STANDS_IN_FOR_RUN})
                 GROUP BY actor_kind, actor, action_type, outcome, service, operation""",
             (tenant_id, lo, hi, NOT_RUNNING_SUFFIX),
@@ -179,7 +209,7 @@ class AuditRepository:
                 description=r["description"] or "",
                 input_data=_json_object(r["input_data"]),
                 output_data=output_data,
-                status=status,
+                status=unfilled_row_status(status),
             )
             key = (facts.actor_kind, facts.actor, r["action_type"], facts.outcome, facts.service, facts.operation)
             counts[key] = counts.get(key, 0) + 1
@@ -219,7 +249,7 @@ class AuditRepository:
                     description=r["description"] or "",
                     input_data=_json_object(r["input_data"]),
                     output_data=_json_object(r["output_data"]),
-                    status=r["status"] or "",
+                    status=unfilled_row_status(r["status"] or ""),
                 )
                 updates.append((*(getattr(facts, c) for c in _FACT_COLUMNS), r["id"]))
             await db.executemany(
@@ -250,6 +280,14 @@ class AuditRepository:
         if query.exclude_action_types:
             where.append("action_type <> ALL(?::text[])")
             params.append(list(query.exclude_action_types))
+        # Rows whose facts aren't filled yet predate every excluded outcome but none.
+        if query.exclude_outcomes == (RECORDED_ONLY_OUTCOME,):
+            # A constant: a partial index only answers a predicate the planner can prove, so
+            # this is word for word the predicate of idx_audit_tenant_time_not_skipped.
+            where.append(f"(outcome IS NULL OR outcome <> '{RECORDED_ONLY_OUTCOME}')")
+        elif query.exclude_outcomes:
+            where.append("(outcome IS NULL OR outcome <> ALL(?::text[]))")
+            params.append(list(query.exclude_outcomes))
         if query.start is not None:
             where.append("timestamp >= ?")
             params.append(_stored_time(query.start))
@@ -282,7 +320,7 @@ class AuditRepository:
             description=entry.description,
             input_data=entry.input_data,
             output_data=entry.output_data,
-            status=entry.status,
+            status=unfilled_row_status(entry.status),
             service=entry.service,
             operation=entry.operation,
         )

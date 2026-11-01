@@ -125,6 +125,7 @@ async def _first_budget(slo: SloDefinition) -> None:
 # "Not now" snoozes a proposal for a week by default (POST .../snooze, or the
 # older POST .../reject with this reason); "Never" (POST .../dismiss, or reject
 # with any other reason) is final: the agent never proposes that SLO again.
+MAX_WINDOW_DAYS = 3650
 SNOOZE_REASON = "snoozed_7d"
 SNOOZE_DAYS = 7
 SNOOZE_FOR = timedelta(days=SNOOZE_DAYS)
@@ -289,7 +290,7 @@ class CreateSloRequest(BaseModel):
     operation_name: _OperationName | None = None
     slo_type: SloType
     target: float
-    window_days: int = 30
+    window_days: int = Field(30, ge=1, le=MAX_WINDOW_DAYS)
 
 
 @router.post(

@@ -74,7 +74,12 @@ class LLMUsageRepository:
         agent_id: str | None = None,
         since: str | None = None,
     ) -> dict:
-        """Get aggregated usage summary."""
+        """Get aggregated usage summary.
+
+        Calls count failed ones too (they record no tokens and no cost); the
+        average latency is of the calls that answered, since a failed call's
+        time includes its retries.
+        """
         where = ["tenant_id = ?"]
         params: list[object] = [tenant_id]
         if agent_id:
@@ -91,7 +96,7 @@ class LLMUsageRepository:
                 COALESCE(SUM(output_tokens), 0) as total_output_tokens,
                 COALESCE(SUM(total_tokens), 0) as total_tokens,
                 COALESCE(SUM(cost_usd), 0.0) as total_cost_usd,
-                COALESCE(AVG(latency_ms), 0.0) as avg_latency_ms,
+                COALESCE(AVG(CASE WHEN success = 1 THEN latency_ms END), 0.0) as avg_latency_ms,
                 COALESCE(SUM(CASE WHEN success = 1 THEN 1 ELSE 0 END), 0) as successful_calls,
                 COALESCE(SUM(CASE WHEN success = 0 THEN 1 ELSE 0 END), 0) as failed_calls
             FROM llm_usage

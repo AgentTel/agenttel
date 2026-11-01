@@ -34,13 +34,11 @@ _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 _RELATIVE = re.compile(r"^now(?:-(\d+)([mhd]))?$")
 _UNITS = {"m": "minutes", "h": "hours", "d": "days"}
+_OUT_OF_RANGE = "that time is out of range"
 
 
 class TimeRangeError(ValueError):
     """A range the API answers with 422."""
-
-
-_OUT_OF_RANGE = "is too far from now to be a time"
 
 
 @dataclass(frozen=True)
@@ -62,12 +60,10 @@ def parse_time(value: str, now: datetime) -> datetime:
     relative = _RELATIVE.match(text)
     if relative:
         amount, unit = relative.groups()
-        if amount is None:
-            return now
         try:
-            return now - timedelta(**{_UNITS[unit]: int(amount)})
-        except (OverflowError, ValueError):  # int() refuses a number of thousands of digits
-            raise TimeRangeError(f"{value[:40]!r} {_OUT_OF_RANGE}") from None
+            return now if amount is None else now - timedelta(**{_UNITS[unit]: int(amount)})
+        except (OverflowError, ValueError):  # past the calendar, or more digits than int() reads
+            raise TimeRangeError(_OUT_OF_RANGE) from None
     try:
         parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
     except ValueError:
@@ -78,8 +74,8 @@ def parse_time(value: str, now: datetime) -> datetime:
         parsed = parsed.replace(tzinfo=timezone.utc)
     try:
         return parsed.astimezone(timezone.utc)
-    except OverflowError:  # 0001-01-01 at +14:00 is before the first date there is
-        raise TimeRangeError(f"{value[:40]!r} {_OUT_OF_RANGE}") from None
+    except OverflowError:  # a time at the end of the calendar, with an offset that takes it past
+        raise TimeRangeError(_OUT_OF_RANGE) from None
 
 
 def parse_time_range(
@@ -108,8 +104,8 @@ def parse_time_range(
     end = parse_time(to, now) if to is not None else now
     try:
         start = parse_time(from_, now) if from_ is not None else end - WINDOWS[default_window]
-    except OverflowError:  # the default window before a very old to
-        raise TimeRangeError(f"{to!r} {_OUT_OF_RANGE}") from None
+    except OverflowError:  # to at the start of the calendar
+        raise TimeRangeError(_OUT_OF_RANGE) from None
     if start < _EPOCH:
         raise TimeRangeError("from can't be before 1970")
     if end > now + CLOCK_SKEW:

@@ -143,9 +143,11 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
                       <Route path="/traces/:traceId" element={<TraceDetail />} />
                       <Route path="/notifications" element={<Notifications />} />
                       {/* Old places, kept for bookmarks: Approvals is Decisions (DS4), Topology is the
-                          Services map (DS3), and Settings has a URL per section (mock 6) */}
+                          Services map (DS3), Metrics is each service's page, and Settings has a URL
+                          per section (mock 6) */}
                       <Route path="/approvals" element={<Navigate to="/decisions" replace />} />
                       <Route path="/topology" element={<Navigate to="/services?view=map" replace />} />
+                      <Route path="/metrics" element={<Navigate to="/services" replace />} />
                       <Route path="/data-sources" element={<Navigate to="/settings/connect" replace />} />
                       <Route path="/llm-usage" element={<Navigate to="/settings/usage" replace />} />
                       {extensions.routes.map(route => (

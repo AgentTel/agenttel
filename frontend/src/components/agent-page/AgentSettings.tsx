@@ -16,7 +16,8 @@ export interface HowItDecides {
 const POLICY: Record<string, string> = {
   'require-approval': 'Asks you first',
   'auto-approve': 'Acts on its own',
-  disabled: 'Off: record only',
+  'record-only': 'Off: record only',
+  disabled: 'Off: not running',
 }
 
 function every(seconds: number) {

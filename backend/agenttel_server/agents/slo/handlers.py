@@ -40,6 +40,24 @@ def _slo_link(action: AgentAction) -> str:
     return f"/slos/{slo_id}" if slo_id else "/agents/slo-agent"
 
 
+async def _announce(agent_id: str, event_type: str, data: dict[str, object]) -> None:
+    """Announce an action that's done and audited: an event that can't go out doesn't
+    change how the action ended (its one audit row already says)."""
+    try:
+        await event_bus.publish(event_type, data, agent_id=agent_id)
+    except Exception:
+        logger.warning("Agent %s: failed to publish %s", agent_id, event_type, exc_info=True)
+
+
+async def _remember(memory: AgentMemory, key: str, item: dict[str, object], max_items: int) -> None:
+    """Keep a done and audited action in the agent's list: a list that can't be written
+    doesn't change how the action ended either."""
+    try:
+        await memory.append_to_list(key, item, max_items=max_items)
+    except Exception:
+        logger.warning("Failed to add to %s in the SLO agent's memory", key, exc_info=True)
+
+
 async def execute_slo_proposal(
     agent_id: str,
     memory: AgentMemory,
@@ -74,7 +92,8 @@ async def execute_slo_proposal(
         output_data={"proposal_id": proposal.id},
         status="executed",
     )
-    await event_bus.publish(
+    await _announce(
+        agent_id,
         "slo_proposed",
         {
             "proposal_id": proposal.id,
@@ -83,7 +102,6 @@ async def execute_slo_proposal(
             "slo_type": proposal.slo_type.value,
             "target": proposal.proposed_target,
         },
-        agent_id=agent_id,
     )
     return action
 
@@ -126,8 +144,8 @@ async def execute_proposal_rechecks(
         status="executed",
     )
     if applied:
-        await event_bus.publish(
-            "slo_proposals_rechecked", {"proposal_ids": applied, "back_from_snooze": revived}, agent_id=agent_id,
+        await _announce(
+            agent_id, "slo_proposals_rechecked", {"proposal_ids": applied, "back_from_snooze": revived},
         )
     return action
 
@@ -165,7 +183,8 @@ async def execute_burn_rate_alert(
         status="executed",
     )
     for entry in entries:
-        await event_bus.publish(
+        await _announce(
+            agent_id,
             "budget_alert",
             {
                 "slo_id": entry.get("slo_id", ""),
@@ -177,7 +196,6 @@ async def execute_burn_rate_alert(
                 "severity": entry.get("severity", severity),
                 "alert_window": entry.get("alert_window", {}),
             },
-            agent_id=agent_id,
         )
 
     # Severity-based notification channel
@@ -191,7 +209,7 @@ async def execute_burn_rate_alert(
         rest = len(entries) - ALERT_NAMES_LISTED
         also = f" Also burning: {', '.join(names)}" + (f" and {rest} more." if rest > 0 else ".")
     try:
-        await notification_service.send(
+        await notification_service.send_later(
             channel_type=channel,
             recipient="ops-team",
             subject=f"SLO Budget Alert [{severity.upper()}]: {subject_name}",
@@ -210,7 +228,8 @@ async def execute_burn_rate_alert(
 
     # Store in active_alerts memory: observe() takes each out when its row stops firing.
     for entry in entries:
-        await memory.append_to_list(
+        await _remember(
+            memory,
             "active_alerts",
             {
                 "slo_id": entry.get("slo_id", ""),
@@ -249,7 +268,8 @@ async def execute_target_recommendation(
         input_data=action.params,
         status="executed",
     )
-    await event_bus.publish(
+    await _announce(
+        agent_id,
         "target_recommendation",
         {
             "slo_id": action.params.get("slo_id", ""),
@@ -261,7 +281,6 @@ async def execute_target_recommendation(
             "direction": action.params.get("direction", ""),
             "change_pct": action.params.get("change_pct", 0),
         },
-        agent_id=agent_id,
     )
     try:
         await notification_service.send(
@@ -282,7 +301,8 @@ async def execute_target_recommendation(
             action.params.get("operation", ""),
             action.params.get("service", ""),
         )
-    await memory.append_to_list(
+    await _remember(
+        memory,
         "recommendations",
         {
             "slo_id": action.params.get("slo_id", ""),
@@ -321,7 +341,8 @@ async def execute_risk_warning(
         input_data=action.params,
         status="executed",
     )
-    await event_bus.publish(
+    await _announce(
+        agent_id,
         "slo_risk_warning",
         {
             "slo_id": action.params.get("slo_id", ""),
@@ -332,7 +353,6 @@ async def execute_risk_warning(
             "suggested_target": action.params.get("suggested_target"),
             "change_pct": action.params.get("change_pct", 0),
         },
-        agent_id=agent_id,
     )
     try:
         await notification_service.send(
@@ -353,7 +373,8 @@ async def execute_risk_warning(
             action.params.get("operation", ""),
             action.params.get("service", ""),
         )
-    await memory.append_to_list(
+    await _remember(
+        memory,
         "recommendations",
         {
             "slo_id": action.params.get("slo_id", ""),
@@ -393,7 +414,8 @@ async def execute_incident_budget_impact(
         input_data=action.params,
         status="executed",
     )
-    await event_bus.publish(
+    await _announce(
+        agent_id,
         "budget_impact_detected",
         {
             "incident_id": action.params.get("incident_id", ""),
@@ -410,9 +432,9 @@ async def execute_incident_budget_impact(
                 "estimated_budget_consumed_pct", 0
             ),
         },
-        agent_id=agent_id,
     )
-    await memory.append_to_list(
+    await _remember(
+        memory,
         "incident_correlations",
         {
             "incident_id": action.params.get("incident_id", ""),
@@ -467,7 +489,8 @@ async def execute_slo_report(
         }},
         status="executed",
     )
-    await event_bus.publish(
+    await _announce(
+        agent_id,
         "slo_report_generated",
         {
             "total_slos": report.get("total_slos", 0),
@@ -477,6 +500,5 @@ async def execute_slo_report(
             "coverage_gaps_count": len(report.get("coverage_gaps", [])),
             "generated_at": report.get("generated_at", ""),
         },
-        agent_id=agent_id,
     )
     return action

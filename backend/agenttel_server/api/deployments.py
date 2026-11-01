@@ -47,6 +47,8 @@ def _range(from_: str | None, to: str | None, now: datetime) -> tuple[datetime, 
         start = parse_time(from_, now) if from_ is not None else end - DEFAULT_RANGE
     except TimeRangeError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from None
+    except OverflowError:  # a to at the start of the calendar leaves no room for the default range
+        raise HTTPException(status_code=422, detail="that time is out of range") from None
     if start >= end:
         raise HTTPException(status_code=422, detail="from must be before to")
     # Measured up to now: the minutes a fast pipeline clock adds don't count.
@@ -111,7 +113,10 @@ async def list_deployments(
 )
 async def create_deployment(body: DeploymentCreate) -> dict:
     now = datetime.now(timezone.utc)
-    deployed_at = body.deployed_at.astimezone(timezone.utc) if body.deployed_at else now
+    try:
+        deployed_at = body.deployed_at.astimezone(timezone.utc) if body.deployed_at else now
+    except OverflowError:  # a time at the end of the calendar, with an offset that takes it past
+        raise HTTPException(status_code=422, detail="deployed_at is out of range") from None
     if deployed_at > now + FUTURE_TOLERANCE:
         raise HTTPException(status_code=422, detail="deployed_at is more than 5 minutes in the future")
     deployment = await record_deployment(

@@ -73,8 +73,9 @@ async def unfreeze_service(service: str, body: UnfreezeRequest, user: UserRespon
 
 @router.post("/services/{service}/override", dependencies=_operator)
 async def override_freeze(service: str) -> dict:
-    """Ask to override a freeze: the agent routes it through policy, which
-    requires approval, so this creates an approval request."""
+    """Ask to override a freeze: the agent routes it through policy, decided with the
+    agent's saved settings. That requires approval, so this creates an approval request;
+    under record-only it's only recorded (approval_status "skipped")."""
     from ulid import ULID
 
     from agenttel_server.models.agent import AgentAction
@@ -90,7 +91,7 @@ async def override_freeze(service: str) -> dict:
         description=f"Override freeze for {service}",
         params={"service": service},
     )
-    result = await agent.act(action)
+    result = await agent.act_for_person(action)
     return {"data": {"service": service, "approval_status": result.status, "action_id": action.id}, "error": None}
 
 

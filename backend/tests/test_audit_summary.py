@@ -106,14 +106,14 @@ async def test_actions_group_by_actor_and_label_in_page_order(client: AsyncClien
         ("sam", "Accepted an SLO proposal", 1),
     ]
     proposed = _group(body, "slo-agent", "Proposed an SLO")
-    assert proposed["outcomes"] == {"executed": 3, "failed": 0, "denied": 1}
+    assert proposed["outcomes"] == {"executed": 3, "failed": 0, "denied": 1, "skipped": 0}
     assert proposed["approvals"] == {"asked": 0, "approved": 0, "rejected": 0, "waiting_now": 0}
     assert proposed["subjects"] == [
         {"service": "checkout", "operation": "POST /cart"}, {"service": "api", "operation": "GET /items"},
         {"service": "api", "operation": "GET /x"},
     ]
     assert (proposed["subjects_total"], proposed["action_types"], proposed["routine"]) == (3, ["propose_slo"], False)
-    assert _group(body, "slo-agent", "Raised a burn-rate alert")["outcomes"] == {"executed": 0, "failed": 1, "denied": 0}
+    assert _group(body, "slo-agent", "Raised a burn-rate alert")["outcomes"] == {"executed": 0, "failed": 1, "denied": 0, "skipped": 0}
     labels = {g["actor"]: g["actor_label"] for g in body["data"]}
     assert labels == {"slo-agent": "SLO agent", "error-budget-agent": "Error Budget agent",
                       "custom-checks": "Custom checks agent", "platform-telemetry": "AgentTel", "sam": "sam"}
@@ -193,7 +193,7 @@ def asking(monkeypatch):
     monkeypatch.setattr(agent_registry, "_agents", {})
 
 
-_NONE = {"executed": 0, "failed": 0, "denied": 0}
+_NONE = {"executed": 0, "failed": 0, "denied": 0, "skipped": 0}
 _SEARCH = [{"service": "search", "operation": None}]
 
 
@@ -334,7 +334,7 @@ async def test_rows_still_missing_their_facts_are_counted(client: AsyncClient, a
     body = await _summary(client)
 
     group = _group(body, "slo-agent", "Raised a burn-rate alert")
-    assert (group["count"], group["outcomes"]) == (3, {"executed": 2, "failed": 1, "denied": 0})
+    assert (group["count"], group["outcomes"]) == (3, {"executed": 2, "failed": 1, "denied": 0, "skipped": 0})
     assert group["subjects"] == [{"service": "search", "operation": None}]
     assert _group(body, "user", "Accepted an SLO proposal")["actor_label"] == "Someone"
 

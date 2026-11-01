@@ -25,6 +25,7 @@ from agenttel_server.core.policy import PolicyDecision, policy_engine
 from agenttel_server.data.query import query_engine
 from agenttel_server.llm.base import get_provider_for_scope, log_llm_fallback
 from agenttel_server.models.agent import AgentAction
+from agenttel_server.platform.context import in_dry_run
 from agenttel_server.platform.notifications import inbox_severity
 from agenttel_server.ws.events import event_bus
 
@@ -167,6 +168,8 @@ class CustomAgent(BaseAgent):
         }
     """
 
+    audits_own_actions = True  # act() logs every path; execute() is BaseAgent's (#198)
+
     def __init__(self, config: dict[str, object]) -> None:
         agent_id = str(config["agent_id"])
         name = str(config.get("name", agent_id))
@@ -193,11 +196,27 @@ class CustomAgent(BaseAgent):
 
         # Internal state
         self.memory = AgentMemory(agent_id)
-        self._last_fired: dict[str, datetime] = {}  # rule_key -> last fire time
-        self._fire_counts: dict[str, int] = {}       # rule_key -> total fire count
-        self._false_positives: dict[str, int] = {}   # rule_key -> FP count
+        # Per tenant: one agent object serves them all, and a firing in one is nothing to another.
+        self._last_fired_by_tenant: dict[str, dict[str, datetime]] = {}
+        self._fire_counts_by_tenant: dict[str, dict[str, int]] = {}
+        self._false_positives_by_tenant: dict[str, dict[str, int]] = {}
 
         coordinator.register_handler(self.id, self.handle_message)
+
+    @property
+    def _last_fired(self) -> dict[str, datetime]:
+        """The current tenant's: rule_key -> last fire time."""
+        return self._last_fired_by_tenant.setdefault(self._get_tenant_id(), {})
+
+    @property
+    def _fire_counts(self) -> dict[str, int]:
+        """The current tenant's: rule_key -> total fire count."""
+        return self._fire_counts_by_tenant.setdefault(self._get_tenant_id(), {})
+
+    @property
+    def _false_positives(self) -> dict[str, int]:
+        """The current tenant's: rule_key -> FP count."""
+        return self._false_positives_by_tenant.setdefault(self._get_tenant_id(), {})
 
     # ----- config helpers ---------------------------------------------------
 
@@ -349,7 +368,10 @@ class CustomAgent(BaseAgent):
         for v in violations:
             rule_key = f"{v['rule_name']}::{v['service']}::{v['operation']}"
             cooldown = timedelta(minutes=int(v.get("cooldown_minutes", 5)))
-            last_fired = self._last_fired.get(rule_key)
+            # Under record-only a cooldown of its own: an alert only recorded didn't fire
+            # (it still waits out the cooldown of one that really did).
+            cooldown_key = self.cadence_key(rule_key)
+            last_fired = self.cadence_stamp(rule_key, self._last_fired)
 
             if last_fired is not None and (now - last_fired) < cooldown:
                 logger.debug(
@@ -393,11 +415,21 @@ class CustomAgent(BaseAgent):
             )
             actions.append(action)
 
-            # Record firing
-            self._last_fired[rule_key] = now
-            self._fire_counts[rule_key] = self._fire_counts.get(rule_key, 0) + 1
+            # Record firing (an alert only recorded under record-only doesn't count as one,
+            # and nothing in a dry run does)
+            if in_dry_run():
+                continue
+            self._last_fired[cooldown_key] = now
+            action.stamps.append(cooldown_key)
+            if not self.records_only_for_tenant:
+                self._fire_counts[rule_key] = self._fire_counts.get(rule_key, 0) + 1
 
         return actions
+
+    async def take_back_stamps(self, action: AgentAction) -> None:
+        """A rule's cooldown lives on the agent, not in its memory."""
+        for key in action.stamps:
+            self._last_fired.pop(key, None)
 
     # ------------------------------------------------------------------
     # act: route through PolicyEngine, execute, audit, notify
@@ -406,6 +438,9 @@ class CustomAgent(BaseAgent):
     async def act(self, action: AgentAction) -> AgentAction:
         """Execute action through the policy engine, audit, and notify."""
         decision = policy_engine.evaluate(action, self.config.policy)
+
+        if decision == PolicyDecision.RECORD_ONLY:
+            return await self.record_only(action)
 
         if decision == PolicyDecision.DENY:
             action.status = "denied"
@@ -459,22 +494,25 @@ class CustomAgent(BaseAgent):
             status="executed",
         )
 
-        await event_bus.publish(
-            "custom_agent_alert",
-            {
-                "agent_id": self.id,
-                "action_id": action.id,
-                "action_type": action.action_type,
-                "rule_name": action.params.get("rule_name", ""),
-                "service": action.params.get("service", ""),
-                "operation": action.params.get("operation", ""),
-                "severity": action.params.get("severity", "medium"),
-                "metric": action.params.get("metric", ""),
-                "value": action.params.get("value", 0),
-                "threshold": action.params.get("threshold", 0),
-            },
-            agent_id=self.id,
-        )
+        try:
+            await event_bus.publish(
+                "custom_agent_alert",
+                {
+                    "agent_id": self.id,
+                    "action_id": action.id,
+                    "action_type": action.action_type,
+                    "rule_name": action.params.get("rule_name", ""),
+                    "service": action.params.get("service", ""),
+                    "operation": action.params.get("operation", ""),
+                    "severity": action.params.get("severity", "medium"),
+                    "metric": action.params.get("metric", ""),
+                    "value": action.params.get("value", 0),
+                    "threshold": action.params.get("threshold", 0),
+                },
+                agent_id=self.id,
+            )
+        except Exception:
+            logger.warning("Agent %s: failed to publish alert event", self.id, exc_info=True)
 
         # Notify through configured channels
         await self._send_notifications(action)
@@ -482,7 +520,7 @@ class CustomAgent(BaseAgent):
         return action
 
     async def _send_notifications(self, action: AgentAction) -> None:
-        """Send notifications to all configured channels."""
+        """Send notifications to all configured channels, without waiting for a server a tenant named."""
         severity = str(action.params.get("severity", "medium")).upper()
         subject = (
             f"[{severity}] {self.name}: {action.params.get('rule_name', 'Alert')}"
@@ -491,7 +529,7 @@ class CustomAgent(BaseAgent):
 
         for channel in self._notification_channels:
             try:
-                await notification_service.send(
+                await notification_service.send_later(
                     channel_type=channel,
                     recipient="ops-team",
                     subject=subject,

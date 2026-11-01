@@ -96,6 +96,24 @@ def track_response_tokens(response) -> None:
 
 
 # ---------------------------------------------------------------------------
+# Last successful call (in memory, for the LLM status; reset on restart)
+# ---------------------------------------------------------------------------
+
+_last_success_at: datetime | None = None
+
+
+def note_llm_success(at: datetime | None = None) -> None:
+    """Record that a provider call just succeeded. No I/O."""
+    global _last_success_at
+    _last_success_at = at or datetime.now(timezone.utc)
+
+
+def last_llm_success_at() -> datetime | None:
+    """When a provider call last succeeded in this process, or None."""
+    return _last_success_at
+
+
+# ---------------------------------------------------------------------------
 # Optimization metrics tracking
 # ---------------------------------------------------------------------------
 
