@@ -9,6 +9,10 @@ Sources:
 
 from __future__ import annotations
 
+from typing import Any
+
+from agenttel_server.models.slo import DEFAULT_LATENCY_OBJECTIVE
+
 AVAILABILITY_BENCHMARKS: dict[str, dict] = {
     "critical": {
         "label": "Critical (Payment, Auth, Core Data)",
@@ -222,6 +226,23 @@ SERVICE_TIER_DEFAULTS: dict[str, dict] = {
 }
 
 
+# The windows an SLO can have (POST and PATCH /api/slos, composites).
+VALID_WINDOW_DAYS = (7, 28, 30, 90)
+# Below this a p99 over the target can overflow; no real latency target is this small.
+MIN_LATENCY_TARGET_MS = 0.001
+
+# What an SLO can be set to: definition.check_definition enforces these, and forms read them from
+# /benchmarks. Objectives are fractions. Latency stops at 99.9%, where a budget needs 5,000
+# requests a window to hold 5 slow ones. 90% is the Workbook's own example, though the fastest
+# alert row can't fire below 93.06%, which the burn table shows.
+SLO_RULES: dict[str, Any] = {
+    "window_days": list(VALID_WINDOW_DAYS),
+    "availability_target": {"min": 0.90, "max": 0.99999},
+    "latency_threshold_min_ms": MIN_LATENCY_TARGET_MS,
+    "latency_objective": {"min": 0.90, "max": 0.999, "default": DEFAULT_LATENCY_OBJECTIVE},
+}
+
+
 def get_all_benchmarks() -> dict:
     """Return all benchmark data for the frontend."""
     return {
@@ -232,4 +253,5 @@ def get_all_benchmarks() -> dict:
         "nines_table": NINES_TABLE,
         "frameworks": SLO_FRAMEWORKS,
         "tier_defaults": SERVICE_TIER_DEFAULTS,
+        "slo_rules": SLO_RULES,
     }

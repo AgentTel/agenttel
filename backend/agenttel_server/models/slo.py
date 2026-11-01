@@ -2,10 +2,15 @@
 
 from __future__ import annotations
 
+import math
 from datetime import datetime, timezone
 from enum import Enum
 
-from pydantic import AwareDatetime, BaseModel, ConfigDict, Field
+from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, computed_field
+
+# The share of its requests a latency SLO promises under its threshold, unless it says otherwise.
+DEFAULT_LATENCY_OBJECTIVE = 0.99
+UNREADABLE_STATEMENT = "Unreadable target"
 
 
 class SloType(str, Enum):
@@ -13,20 +18,123 @@ class SloType(str, Enum):
     LATENCY = "latency"
 
 
+def format_ms(value: float) -> str:
+    """A latency: whole ms from 10 ms, 0.1 ms from 1 ms, 0.01 ms below.
+
+    The same steps as ``latency_target_ms``, rounded to nearest rather than up,
+    so 658.63 reads "659 ms", 1.27 reads "1.3 ms" and 0.33 reads "0.33 ms". The
+    space matches the UI's ``formatMs``, so the agent's text and the screens agree.
+    """
+    ms = float(value)
+    if ms >= 10:
+        return f"{ms:.0f} ms"
+    if ms >= 1:
+        return f"{ms:.1f} ms"
+    if ms == 0:
+        return "0 ms"
+    if ms < 0.005:
+        return "<0.01 ms"
+    return f"{ms:.2f} ms"
+
+
+def format_pct(fraction: float) -> str:
+    """A fraction as a percentage with 2 decimals: 0.0012 reads "0.12%".
+
+    Tiny non-zero values read "<0.01%" rather than "0.00%", and a value just
+    under 1 keeps a third decimal (0.99999 reads "99.999%", not "100.00%").
+    """
+    pct = float(fraction) * 100
+    if 0 < pct < 0.005:
+        return "<0.01%"
+    text = f"{pct:.2f}"
+    if text == "100.00" and pct < 100:
+        text = f"{pct:.3f}"
+    return f"{text}%"
+
+
+def format_objective(fraction: float) -> str:
+    """An objective as people say it, with the digits it has: 0.99 reads "99%", 0.999 "99.9%"."""
+    return f"{float(fraction) * 100:.10g}%"
+
+
+def slo_objective(slo_type: SloType, target: float, latency_objective: float) -> float:
+    """The share of requests an SLO promises: availability's target, or latency's own objective."""
+    if slo_type == SloType.AVAILABILITY:
+        return target
+    if slo_type == SloType.LATENCY:
+        return latency_objective
+    raise ValueError(f"Unknown SLO type: {slo_type}")
+
+
+def slo_threshold_ms(slo_type: SloType, target: float) -> float | None:
+    """What a request has to beat, in ms: latency's target. Availability has none."""
+    if slo_type == SloType.AVAILABILITY:
+        return None
+    if slo_type == SloType.LATENCY:
+        return target
+    raise ValueError(f"Unknown SLO type: {slo_type}")
+
+
+def slo_statement(slo_type: SloType, target: float, objective: float) -> str:
+    """An SLO's promise in words: "99.9% availability" or "99% of requests under 300 ms".
+    A saved row can hold a target that isn't a number, which it doesn't repeat."""
+    readable = math.isfinite(target) and math.isfinite(objective)
+    if slo_type == SloType.AVAILABILITY:
+        return f"{format_objective(objective)} availability" if readable else UNREADABLE_STATEMENT
+    if slo_type == SloType.LATENCY:
+        return f"{format_objective(objective)} of requests under {format_ms(target)}" if readable else UNREADABLE_STATEMENT
+    raise ValueError(f"Unknown SLO type: {slo_type}")
+
+
+def slo_bad_noun(slo_type: SloType) -> str:
+    """What counts against an SLO's budget, for a sentence: "too few failed requests"."""
+    if slo_type == SloType.AVAILABILITY:
+        return "failed requests"
+    if slo_type == SloType.LATENCY:
+        return "slow requests"
+    raise ValueError(f"Unknown SLO type: {slo_type}")
+
+
 class SloDefinition(BaseModel):
-    """An SLO definition."""
+    """An SLO definition. ``objective``, ``threshold_ms``, ``statement`` and ``bad_noun`` follow
+    from the stored fields, so they stay right after an edit, and are ignored when read back
+    (``SloDefinition(**dump)``). To change a copy use ``definition.with_definition``:
+    ``model_copy`` ignores a computed field without saying so.
+    """
 
     id: str
     name: str
     service_name: str
     operation_name: str | None = None  # None = service-wide
     slo_type: SloType
-    target: float  # e.g. 0.999 for 99.9%
+    target: float  # a fraction for availability (0.999 for 99.9%), milliseconds for latency
     window_days: int = 30
+    # Latency SLOs only: the share of requests to be under the target.
+    latency_objective: float = DEFAULT_LATENCY_OBJECTIVE
     created_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     # DB-driven on every save_slo (via NOW() in the upsert). None until persisted.
     updated_at: datetime | None = None
     created_by: str = "manual"  # "manual" or agent id
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def objective(self) -> float:
+        return slo_objective(self.slo_type, self.target, self.latency_objective)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def threshold_ms(self) -> float | None:
+        return slo_threshold_ms(self.slo_type, self.target)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def statement(self) -> str:
+        return slo_statement(self.slo_type, self.target, self.objective)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def bad_noun(self) -> str:
+        return slo_bad_noun(self.slo_type)
 
 
 class BurnWindow(BaseModel):
@@ -158,6 +266,27 @@ class SloProposal(BaseModel):
     decided_at: datetime | None = None
     # The SLO its accept created (accept, accept-all); None otherwise.
     slo_id: str | None = None
+
+    # What its accept would promise, as SloDefinition has them: latency at the default objective.
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def objective(self) -> float:
+        return slo_objective(self.slo_type, self.proposed_target, DEFAULT_LATENCY_OBJECTIVE)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def threshold_ms(self) -> float | None:
+        return slo_threshold_ms(self.slo_type, self.proposed_target)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def statement(self) -> str:
+        return slo_statement(self.slo_type, self.proposed_target, self.objective)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def bad_noun(self) -> str:
+        return slo_bad_noun(self.slo_type)
 
 
 # decided_by on a proposal whose status the agent changed itself.
