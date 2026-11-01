@@ -1014,7 +1014,7 @@ async def test_an_explicit_sort_still_wins(client, memory_telemetry_store):
     assert [row["id"] for row in rows] == [b.id, a.id]
 
 
-@pytest.mark.parametrize("target", [0.85, 0.5, 0.999999])
+@pytest.mark.parametrize("target", [0.9, 0.95, 0.99999])
 async def test_post_and_patch_take_one_availability_range(client, memory_telemetry_store, target):
     created = await client.post("/api/slos", json={
         "name": "n", "service_name": SERVICE, "operation_name": OPERATION, "slo_type": "availability", "target": target,
@@ -1026,7 +1026,7 @@ async def test_post_and_patch_take_one_availability_range(client, memory_telemet
     assert resp.status_code == 200, resp.text
 
 
-@pytest.mark.parametrize("target", [1.0, 1.5, 99.9])
+@pytest.mark.parametrize("target", [0.85, 0.5, 0.999999, 1.0, 1.5, 99.9])
 async def test_post_and_patch_refuse_the_same_availability_targets(client, memory_telemetry_store, target):
     created = await client.post("/api/slos", json={
         "name": "n", "service_name": SERVICE, "operation_name": OPERATION, "slo_type": "availability", "target": target,

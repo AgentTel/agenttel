@@ -1,5 +1,6 @@
-"""An SLO's definition from the API and the database.
+"""An SLO's definition from the API, the agents' actions and the database.
 
+    POST, PATCH, accept, agent actions ──▶ check_definition ──▶ 422, or a refusal
     slos.latency_objective ──▶ SloDefinition ──▶ objective, threshold_ms, statement, bad_noun
 
 Nothing here takes an objective from a caller yet: nothing would measure it.
@@ -12,7 +13,10 @@ from datetime import datetime, timezone
 
 import pytest
 
+from agenttel_server.agents.slo.actions import adjust_slo_target, create_slo
+from agenttel_server.agents.slo.tools import CreateSloInput, _tool_create_slo
 from agenttel_server.data.storage import storage
+from agenttel_server.models.capabilities import ToolCallContext, ToolFailedError
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal, SloType
 from agenttel_server.platform.benchmarks import SLO_RULES
 from agenttel_server.platform.context import get_tenant_id
@@ -28,6 +32,10 @@ each_kind = pytest.mark.parametrize(("slo_type", "target", "fields"), [
     ("availability", 0.999, AVAILABILITY_FIELDS),
     ("latency", 300.0, LATENCY_FIELDS),
 ])
+
+
+def _ctx() -> ToolCallContext:
+    return ToolCallContext(tenant_id="ignored", caller_agent_id="slo-agent")
 
 
 def _body(**fields: object) -> dict[str, object]:
@@ -136,6 +144,171 @@ async def test_post_and_patch_take_no_objective(client, memory_telemetry_store):
     patch = {"target": 300.0, "reason": "try an objective", "objective": 0.95, "latency_objective": 0.95}
     assert (await client.patch(f"/api/slos/{slo_id}", json=patch)).status_code == 200
     assert (await storage.get_slo(slo_id)).latency_objective == 0.99
+
+
+# --- The ranges -------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("slo_type", "target"), [
+    ("availability", 0.8999), ("availability", 0.5), ("availability", 0.999999), ("availability", 1.0),
+    ("latency", 0.0005),
+])
+async def test_every_route_refuses_the_same_targets(client, memory_telemetry_store, slo_type, target):
+    assert (await client.post("/api/slos", json=_body(slo_type=slo_type, target=target))).status_code == 422
+
+    good = 0.999 if slo_type == "availability" else 300.0
+    created = (await client.post("/api/slos", json=_body(slo_type=slo_type, target=good))).json()["data"]
+    patched = await client.patch(f"/api/slos/{created['id']}", json={"target": target, "reason": "out of range"})
+    assert patched.status_code == 422
+    assert isinstance(patched.json()["detail"], str) and patched.json()["detail"]
+    assert (await storage.get_slo(created["id"])).target == good
+
+    proposal = await _proposal(slo_type, good)
+    url = f"/api/slos/proposals/{proposal.id}"
+    assert (await client.patch(url, json={"proposed_target": target})).status_code == 422
+    assert (await client.post(f"{url}/accept", json={"target": target})).status_code == 422
+
+
+async def test_an_agents_proposal_out_of_range_cant_be_accepted(client, memory_telemetry_store):
+    proposal = await _proposal("availability", 0.85)
+    resp = await client.post(f"/api/slos/proposals/{proposal.id}/accept")
+    assert resp.status_code == 422
+    assert await storage.list_slos() == []
+
+
+@pytest.mark.parametrize("window_days", [14, 365])
+async def test_the_windows_are_the_rules(client, memory_telemetry_store, window_days):
+    resp = await client.post("/api/slos", json=_body(slo_type="availability", target=0.999, window_days=window_days))
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == "window_days must be one of: 7, 28, 30, 90"
+
+
+async def test_a_saved_row_outside_the_range_stays_readable_and_can_be_repaired(client, memory_telemetry_store):
+    slo = _slo(SloType.AVAILABILITY, 0.85, operation_name=OPERATION)
+    await storage.save_slo(slo)
+
+    assert (await client.get("/api/slos")).json()["data"][0]["statement"] == "85% availability"
+    resp = await client.patch(f"/api/slos/{slo.id}", json={"target": 0.95, "reason": "back in range"})
+    assert resp.status_code == 200, resp.text
+    assert (await storage.get_slo(slo.id)).target == 0.95
+
+
+# --- Service-wide latency ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("operation", [{}, {"operation_name": None}, {"operation_name": ""}, {"operation_name": "   "}])
+async def test_a_new_service_wide_latency_slo_is_a_422(client, memory_telemetry_store, operation):
+    body = {"name": "n", "service_name": SERVICE, "slo_type": "latency", "target": 300.0, **operation}
+
+    resp = await client.post("/api/slos", json=body)
+
+    assert resp.status_code == 422
+    assert "operation" in resp.json()["detail"]
+    assert await storage.list_slos() == []
+
+
+async def test_a_new_service_wide_availability_slo_is_still_taken(client, memory_telemetry_store):
+    resp = await client.post("/api/slos", json={
+        "name": "n", "service_name": SERVICE, "slo_type": "availability", "target": 0.999,
+    })
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["operation_name"] is None
+
+
+async def test_a_saved_service_wide_latency_slo_stays_editable(client, memory_telemetry_store):
+    slo = _slo()
+    await storage.save_slo(slo)
+
+    resp = await client.patch(f"/api/slos/{slo.id}", json={"target": 450.0, "reason": "more room"})
+
+    assert resp.status_code == 200, resp.text
+    assert (await storage.get_slo(slo.id)).target == 450.0
+
+
+# --- The SLO agent's actions ------------------------------------------------------------------------
+
+
+async def test_the_action_creates_a_latency_slo_on_its_operation():
+    out = await create_slo({"slo_type": "latency", "target": 300.0, "operation_name": OPERATION}, _ctx(), SERVICE)
+    assert out["success"], out
+    slo = await storage.get_slo(out["slo_id"])
+    assert (slo.operation_name, slo.objective) == (OPERATION, 0.99)
+
+
+@pytest.mark.parametrize("params", [
+    {"slo_type": "latency", "target": 300.0},
+    {"slo_type": "latency", "target": 300.0, "operation_name": ""},
+    {"slo_type": "latency", "target": 0.0, "operation_name": OPERATION},
+    {"slo_type": "availability", "target": 0.5},
+    {"slo_type": "availability", "target": 99.9},
+])
+async def test_the_action_refuses_what_post_refuses(params):
+    out = await create_slo(params, _ctx(), SERVICE)
+
+    assert out["success"] is False
+    assert out["message"] != "Couldn't create the SLO"  # it says what's wrong
+    assert await storage.list_slos() == []
+
+
+@pytest.mark.parametrize(("slo_type", "target", "bad"), [
+    (SloType.AVAILABILITY, 0.999, 0.5),
+    (SloType.AVAILABILITY, 0.999, 99.9),
+    (SloType.LATENCY, 300.0, 0.0),
+    (SloType.LATENCY, 300.0, float("nan")),
+])
+async def test_the_action_refuses_a_target_out_of_range(slo_type, target, bad):
+    slo = _slo(slo_type, target, operation_name=OPERATION)
+    await storage.save_slo(slo)
+
+    out = await adjust_slo_target({"slo_id": slo.id, "new_target": bad}, _ctx(), SERVICE)
+
+    assert out["success"] is False
+    assert (await storage.get_slo(slo.id)).target == target
+
+
+async def test_the_action_adjusts_a_saved_service_wide_latency_slo():
+    slo = _slo()
+    await storage.save_slo(slo)
+    assert (await adjust_slo_target({"slo_id": slo.id, "new_target": 450.0}, _ctx(), SERVICE))["success"]
+
+
+@pytest.fixture
+def asked(monkeypatch):
+    """What the tool asked approval for: the gate is not run."""
+    calls: list[dict] = []
+
+    async def execute_or_propose(**kwargs):
+        calls.append(kwargs)
+        return {"executed": False, "action_id": "a"}
+
+    monkeypatch.setattr("agenttel_server.platform.actions.execute_or_propose", execute_or_propose)
+    return calls
+
+
+@pytest.mark.parametrize(("fields", "says"), [
+    ({"slo_type": "latency", "target": 300.0}, "operation"),
+    ({"slo_type": "latency", "target": 0.0, "operation": OPERATION}, "milliseconds"),
+    ({"slo_type": "availability", "target": 0.5}, "0.9"),
+    ({"slo_type": "throughput", "target": 0.99}, "throughput"),
+])
+async def test_the_tool_refuses_before_asking_anyone_to_approve(asked, fields, says):
+    with pytest.raises(ToolFailedError, match=says):  # its sentence reaches the caller
+        await _tool_create_slo(CreateSloInput(service=SERVICE, **fields), _ctx())
+
+    assert asked == []
+
+
+async def test_the_tool_passes_the_operation_on(asked):
+    await _tool_create_slo(CreateSloInput(service=SERVICE, slo_type="latency", target=300.0, operation=OPERATION), _ctx())
+
+    assert asked[0]["params"]["operation_name"] == OPERATION
+    assert OPERATION in asked[0]["description"]
+
+
+async def test_the_tool_still_asks_for_a_service_wide_availability_slo(asked):
+    await _tool_create_slo(CreateSloInput(service=SERVICE, slo_type="availability", target=0.999), _ctx())
+
+    assert asked[0]["params"]["operation_name"] is None
 
 
 # --- The column, on real Postgres -------------------------------------------------------------------
