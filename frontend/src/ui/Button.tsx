@@ -52,18 +52,21 @@ export interface ButtonProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   write?: boolean | WriteLevel
   /** Leaves the look to `className`, for a screen with its own buttons that needs `write`. */
   bare?: boolean
+  /** A refusal the page worked out itself: it stays clickable and explains, as `write` does. */
+  refuse?: ReadOnlyReason
 }
 
-export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button({ write, ...props }, ref) {
+export const Button = forwardRef<HTMLButtonElement, ButtonProps>(function Button({ write, refuse, ...props }, ref) {
   const access = useWriteAccess()
   const verdict = write ? access.check(write === true ? 'operator' : write) : null
-  if (verdict && !verdict.allowed) {
-    return <ReadOnlyButton ref={ref} reason={verdict.reason} quickstartUrl={access.quickstartUrl} {...props} />
+  const reason = refuse ?? (verdict && !verdict.allowed ? verdict.reason : null)
+  if (reason) {
+    return <ReadOnlyButton ref={ref} reason={reason} quickstartUrl={access.quickstartUrl} {...props} />
   }
   return <PlainButton ref={ref} {...props} />
 })
 
-const PlainButton = forwardRef<HTMLButtonElement, Omit<ButtonProps, 'write'>>(function PlainButton(
+const PlainButton = forwardRef<HTMLButtonElement, Omit<ButtonProps, 'write' | 'refuse'>>(function PlainButton(
   { variant = 'secondary', size = 'md', bare, icon, type = 'button', className, children, ...rest },
   ref,
 ) {
@@ -78,7 +81,7 @@ const PlainButton = forwardRef<HTMLButtonElement, Omit<ButtonProps, 'write'>>(fu
 /** How long the explanation stays: long enough to read it and reach the link. */
 const NOTE_MS = 6000
 
-interface ReadOnlyButtonProps extends Omit<ButtonProps, 'write'> {
+interface ReadOnlyButtonProps extends Omit<ButtonProps, 'write' | 'refuse'> {
   reason: ReadOnlyReason
   quickstartUrl: string
 }

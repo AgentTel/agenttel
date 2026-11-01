@@ -16,9 +16,13 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.slo import ProposalRisk, SloProposal, SloType
 from agenttel_server.platform.notifications import inbox_severity
+from agenttel_server.platform.slo.windows import burn_or_none, burn_words
 from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
+
+# How many of the SLOs in one alert its notification names.
+ALERT_NAMES_LISTED = 10
 
 
 def _format_target(action: AgentAction, key: str) -> str:
@@ -52,6 +56,26 @@ async def _remember(memory: AgentMemory, key: str, item: dict[str, object], max_
         await memory.append_to_list(key, item, max_items=max_items)
     except Exception:
         logger.warning("Failed to add to %s in the SLO agent's memory", key, exc_info=True)
+
+
+async def _remember_active_alerts(memory: AgentMemory, alerts: list[dict[str, object]], max_items: int) -> None:
+    """Keep alerts in ``active_alerts``, the newest of each (SLO, severity): one firing for hours
+    is one entry and pushes out no other SLO's. Like ``_remember``, a list that can't be written
+    doesn't change how the action ended."""
+
+    def key(alert: dict[str, object]) -> tuple[object, object]:
+        return alert.get("slo_id"), alert.get("severity")
+
+    fired = {key(alert) for alert in alerts}
+    try:
+        current = memory.get("active_alerts", []) or []
+        kept = [
+            alert for alert in (current if isinstance(current, list) else [])
+            if not isinstance(alert, dict) or key(alert) not in fired
+        ]
+        await memory.set("active_alerts", [*kept, *alerts][-max_items:])
+    except Exception:
+        logger.warning("Failed to add to active_alerts in the SLO agent's memory", exc_info=True)
 
 
 async def execute_slo_proposal(
@@ -146,6 +170,10 @@ async def execute_proposal_rechecks(
     return action
 
 
+def _burn_clause(burn_rate: float | None) -> str:
+    return burn_words(None) if burn_rate is None else f"{burn_rate:.1f}x burn rate"
+
+
 async def execute_burn_rate_alert(
     agent_id: str,
     memory: AgentMemory,
@@ -153,12 +181,17 @@ async def execute_burn_rate_alert(
 ) -> AgentAction:
     """Record a burn rate alert with severity-based notification channels."""
     severity = str(action.params.get("severity", "medium"))
+    # The last hour's burn; None without requests in it, though a longer window can still fire.
+    burn_rate = burn_or_none(action.params.get("burn_rate"))
+    # One action per service a run: the worst SLO's params, and every SLO that fired in "slos".
+    entries = action.params.get("slos") or [action.params]
+    others = f" and {len(entries) - 1} more on {action.params.get('service', '')}" if len(entries) > 1 else ""
     action.status = "executed"
     action.executed_at = datetime.now(timezone.utc)
     action.result = (
         f"Burn rate alert [{severity.upper()}] fired for SLO "
-        f"{action.params.get('slo_name', 'unknown')}: "
-        f"{float(action.params.get('burn_rate', 0)):.1f}x burn rate, "
+        f"{action.params.get('slo_name', 'unknown')}{others}: "
+        f"{_burn_clause(burn_rate)}, "
         f"{float(action.params.get('budget_remaining', 0)) * 100:.1f}% "
         f"budget remaining"
     )
@@ -169,62 +202,77 @@ async def execute_burn_rate_alert(
         input_data=action.params,
         status="executed",
     )
-    await _announce(
-        agent_id,
-        "budget_alert",
-        {
-            "slo_id": action.params.get("slo_id", ""),
-            "slo_name": action.params.get("slo_name", ""),
-            "service": action.params.get("service", ""),
-            "operation": action.params.get("operation", ""),
-            "burn_rate": action.params.get("burn_rate", 0),
-            "budget_remaining": action.params.get("budget_remaining", 0),
-            "severity": severity,
-            "alert_window": action.params.get("alert_window", {}),
-        },
-    )
+    for entry in entries:
+        await _announce(
+            agent_id,
+            "budget_alert",
+            {
+                "slo_id": entry.get("slo_id", ""),
+                "slo_name": entry.get("slo_name", ""),
+                "service": entry.get("service", ""),
+                "operation": entry.get("operation", ""),
+                "burn_rate": entry.get("burn_rate", 0),
+                "budget_remaining": entry.get("budget_remaining", 0),
+                "severity": entry.get("severity", severity),
+                "alert_window": entry.get("alert_window", {}),
+            },
+        )
 
     # Severity-based notification channel
     channel = "slack" if severity in ("critical", "high") else "in_app"
     slo_name = action.params.get("slo_name", "unknown")
-    burn_rate = action.params.get("burn_rate", 0)
     budget_remaining = float(action.params.get("budget_remaining", 0)) * 100
+    subject_name = f"{len(entries)} SLOs on {action.params.get('service', '')}" if len(entries) > 1 else slo_name
+    also = ""
+    if len(entries) > 1:
+        names = [str(entry.get("slo_name", "unknown")) for entry in entries[1:ALERT_NAMES_LISTED]]
+        rest = len(entries) - ALERT_NAMES_LISTED
+        also = f" Also burning: {', '.join(names)}" + (f" and {rest} more." if rest > 0 else ".")
+
+    async def try_again() -> None:
+        """A page that didn't get out holds nothing back: its stamps also stop the rows below it (see
+        ``_alert_held_back``), so a lost first page would otherwise silence the rest of the outage."""
+        for key in action.stamps:
+            await memory.set(key, None)
+
     try:
         await notification_service.send_later(
             channel_type=channel,
             recipient="ops-team",
-            subject=f"SLO Budget Alert [{severity.upper()}]: {slo_name}",
+            subject=f"SLO Budget Alert [{severity.upper()}]: {subject_name}",
             body=(
-                f"SLO '{slo_name}' burn rate is {burn_rate}x. "
+                f"SLO '{slo_name}': {_burn_clause(burn_rate)}. "
                 f"Budget remaining: {budget_remaining:.1f}%. "
                 f"Service: {action.params.get('service', '')}, "
-                f"operation: {action.params.get('operation', '')}."
+                f"operation: {action.params.get('operation', '')}.{also}"
             ),
             event_type="slo_alert",
             severity=inbox_severity(severity),
             link=_slo_link(action),
+            on_not_sent=try_again,
         )
     except Exception:
         logger.warning("Failed to send burn rate alert notification for %s", slo_name)
+        await try_again()
 
-    # Store in active_alerts memory
-    await _remember(
+    # Store in active_alerts memory: observe() takes each out when its row stops firing.
+    await _remember_active_alerts(
         memory,
-        "active_alerts",
-        {
-            "slo_id": action.params.get("slo_id", ""),
-            "slo_name": action.params.get("slo_name", ""),
-            "service": action.params.get("service", ""),
-            "operation": action.params.get("operation", ""),
-            "severity": severity,
-            "burn_rate": action.params.get("burn_rate", 0),
-            "budget_remaining": action.params.get("budget_remaining", 0),
-            "alert_window": action.params.get("alert_window", {}),
-            "projected_exhaustion_hours": action.params.get(
-                "projected_exhaustion_hours", 0
-            ),
-            "fired_at": datetime.now(timezone.utc).isoformat(),
-        },
+        [
+            {
+                "slo_id": entry.get("slo_id", ""),
+                "slo_name": entry.get("slo_name", ""),
+                "service": entry.get("service", ""),
+                "operation": entry.get("operation", ""),
+                "severity": entry.get("severity", severity),
+                "burn_rate": entry.get("burn_rate", 0),
+                "budget_remaining": entry.get("budget_remaining", 0),
+                "alert_window": entry.get("alert_window", {}),
+                "projected_exhaustion_hours": entry.get("projected_exhaustion_hours", 0),
+                "fired_at": datetime.now(timezone.utc).isoformat(),
+            }
+            for entry in entries
+        ],
         max_items=50,
     )
 

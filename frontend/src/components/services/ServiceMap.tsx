@@ -23,6 +23,7 @@ const RING: Record<string, { stroke: string; width: number; dash?: string; text:
   at_risk: { stroke: 'var(--warn)', width: 3, text: 'var(--warn-text)' },
   breached: { stroke: 'var(--bad)', width: 3, text: 'var(--bad-text)' },
   warming_up: { stroke: 'var(--wu)', width: 3, text: 'var(--wu-text)' },
+  stale: { stroke: 'var(--nodata)', width: 2.5, dash: '4 3', text: 'var(--text-3)' },
   no_data: { stroke: 'var(--nodata)', width: 2.5, dash: '4 3', text: 'var(--text-3)' },
 }
 const NEUTRAL = { stroke: 'var(--line-strong)', width: 2, text: 'var(--text-3)' }

@@ -1,4 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
+import { sendToSignIn } from '../api/client'
 
 const BASE_URL = '/api/llm/usage'
 
@@ -16,10 +17,7 @@ async function fetchLlm<T>(path: string): Promise<T> {
   const res = await fetch(`${BASE_URL}${path}`, { headers })
   if (!res.ok) {
     if (res.status === 401) {
-      localStorage.removeItem('agenttel_token')
-      if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
-        window.location.href = '/login'
-      }
+      sendToSignIn()
     }
     const errorBody = await res.json().catch(() => ({}))
     throw new Error(errorBody.detail || `API error: ${res.status}`)
@@ -88,18 +86,23 @@ export interface LlmUsageRecord {
 
 // --- Hooks ---
 
-export function useLlmUsageSummary() {
+/** `since` (ISO): count from then, not all time. */
+function sinceQuery(since?: string): string {
+  return since ? `?since=${encodeURIComponent(since)}` : ''
+}
+
+export function useLlmUsageSummary(since?: string) {
   return useQuery({
-    queryKey: ['llmUsage', 'summary'],
-    queryFn: () => fetchLlm<LlmUsageSummary>('/summary'),
+    queryKey: ['llmUsage', 'summary', since],
+    queryFn: () => fetchLlm<LlmUsageSummary>(`/summary${sinceQuery(since)}`),
     refetchInterval: 30000,
   })
 }
 
-export function useLlmUsageByAgent() {
+export function useLlmUsageByAgent(since?: string) {
   return useQuery({
-    queryKey: ['llmUsage', 'byAgent'],
-    queryFn: () => fetchLlm<LlmUsageByAgent[]>('/by-agent'),
+    queryKey: ['llmUsage', 'byAgent', since],
+    queryFn: () => fetchLlm<LlmUsageByAgent[]>(`/by-agent${sinceQuery(since)}`),
     refetchInterval: 30000,
   })
 }

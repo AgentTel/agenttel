@@ -69,7 +69,7 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
         window_days: windowDays,
       })
       for (const key of ['slos', 'slos-paginated']) queryClient.invalidateQueries({ queryKey: [key] })
-      toastDone(`Created the SLO for ${operation}`, { detail: 'Its budget warms up for 24 hours before it can alert.' })
+      toastDone(`Created the SLO for ${operation}`, { detail: 'Burn alerts can fire once their windows fill. Budget warnings start after 24 hours of history.' })
       onClose()
       navigate(`/slos/${slo.id}`)
     } catch (err) {

@@ -11,12 +11,40 @@ interface ApiResponse<T> {
   meta?: Record<string, unknown>
 }
 
-async function fetchWithRetry(url: string, options?: RequestInit, retries = 2): Promise<Response> {
+/** Waits for the server to finish, and never sends twice: each try reaches a provider or a person. */
+export interface LongRequest extends RequestInit {
+  /** How long to wait. The default is 15 s, for an ordinary read or write. */
+  timeoutMs?: number
+  /** How many times to try again after a 5xx or a network failure. A GET tries twice more, a write not at all. */
+  retries?: number
+}
+
+const LONG_REQUEST = { retries: 0 }
+/** Saving or testing an LLM waits on the provider's own answer. */
+const LLM_WAIT_MS = 180_000
+/** One channel test: an email try is held to 175 s, whatever the server sends. */
+const CHANNEL_TEST_WAIT_MS = 200_000
+/** A digest sends inside the call: nginx waits 660 s on this route, and so do we. */
+const DIGEST_WAIT_MS = 660_000
+
+/**
+ * Only a read is tried again by default: a write that ran and then got a 502 would run
+ * twice, or read as a failure when the second try is refused.
+ */
+function defaultRetries(options: LongRequest): number {
+  return (options.method ?? 'GET').toUpperCase() === 'GET' ? 2 : 0
+}
+
+/** For a request that gave up, or a proxy that did and answered with no sentence of its own. */
+const NO_ANSWER = 'The server didn’t answer in time. It may still be working on this.'
+
+async function fetchWithRetry(url: string, options: LongRequest = {}, retries = options.retries ?? defaultRetries(options)): Promise<Response> {
+  const { timeoutMs = 15000, retries: _retries, ...init } = options
   const controller = new AbortController()
-  const timeout = setTimeout(() => controller.abort(), 15000) // 15s timeout
+  const timeout = setTimeout(() => controller.abort(), timeoutMs)
 
   try {
-    const response = await fetch(url, { ...options, signal: controller.signal })
+    const response = await fetch(url, { ...init, signal: controller.signal })
     clearTimeout(timeout)
 
     if (response.status >= 500 && retries > 0) {
@@ -27,11 +55,22 @@ async function fetchWithRetry(url: string, options?: RequestInit, retries = 2): 
     return response
   } catch (error) {
     clearTimeout(timeout)
-    if (retries > 0 && error instanceof Error && error.name !== 'AbortError') {
+    if ((error as { name?: string })?.name === 'AbortError') {
+      throw new Error(NO_ANSWER)
+    }
+    if (retries > 0 && error instanceof Error) {
       await new Promise(r => setTimeout(r, 1000 * (3 - retries)))
       return fetchWithRetry(url, options, retries - 1)
     }
     throw error
+  }
+}
+
+/** The login is over (a 401, or the live socket's 4001): drop the token and go to sign in. */
+export function sendToSignIn(): void {
+  localStorage.removeItem('agenttel_token')
+  if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
+    window.location.href = '/login'
   }
 }
 
@@ -71,6 +110,17 @@ export class FieldError extends Error {
   }
 }
 
+/** Any other failed response, with its status: a 504 from the proxy isn't a refusal. */
+export class ResponseError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message)
+    this.name = 'ResponseError'
+  }
+}
+
 /**
  * The error for a failed response: an AccessError for a refused write, a FieldError
  * for a refused value, else the server's sentence.
@@ -85,22 +135,27 @@ async function responseError(response: Response): Promise<Error> {
     const field = typeof body.error.field === 'string' ? body.error.field : null
     return new FieldError(code, field, body.error.message || body.detail || 'That value isn’t valid')
   }
-  return new Error(body.detail || `API error: ${response.status}`)
+  const gaveUp = response.status === 502 || response.status === 504
+  return new ResponseError(response.status, sentenceFrom(body) || (gaveUp ? NO_ANSWER : `API error: ${response.status}`))
 }
 
-export async function request<T>(path: string, options?: RequestInit): Promise<T> {
+/** The server's words: `detail`, a validation error's first message, or `error.message`. */
+function sentenceFrom(body: { detail?: unknown; error?: { message?: unknown } }): string | undefined {
+  if (typeof body?.detail === 'string' && body.detail) return body.detail
+  const first = Array.isArray(body?.detail) ? (body.detail[0] as { msg?: unknown } | undefined)?.msg : undefined
+  if (typeof first === 'string') return first
+  return typeof body?.error?.message === 'string' ? body.error.message : undefined
+}
+
+export async function request<T>(path: string, options?: LongRequest): Promise<T> {
   const response = await fetchWithRetry(`${BASE_URL}${path}`, {
     headers: getAuthHeaders(),
     ...options,
   })
 
   if (!response.ok) {
-    // On 401, clear token and redirect to login
     if (response.status === 401) {
-      localStorage.removeItem('agenttel_token')
-      if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
-        window.location.href = '/login'
-      }
+      sendToSignIn()
     }
     throw await responseError(response)
   }
@@ -110,6 +165,21 @@ export async function request<T>(path: string, options?: RequestInit): Promise<T
     throw new Error(envelope.error)
   }
   return envelope.data
+}
+
+/** For the few routes that answer with the object itself, not in the envelope. */
+async function requestPlain<T>(path: string): Promise<T> {
+  const response = await fetchWithRetry(`${BASE_URL}${path}`, { headers: getAuthHeaders() })
+  if (!response.ok) {
+    if (response.status === 401) {
+      localStorage.removeItem('agenttel_token')
+      if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
+        window.location.href = '/login'
+      }
+    }
+    throw await responseError(response)
+  }
+  return (await response.json()) as T
 }
 
 /**
@@ -127,10 +197,7 @@ async function requestPaginated<T>(
   })
   if (!response.ok) {
     if (response.status === 401) {
-      localStorage.removeItem('agenttel_token')
-      if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
-        window.location.href = '/login'
-      }
+      sendToSignIn()
     }
     throw await responseError(response)
   }
@@ -161,10 +228,7 @@ async function requestWithMeta<T, M>(path: string, options?: RequestInit): Promi
   })
   if (!response.ok) {
     if (response.status === 401) {
-      localStorage.removeItem('agenttel_token')
-      if (window.location.pathname !== '/login' && window.location.pathname !== '/signup') {
-        window.location.href = '/login'
-      }
+      sendToSignIn()
     }
     const errorBody = await response.json().catch(() => ({}))
     throw new Error(errorBody.detail || `API error: ${response.status}`)
@@ -322,7 +386,7 @@ export const api = {
       ...init,
     }),
   acceptAllProposals: () =>
-    request<{ created: number; skipped_duplicates: number }>('/slos/proposals/accept-all', { method: 'POST' }),
+    request<{ created: number; skipped_duplicates: number; skipped_invalid: number }>('/slos/proposals/accept-all', { method: 'POST' }),
   rejectProposal: (proposalId: string, reason?: string) =>
     request<{ status: string; proposal_id: string }>(`/slos/proposals/${proposalId}/reject`, {
       method: 'POST',
@@ -385,7 +449,11 @@ export const api = {
   listNotifications: () => request<NotificationRecord[]>('/notifications'),
 
   // Notification Channels
+  /** Who is signed in. With sign-in off, the server's default admin. */
+  getMe: () => requestPlain<AuthMe>('/auth/me'),
   listChannels: () => request<NotificationChannel[]>('/notifications/channels'),
+  /** email_available: the server's own mail can be used here. False doesn't stop a channel with its own smtp_host. */
+  getNotificationCapabilities: () => request<{ email_available: boolean }>('/notifications/capabilities'),
   /** `config` values are JSON: text, numbers, flags, lists, and a headers map of names to values. */
   createChannel: (body: { channel_type: string; enabled: boolean; config: Record<string, unknown> }) =>
     request<NotificationChannel>('/notifications/channels', { method: 'POST', body: JSON.stringify(body) }),
@@ -411,7 +479,7 @@ export const api = {
   // Settings
   getLLMConfig: () => request<LLMConfig>('/settings/llm'),
   updateLLMConfig: (config: LLMConfigUpdate) =>
-    request<LLMConfig>('/settings/llm', { method: 'PUT', body: JSON.stringify(config) }),
+    request<LLMConfig>('/settings/llm', { method: 'PUT', body: JSON.stringify(config), ...LONG_REQUEST, timeoutMs: LLM_WAIT_MS }),
 
   // Team (admins) and your own password
   listTeam: () => request<TeamUser[]>('/team/users'),
@@ -506,7 +574,8 @@ export const api = {
     request<BusinessValueSettings>('/settings/business-value', { method: 'POST', body: JSON.stringify(config) }),
   getServiceReadiness: (name: string) =>
     request<ServiceReadiness>(`/services/${encodeURIComponent(name)}/readiness`),
-  sendDigest: () => request<{ status: string }>('/digest/send', { method: 'POST' }),
+  sendDigest: (recipients: string[]) =>
+    request<DigestSendResult>('/digest/send', { method: 'POST', body: JSON.stringify({ recipients }), ...LONG_REQUEST, timeoutMs: DIGEST_WAIT_MS }),
   previewDigest: () => request<DigestPreview>('/digest/preview'),
 
   // ─── Deploys (#219): posted by pipelines or noticed at ingest ───
@@ -533,7 +602,7 @@ export const api = {
   markAllNotificationsRead: () =>
     request<{ status: string }>('/notifications/mark-all-read', { method: 'POST' }),
   testNotificationChannel: (channelId: string) =>
-    request<ChannelTestResult>(`/notifications/channels/${channelId}/test`, { method: 'POST' }),
+    request<ChannelTestResult>(`/notifications/channels/${channelId}/test`, { method: 'POST', ...LONG_REQUEST, timeoutMs: CHANNEL_TEST_WAIT_MS }),
 
   // ─── v2: Settings (Layer 2) ───
   /** GET /api/health/detail. Diagnostics, served without the {data, error} envelope. */
@@ -542,7 +611,7 @@ export const api = {
     if (!response.ok) throw new Error(`API error: ${response.status}`)
     return (await response.json()) as HealthDetail
   },
-  testLlmConnection: () => request<LlmTestResult>('/settings/llm/test', { method: 'POST' }),
+  testLlmConnection: () => request<LlmTestResult>('/settings/llm/test', { method: 'POST', ...LONG_REQUEST, timeoutMs: LLM_WAIT_MS }),
   getPreferences: () => request<UserPreferences>('/settings/preferences'),
   updatePreferences: (prefs: Partial<UserPreferences>) =>
     request<UserPreferences>('/settings/preferences', { method: 'PATCH', body: JSON.stringify(prefs) }),
@@ -565,6 +634,14 @@ export const api = {
   // ─── v2: SLO Agent V2 APIs ───
   getSloStatusHistory: (sloId: string, period = '30d') =>
     request<StatusHistoryResponse>(`/slos/${sloId}/status-history?period=${period}`),
+  /** The status history over a range rather than a period. */
+  getSloStatusHistoryInRange: (sloId: string, range?: TimeRangeParams) =>
+    request<StatusHistoryResponse>(`/slos/${sloId}/status-history${rangeQuery(range)}`),
+  /** Requests, errors, SLI, burn rate and p99 per bucket over a range. */
+  getSloSeries: (sloId: string, range?: TimeRangeParams) =>
+    request<SloSeries>(`/slos/${sloId}/series${rangeQuery(range)}`),
+  /** The budget over the SLO's window; the last point is as of now. */
+  getSloBudgetHistory: (sloId: string) => request<SloBudgetHistory>(`/slos/${sloId}/budget-history`),
   getSloCorrectionWindows: (sloId: string) =>
     request<CorrectionWindowInfo[]>(`/slos/${sloId}/correction-windows`),
   createCorrectionWindow: (sloId: string, body: CorrectionWindowCreateBody) =>
@@ -612,16 +689,6 @@ export const api = {
     request<{ deleted: string }>(`/notification-channels/${id}`, { method: 'DELETE' }),
   testNotificationChannelV2: (id: string) =>
     request<NotificationChannelTestResult>(`/notification-channels/${id}/test`, { method: 'POST' }),
-
-  // ─── v2: Notification Routing ───
-  listNotificationRoutingRules: () =>
-    request<NotificationRoutingRule[]>('/notification-routing'),
-  createNotificationRoutingRule: (body: CreateNotificationRoutingBody) =>
-    request<NotificationRoutingRule>('/notification-routing', { method: 'POST', body: JSON.stringify(body) }),
-  updateNotificationRoutingRule: (id: string, body: Partial<CreateNotificationRoutingBody>) =>
-    request<NotificationRoutingRule>(`/notification-routing/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
-  deleteNotificationRoutingRule: (id: string) =>
-    request<{ deleted: string }>(`/notification-routing/${id}`, { method: 'DELETE' }),
 
   // ─── v2: Notification History ───
   listNotificationHistory: (params?: { channel_type?: string; status?: string; limit?: number }) => {
@@ -754,11 +821,11 @@ export interface AgentAction {
   tenant_id: string | null
 }
 
-/** A service's status: the worst of its SLOs' (breached > at_risk > healthy > warming_up > no_data), or no_slo. */
-export type ServiceStatus = 'breached' | 'at_risk' | 'healthy' | 'warming_up' | 'no_data' | 'no_slo'
+/** A service's status: the worst of its SLOs' (breached > at_risk > stale > healthy > warming_up > no_data), or no_slo. */
+export type ServiceStatus = 'breached' | 'at_risk' | 'stale' | 'healthy' | 'warming_up' | 'no_data' | 'no_slo'
 
 /** An SLO's status, as counted in ServiceInfo.slo_counts. */
-export type SloStatus = 'breached' | 'at_risk' | 'healthy' | 'warming_up' | 'no_data'
+export type SloStatus = 'breached' | 'at_risk' | 'stale' | 'healthy' | 'warming_up' | 'no_data'
 
 /** The app-wide range as useTimeRange() gives it: the params, not resolved instants. */
 export type TimeRangeParams = Pick<SummaryRange, 'from' | 'to'>
@@ -883,6 +950,8 @@ export interface SloInfo {
   budget_warming_up?: boolean
   /** When warming up ends: zones, warnings and freezes start then. */
   budget_warming_up_until?: string | null
+  /** Set while the last measurement failed, from when: the figures are as of budget_computed_at. */
+  budget_stale_since?: string | null
   /** One status for every screen, served by the API. */
   budget_status?: SloStatusCode
   budget_status_reason?: SloStatusReason | null
@@ -894,10 +963,10 @@ export interface SloInfo {
   budget_exhaustion_hours?: number | null
 }
 
-/** healthy; at_risk: a burn alert firing or under 20% of the budget left; breached: the budget is spent. */
-export type SloStatusCode = 'healthy' | 'at_risk' | 'breached' | 'warming_up' | 'no_data'
+/** healthy; at_risk: a burn alert firing or under 20% of the budget left; breached: the budget is spent; stale: its last measurement failed, and it last read healthy or warming up. */
+export type SloStatusCode = 'healthy' | 'at_risk' | 'breached' | 'stale' | 'warming_up' | 'no_data'
 export type SloStatusReason =
-  | 'within_target' | 'alert_firing' | 'low_budget' | 'budget_spent' | 'warming_up' | 'no_requests'
+  | 'within_target' | 'alert_firing' | 'low_budget' | 'budget_spent' | 'warming_up' | 'no_requests' | 'not_measured'
 
 export interface FiringBurnAlert {
   severity: string
@@ -907,6 +976,8 @@ export interface FiringBurnAlert {
   long_burn_rate: number
   short_burn_rate: number
   projected_exhaustion_hours?: number | null
+  /** False when the fastest row fired on a real outage before its long window was fully held. */
+  covered?: boolean
 }
 
 export interface SloListPaginationMeta {
@@ -917,11 +988,13 @@ export interface SloListPaginationMeta {
 }
 
 export interface SloListSummary {
-  /** Counts by status: healthy + at_risk + breached + warming_up + no_data = the filtered total. */
+  /** Counts by status: healthy + at_risk + breached + stale + warming_up + no_data = the filtered total. */
   healthy: number
   at_risk?: number
   breached?: number
   warming_up?: number
+  /** Their last measurement failed, and they last read healthy or warming up. */
+  stale?: number
   /** No budget measured, or no requests in the window. */
   no_data: number
   /** Old: SLOs with burn_rate > 1. Kept for one release. */
@@ -959,7 +1032,8 @@ export interface SloBudgetInfo {
   slo: SloInfo
   budget: {
     budget_remaining: number
-    burn_rate: number
+    /** The last hour's burn; null without requests in that hour: no rate, not a rate of zero. */
+    burn_rate: number | null
     /** Set when the telemetry store's history starts inside the SLO window: the budget covers this time to now. */
     covered_from?: string | null
     /** True while the SLO has under 24 hours of history: shown, but no zones, warnings or freezes. */
@@ -969,13 +1043,87 @@ export interface SloBudgetInfo {
     status_reason?: SloStatusReason | null
     status_since?: string | null
     firing_alert?: FiringBurnAlert | null
+    /** Every row of the burn table, measured with firing_alert. Availability SLOs only; null for latency. */
+    burn_windows?: BurnWindow[] | null
     /** Availability over the measured window (availability SLOs). */
     sli?: number | null
-    /** The last hour's p99 (latency SLOs). */
+    /** The last hour's p99, or in a quiet hour that of the most recent hour with requests in the last 72 (latency SLOs). */
     p99_ms?: number | null
+    /** When the hour p99_ms comes from began; null while it's the last hour's. */
+    p99_at?: string | null
     /** Hours until the budget runs out at the last hour's burn; null when it isn't burning. */
     exhaustion_hours?: number | null
+    /** A low budget spent by too few requests to act on: shown, but it drives no zone, warning or freeze. */
+    low_traffic?: boolean
+    /** Set while the last measurement failed, from when: the figures are as of computed_at. */
+    stale_since?: string | null
   } | null
+}
+
+/** One row of the multiwindow burn table (GET /slos/{id}/budget). */
+export interface BurnWindow {
+  severity: string
+  long_window_hours: number
+  short_window_minutes: number
+  /** The burn rate both windows must reach. */
+  threshold: number
+  /** The share of this SLO's budget a burn at the threshold spends over the long window. */
+  budget_consumed_pct: number
+  /** Null when the window had no requests: no data, not a burn of zero. */
+  long_burn_rate: number | null
+  short_burn_rate: number | null
+  /** Burns both windows over the threshold on enough failed requests, with its long window fully held. Warming up doesn't stop it. The fastest row alone can also fire with covered false, on a real outage. */
+  firing: boolean
+  /** False while the long window isn't fully held (the store's start, retention, an SLO whose own traffic is newer): the rates are over what's held, and only the fastest row can fire, on a real outage. */
+  covered: boolean
+  /** False while its windows hold too few failed requests to act on (under 5 in the long, 2 in the short): the rates show, and the row can't fire. */
+  enough_traffic?: boolean
+}
+
+/** One bucket of GET /slos/{id}/series. */
+export interface SloSeriesBucket {
+  start: string
+  total: number
+  errors: number
+  /** Availability in the bucket; null without requests and for latency SLOs. */
+  sli: number | null
+  /** Error ratio over the allowed ratio, or p99 over the target; null without requests. */
+  burn_rate: number | null
+  p99_ms: number | null
+}
+
+/**
+ * GET /slos/{id}/series. `from` and `to` are what was counted, which can be wider than asked: `from` is the
+ * first bucket's start, `to` the asked end rounded up to the store's resolution (whole hours for a range
+ * starting over 7 days ago), never past now. The last bucket is still filling up when `to` is now.
+ */
+export interface SloSeries {
+  slo_id: string
+  from: string
+  to: string
+  /** The step used: a range starting over 7 days ago has whole hours. */
+  step_seconds: number
+  /** Set when retention starts inside the range: buckets before it are deleted history, not hours without requests. */
+  covered_from: string | null
+  buckets: SloSeriesBucket[]
+}
+
+/**
+ * GET /slos/{id}/budget-history: oldest first, the last point as of now. Null is "No data" (no requests, or part
+ * of the point's window is gone), never a full budget. A latency point is the worst hour of the step ending at it.
+ */
+export interface SloBudgetHistory {
+  slo_id: string
+  window_days: number
+  step_seconds: number
+  /** Set when the store holds less than some point needs: those points are `partial`. */
+  covered_from: string | null
+  /**
+   * `partial`: the store doesn't hold all of this point's window, so the figure is over what's
+   * held. A null is a window with no requests left to count: with `partial` it's history
+   * running out, without it a quiet window.
+   */
+  points: { at: string; budget_remaining: number | null; partial: boolean }[]
 }
 
 export type SloProposalStatus = 'pending' | 'approved' | 'rejected' | 'snoozed'
@@ -1194,7 +1342,8 @@ export interface BurnRateAlert {
   service: string
   operation: string
   severity: 'critical' | 'high' | 'medium'
-  burn_rate: number
+  /** The last hour's burn; null without requests in that hour. */
+  burn_rate: number | null
   budget_remaining: number
   alert_window: {
     long_window_hours: number
@@ -1241,15 +1390,18 @@ export interface IncidentBudgetCorrelation {
 }
 
 export interface SloComplianceReport {
+  /** SLOs with requests in the last hour: one without counts neither way. */
   total_slos: number
   slos_meeting_target: number
-  compliance_pct: number
+  /** Null when no SLO had requests in the last hour: nothing was measured. */
+  compliance_pct: number | null
   service_breakdown: {
     service: string
     slo_count: number
     meeting_count: number
-    compliance_pct: number
-    worst_burn_rate: number
+    compliance_pct: number | null
+    /** Null when none of the service's SLOs had requests in the last hour. */
+    worst_burn_rate: number | null
     avg_budget_remaining: number
     trend: 'improving' | 'degrading' | 'stable' | 'new'
   }[]
@@ -1258,7 +1410,7 @@ export interface SloComplianceReport {
     slo_name: string
     service: string
     operation: string
-    burn_rate: number
+    burn_rate: number | null
     budget_remaining: number
   }[]
   coverage_gaps: {
@@ -1277,7 +1429,7 @@ export interface OperationSloStatus {
   slo_id: string
   target: number
   budget_remaining: number
-  burn_rate: number
+  burn_rate: number | null
 }
 
 export interface OperationCoverage {
@@ -1309,7 +1461,8 @@ export interface BudgetHealth {
   slo_type: string
   target: number
   budget_remaining: number
-  burn_rate: number
+  /** The last hour's burn; null without requests in that hour. */
+  burn_rate: number | null
   budget_minutes_remaining: number
   /** False: nothing measured yet, or nothing served in the SLO window ("No data"). */
   has_data?: boolean
@@ -1381,7 +1534,8 @@ export interface ErrorBudgetServiceStatus {
   min_budget_remaining: number
   /** Average budget remaining as a percentage (0-100), NOT a fraction (0.0-1.0) */
   avg_budget_remaining: number
-  max_burn_rate: number
+  /** Null when none of its SLOs had requests in the last hour. */
+  max_burn_rate: number | null
   zone: 'green' | 'yellow' | 'orange' | 'red'
   is_frozen: boolean
   /** The shortest history of the service's SLOs: its budget covers this time to now. */
@@ -1581,6 +1735,17 @@ export interface HealthDetail {
   history_from: string | null
 }
 
+/** GET /auth/me: not in the envelope. */
+export interface AuthMe {
+  id: string
+  username: string
+  email: string | null
+  role: string
+  tenant_id: string
+  /** An admin of the install's own tenant: the operator, not a tenant's admin. */
+  is_platform_admin: boolean
+}
+
 /** POST /settings/llm/test: a test prompt to the saved provider. */
 export interface LlmTestResult {
   success: boolean
@@ -1592,6 +1757,20 @@ export interface LlmTestResult {
   latency_ms?: number
   provider?: string
   model?: string
+}
+
+/** POST /digest/send: what happened. "generated" means nothing was mailed. */
+export interface DigestSendResult {
+  status: 'sent' | 'generated'
+  /** Recipients an email actually reached. */
+  recipients_count: number
+  /** Different addresses asked for; case variants of one count once. */
+  requested_count: number
+  /** Skipped because every email channel was given up on, or the request ran out of time. */
+  not_tried_count: number
+  /** A plain sentence when it wasn't a clean send. */
+  message: string | null
+  subject: string
 }
 
 export interface LLMConfigUpdate {
@@ -1825,6 +2004,7 @@ export type ReportSloResult = 'met' | 'missed' | 'warming_up' | 'no_data'
 export type ReportDayStatus = 'healthy' | 'at_risk' | 'breached' | 'no_data'
 /** When several apply, the first in this order wins. */
 export type ReportNoteCode =
+  | 'alert_firing' // still warming up, and a burn alert is firing now
   | 'first_span_after_range' // the service's first span is after `to`; at = first_seen
   | 'no_requests_since' // no requests in the range; at = the last request before `from`, or null
   | 'target_changed' // at = the first edit; previous_target = the target at `from`
@@ -2129,6 +2309,8 @@ export interface StatusHistorySummary {
   at_risk_pct: number
   breached_pct: number
   no_data_pct: number
+  /** The part of the range before `covered_from`: deleted history, not time without requests. */
+  not_held_pct: number
   /** Old names for at_risk_pct and breached_pct, kept for one release. */
   warning_pct: number
   critical_pct: number
@@ -2138,6 +2320,8 @@ export interface StatusHistoryResponse {
   slo_id: string
   period_start: string
   period_end: string
+  /** Set when the store holds only part of the range: older time is in no segment. */
+  covered_from: string | null
   segments: StatusSegment[]
   summary: StatusHistorySummary
 }
@@ -2179,7 +2363,7 @@ export interface ChildBudgetEntry {
   slo_id: string
   weight: number
   budget_remaining: number
-  burn_rate: number
+  burn_rate: number | null
 }
 
 export interface CompositeBudgetInfo {
@@ -2353,26 +2537,6 @@ export interface CreateNotificationChannelBody {
   config: Record<string, string>
 }
 
-export interface NotificationRoutingRule {
-  id: string
-  name: string
-  event_type: string
-  severity_filter: string[]
-  service_filter: string[]
-  channel_ids: string[]
-  enabled: boolean
-  created_at: string
-}
-
-export interface CreateNotificationRoutingBody {
-  name: string
-  event_type: string
-  severity_filter: string[]
-  service_filter: string[]
-  channel_ids: string[]
-  enabled: boolean
-}
-
 export interface NotificationHistoryRecord {
   id: string
   channel_type: string
@@ -2394,9 +2558,9 @@ export interface NotificationHistoryRecord {
 export interface WhatIfScenarioResult {
   service: string
   /** The error rate today, of the service's tightest availability SLO. */
-  current_error_rate: number
-  /** The burn rate today, of the service's tightest availability SLO. */
-  current_burn_rate: number
+  current_error_rate: number | null
+  /** The burn rate today, of the service's tightest availability SLO; null without requests in the last hour. */
+  current_burn_rate: number | null
   assumed_error_rate: number
   current_budget_remaining: number
   current_zone: string
@@ -2407,7 +2571,8 @@ export interface WhatIfScenarioResult {
   projected_exhaustion_date: string | null
   projected_zone: string
   projected_is_critical: boolean
-  burn_rate_delta: number
+  /** Null when there's no current rate to compare with. */
+  burn_rate_delta: number | null
   summary: string
 }
 
@@ -2417,7 +2582,8 @@ export interface ServiceForecastResult {
   best_case_hours: number
   worst_case_hours: number
   confidence: string
-  burn_rate_current: number
+  /** Null without requests in the last hour. */
+  burn_rate_current: number | null
   is_critical: boolean
 }
 
