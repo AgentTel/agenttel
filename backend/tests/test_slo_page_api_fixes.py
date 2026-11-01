@@ -43,6 +43,7 @@ from agenttel_server.models.telemetry_store import RetentionSettings
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.charts import budget_history
 from agenttel_server.platform.slo.measure import measure_slos
+from agenttel_server.platform.slo.reads import is_cut_short
 from agenttel_server.platform.telemetry_store.series import HOUR, floor_to
 from agenttel_server.platform.time_range import TimeRangeError, parse_time, parse_time_range
 from tests.sli_traffic import write_history, write_traffic
@@ -188,7 +189,7 @@ async def test_only_the_points_whose_window_is_cut_short_are_marked(client, memo
     assert _ago(days=41) < covered < _ago(days=39)
     window = timedelta(days=30)
     for point in data["points"][:-1]:
-        assert point["partial"] == (_at(point) - window < covered), point
+        assert point["partial"] == is_cut_short(covered, _at(point) - window), point
         assert point["budget_remaining"] is not None, point
     assert any(p["partial"] for p in data["points"])
     assert not all(p["partial"] for p in data["points"][:-1])
@@ -218,12 +219,14 @@ async def test_a_latency_step_cut_short_by_retention_is_over_whats_held(client, 
     covered = datetime.fromisoformat(data["covered_from"])
     step = timedelta(seconds=data["step_seconds"])
     for point in data["points"][:-2]:
-        assert point["partial"] == (_at(point) - step < covered), point
+        assert point["partial"] == is_cut_short(covered, _at(point) - step), point
         if _at(point) <= covered:
             assert point["budget_remaining"] is None, point  # nothing held in its step
         elif not point["partial"]:
             assert point["budget_remaining"] == 1.0, point
-    assert any(p["partial"] and p["budget_remaining"] is not None for p in data["points"][:-2])
+    # Unless the horizon is in its step's first hour, as it is just after midnight: under an hour lost isn't cut short.
+    if is_cut_short(covered, floor_to(covered, step)):
+        assert any(p["partial"] and p["budget_remaining"] is not None for p in data["points"][:-2])
 
 
 async def test_the_series_says_when_retention_removed_part_of_the_range(client, memory_telemetry_store):

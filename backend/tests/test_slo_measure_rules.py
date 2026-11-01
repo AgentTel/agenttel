@@ -37,7 +37,13 @@ from agenttel_server.models.telemetry_store import RetentionSettings, SpanRecord
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.charts import budget_history
 from agenttel_server.platform.slo.measure import measure_slos, window_budget
-from agenttel_server.platform.slo.reads import CURRENT, SloReading, bucket_burn, read_slos
+from agenttel_server.platform.slo.reads import (
+    CURRENT,
+    SloReading,
+    bucket_burn,
+    is_cut_short,
+    read_slos,
+)
 from agenttel_server.platform.slo.windows import Counts
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
@@ -639,9 +645,10 @@ async def test_a_latency_step_cut_short_is_computed_over_whats_held(memory_telem
 
     held = [p for p in history.points[:-1] if p.at > now - timedelta(days=6)]
     assert held and all(p.budget_remaining is not None for p in held)
-    # The step holding the horizon has only part of its hours: a figure, marked.
+    # The step holding the horizon has only part of its hours: a figure, marked. Unless the horizon is in
+    # that step's first hour, as it is just after midnight: under an hour lost isn't cut short.
     cut = [p for p in history.points[:-1] if p.partial and p.budget_remaining is not None]
-    assert cut
+    assert cut or not is_cut_short(history.covered_from, floor_to(history.covered_from, timedelta(seconds=history.step_seconds)))
 
 
 async def test_budget_history_route_returns_partial(client, memory_telemetry_store):
