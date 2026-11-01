@@ -31,13 +31,14 @@ let corrections: CorrectionWindowInfo[]
 const historyRange = vi.fn()
 let seriesQuery: { data?: unknown; error?: Error | null }
 let burnDownQuery: { data?: unknown; error?: Error | null }
+let historyQuery: { data?: unknown; isError?: boolean }
 
 vi.mock('@/hooks/useSlos', () => ({
   useSloBudget: () => budgetResult,
   useSloStatusHistory: () => ({ data: history, isLoading: false, isError: false, refetch: vi.fn() }),
   useSloStatusHistoryInRange: (_id: string, range: unknown) => {
     historyRange(range)
-    return { data: history, isLoading: false, isError: false, refetch: vi.fn() }
+    return { data: history, isLoading: false, isError: false, refetch: vi.fn(), ...historyQuery }
   },
   useSloSeries: () => ({ data: series, isLoading: false, error: null, refetch: vi.fn(), ...seriesQuery }),
   useSloBudgetHistory: () => ({
@@ -113,6 +114,7 @@ beforeEach(() => {
   corrections = []
   seriesQuery = {}
   burnDownQuery = {}
+  historyQuery = {}
   series = {
     slo_id: 'slo-1',
     from: new Date(NOW - 30 * 24 * H).toISOString(),
@@ -418,6 +420,33 @@ describe('SLO page', () => {
     budgetResult = { isLoading: false, isError: true, error: new Error('API error: 503'), refetch: vi.fn() }
     renderPage()
     expect(screen.getByText("Couldn't load this SLO")).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+  })
+
+  it('keeps the page when a refresh fails with the SLO still held', () => {
+    budgetResult = { ...budgetResult, isError: true, error: new Error('API error: 503') }
+    renderPage()
+    expect(screen.queryByText("Couldn't load this SLO")).not.toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: 'Error budget left' })).toBeInTheDocument()
+  })
+
+  it('says not found when a refresh finds the SLO deleted, not the old page', () => {
+    budgetResult = { ...budgetResult, isError: true, error: new Error('SLO slo-1 not found') }
+    renderPage()
+    expect(screen.getByText('SLO not found')).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: 'All SLOs' })).toHaveAttribute('href', '/slos')
+    expect(screen.queryByRole('heading', { name: 'Error budget left' })).not.toBeInTheDocument()
+  })
+
+  it('keeps the status bar when its refresh fails, and offers a retry when its first load does', () => {
+    historyQuery = { isError: true }
+    const { unmount } = renderPage()
+    expect(screen.queryByText(/Couldn't load the status history/)).not.toBeInTheDocument()
+    expect(screen.getByRole('group', { name: /^POST \/checkout availability status, / })).toBeInTheDocument()
+    unmount()
+    historyQuery = { data: undefined, isError: true }
+    renderPage()
+    expect(screen.getByText(/Couldn't load the status history/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
   })
 
