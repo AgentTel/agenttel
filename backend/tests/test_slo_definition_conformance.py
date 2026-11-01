@@ -24,6 +24,7 @@ from agenttel_server.models.slo import (
     SloProposal,
     SloType,
     format_objective,
+    format_threshold,
     slo_bad_noun,
     slo_objective,
     slo_statement,
@@ -278,10 +279,33 @@ def test_needs_latency_asks_when_any_slo_in_the_read_is_latency():
     (_slo(SloType.LATENCY, 300.0), 0.99, 300.0, "99% of requests under 300 ms", "slow requests"),
     (_slo(SloType.LATENCY, 725.0, latency_objective=0.999), 0.999, 725.0, "99.9% of requests under 725 ms", "slow requests"),
     (_slo(SloType.LATENCY, 0.33, latency_objective=0.95), 0.95, 0.33, "95% of requests under 0.33 ms", "slow requests"),
-    (_slo(SloType.LATENCY, 1.27), 0.99, 1.27, "99% of requests under 1.3 ms", "slow requests"),
+    (_slo(SloType.LATENCY, 1.27), 0.99, 1.27, "99% of requests under 1.27 ms", "slow requests"),
+    (_slo(SloType.LATENCY, 12.5), 0.99, 12.5, "99% of requests under 12.5 ms", "slow requests"),
+    (_slo(SloType.LATENCY, 0.003), 0.99, 0.003, "99% of requests under 0.003 ms", "slow requests"),
 ], ids=lambda value: value.statement if isinstance(value, SloDefinition) else None)
 def test_what_an_slo_says_it_promises(slo, objective, threshold, statement, noun):
     assert (slo.objective, slo.threshold_ms, slo.statement, slo.bad_noun) == (objective, threshold, statement, noun)
+
+
+@pytest.mark.parametrize(("slo", "short"), [
+    (_slo(SloType.AVAILABILITY, 0.999), "99.9%"),
+    (_slo(SloType.AVAILABILITY, 0.99999), "99.999%"),
+    (_slo(SloType.LATENCY, 725.0), "99% under 725 ms"),
+    (_slo(SloType.LATENCY, 1.27, latency_objective=0.999), "99.9% under 1.27 ms"),
+    (_slo(SloType.LATENCY, float("nan")), "Unreadable target"),
+    (_slo(SloType.AVAILABILITY, float("inf")), "Unreadable target"),
+], ids=lambda value: value if isinstance(value, str) else None)
+def test_the_short_form_of_the_promise(slo, short):
+    assert slo.statement_short == short
+    assert slo.model_dump()["statement_short"] == short
+
+
+@pytest.mark.parametrize(("ms", "text"), [
+    (300.0, "300 ms"), (1000.0, "1000 ms"), (1.27, "1.27 ms"), (0.33, "0.33 ms"), (0.003, "0.003 ms"), (12.5, "12.5 ms"),
+    (0.001, "0.001 ms"), (1.2345, "1.234 ms"), (0.0004, "<0.001 ms"), (0.0, "0 ms"),
+])
+def test_a_threshold_reads_as_it_was_saved(ms, text):
+    assert format_threshold(ms) == text
 
 
 @pytest.mark.parametrize(("fraction", "text"), [
@@ -298,7 +322,7 @@ def test_an_objective_reads_with_the_digits_it_has(fraction, text):
 ])
 def test_a_saved_target_that_isnt_a_number_stays_out_of_the_sentence(slo_type, target):
     slo = _slo(slo_type, target)
-    assert slo.statement == "Unreadable target"
+    assert slo.statement == slo.statement_short == "Unreadable target"
     assert "nan" not in slo.model_dump()["statement"]
 
 

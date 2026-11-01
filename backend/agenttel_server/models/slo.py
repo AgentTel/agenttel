@@ -57,6 +57,14 @@ def format_objective(fraction: float) -> str:
     return f"{float(fraction) * 100:.10g}%"
 
 
+def format_threshold(value: float) -> str:
+    """A threshold as it was saved, not rounded like a measurement: 1.27 reads "1.27 ms", 12.5 reads
+    "12.5 ms" and 0.003 reads "0.003 ms". At most 3 decimals, as the rules go down to 0.001 ms."""
+    ms = float(value)
+    text = f"{ms:.3f}".rstrip("0").rstrip(".")
+    return f"{text} ms" if text != "0" or ms == 0 else "<0.001 ms"
+
+
 def slo_objective(slo_type: SloType, target: float, latency_objective: float) -> float:
     """The share of requests an SLO promises: availability's target, or latency's own objective."""
     if slo_type == SloType.AVAILABILITY:
@@ -82,7 +90,17 @@ def slo_statement(slo_type: SloType, target: float, objective: float) -> str:
     if slo_type == SloType.AVAILABILITY:
         return f"{format_objective(objective)} availability" if readable else UNREADABLE_STATEMENT
     if slo_type == SloType.LATENCY:
-        return f"{format_objective(objective)} of requests under {format_ms(target)}" if readable else UNREADABLE_STATEMENT
+        return f"{format_objective(objective)} of requests under {format_threshold(target)}" if readable else UNREADABLE_STATEMENT
+    raise ValueError(f"Unknown SLO type: {slo_type}")
+
+
+def slo_statement_short(slo_type: SloType, target: float, objective: float) -> str:
+    """The promise where a row has little room: "99.9%" or "99% under 725 ms"."""
+    readable = math.isfinite(target) and math.isfinite(objective)
+    if slo_type == SloType.AVAILABILITY:
+        return format_objective(objective) if readable else UNREADABLE_STATEMENT
+    if slo_type == SloType.LATENCY:
+        return f"{format_objective(objective)} under {format_threshold(target)}" if readable else UNREADABLE_STATEMENT
     raise ValueError(f"Unknown SLO type: {slo_type}")
 
 
@@ -96,8 +114,8 @@ def slo_bad_noun(slo_type: SloType) -> str:
 
 
 class SloDefinition(BaseModel):
-    """An SLO definition. ``objective``, ``threshold_ms``, ``statement`` and ``bad_noun`` follow
-    from the stored fields, so they stay right after an edit, and are ignored when read back
+    """An SLO definition. ``objective``, ``threshold_ms``, ``statement``, ``statement_short`` and
+    ``bad_noun`` follow from the stored fields, so they stay right after an edit, and are ignored when read back
     (``SloDefinition(**dump)``). To change a copy use ``definition.with_definition``:
     ``model_copy`` ignores a computed field without saying so.
     """
@@ -130,6 +148,11 @@ class SloDefinition(BaseModel):
     @property
     def statement(self) -> str:
         return slo_statement(self.slo_type, self.target, self.objective)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def statement_short(self) -> str:
+        return slo_statement_short(self.slo_type, self.target, self.objective)
 
     @computed_field  # type: ignore[prop-decorator]
     @property
@@ -282,6 +305,11 @@ class SloProposal(BaseModel):
     @property
     def statement(self) -> str:
         return slo_statement(self.slo_type, self.proposed_target, self.objective)
+
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def statement_short(self) -> str:
+        return slo_statement_short(self.slo_type, self.proposed_target, self.objective)
 
     @computed_field  # type: ignore[prop-decorator]
     @property

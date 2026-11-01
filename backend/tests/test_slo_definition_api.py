@@ -28,10 +28,10 @@ from agenttel_server.platform.context import get_tenant_id
 from tests.sli_traffic import OPERATION, SERVICE
 
 AVAILABILITY_FIELDS = {
-    "objective": 0.999, "threshold_ms": None, "statement": "99.9% availability", "bad_noun": "failed requests",
+    "objective": 0.999, "threshold_ms": None, "statement": "99.9% availability", "statement_short": "99.9%", "bad_noun": "failed requests",
 }
 LATENCY_FIELDS = {
-    "objective": 0.99, "threshold_ms": 300.0, "statement": "99% of requests under 300 ms", "bad_noun": "slow requests",
+    "objective": 0.99, "threshold_ms": 300.0, "statement": "99% of requests under 300 ms", "statement_short": "99% under 300 ms", "bad_noun": "slow requests",
 }
 each_kind = pytest.mark.parametrize(("slo_type", "target", "fields"), [
     ("availability", 0.999, AVAILABILITY_FIELDS),
