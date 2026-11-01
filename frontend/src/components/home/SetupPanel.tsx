@@ -154,7 +154,7 @@ export function SetupPanel({ stage, v, slos, checkedAt, warmingUntil }: SetupPan
       id: 'budgets',
       title: 'Budgets warming up',
       state: 'now',
-      detail: warmingUntil ? `Zones and warnings start ${formatWhen(warmingUntil)}.` : 'Zones and warnings start once there are 24 h of data.',
+      detail: warmingUntil ? `Zones and budget warnings start ${formatWhen(warmingUntil)}.` : 'Zones and budget warnings start once there are 24 h of data.',
       body: (
         <>
           {hours != null && (
@@ -175,7 +175,7 @@ export function SetupPanel({ stage, v, slos, checkedAt, warmingUntil }: SetupPan
               </div>
             </>
           )}
-          <p className="mt-2 text-[13px] text-text-2">Until then each budget is shown, but drives no zone, warning or deploy freeze.</p>
+          <p className="mt-2 text-[13px] text-text-2">Until then each budget is shown, but drives no zone, budget warning or deploy freeze.</p>
         </>
       ),
     })
@@ -186,8 +186,8 @@ export function SetupPanel({ stage, v, slos, checkedAt, warmingUntil }: SetupPan
       state: 'todo',
       detail:
         stage === 'proposed'
-          ? 'Starts with your first SLO. Zones and warnings start once its budget has 24 h of data.'
-          : 'Budgets need 24 h of data before they drive zones and warnings.',
+          ? 'Starts with your first SLO. Zones and budget warnings start once its budget has 24 h of data.'
+          : 'Budgets need 24 h of data before they drive zones and budget warnings.',
     })
   }
 

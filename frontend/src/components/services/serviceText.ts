@@ -103,7 +103,7 @@ export function serviceVerdict(
     case 'stale':
       return `${title} couldn't be measured lately, so its figures are older ones and may not hold now. Over ${window} ${traffic}.`
     case 'warming_up':
-      return `${service.name}'s SLOs are warming up: they are measured, but raise no warnings until they have 24 hours of history. Over ${window} ${traffic}.`
+      return `${service.name}'s SLOs are warming up: they are measured, but raise no budget warnings until they have 24 hours of history. Over ${window} ${traffic}.`
     case 'healthy':
       if (slos.length === 1) {
         return latency

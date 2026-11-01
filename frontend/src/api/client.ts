@@ -946,9 +946,9 @@ export interface SloInfo {
   budget_has_data?: boolean
   /** Set when the telemetry store's history starts inside the SLO window: the budget covers this time to now. */
   budget_covered_from?: string | null
-  /** True while the SLO has under 24 hours of history: shown, but no zones, warnings or freezes. */
+  /** True while the SLO has under 24 hours of history: shown, but no zones, budget warnings or freezes. Burn alerts can still fire. */
   budget_warming_up?: boolean
-  /** When warming up ends: zones, warnings and freezes start then. */
+  /** When warming up ends: zones, budget warnings and freezes start then. */
   budget_warming_up_until?: string | null
   /** Set while the last measurement failed, from when: the figures are as of budget_computed_at. */
   budget_stale_since?: string | null
@@ -1036,7 +1036,7 @@ export interface SloBudgetInfo {
     burn_rate: number | null
     /** Set when the telemetry store's history starts inside the SLO window: the budget covers this time to now. */
     covered_from?: string | null
-    /** True while the SLO has under 24 hours of history: shown, but no zones, warnings or freezes. */
+    /** True while the SLO has under 24 hours of history: shown, but no zones, budget warnings or freezes. Burn alerts can still fire. */
     warming_up?: boolean
     warming_up_until?: string | null
     status?: SloStatusCode | null
@@ -1470,7 +1470,7 @@ export interface BudgetHealth {
   has_data?: boolean
   /** Set when the telemetry store's history starts inside the SLO window: the budget covers this time to now. */
   covered_from?: string | null
-  /** True while the SLO has under 24 hours of history: shown, but no zones, warnings or freezes. */
+  /** True while the SLO has under 24 hours of history: shown, but no zones, budget warnings or freezes. Burn alerts can still fire. */
   warming_up?: boolean
   current_sli?: number
   burn_rate_1h?: number

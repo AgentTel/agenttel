@@ -179,7 +179,7 @@ describe('SLO page', () => {
     expect(screen.getByText(/^Nothing called POST \/checkout on checkout in the SLO window/)).toBeInTheDocument()
   })
 
-  it('opens at the 24 hours while warming up, and says when warnings start', () => {
+  it('opens at the 24 hours while warming up, and says when budget warnings start', () => {
     withBudget({
       budget_remaining: 0.96,
       burn_rate: 0.09,
@@ -192,6 +192,38 @@ describe('SLO page', () => {
     expect(screen.getByText('Last 24 hours')).toBeInTheDocument()
     expect(screen.getByText('Runs out: too early to say')).toBeInTheDocument()
     expect(screen.getByText(/^9 of 24 h of history/)).toBeInTheDocument()
+  })
+
+  it('keeps the warm-up rules while an alert fires: the header says At risk, the figures stay unjudged', () => {
+    withBudget({
+      budget_remaining: 0,
+      burn_rate: 609,
+      sli: 0.4818,
+      status: 'at_risk',
+      status_reason: 'alert_firing',
+      warming_up: true,
+      warming_up_until: new Date(NOW + 21 * H).toISOString(),
+      exhaustion_hours: 0,
+    })
+    history = {
+      ...history,
+      segments: [{ start: new Date(NOW - 2 * H).toISOString(), end: new Date(NOW).toISOString(), status: 'breached', avg_sli: 0.48 }],
+    }
+    renderPage()
+    const answer = screen.getByRole('region', { name: 'Answer' })
+    expect(within(answer).getByText('At risk')).toBeInTheDocument()
+    expect(within(answer).getByText('Runs out: too early to say')).toBeInTheDocument()
+    expect(within(answer).getByText('Over 3 h so far')).toBeInTheDocument()
+    expect(within(answer).queryByText('Under target')).not.toBeInTheDocument()
+    expect(within(answer).queryByText('Runs out: already spent')).not.toBeInTheDocument()
+    expect(within(answer).getByText(/^Measured over the last 3 h · budget warnings start /)).toBeInTheDocument()
+    // No budget tone: the figure reads in plain text, as DS6 has no zones while warming up
+    expect(within(answer).getByText('0%')).toHaveClass('text-text')
+
+    const bar = screen.getByRole('group', { name: /^POST \/checkout availability status, / })
+    const cells = within(bar).getAllByRole('button').map(c => c.getAttribute('aria-label') ?? '')
+    expect(cells.some(c => /Warming up/.test(c))).toBe(true)
+    expect(cells.some(c => /Breached|At risk/.test(c))).toBe(false)
   })
 
   it('opens at the 24 hours when warming up with an alert firing, reading At risk', () => {

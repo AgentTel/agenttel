@@ -252,6 +252,22 @@ export function yBounds(
   return { min, max }
 }
 
+/**
+ * Which lines keep a label: the highest always, then each that clears the one above it.
+ * Without a scale to measure by, all of them.
+ */
+export function clearLineLabels(values: number[], pxPerUnit: number | null): Set<number> {
+  if (pxPerUnit == null) return new Set(values)
+  const kept = new Set<number>()
+  let above = Infinity
+  for (const v of [...values].sort((a, b) => b - a)) {
+    if ((above - v) * pxPerUnit < LINE_LABEL_PX) continue
+    kept.add(v)
+    above = v
+  }
+  return kept
+}
+
 function defaultFormat(v: number): string {
   return Math.abs(v) >= 100 ? String(Math.round(v)) : String(Number(v.toFixed(2)))
 }
@@ -291,6 +307,11 @@ type SeriesOption = LineSeriesOption | ScatterSeriesOption
  */
 /** About one date label per this many pixels of chart. */
 const PX_PER_TICK = 100
+const GRID_BOTTOM = 4
+/** The x axis's labels, under the plot. */
+const X_AXIS_PX = 22
+/** A line's label sits on it: another line nearer than this would draw over it. */
+const LINE_LABEL_PX = 14
 
 /**
  * How many x-axis ticks to ask for at this width. ECharts picks the interval from the
@@ -305,7 +326,7 @@ export function tickCount(widthPx: number | undefined): number | undefined {
 export function buildTimeChartOption(
   data: TimeChartData,
   palette: ChartPalette,
-  layout: { widthPx?: number } = {},
+  layout: { widthPx?: number; heightPx?: number } = {},
 ): TimeChartOption {
   const from = toMs(data.from)
   const to = toMs(data.to)
@@ -388,6 +409,8 @@ export function buildTimeChartOption(
     }
   })
 
+  const { min: yMinBound, max: yMaxBound } = yBounds(allValues, data.target?.value, data.yMin, data.yMax)
+
   // Marks ride on the first series that draws something
   const anchor =
     series.find(s => s.type === 'line' && Array.isArray(s.data) && s.data.length > 0) ?? series[0]
@@ -411,6 +434,12 @@ export function buildTimeChartOption(
     }
 
     const lines: NonNullable<MarkLineComponentOption['data']> = []
+    const gridTop = deploys.length ? 22 : 12
+    const plotPx = layout.heightPx == null ? null : layout.heightPx - gridTop - GRID_BOTTOM - X_AXIS_PX
+    const labelled = clearLineLabels(
+      (data.lines ?? []).map(l => l.value),
+      plotPx != null && yMinBound != null && yMaxBound != null && yMaxBound > yMinBound ? plotPx / (yMaxBound - yMinBound) : null,
+    )
     if (data.target) {
       lines.push({
         name: data.target.label,
@@ -424,7 +453,7 @@ export function buildTimeChartOption(
         name: l.label,
         yAxis: l.value,
         lineStyle: { color: palette.text3, type: 'dashed', width: 1 },
-        label: { formatter: '{b}', position: 'insideEndTop', color: palette.text3, fontSize: 11 },
+        label: { show: labelled.has(l.value), formatter: '{b}', position: 'insideEndTop', color: palette.text3, fontSize: 11 },
       })
     }
     for (const d of deploys) {
@@ -443,8 +472,6 @@ export function buildTimeChartOption(
       data: lines,
     }
   }
-
-  const { min: yMinBound, max: yMaxBound } = yBounds(allValues, data.target?.value, data.yMin, data.yMax)
 
   const tooltipFormatter = (raw: TooltipComponentFormatterCallbackParams): string => {
     const list = Array.isArray(raw) ? raw : [raw]
@@ -491,7 +518,7 @@ export function buildTimeChartOption(
     grid: {
       top: deploys.length ? 22 : 12,
       right: 16,
-      bottom: 4,
+      bottom: GRID_BOTTOM,
       left: 4,
       outerBoundsMode: 'same',
       outerBoundsContain: 'axisLabel',
@@ -579,9 +606,9 @@ export function TimeChart({
         : buildTimeChartOption(
             { series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now },
             palette,
-            { widthPx },
+            { widthPx, heightPx: height },
           ),
-    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, palette, widthPx],
+    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, palette, widthPx, height],
   )
 
   if (!option) {
