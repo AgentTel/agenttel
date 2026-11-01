@@ -58,6 +58,26 @@ async def _remember(memory: AgentMemory, key: str, item: dict[str, object], max_
         logger.warning("Failed to add to %s in the SLO agent's memory", key, exc_info=True)
 
 
+async def _remember_active_alerts(memory: AgentMemory, alerts: list[dict[str, object]], max_items: int) -> None:
+    """Keep alerts in ``active_alerts``, the newest of each (SLO, severity): one firing for hours
+    is one entry and pushes out no other SLO's. Like ``_remember``, a list that can't be written
+    doesn't change how the action ended."""
+
+    def key(alert: dict[str, object]) -> tuple[object, object]:
+        return alert.get("slo_id"), alert.get("severity")
+
+    fired = {key(alert) for alert in alerts}
+    try:
+        current = memory.get("active_alerts", []) or []
+        kept = [
+            alert for alert in (current if isinstance(current, list) else [])
+            if not isinstance(alert, dict) or key(alert) not in fired
+        ]
+        await memory.set("active_alerts", [*kept, *alerts][-max_items:])
+    except Exception:
+        logger.warning("Failed to add to active_alerts in the SLO agent's memory", exc_info=True)
+
+
 async def execute_slo_proposal(
     agent_id: str,
     memory: AgentMemory,
@@ -227,10 +247,9 @@ async def execute_burn_rate_alert(
         logger.warning("Failed to send burn rate alert notification for %s", slo_name)
 
     # Store in active_alerts memory: observe() takes each out when its row stops firing.
-    for entry in entries:
-        await _remember(
-            memory,
-            "active_alerts",
+    await _remember_active_alerts(
+        memory,
+        [
             {
                 "slo_id": entry.get("slo_id", ""),
                 "slo_name": entry.get("slo_name", ""),
@@ -242,9 +261,11 @@ async def execute_burn_rate_alert(
                 "alert_window": entry.get("alert_window", {}),
                 "projected_exhaustion_hours": entry.get("projected_exhaustion_hours", 0),
                 "fired_at": datetime.now(timezone.utc).isoformat(),
-            },
-            max_items=50,
-        )
+            }
+            for entry in entries
+        ],
+        max_items=50,
+    )
 
     return action
 
