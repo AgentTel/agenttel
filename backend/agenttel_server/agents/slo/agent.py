@@ -323,6 +323,8 @@ class SloAgent(BaseAgent):
                 "operation": slo.operation_name,
                 "slo_type": slo.slo_type.value,
                 "target": slo.target,
+                "objective": slo.objective,
+                "statement": slo.statement,
                 "budget_remaining": budget.budget_remaining,
                 "burn_rate": budget.burn_rate,
                 "budget_minutes_remaining": budget.budget_minutes_remaining,
@@ -768,7 +770,8 @@ class SloAgent(BaseAgent):
             )
             baseline = _optional_float(p.get("baseline"))
             baseline_display = (
-                format_slo_target(slo_type.value, baseline) if baseline is not None else "N/A"
+                ("" if slo_type == SloType.AVAILABILITY else "p99 ") + format_slo_target(slo_type.value, baseline)
+                if baseline is not None else "N/A"
             )
             headroom = _optional_float(p.get("headroom_pct"))
 

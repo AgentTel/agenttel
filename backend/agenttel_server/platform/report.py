@@ -427,7 +427,6 @@ def _edit(entry: AuditEntry) -> tuple[str, _Edit] | None:
     """(slo_id, the change) from a slo_target_edited row (PATCH /api/slos/{id}) or an
     adjust_slo_target run row (whose handler's details carry the target before and after)."""
     data = entry.input_data
-    previous_objective, new_objective = _number(data.get("previous_objective")), _number(data.get("new_objective"))
     slo_id = data.get("slo_id")
     if not isinstance(slo_id, str) or not slo_id:
         return None
@@ -436,8 +435,10 @@ def _edit(entry: AuditEntry) -> tuple[str, _Edit] | None:
         details = details if isinstance(details, dict) else {}
         previous, new = _number(details.get("previous_target")), _number(details.get("new_target", data.get("new_target")))
         previous_window = new_window = None
+        previous_objective, new_objective = _number(details.get("previous_objective")), _number(details.get("new_objective"))
     else:
         previous, new = _number(data.get("previous_target")), _number(data.get("new_target"))
+        previous_objective, new_objective = _number(data.get("previous_objective")), _number(data.get("new_objective"))
         previous_window, new_window = _number(data.get("previous_window_days")), _number(data.get("new_window_days"))
     window_changed = previous_window is not None and new_window is not None and previous_window != new_window
     # Agent edits recorded before the handler kept the previous target count as a change.

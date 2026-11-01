@@ -45,6 +45,9 @@ class SloProposalEntry(_Base):
     statement_short: str = ""
     bad_noun: str = ""
     observed_baseline: float = 0.0
+    observed_share: float | None = None  # latency: the share under the threshold over the baseline
+    observed_share_from: str | None = None
+    observed_share_days: int | None = None
     reasoning: str = ""
     status: str = "pending"
     headroom_pct: float = 0.0

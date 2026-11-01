@@ -22,7 +22,7 @@ from agenttel_server.agents.slo.reports import generate_compliance_report
 from agenttel_server.data.storage import storage
 from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.service import Operation, Service
-from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
+from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal, SloType
 from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, floor_to
 from tests.sli_traffic import OPERATION, SERVICE, write_traffic
 
@@ -241,3 +241,16 @@ async def test_the_deploy_check_reads_only_budgets_that_can_set_a_zone(memory_te
 
     assert answer["can_deploy"] is True  # two slow requests of 150 aren't a reason to stop deploys
     assert answer["zone"] == "green"
+
+
+async def test_the_insights_proposals_carry_the_share(client, memory_telemetry_store):
+    await _seed()
+    await storage.save_slo_proposal(SloProposal(
+        id=str(uuid.uuid4()), agent_id="slo-agent", service_name=SERVICE, operation_name=OPERATION, slo_type=SloType.LATENCY,
+        proposed_target=8.0, reasoning="r", observed_baseline=6.2, headroom_pct=29.0,
+        observed_share=0.993, observed_share_from=_now() - timedelta(days=14), observed_share_days=14,
+    ))
+    [row] = (await _insights(client))["proposals"]
+    assert (row["observed_share"], row["observed_share_days"]) == (0.993, 14)
+    assert row["statement_short"] == "99% under 8 ms"
+    assert isinstance(row["observed_share_from"], str)

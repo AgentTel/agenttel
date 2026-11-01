@@ -341,8 +341,9 @@ async def _slo_agent_insights(agent: object) -> dict:
     proposal_dicts = [p.model_dump() for p in proposals]
     # Convert datetime objects to strings for JSON serialization
     for p in proposal_dicts:
-        if hasattr(p.get("created_at"), "isoformat"):
-            p["created_at"] = p["created_at"].isoformat()
+        for key in ("created_at", "observed_share_from"):
+            if hasattr(p.get(key), "isoformat"):
+                p[key] = p[key].isoformat()
         if hasattr(p.get("slo_type"), "value"):
             p["slo_type"] = p["slo_type"].value
 

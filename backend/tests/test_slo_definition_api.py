@@ -3,7 +3,7 @@
     POST, PATCH, accept, agent actions ──▶ check_definition ──▶ 422, or a refusal
     slos.latency_objective ──▶ SloDefinition ──▶ objective, threshold_ms, statement, bad_noun
 
-Nothing here takes an objective from a caller yet: nothing would measure it.
+What an objective does to a budget is in test_slo_preview_api.py and test_slo_latency_paths.py.
 """
 
 from __future__ import annotations
