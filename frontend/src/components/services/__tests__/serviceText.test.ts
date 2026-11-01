@@ -38,10 +38,16 @@ describe('service verdict', () => {
     )
   })
 
-  it('says a breached latency SLO is over its target', () => {
-    const slos = [slo({ slo_type: 'latency', target: 300, operation_name: 'GET /q', budget_status: 'breached' })]
-    expect(serviceVerdict(service({ status: 'breached' }), slos, 0, 'Last 1 hour', NOW)).toBe(
-      "GET /q latency is breached: the last hour's p99 is far over its p99 under 300 ms target.",
+  it("uses availability's sentences for latency, so the two kinds can't drift apart", () => {
+    const one = (over: Partial<SloInfo>) => [slo({ slo_type: 'latency', target: 300, operation_name: 'GET /q', ...over })]
+    expect(serviceVerdict(service({ status: 'breached' }), one({ budget_status: 'breached' }), 0, 'Last 1 hour', NOW)).toBe(
+      'GET /q latency is breached: its error budget for the 30-day window is spent.',
+    )
+    expect(
+      serviceVerdict(service({ status: 'at_risk' }), one({ budget_status: 'at_risk', budget_remaining: 0.12, budget_exhaustion_hours: 16 }), 0, 'Last 1 hour', NOW),
+    ).toBe('GET /q latency is at risk: 12.0% of its budget is left, and at this rate it runs out in 16 h.')
+    expect(serviceVerdict(service(), one({ budget_status: 'healthy', budget_remaining: 0.62 }), 0, 'Last 1 hour', NOW)).toBe(
+      'Its one SLO is on target: GET /q latency has 62.0% of its budget left.',
     )
   })
 

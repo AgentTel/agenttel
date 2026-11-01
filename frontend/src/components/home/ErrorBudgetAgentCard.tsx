@@ -4,7 +4,7 @@ import type { AgentInfo, SloInfo } from '../../api/client'
 import { useErrorBudgetAgentInsights } from '../../hooks/useAgentInsights'
 import { useLatestAgentAction } from '../../hooks/useAudit'
 import { useSlos } from '../../hooks/useSlos'
-import { formatCountOf, formatSloTarget, formatWhen } from '../../lib/format'
+import { formatCountOf, formatWhen } from '../../lib/format'
 import { cn } from '../../lib/utils'
 import { BudgetCell, STATUS_RANK } from '../../ui'
 import { deployAnswer, worstFirst, type DeployAnswer } from '../agent-page/deployAdvice'
@@ -22,12 +22,6 @@ export function warmingHours(until: string | null | undefined, now = Date.now())
   if (!until) return null
   const left = (Date.parse(until) - now) / 3_600_000
   return Number.isFinite(left) ? Math.max(0, Math.min(24, 24 - left)) : null
-}
-
-function target(slo: SloInfo): string {
-  return slo.slo_type === 'availability'
-    ? `availability ${formatSloTarget(slo.slo_type, slo.target)}`
-    : `p99 under ${formatSloTarget(slo.slo_type, slo.target)}`
 }
 
 const ANSWER_TONE: Record<DeployAnswer['tone'], string> = {
@@ -90,7 +84,7 @@ export function ErrorBudgetAgentCard({ agent }: ErrorBudgetAgentCardProps) {
                   {slo.operation_name ?? slo.service_name}
                 </Link>
                 <span className="text-[12.5px] text-text-3">
-                  {slo.service_name} · {target(slo)}
+                  {slo.service_name} · {slo.statement}
                 </span>
               </div>
               <BudgetCell

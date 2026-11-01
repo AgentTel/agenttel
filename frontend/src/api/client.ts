@@ -361,8 +361,10 @@ export const api = {
     return requestPaginated<SloInfo[]>(`/slos${query ? `?${query}` : ''}`)
   },
   // id is assigned server-side (ULID). Any client-supplied id is ignored — see issue #61.
-  createSlo: (body: { name: string; service_name: string; operation_name: string; slo_type: string; target: number; window_days: number }) =>
+  createSlo: (body: { name: string; service_name: string; operation_name: string; slo_type: string; target: number; objective?: number; window_days: number }) =>
     request<SloInfo>('/slos', { method: 'POST', body: JSON.stringify(body) }),
+  /** What an unsaved definition would measure now: saves nothing, and viewers may call it. 422 out of range, 404 unknown `slo_id`, 503 the store can't answer. */
+  previewSlo: (body: SloPreviewBody) => request<SloPreview>('/slos/preview', { method: 'POST', body: JSON.stringify(body) }),
   getSlobudget: (id: string) => request<SloBudgetInfo>(`/slos/${id}/budget`),
   listProposals: () => request<SloProposalInfo[]>('/slos/proposals'),
   /**
@@ -374,15 +376,15 @@ export const api = {
       `/slos/proposals?status=${status}${limit ? `&limit=${limit}` : ''}${sortBy ? `&sort_by=${sortBy}` : ''}`,
     ),
   /**
-   * Accept a pending proposal; returns the SLO it created. With `target` (a fraction between 0 and 1
-   * for availability, milliseconds above 0 for latency), the target is set first as `updateProposal`
-   * sets it, all in one request: saved with the accept or not at all. `init` carries
-   * `{ keepalive: true }` for a decision sent as the page closes.
+   * Accept a pending proposal; returns the SLO it created. With `changes` (`target`, a fraction for
+   * availability or milliseconds for latency, and latency's `objective`, a fraction), they are set
+   * first as `updateProposal` sets them, all in one request: saved with the accept or not at all.
+   * `init` carries `{ keepalive: true }` for a decision sent as the page closes.
    */
-  acceptProposal: (proposalId: string, target?: number, init?: RequestInit) =>
+  acceptProposal: (proposalId: string, changes?: { target?: number; objective?: number }, init?: RequestInit) =>
     request<SloInfo>(`/slos/proposals/${proposalId}/accept`, {
       method: 'POST',
-      ...(target === undefined ? {} : { body: JSON.stringify({ target }) }),
+      ...(changes === undefined ? {} : { body: JSON.stringify(changes) }),
       ...init,
     }),
   acceptAllProposals: () =>
@@ -405,10 +407,10 @@ export const api = {
   /** "Bring back" from History: a snoozed or dismissed proposal is pending again (operator or admin; 409 otherwise). */
   restoreProposal: (proposalId: string) =>
     request<SloProposalInfo>(`/slos/proposals/${proposalId}/restore`, { method: 'POST' }),
-  updateProposal: (proposalId: string, proposed_target: number, init?: RequestInit) =>
+  updateProposal: (proposalId: string, proposed_target: number, init?: RequestInit, objective?: number) =>
     request<SloProposalInfo>(`/slos/proposals/${proposalId}`, {
       method: 'PATCH',
-      body: JSON.stringify({ proposed_target }),
+      body: JSON.stringify(objective === undefined ? { proposed_target } : { proposed_target, objective }),
       ...init,
     }),
   /** Queue an SLO agent analysis of one service; proposals follow if it qualifies. */
@@ -930,7 +932,18 @@ export interface SloInfo {
   service_name: string
   operation_name: string | null
   slo_type: string
+  /** A fraction for availability (0.999), milliseconds for latency. */
   target: number
+  /** The share of requests it promises: the target for availability, the objective for latency. */
+  objective: number
+  /** What a request has to beat (latency); null for availability. */
+  threshold_ms: number | null
+  /** "99% of requests under 300 ms", "99.9% availability"; "Unreadable target" for a saved NaN or Infinity. */
+  statement: string
+  /** Where a row has little room: "99% under 725 ms", "99.9%". */
+  statement_short: string
+  /** What counts against its budget, for a sentence: "slow requests", "failed requests". */
+  bad_noun: string
   window_days: number
   /** "slo-agent" for an accepted proposal, else the person who created it. */
   created_by?: string
@@ -957,16 +970,22 @@ export interface SloInfo {
   budget_status_reason?: SloStatusReason | null
   /** When the status last changed. */
   budget_status_since?: string | null
-  /** Availability over the measured window (availability SLOs); null when there's nothing to measure. */
+  /** The share of good requests over the measured window; null when there's nothing to measure. */
   budget_sli?: number | null
-  /** Hours until the budget runs out at the last hour's burn; null when it isn't burning. */
+  /** Hours until the budget runs out at the last hour's burn; null at a burn of 1 or under, which never gets there. */
   budget_exhaustion_hours?: number | null
+  /** Bad requests, requests and the bad ones the objective allows over the window. Sampling-weighted floats; null until the first measurement. */
+  budget_bad?: number | null
+  budget_total?: number | null
+  budget_allowed_bad?: number | null
+  /** A low budget spent by too few bad requests to act on: reads at_risk, not breached. */
+  budget_low_traffic?: boolean
 }
 
 /** healthy; at_risk: a burn alert firing or under 20% of the budget left; breached: the budget is spent; stale: its last measurement failed, and it last read healthy or warming up. */
 export type SloStatusCode = 'healthy' | 'at_risk' | 'breached' | 'stale' | 'warming_up' | 'no_data'
 export type SloStatusReason =
-  | 'within_target' | 'alert_firing' | 'low_budget' | 'budget_spent' | 'warming_up' | 'no_requests' | 'not_measured'
+  | 'within_target' | 'alert_firing' | 'low_budget' | 'low_traffic' | 'budget_spent' | 'warming_up' | 'no_requests' | 'not_measured'
 
 export interface FiringBurnAlert {
   severity: string
@@ -1043,17 +1062,19 @@ export interface SloBudgetInfo {
     status_reason?: SloStatusReason | null
     status_since?: string | null
     firing_alert?: FiringBurnAlert | null
-    /** Every row of the burn table, measured with firing_alert. Availability SLOs only; null for latency. */
+    /** Every row of the burn table, measured with firing_alert; null until measured. */
     burn_windows?: BurnWindow[] | null
-    /** Availability over the measured window (availability SLOs). */
+    /** The share of good requests over the measured window: availability, or the share under the threshold. */
     sli?: number | null
-    /** The last hour's p99, or in a quiet hour that of the most recent hour with requests in the last 72 (latency SLOs). */
+    /** Bad requests, requests and the bad ones the objective allows over the window. Sampling-weighted floats; null until the first measurement. */
+    bad?: number | null
+    total?: number | null
+    allowed_bad?: number | null
+    /** Latency SLOs: the last hour's p99, to read. It decides nothing. */
     p99_ms?: number | null
-    /** When the hour p99_ms comes from began; null while it's the last hour's. */
-    p99_at?: string | null
-    /** Hours until the budget runs out at the last hour's burn; null when it isn't burning. */
+    /** Hours until the budget runs out at the last hour's burn; null at a burn of 1 or under, which never gets there. */
     exhaustion_hours?: number | null
-    /** A low budget spent by too few requests to act on: shown, but it drives no zone, warning or freeze. */
+    /** A low budget spent by too few bad requests to act on: reads at_risk, not breached, and drives no zone, warning or freeze. */
     low_traffic?: boolean
     /** Set while the last measurement failed, from when: the figures are as of computed_at. */
     stale_since?: string | null
@@ -1074,22 +1095,63 @@ export interface BurnWindow {
   /** Null when the window had no requests: no data, not a burn of zero. */
   long_burn_rate: number | null
   short_burn_rate: number | null
-  /** Burns both windows over the threshold on enough failed requests, with its long window fully held. Warming up doesn't stop it. The fastest row alone can also fire with covered false, on a real outage. */
+  /** Burns both windows over the threshold on enough bad requests, with its long window fully held. Warming up doesn't stop it. The fastest row alone can also fire with covered false, on a real outage. */
   firing: boolean
   /** False while the long window isn't fully held (the store's start, retention, an SLO whose own traffic is newer): the rates are over what's held, and only the fastest row can fire, on a real outage. */
   covered: boolean
-  /** False while its windows hold too few failed requests to act on (under 5 in the long, 2 in the short): the rates show, and the row can't fire. */
+  /** False while its windows hold too few bad requests to act on (under 5 in the long, 2 in the short): the rates show, and the row can't fire. */
   enough_traffic?: boolean
+  /** False when no traffic can reach this row's threshold at this SLO's objective: a full outage burns at 1 ÷ (1 − objective). */
+  can_fire?: boolean
+}
+
+/** POST /slos/preview: a definition as POST /slos takes it, less its name. `slo_id` makes it an edit of that SLO. */
+export interface SloPreviewBody {
+  service_name: string
+  operation_name: string | null
+  slo_type: string
+  target: number
+  /** Latency only. */
+  objective?: number
+  window_days: number
+  slo_id?: string
+}
+
+/** What an unsaved definition would measure now. */
+export interface SloPreview {
+  objective: number
+  threshold_ms: number | null
+  statement: string
+  statement_short: string
+  has_data: boolean
+  /** Null without requests in the window: no budget to show, never a full one. */
+  budget_remaining: number | null
+  status: SloStatusCode | null
+  status_reason: SloStatusReason | null
+  warming_up: boolean
+  low_traffic: boolean
+  sli: number | null
+  bad: number | null
+  total: number | null
+  allowed_bad: number | null
+  burn_rate: number | null
+  exhaustion_hours: number | null
+  covered_from: string | null
+  /** The burn table's rows that would fire, most severe first. */
+  firing_rows: BurnWindow[]
 }
 
 /** One bucket of GET /slos/{id}/series. */
 export interface SloSeriesBucket {
   start: string
   total: number
+  /** Failed requests, whatever the SLO counts as bad. */
   errors: number
-  /** Availability in the bucket; null without requests and for latency SLOs. */
+  /** What counts against this SLO: failed requests, or those over the threshold. */
+  bad: number
+  /** The share of good requests in the bucket; null without requests. */
   sli: number | null
-  /** Error ratio over the allowed ratio, or p99 over the target; null without requests. */
+  /** The bad ratio over the allowed ratio; null without requests. */
   burn_rate: number | null
   p99_ms: number | null
 }
@@ -1112,7 +1174,7 @@ export interface SloSeries {
 
 /**
  * GET /slos/{id}/budget-history: oldest first, the last point as of now. Null is "No data" (no requests, or part
- * of the point's window is gone), never a full budget. A latency point is the worst hour of the step ending at it.
+ * of the point's window is gone), never a full budget.
  */
 export interface SloBudgetHistory {
   slo_id: string
@@ -1141,9 +1203,19 @@ export interface SloProposalInfo {
   operation_name: string
   slo_type: string
   proposed_target: number
+  /** What its accept would promise, as on an SLO. */
+  objective: number
+  threshold_ms: number | null
+  statement: string
+  statement_short: string
+  bad_noun: string
   /** The evidence, numbers rounded; no "provisional" note (see `provisional`). */
   reasoning: string
   observed_baseline: number
+  /** Latency: the share of requests under the threshold over the last `observed_share_days`, counted from `observed_share_from`, later when less is held. Null for availability, which uses `observed_baseline`, and until read. */
+  observed_share?: number | null
+  observed_share_from?: string | null
+  observed_share_days?: number | null
   headroom_pct: number
   created_at: string
   updated_at?: string | null
@@ -1404,7 +1476,8 @@ export interface SloComplianceReport {
     compliance_pct: number | null
     /** Null when none of the service's SLOs had requests in the last hour. */
     worst_burn_rate: number | null
-    avg_budget_remaining: number
+    /** Null when none of its SLOs has data. */
+    avg_budget_remaining: number | null
     trend: 'improving' | 'degrading' | 'stable' | 'new'
   }[]
   top_risks: {
@@ -1429,8 +1502,10 @@ export interface SloComplianceReport {
 // SLO Agent Insights types
 export interface OperationSloStatus {
   slo_id: string
-  target: number
-  budget_remaining: number
+  statement_short: string
+  has_data: boolean
+  /** Null with no data. */
+  budget_remaining: number | null
   burn_rate: number | null
 }
 
@@ -1462,7 +1537,12 @@ export interface BudgetHealth {
   operation_name: string
   slo_type: string
   target: number
-  budget_remaining: number
+  objective: number
+  threshold_ms: number | null
+  statement: string
+  statement_short: string
+  /** Null when has_data is false. */
+  budget_remaining: number | null
   /** The last hour's burn; null without requests in that hour. */
   burn_rate: number | null
   budget_minutes_remaining: number
@@ -1502,6 +1582,15 @@ export interface BenchmarkData {
   nines_table: { label: string; pct: number; target: number; downtime_month: string }[]
   frameworks: Record<string, { name: string; origin: string; best_for: string; signals: string[] }>
   tier_defaults: Record<string, { availability_target: number; latency_p99_ms: number }>
+  slo_rules: SloRules
+}
+
+/** What an SLO can be set to, inclusive; objectives and availability targets are fractions. Forms read these, never constants. */
+export interface SloRules {
+  window_days: number[]
+  availability_target: { min: number; max: number }
+  latency_threshold_min_ms: number
+  latency_objective: { min: number; max: number; default: number }
 }
 
 export interface SloAgentInsights {
@@ -2021,6 +2110,7 @@ export interface ReportNote {
   at: string | null
   /** target_changed only; missing for agent edits recorded before it was kept. */
   previous_target?: number
+  previous_objective?: number
   /** target_changed (when the window changed too) and window_changed only. */
   previous_window_days?: number
 }
@@ -2040,23 +2130,26 @@ export interface ReportSlo {
   type: 'availability' | 'latency'
   /** Today's target: availability a fraction (0.999), latency ms. */
   target: number
+  objective: number
+  threshold_ms: number | null
+  statement: string
+  statement_short: string
   window_days: number
   created_at: string
   result: ReportSloResult
-  /** Over the measured span (availability: correction windows removed). */
+  /** Over the measured span, correction windows removed. */
   requests: number
   /** Availability only. */
   errors: number | null
-  /** Availability only: 1 - errors/requests, 0-1. */
+  /** What counted against it, correction windows removed. */
+  bad: number | null
+  /** 1 - bad/requests, 0-1: availability, or the share under the threshold. */
   sli: number | null
   /** Latency only: over the range, from the merged histogram. */
   p99_ms: number | null
-  /** Latency only: UTC hours touching the span with requests, and those over target. */
-  hours_over_target: number | null
-  hours_measured: number | null
-  /** Availability only: the share of the window budget at `to` that errors in the range spent (can exceed 1). */
+  /** The share of the window budget at `to` that bad requests in the range spent (can exceed 1). */
   budget_used_in_range: number | null
-  /** Availability only: the saved budget over the SLO's own window, now. */
+  /** The saved budget over the SLO's own window, now. */
   budget_left_now: number | null
   status_now: SloStatusCode
   status_since: string | null
@@ -2377,20 +2470,16 @@ export interface CompositeBudgetInfo {
 
 export interface SloTargetUpdateBody {
   target: number
+  /** Latency only; left out keeps what's saved. */
+  objective?: number
   reason: string
   window_days?: number
-}
-
-export interface ImpactForecast {
-  estimated_alerts_per_month: number
-  allowed_downtime_minutes: number
-  current_headroom_pct: number
 }
 
 export interface TargetEditResponse {
   slo: SloInfo
   previous_target: number
-  impact_forecast: ImpactForecast
+  previous_objective: number
 }
 
 export interface TargetAdjustmentInsight {

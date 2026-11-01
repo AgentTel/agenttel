@@ -5,15 +5,30 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
 import { Toaster } from 'sonner'
 import type { ReactNode } from 'react'
-import { AccessError, api, type AgentInfo, type ApprovalInfo, type SloProposalInfo } from '../../../api/client'
+import { AccessError, api, type AgentInfo, type ApprovalInfo, type BenchmarkData, type SloPreview, type SloProposalInfo } from '../../../api/client'
 import { WriteAccessProvider } from '@/ui/WriteAccess'
 import { DecisionQueue, QueueEmpty } from '../DecisionQueue'
 import { REPEAT_MS, UNDO_MS, sendHeld } from '../held'
 import { useDecisionCount } from '../useDecisionQueue'
 
+const LATENCY_PROMISE = (ms: number) => ({
+  objective: 0.99,
+  threshold_ms: ms,
+  statement: `99% of requests under ${ms} ms`,
+  statement_short: `99% under ${ms} ms`,
+  bad_noun: 'slow requests',
+})
+
 function proposal(over: Partial<SloProposalInfo>): SloProposalInfo {
+  const latency = over.slo_type === 'latency'
   return {
     id: 'p',
+    objective: 0.999,
+    threshold_ms: null,
+    statement: '99.9% availability',
+    statement_short: '99.9%',
+    bad_noun: 'failed requests',
+    ...(latency ? LATENCY_PROMISE(over.proposed_target ?? 725) : {}),
     agent_id: 'slo-agent',
     service_name: 'checkout',
     operation_name: 'POST /payments',
@@ -35,7 +50,7 @@ function proposal(over: Partial<SloProposalInfo>): SloProposalInfo {
 
 const PROPOSALS: SloProposalInfo[] = [
   proposal({ id: 'pay-a' }),
-  proposal({ id: 'pay-l', slo_type: 'latency', proposed_target: 725, observed_baseline: 659, risk: 'tight', met_pct: 96 }),
+  proposal({ id: 'pay-l', slo_type: 'latency', proposed_target: 725, observed_baseline: 659, observed_share: 0.9968, observed_share_days: 14, risk: 'tight', met_pct: 96 }),
   proposal({ id: 'qa-a', service_name: 'fastapi-qa', operation_name: 'POST /api/checkout', risk: 'risky', data_hours: 3, provisional: true }),
 ]
 
@@ -66,6 +81,16 @@ function setup({ proposals = PROPOSALS, approvals = [] as ApprovalInfo[] } = {})
     listApprovals: vi.spyOn(api, 'listApprovals').mockResolvedValue(approvals),
     agents: vi.spyOn(api, 'listAgents').mockResolvedValue(AGENTS),
     accept: vi.spyOn(api, 'acceptProposal').mockResolvedValue({}),
+    rules: vi.spyOn(api, 'getBenchmarks').mockResolvedValue({
+      slo_rules: {
+        window_days: [7, 28, 30, 90],
+        availability_target: { min: 0.9, max: 0.99999 },
+        latency_threshold_min_ms: 0.001,
+        latency_objective: { min: 0.9, max: 0.999, default: 0.99 },
+      },
+    } as BenchmarkData),
+    // The store can't answer unless a test says otherwise: the editor works without it
+    preview: vi.spyOn(api, 'previewSlo').mockRejectedValue(new Error('Telemetry store unavailable')),
     update: vi.spyOn(api, 'updateProposal').mockResolvedValue(proposals[0]!),
     snooze: vi.spyOn(api, 'snoozeProposal').mockResolvedValue(proposals[0]!),
     dismiss: vi.spyOn(api, 'dismissProposal').mockResolvedValue(proposals[0]!),
@@ -155,7 +180,7 @@ describe('DecisionQueue: what it shows', () => {
     expect(pay).toHaveTextContent('SLO Agent')
     expect(pay).toHaveTextContent('creates 2 SLOs')
     expect(pay).toHaveTextContent('99.9% of requests succeed (measured 99.98%)')
-    expect(pay).toHaveTextContent('p99 under 725 ms (measured 659 ms)')
+    expect(pay).toHaveTextContent('99% of requests under 725 ms (99.68% over the last 14 days)')
     expect(within(pay).getByText('Roomy')).toBeInTheDocument()
     expect(within(pay).getByText('Tight')).toBeInTheDocument()
     expect(card(QA)).toHaveTextContent('creates 1 SLO')
@@ -168,7 +193,8 @@ describe('DecisionQueue: what it shows', () => {
     const pay = await screen.findByRole('article', { name: PAY })
     await user().click(within(pay).getByRole('button', { name: 'Evidence' }))
     expect(pay).toHaveTextContent('4 d 12 h of traffic')
-    expect(pay).toHaveTextContent('Within 725 ms in 96% of past hours')
+    expect(pay).toHaveTextContent('Within target in 96% of past hours')
+    expect(pay).toHaveTextContent('99.98% · 99.68% under 725 ms · p99 659 ms')
     expect(pay).toHaveTextContent('Measured 99.98% over 4 days.')
   })
 
@@ -420,7 +446,7 @@ describe('DecisionQueue: deciding', () => {
     await user().click(within(await screen.findByRole('article', { name: PAY })).getByRole('button', { name: 'Accept' }))
     await undoPasses()
     expect(await screen.findByText('Created 1 of 2 SLOs for checkout · POST /payments')).toBeInTheDocument()
-    expect(screen.getByText("Couldn't create p99 under 725 ms: someone already decided it")).toBeInTheDocument()
+    expect(screen.getByText("Couldn't create 99% under 725 ms: someone already decided it")).toBeInTheDocument()
   })
 
   it('says a refused write plainly', async () => {
@@ -495,11 +521,11 @@ describe('DecisionQueue: Change target', () => {
     expect(pay).toHaveTextContent('Allows 0.5% of requests to fail')
     expect(pay).toHaveTextContent('Changed from the proposal.')
     await u.keyboard('{Enter}')
-    expect(await screen.findByText('Created 2 SLOs for checkout · POST /payments: 99.5% succeed, p99 under 725 ms.')).toBeInTheDocument()
+    expect(await screen.findByText('Created 2 SLOs for checkout · POST /payments: 99.5% succeed, 99% under 725 ms.')).toBeInTheDocument()
     await undoPasses()
     expect(calls.update).not.toHaveBeenCalled()
     expect(calls.accept.mock.calls).toEqual([
-      ['pay-a', 0.995, { keepalive: true }],
+      ['pay-a', { target: 0.995 }, { keepalive: true }],
       ['pay-l', undefined, { keepalive: true }],
     ])
   })
@@ -510,27 +536,68 @@ describe('DecisionQueue: Change target', () => {
     const pay = await screen.findByRole('article', { name: PAY })
     const u = user()
     await u.click(within(pay).getByRole('button', { name: 'Change target' }))
-    const field = within(pay).getByLabelText('Latency, p99 under')
+    const field = within(pay).getByLabelText('Latency threshold')
     await u.clear(field)
     await u.type(field, '1,500')
     expect(field).toHaveAttribute('aria-invalid', 'false')
     await u.keyboard('{Enter}')
     await undoPasses()
-    expect(calls.accept.mock.calls).toContainEqual(['pay-l', 1500, { keepalive: true }])
+    expect(calls.accept.mock.calls).toContainEqual(['pay-l', { target: 1500 }, { keepalive: true }])
   })
 
-  it('warns when a latency target is below what was measured, and Escape returns to Change target', async () => {
+  it('edits a latency threshold and objective, and previews what accepting them would leave', async () => {
+    const calls = setup()
+    calls.preview.mockImplementation(async body => {
+      if (body.objective !== 0.999) throw new Error('Telemetry store unavailable')
+      return { statement_short: '99.9% under 725 ms', has_data: true, budget_remaining: 0, status: 'breached', firing_rows: [] } as unknown as SloPreview
+    })
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    const u = user()
+    await u.click(within(pay).getByRole('button', { name: 'Change target' }))
+    const objective = within(pay).getByLabelText('Latency objective')
+    expect(objective).toHaveValue('99')
+    await waitFor(() => expect(calls.rules).toHaveBeenCalled())
+
+    await u.clear(objective)
+    await u.type(objective, '99.95')
+    expect(await within(pay).findByText('Enter a value between 90% and 99.9%.')).toBeInTheDocument()
+    expect(within(pay).getByRole('button', { name: 'Accept these targets' })).toBeDisabled()
+
+    await u.clear(objective)
+    await u.type(objective, '99.9')
+    expect(pay).toHaveTextContent('Allows 0.1% of requests to be slower.')
+    expect(await within(pay).findByText('99.9% under 725 ms')).toBeInTheDocument()
+    expect(pay).toHaveTextContent('99.9% under 725 ms would leave 0% of the budget: Breached')
+    expect(calls.preview).toHaveBeenCalledWith({
+      service_name: 'checkout',
+      operation_name: 'POST /payments',
+      slo_type: 'latency',
+      target: 725,
+      objective: 0.999,
+      window_days: 30,
+    })
+
+    await u.keyboard('{Enter}')
+    expect(await screen.findByText('Created 2 SLOs for checkout · POST /payments: 99.9% succeed, 99.9% under 725 ms.')).toBeInTheDocument()
+    await undoPasses()
+    // What was previewed is what's accepted
+    expect(calls.accept.mock.calls).toContainEqual(['pay-l', { objective: 0.999 }, { keepalive: true }])
+  })
+
+  it('still accepts when the preview has no answer, and Escape returns to Change target', async () => {
     setup()
     renderQueue()
     const pay = await screen.findByRole('article', { name: PAY })
     const u = user()
     await u.click(within(pay).getByRole('button', { name: 'Change target' }))
-    const field = within(pay).getByLabelText('Latency, p99 under')
+    const field = within(pay).getByLabelText('Latency threshold')
     await u.clear(field)
     await u.type(field, '600')
-    expect(pay).toHaveTextContent("That's below the measured p99 (659 ms), so it would start out breached.")
+    expect(within(pay).getByRole('button', { name: 'Accept these targets' })).toBeEnabled()
+    expect(pay).not.toHaveTextContent('would leave')
     await u.keyboard('{Escape}')
-    expect(within(pay).queryByLabelText('Latency, p99 under')).not.toBeInTheDocument()
+    expect(within(pay).queryByLabelText('Latency threshold')).not.toBeInTheDocument()
     await waitFor(() => expect(within(pay).getByRole('button', { name: 'Change target' })).toHaveFocus())
   })
 })

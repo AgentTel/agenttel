@@ -18,7 +18,7 @@ export function FirstRunSection() {
               detail: 'Proposed 15:50',
               state: 'now',
               aside: <Button size="sm" variant="primary">Review</Button>,
-              body: <p className="text-[13px] text-text-2">An availability and a p99 latency target for each of 8 operations.</p>,
+              body: <p className="text-[13px] text-text-2">An availability and a latency target for each of 8 operations.</p>,
             },
             { id: 'budgets', title: 'Budgets measured', detail: 'Warming up for the first 24 h', state: 'todo' },
           ]}

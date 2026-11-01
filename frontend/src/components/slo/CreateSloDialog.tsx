@@ -4,13 +4,24 @@ import { useNavigate } from 'react-router-dom'
 import { api } from '@/api/client'
 import { Modal } from '@/components/Modal'
 import { useService, useServices } from '@/hooks/useServices'
-import { formatHours, formatSloTarget } from '@/lib/format'
+import { formatHours, formatObjective, formatPercent, formatSloTarget, formatThreshold } from '@/lib/format'
 import { cn } from '@/lib/utils'
 import { Button, toastDone, toastFailed } from '@/ui'
-import { parseTarget } from './ModifyTargetDialog'
+import { UnitInput } from './ModifyTargetDialog'
+import {
+  availabilityHint,
+  heldPhrase,
+  objectiveHint,
+  parseAvailabilityTarget,
+  parseObjective,
+  parseThreshold,
+  previewStatement,
+  thresholdHint,
+  useSloPreview,
+  useSloRules,
+} from './sloForm'
 import type { SloKind } from './sloText'
 
-const WINDOWS = [7, 28, 30, 90] as const
 const DEFAULT_TARGET: Record<SloKind, string> = { availability: '99.9', latency: '500' }
 
 const FIELD =
@@ -30,9 +41,12 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
   const [operation, setOperation] = useState('')
   const [kind, setKind] = useState<SloKind>('availability')
   const [raw, setRaw] = useState(DEFAULT_TARGET.availability)
+  // Null until someone types: the rules' default, once they've loaded
+  const [typedObjective, setTypedObjective] = useState<string | null>(null)
   const [windowDays, setWindowDays] = useState<number>(30)
   const [saving, setSaving] = useState(false)
   const detail = useService(service)
+  const rules = useSloRules()
   // Only entry operations get SLOs; an operation with no recorded kind is offered too
   const operations = useMemo(
     () =>
@@ -49,11 +63,25 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
     setOperation('')
     setKind('availability')
     setRaw(DEFAULT_TARGET.availability)
+    setTypedObjective(null)
     setWindowDays(30)
   }, [open])
 
-  const { value, error } = parseTarget(kind, raw)
-  const canSave = !!service && !!operation && value != null && !saving
+  const latency = kind === 'latency'
+  const defaultObjective = rules ? String(Number((rules.latency_objective.default * 100).toFixed(3))) : ''
+  const rawObjective = typedObjective ?? defaultObjective
+  const { value, error } = latency ? parseThreshold(raw, rules) : parseAvailabilityTarget(raw, rules)
+  const parsedObjective = parseObjective(rawObjective, rules)
+  const objective = latency ? parsedObjective.value : null
+  // The default hasn't loaded yet: nothing wrong has been typed
+  const objectiveError = latency && (typedObjective != null || rules) ? parsedObjective.error : ''
+  const valid = value != null && (!latency || objective != null)
+  const canSave = !!service && !!operation && valid && !saving
+  const preview = useSloPreview(
+    open && latency && service && operation && valid && objective != null
+      ? { service_name: service, operation_name: operation, slo_type: kind, target: value, objective, window_days: windowDays }
+      : null,
+  )
   const name = service && operation ? `${service} ${operation} ${kind}` : ''
 
   const save = async () => {
@@ -66,6 +94,7 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
         operation_name: operation,
         slo_type: kind,
         target: value,
+        ...(objective != null ? { objective } : {}),
         window_days: windowDays,
       })
       for (const key of ['slos', 'slos-paginated']) queryClient.invalidateQueries({ queryKey: [key] })
@@ -147,39 +176,47 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
                   }}
                   className="sr-only"
                 />
-                {k === 'availability' ? 'Availability' : 'Latency (p99)'}
+                {k === 'availability' ? 'Availability' : 'Latency'}
               </label>
             ))}
           </div>
         </fieldset>
+        {latency && (
+          <Field label="Threshold" htmlFor={`${ids}-target`} hint={thresholdHint(rules)} error={error}>
+            <UnitInput
+              id={`${ids}-target`}
+              value={raw}
+              onChange={setRaw}
+              unit="ms"
+              invalid={!!error}
+              describedBy={`${ids}-target-hint ${ids}-target-error`}
+            />
+          </Field>
+        )}
         <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto]">
-          <Field
-            label={kind === 'latency' ? 'p99 target' : 'Availability target'}
-            htmlFor={`${ids}-target`}
-            hint={kind === 'latency' ? 'Whole milliseconds, above 0.' : 'Between 90% and 99.999%.'}
-            error={error}
-          >
-            <div
-              className={cn(
-                'flex h-control items-center rounded-lg border bg-surface px-3 focus-within:outline focus-within:outline-2 focus-within:outline-accent',
-                error ? 'border-bad' : 'border-line-strong',
-              )}
-            >
-              <input
+          {latency ? (
+            <Field label="Objective" htmlFor={`${ids}-objective`} hint={objectiveHint(rules)} error={objectiveError}>
+              <UnitInput
+                id={`${ids}-objective`}
+                value={rawObjective}
+                onChange={setTypedObjective}
+                unit="%"
+                invalid={!!objectiveError}
+                describedBy={`${ids}-objective-hint ${ids}-objective-error`}
+              />
+            </Field>
+          ) : (
+            <Field label="Availability target" htmlFor={`${ids}-target`} hint={availabilityHint(rules)} error={error}>
+              <UnitInput
                 id={`${ids}-target`}
                 value={raw}
-                onChange={e => setRaw(e.target.value)}
-                inputMode={kind === 'latency' ? 'numeric' : 'decimal'}
-                autoComplete="off"
-                aria-invalid={error ? true : undefined}
-                aria-describedby={`${ids}-target-hint ${ids}-target-error`}
-                className="min-w-0 flex-1 bg-transparent tabular-nums text-text outline-none"
+                onChange={setRaw}
+                unit="%"
+                invalid={!!error}
+                describedBy={`${ids}-target-hint ${ids}-target-error`}
               />
-              <span aria-hidden="true" className="text-text-3">
-                {kind === 'latency' ? 'ms' : '%'}
-              </span>
-            </div>
-          </Field>
+            </Field>
+          )}
           <Field label="Window" htmlFor={`${ids}-window`}>
             <select
               id={`${ids}-window`}
@@ -187,7 +224,7 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
               onChange={e => setWindowDays(Number(e.target.value))}
               className={cn(FIELD, 'sm:w-32')}
             >
-              {WINDOWS.map(d => (
+              {(rules?.window_days ?? [windowDays]).map(d => (
                 <option key={d} value={d}>
                   {d} days
                 </option>
@@ -195,10 +232,20 @@ export function CreateSloDialog({ open, onClose }: { open: boolean; onClose: () 
             </select>
           </Field>
         </div>
-        {value != null && kind === 'availability' && (
+        {valid && !latency && (
           <p aria-live="polite" className="text-text-2">
             {formatSloTarget('availability', value)} allows about {formatHours((1 - value) * windowDays * 24)} of full outage
             in {windowDays} days.
+          </p>
+        )}
+        {valid && latency && objective != null && (
+          <p aria-live="polite" className="rounded-lg bg-surface-2 px-2.5 py-2 text-text-2">
+            <b className="font-semibold text-text">{previewStatement('latency', value, objective)}</b> allows{' '}
+            {formatObjective(1 - objective)} of requests to be slower.
+            {preview &&
+              (preview.has_data
+                ? ` Over ${heldPhrase(preview.covered_from, windowDays)}, ${formatPercent(preview.sli)} were under ${formatThreshold(value)}.`
+                : ` No requests in ${windowDays} days, so there is nothing to compare.`)}
           </p>
         )}
         <div className="flex justify-end gap-2 pt-1">

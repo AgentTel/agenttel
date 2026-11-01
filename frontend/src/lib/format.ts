@@ -43,6 +43,19 @@ export function formatTarget(sloType: string, target: number): string {
   return `${Number(target.toFixed(2))} ms`
 }
 
+/** An objective as people say it, with the digits it has: 0.99 reads "99%", 0.999 "99.9%". */
+export function formatObjective(fraction: number): string {
+  return `${Number((fraction * 100).toPrecision(10))}%`
+}
+
+/**
+ * A threshold as it was saved, not rounded like a measurement: "300 ms", "1000 ms", "1.27 ms",
+ * "0.003 ms". At most 3 decimals, as the rules go down to 0.001 ms; the API's statements print it the same.
+ */
+export function formatThreshold(ms: number): string {
+  return `${Number(ms.toFixed(3))} ms`
+}
+
 /** A measured SLI value (a baseline, the current SLI) in its SLO's unit: "99.93%", "0.3 ms". */
 export function formatSloValue(sloType: string, value: number): string {
   if (sloType === 'availability') return `${(value * 100).toFixed(2)}%`

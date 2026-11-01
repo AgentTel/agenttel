@@ -74,7 +74,7 @@ describe('Reliability report', () => {
   it('leads with the verdict from SLOs, the range and how much data it rests on', async () => {
     render(<ReliabilityReport />);
     const card = await screen.findByLabelText('Verdict');
-    expect(card).toHaveTextContent('2 of 3 measured SLOs met their target. search · GET /q missed p99 < 300 ms (p99 455 ms).');
+    expect(card).toHaveTextContent('2 of 3 measured SLOs met their target. search · GET /q missed 99% < 300 ms (97.80%).');
     expect(card).toHaveTextContent('1 not counted (warming up)');
     expect(screen.getByText('20 Oct – 27 Oct 2026')).toBeInTheDocument();
     expect(screen.getByText(/^Based on 5 d 13 h of data, since 22 Oct$/)).toHaveAttribute('title', expect.stringContaining('The store had no data before 22 Oct'));
@@ -96,9 +96,8 @@ describe('Reliability report', () => {
     expect(rows).toHaveLength(4);
     const search = within(rows[0]!);
     expect(search.getByText('Missed')).toBeInTheDocument();
-    expect(search.getByText('p99 455 ms · 31 of 134 h over target')).toBeInTheDocument();
-    // Latency has no window budget until request-based budgets land (Q10)
-    expect(search.getByTitle(/hours over target/)).toHaveTextContent('—');
+    expect(search.getByText('97.80% under 300 ms · p99 455 ms')).toBeInTheDocument();
+    expect(search.getByText('0%')).toBeInTheDocument();
     expect(search.getByRole('img', { name: /search · GET \/q, each day\. 20 Oct: No data, .*27 Oct: Breached/ })).toBeInTheDocument();
     const me = within(rows[3]!);
     expect(me.getByText('Not counted')).toBeInTheDocument();

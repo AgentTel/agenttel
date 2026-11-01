@@ -1,11 +1,14 @@
 import { useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from 'react'
-import type { SloProposalInfo, SloProposalRisk } from '../../api/client'
-import { formatHours, formatMs, formatPercent, formatRelativeTime, formatTarget, formatWhen } from '../../lib/format'
+import type { SloProposalInfo, SloProposalRisk, SloRules } from '../../api/client'
+import { formatBudgetLeft, formatHours, formatMs, formatObjective, formatPercent, formatRelativeTime, formatTarget, formatThreshold, formatWhen } from '../../lib/format'
 import { cn } from '@/lib/utils'
 import { Button } from '@/ui/Button'
 import { DecisionCard } from '@/ui/DecisionCard'
 import { Pill, type PillTone } from '@/ui/Pill'
+import { StatusPill } from '@/ui/Pill'
 import { useWriteAccess } from '@/ui/WriteAccess'
+import { heldPhrase, parseObjective, useSloPreview, useSloRules } from '../slo/sloForm'
+import { alertName } from '../slo/sloText'
 import { opLabel, sloCount, useDecisionActions, type TargetChanges } from './useDecisionActions'
 import { useAgentNames, type ProposalItem } from './useDecisionQueue'
 
@@ -31,29 +34,50 @@ export function RiskPill({ risk }: { risk: SloProposalRisk }) {
 
 const isAvailability = (p: SloProposalInfo) => p.slo_type === 'availability'
 
-/** What the agent measured, in the target's unit: "99.98%", "659 ms". */
-function measured(p: SloProposalInfo) {
-  return isAvailability(p) ? formatPercent(p.observed_baseline) : formatMs(p.observed_baseline)
+/** A target as it was set, in its unit: "99.9%", "725 ms". */
+function targetText(p: SloProposalInfo, value: number) {
+  return isAvailability(p) ? formatTarget('availability', value) : formatThreshold(value)
 }
 
 function targetLine(p: SloProposalInfo): ReactNode {
-  const target = <b>{formatTarget(p.slo_type, p.proposed_target)}</b>
-  const now = p.observed_baseline > 0 && (
-    <span className="text-text-3" title={p.data_hours ? `Over the ${formatHours(p.data_hours)} of data behind it` : undefined}>
-      {' '}
-      (measured {measured(p)})
-    </span>
-  )
-  return isAvailability(p) ? (
+  if (!isAvailability(p)) {
+    // What it measures, over the days it names: never "now"
+    return (
+      <>
+        <b>{p.statement}</b>
+        {p.observed_share != null && (
+          <span className="text-text-3">
+            {' '}
+            ({formatPercent(p.observed_share)} over {heldPhrase(p.observed_share_from, p.observed_share_days ?? 14)})
+          </span>
+        )}
+      </>
+    )
+  }
+  return (
     <>
-      {target} of requests succeed{now}
-    </>
-  ) : (
-    <>
-      p99 under {target}
-      {now}
+      <b>{formatTarget('availability', p.proposed_target)}</b> of requests succeed
+      {p.observed_baseline > 0 && (
+        <span className="text-text-3" title={p.data_hours ? `Over the ${formatHours(p.data_hours)} of data behind it` : undefined}>
+          {' '}
+          (measured {formatPercent(p.observed_baseline)})
+        </span>
+      )}
     </>
   )
+}
+
+/** "99.92% · 99.30% under 8 ms · p99 6.2 ms": p99 stays on the card as evidence, and decides nothing. */
+function baselineText(proposals: SloProposalInfo[]) {
+  return proposals
+    .flatMap(p => {
+      if (isAvailability(p)) return p.observed_baseline > 0 ? [formatPercent(p.observed_baseline)] : []
+      return [
+        p.observed_share != null ? `${formatPercent(p.observed_share)} under ${formatThreshold(p.proposed_target)}` : '',
+        p.observed_baseline > 0 ? `p99 ${formatMs(p.observed_baseline)}` : '',
+      ].filter(Boolean)
+    })
+    .join(' · ')
 }
 
 function typeName(p: SloProposalInfo) {
@@ -78,16 +102,18 @@ function evidence(item: ProposalItem) {
       detail: `${formatHours(hours)} of traffic${provisional ? ' · provisional: under 24 h, so the agent re-checks it daily' : ''}`,
     })
   }
+  const baseline = baselineText(item.proposals)
+  if (baseline) rows.push({ term: 'Baseline', detail: baseline })
   for (const p of item.proposals) {
     if (p.met_pct != null) {
-      rows.push({ term: `${typeName(p)} backtest`, detail: `Within ${formatTarget(p.slo_type, p.proposed_target)} in ${Math.floor(p.met_pct)}% of past hours` })
+      rows.push({ term: `${typeName(p)} backtest`, detail: `Within target in ${Math.floor(p.met_pct)}% of past hours` })
     }
   }
   for (const p of item.proposals) {
     if (p.previous_target != null) {
       rows.push({
         term: 'Changed',
-        detail: `The ${typeName(p).toLowerCase()} target was ${formatTarget(p.slo_type, p.previous_target)} before the last re-check`,
+        detail: `The ${isAvailability(p) ? 'availability target' : 'latency threshold'} was ${targetText(p, p.previous_target)} before the last re-check`,
       })
     }
   }
@@ -140,7 +166,7 @@ export function ProposalDecision({ item, onDecided, onRestored }: { item: Propos
       {changed.length > 0 && (
         <span className="text-accent-text">
           {' · changed since proposed: '}
-          {changed.map(p => `${isAvailability(p) ? 'availability' : 'p99'} was ${formatTarget(p.slo_type, p.previous_target!)}`).join(', ')}
+          {changed.map(p => `${isAvailability(p) ? 'availability' : 'threshold'} was ${targetText(p, p.previous_target!)}`).join(', ')}
         </span>
       )}
     </>
@@ -179,9 +205,21 @@ export function ProposalDecision({ item, onDecided, onRestored }: { item: Propos
 
 /* ---------- Change target ---------- */
 
-/** What the person types, in the units they read: percent for availability, ms for latency. */
+/** What the person types, in the units they read: percent for availability, ms for a threshold. */
 function editValue(p: SloProposalInfo) {
-  return isAvailability(p) ? String(Number((p.proposed_target * 100).toFixed(3))) : String(Number(p.proposed_target.toFixed(2)))
+  return isAvailability(p) ? String(Number((p.proposed_target * 100).toFixed(3))) : String(Number(p.proposed_target.toFixed(3)))
+}
+
+/** A latency proposal's objective as it's typed: "99" for 0.99. */
+function editObjective(p: SloProposalInfo) {
+  return String(Number((p.objective * 100).toFixed(3)))
+}
+
+/** The fields' starting text: the target by proposal id, a latency objective by `${id}:objective`. */
+function startingText(proposals: SloProposalInfo[]): Record<string, string> {
+  return Object.fromEntries(
+    proposals.flatMap(p => [[p.id, editValue(p)], ...(isAvailability(p) ? [] : [[`${p.id}:objective`, editObjective(p)]])]),
+  )
 }
 
 /**
@@ -196,8 +234,9 @@ export function parseTarget(text: string) {
   return /^(\d+(\.\d+)?|\.\d+)$/.test(s) ? Number(s) : NaN
 }
 
-/** Minutes in the 30-day window an accepted SLO gets. */
-const WINDOW_MINUTES = 30 * 24 * 60
+/** The window an accepted SLO gets. */
+const ACCEPTED_WINDOW_DAYS = 30
+const WINDOW_MINUTES = ACCEPTED_WINDOW_DAYS * 24 * 60
 
 interface Check {
   error?: string
@@ -206,45 +245,70 @@ interface Check {
   value?: number
 }
 
-export function checkTarget(p: SloProposalInfo, text: string): Check {
+/** An availability target, or a latency threshold, against the API's rules (none yet while they load). */
+export function checkTarget(p: SloProposalInfo, text: string, rules?: SloRules): Check {
   const v = parseTarget(text)
   if (isAvailability(p)) {
+    const range = rules?.availability_target
     if (Number.isNaN(v)) return { error: 'Enter a percentage, such as 99.9.' }
     if (v > 0 && v < 1) return { error: `That looks like a fraction. Did you mean ${Number((v * 100).toFixed(3))}%?` }
-    if (v < 90 || v > 99.999) return { error: 'Enter a target between 90% and 99.999%.' }
+    if (range && (v < range.min * 100 - 1e-9 || v > range.max * 100 + 1e-9)) {
+      return { error: `Enter a target between ${formatObjective(range.min)} and ${formatObjective(range.max)}.` }
+    }
     const target = v / 100
-    const allowed = `Allows ${Number((100 - v).toFixed(3))}% of requests to fail, about ${formatHours(((1 - target) * WINDOW_MINUTES) / 60)} of full outage in 30 days.`
-    const b = p.observed_baseline
-    if (!(b > 0)) return { value: target, live: allowed }
-    const left = 1 - (1 - b) / (1 - target)
     return {
       value: target,
-      live: (
-        <>
-          {allowed}{' '}
-          {left > 0 ? (
-            `At the measured ${formatPercent(b)}, ${Math.round(left * 100)}% of the budget would be left.`
-          ) : (
-            <span className="text-warn-text">The measured {formatPercent(b)} is below this, so the budget would start used up.</span>
-          )}
-        </>
-      ),
+      live: `Allows ${Number((100 - v).toFixed(3))}% of requests to fail, about ${formatHours(((1 - target) * WINDOW_MINUTES) / 60)} of full outage in 30 days.`,
     }
   }
   if (Number.isNaN(v)) return { error: 'Enter a time in ms, such as 725.' }
-  if (v < 0.1 || v > 60_000) return { error: 'Enter a time between 0.1 ms and 60 s (60000 ms).' }
-  const b = p.observed_baseline
-  return {
-    value: v,
-    live: (
-      <>
-        1 in 100 requests may take longer.
-        {b > 0 && v < b && (
-          <span className="text-warn-text"> That&apos;s below the measured p99 ({formatMs(b)}), so it would start out breached.</span>
-        )}
-      </>
-    ),
-  }
+  const min = rules?.latency_threshold_min_ms
+  if (min != null ? v < min : v <= 0) return { error: min != null ? `Enter a time of at least ${min} ms.` : 'Enter a time above 0 ms.' }
+  return { value: v, live: 'A request slower than this counts against the budget.' }
+}
+
+export function checkObjective(text: string, rules?: SloRules): Check {
+  const { value, error } = parseObjective(text, rules)
+  if (value == null) return { error }
+  return { value, live: `Allows ${formatObjective(1 - value)} of requests to be slower.` }
+}
+
+/** What accepting at these figures would leave now: "99.9% under 8 ms would leave 0% of the budget: Breached". */
+function EditorPreview({ p, target, objective }: { p: SloProposalInfo; target?: number; objective?: number }) {
+  const latency = !isAvailability(p)
+  const preview = useSloPreview(
+    target != null && (!latency || objective != null)
+      ? {
+          service_name: p.service_name,
+          operation_name: p.operation_name,
+          slo_type: p.slo_type,
+          target,
+          ...(latency ? { objective } : {}),
+          window_days: ACCEPTED_WINDOW_DAYS,
+        }
+      : null,
+  )
+  if (!preview || target == null) return null
+  // Named from what's typed, which this answer is for
+  const name = preview.statement_short
+  const firing = preview.firing_rows[0]
+  return (
+    <p className="col-span-full m-0 rounded-lg bg-surface-2 px-2.5 py-2 text-[12.5px] text-text-2">
+      {preview.has_data ? (
+        <>
+          <b className="font-semibold text-text">{name}</b> would leave {formatBudgetLeft(preview.budget_remaining)} of the budget
+          {preview.status && (
+            <>
+              : <StatusPill status={preview.status} className="align-middle" />
+            </>
+          )}
+          {firing && ` The ${alertName(firing)} would fire.`}
+        </>
+      ) : (
+        `No requests in ${ACCEPTED_WINDOW_DAYS} days, so there is nothing to compare.`
+      )}
+    </p>
+  )
 }
 
 function ChangeTargets({
@@ -258,12 +322,24 @@ function ChangeTargets({
 }) {
   const base = useId()
   const canDecide = useWriteAccess().check('operator').allowed
-  const [text, setText] = useState<Record<string, string>>(() => Object.fromEntries(item.proposals.map(p => [p.id, editValue(p)])))
-  const checks = item.proposals.map(p => ({ p, check: checkTarget(p, text[p.id] ?? '') }))
-  const valid = checks.every(c => !c.check.error)
+  const rules = useSloRules()
+  const [text, setText] = useState<Record<string, string>>(() => startingText(item.proposals))
+  const checks = item.proposals.map(p => ({
+    p,
+    check: checkTarget(p, text[p.id] ?? '', rules),
+    objective: isAvailability(p) ? null : checkObjective(text[`${p.id}:objective`] ?? '', rules),
+  }))
+  const valid = checks.every(c => !c.check.error && !c.objective?.error)
   const changes: TargetChanges = {}
-  // 99.9 / 100 isn't exactly 0.999: compare what was typed with what was proposed
-  for (const { p, check } of checks) if (check.value != null && parseTarget(text[p.id] ?? '') !== parseTarget(editValue(p))) changes[p.id] = check.value
+  for (const { p, check, objective } of checks) {
+    // 99.9 / 100 isn't exactly 0.999: compare what was typed with what was proposed
+    const target = check.value != null && parseTarget(text[p.id] ?? '') !== parseTarget(editValue(p)) ? check.value : undefined
+    const share =
+      objective?.value != null && parseTarget(text[`${p.id}:objective`] ?? '') !== parseTarget(editObjective(p)) ? objective.value : undefined
+    if (target != null || share != null) {
+      changes[p.id] = { ...(target != null ? { target } : {}), ...(share != null ? { objective: share } : {}) }
+    }
+  }
   const changed = Object.keys(changes).length > 0
 
   const accept = () => {
@@ -282,39 +358,31 @@ function ChangeTargets({
 
   return (
     <form onSubmit={(e: FormEvent) => e.preventDefault()} onKeyDown={onKeyDown} aria-label={`Change targets for ${opLabel(item)}`} className="grid gap-3 border-t border-line pt-3">
-      {checks.map(({ p, check }, i) => {
+      {checks.map(({ p, check, objective }, i) => {
         const id = `${base}-${p.id}`
         return (
           <div key={p.id} className="grid grid-cols-[minmax(0,1fr)_118px] items-center gap-x-3 gap-y-1 sm:grid-cols-[150px_118px_minmax(0,1fr)]">
-            <label htmlFor={id} className="text-[13px] text-text">
-              {isAvailability(p) ? 'Availability' : 'Latency, p99 under'}
-            </label>
-            <div
-              className={cn(
-                'flex h-control items-center rounded-lg border bg-surface focus-within:border-accent',
-                check.error ? 'border-bad shadow-[0_0_0_3px_var(--bad-soft)]' : 'border-line-strong',
-              )}
-            >
-              <input
-                id={id}
-                inputMode="decimal"
-                autoComplete="off"
-                // The first field takes focus when the editor opens
-                autoFocus={i === 0}
-                value={text[p.id] ?? ''}
-                onChange={e => setText(t => ({ ...t, [p.id]: e.target.value }))}
-                aria-invalid={!!check.error}
-                aria-describedby={`${id}-live ${id}-err`}
-                className="w-full min-w-0 bg-transparent py-1.5 pl-2.5 pr-1 text-[13px] tabular-nums text-text outline-none"
+            <TargetField
+              id={id}
+              label={isAvailability(p) ? 'Availability' : 'Latency threshold'}
+              unit={isAvailability(p) ? '%' : 'ms'}
+              // The first field takes focus when the editor opens
+              autoFocus={i === 0}
+              value={text[p.id] ?? ''}
+              onChange={value => setText(t => ({ ...t, [p.id]: value }))}
+              check={check}
+            />
+            {objective && (
+              <TargetField
+                id={`${id}-objective`}
+                label="Latency objective"
+                unit="%"
+                value={text[`${p.id}:objective`] ?? ''}
+                onChange={value => setText(t => ({ ...t, [`${p.id}:objective`]: value }))}
+                check={objective}
               />
-              <span className="pr-2.5 text-[13px] text-text-3">{isAvailability(p) ? '%' : 'ms'}</span>
-            </div>
-            <p id={`${id}-live`} className="col-span-2 m-0 text-[12.5px] text-text-2 sm:col-span-1">
-              {check.live}
-            </p>
-            <p id={`${id}-err`} aria-live="polite" className="col-span-2 m-0 text-[12.5px] text-bad-text empty:hidden sm:col-span-3">
-              {check.error}
-            </p>
+            )}
+            <EditorPreview p={p} target={check.value} objective={objective?.value} />
           </div>
         )
       })}
@@ -338,10 +406,61 @@ function ChangeTargets({
         <Button variant="ghost" onClick={onCancel}>
           Cancel
         </Button>
-        <Button variant="ghost" size="sm" disabled={!changed} onClick={() => setText(Object.fromEntries(item.proposals.map(p => [p.id, editValue(p)])))}>
+        <Button variant="ghost" size="sm" disabled={!changed} onClick={() => setText(startingText(item.proposals))}>
           Use the proposed targets
         </Button>
       </div>
     </form>
+  )
+}
+
+function TargetField({
+  id,
+  label,
+  unit,
+  autoFocus,
+  value,
+  onChange,
+  check,
+}: {
+  id: string
+  label: string
+  unit: string
+  autoFocus?: boolean
+  value: string
+  onChange: (value: string) => void
+  check: Check
+}) {
+  return (
+    <>
+      <label htmlFor={id} className="text-[13px] text-text">
+        {label}
+      </label>
+      <div
+        className={cn(
+          'flex h-control items-center rounded-lg border bg-surface focus-within:border-accent',
+          check.error ? 'border-bad shadow-[0_0_0_3px_var(--bad-soft)]' : 'border-line-strong',
+        )}
+      >
+        <input
+          id={id}
+          inputMode="decimal"
+          autoComplete="off"
+          autoFocus={autoFocus}
+          value={value}
+          onChange={e => onChange(e.target.value)}
+          aria-invalid={!!check.error}
+          aria-describedby={`${id}-live ${id}-err`}
+          className="w-full min-w-0 bg-transparent py-1.5 pl-2.5 pr-1 text-[13px] tabular-nums text-text outline-none"
+        />
+        <span className="pr-2.5 text-[13px] text-text-3">{unit}</span>
+      </div>
+      <p id={`${id}-live`} className="col-span-2 m-0 text-[12.5px] text-text-2 sm:col-span-1">
+        {check.live}
+      </p>
+      <p id={`${id}-err`} aria-live="polite" className="col-span-2 m-0 text-[12.5px] text-bad-text empty:hidden sm:col-span-3">
+        {check.error}
+      </p>
+    </>
   )
 }

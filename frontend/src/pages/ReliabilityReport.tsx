@@ -515,9 +515,6 @@ function sloColumns(days: string[]) {
       meta: { label: 'Budget left' },
       cell: ({ row }) => {
         const s = row.original
-        if (s.type === 'latency') {
-          return <span className="text-text-3" title="Latency SLOs read in hours over target until request-based budgets land">—</span>
-        }
         return <BudgetCell status={s.status_now} remaining={s.budget_left_now} windowDays={s.window_days} />
       },
     }),

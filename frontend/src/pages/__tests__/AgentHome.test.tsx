@@ -502,7 +502,7 @@ describe("Home's deploy advice, the agent page's answer", () => {
 
   beforeEach(() => {
     api.verifyTelemetry.mockResolvedValue(SET_UP)
-    api.listSlos.mockResolvedValue([slo({ budget_exhaustion_hours: 9000 })])
+    api.listSlos.mockResolvedValue([slo({ budget_exhaustion_hours: null })])
   })
 
   it('says it is safe to deploy, with the budget left and when it runs out', async () => {
@@ -535,7 +535,7 @@ describe("Home's deploy advice, the agent page's answer", () => {
   it('names the tightest service when all are safe, not the first by name', async () => {
     api.listSlos.mockResolvedValue([
       slo({ id: 'a', service_name: 'accounts', budget_remaining: 0.9 }),
-      slo({ id: 'c', service_name: 'checkout', budget_remaining: 0.4, budget_exhaustion_hours: 9000 }),
+      slo({ id: 'c', service_name: 'checkout', budget_remaining: 0.4, budget_exhaustion_hours: null }),
       slo({ id: 's', service_name: 'storefront', budget_remaining: 0.7 }),
     ])
     insights([
@@ -567,7 +567,7 @@ describe("Home's deploy advice, the agent page's answer", () => {
   })
 
   it('says which services have no advice yet when only some warm up', async () => {
-    api.listSlos.mockResolvedValue([slo({ budget_exhaustion_hours: 9000 }), slo({ id: 'new', service_name: 'search', budget_warming_up: true, budget_status: 'warming_up', budget_warming_up_until: later(3_600_000) })])
+    api.listSlos.mockResolvedValue([slo({ budget_exhaustion_hours: null }), slo({ id: 'new', service_name: 'search', budget_warming_up: true, budget_status: 'warming_up', budget_warming_up_until: later(3_600_000) })])
     insights([budget()], ['search'])
     renderHome()
     const ebCard = await card('Error Budget Agent')

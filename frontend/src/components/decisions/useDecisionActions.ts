@@ -2,6 +2,7 @@ import { useMemo } from 'react'
 import { useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { AccessError, api, type SloProposalInfo } from '../../api/client'
 import { formatTarget, formatWhen } from '../../lib/format'
+import { previewStatementShort } from '../slo/sloForm'
 import { decide, DecisionFailed } from './held'
 import { useAgentNames, type ApprovalItem, type ProposalItem } from './useDecisionQueue'
 
@@ -14,8 +15,8 @@ export const SEND: RequestInit = { keepalive: true }
 /** "Not now" on a proposal (M2). */
 export const SNOOZE_DAYS = 7
 
-/** What the person typed in Change target, by proposal id, in the API's units. */
-export type TargetChanges = Record<string, number>
+/** What the person typed in Change target, by proposal id, in the API's units: only what they changed. */
+export type TargetChanges = Record<string, { target?: number; objective?: number }>
 
 /** What a card does once its decision is taken, and after Undo puts it back. */
 export interface DecideHooks {
@@ -30,13 +31,14 @@ export function sloCount(n: number) {
   return `${n} SLO${n === 1 ? '' : 's'}`
 }
 
-/** "99.9% succeed": one target as a short phrase. */
+/** "99.9% succeed", "99% under 725 ms": one target as a short phrase. */
 function targetPhrase(p: SloProposalInfo, changes: TargetChanges = {}) {
-  const target = formatTarget(p.slo_type, changes[p.id] ?? p.proposed_target)
-  return p.slo_type === 'availability' ? `${target} succeed` : `p99 under ${target}`
+  const changed = changes[p.id]
+  if (p.slo_type === 'availability') return `${formatTarget('availability', changed?.target ?? p.proposed_target)} succeed`
+  return changed ? previewStatementShort('latency', changed.target ?? p.proposed_target, changed.objective ?? p.objective) : p.statement_short
 }
 
-/** "99.9% succeed, p99 under 725 ms": the targets as a short phrase. */
+/** "99.9% succeed, 99% under 725 ms": the targets as a short phrase. */
 export function targetsPhrase(proposals: SloProposalInfo[], changes: TargetChanges = {}) {
   return proposals.map(p => targetPhrase(p, changes)).join(', ')
 }
@@ -53,10 +55,7 @@ function refresh(qc: QueryClient, queue: string, others: string[]) {
  */
 function acceptEach(proposals: SloProposalInfo[], changes: TargetChanges) {
   return Promise.allSettled(
-    proposals.map(p => {
-      const target = changes[p.id]
-      return api.acceptProposal(p.id, target != null && target !== p.proposed_target ? target : undefined, SEND)
-    }),
+    proposals.map(p => api.acceptProposal(p.id, changes[p.id], SEND)),
   )
 }
 

@@ -56,7 +56,7 @@ afterEach(() => {
 
 describe('Decisions page', () => {
   it('counts waiting proposals, not operations, in blue on the Waiting tab', async () => {
-    setup({ pending: [decided({ id: 'a', status: 'pending' }), decided({ id: 'b', status: 'pending', slo_type: 'latency', proposed_target: 643 })] })
+    setup({ pending: [decided({ id: 'a', status: 'pending' }), decided({ id: 'b', status: 'pending', slo_type: 'latency', proposed_target: 643, statement_short: '99% under 643 ms' })] })
     renderPage()
     expect(screen.getByRole('heading', { level: 1, name: 'Decisions' })).toBeInTheDocument()
     await screen.findByRole('article', { name: 'checkout · POST /checkout' })
@@ -79,7 +79,7 @@ describe('Decisions page', () => {
     setup({
       all: [
         decided({ id: 'a', updated_at: '2026-10-22T16:05:00Z' }),
-        decided({ id: 'b', slo_type: 'latency', proposed_target: 643, status: 'snoozed', updated_at: '2026-10-24T09:12:00Z', snoozed_until: '2026-10-31T09:12:00Z' }),
+        decided({ id: 'b', slo_type: 'latency', proposed_target: 643, statement_short: '99% under 643 ms', status: 'snoozed', updated_at: '2026-10-24T09:12:00Z', snoozed_until: '2026-10-31T09:12:00Z' }),
         decided({ id: 'c', operation_name: 'GET /never', status: 'rejected', updated_at: '2026-10-23T10:00:00Z' }),
         decided({ id: 'd', status: 'pending', operation_name: 'GET /cart' }),
       ],
@@ -102,7 +102,7 @@ describe('Decisions page', () => {
     ])
     expect(rows[0]).toHaveTextContent('Approved')
     expect(rows[0]).toHaveTextContent('by admin')
-    expect(rows[1]).toHaveTextContent('p99 under 643 ms')
+    expect(rows[1]).toHaveTextContent('99% under 643 ms')
     expect(rows[1]).toHaveTextContent('Not now · back 31 Oct')
     expect(rows[2]).toHaveTextContent("Won't propose again")
     expect(rows[3]).toHaveTextContent('97.89% succeed')
@@ -132,13 +132,13 @@ describe('Decisions page', () => {
     setup({
       all: [
         // The API's order: latency first
-        decided({ id: 'b', slo_type: 'latency', proposed_target: 643, decided_at: '2026-10-22T16:05:00Z', slo_id: 'slo-b' }),
+        decided({ id: 'b', slo_type: 'latency', proposed_target: 643, statement_short: '99% under 643 ms', decided_at: '2026-10-22T16:05:00Z', slo_id: 'slo-b' }),
         decided({ id: 'a', decided_at: '2026-10-22T16:05:00Z', slo_id: 'slo-a' }),
       ],
     })
     renderPage('/decisions?tab=history')
     const row = within(await screen.findByRole('list', { name: 'Decision history' })).getByRole('listitem')
-    expect(row).toHaveTextContent('97.89% succeed, p99 under 643 ms')
+    expect(row).toHaveTextContent('97.89% succeed, 99% under 643 ms')
     expect(within(row).getByRole('link', { name: 'Availability SLO' })).toHaveAttribute('href', '/slos/slo-a')
     expect(within(row).getByRole('link', { name: 'Latency SLO' })).toHaveAttribute('href', '/slos/slo-b')
   })
@@ -172,7 +172,7 @@ describe('Decisions page', () => {
     const calls = setup({
       all: [
         decided({ id: 'sa', status: 'snoozed', decided_at: '2026-10-24T09:12:00Z', snoozed_until: '2026-10-31T09:12:00Z' }),
-        decided({ id: 'sl', slo_type: 'latency', proposed_target: 643, status: 'snoozed', decided_at: '2026-10-24T09:12:00Z', snoozed_until: '2026-10-31T09:12:00Z' }),
+        decided({ id: 'sl', slo_type: 'latency', proposed_target: 643, statement_short: '99% under 643 ms', status: 'snoozed', decided_at: '2026-10-24T09:12:00Z', snoozed_until: '2026-10-31T09:12:00Z' }),
       ],
     })
     calls.restore.mockImplementation(async id => {
@@ -182,7 +182,7 @@ describe('Decisions page', () => {
     renderPage('/decisions?tab=history')
     await userEvent.click(await screen.findByRole('button', { name: 'Bring back' }))
     expect(await screen.findByText('Back in the queue: checkout · POST /checkout')).toBeInTheDocument()
-    expect(screen.getByText('p99 under 643 ms was already back in the queue, or accepted.')).toBeInTheDocument()
+    expect(screen.getByText('99% under 643 ms was already back in the queue, or accepted.')).toBeInTheDocument()
     expect(screen.queryByText('Nothing changed here.')).not.toBeInTheDocument()
   })
 

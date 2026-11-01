@@ -1,26 +1,18 @@
 import type { ReactNode } from 'react'
 import type { SloInfo } from '../../api/client'
-import { formatBurn, formatTarget } from '../../lib/format'
+import { formatBurn } from '../../lib/format'
 import { BudgetCell } from '@/ui/BudgetCell'
 import { StatusPill } from '@/ui/Pill'
-
-/** "availability 97.89%", "latency, p99 under 725 ms". */
-export function sloTargetText(slo: Pick<SloInfo, 'slo_type' | 'target'>) {
-  const target = formatTarget(slo.slo_type, slo.target)
-  return slo.slo_type === 'availability' ? `availability ${target}` : `latency, p99 under ${target}`
-}
 
 /** "checkout · POST /checkout". */
 export function sloLabel(slo: Pick<SloInfo, 'service_name' | 'operation_name'>) {
   return slo.operation_name ? `${slo.service_name} · ${slo.operation_name}` : slo.service_name
 }
 
-/** The last hour's burn, in the SLO's own terms; latency compares the p99 with its target. */
+/** The last hour's burn. */
 function burnText(slo: SloInfo) {
   if (slo.budget_status === 'no_data' || slo.burn_rate == null) return null
-  return slo.slo_type === 'availability'
-    ? `${formatBurn(slo.burn_rate)} burn · last hour`
-    : `p99 at ${formatBurn(slo.burn_rate)} target · last hour`
+  return `${formatBurn(slo.burn_rate)} burn · last hour`
 }
 
 function warmingHours(slo: SloInfo) {

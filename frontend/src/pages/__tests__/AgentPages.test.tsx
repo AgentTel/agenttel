@@ -56,11 +56,16 @@ function slo(over: Partial<SloInfo>): SloInfo {
     operation_name: 'POST /checkout',
     slo_type: 'availability',
     target: 0.9789,
+    objective: 0.9789,
+    threshold_ms: null,
+    statement: '97.89% availability',
+    statement_short: '97.89%',
+    bad_noun: 'failed requests',
     window_days: 30,
     burn_rate: 0.197,
     budget_remaining: 0.7614,
     budget_status: 'healthy',
-    budget_exhaustion_hours: 2782.7,
+    budget_exhaustion_hours: null,
     budget_covered_from: null,
     ...over,
   }
@@ -352,7 +357,7 @@ describe('Error Budget agent page', () => {
     expect(verdict).toHaveTextContent('76.1% of budget left')
     expect(verdict).toHaveTextContent("won't run out this window")
     const rows = await screen.findByRole('list', { name: 'Service budgets' })
-    expect(rows).toHaveTextContent('2 SLOs · budget from POST /checkout availability 97.89%')
+    expect(rows).toHaveTextContent('2 SLOs · budget from POST /checkout, 97.89% availability')
     expect(await screen.findByText(/no SLO · 4 proposals waiting/)).toBeInTheDocument()
     expect(screen.getByText('No freezes recorded.')).toBeInTheDocument()
   })
@@ -429,15 +434,25 @@ describe('Error Budget agent page: the verdict, exactly', () => {
     await waitFor(() => expect(calls.eb.mock.calls.length).toBeGreaterThan(before))
   })
 
-  it('says a latency budget in p99 terms, and a spent budget as spent', async () => {
+  it('says a latency budget in the same terms as availability', async () => {
     setup({
-      slos: [slo({ slo_type: 'latency', target: 725, burn_rate: 0.91, budget_exhaustion_hours: null, budget_remaining: 0.5 })],
+      slos: [slo({ slo_type: 'latency', target: 725, statement: '99% of requests under 725 ms', burn_rate: 2, budget_exhaustion_hours: 16, budget_remaining: 0.5 })],
       eb: ebInsights({ service_budgets: [budget({ zone: 'yellow', min_budget_remaining: 50 })] }),
     })
     renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
     const verdict = await answer()
-    expect(verdict).toHaveTextContent('p99 at 0.91× its target · last hour')
-    expect(verdict).not.toHaveTextContent("isn't burning")
+    expect(verdict).toHaveTextContent('runs out in about 16 h at this burn')
+    expect(verdict).not.toHaveTextContent('p99')
+  })
+
+  it('says a budget burning at 1× or under will not run out, and only a quiet hour is not burning', async () => {
+    setup({ slos: [slo({ burn_rate: 0.5, budget_exhaustion_hours: null })] })
+    const { unmount } = renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    expect(await answer()).toHaveTextContent("won't run out this window")
+    unmount()
+    setup({ slos: [slo({ burn_rate: null, budget_exhaustion_hours: null })] })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    expect(await answer()).toHaveTextContent("isn't burning")
   })
 
   it('says a spent budget is spent, not that it runs out in a minute', async () => {

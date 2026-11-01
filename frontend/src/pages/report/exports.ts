@@ -90,7 +90,7 @@ export function reportMarkdown(
         sloName(s),
         sloKind(s),
         [RESULT_WORD[s.result], resultValue(s), note].filter(Boolean).join(' · '),
-        s.type === 'latency' ? '—' : formatBudgetLeft(s.budget_left_now),
+        formatBudgetLeft(s.budget_left_now),
         STATUS_LABEL[s.status_now],
       ]))
     }
@@ -126,7 +126,7 @@ export function csvSafe(value: string | number | null | undefined): string | num
 
 export const CSV_HEADERS = [
   'service', 'operation', 'type', 'target', 'window_days', 'result', 'requests', 'errors', 'sli',
-  'p99_ms', 'hours_over_target', 'hours_measured', 'budget_used_in_range', 'budget_left_now',
+  'p99_ms', 'budget_used_in_range', 'budget_left_now',
   'status_now', 'note',
 ]
 
@@ -134,7 +134,7 @@ export const CSV_HEADERS = [
 export function csvRows(report: ReportResponse): (string | number)[][] {
   return report.slos.map(s => [
     s.service, s.operation ?? '', s.type, s.target, s.window_days, s.result, s.requests,
-    s.errors ?? '', s.sli ?? '', s.p99_ms ?? '', s.hours_over_target ?? '', s.hours_measured ?? '',
+    s.errors ?? '', s.sli ?? '', s.p99_ms ?? '',
     s.budget_used_in_range ?? '', s.budget_left_now ?? '', s.status_now, noteText(s.note, s) ?? '',
   ].map(csvSafe))
 }

@@ -72,9 +72,9 @@ export function statusCells(
   })
 }
 
-/** The availability SLI as the API serves it, a 0–1 fraction. */
+/** The SLI as the API serves it, a 0–1 fraction. */
 function formatSliPercent(sli: number): string {
-  return `${(sli * 100).toFixed(2)}%`
+  return `SLI ${(sli * 100).toFixed(2)}%`
 }
 
 function formatSliceTime(d: Date): string {
@@ -84,7 +84,7 @@ function formatSliceTime(d: Date): string {
 /** "21 Oct 14:00 – 21 Oct 18:00: At risk, SLI 99.41%": what a screen reader and the tooltip say. */
 export function cellLabel(cell: StatusCell, formatSli: (sli: number) => string = formatSliPercent): string {
   const range = `${formatSliceTime(cell.start)} – ${formatSliceTime(cell.end)}`
-  const sli = cell.status !== 'no_data' && cell.sli != null ? `, SLI ${formatSli(cell.sli)}` : ''
+  const sli = cell.status !== 'no_data' && cell.sli != null ? `, ${formatSli(cell.sli)}` : ''
   return `${range}: ${STATUS_LABEL[cell.status]}${sli}`
 }
 
@@ -116,7 +116,7 @@ export interface StatusBarProps {
   /** The bar's accessible name: "Checkout availability, last 30 days". */
   label: string
   legend?: boolean
-  /** How a slice's SLI reads; defaults to a percentage of the API's 0–1 fraction. */
+  /** How a slice's SLI reads; defaults to "SLI 99.41%" from the API's 0–1 fraction. */
   formatSli?: (sli: number) => string
   /** The current time, for the "now" axis label (tests and the gallery pin it). */
   now?: number
