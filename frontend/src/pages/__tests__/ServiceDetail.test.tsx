@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
@@ -8,7 +8,7 @@ import type { ServiceDetail as ServiceDetailInfo, SloInfo, SpanInfo, TopologyDat
 // A service's page (mock 5): status from its SLOs and since when, a verdict, the health
 // score as a neutral number with its breakdown, numbers over the range, then the tabs.
 
-const NOW = Date.now()
+const NOW = new Date(2026, 9, 29, 14, 0).getTime() // mid-afternoon: 'x h ago' reads 'yesterday' once it crosses midnight
 const H = 3_600_000
 
 const checkout: ServiceDetailInfo = {
@@ -123,7 +123,12 @@ function renderAt(url = '/services/checkout') {
   )
 }
 
+afterEach(() => {
+  vi.useRealTimers()
+})
+
 beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'], now: NOW })
   serviceResult = { data: checkout, isLoading: false, isError: false, refetch: vi.fn() }
   slosResult = { data: SLOS, isLoading: false, isError: false, refetch: vi.fn() }
   proposalsResult = { data: [{ id: 'p', status: 'pending', service_name: 'checkout' }], isLoading: false, isError: false }
