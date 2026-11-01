@@ -93,7 +93,7 @@ describe('Settings → Team', () => {
 })
 
 describe.each([
-  ['viewer', 'You have view-only access.'],
+  ['viewer', 'Only an admin can change this.'],
   ['operator', 'Only an admin can change this.'],
 ])('Settings → Team, for a %s', (role, refusal) => {
   const renderAs = () => render(
