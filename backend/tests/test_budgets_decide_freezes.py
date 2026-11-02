@@ -1,0 +1,199 @@
+"""Budgets decide, and an LLM writes words.
+
+    heuristic assessments, one per service ──▶ zone, figures, needs_freeze, can_lift_freeze
+    a valid LLM answer ──▶ deployment_recommendation and reasoning, matched by service, only where
+                           what it says of a freeze or lift agrees
+
+So a really red service gets its request whatever a model says, and a freeze a person approved
+isn't undone on a budget that hasn't recovered, with nobody asked.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from unittest.mock import AsyncMock
+
+import pytest
+
+from agenttel_server.agents.error_budget import agent as agent_module
+from agenttel_server.data.storage import storage
+from agenttel_server.llm.base import LLMResponse
+from agenttel_server.models.audit import AuditQuery
+from agenttel_server.models.slo import SloDefinition, SloType
+from tests.test_freeze_request_closing import SERVICE, _agent, _cycle, _left, _requests
+
+OTHER = "payments"
+
+
+def _says(*assessments: dict) -> AsyncMock:
+    llm = AsyncMock()
+    llm.analyze = AsyncMock(return_value=LLMResponse(
+        content=json.dumps({"service_assessments": list(assessments), "overall_summary": "summary"}), model="m",
+        usage={"input_tokens": 1, "output_tokens": 1},
+    ))
+    return llm
+
+
+def _answer(service: str = SERVICE, **fields) -> dict:
+    return {"service": service, "deployment_recommendation": "LLM recommends", "reasoning": "LLM reasons", **fields}
+
+
+def _using(monkeypatch, llm: AsyncMock) -> None:
+    monkeypatch.setattr(agent_module, "get_provider_for_scope", lambda *_a, **_k: llm)
+
+
+async def _slo_on(service: str, left: float):
+    slo = SloDefinition(id=str(uuid.uuid4()), name=f"{service} availability", service_name=service, slo_type=SloType.AVAILABILITY, target=0.999)
+    await storage.save_slo(slo)
+    await _left(slo, left)
+    return slo
+
+
+async def _lifts() -> list:
+    return (await storage.query_audit_entries(AuditQuery(action_types=("lift_deployment_freeze",)), limit=20)).entries
+
+
+@pytest.mark.parametrize("answer", [
+    _answer(needs_freeze=False),  # no, at red
+    _answer(needs_freeze=False, zone="orange", min_budget_remaining=0.25),  # and a figure of its own
+    _answer("elsewhere", needs_freeze=False),  # about another service only
+    {"service": "checkout-service", "needs_freeze": True},  # a name of its own
+], ids=["says no", "says no, with its own figure", "omits the service", "misnames the service"])
+async def test_a_really_red_service_gets_its_request_whatever_the_llm_says(answer, memory_telemetry_store, monkeypatch):
+    llm = _says(answer)
+    _using(monkeypatch, llm)
+    await _slo_on(SERVICE, 0.05)
+    agent = _agent()
+
+    for _ in range(3):
+        await _cycle(agent)
+
+    assert llm.analyze.called
+    [request] = await _requests("pending")
+    assert request.params["service"] == SERVICE
+    assert request.params["budget_remaining"] == 0.05
+    assert request.params["zone"] == "red"
+    assert "budget at 5.0%" in request.description
+
+
+async def test_two_red_with_one_answered_get_one_request_each(memory_telemetry_store, monkeypatch):
+    _using(monkeypatch, _says(_answer(needs_freeze=True)))
+    await _slo_on(SERVICE, 0.05)
+    await _slo_on(OTHER, 0.03)
+    agent = _agent()
+
+    for _ in range(3):
+        await _cycle(agent)
+
+    assert sorted(r.params["service"] for r in await _requests("pending")) == sorted([SERVICE, OTHER])
+
+
+async def test_a_request_needs_no_yes_from_a_cached_analysis(memory_telemetry_store, monkeypatch):
+    """On an unchanged budget one "no" is the analysis for every cycle: it held 12 cycles at 1 LLM call."""
+    llm = _says(_answer(needs_freeze=False))
+    _using(monkeypatch, llm)
+    await _slo_on(SERVICE, 0.05)
+    agent = _agent()
+
+    for _ in range(3):
+        await agent.run_cycle()  # the fingerprint stays: the analysis is reused
+
+    assert llm.analyze.call_count == 1
+    assert len(await _requests("pending")) == 1
+
+
+async def test_words_that_argue_against_the_decision_go(memory_telemetry_store, monkeypatch):
+    _using(monkeypatch, _says(_answer(needs_freeze=False, reasoning="This doesn't need a freeze")))
+    await _slo_on(SERVICE, 0.05)
+    agent = _agent()
+
+    for _ in range(2):
+        await _cycle(agent)
+
+    [request] = await _requests("pending")
+    assert "doesn't need a freeze" not in request.reasoning
+    assert "doesn't need a freeze" not in str(request.params)
+
+
+@pytest.mark.parametrize("flags", [{"needs_freeze": True}, {}], ids=["agrees", "says nothing of it"])
+async def test_words_that_dont_argue_stay(flags, memory_telemetry_store, monkeypatch):
+    _using(monkeypatch, _says(_answer(reasoning="The checkout path has been failing for hours", **flags)))
+    await _slo_on(SERVICE, 0.05)
+    agent = _agent()
+
+    for _ in range(2):
+        await _cycle(agent)
+
+    [request] = await _requests("pending")
+    assert request.reasoning == "The checkout path has been failing for hours"
+
+
+@pytest.mark.parametrize("left", [0.05, 0.12])
+async def test_a_persons_approved_freeze_survives_an_llm_saying_lift(left, memory_telemetry_store, monkeypatch):
+    """Below the margin: at 5% lifted on cycle 1 with nobody asked, and told "Deployments are now allowed"."""
+    _using(monkeypatch, _says(_answer(can_lift_freeze=True, reasoning="All better")))
+    await _slo_on(SERVICE, left)
+    await storage.start_deploy_freeze(SERVICE, reason="approved", started_by="sam")
+    agent = _agent()
+
+    for _ in range(4):
+        await _cycle(agent)
+
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+    assert await _lifts() == []
+
+
+async def test_a_recovered_freeze_lifts_though_the_llm_says_no(memory_telemetry_store, monkeypatch):
+    _using(monkeypatch, _says(_answer(can_lift_freeze=False)))
+    await _slo_on(SERVICE, 0.4)
+    await storage.start_deploy_freeze(SERVICE, reason="approved", started_by="sam")
+
+    await _cycle(_agent())
+
+    assert await storage.get_active_deploy_freeze(SERVICE) is None
+    [lift] = await _lifts()
+    assert "budget recovered to 40.0%" in lift.description
+
+
+async def test_a_frozen_green_service_lifts_beside_a_neighbour_the_llm_was_asked_about(memory_telemetry_store, monkeypatch):
+    """The LLM is shown non-green services only, so this one had no assessment and stayed frozen."""
+    llm = _says(_answer(OTHER))
+    _using(monkeypatch, llm)
+    await _slo_on(SERVICE, 0.9)
+    await _slo_on(OTHER, 0.2)
+    await storage.start_deploy_freeze(SERVICE, reason="approved", started_by="sam")
+
+    await _cycle(_agent())
+
+    assert llm.analyze.called
+    assert await storage.get_active_deploy_freeze(SERVICE) is None
+    [lift] = await _lifts()
+    assert "budget recovered to 90.0%" in lift.description
+
+
+async def test_the_figure_in_a_lift_is_the_budgets_whatever_the_llm_quotes(memory_telemetry_store, monkeypatch):
+    _using(monkeypatch, _says(_answer(can_lift_freeze=True, min_budget_remaining=0.99)))
+    await _slo_on(SERVICE, 0.4)
+    await storage.start_deploy_freeze(SERVICE, reason="approved", started_by="sam")
+
+    await _cycle(_agent())
+
+    [lift] = await _lifts()
+    assert "budget recovered to 40.0%" in lift.description
+
+
+@pytest.mark.parametrize(("policy", "freezes", "asks"), [("auto-approve", 1, 0), ("require-approval", 0, 1)])
+async def test_a_hovering_budget_asks_once_and_lifts_nothing(policy, freezes, asks, memory_telemetry_store, monkeypatch):
+    """An LLM following the prompt's own table, which has no 15% margin, gave 4 asks and 4 unasked lifts."""
+    monkeypatch.setattr(agent_module, "get_provider_for_scope", lambda *_a, **_k: _says(_answer(needs_freeze=True, can_lift_freeze=True)))
+    slo = await _slo_on(SERVICE, 0.095)
+    agent = _agent(policy)
+
+    for left in [0.095, 0.095, 0.12] * 4:
+        await _left(slo, left)
+        await _cycle(agent)
+
+    assert await _lifts() == []
+    assert len(await _requests()) == asks
+    assert (await storage.get_active_deploy_freeze(SERVICE) is not None) is bool(freezes)

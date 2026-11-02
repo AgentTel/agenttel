@@ -83,8 +83,13 @@ data to make informed recommendations.
 
 ## What to Determine
 
+Each service's zone, and whether a deployment freeze is raised or lifted, are \
+already decided from its budgets: `budget_decisions` has them. Explain them, and \
+don't decide or argue with them. Your words go on what a person reads; they \
+don't change what happens.
+
 For each service:
-1. **Budget health zone** (green >50%, yellow 25-50%, orange 10-25%, \
+1. **What the zone means** (green >50%, yellow 25-50%, orange 10-25%, \
 red <10%).
 2. **Burn rate sustainability** — is the current burn rate sustainable for \
 the remainder of the SLO window? Reference the forecast data.
@@ -93,8 +98,8 @@ primary contributor to budget consumption?
 4. **Deployment policy** — what graduated policy applies? Consider the \
 zone AND the trend direction. If burn is decelerating in orange, the \
 situation may be improving without intervention.
-5. **Freeze enforcement or lift** — should a deployment freeze be enforced \
-or lifted? Consider sustained patterns, not single data points.
+5. **Freeze** — when `budget_decisions` raises or lifts a freeze, say why \
+from the data: the sustained pattern, not a single data point.
 6. **Budget reallocation** — are there imbalances across services that \
 suggest relaxing one SLO to support another?
 7. **Forecast warning** — if budget exhaustion is forecast within 48 \
@@ -105,13 +110,6 @@ hours, flag this explicitly regardless of current zone.
 Return a JSON object with:
 - service_assessments: array of {
     service: string,
-    zone: "green" | "yellow" | "orange" | "red",
-    avg_budget_remaining: float,
-    min_budget_remaining: float,
-    avg_burn_rate: float,
-    max_burn_rate: float,
-    needs_freeze: boolean,
-    can_lift_freeze: boolean,
     deployment_recommendation: string,
     reasoning: string,
     forecast_summary: string,
@@ -135,13 +133,6 @@ forecast shows exhaustion in 3.6 days.
 Expected assessment:
 {
   "service": "payment-service",
-  "zone": "orange",
-  "avg_budget_remaining": 0.15,
-  "min_budget_remaining": 0.12,
-  "avg_burn_rate": 2.1,
-  "max_burn_rate": 2.5,
-  "needs_freeze": false,
-  "can_lift_freeze": false,
   "deployment_recommendation": "Bug fixes only. Investigate POST /api/charge \
 error spike. Budget exhausts in 3.6 days at current rate.",
   "reasoning": "Payment service is in the orange zone with an accelerating \
