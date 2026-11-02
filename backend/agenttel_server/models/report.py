@@ -20,6 +20,7 @@ DayStatus = Literal["healthy", "at_risk", "breached", "no_data"]
 NoteCode = Literal[
     "alert_firing",  # still warming up, and a burn alert is firing now; at = None
     "first_span_after_range",  # the service's first span is after `to`; at = first_seen
+    "needs_operation",  # a latency SLO on a whole service can't be measured; at = None
     "no_requests_since",  # no requests in the range; at = the last request before `from`, or None
     "target_changed",  # at = the first edit; previous_target = the target at `from`
     "window_changed",  # only the window changed; at, previous_window_days
@@ -38,12 +39,13 @@ class ReportNote(BaseModel):
     code: NoteCode
     at: datetime | None
     previous_target: float | None = None
+    previous_objective: float | None = None
     previous_window_days: int | None = None
 
     @model_serializer(mode="wrap")
     def _leave_out_absent(self, handler: SerializerFunctionWrapHandler) -> Any:
         data = handler(self)
-        for key in ("previous_target", "previous_window_days"):
+        for key in ("previous_target", "previous_objective", "previous_window_days"):
             if data.get(key) is None:
                 data.pop(key, None)
         return data
@@ -66,17 +68,22 @@ class ReportSlo(BaseModel):
     operation: str | None  # None: a service-wide SLO
     type: SloType
     target: float  # today's: availability a fraction (0.999), latency ms
+    objective: float  # the share of requests it promises
+    threshold_ms: float | None  # latency's target; None for availability
+    statement: str  # "99% of requests under 300 ms"
+    statement_short: str  # "99% under 300 ms"
     window_days: int
     created_at: datetime
     result: SloResult
-    requests: float  # over the measured span (availability: correction windows removed)
+    requests: float  # over the measured span, correction windows removed
     errors: float | None  # availability only
-    sli: float | None  # availability only: 1 - errors/requests, 6 decimals
+    bad: float | None  # what counted against it, correction windows removed
+    sli: float | None  # 1 - bad/requests, 6 decimals: availability, or the share under the threshold
     p99_ms: float | None  # latency only: over the range, from the merged histogram
-    hours_over_target: int | None  # latency only
-    hours_measured: int | None  # latency only: UTC hours touching the span with requests
-    budget_used_in_range: float | None  # availability only: share of the window budget at `to`
-    budget_left_now: float | None  # availability only: the saved budget over the SLO's window
+    unmeasurable_reason: str | None = None  # needs_operation: a latency SLO saved on a whole service
+    budget_used_in_range: float | None  # share of the window budget at `to`
+    budget_left_now: float | None  # the saved budget over the SLO's window
+    sli_now: float | None  # the saved budget's share of good requests over the SLO's window: as of now, not the range
     status_now: str | None  # healthy, at_risk, breached, warming_up, no_data; None: removed
     status_since: datetime | None
     status_reason: str | None

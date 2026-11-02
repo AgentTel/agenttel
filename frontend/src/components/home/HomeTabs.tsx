@@ -3,9 +3,10 @@ import { Link, useSearchParams } from 'react-router-dom'
 import type { SloInfo, TelemetryVerification } from '../../api/client'
 import { useRecentActions } from '../../hooks/useAudit'
 import { DecisionQueue, useDecisionQueue } from '../decisions'
-import { formatNames, formatRate, formatSloTarget, formatWhen } from '../../lib/format'
+import { formatNames, formatRate, formatWhen } from '../../lib/format'
 import { Button, BudgetCell, EmptyState, STATUS_RANK, Tabs, buttonClassName, type TabItem } from '../../ui'
 import { warmingHours } from './ErrorBudgetAgentCard'
+import { noDataText } from '../slo/sloText'
 
 /** SLOs Observe lists before "All SLOs". */
 const OBSERVE_ROWS = 8
@@ -93,14 +94,13 @@ function ObservePanel({ v, slos }: { v: TelemetryVerification | undefined; slos:
                   <Link to={`/slos/${slo.id}`} className="block truncate text-[13px] font-medium text-text hover:underline">
                     {slo.service_name} · {slo.operation_name ?? 'all operations'}
                   </Link>
-                  <span className="text-[12.5px] text-text-3">
-                    {slo.slo_type === 'availability' ? 'availability' : 'p99 under'} {formatSloTarget(slo.slo_type, slo.target)}
-                  </span>
+                  <span className="text-[12.5px] text-text-3">{slo.statement}</span>
                 </div>
                 <BudgetCell
                   status={slo.budget_status ?? 'no_data'}
                   remaining={slo.budget_remaining}
                   windowDays={slo.window_days}
+                  noDataText={noDataText(slo)}
                   warmingUpHours={slo.budget_warming_up ? warmingHours(slo.budget_warming_up_until) : null}
                 />
               </li>

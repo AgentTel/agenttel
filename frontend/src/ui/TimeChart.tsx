@@ -33,6 +33,8 @@ export interface TimeChartTarget {
   value: number
   /** Drawn inside the plot: "Target 97.89%". */
   label: string
+  /** Under the line, where the series mostly runs above it. */
+  labelBelow?: boolean
 }
 
 export interface TimeChartDeploy {
@@ -445,7 +447,7 @@ export function buildTimeChartOption(
         name: data.target.label,
         yAxis: data.target.value,
         lineStyle: { color: palette.text3, type: 'dashed', width: 1 },
-        label: { formatter: '{b}', position: 'insideEndTop', color: palette.text3, fontSize: 11 },
+        label: { formatter: '{b}', position: data.target.labelBelow ? 'insideEndBottom' : 'insideEndTop', color: palette.text3, fontSize: 11 },
       })
     }
     for (const l of data.lines ?? []) {

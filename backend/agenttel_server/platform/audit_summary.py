@@ -10,7 +10,7 @@
     one group per actor and action label (synonym types merge: "Recorded a freeze"; rows only
     recorded under record-only read "Would have …", so they group apart from actions taken)
         count = executed + failed + denied; outcomes.skipped counts the "would have" rows
-        approvals.asked = approved + rejected + waiting_now
+        approvals.asked = approved + rejected + waiting_now + closed
         routine types left out and counted (by count), unless asked for
 
 Asking is counted only from the approvals table, so the agent loop (which writes a pending
@@ -46,6 +46,7 @@ _APPROVAL_FIELDS = {
     ApprovalStatus.APPROVED: "approved",
     ApprovalStatus.REJECTED: "rejected",
     ApprovalStatus.PENDING: "waiting_now",
+    ApprovalStatus.EXPIRED: "closed",  # a recovery, an edit or a removal closed it: it was still asked
 }
 
 
@@ -94,7 +95,7 @@ def summarize_activity(
 
     for row in approvals:
         name = _APPROVAL_FIELDS.get(row.status)
-        if name is None:  # expired: nothing sets it
+        if name is None:  # a status this doesn't know
             continue
         found = group("agent", row.agent_id, row.action_type)
         setattr(found.approvals, name, getattr(found.approvals, name) + row.count)

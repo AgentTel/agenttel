@@ -15,7 +15,7 @@ export interface DecisionAction {
 }
 
 export interface DecisionLine {
-  /** What the agent proposes, in its own units: "p99 under 725 ms (now 659 ms)". */
+  /** What the agent proposes, in its own units: "99% of requests under 725 ms (99.68% over the last 14 days)". */
   content: ReactNode
   /** A zone or status on the right, such as a "Tight" pill. */
   aside?: ReactNode

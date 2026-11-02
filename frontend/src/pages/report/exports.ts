@@ -9,10 +9,12 @@ import { formatBudgetLeft, formatMs, formatPercent, formatRate } from '@/lib/for
 import { STATUS_LABEL } from '@/ui/status'
 import {
   coverageText,
-  noteText,
+  NEEDS_OPERATION,
   plain,
   removedText,
   resultOverRange,
+  rowNeedsOperation,
+  rowNote,
   serviceSlos,
   sloKind,
   sloName,
@@ -86,13 +88,14 @@ export function reportMarkdown(
   if (report.slos.length) {
     lines.push('## SLO results', '', row(['SLO', 'Target', 'Over the range', 'Budget left now', 'Status now']), '| --- | --- | --- | --- | --- |')
     for (const s of report.slos) {
-      const note = noteText(s.note, s)
+      const note = rowNote(s)
+      const unmeasured = rowNeedsOperation(s) ? `No data · ${NEEDS_OPERATION}` : null
       lines.push(row([
         sloName(s),
         [sloKind(s), removedText(s)].filter(Boolean).join(' · '),
         [RESULT_WORD[s.result], resultOverRange(s, report.to), note].filter(Boolean).join(' · '),
-        s.type === 'latency' || s.removed_at ? '—' : formatBudgetLeft(s.budget_left_now),
-        s.status_now ? STATUS_LABEL[s.status_now] : '—',
+        s.removed_at ? '—' : unmeasured ?? formatBudgetLeft(s.budget_left_now),
+        s.status_now ? unmeasured ?? STATUS_LABEL[s.status_now] : '—',
       ]))
     }
     lines.push('')
@@ -126,19 +129,23 @@ export function csvSafe(value: string | number | null | undefined): string | num
 }
 
 export const CSV_HEADERS = [
-  'service', 'operation', 'type', 'target', 'window_days', 'result', 'requests', 'errors', 'sli',
-  'p99_ms', 'hours_over_target', 'hours_measured', 'budget_used_in_range', 'budget_left_now',
+  'service', 'operation', 'type', 'target', 'objective', 'window_days', 'result', 'requests', 'errors', 'bad', 'sli',
+  'p99_ms', 'budget_used_in_range', 'budget_left_now',
   'status_now', 'note', 'removed_at',
 ]
 
 /** One row per SLO, with the API's own numbers (fractions as fractions), for a spreadsheet. */
 export function csvRows(report: ReportResponse): (string | number)[][] {
-  return report.slos.map(s => [
-    s.service, s.operation ?? '', s.type, s.target, s.window_days, s.result, s.requests,
-    s.errors ?? '', s.sli ?? '', s.p99_ms ?? '', s.hours_over_target ?? '', s.hours_measured ?? '',
-    s.budget_used_in_range ?? '', s.budget_left_now ?? '', s.status_now ?? '', noteText(s.note, s) ?? '',
-    s.removed_at ?? '',
-  ].map(csvSafe))
+  return report.slos.map(s => {
+    // Not measured, however much traffic it sees: a 0 would say it had none
+    const unmeasured = rowNeedsOperation(s)
+    return [
+      s.service, s.operation ?? '', s.type, s.target, s.objective, s.window_days, s.result, unmeasured ? '' : s.requests,
+      s.errors ?? '', unmeasured ? '' : s.bad ?? '', s.sli ?? '', s.p99_ms ?? '',
+      s.budget_used_in_range ?? '', s.budget_left_now ?? '', s.status_now ?? '', rowNote(s) ?? '',
+      s.removed_at ?? '',
+    ].map(csvSafe)
+  })
 }
 
 /** slo-results-2026-10-20-to-2026-10-27 (UTC days; the end is the range's last day). */

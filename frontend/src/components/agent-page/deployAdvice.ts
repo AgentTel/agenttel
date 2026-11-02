@@ -1,5 +1,5 @@
 import type { ErrorBudgetServiceStatus, SloInfo } from '@/api/client'
-import { formatBudgetLeft, formatBurn, formatHours } from '@/lib/format'
+import { formatBudgetLeft, formatHours } from '@/lib/format'
 import type { VerdictTone } from './Verdict'
 
 /**
@@ -43,21 +43,19 @@ export function tightest(slos: SloInfo[], service: string) {
 }
 
 /**
- * When the budget runs out, from the API's exhaustion hours: "won't run out this
- * window", "runs out in about 10 h at this burn", "budget spent". Latency SLOs have
- * no exhaustion hours: their budget is the p99 against the target.
+ * When the budget runs out, from the API's exhaustion hours, which are null unless a burn row
+ * fires: "won't run out this window", "only runs out if this burn lasts", "runs out in about 10 h
+ * at this burn", "budget spent".
  */
 function runsOut(slo: SloInfo | undefined): string | null {
   if (!slo) return null
   if ((slo.budget_remaining ?? 1) <= 0 || slo.budget_status_reason === 'budget_spent') return 'budget spent'
-  if (slo.slo_type !== 'availability') {
-    if (slo.burn_rate == null) return null
-    return `p99 at ${formatBurn(slo.burn_rate)} its target · last hour`
-  }
+  // Only while a burn row fires, which can be with nothing in the last hour: a job between its runs
   const hours = slo.budget_exhaustion_hours
-  if (hours == null) return "isn't burning"
-  if (hours > slo.window_days * 24) return "won't run out this window"
-  return `runs out in about ${formatHours(hours)} at this burn`
+  if (hours != null) return `runs out in about ${formatHours(hours)} at this burn`
+  if (slo.burn_rate == null) return "isn't burning"
+  // Over 1 without a burn row is a spike, which may not last
+  return slo.burn_rate > 1 ? 'only runs out if this burn lasts' : "won't run out this window"
 }
 
 export interface DeployAnswer {

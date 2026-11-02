@@ -4,10 +4,11 @@ import type { AgentInfo, SloInfo } from '../../api/client'
 import { useErrorBudgetAgentInsights } from '../../hooks/useAgentInsights'
 import { useLatestAgentAction } from '../../hooks/useAudit'
 import { useSlos } from '../../hooks/useSlos'
-import { formatCountOf, formatSloTarget, formatWhen } from '../../lib/format'
+import { formatCountOf, formatWhen } from '../../lib/format'
 import { cn } from '../../lib/utils'
 import { BudgetCell, STATUS_RANK } from '../../ui'
 import { deployAnswer, worstFirst, type DeployAnswer } from '../agent-page/deployAdvice'
+import { needsOperation, noDataText } from '../slo/sloText'
 import { AgentCard, CardFailed, CardLoading } from './AgentCard'
 
 export interface ErrorBudgetAgentCardProps {
@@ -22,12 +23,6 @@ export function warmingHours(until: string | null | undefined, now = Date.now())
   if (!until) return null
   const left = (Date.parse(until) - now) / 3_600_000
   return Number.isFinite(left) ? Math.max(0, Math.min(24, 24 - left)) : null
-}
-
-function target(slo: SloInfo): string {
-  return slo.slo_type === 'availability'
-    ? `availability ${formatSloTarget(slo.slo_type, slo.target)}`
-    : `p99 under ${formatSloTarget(slo.slo_type, slo.target)}`
 }
 
 const ANSWER_TONE: Record<DeployAnswer['tone'], string> = {
@@ -51,7 +46,9 @@ export function ErrorBudgetAgentCard({ agent }: ErrorBudgetAgentCardProps) {
   const slos: SloInfo[] = query.data ?? []
   const warming = slos.filter(s => s.budget_warming_up)
   const until = warming.map(s => s.budget_warming_up_until).filter((t): t is string => !!t).sort().pop() ?? null
-  const services = [...new Set(slos.map(s => s.service_name))]
+  // One that needs an operation is listed, but has no budget to track
+  const tracked = slos.filter(s => !needsOperation(s))
+  const services = [...new Set(tracked.map(s => s.service_name))]
   const rows = [...slos].sort(
     (a, b) => STATUS_RANK[b.budget_status ?? 'no_data'] - STATUS_RANK[a.budget_status ?? 'no_data'],
   )
@@ -79,8 +76,14 @@ export function ErrorBudgetAgentCard({ agent }: ErrorBudgetAgentCardProps) {
     body = (
       <>
         <p className="font-medium text-text">
-          Tracking {formatCountOf(slos.length, 'budget')} on {services.length === 1 ? services[0] : formatCountOf(services.length, 'service')}
-          {warming.length === slos.length ? ', warming up.' : '.'}
+          {tracked.length ? (
+            <>
+              Tracking {formatCountOf(tracked.length, 'budget')} on {services.length === 1 ? services[0] : formatCountOf(services.length, 'service')}
+              {warming.length === tracked.length ? ', warming up.' : '.'}
+            </>
+          ) : (
+            'No budgets yet.'
+          )}
         </p>
         <ul className="mt-2.5">
           {rows.slice(0, ROWS).map(slo => (
@@ -90,13 +93,14 @@ export function ErrorBudgetAgentCard({ agent }: ErrorBudgetAgentCardProps) {
                   {slo.operation_name ?? slo.service_name}
                 </Link>
                 <span className="text-[12.5px] text-text-3">
-                  {slo.service_name} · {target(slo)}
+                  {slo.service_name} · {slo.statement}
                 </span>
               </div>
               <BudgetCell
                 status={slo.budget_status ?? 'no_data'}
                 remaining={slo.budget_remaining}
                 windowDays={slo.window_days}
+                noDataText={noDataText(slo)}
                 warmingUpHours={slo.budget_warming_up ? warmingHours(slo.budget_warming_up_until) : null}
               />
             </li>

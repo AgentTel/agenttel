@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 
 from ulid import ULID
@@ -14,6 +15,7 @@ from agenttel_server.agents.memory import AgentMemory
 from agenttel_server.agents.parallel import gather_operation_metrics
 from agenttel_server.agents.report_cadence import mark_reported, report_due
 from agenttel_server.agents.schemas import SloDecideResponse, SloReasonResponse
+from agenttel_server.agents.schemas import SloProposal as SloProposalSchema
 from agenttel_server.agents.slo.baselines import (
     analyze_baseline_shifts,
     compute_percentile_baselines,
@@ -42,6 +44,7 @@ from agenttel_server.agents.slo.handlers import (
     execute_incident_budget_impact,
     execute_proposal_rechecks,
     execute_risk_warning,
+    execute_skipped_proposal,
     execute_slo_proposal,
     execute_slo_report,
     execute_target_recommendation,
@@ -58,7 +61,14 @@ from agenttel_server.agents.slo.prompts import (
     SLO_BUDGET_ANALYSIS_PROMPT,
     SLO_DECISION_PROMPT,
 )
-from agenttel_server.agents.slo.recheck import RECHECK_EVERY, recheck_due, recheck_update
+from agenttel_server.agents.slo.recheck import (
+    RECHECK_EVERY,
+    evidence_update,
+    missing_share,
+    recheck_due,
+    recheck_timed,
+    recheck_update,
+)
 from agenttel_server.agents.slo.reports import generate_compliance_report
 from agenttel_server.agents.slo.sample import cap_provisional, is_provisional, ready_for_proposal
 from agenttel_server.core.approval import approval_workflow
@@ -71,15 +81,44 @@ from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.models.events import AgentEvent, EventType
 from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS
-from agenttel_server.models.slo import SloDefinition, SloType, slo_subject
-from agenttel_server.models.telemetry_store import OperationKey
+from agenttel_server.models.slo import (
+    DEFAULT_LATENCY_OBJECTIVE,
+    SloDefinition,
+    SloType,
+    format_objective,
+    format_threshold,
+    slo_objective,
+    slo_statement,
+    slo_statement_short,
+    slo_subject,
+)
+from agenttel_server.models.telemetry_store import OperationKey, SliBucket
 from agenttel_server.platform.actions import has_action_handler
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.service_summary import record_service_statuses
 from agenttel_server.platform.slo.measure import ALERT_WINDOWS, measure_slos
-from agenttel_server.platform.slo.proposals import data_hours, history_start, met_pct, proposal_risk
-from agenttel_server.platform.slo.reads import baseline_histories
-from agenttel_server.platform.slo.windows import burn_or_none
+from agenttel_server.platform.slo.proposals import (
+    NEARLY_SPENT,
+    ROOMY_BUDGET_LEFT,
+    budget_left_at,
+    budget_left_words,
+    data_hours,
+    enough_to_judge,
+    headroom_pct,
+    history_start,
+    is_a_gap,
+    met_pct,
+    normal_p99,
+    observed_share,
+    raise_cap,
+    risk_of,
+    slow_mode,
+    span_words,
+    threshold_floor,
+    without_verdict,
+)
+from agenttel_server.platform.slo.reads import BASELINE_DAYS, baseline_histories, baseline_windows
+from agenttel_server.platform.slo.windows import allowed_bad, burn_or_none, format_burn
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
     TelemetryStoreUnavailableError,
@@ -113,11 +152,107 @@ def _optional_float(value: object) -> float | None:
         return None
 
 
+# What an operation gets proposed: each by itself, as whatever the other has come to.
+PROPOSED_TYPES = (SloType.AVAILABILITY, SloType.LATENCY)
+
+
+def _skip_stamp(service: object, operation: object) -> str:
+    return f"skipped_proposal_{service}_{operation}"
+
+
+def _unanswered_stamp(service: object, operation: object, slo_type: str) -> str:
+    return f"llm_unanswered_{service}_{operation}_{slo_type}"
+
+
+async def _held_subjects(
+    existing: Iterable[SloDefinition] | None = None, removed: set[tuple[str, str, str]] | None = None,
+) -> set[tuple[str, str, str]]:
+    """The (service, operation, type)s not to propose: those with an SLO, or a proposal waiting (the
+    daily re-check keeps it up to date), and those a person turned down: "Never" for good, "Not now"
+    until the snooze ends (#57). A snooze that has ended isn't proposed afresh either: the re-check
+    brings that proposal back. And SLOs a person removed: a renamed route is a new operation, so it's
+    still proposed. ``existing`` and ``removed``, if the caller has read them."""
+    existing = await storage.list_slos() if existing is None else existing
+    removed = {slo.subject for slo in await storage.list_removed_slos()} if removed is None else removed
+    return {(s.service_name, s.operation_name, s.slo_type.value) for s in existing} | {
+        (p.service_name, p.operation_name, p.slo_type.value)
+        for status in ("pending", "rejected", "snoozed")
+        for p in await storage.list_slo_proposals(status)
+    } | removed
+
+
+def _can_propose(entry: Mapping[str, object], slo_type: SloType) -> bool:
+    """Whether an operation's numbers can support this type, as ``_heuristic_proposals`` reads them:
+    with no p99, or errors at 10% or more as normal, asking won't get a proposal."""
+    if slo_type == SloType.LATENCY:
+        return (_optional_float(entry.get("latency_p99_ms")) or 0.0) > 0
+    normal = _optional_float(entry.get("baseline_error_rate"))
+    normal = normal if normal is not None else _optional_float(entry.get("error_rate")) or 0.0
+    return normal < 0.1
+
+
+def _only_what_was_asked(answer: Iterable[SloProposalSchema], asked: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
+    """An LLM's proposals for what it was asked about: an operation and type in ``missing_types``, the
+    first for each, with the type in the form everything reads. Anything else could be a duplicate, an
+    operation nobody saw, or one on its way past a skip."""
+    wanted = {(e["service"], e["operation"], t) for e in asked for t in e["missing_types"]}  # type: ignore[attr-defined]
+    kept: dict[tuple[object, object, str], dict[str, object]] = {}
+    for proposal in answer:
+        fields = proposal.model_dump()
+        slo_type = str(fields.get("type", "")).strip().lower()
+        subject = (fields.get("service"), fields.get("operation"), slo_type)
+        if subject not in wanted or subject in kept:
+            logger.info("Leaving out an LLM's proposal it wasn't asked for: %s", subject)
+            continue
+        kept[subject] = {**fields, "type": slo_type}
+    return list(kept.values())
+
+
 def _slo_type(value: object) -> SloType:
     try:
         return SloType(str(value))
     except ValueError:
         return SloType.AVAILABILITY
+
+
+def _past_the_cap(
+    slo: SloDefinition, window: SliBucket | None, history: Iterable[Mapping[str, object]], now: datetime,
+) -> str | None:
+    """A warning's words when what would leave half the budget is past the cap, as a proposal says it:
+    with no number, since that one would stop the SLO seeing them. None inside the cap."""
+    cap = raise_cap(history)
+    floor = threshold_floor(window, slo.objective)
+    if window is None or cap is None or floor is None or latency_target_ms(floor) <= latency_target_ms(cap):
+        return None
+    slow, about = slow_mode(window, slo.target)
+    left = budget_left_words(slo.objective, observed_share(SloType.LATENCY, slo.target, window))
+    tail = (
+        "Raising it far enough to leave half would mean the SLO no longer sees those requests."
+        if is_a_gap(window, floor, slo.target) else
+        f"Leaving half would take about {format_ms(_about(floor))}, over twice the normal p99 of {format_ms(cap / 2)}, "
+        "so no new threshold is suggested."
+    )
+    return (
+        f"{slow * 100:.1f}% of requests over {span_words(window.start, now)} take about {format_ms(_about(about or floor))}, "
+        f"so {_short_statement(slo, slo.target)} leaves {left} of the budget. {tail}"
+    )
+
+
+def _skip_entry(proposal: Mapping[str, object]) -> dict[str, object]:
+    """What's recorded of a proposal not offered, and why."""
+    return {
+        "service": proposal.get("service", ""),
+        "operation": proposal.get("operation", ""),
+        "target": proposal.get("target"),
+        "reason": (
+            f"{proposal.get('at_cap', '')} It'll be looked at again as those requests leave the last 14 days."
+        ),
+    }
+
+
+def _short_statement(slo: SloDefinition, target: float) -> str:
+    """What the SLO would promise at this target: "99% under 400 ms", "99.5%"."""
+    return slo_statement_short(slo.slo_type, target, slo_objective(slo.slo_type, target, slo.latency_objective))
 
 
 def _without_removed(
@@ -147,15 +282,113 @@ def _entry_hours(entry: dict[str, object], now: datetime) -> float:
         return 0.0
 
 
-def _normal_value(entry: dict[str, object], slo_type: SloType) -> float | None:
-    """The operation's normal availability or p99: its baseline when known."""
-    if slo_type == SloType.AVAILABILITY:
-        error_rate = _optional_float(entry.get("baseline_error_rate"))
-        if error_rate is None:
-            error_rate = _optional_float(entry.get("error_rate"))
-        return None if error_rate is None else 1.0 - error_rate
-    p99 = _optional_float(entry.get("baseline_latency_p99_ms")) or _optional_float(entry.get("latency_p99_ms"))
-    return p99 if p99 and p99 > 0 else None
+def _normal_availability(entry: dict[str, object]) -> float | None:
+    """The operation's normal availability: its baseline when known."""
+    error_rate = _optional_float(entry.get("baseline_error_rate"))
+    if error_rate is None:
+        error_rate = _optional_float(entry.get("error_rate"))
+    return None if error_rate is None else 1.0 - error_rate
+
+
+def with_threshold_floor(
+    proposal: dict[str, object],
+    window: SliBucket | None,
+    history: Iterable[Mapping[str, object]],
+    now: datetime,
+    objective: float = DEFAULT_LATENCY_OBJECTIVE,
+    known_baseline: float | None = None,
+) -> dict[str, object]:
+    """A latency proposal's threshold, raised if it has to be to leave at least half the budget on
+    the observed baseline: p99 with 10% headroom leaves about 43% on ordinary traffic. Whichever
+    path picked the threshold, this applies.
+
+    Only as far as that's sound, and it says what happened. Too few requests to judge: no raise.
+    Otherwise up to twice the normal p99: past that an outage or a slow tail would become the
+    promise. There it stops, ``at_cap``, with its real budget figure and why.
+
+    ``known_baseline``: a real baseline for the operation. Not the proposal's own ``baseline``, which
+    with none known is the last reading: one low reading would drop the cap under a steady p99.
+    """
+    if _slo_type(proposal.get("type")) != SloType.LATENCY or window is None or not window.latency:
+        return proposal
+    floor = threshold_floor(window, objective)
+    if floor is None or floor <= 0:
+        return proposal
+    target = _optional_float(proposal.get("target")) or 0.0
+    span = span_words(window.start, now)
+    if not enough_to_judge(window, objective):
+        return {**proposal, "reasoning": (
+            f"{without_verdict(str(proposal.get('reasoning', '')))} Only {window.total:,.0f} requests over {span}, so "
+            f"{format_objective(objective)} allows {allowed_bad(window.total, objective):.1f} slow ones. "
+            "That's too few to judge a budget by, so the threshold isn't raised."
+        ).strip()}
+    raised = latency_target_ms(floor)
+    if raised <= target:
+        return proposal
+    baseline = _optional_float(proposal.get("baseline")) or 0.0
+    normal = normal_p99(history, known_baseline)
+    if normal is None:
+        return proposal
+    cap = latency_target_ms(raise_cap(history, known_baseline))
+    opening = f"Latency SLO based on normal p99 of {format_ms(normal)}."
+    headroom = {"headroom_pct": headroom_pct(SloType.LATENCY, baseline, raised)} if baseline > 0 else {}
+    without_comparison = {key: value for key, value in proposal.items() if key != "industry_comparison"}
+    if raised <= cap:
+        return {**without_comparison, **headroom, "target": raised, "reasoning": (
+            f"{opening} Raised from {format_threshold(target)} to {format_threshold(raised)} "
+            f"to leave at least half the budget over {span}."
+        )}
+    kept = max(target, cap)
+    slow, about = slow_mode(window, kept)
+    left = budget_left_words(objective, observed_share(SloType.LATENCY, kept, window))
+    moved = f"Raised from {format_threshold(target)} to {format_threshold(kept)}, as far as the cap allows. " if kept > target else ""
+    tail = (
+        "Raising it far enough to leave half would mean the SLO no longer sees those requests."
+        if is_a_gap(window, floor, kept) else
+        f"Leaving half would take about {format_ms(_about(floor))}, over twice the normal p99 of {format_ms(normal)}, "
+        "so it isn't raised that far."
+    )
+    what = (
+        f"{slow * 100:.1f}% of requests over {span} take about {format_ms(_about(about or floor))}, "
+        f"so {format_threshold(kept)} leaves {left} of the budget."
+    )
+    return {
+        **without_comparison,
+        **({"headroom_pct": headroom_pct(SloType.LATENCY, baseline, kept)} if baseline > 0 else {}),
+        "target": kept,
+        "at_cap": what,
+        "reasoning": f"{opening} {moved}{what} {tail}",
+    }
+
+
+def _about(value: float) -> float:
+    """A measured latency said roughly: two significant figures, so 799 reads about 800."""
+    return float(format(value, ".2g"))
+
+
+def _with_availability_note(proposal: dict[str, object], availability: float | None) -> dict[str, object]:
+    """An availability target that leaves about nothing at the normal rate says so, for the card
+    that reads risky on it: the default target can go red the day it's accepted."""
+    target = _optional_float(proposal.get("target"))
+    if _slo_type(proposal.get("type")) != SloType.AVAILABILITY or target is None or availability is None:
+        return proposal
+    left = budget_left_at(target, availability)
+    if left is None or left > NEARLY_SPENT:
+        return proposal
+    return {**proposal, "reasoning": (
+        f"{without_verdict(str(proposal.get('reasoning', '')))} {format_objective(target)} leaves {budget_left_words(target, availability)} "
+        f"of the budget at the normal {format_pct(availability)}, so staying at that rate would turn the zone red."
+    ).strip()}
+
+
+def share_fields(slo_type: SloType, target: float, window: SliBucket | None) -> dict[str, object]:
+    """A proposal's observed share, and the window it read, as JSON-shaped fields."""
+    share = observed_share(slo_type, target, window)
+    return {
+        "observed_share": share,
+        "observed_share_from": window.start.isoformat() if window is not None and share is not None else None,
+        "observed_share_days": BASELINE_DAYS if share is not None else None,
+    }
 
 
 class SloAgent(BaseAgent):
@@ -295,6 +528,8 @@ class SloAgent(BaseAgent):
                 "operation": slo.operation_name,
                 "slo_type": slo.slo_type.value,
                 "target": slo.target,
+                "objective": slo.objective,
+                "statement": slo.statement,
                 "budget_remaining": budget.budget_remaining,
                 "burn_rate": budget.burn_rate,
                 "budget_minutes_remaining": budget.budget_minutes_remaining,
@@ -345,32 +580,18 @@ class SloAgent(BaseAgent):
             }
 
         existing_slos = await storage.list_slos()
-        covered = {(s.service_name, s.operation_name) for s in existing_slos}
-
-        # Also exclude operations that already have pending proposals (the daily
-        # re-check in decide() keeps those up to date).
-        pending_proposals = await storage.list_slo_proposals("pending")
-        proposed = {(p.service_name, p.operation_name) for p in pending_proposals}
-        # And SLOs a person turned down: "Never" for good, "Not now" until the snooze
-        # ends (#57). A snooze that has ended isn't proposed afresh either: the
-        # re-check brings that proposal back.
         now = datetime.now(timezone.utc)
-        declined = {
-            (p.service_name, p.operation_name, p.slo_type.value)
-            for p in await storage.list_slo_proposals("rejected")
-        } | {
-            (p.service_name, p.operation_name, p.slo_type.value)
-            for p in await storage.list_slo_proposals("snoozed")
-        }
-        # And SLOs a person removed: a renamed route is a new operation, so it's still proposed.
         removed = {slo.subject for slo in await storage.list_removed_slos()}
+        held = await _held_subjects(existing_slos, removed)
 
         uncovered = [
             # The LLM sees the flag; cap_provisional enforces it either way.
-            {**entry, "provisional": is_provisional(entry, _entry_hours(entry, now))}
+            {**entry, "provisional": is_provisional(entry, _entry_hours(entry, now)), "missing_types": missing}
             for entry in services_data
-            if (entry["service"], entry["operation"]) not in covered
-            and (entry["service"], entry["operation"]) not in proposed
+            if (missing := [
+                t.value for t in PROPOSED_TYPES
+                if (entry["service"], entry["operation"], t.value) not in held and _can_propose(entry, t)
+            ])
             and float(entry.get("throughput_rpm", 0)) >= 1
             and ready_for_proposal(entry)  # enough spans, or a baseline (sample.py)
             # Only where requests come in: not INTERNAL work or calls out (#187)
@@ -379,17 +600,35 @@ class SloAgent(BaseAgent):
         provisional = {(e["service"], e["operation"]) for e in uncovered if e["provisional"]}
 
         proposals: list[dict[str, object]] = []
-        if uncovered:
+        skipped: list[dict[str, object]] = []
+        # One already skipped comes back here as its requests leave the 14 days, and one the LLM was asked
+        # about and answered nothing for stays missing. Either can last, so it's the heuristics alone,
+        # hourly, rather than an LLM call and a long read every cycle.
+        first_look: list[dict[str, object]] = []
+        looked_at: list[dict[str, object]] = []
+        for entry in uncovered:
+            types = [str(t) for t in entry["missing_types"]]  # type: ignore[attr-defined]
+            unasked = [t for t in types if not self._looked_at_before(entry, t)]
+            if unasked:
+                first_look.append({**entry, "missing_types": unasked})
+            if len(unasked) < len(types):
+                looked_at.append({**entry, "missing_types": [t for t in types if t not in unasked]})
+        again = await self._skipped_due_again(looked_at, now)
+        allowed = {
+            (e["service"], e["operation"], t) for e in [*first_look, *again] for t in e["missing_types"]  # type: ignore[attr-defined]
+        }
+        if first_look:
             try:
                 llm = get_provider_for_scope("background")
                 llm_data: dict[str, object] = {
-                    "operations": uncovered,
+                    "operations": first_look,
                     "existing_slos": [
                         {
                             "service": s.service_name,
                             "operation": s.operation_name,
                             "type": s.slo_type.value,
                             "target": s.target,
+                            "objective": s.objective,
                         }
                         for s in existing_slos
                     ],
@@ -406,26 +645,56 @@ class SloAgent(BaseAgent):
                 content = response.content
                 validated = parse_and_validate(content, SloReasonResponse)
                 if validated:
-                    proposals = [p.model_dump() for p in validated.proposals]
+                    proposals = self._within_the_cap(_only_what_was_asked(validated.proposals, first_look), first_look)
+                    await self._note_unanswered(first_look, proposals, now)
                 else:
                     # Try bare list: strip fences, wrap in dict, re-validate
                     wrapped = '{"proposals": ' + strip_code_fences(content) + '}'
                     validated = parse_and_validate(wrapped, SloReasonResponse)
                     if validated:
-                        proposals = [p.model_dump() for p in validated.proposals]
+                        proposals = self._within_the_cap(_only_what_was_asked(validated.proposals, first_look), first_look)
+                        await self._note_unanswered(first_look, proposals, now)
                     else:
-                        proposals = self._heuristic_proposals(uncovered)
+                        proposals = self._heuristic_proposals(first_look)
             except Exception as e:
                 log_llm_fallback(logger, "LLM analysis failed, falling back to heuristics", e)
-                proposals = self._heuristic_proposals(uncovered)
+                proposals = self._heuristic_proposals(first_look)
+        if first_look or again:
+            looking_again = {(e["service"], e["operation"], t) for e in again for t in e["missing_types"]}  # type: ignore[attr-defined]
+            proposals = [
+                *proposals,
+                *(
+                    p for p in self._heuristic_proposals(again)
+                    if (p.get("service"), p.get("operation"), _slo_type(p.get("type")).value) in looking_again
+                ),
+            ]
             proposals = _without_removed(cap_provisional(proposals, provisional), removed)
             entries = {(e["service"], e["operation"]): e for e in uncovered}
             histories_now = self._histories_by_tenant.get(get_tenant_id(), {})
+            wanted: dict[tuple[object, object, str], dict[str, object]] = {}
+            for p in proposals:
+                subject = (p.get("service"), p.get("operation"), _slo_type(p.get("type")).value)
+                if subject not in held and subject in allowed:
+                    wanted.setdefault(subject, p)  # a type being looked at again can come from both looks
+            proposals = list(wanted.values())
+            windows = await self._baseline_windows(
+                OperationKey(str(p.get("service", "")), str(p.get("operation", "")) or None)
+                for p in proposals if _slo_type(p.get("type")) == SloType.LATENCY
+            )
+            if windows is None or get_tenant_id() in self._no_history_tenants:
+                # Nothing to guard a latency threshold with: not offered this run, rather than unguarded.
+                # The look an hour after this one comes as usual, and a skip stays a skip until then.
+                proposals = [p for p in proposals if _slo_type(p.get("type")) != SloType.LATENCY]
+                windows = {}
             proposals = [
-                self._with_evidence(p, entries.get((p.get("service"), p.get("operation"))) or {}, histories_now, now)
+                self._with_evidence(p, entries.get((p.get("service"), p.get("operation"))) or {}, histories_now, windows or {}, now)
                 for p in proposals
-                if (p.get("service"), p.get("operation"), p.get("type")) not in declined
             ]
+            # One that leaves nothing even at the cap can't be met under normal circumstances: not
+            # offered, and said where a person will see it (skip_slo_proposal). A re-check of one
+            # already pending keeps it, with what it says.
+            skipped = [_skip_entry(p) for p in proposals if p.get("skip")]
+            proposals = [p for p in proposals if not p.get("skip")]
 
         # Capability 2: Analyze baseline shifts (last 7 days against the 7 before)
         histories = self._histories_by_tenant.get(get_tenant_id(), {})
@@ -491,6 +760,7 @@ class SloAgent(BaseAgent):
             "growth_trends": growth_trends,
             "seasonal_patterns": seasonal_patterns,
             "suggested_correction_windows": suggested_correction_windows,
+            "skipped_proposals": skipped,
             # Every operation, for decide()'s daily re-check of waiting proposals.
             "services": services_data,
         }
@@ -500,26 +770,117 @@ class SloAgent(BaseAgent):
         proposal: dict[str, object],
         entry: dict[str, object],
         histories: dict[OperationKey, list[dict]],
+        windows: Mapping[OperationKey, SliBucket],
         now: datetime,
     ) -> dict[str, object]:
-        """A proposal with what it rests on: hours of data, provisional, the hourly
-        backtest of its target (met_pct) and its risk; reasoning numbers rounded."""
+        """A proposal with what it rests on: a threshold that leaves half the budget, hours of
+        data, provisional, the hourly backtest of its target (met_pct), the share of requests
+        under it, and its risk; reasoning numbers rounded."""
         slo_type = _slo_type(proposal.get("type"))
+        key = OperationKey(str(proposal.get("service", "")), str(proposal.get("operation", "")) or None)
+        window = windows.get(key)
+        proposal = with_threshold_floor(
+            proposal, window, histories.get(key, []), now, known_baseline=_optional_float(entry.get("baseline_latency_p99_ms")),
+        )
         target = float(proposal.get("target", 0) or 0)  # type: ignore[arg-type]
+        if slo_type == SloType.AVAILABILITY:
+            # An LLM's too, as the heuristic path has it, and under the 100% nobody can accept. Over 1 isn't
+            # a target at all: it stays what it is, for Accept to refuse.
+            rounded = round(target, 4)
+            target = rounded if rounded > 1 else min(rounded, 0.9999)
+            proposal = {**proposal, "target": target}
         hours = _entry_hours(entry, now)
-        history = histories.get(OperationKey(str(proposal.get("service", "")), str(proposal.get("operation", "")) or None), [])
-        met = met_pct(history, slo_type, target)
-        observed = _optional_float(proposal.get("baseline"))
-        if not observed or observed <= 0:
-            observed = _normal_value(entry, slo_type)
+        met = met_pct(histories.get(key, []), slo_type, target)
+        # What was measured, when it was: a card's figure and chip don't rest on what an LLM wrote.
+        stated = _optional_float(proposal.get("baseline"))
+        measured = _normal_availability(entry)
+        availability = measured if measured is not None else (stated if stated and stated > 0 else None)
+        if slo_type == SloType.AVAILABILITY and measured is not None and measured != stated:
+            proposal = {**proposal, "baseline": measured, "headroom_pct": headroom_pct(slo_type, measured, target)}
+        share = share_fields(slo_type, target, window)
+        objective = slo_objective(slo_type, target, DEFAULT_LATENCY_OBJECTIVE)
+        proposal = _with_availability_note(proposal, availability)
+        if proposal.get("at_cap") and (budget_left_at(objective, share["observed_share"]) or 0.0) <= 0:  # type: ignore[arg-type]
+            proposal = {**proposal, "skip": True}
+        risk = risk_of(
+            slo_type, objective, availability, share["observed_share"], met, hours,  # type: ignore[arg-type]
+            enough_requests=enough_to_judge(window, objective),
+        )
         return {
             **proposal,
-            "reasoning": tidy_numbers(str(proposal.get("reasoning", ""))),
+            **share,
+            "reasoning": tidy_numbers(without_verdict(str(proposal.get("reasoning", "")), risk)),
             "data_hours": hours,
             "provisional": is_provisional(entry, hours),
             "met_pct": met,
-            "risk": proposal_risk(slo_type, target, observed, met, hours).value,
+            "risk": risk.value,
         }
+
+    async def _baseline_windows(self, keys: Iterable[OperationKey]) -> dict[OperationKey, SliBucket] | None:
+        """The baseline buckets latency proposals read, one read. None when the store couldn't
+        answer, which isn't the same as a key with no histogram: a new latency proposal waits, and a
+        re-check leaves the proposal as it is and tries again."""
+        wanted = list(keys)
+        if not wanted:
+            return {}
+        try:
+            return await baseline_windows(get_tenant_id(), wanted, datetime.now(timezone.utc))
+        except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
+            logger.warning("Telemetry store can't answer: latency proposals wait for the next run")
+            return None
+
+    def _within_the_cap(self, proposals: list[dict[str, object]], asked: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
+        """An LLM's latency target, no higher than the cap a raise stops at: a target it wrote could
+        otherwise make an outage, or anything else over twice the normal p99, the promise."""
+        histories = self._histories_by_tenant.get(get_tenant_id(), {})
+        known = {
+            (e.get("service"), e.get("operation")): _optional_float(e.get("baseline_latency_p99_ms"))
+            for e in asked
+        }
+        limited = []
+        for proposal in proposals:
+            subject = (proposal.get("service"), proposal.get("operation"))
+            history = histories.get(OperationKey(str(subject[0]), str(subject[1] or "") or None), [])
+            normal = normal_p99(history, known.get(subject))
+            target = _optional_float(proposal.get("target")) or 0.0
+            cap = latency_target_ms(raise_cap(history, known.get(subject))) if normal is not None else None
+            if proposal.get("type") == SloType.LATENCY.value and cap is not None and target > cap:
+                proposal = {**proposal, "target": cap, "headroom_pct": headroom_pct(SloType.LATENCY, normal, cap), "reasoning": (
+                    f"Latency SLO based on normal p99 of {format_ms(normal)}. "
+                    f"Lowered from {format_threshold(target)} to {format_threshold(cap)}, twice the normal p99."
+                )}
+            limited.append(proposal)
+        return limited
+
+    def _looked_at_before(self, entry: Mapping[str, object], slo_type: str) -> bool:
+        """It was skipped, or the LLM has been asked about this type and answered nothing for it."""
+        return bool(
+            self.cadence_stamp(_skip_stamp(entry["service"], entry["operation"]))
+            or self.cadence_stamp(_unanswered_stamp(entry["service"], entry["operation"], slo_type))
+        )
+
+    async def _note_unanswered(
+        self, asked: list[dict[str, object]], answered: list[dict[str, object]], now: datetime,
+    ) -> None:
+        """What the LLM was asked about and gave no proposal for: asking every cycle won't change that."""
+        given = {(p.get("service"), p.get("operation"), str(p.get("type", "")).lower()) for p in answered}
+        for entry in asked:
+            for slo_type in entry["missing_types"]:  # type: ignore[attr-defined]
+                if (entry["service"], entry["operation"], slo_type) not in given:
+                    await self.memory.set(
+                        self.cadence_key(_unanswered_stamp(entry["service"], entry["operation"], slo_type)), now.isoformat(),
+                    )
+
+    async def _skipped_due_again(self, entries: list[dict[str, object]], now: datetime) -> list[dict[str, object]]:
+        """The skipped operations an hour past their last look, and it's now their look."""
+        due: list[dict[str, object]] = []
+        for entry in entries:
+            key = self.cadence_key(f"skip_looked_{entry['service']}_{entry['operation']}")
+            last = self.memory.get(key)
+            if not last or now - datetime.fromisoformat(str(last)) >= timedelta(hours=1):
+                await self.memory.set(key, now.isoformat())
+                due.append(entry)
+        return due
 
     async def _end_proposal_episodes(self) -> None:
         """Under record-only a would-be proposal is recorded once per episode: the episode
@@ -529,12 +890,9 @@ class SloAgent(BaseAgent):
         prefix = f"{WOULD_HAVE_PREFIX}propose_slo:"
         if not any(self.memory.get(key) is not None for key in self.memory.keys_with_prefix(prefix)):
             return
-        covered = {(s.service_name, s.operation_name) for s in await storage.list_slos()} | {
-            (p.service_name, p.operation_name) for p in await storage.list_slo_proposals("pending")
-        }
-        subjects = {(svc, op, slo_type.value) for svc, op in covered for slo_type in SloType} | {
+        subjects = {(s.service_name, s.operation_name, s.slo_type.value) for s in await storage.list_slos()} | {
             (p.service_name, p.operation_name, p.slo_type.value)
-            for status in ("rejected", "snoozed")
+            for status in ("pending", "rejected", "snoozed")
             for p in await storage.list_slo_proposals(status)
         } | {slo.subject for slo in await storage.list_removed_slos()}
         for svc, op, slo_type in subjects:
@@ -614,10 +972,10 @@ class SloAgent(BaseAgent):
                 })
 
             if p99 > 0:
-                latency_target, normal_p99 = heuristic_latency_target(
+                latency_target, normal_p99_ms = heuristic_latency_target(
                     p99, baseline_p99, latency_stddev, tier
                 )
-                headroom_pct = round((latency_target / normal_p99 - 1.0) * 100, 1)
+                headroom = round((latency_target / normal_p99_ms - 1.0) * 100, 1)
 
                 # Industry comparison
                 comparison = compare_target_to_industry(latency_target, "latency", tier)
@@ -627,11 +985,11 @@ class SloAgent(BaseAgent):
                     "operation": entry["operation"],
                     "type": "latency",
                     "target": latency_target,
-                    "baseline": normal_p99,
-                    "headroom_pct": headroom_pct,
+                    "baseline": normal_p99_ms,
+                    "headroom_pct": headroom,
                     "reasoning": (
-                        f"Latency SLO based on normal P99 {format_ms(normal_p99)} with dynamic "
-                        f"{headroom_pct}% headroom (variance-adjusted). "
+                        f"Latency SLO based on normal p99 of {format_ms(normal_p99_ms)} with dynamic "
+                        f"{headroom}% headroom (variance-adjusted). "
                         f"{comparison['recommendation']}"
                     ),
                     "industry_comparison": comparison["recommendation"],
@@ -656,6 +1014,14 @@ class SloAgent(BaseAgent):
             proposals = []
         if not isinstance(budgets, list):
             budgets = []
+        if proposals:
+            # An analysis can be a cached one: since it was made, a person may have turned one down, or
+            # it may already have been proposed.
+            held = await _held_subjects()
+            proposals = [
+                p for p in proposals
+                if (p.get("service"), p.get("operation"), _slo_type(p.get("type")).value) not in held
+            ]
 
         # --- LLM decision on proposals and budget alerts ---
         # (Target adjustments and incident correlations below don't depend on
@@ -679,6 +1045,7 @@ class SloAgent(BaseAgent):
         await self._end_proposal_episodes()
         actions: list[AgentAction] = []
         actions.extend(self._decide_proposals(proposals, submit_indexes))
+        actions.extend(await self._decide_skipped_proposals(analysis.get("skipped_proposals", [])))
         actions.extend(await self._decide_rechecks(analysis.get("services", [])))
         actions.extend(await self._decide_burn_rate_alerts(budgets))
         actions.extend(
@@ -711,12 +1078,14 @@ class SloAgent(BaseAgent):
                 slo_type = SloType(p.get("type", "availability"))
             except ValueError:
                 slo_type = SloType.AVAILABILITY
-            target_display = format_slo_target(slo_type.value, float(p.get("target", 0)))
-            if slo_type != SloType.AVAILABILITY:
-                target_display += " P99"
+            target_display = slo_statement(
+                slo_type, float(p.get("target", 0)),
+                slo_objective(slo_type, float(p.get("target", 0)), DEFAULT_LATENCY_OBJECTIVE),
+            )
             baseline = _optional_float(p.get("baseline"))
             baseline_display = (
-                format_slo_target(slo_type.value, baseline) if baseline is not None else "N/A"
+                ("" if slo_type == SloType.AVAILABILITY else "p99 ") + format_slo_target(slo_type.value, baseline)
+                if baseline is not None else "N/A"
             )
             headroom = _optional_float(p.get("headroom_pct"))
 
@@ -726,7 +1095,7 @@ class SloAgent(BaseAgent):
                 action_type="propose_slo",
                 description=(
                     f"Propose {slo_type.value} SLO for {p.get('operation', '')} on {p.get('service', '')}: "
-                    f"target {target_display} "
+                    f"{target_display} "
                     f"(baseline: {baseline_display}, "
                     f"headroom: {f'{round(headroom, 2):g}' if headroom is not None else 'N/A'}%)"
                 ),
@@ -735,17 +1104,43 @@ class SloAgent(BaseAgent):
                     "operation": p.get("operation", ""),
                     "slo_type": p.get("type", "availability"),
                     "target": p.get("target", 0),
-                    "baseline": p.get("baseline", 0),
+                    "baseline": round(baseline, 6) if baseline is not None else 0,
                     "headroom_pct": round(headroom, 2) if headroom is not None else 0,
                     "reasoning": p.get("reasoning", ""),
                     "confidence": p.get("confidence", 0.5),
                     "provisional": p.get("provisional", True),
                     "data_hours": p.get("data_hours", 0.0),
                     "met_pct": p.get("met_pct"),
+                    "observed_share": p.get("observed_share"),
+                    "observed_share_from": p.get("observed_share_from"),
+                    "observed_share_days": p.get("observed_share_days"),
                     "risk": p.get("risk", "risky"),
                 },
             )
             actions.append(action)
+        return actions
+
+    async def _decide_skipped_proposals(self, skipped: object) -> list[AgentAction]:
+        """Say what wasn't proposed and why, a week apart per operation: "no SLO" with nothing
+        saying why looks like the agent never looked."""
+        actions: list[AgentAction] = []
+        repeat = timedelta(hours=self._param("recommendation_repeat_hours", 7 * 24))
+        now = datetime.now(timezone.utc)
+        for entry in skipped if isinstance(skipped, list) else []:
+            stamp = _skip_stamp(entry["service"], entry["operation"])
+            last = self.cadence_stamp(stamp)
+            if last and now - datetime.fromisoformat(str(last)) < repeat:
+                continue
+            logger.info("Not proposing a latency SLO for %s on %s: %s", entry["operation"], entry["service"], entry["reason"])
+            action = AgentAction(
+                id=str(ULID()),
+                agent_id=self.id,
+                action_type="skip_slo_proposal",
+                description=f"No latency SLO proposed for {entry['operation']} on {entry['service']}: {entry['reason']}",
+                params={**entry, "slo_type": "latency"},
+            )
+            actions.append(action)
+            await self.stamp_decided(action, self.cadence_key(stamp), now.isoformat())
         return actions
 
     async def _decide_rechecks(self, services: object) -> list[AgentAction]:
@@ -771,28 +1166,55 @@ class SloAgent(BaseAgent):
 
         entries = {(str(e.get("service")), str(e.get("operation"))): e for e in services if isinstance(e, dict)}
         histories = self._histories_by_tenant.get(tenant_id, {})
+        windows = await self._baseline_windows(
+            OperationKey(p.service_name, p.operation_name or None) for p in due if p.slo_type == SloType.LATENCY
+        )
         rechecks: list[dict[str, object]] = []
         for proposal in due:
             entry = entries.get((proposal.service_name, proposal.operation_name))
-            if entry is None:
-                continue  # no traffic now: re-checked when it's back
-            fresh = [p for p in self._heuristic_proposals([entry]) if p["type"] == proposal.slo_type.value]
+            fresh = [p for p in self._heuristic_proposals([entry]) if p["type"] == proposal.slo_type.value] if entry else []
             if not fresh:
-                continue  # today's data gives no target of this type (no p99, or ≥ 10 % errors)
+                # No traffic in today's metrics, or no target from them: nothing new to propose,
+                # but a card with no figure can still get one from the store's own history.
+                window = (windows or {}).get(OperationKey(proposal.service_name, proposal.operation_name or None))
+                if missing_share(proposal) and observed_share(proposal.slo_type, proposal.proposed_target, window) is not None:
+                    rechecks.append({
+                        "proposal_id": proposal.id,
+                        "service": proposal.service_name,
+                        "operation": proposal.operation_name,
+                        "slo_type": proposal.slo_type.value,
+                        "from_target": proposal.proposed_target,
+                        "update": evidence_update(proposal, window, now),
+                    })
+                continue
             hours = _entry_hours(entry, now)
-            history = histories.get(OperationKey(proposal.service_name, proposal.operation_name or None), [])
+            key = OperationKey(proposal.service_name, proposal.operation_name or None)
+            history = histories.get(key, [])
+            if proposal.slo_type == SloType.LATENCY and windows is None:
+                continue  # the store couldn't answer: as it is, and tried again next cycle
+            window = (windows or {}).get(key)
+            if (
+                missing_share(proposal) and observed_share(proposal.slo_type, proposal.proposed_target, window) is None
+                and not recheck_timed(proposal, now, every)
+            ):
+                continue  # no histogram to fill it from: not an action every cycle
+            today = with_threshold_floor(
+                fresh[0], window, history, now, proposal.latency_objective,
+                known_baseline=_optional_float(entry.get("baseline_latency_p99_ms")),
+            )
+            today = _with_availability_note(today, _optional_float(today.get("baseline")))
             rechecks.append({
                 "proposal_id": proposal.id,
                 "service": proposal.service_name,
                 "operation": proposal.operation_name,
                 "slo_type": proposal.slo_type.value,
                 "from_target": proposal.proposed_target,
-                "update": recheck_update(proposal, fresh[0], history, hours, is_provisional(entry, hours), now),
+                "update": recheck_update(proposal, today, history, hours, is_provisional(entry, hours), now, window),
             })
         if not rechecks:
             return []
 
-        moved = sum(1 for r in rechecks if r["update"]["previous_target"] is not None)  # type: ignore[index]
+        moved = sum(1 for r in rechecks if r["update"].get("previous_target") is not None)  # type: ignore[union-attr]
         revived = sum(1 for r in rechecks if r["update"].get("status") == "pending")  # type: ignore[union-attr]
         details = [f"{moved} target(s) moved more than 5%"] if moved else []
         details += [f"{revived} back from a snooze"] if revived else []
@@ -895,8 +1317,8 @@ class SloAgent(BaseAgent):
 
             description = (
                 f"SLO {budget.get('slo_name', slo_id)} burning budget at "
-                f"{alert['long_burn_rate']:.1f}x over {alert['long_window_hours']:g}h "
-                f"and {alert['short_burn_rate']:.1f}x over {alert['short_window_minutes']:g}m "
+                f"{format_burn(alert['long_burn_rate'])} over {alert['long_window_hours']:g}h "
+                f"and {format_burn(alert['short_burn_rate'])} over {alert['short_window_minutes']:g}m "
                 f"(threshold {alert['threshold']}x). "
                 f"Budget remaining: "
                 f"{float(budget.get('budget_remaining', 0)) * 100:.1f}%."
@@ -956,6 +1378,14 @@ class SloAgent(BaseAgent):
             return actions
 
         existing_slos = await storage.list_slos()
+        # The budget says whether a latency threshold fits, from its histogram. A p99 shift only
+        # says when to look: p99 x 1.35 can empty the budget, or leave it untouched.
+        latency_ids = {(s.service_name, s.operation_name or "") for s in existing_slos if s.slo_type == SloType.LATENCY}
+        windows = await self._baseline_windows(
+            OperationKey(shift["service"], shift["operation"] or None)
+            for shift in baseline_shifts
+            if shift.get("metric") != "error_rate" and (shift["service"], shift["operation"]) in latency_ids
+        )
         slo_lookup: dict[tuple[str, str, str], SloDefinition] = {}
         for s in existing_slos:
             slo_lookup[
@@ -993,6 +1423,14 @@ class SloAgent(BaseAgent):
             # The target the new baseline supports, with the same headroom as a
             # proposal: 3x the error rate, or 1.35x the p99.
             suggested = _target_for_baseline(slo_type, float(shift["current_avg"]))
+            left: float | None = None
+            if slo_type == "latency":
+                window = (windows or {}).get(OperationKey(shift["service"], shift["operation"] or None))
+                floor = threshold_floor(window, existing.objective)
+                if floor is None or existing.unmeasurable_reason:
+                    continue  # nothing to judge a threshold by
+                suggested = max(suggested, latency_target_ms(floor))
+                left = budget_left_at(existing.objective, observed_share(SloType.LATENCY, existing.target, window))
             stricter = (
                 suggested > existing.target if slo_type == "availability" else suggested < existing.target
             )
@@ -1009,8 +1447,8 @@ class SloAgent(BaseAgent):
                         f"Recommend tightening {slo_type} SLO for "
                         f"{shift['operation']} on {shift['service']}: "
                         f"baseline improved {abs(shift['change_pct'])}%. "
-                        f"Old target {format_slo_target(slo_type, existing.target)}, "
-                        f"suggested {format_slo_target(slo_type, new_target)}"
+                        f"Old target {_short_statement(existing, existing.target)}, "
+                        f"suggested {_short_statement(existing, new_target)}"
                     ),
                     params={
                         "slo_id": existing.id,
@@ -1018,6 +1456,8 @@ class SloAgent(BaseAgent):
                         "operation": shift["operation"],
                         "slo_type": slo_type,
                         "old_target": existing.target,
+                        "old_target_statement": _short_statement(existing, existing.target),
+                        "new_target_statement": _short_statement(existing, new_target),
                         "new_target": new_target,
                         "direction": "tighten",
                         "metric": shift["metric"],
@@ -1031,16 +1471,24 @@ class SloAgent(BaseAgent):
             else:
                 if stricter or suggested == existing.target:
                     continue  # worse, but the target still fits the new baseline
+                if left is not None and left >= ROOMY_BUDGET_LEFT:
+                    continue  # the budget says it fits, whatever the p99 did
+                past_cap = None
+                if slo_type == "latency":
+                    key = OperationKey(shift["service"], shift["operation"] or None)
+                    past_cap = _past_the_cap(existing, (windows or {}).get(key), self._histories_by_tenant.get(get_tenant_id(), {}).get(key, []), now)
                 action = AgentAction(
                     id=str(ULID()),
                     agent_id=self.id,
                     action_type="slo_risk_warning",
                     description=(
+                        f"WARNING: latency SLO for {shift['operation']} on {shift['service']}: {past_cap}"
+                        if past_cap else
                         f"WARNING: {slo_type} baseline for "
                         f"{shift['operation']} on {shift['service']} "
                         f"degraded {shift['change_pct']}%. "
-                        f"Target {format_slo_target(slo_type, existing.target)} no longer fits; "
-                        f"{format_slo_target(slo_type, suggested)} would."
+                        f"Target {_short_statement(existing, existing.target)} no longer fits; "
+                        f"{_short_statement(existing, suggested)} would."
                     ),
                     params={
                         "slo_id": existing.id,
@@ -1048,7 +1496,9 @@ class SloAgent(BaseAgent):
                         "operation": shift["operation"],
                         "slo_type": slo_type,
                         "current_target": existing.target,
-                        "suggested_target": suggested,
+                        "current_target_statement": _short_statement(existing, existing.target),
+                        "suggested_target_statement": None if past_cap else _short_statement(existing, suggested),
+                        "suggested_target": None if past_cap else suggested,
                         "metric": shift["metric"],
                         "previous_avg": shift["previous_avg"],
                         "current_avg": shift["current_avg"],
@@ -1223,6 +1673,8 @@ class SloAgent(BaseAgent):
                 return await execute_target_recommendation(self.id, self.memory, action)
             elif action.action_type == "slo_risk_warning":
                 return await execute_risk_warning(self.id, self.memory, action)
+            elif action.action_type == "skip_slo_proposal":
+                return await execute_skipped_proposal(self.id, action)
             elif action.action_type == "incident_budget_impact":
                 return await execute_incident_budget_impact(self.id, self.memory, action)
             elif action.action_type == "generate_slo_report":
@@ -1356,6 +1808,13 @@ class SloAgent(BaseAgent):
                             "burn_rate": b.burn_rate,
                             "budget_minutes_remaining": b.budget_minutes_remaining,
                             "has_data": b.has_data,
+                            "unmeasurable_reason": slo.unmeasurable_reason,
+                            "statement": slo.statement,
+                            "window_days": slo.window_days,
+                            "exhaustion_hours": b.exhaustion_hours,
+                            "firing_alert": b.firing_alert,
+                            "low_traffic": b.low_traffic,
+                            "warming_up": b.warming_up,
                         })
                 return {"status": "ok", "service": service, "budgets": budgets}
 

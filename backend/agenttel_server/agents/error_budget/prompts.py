@@ -23,12 +23,14 @@ across an organization's services and make deployment policy decisions that \
 balance reliability with development velocity.
 
 ## Core Concepts (Google SRE)
-- **Error budget** = 1 - SLO target. For a 99.9% availability SLO, the \
-error budget is 0.1% (roughly 43 minutes/month).
+- **Error budget** = 1 - SLO objective. For a 99.9% availability SLO, the \
+error budget is 0.1% (roughly 43 minutes/month). A latency SLO promises a \
+share of requests under a threshold ("99% of requests under 300 ms"): a \
+request over it counts against the budget as a failed request does. An SLO's \
+`target` is that threshold in ms; its `objective` is the share.
 - **Burn rate** measures how fast the budget is being consumed relative to \
-the SLO window. A burn rate of 1.0 means the budget will be exactly \
-exhausted by the end of the window. A burn rate of 2.0 means it will be \
-exhausted in half the time.
+the SLO window. At 1.0 the budget settles and never runs out, as the window \
+rolls. At 2.0 a full budget lasts half the window.
 - **Multi-window multi-burn-rate alerts** (from Google SRE Workbook ch.5): \
 short windows detect fast burns; long windows detect slow, sustained burns.
 
@@ -61,7 +63,8 @@ investigation into root cause.
 - When forecasting shows exhaustion within 48 hours, recommend preemptive \
 policy tightening even if the current zone is yellow.
 - When attributing burn to specific operations, rank them by weighted \
-error contribution (error_rate * throughput).
+error contribution (error_rate * throughput). A latency SLO's burn is on its \
+own operation.
 - When recommending budget reallocation, explain the reliability \
 trade-offs: loosening one SLO target to save another.
 - Group analysis by service. Where possible, identify the responsible \
@@ -80,8 +83,13 @@ data to make informed recommendations.
 
 ## What to Determine
 
+Each service's zone, and whether a deployment freeze is raised or lifted, are \
+already decided from its budgets: `budget_decisions` has them. Explain them, and \
+don't decide or argue with them. Your words go on what a person reads; they \
+don't change what happens.
+
 For each service:
-1. **Budget health zone** (green >50%, yellow 25-50%, orange 10-25%, \
+1. **What the zone means** (green >50%, yellow 25-50%, orange 10-25%, \
 red <10%).
 2. **Burn rate sustainability** — is the current burn rate sustainable for \
 the remainder of the SLO window? Reference the forecast data.
@@ -90,8 +98,8 @@ primary contributor to budget consumption?
 4. **Deployment policy** — what graduated policy applies? Consider the \
 zone AND the trend direction. If burn is decelerating in orange, the \
 situation may be improving without intervention.
-5. **Freeze enforcement or lift** — should a deployment freeze be enforced \
-or lifted? Consider sustained patterns, not single data points.
+5. **Freeze** — when `budget_decisions` raises or lifts a freeze, say why \
+from the data: the sustained pattern, not a single data point.
 6. **Budget reallocation** — are there imbalances across services that \
 suggest relaxing one SLO to support another?
 7. **Forecast warning** — if budget exhaustion is forecast within 48 \
@@ -102,13 +110,8 @@ hours, flag this explicitly regardless of current zone.
 Return a JSON object with:
 - service_assessments: array of {
     service: string,
-    zone: "green" | "yellow" | "orange" | "red",
-    avg_budget_remaining: float,
-    min_budget_remaining: float,
-    avg_burn_rate: float,
-    max_burn_rate: float,
-    needs_freeze: boolean,
-    can_lift_freeze: boolean,
+    needs_freeze: boolean (as in budget_decisions),
+    can_lift_freeze: boolean (as in budget_decisions),
     deployment_recommendation: string,
     reasoning: string,
     forecast_summary: string,
@@ -132,11 +135,6 @@ forecast shows exhaustion in 3.6 days.
 Expected assessment:
 {
   "service": "payment-service",
-  "zone": "orange",
-  "avg_budget_remaining": 0.15,
-  "min_budget_remaining": 0.12,
-  "avg_burn_rate": 2.1,
-  "max_burn_rate": 2.5,
   "needs_freeze": false,
   "can_lift_freeze": false,
   "deployment_recommendation": "Bug fixes only. Investigate POST /api/charge \

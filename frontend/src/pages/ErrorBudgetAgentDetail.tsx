@@ -7,7 +7,7 @@ import { useServices } from '../hooks/useServices'
 import { useSlos } from '../hooks/useSlos'
 import { formatBurn, formatCoverage, formatHours, formatWhen } from '../lib/format'
 import { AgentPage } from '../components/agent-page/AgentPage'
-import { BudgetRow, sloLabel, sloTargetText } from '../components/agent-page/BudgetRow'
+import { BudgetRow, sloLabel } from '../components/agent-page/BudgetRow'
 import { NextStep, Verdict } from '../components/agent-page/Verdict'
 import { deployAnswer, tightest, worstFirst, zoneOf } from '../components/agent-page/deployAdvice'
 import { useDecisionActions } from '../components/decisions/useDecisionActions'
@@ -133,6 +133,9 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
   const freezes = insights.data.active_freezes ?? []
   // Nothing in the budgets above to lift these from
   const frozenWithoutBudget = freezes.filter(f => !f.has_budget)
+  // Too few bad requests to set a zone: no service row above, but still a budget to show
+  const lowTraffic = allSlos.filter(s => s.budget_low_traffic && !budgets.some(b => b.service === s.service_name))
+  const noDataSlos = allSlos.filter(s => s.budget_status === 'no_data')
 
   return (
     <>
@@ -158,7 +161,7 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
           title="Services"
           description="Each budget is its tightest SLO's; burn over the last hour."
         />
-        {budgets.length + warming.length + frozenWithoutBudget.length === 0 ? (
+        {budgets.length + warming.length + frozenWithoutBudget.length + lowTraffic.length + noDataSlos.length === 0 ? (
           <p className="m-0 px-4 py-3 text-[13px] text-text-2">No service has a budget yet. The agent starts one for every SLO you accept.</p>
         ) : (
           <ul aria-label="Service budgets" className="m-0 mt-2 list-none p-0">
@@ -175,20 +178,21 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
                       {b.is_frozen && <Tag>Frozen</Tag>}
                     </span>
                   }
-                  sub={`${b.slo_count} SLO${b.slo_count === 1 ? '' : 's'} · budget from ${slo.operation_name ?? slo.service_name} ${sloTargetText(slo)}`}
+                  sub={`${b.slo_count} SLO${b.slo_count === 1 ? '' : 's'} · budget from ${slo.operation_name ?? slo.service_name}, ${slo.statement}`}
                 />
               )
             })}
             {allSlos
               .filter(s => warming.includes(s.service_name) && (s.budget_status === 'warming_up' || s.budget_warming_up))
               .map(s => (
-                <BudgetRow key={s.id} slo={s} name={sloLabel(s)} sub={sloTargetText(s)} />
+                <BudgetRow key={s.id} slo={s} name={sloLabel(s)} sub={s.statement} />
               ))}
-            {allSlos
-              .filter(s => s.budget_status === 'no_data')
-              .map(s => (
-                <BudgetRow key={s.id} slo={s} muted name={sloLabel(s)} sub={sloTargetText(s)} />
-              ))}
+            {lowTraffic.map(s => (
+              <BudgetRow key={s.id} slo={s} name={sloLabel(s)} sub={s.statement} />
+            ))}
+            {noDataSlos.map(s => (
+              <BudgetRow key={s.id} slo={s} muted name={sloLabel(s)} sub={s.statement} />
+            ))}
             {frozenWithoutBudget.map(f => (
               <FrozenWithoutBudget key={f.service} freeze={f} />
             ))}
@@ -285,7 +289,11 @@ function DeployVerdict({
         question="Can I deploy?"
         tone="info"
         headline="No budgets to judge yet"
-        detail="The agent gives deploy advice from error budgets, and starts one for every SLO you accept."
+        detail={
+          slos.length
+            ? 'No budget can set a zone yet: too few slow or failed requests, or under 24 h of history.'
+            : 'The agent gives deploy advice from error budgets, and starts one for every SLO you accept.'
+        }
         staleSince={staleSince}
       >
         {children}
@@ -304,7 +312,7 @@ function DeployVerdict({
   if (warming.length) facts.push(`${warming.length} warming up, no advice yet`)
   const burn = slo?.burn_rate
   const detail =
-    burn != null && slo?.slo_type === 'availability'
+    burn != null && slo
       ? `Burn is ${formatBurn(burn)} over the last hour on ${sloLabel(slo)}, its tightest SLO.`
       : undefined
 
@@ -418,7 +426,7 @@ function FreezeExplainer({ open, lift, held }: { open: boolean; lift: string; he
         </li>
         <li>
           It lifts by itself once the budget is back above {lift}
-          {held ? ", unless one of the service's SLOs was removed" : ''}. You can lift it sooner.
+          {held ? ", if this agent recorded it and none of the service's SLOs was removed" : ''}. You can lift it sooner.
         </li>
         <li>
           Record each deploy so the agent can tie burn to a release:{' '}

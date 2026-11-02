@@ -4,9 +4,14 @@ Pure functions over SLI buckets (``TelemetryStore.sli_series``): no storage,
 no clock. The definitions are the Google SRE Workbook's (ch. 2 and 5):
 
     bad ratio over W     = bad requests in W ÷ requests in W  (request-weighted)
-    burn rate over W     = bad ratio over W ÷ (1 − target)
-    budget consumed      = bad requests in the SLO window ÷ (requests in it × (1 − target))
+    burn rate over W     = bad ratio over W ÷ (1 − objective)
+    allowed bad requests = requests in the SLO window × (1 − objective)
+    budget consumed      = bad requests in the SLO window ÷ allowed bad requests
     alert                = long AND short window both at or above the burn threshold
+
+The objective is the share of requests an SLO promises (``SloDefinition.objective``): an
+availability SLO's target, a latency SLO's own objective. Never a latency SLO's target, which
+is its threshold in milliseconds.
 
 ``total`` and ``bad`` are floats (sums of span sampling weights), and ``bad`` is whatever
 counts against the SLO: an SLI bucket has no ``bad``, so it has to be turned into counts first
@@ -22,16 +27,15 @@ A row fires on enough bad requests (MIN_LONG_BAD, MIN_SHORT_BAD), since one bad 
 on a quiet service can burn at any rate, and when its long window is fully held. The fastest
 row has one exception, for a real outage in a window that's only partly held (``may_fire_early``).
 
-    sli_series(step = W) ─▶ one bucket per window ─┬─▶ burn_rate(bucket, target)
-                                                   ├─▶ budget_remaining(bucket, target)
-                                                   └─▶ burn_alerts({W: bucket}, target)
+    sli_series(step = W) ─▶ one bucket per window ─┬─▶ burn_rate(bucket, objective)
+                                                   ├─▶ budget_remaining(bucket, objective)
+                                                   └─▶ burn_alerts({W: bucket}, objective)
 """
 
 from __future__ import annotations
 
-import math
-from collections.abc import Collection, Iterable, Mapping
-from dataclasses import dataclass
+from collections.abc import Collection, Iterable, Mapping, Sequence
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Protocol
 
@@ -46,9 +50,6 @@ class SliCounts(Protocol):
 # Bad requests a row's windows need before it can fire, however fast they burn.
 MIN_LONG_BAD = 5.0
 MIN_SHORT_BAD = 2.0
-# Requests a latency row's windows need: the p99 of a few requests is just the slowest of them.
-MIN_LONG_LATENCY_REQUESTS = 20.0
-MIN_SHORT_LATENCY_REQUESTS = 5.0
 # The fastest row can fire before its long window is held, after this much of it at this volume.
 EARLY_FIRE_HELD = timedelta(minutes=15)
 EARLY_FIRE_REQUESTS = 100.0
@@ -61,10 +62,14 @@ SUBTRACTION_RESIDUE = 1e-9
 
 @dataclass(frozen=True)
 class Counts:
-    """Requests and bad requests over some span of time (float sampling weights)."""
+    """Requests and bad requests over some span of time (float sampling weights). ``held`` is the share
+    of it that counts as time seen: what a correction left of its requests, or of its time if it holds
+    none, and of an hour still running the part that has passed. So a span corrections took out doesn't
+    read as a quiet one."""
 
     total: float
     bad: float
+    held: float = field(default=1.0, compare=False)
 
 
 def without(window: SliCounts, excluded: Iterable[SliCounts]) -> Counts:
@@ -86,21 +91,12 @@ def bad_ratio(counts: SliCounts) -> float | None:
     return min(counts.bad / counts.total, 1.0)
 
 
-def burn_rate(counts: SliCounts, target: float) -> float | None:
+def burn_rate(counts: SliCounts, objective: float) -> float | None:
     """How fast the budget burns: 1.0 spends exactly the budget over the SLO window."""
     ratio = bad_ratio(counts)
-    if ratio is None or not 0.0 < target < 1.0:  # a target out of range allows no ratio
+    if ratio is None or not 0.0 < objective < 1.0:  # an objective out of range allows no ratio
         return None
-    return ratio / (1.0 - target)
-
-
-def latency_burn(p99_ms: float | None, target_ms: float) -> float | None:
-    """A latency burn: p99 over the target. None without a p99, or for a target that gives no
-    finite ratio (a saved row of NaN, Infinity or a target so tiny the ratio overflows)."""
-    if p99_ms is None or not math.isfinite(target_ms) or target_ms <= 0:
-        return None
-    rate = p99_ms / target_ms
-    return rate if math.isfinite(rate) else None
+    return ratio / (1.0 - objective)
 
 
 def burn_or_none(value: object) -> float | None:
@@ -108,30 +104,44 @@ def burn_or_none(value: object) -> float | None:
     return None if value is None else float(value)  # type: ignore[arg-type]
 
 
-def burn_words(rate: float | None, digits: int = 1) -> str:
+def format_burn(rate: float) -> str:
+    """A burn rate for a sentence, close to the screens' figure, with the digits that matter near 1:
+    1.03×, 8.3×, 14×."""
+    digits = 2 if rate < 2 else 1 if rate < 9.95 else 0
+    return f"{rate:.{digits}f}×"
+
+
+def burn_words(rate: float | None, digits: int | None = None) -> str:
     """A burn rate for a sentence: a quiet hour is said in words, never "0.0x" or "Nonex"."""
-    return "no requests in the last hour" if rate is None else f"{rate:.{digits}f}x"
+    if rate is None:
+        return "no requests in the last hour"
+    return format_burn(rate) if digits is None else f"{rate:.{digits}f}×"
 
 
-def budget_remaining(slo_window: SliCounts, target: float) -> float | None:
+def budget_remaining(slo_window: SliCounts, objective: float) -> float | None:
     """Fraction of the error budget left over the SLO window, 0 to 1."""
-    rate = burn_rate(slo_window, target)
+    rate = burn_rate(slo_window, objective)
     if rate is None:
         return None
     return max(0.0, 1.0 - rate)
 
 
-def latency_budget_remaining(burn: float) -> float:
-    """Budget left for a latency SLO at burn ``p99 ÷ target``: all of it while the
-    p99 is within the target, then less by the overshoot (empty at twice the target)."""
-    return 1.0 if burn <= 1.0 else max(0.0, 1.0 - (burn - 1.0))
+def allowed_bad(total: float, objective: float) -> float:
+    """How many of ``total`` requests the objective lets be bad: the budget, as a count."""
+    return total * (1.0 - objective)
 
 
-def budget_minutes_remaining(remaining: float | None, target: float, window_days: int) -> float | None:
+def can_fire(threshold: float, objective: float) -> bool:
+    """Whether any traffic can reach a burn threshold at this objective: a full outage burns at
+    1 ÷ (1 − objective), so at 90% a 14.4x row can't fire, however bad things get."""
+    return threshold * (1.0 - objective) <= 1.0
+
+
+def budget_minutes_remaining(remaining: float | None, objective: float, window_days: int) -> float | None:
     """The remaining budget expressed as minutes of full outage."""
     if remaining is None:
         return None
-    return remaining * (1.0 - target) * window_days * 24 * 60
+    return remaining * (1.0 - objective) * window_days * 24 * 60
 
 
 @dataclass(frozen=True)
@@ -193,19 +203,19 @@ def enough_bad(long_counts: SliCounts | None, short_counts: SliCounts | None) ->
     )
 
 
-def may_fire_early(row: BurnAlertWindow, counts: SliCounts | None, target: float, held: timedelta) -> bool:
+def may_fire_early(row: BurnAlertWindow, counts: SliCounts | None, objective: float, held: timedelta) -> bool:
     """A row whose long window is only partly held can still fire on a real outage: at least
     EARLY_FIRE_HELD held at EARLY_FIRE_REQUESTS or more, burning fast enough that the row's
     whole share of the budget (threshold × long window) is already spent in what's held."""
     if counts is None or not EARLY_FIRE_HELD <= held < row.long or counts.total < EARLY_FIRE_REQUESTS:
         return False
-    burn = burn_rate(counts, target)
+    burn = burn_rate(counts, objective)
     return burn is not None and burn * (held / row.long) >= row.threshold
 
 
 def burn_rows(
     counts_by_window: Mapping[timedelta, SliCounts],
-    target: float,
+    objective: float,
     windows: Iterable[BurnAlertWindow],
     covered: Collection[timedelta] | None = None,
     early: Collection[timedelta] = (),
@@ -223,8 +233,8 @@ def burn_rows(
     for row in windows:
         long_counts = counts_by_window.get(row.long)
         short_counts = counts_by_window.get(row.short)
-        long_burn = burn_rate(long_counts, target) if long_counts is not None else None
-        short_burn = burn_rate(short_counts, target) if short_counts is not None else None
+        long_burn = burn_rate(long_counts, objective) if long_counts is not None else None
+        short_burn = burn_rate(short_counts, objective) if short_counts is not None else None
         held = covered is None or row.long in covered
         enough = enough_bad(long_counts, short_counts)
         firing = (
@@ -240,7 +250,7 @@ def burn_rows(
 
 def burn_alerts(
     counts_by_window: Mapping[timedelta, SliCounts],
-    target: float,
+    objective: float,
     windows: Iterable[BurnAlertWindow],
     covered: Collection[timedelta] | None = None,
     early: Collection[timedelta] = (),
@@ -256,14 +266,49 @@ def burn_alerts(
             "short_burn_rate": row.short_burn,
             "covered": row.covered,
         }
-        for row in burn_rows(counts_by_window, target, windows, covered, early)
+        for row in burn_rows(counts_by_window, objective, windows, covered, early)
         if row.firing
     ]
 
 
-def hours_until_exhausted(remaining: float | None, burn: float | None, window_days: int) -> float | None:
-    """Hours until the budget is gone at the current burn rate; None if it isn't burning down."""
-    if remaining is None or burn is None or burn <= 0:
+@dataclass(frozen=True)
+class WindowWalk:
+    """What an SLO's window holds now, an hour at a time oldest first, to run forward. Hours before
+    the operation had traffic hold nothing, so nothing leaves with them."""
+
+    window: Counts
+    leaving: Sequence[Counts]
+    objective: float
+
+    def hours_left(self, burn: float | None, volume: float) -> float | None:
+        """Hours until the budget is gone if ``volume`` requests an hour keep arriving at this burn:
+        each hour takes off the hour leaving and adds one at that rate, until bad / total reaches
+        1 − objective. None if it doesn't get there. The window rolls, so what happens next depends
+        on what's in it: after a fresh burst nothing old is leaving, and an old burst is about to
+        give back what it took."""
+        allowed = 1.0 - self.objective
+        if burn is None or burn <= 0 or volume <= 0 or allowed <= 0:
+            return None
+        total, bad = self.window.total, self.window.bad
+        if total > 0 and bad / total >= allowed:
+            return 0.0
+        arriving_bad = min(1.0, burn * allowed) * volume
+        for elapsed, hour in enumerate(self.leaving):
+            gain_total, gain_bad = volume - hour.total, arriving_bad - hour.bad
+            next_total, next_bad = total + gain_total, bad + gain_bad
+            # The margin: a steady burn of exactly 1 only ever reads as equal, in floats either way.
+            if next_total > 0 and next_bad / next_total > allowed * (1.0 + 1e-9):
+                return elapsed + (allowed * total - bad) / (gain_bad - allowed * gain_total)  # inside the hour
+            total, bad = next_total, next_bad
         return None
-    # At burn rate b the whole budget lasts window/b; the remaining part lasts remaining × window/b.
-    return remaining * window_days * 24 / burn
+
+
+def even_window(remaining: float, window_days: int) -> WindowWalk:
+    """A window with this much budget left and no hours to read, for a rate only being supposed, or a
+    read that failed: its bad requests spread evenly, which is all that says about it."""
+    # Burn and budget left are ratios of the allowed share, so its size doesn't matter unless every
+    # request fails: at 1% a burn over 100 would be capped. This leaves room for any burn.
+    objective = 1.0 - 1e-6
+    hours = window_days * 24
+    bad = (1.0 - remaining) * (1.0 - objective)
+    return WindowWalk(Counts(float(hours), bad * hours), [Counts(1.0, bad)] * hours, objective)

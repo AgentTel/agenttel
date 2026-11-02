@@ -97,7 +97,9 @@ def _budget(row: Any) -> SloBudget:
         sli=row["sli"],
         p99_ms=row["p99_ms"],
         exhaustion_hours=row["exhaustion_hours"],
-        p99_at=_dt(row["p99_at"]),
+        bad=row["bad"],
+        total=row["total"],
+        allowed_bad=row["allowed_bad"],
         low_traffic=bool(row["low_traffic"]),
         stale_since=_dt(row["stale_since"]),
     )
@@ -388,6 +390,10 @@ class SloRepository:
                    b.stale_since AS budget_stale_since,
                    CASE WHEN b.has_data THEN b.sli END AS budget_sli,
                    CASE WHEN b.has_data THEN b.exhaustion_hours END AS budget_exhaustion_hours,
+                   CASE WHEN b.has_data THEN b.bad END AS budget_bad,
+                   CASE WHEN b.has_data THEN b.total END AS budget_total,
+                   CASE WHEN b.has_data THEN b.allowed_bad END AS budget_allowed_bad,
+                   COALESCE(b.has_data AND b.low_traffic, FALSE) AS budget_low_traffic,
                    EXISTS (
                      SELECT 1 FROM deploy_freezes f
                      WHERE f.tenant_id = s.tenant_id AND f.service_name = s.service_name AND f.lifted_at IS NULL
@@ -430,6 +436,10 @@ class SloRepository:
                 "budget_stale_since": r["budget_stale_since"],
                 "budget_sli": r["budget_sli"],
                 "budget_exhaustion_hours": r["budget_exhaustion_hours"],
+                "budget_bad": r["budget_bad"],
+                "budget_total": r["budget_total"],
+                "budget_allowed_bad": r["budget_allowed_bad"],
+                "budget_low_traffic": r["budget_low_traffic"],
                 "service_frozen": r["service_frozen"],
             }
             for r in rows
@@ -443,6 +453,7 @@ class SloRepository:
             "threshold_ms": slo.threshold_ms,
             "statement": slo.statement,
             "statement_short": slo.statement_short,
+            "unmeasurable_reason": slo.unmeasurable_reason,
             "bad_noun": slo.bad_noun,
         }
 
@@ -486,8 +497,9 @@ class SloRepository:
             """INSERT INTO slo_budgets
                  (slo_id, budget_remaining, burn_rate, budget_minutes_remaining, computed_at, has_data,
                   covered_from, warming_up, warming_up_until, status, status_reason, status_since,
-                  firing_alert, burn_windows, sli, p99_ms, exhaustion_hours, p99_at, low_traffic, stale_since)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  firing_alert, burn_windows, sli, p99_ms, exhaustion_hours, bad, total, allowed_bad,
+                  low_traffic, stale_since)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(slo_id) DO UPDATE SET
                  budget_remaining=excluded.budget_remaining,
                  burn_rate=excluded.burn_rate,
@@ -508,7 +520,9 @@ class SloRepository:
                  sli=excluded.sli,
                  p99_ms=excluded.p99_ms,
                  exhaustion_hours=excluded.exhaustion_hours,
-                 p99_at=excluded.p99_at,
+                 bad=excluded.bad,
+                 total=excluded.total,
+                 allowed_bad=excluded.allowed_bad,
                  low_traffic=excluded.low_traffic,
                  stale_since=excluded.stale_since
                WHERE NOT EXISTS (
@@ -532,7 +546,9 @@ class SloRepository:
                 budget.sli,
                 budget.p99_ms,
                 budget.exhaustion_hours,
-                budget.p99_at.isoformat() if budget.p99_at else None,
+                budget.bad,
+                budget.total,
+                budget.allowed_bad,
                 budget.low_traffic,
                 budget.stale_since.isoformat() if budget.stale_since else None,
             ),
@@ -607,8 +623,9 @@ class SloRepository:
                   proposed_target, reasoning, observed_baseline, headroom_pct,
                   created_at, updated_at, status, snoozed_until,
                   provisional, data_hours, rechecked_at, previous_target, risk, met_pct,
-                  target_edited, decided_by, decided_at, slo_id)
-               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                  target_edited, decided_by, decided_at, slo_id,
+                  latency_objective, observed_share, observed_share_from, observed_share_days)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  status=excluded.status,
                  snoozed_until=excluded.snoozed_until,
@@ -626,6 +643,10 @@ class SloRepository:
                  decided_by=excluded.decided_by,
                  decided_at=excluded.decided_at,
                  slo_id=excluded.slo_id,
+                 latency_objective=excluded.latency_objective,
+                 observed_share=excluded.observed_share,
+                 observed_share_from=excluded.observed_share_from,
+                 observed_share_days=excluded.observed_share_days,
                  updated_at=NOW()
                WHERE slo_proposals.tenant_id = excluded.tenant_id AND slo_proposals.status <> 'expired'""",
             (
@@ -652,6 +673,10 @@ class SloRepository:
                 proposal.decided_by,
                 proposal.decided_at,
                 proposal.slo_id,
+                proposal.latency_objective,
+                proposal.observed_share,
+                proposal.observed_share_from,
+                proposal.observed_share_days,
             ),
         )
         await db.commit()
@@ -712,8 +737,8 @@ class SloRepository:
         return self._row_to_proposal(row)
 
     async def claim_slo_proposal(self, db: Any, tenant_id: str, proposal: SloProposal) -> bool:
-        """Save ``proposal`` as approved (decided_by, decided_at, slo_id, and its target
-        with the headroom, backtest and risk that follow it) only if it is still pending;
+        """Save ``proposal`` as approved (decided_by, decided_at, slo_id, and its target and
+        objective with the headroom, backtest, share and risk that follow them) only if it is still pending;
         False, changing nothing, when it is not.
 
         Run in the accept's transaction: a second accept of the same proposal waits on
@@ -723,6 +748,7 @@ class SloRepository:
             """UPDATE slo_proposals SET
                  status = 'approved', decided_by = ?, decided_at = ?, slo_id = ?,
                  proposed_target = ?, target_edited = ?, headroom_pct = ?, met_pct = ?, risk = ?,
+                 latency_objective = ?, observed_share = ?, observed_share_from = ?, observed_share_days = ?,
                  updated_at = NOW()
                WHERE tenant_id = ? AND id = ? AND status = 'pending'
                RETURNING id""",
@@ -735,6 +761,10 @@ class SloRepository:
                 proposal.headroom_pct,
                 proposal.met_pct,
                 ProposalRisk(proposal.risk).value,
+                proposal.latency_objective,
+                proposal.observed_share,
+                proposal.observed_share_from,
+                proposal.observed_share_days,
                 tenant_id,
                 proposal.id,
             ),
@@ -829,6 +859,10 @@ class SloRepository:
             decided_by=r.get("decided_by"),
             decided_at=r.get("decided_at"),
             slo_id=r.get("slo_id") or None,  # UNLINKED_SLO_ID: checked, no SLO to link
+            latency_objective=r["latency_objective"],
+            observed_share=r.get("observed_share"),
+            observed_share_from=r.get("observed_share_from"),
+            observed_share_days=r.get("observed_share_days"),
             closed_reason=r.get("closed_reason"),
         )
 
@@ -858,7 +892,8 @@ class SloRepository:
                 MAX(CASE WHEN sl.slo_type = 'availability' THEN sl.id END) AS avail_slo_id,
                 MAX(CASE WHEN sl.slo_type = 'availability' THEN sl.target END) AS avail_target,
                 MAX(CASE WHEN sl.slo_type = 'latency' THEN sl.id END) AS lat_slo_id,
-                MAX(CASE WHEN sl.slo_type = 'latency' THEN sl.target END) AS lat_target
+                MAX(CASE WHEN sl.slo_type = 'latency' THEN sl.target END) AS lat_target,
+                MAX(CASE WHEN sl.slo_type = 'latency' THEN sl.latency_objective END) AS lat_objective
             FROM operations o
             JOIN services s ON o.service_name = s.name AND s.tenant_id = ?
             LEFT JOIN slos sl
@@ -892,6 +927,7 @@ class SloRepository:
                 "avail_target": r["avail_target"],
                 "lat_slo_id": r["lat_slo_id"],
                 "lat_target": r["lat_target"],
+                "lat_objective": r["lat_objective"],
             }
             for r in rows
         ]

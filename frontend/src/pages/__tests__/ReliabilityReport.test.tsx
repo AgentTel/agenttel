@@ -74,7 +74,7 @@ describe('Reliability report', () => {
   it('leads with the verdict from SLOs, the range and how much data it rests on', async () => {
     render(<ReliabilityReport />);
     const card = await screen.findByLabelText('Verdict');
-    expect(card).toHaveTextContent('2 of 3 measured SLOs met their target. search · GET /q missed p99 < 300 ms (p99 455 ms).');
+    expect(card).toHaveTextContent('2 of 3 measured SLOs met their target. search · GET /q missed 99% < 300 ms (97.80%).');
     expect(card).toHaveTextContent('1 not counted (warming up)');
     expect(screen.getByText('20 Oct – 27 Oct 2026')).toBeInTheDocument();
     expect(screen.getByText(/^Based on 5 d 13 h of data, since 22 Oct$/)).toHaveAttribute('title', expect.stringContaining('The store had no data before 22 Oct'));
@@ -96,9 +96,8 @@ describe('Reliability report', () => {
     expect(rows).toHaveLength(4);
     const search = within(rows[0]!);
     expect(search.getByText('Missed')).toBeInTheDocument();
-    expect(search.getByText('p99 455 ms · 31 of 134 h over target')).toBeInTheDocument();
-    // Latency has no window budget until request-based budgets land (Q10)
-    expect(search.getByTitle(/hours over target/)).toHaveTextContent('—');
+    expect(search.getByText('97.80% under 300 ms · p99 455 ms')).toBeInTheDocument();
+    expect(search.getByText('0%')).toBeInTheDocument();
     expect(search.getByRole('img', { name: /search · GET \/q, each day\. 20 Oct: No data, .*27 Oct: Breached/ })).toBeInTheDocument();
     const me = within(rows[3]!);
     expect(me.getByText('Not counted')).toBeInTheDocument();
@@ -119,6 +118,36 @@ describe('Reliability report', () => {
     expect(within(row).getByText('Met')).toBeInTheDocument();
     expect(within(row).getAllByText('—')).toHaveLength(2);
     expect(within(row).queryByText(/no requests in the window/)).not.toBeInTheDocument();
+  });
+
+  it('says a saved service-wide SLO needs an operation in both cells, never "no requests"', async () => {
+    getReport.mockResolvedValue(report({ slos: [reportSlo({
+      service: 'search', operation: null, result: 'no_data', requests: 0, sli: null, p99_ms: null, budget_left_now: null,
+      status_now: 'no_data', status_reason: 'needs_operation', status_since: null, note: { code: 'no_requests_since', at: null },
+    })] }));
+    render(<ReliabilityReport />);
+    const table = await screen.findByRole('table', { name: 'SLO results' });
+    const row = within(table).getAllByRole('row')[1]!;
+    const cells = within(row).getAllByRole('cell');
+    for (const cell of [cells[3]!, cells[4]!]) {
+      expect(within(cell).getByText('No data')).toBeInTheDocument();
+      expect(within(cell).getByText('needs an operation')).toBeInTheDocument();
+    }
+    expect(within(row).queryByText(/no requests/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Hatched days have no data: before the store had data, no requests that day, or the SLO needs an operation\./)).toBeInTheDocument();
+  });
+
+  it('shows a removed service-wide SLO with dashes, not as needing an operation now', async () => {
+    getReport.mockResolvedValue(report({ slos: [reportSlo({
+      operation: null, result: 'no_data', unmeasurable_reason: 'needs_operation', note: { code: 'needs_operation', at: null },
+      status_now: null, status_reason: null, budget_left_now: null, removed_at: '2026-10-25T09:17:00Z',
+    })] }));
+    render(<ReliabilityReport />);
+    const table = await screen.findByRole('table', { name: 'SLO results' });
+    const cells = within(within(table).getAllByRole('row')[1]!).getAllByRole('cell');
+    expect(cells[3]).toHaveTextContent(/^—$/);
+    expect(cells[4]).toHaveTextContent(/^—$/);
+    expect(cells[1]).toHaveTextContent('needs an operation');
   });
 
   it('lists the services with the status words from the API', async () => {

@@ -76,13 +76,10 @@ class TestSloSchemas:
 class TestErrorBudgetSchemas:
     def test_service_assessment_valid(self):
         a = ErrorBudgetServiceAssessment(
-            service="api-gateway", zone="orange",
-            avg_budget_remaining=0.20, min_budget_remaining=0.12,
-            max_burn_rate=2.5, needs_freeze=False,
-            deployment_recommendation="Bug fixes only",
+            service="api-gateway", needs_freeze=False, deployment_recommendation="Bug fixes only",
         )
-        assert a.zone == "orange"
         assert a.needs_freeze is False
+        assert a.can_lift_freeze is None  # said nothing about it
 
     def test_error_budget_reason_response(self):
         r = ErrorBudgetReasonResponse(

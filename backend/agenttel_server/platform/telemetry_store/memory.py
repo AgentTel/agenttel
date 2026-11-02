@@ -63,6 +63,7 @@ from agenttel_server.platform.telemetry_store.series import (
     first_by_key,
     floor_to,
     join_inside,
+    last_by_key,
     plan_inside,
     plan_series,
     plan_window,
@@ -144,15 +145,16 @@ class MemoryTelemetryStore(TelemetryStore):
         *,
         with_p50: bool = False,
         with_latency: bool = False,
+        with_p99: bool = True,
     ) -> dict[OperationKey, SliSeries]:
         self._check()
         check_keys(keys)
         plan = plan_series(start, end, step, now=self._now())
-        return self._series(tenant_id, keys, plan, with_p50=with_p50, with_latency=with_latency)
+        return self._series(tenant_id, keys, plan, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99)
 
     def _series(
         self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, *,
-        with_p50: bool = False, with_latency: bool = False,
+        with_p50: bool = False, with_latency: bool = False, with_p99: bool = True,
     ) -> dict[OperationKey, SliSeries]:
         services = {k.service_name for k in keys}
         # A bucket retention cut through reads as empty on every store, whatever it still holds.
@@ -168,8 +170,9 @@ class MemoryTelemetryStore(TelemetryStore):
             cell.total += span.sample_weight
             if span.is_error:
                 cell.errors += span.sample_weight
-            histogram.add(cell.latency, span.duration_ms, span.sample_weight)
-        return assemble_series(plan, keys, cells, with_p50=with_p50, with_latency=with_latency)
+            if with_p50 or with_latency or with_p99:
+                histogram.add(cell.latency, span.duration_ms, span.sample_weight)
+        return assemble_series(plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99)
 
     async def sli_window(
         self,
@@ -180,6 +183,7 @@ class MemoryTelemetryStore(TelemetryStore):
         *,
         with_p50: bool = False,
         with_latency: bool = False,
+        with_p99: bool = True,
     ) -> dict[OperationKey, SliBucket]:
         self._check()
         check_keys(keys)
@@ -194,7 +198,11 @@ class MemoryTelemetryStore(TelemetryStore):
             if span.is_error:
                 cell.errors += span.sample_weight
             histogram.add(cell.latency, span.duration_ms, span.sample_weight)
-        return assemble_window(plan, keys, cells, with_p50=with_p50, with_latency=with_latency)
+        return assemble_window(plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99)
+
+    async def sli_retention_horizon(self) -> datetime | None:
+        self._check()
+        return self._horizon
 
     async def sli_window_start(self, start: datetime, end: datetime) -> datetime:
         self._check()
@@ -225,6 +233,22 @@ class MemoryTelemetryStore(TelemetryStore):
                 pair = (span.service_name, span.operation_name)
                 firsts[pair] = min(firsts.get(pair, when), floor_to(when, MINUTE))
         return first_by_key(keys, firsts)
+
+    async def sli_last_bucket(
+        self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, step: timedelta,
+    ) -> dict[OperationKey, datetime | None]:
+        self._check()
+        check_keys(keys)
+        plan = plan_series(start, end, step, now=self._now())
+        held = ceil_to(self._horizon, plan.resolution) if self._horizon is not None else None
+        lasts: dict[tuple[str, str], datetime] = {}
+        for span in self._spans.get(tenant_id, []):
+            bucket = plan.bucket_of(span.end_time)
+            if bucket is None or span.sample_weight <= 0 or (held is not None and floor_to(span.end_time, plan.resolution) < held):
+                continue
+            pair = (span.service_name, span.operation_name)
+            lasts[pair] = max(lasts.get(pair, bucket), bucket)
+        return last_by_key(keys, lasts)
 
     async def history_start(self, tenant_id: str) -> datetime | None:
         self._check()

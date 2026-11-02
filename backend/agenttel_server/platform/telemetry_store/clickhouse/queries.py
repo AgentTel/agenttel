@@ -52,6 +52,31 @@ SLI_SERIES = {
     for resolution, table in _SLI_TABLES.items()
 }
 
+# The same rows with no histogram, for a caller that only counts: sumMap over a long range is most
+# of what such a read costs, here and in the process that receives it.
+SLI_SERIES_COUNTS = {
+    resolution: f"""
+        SELECT service_name, {_KEY_OPERATION} AS key_operation, {_STEP_BUCKET} AS step_bucket,
+               sum(total), sum(errors)
+        FROM {table}
+        WHERE tenant_id = {{tenant_id:String}}
+          AND {_KEY_FILTER}
+          AND bucket >= {{start:DateTime64(6, 'UTC')}} AND bucket < {{end:DateTime64(6, 'UTC')}}
+        GROUP BY service_name, key_operation, step_bucket"""
+    for resolution, table in _SLI_TABLES.items()
+}
+
+SLI_WINDOW_COUNTS = {
+    resolution: f"""
+        SELECT service_name, {_KEY_OPERATION} AS key_operation, sum(total), sum(errors)
+        FROM {table}
+        WHERE tenant_id = {{tenant_id:String}}
+          AND {_KEY_FILTER}
+          AND bucket >= {{start:DateTime64(6, 'UTC')}} AND bucket < {{end:DateTime64(6, 'UTC')}}
+        GROUP BY service_name, key_operation"""
+    for resolution, table in _SLI_TABLES.items()
+}
+
 SLI_WINDOW = {
     resolution: f"""
         SELECT service_name, {_KEY_OPERATION} AS key_operation, sum(total), sum(errors), sumMap(latency_buckets)
@@ -70,6 +95,18 @@ SLI_FIRST = {
         WHERE tenant_id = {{tenant_id:String}}
           AND {_KEY_FILTER}
           AND bucket >= {{start:DateTime64(6, 'UTC')}} AND bucket < {{end:DateTime64(6, 'UTC')}}
+        GROUP BY service_name, operation_name"""
+    for resolution, table in _SLI_TABLES.items()
+}
+
+SLI_LAST = {
+    resolution: f"""
+        SELECT service_name, operation_name, max(bucket)
+        FROM {table}
+        WHERE tenant_id = {{tenant_id:String}}
+          AND {_KEY_FILTER}
+          AND bucket >= {{start:DateTime64(6, 'UTC')}} AND bucket < {{end:DateTime64(6, 'UTC')}}
+          AND total > 0
         GROUP BY service_name, operation_name"""
     for resolution, table in _SLI_TABLES.items()
 }
@@ -257,6 +294,8 @@ def all_templates() -> dict[str, str]:
         templates[f"SLI_WINDOW[{resolution}]"] = sql
     for resolution, sql in SLI_FIRST.items():
         templates[f"SLI_FIRST[{resolution}]"] = sql
+    for resolution, sql in SLI_LAST.items():
+        templates[f"SLI_LAST[{resolution}]"] = sql
     for resolution, sql in METRIC_SERIES.items():
         templates[f"METRIC_SERIES[{resolution}]"] = sql
     for table, sql in DELETE_TENANT.items():

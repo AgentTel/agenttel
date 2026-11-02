@@ -28,6 +28,9 @@ ALERT_NAMES_LISTED = 10
 
 def _format_target(action: AgentAction, key: str) -> str:
     """A target from the action's params in its unit, or as given if it isn't a number."""
+    statement = action.params.get(f"{key}_statement")
+    if statement:
+        return str(statement)
     value = action.params.get(key)
     try:
         return format_slo_target(str(action.params.get("slo_type", "")), float(value))  # type: ignore[arg-type]
@@ -164,6 +167,9 @@ async def execute_slo_proposal(
         data_hours=float(action.params.get("data_hours", 0.0)),  # type: ignore[arg-type]
         risk=ProposalRisk(str(action.params.get("risk", ProposalRisk.RISKY.value))),
         met_pct=float(met_pct) if met_pct is not None else None,  # type: ignore[arg-type]
+        observed_share=action.params.get("observed_share"),  # type: ignore[arg-type]
+        observed_share_from=action.params.get("observed_share_from"),  # type: ignore[arg-type]
+        observed_share_days=action.params.get("observed_share_days"),  # type: ignore[arg-type]
     )
     await storage.save_slo_proposal(proposal)
     action.status = "executed"
@@ -333,7 +339,7 @@ async def execute_burn_rate_alert(
                 "burn_rate": entry.get("burn_rate", 0),
                 "budget_remaining": entry.get("budget_remaining", 0),
                 "alert_window": entry.get("alert_window", {}),
-                "projected_exhaustion_hours": entry.get("projected_exhaustion_hours", 0),
+                "projected_exhaustion_hours": entry.get("projected_exhaustion_hours"),
                 "fired_at": datetime.now(timezone.utc).isoformat(),
             }
             for entry in entries
@@ -485,6 +491,23 @@ async def execute_risk_warning(
             "created_at": datetime.now(timezone.utc).isoformat(),
         },
         max_items=50,
+    )
+    return action
+
+
+async def execute_skipped_proposal(agent_id: str, action: AgentAction) -> AgentAction:
+    """Say what wasn't proposed, on the agent's Activity and in the audit log. Nothing else happens."""
+    action.status = "executed"
+    action.executed_at = datetime.now(timezone.utc)
+    action.result = "No SLO proposed"
+    await audit_logger.log_action(
+        agent_id=agent_id,
+        action_type=action.action_type,
+        description=action.description,
+        input_data=dict(action.params),
+        status="executed",
+        service=str(action.params.get("service", "")) or None,
+        operation=str(action.params.get("operation", "")) or None,
     )
     return action
 

@@ -52,6 +52,6 @@ class DeployFreeze(BaseModel):
     service_name: str
     reason: str = ""
     started_at: datetime
-    started_by: str  # "error-budget-agent", or the user who froze it
+    started_by: str  # "error-budget-agent" for a budget's freeze, else whoever asked for it
     lifted_at: datetime | None = None
     lifted_by: str | None = None

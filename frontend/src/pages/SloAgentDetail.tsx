@@ -5,7 +5,7 @@ import { useAgentInsights } from '../hooks/useAgentInsights'
 import { useSlos } from '../hooks/useSlos'
 import { formatBudgetLeft, formatBurn, formatHours, formatWhen } from '../lib/format'
 import { AgentPage } from '../components/agent-page/AgentPage'
-import { BudgetRow, sloLabel, sloTargetText } from '../components/agent-page/BudgetRow'
+import { BudgetRow, sloLabel } from '../components/agent-page/BudgetRow'
 import { NextStep, Verdict } from '../components/agent-page/Verdict'
 import { useDecisionQueue } from '../components/decisions/useDecisionQueue'
 import { Banner } from '@/ui/Banner'
@@ -169,7 +169,7 @@ function Overview({ agentId, staleSince }: { agentId: string; staleSince: string
                     {sloLabel(s)}
                   </Link>
                 }
-                sub={`${sloTargetText(s)} · ${s.window_days}-day window`}
+                sub={`${s.statement} · ${s.window_days}-day window`}
               />
             ))}
           </ul>

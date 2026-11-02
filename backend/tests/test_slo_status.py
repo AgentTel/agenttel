@@ -21,7 +21,6 @@ from agenttel_server.platform.benchmarks import BURN_RATE_ALERT_WINDOWS
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.status import (
-    latency_slice_status,
     slice_status,
     slo_status,
     worst,
@@ -55,6 +54,7 @@ async def _slo(
     (SloBudget(slo_id="s", budget_remaining=0.0, burn_rate=9.0, warming_up=True), [], "warming_up"),
     (SloBudget(slo_id="s", budget_remaining=0.0, burn_rate=9.0, warming_up=True), [{}], "at_risk"),
     (SloBudget(slo_id="s", budget_remaining=0.0, burn_rate=2.0), [], "breached"),
+    (SloBudget(slo_id="s", budget_remaining=0.0, burn_rate=2.0, low_traffic=True), [], "at_risk"),
     (SloBudget(slo_id="s", budget_remaining=0.9, burn_rate=20.0), [{"severity": "critical"}], "at_risk"),
     (SloBudget(slo_id="s", budget_remaining=0.19, burn_rate=0.5), [], "at_risk"),
     (SloBudget(slo_id="s", budget_remaining=0.2, burn_rate=0.5), [], "healthy"),
@@ -69,9 +69,6 @@ def test_slices_and_the_worst_of_several():
     assert slice_status(Counts(10_000, 100), target) == "at_risk"  # 10x
     assert slice_status(Counts(10_000, 101), target) == "breached"
     assert slice_status(Counts(0, 0), target) == "no_data"
-    assert [latency_slice_status(p, 200.0) for p in (150.0, 300.0, 400.0, None)] == [
-        "healthy", "at_risk", "breached", "no_data",
-    ]
     assert worst(["healthy", "warming_up", "at_risk"]) == "at_risk"
     assert worst(["no_data", "healthy"]) == "healthy"  # a quiet SLO doesn't hide a measured one
     assert worst([]) is None
@@ -144,7 +141,7 @@ async def test_no_requests_measure_nothing(memory_telemetry_store):
     assert (budget.sli, budget.p99_ms, budget.exhaustion_hours) == (None, None, None)  # never 0
 
 
-async def test_a_latency_slo_reports_its_p99(memory_telemetry_store):
+async def test_a_latency_slo_reports_its_share_and_its_p99(memory_telemetry_store):
     slo = await _slo(SloType.LATENCY, target=200.0)
     await write_traffic(memory_telemetry_store, slo.service_name, OPERATION, requests=1000, latency_ms=150.0,
                         at=_ago(days=2))
@@ -153,7 +150,7 @@ async def test_a_latency_slo_reports_its_p99(memory_telemetry_store):
 
     budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
 
-    assert budget.status == "healthy" and budget.sli is None
+    assert budget.status == "healthy" and budget.sli == 1.0
     assert budget.p99_ms == pytest.approx(150.0, rel=0.05)
 
 

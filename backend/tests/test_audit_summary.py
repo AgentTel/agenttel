@@ -107,7 +107,7 @@ async def test_actions_group_by_actor_and_label_in_page_order(client: AsyncClien
     ]
     proposed = _group(body, "slo-agent", "Proposed an SLO")
     assert proposed["outcomes"] == {"executed": 3, "failed": 0, "denied": 1, "skipped": 0}
-    assert proposed["approvals"] == {"asked": 0, "approved": 0, "rejected": 0, "waiting_now": 0}
+    assert proposed["approvals"] == {"asked": 0, "approved": 0, "rejected": 0, "waiting_now": 0, "closed": 0}
     assert proposed["subjects"] == [
         {"service": "checkout", "operation": "POST /cart"}, {"service": "api", "operation": "GET /items"},
         {"service": "api", "operation": "GET /x"},
@@ -199,12 +199,12 @@ _SEARCH = [{"service": "search", "operation": None}]
 
 @pytest.mark.parametrize("path", ["loop", "gate"])
 @pytest.mark.parametrize(("case", "count", "outcomes", "approvals", "subjects"), [
-    ("waiting", 0, _NONE, {"asked": 1, "approved": 0, "rejected": 0, "waiting_now": 1}, []),
-    ("approved", 1, {**_NONE, "executed": 1}, {"asked": 1, "approved": 1, "rejected": 0, "waiting_now": 0}, _SEARCH),
-    ("no_executor", 1, {**_NONE, "failed": 1}, {"asked": 1, "approved": 1, "rejected": 0, "waiting_now": 0}, _SEARCH),
-    ("silent_failure", 1, {**_NONE, "failed": 1}, {"asked": 1, "approved": 1, "rejected": 0, "waiting_now": 0},
+    ("waiting", 0, _NONE, {"asked": 1, "approved": 0, "rejected": 0, "waiting_now": 1, "closed": 0}, []),
+    ("approved", 1, {**_NONE, "executed": 1}, {"asked": 1, "approved": 1, "rejected": 0, "waiting_now": 0, "closed": 0}, _SEARCH),
+    ("no_executor", 1, {**_NONE, "failed": 1}, {"asked": 1, "approved": 1, "rejected": 0, "waiting_now": 0, "closed": 0}, _SEARCH),
+    ("silent_failure", 1, {**_NONE, "failed": 1}, {"asked": 1, "approved": 1, "rejected": 0, "waiting_now": 0, "closed": 0},
      _SEARCH),
-    ("rejected", 0, _NONE, {"asked": 1, "approved": 0, "rejected": 1, "waiting_now": 0}, []),
+    ("rejected", 0, _NONE, {"asked": 1, "approved": 0, "rejected": 1, "waiting_now": 0, "closed": 0}, []),
 ])
 async def test_both_approval_paths_count_the_same(
     client: AsyncClient, asking, path, case, count, outcomes, approvals, subjects,
@@ -384,7 +384,7 @@ async def test_approvals_count_by_when_they_were_asked(client: AsyncClient, agen
 
     [group] = (await _summary(client))["data"]
 
-    assert group["approvals"] == {"asked": 2, "approved": 0, "rejected": 1, "waiting_now": 1}
+    assert group["approvals"] == {"asked": 2, "approved": 0, "rejected": 1, "waiting_now": 1, "closed": 0}
     assert group["count"] == 0
 
 

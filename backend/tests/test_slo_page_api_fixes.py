@@ -41,7 +41,6 @@ from agenttel_server.models.slo import (
 )
 from agenttel_server.models.telemetry_store import RetentionSettings
 from agenttel_server.platform.context import get_tenant_id
-from agenttel_server.platform.slo.charts import budget_history
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.reads import is_cut_short
 from agenttel_server.platform.telemetry_store.series import HOUR, floor_to
@@ -78,70 +77,6 @@ def _at(point: dict) -> datetime:
 
 
 # --- 1. A latency SLO's history reads every hour of a step ---------------------------------------
-
-
-async def test_a_latency_breach_between_step_boundaries_shows(client, memory_telemetry_store):
-    """Five hours over the target that end an hour before a 6 h boundary: the old read took
-    only the hour before each boundary, and the curve stayed at 100 %."""
-    await _old_service()
-    slo = await _slo(SloType.LATENCY, 300.0)
-    boundary = floor_to(_now(), SIX_HOURS) - timedelta(days=2)
-    for hour in range(1, 24 * 5):
-        await write_traffic(
-            memory_telemetry_store, SERVICE, OPERATION, requests=100, latency_ms=100.0,
-            at=boundary + timedelta(days=2) - hour * HOUR + timedelta(minutes=5),
-        )
-    for hour in range(2, 7):  # the first five hours of the step ending at the boundary
-        await write_traffic(
-            memory_telemetry_store, SERVICE, OPERATION, requests=5000, latency_ms=2000.0,
-            at=boundary - hour * HOUR + timedelta(minutes=10),
-        )
-
-    data = (await client.get(f"/api/slos/{slo.id}/budget-history")).json()["data"]
-
-    points = {_at(p): p["budget_remaining"] for p in data["points"]}
-    assert data["step_seconds"] == 6 * 3600
-    assert points[boundary] == 0.0  # p99 far over twice the target, in the step's worst hour
-    assert points[boundary + SIX_HOURS] == 1.0  # the next step is healthy again
-
-
-async def test_a_latency_point_is_the_worst_hour_and_null_only_when_the_whole_step_is_quiet(
-    client, memory_telemetry_store,
-):
-    await _old_service()
-    slo = await _slo(SloType.LATENCY, 300.0)
-    boundary = floor_to(_now(), SIX_HOURS) - timedelta(days=2)
-    # One step: a mild hour (1.5x, half the budget left) and a healthy one. The step before: one healthy hour only.
-    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, latency_ms=450.0, at=boundary - 4 * HOUR)
-    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, latency_ms=100.0, at=boundary - 1 * HOUR)
-    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, latency_ms=100.0, at=boundary - 10 * HOUR)
-
-    data = (await client.get(f"/api/slos/{slo.id}/budget-history")).json()["data"]
-
-    points = {_at(p): p["budget_remaining"] for p in data["points"]}
-    assert 0.3 < points[boundary] < 0.7
-    assert points[boundary - SIX_HOURS] == 1.0
-    assert points[boundary - 2 * SIX_HOURS] is None
-    assert points[boundary + SIX_HOURS] is None
-
-
-async def test_the_hours_after_the_last_boundary_are_read_too(memory_telemetry_store):
-    """Between the last 6 h boundary and the hour before now, no boundary and no "as of
-    now" read would see a breach: a point of its own covers those whole hours."""
-    await _old_service()
-    slo = await _slo(SloType.LATENCY, 300.0)
-    boundary = floor_to(_now(), SIX_HOURS) - SIX_HOURS
-    now = boundary + timedelta(hours=4, minutes=30)
-    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, latency_ms=2000.0, at=boundary + timedelta(minutes=30))
-    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, latency_ms=100.0, at=now - timedelta(minutes=10))
-
-    history = await budget_history(get_tenant_id(), slo, now)
-
-    tail = history.points[-2]
-    assert tail.at == boundary + 4 * HOUR
-    assert tail.budget_remaining == 0.0
-    assert history.points[-1].at == now
-    assert history.points[-1].budget_remaining == 1.0
 
 
 # --- 2. Retention -----------------------------------------------------------------------------------
@@ -197,36 +132,16 @@ async def test_only_the_points_whose_window_is_cut_short_are_marked(client, memo
     assert data["points"][-1]["budget_remaining"] == budget["budget_remaining"]
 
 
-async def test_a_history_inside_the_stores_coverage_has_no_covered_from(client, memory_telemetry_store):
+async def test_a_history_says_when_its_own_traffic_began(client, memory_telemetry_store):
     await _old_service()
     slo = await _slo()
     await _traffic_with_a_burst(memory_telemetry_store, 2)
     await _measure_and_save(slo)
 
     data = (await client.get(f"/api/slos/{slo.id}/budget-history")).json()["data"]
+    budget = (await client.get(f"/api/slos/{slo.id}/budget")).json()["data"]["budget"]
 
-    assert data["covered_from"] is None
-
-
-async def test_a_latency_step_cut_short_by_retention_is_over_whats_held(client, memory_telemetry_store):
-    await _old_service()
-    slo = await _slo(SloType.LATENCY, 300.0)
-    await _traffic_with_a_burst(memory_telemetry_store, 6)
-    await memory_telemetry_store.apply_retention(RetentionSettings(raw_days=3))
-
-    data = (await client.get(f"/api/slos/{slo.id}/budget-history")).json()["data"]
-
-    covered = datetime.fromisoformat(data["covered_from"])
-    step = timedelta(seconds=data["step_seconds"])
-    for point in data["points"][:-2]:
-        assert point["partial"] == is_cut_short(covered, _at(point) - step), point
-        if _at(point) <= covered:
-            assert point["budget_remaining"] is None, point  # nothing held in its step
-        elif not point["partial"]:
-            assert point["budget_remaining"] == 1.0, point
-    # Unless the horizon is in its step's first hour, as it is just after midnight: under an hour lost isn't cut short.
-    if is_cut_short(covered, floor_to(covered, step)):
-        assert any(p["partial"] and p["budget_remaining"] is not None for p in data["points"][:-2])
+    assert data["covered_from"] is not None and _at({"at": data["covered_from"]}) == _at({"at": budget["covered_from"]})
 
 
 async def test_the_series_says_when_retention_removed_part_of_the_range(client, memory_telemetry_store):
@@ -305,7 +220,7 @@ async def test_get_budget_reads_null_burn_when_the_last_hour_is_quiet(client, me
     budget = (await client.get(f"/api/slos/{slo.id}/budget")).json()["data"]["budget"]
 
     assert budget["burn_rate"] is None
-    assert budget["exhaustion_hours"] is None
+    assert budget["exhaustion_hours"] == 0.0  # spent reads the same at any burn
     assert budget["budget_remaining"] == 0.0
     assert (await storage.get_slo_budget(slo.id)).burn_rate is None
 
@@ -857,25 +772,27 @@ async def test_a_merged_segments_sli_weighs_its_requests(client, memory_telemetr
     slo = await _slo()
     hour = floor_to(_now(), HOUR)
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=100_000, errors=50_000, at=hour - 2 * HOUR + timedelta(minutes=1))
-    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=2, errors=2, at=hour - HOUR + timedelta(minutes=1))
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=10, errors=10, at=hour - HOUR + timedelta(minutes=1))
 
     data = (await client.get(f"/api/slos/{slo.id}/status-history", params={"period": "7d"})).json()["data"]
 
     [segment] = [s for s in data["segments"] if s["status"] == "breached"]
-    assert segment["avg_sli"] == 0.49999  # 50,000 of 100,002 good, not the slices' mean of 0.25
+    assert segment["avg_sli"] == 0.49995  # 50,000 of 100,010 good, not the slices' mean of 0.25
 
 
-async def test_a_merged_latency_segment_keeps_the_mean_of_its_p99s(client, memory_telemetry_store):
+async def test_a_merged_latency_segment_is_good_requests_over_all_of_them(client, memory_telemetry_store):
     await _old_service()
     slo = await _slo(SloType.LATENCY, 100.0)
     hour = floor_to(_now(), HOUR)
-    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=100_000, latency_ms=40.0, at=hour - 2 * HOUR + timedelta(minutes=1))
-    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=2, latency_ms=80.0, at=hour - HOUR + timedelta(minutes=1))
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=99_500, latency_ms=40.0, at=hour - 2 * HOUR + timedelta(minutes=1))
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=500, latency_ms=400.0, at=hour - 2 * HOUR + timedelta(minutes=1))
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, latency_ms=40.0, at=hour - HOUR + timedelta(minutes=1))
 
     data = (await client.get(f"/api/slos/{slo.id}/status-history", params={"period": "7d"})).json()["data"]
 
     [segment] = data["segments"]
-    assert segment["avg_sli"] == pytest.approx(60.0, abs=4.0)
+    assert segment["status"] == "healthy"
+    assert segment["avg_sli"] == pytest.approx(1.0 - 500 / 101_000, abs=1e-6)  # a busy hour weighs more
 
 
 # --- 10. A new SLO is measured when created ----------------------------------------------------------

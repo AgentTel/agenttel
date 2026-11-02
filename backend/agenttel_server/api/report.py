@@ -25,8 +25,10 @@ router = APIRouter()
     summary="Reliability report over a range",
     description="Every SLO's result over the range (from/to or window; the last 7 days by default, "
     "`to` alone gives the 7 days before it; [from, to) in UTC, at most 90 days), with each "
-    "service's summary over the same range. An availability SLO is met when its SLI (correction "
-    "windows removed) is at least its target; a latency SLO when the range's p99 is within it. "
+    "service's summary over the same range. An SLO is met when its SLI (correction windows "
+    "removed) is at least its objective: availability for an availability SLO, the share of requests "
+    "under the threshold for a latency SLO. `sli` is over the range; `sli_now` is over the SLO's own "
+    "window as of the last measurement, the figure on its page. "
     "An SLO with no requests in the range is no_data, and one whose history starts less than "
     "24 h before `to` is warming_up: both are listed in summary.not_counted, never as met or "
     "missed. SLOs created at or after `to` are left out. `covered_from` is the telemetry "

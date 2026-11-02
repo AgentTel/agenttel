@@ -14,9 +14,9 @@ import {
 } from '@/api/client'
 import { DecisionQueue } from '@/components/decisions'
 import { useSetPageLabel } from '@/components/layout/PageTitleContext'
-import { healthBreakdown, serviceVerdict, sloCount, windowPhrase } from '@/components/services/serviceText'
+import { noDataText } from '@/components/slo/sloText'
+import { healthBreakdown, serviceVerdict, sloCount, windowPhrase, worstSlo } from '@/components/services/serviceText'
 import { statusOf, useSloColumns } from '@/components/slo/sloColumns'
-import { sloKind, sloTargetText } from '@/components/slo/sloText'
 import { useTimeRange, type TimeRangeValue } from '@/contexts/TimeRangeContext'
 import { useDeployments } from '@/hooks/useDeployments'
 import { chartResolution, useRangeTimeseries } from '@/hooks/useMetrics'
@@ -441,7 +441,7 @@ function OperationsTab({ service, slos, slosFailed }: { service: ServiceDetailIn
           return (
             <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
               <StatusPill status={worstStatus(own.map(statusOf))} />
-              <span className="text-xs text-text-3">{own.map(sloTargetText).join(' · ')}</span>
+              <span className="text-xs text-text-3">{own.map(s => s.statement_short).join(' · ')}</span>
             </span>
           )
         },
@@ -452,10 +452,11 @@ function OperationsTab({ service, slos, slosFailed }: { service: ServiceDetailIn
         enableSorting: false,
         cell: ({ row }) => {
           if (!row.original.slos) return unknown
-          const slo = row.original.slos.find(s => sloKind(s) === 'availability')
+          // The one that sets the row's status, so the pill and the budget agree
+          const slo = worstSlo(row.original.slos)
           if (!slo) return <span className="text-text-3">—</span>
           const status = statusOf(slo)
-          return <BudgetCell status={status} remaining={status === 'no_data' ? null : slo.budget_remaining} windowDays={slo.window_days} />
+          return <BudgetCell status={status} remaining={status === 'no_data' ? null : slo.budget_remaining} windowDays={slo.window_days} noDataText={noDataText(slo)} />
         },
       },
       { id: 'rps', header: 'Requests', meta: { align: 'right' }, accessorFn: o => o.throughput_rpm / 60, sortDescFirst: true, cell: ({ getValue }) => formatRate(getValue() as number) },

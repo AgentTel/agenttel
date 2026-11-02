@@ -187,6 +187,13 @@ describe('formatBurn', () => {
     expect(formatBurn(6.24)).toBe('6.2×')
     expect(formatBurn(12.4)).toBe('12×')
     expect(formatBurn(1)).toBe('1×')
+    // Near the sustainable rate the second decimal matters: 1.03× isn't 1×
+    expect(formatBurn(1.03)).toBe('1.03×')
+    expect(formatBurn(1.5)).toBe('1.5×')
+    expect(formatBurn(1.999)).toBe('2×')
+    expect(formatBurn(2.04)).toBe('2×')
+    expect(formatBurn(9.94)).toBe('9.9×')
+    expect(formatBurn(9.95)).toBe('10×')
     expect(formatBurn(0)).toBe('0×')
     expect(formatBurn(0.002)).toBe('<0.01×')
   })

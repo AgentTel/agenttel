@@ -94,10 +94,11 @@ class ActivityOutcomes(BaseModel):
 class ActivityApprovals(BaseModel):
     """Approval requests created in the range, by their status now."""
 
-    asked: int = 0  # approved + rejected + waiting_now
+    asked: int = 0  # approved + rejected + waiting_now + closed
     approved: int = 0
     rejected: int = 0
     waiting_now: int = 0
+    closed: int = 0  # closed with nobody deciding: its figures stopped holding, or its SLO was edited or removed
 
 
 class ActivitySubject(BaseModel):
