@@ -124,8 +124,11 @@ async def what_if_scenario(body: WhatIfRequest) -> dict:
     """What happens to the service's tightest availability budget if its error rate changes."""
     from agenttel_server.agents.error_budget.forecasting import compute_what_if_scenario
     from agenttel_server.agents.error_budget.service_budgets import default_zone
+    from agenttel_server.platform.context import get_tenant_id
+    from agenttel_server.platform.slo.reads import supposing
+    from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
 
-    _, sb = await _measured_budgets(body.service, availability_only=True)
+    slos, sb = await _measured_budgets(body.service, availability_only=True)
     agent = agent_registry.get_agent("error-budget-agent")
     current_zone = (
         agent._classify_zone(sb.min_budget_remaining, service=body.service)
@@ -140,12 +143,18 @@ async def what_if_scenario(body: WhatIfRequest) -> dict:
         raise HTTPException(
             422, f"{body.service} had no requests in the last hour, so there's no current error rate: give assumed_error_rate",
         )
+    try:
+        tightest = next(slo for slo in slos if slo.id == sb.tightest_slo_id)
+        supposed = await supposing(get_tenant_id(), tightest, datetime.now(timezone.utc))
+    except TelemetryStoreUnavailableError:
+        supposed = None  # what's in the window can't be read: taken as evenly spread
     result = compute_what_if_scenario(
         current_budget_remaining=sb.min_budget_remaining,
         current_burn_rate=sb.tightest_burn_rate,
         assumed_error_rate=assumed,
         target=sb.objective,
         window_days=sb.window_days,
+        supposing=supposed,
     )
     # No burn means the budget never runs out: null, since JSON has no infinity.
     for key in ("projected_exhaustion_hours", "projected_exhaustion_days"):
@@ -172,15 +181,20 @@ async def service_forecast(service: str) -> dict:
     from agenttel_server.agents.error_budget.forecasting import forecast_exhaustion_with_confidence
     from agenttel_server.agents.error_budget.service_budgets import service_burn_history
     from agenttel_server.platform.context import get_tenant_id
+    from agenttel_server.platform.slo.reads import supposing
     from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
 
     slos, sb = await _measured_budgets(service)
+    supposed = None
     try:
         # The bands read the SLO the forecast is about, not the service's fastest.
         about = [slo for slo in slos if slo.id == sb.forecast_slo_id]
-        history = (await service_burn_history(get_tenant_id(), about, datetime.now(timezone.utc))).get(service, [])
+        now = datetime.now(timezone.utc)
+        history = (await service_burn_history(get_tenant_id(), about, now)).get(service, [])
+        if sb.forecast_firing and about and sb.forecast_remaining > 0:
+            supposed = await supposing(get_tenant_id(), about[0], now)
     except TelemetryStoreUnavailableError:
-        history = []
+        history = []  # no bands: too few samples to read
 
     result = forecast_exhaustion_with_confidence(
         budget_remaining=sb.forecast_remaining,
@@ -189,6 +203,8 @@ async def service_forecast(service: str) -> dict:
         burn_rate_history=history,
         sustained=sb.forecast_firing,
         slo_name=sb.forecast_slo_name if sb.forecast_firing else None,
+        runs_out=lambda _: sb.forecast_hours,
+        supposing=supposed,
     )
     result["slo_id"] = sb.forecast_slo_id
     result["slo_name"] = sb.forecast_slo_name

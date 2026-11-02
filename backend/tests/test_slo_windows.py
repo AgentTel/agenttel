@@ -11,13 +11,14 @@ from agenttel_server.platform.slo.status import slice_status
 from agenttel_server.platform.slo.windows import (
     BurnAlertWindow,
     Counts,
+    WindowWalk,
     alert_windows,
     bad_ratio,
     budget_minutes_remaining,
     budget_remaining,
     burn_alerts,
     burn_rate,
-    hours_until_exhausted,
+    even_window,
     needed_windows,
     without,
 )
@@ -89,20 +90,53 @@ def test_the_benchmark_table_converts_and_lists_every_window():
     assert timedelta(minutes=5) in needed_windows(windows)
 
 
-def test_hours_until_exhausted():
-    # Half the budget left, burning at 2× over a 30-day window: 7.5 days.
-    # Half left: the window's rate leaving is 0.5, so a burn of 2 drains at 1.5, not 2.
-    assert hours_until_exhausted(0.5, 2.0, 30) == pytest.approx(240.0)
-    # Near 1 the roll-off is most of it: 6.4% left at 1.03 is about 490 hours, not 45.
-    assert hours_until_exhausted(0.0644, 1.0337, 30) == pytest.approx(0.0644 * 720 / (1.0337 - 0.9356))
-    assert hours_until_exhausted(0.5, 0.0, 30) is None
-    assert hours_until_exhausted(0.0, 0.0, 30) == 0.0  # spent, at any burn
-    assert hours_until_exhausted(0.0, None, 30) == 0.0
-    # A rolling window settles at 1 − burn: a steady burn of 1 or under never gets there.
-    assert hours_until_exhausted(0.5, 1.0, 30) is None
-    assert hours_until_exhausted(0.429, 0.57, 30) is None
-    assert hours_until_exhausted(0.5, 1.01, 30) == pytest.approx(0.5 * 720 / 0.51, abs=0.1)
-    assert hours_until_exhausted(None, 2.0, 30) is None
+def _allowed_ratio_walk(hours_of_burn: list[tuple[int, float]], volume: float = 100.0) -> WindowWalk:
+    """A window from (hours, burn) spans, oldest first, at an objective of 99%."""
+    leaving = [Counts(volume, burn * 0.01 * volume) for hours, burn in hours_of_burn for _ in range(hours)]
+    return WindowWalk(Counts(sum(c.total for c in leaving), sum(c.bad for c in leaving)), leaving, 0.99)
+
+
+def test_a_steady_burn_of_1_or_under_never_gets_there():
+    for burn in (0.0, 0.57, 1.0):
+        assert _allowed_ratio_walk([(720, burn)]).hours_left(burn, 100.0) is None
+
+
+def test_a_walk_is_spent_at_once_when_it_already_is():
+    assert _allowed_ratio_walk([(720, 1.2)]).hours_left(2.0, 100.0) == 0.0
+
+
+def test_nothing_arriving_or_no_rate_runs_nothing_out():
+    assert _allowed_ratio_walk([(720, 0.5)]).hours_left(2.0, 0.0) is None
+    assert _allowed_ratio_walk([(720, 0.5)]).hours_left(None, 100.0) is None
+
+
+def test_every_hour_goes_once_a_burn_over_1_holds_for_the_window():
+    assert _allowed_ratio_walk([(720, 0.5)]).hours_left(1.001, 100.0) <= 720
+
+
+def test_a_fresh_burst_leaves_nothing_old_behind_it():
+    # Clean for 26 days, then 94% of the budget in the last 4: nothing bad leaves, so it's the burn alone.
+    window = _allowed_ratio_walk([(624, 0.0), (96, 7.05)])
+    hours = window.hours_left(1.05, 100.0)
+    assert hours == pytest.approx((1 - 7.05 * 96 / 720) * 720 / 1.05, rel=0.01)
+
+
+def test_an_old_burst_about_to_leave_gives_its_budget_back():
+    # The same budget spent, leaving within a day: the budget then outlasts the fresh burst's by far.
+    old = _allowed_ratio_walk([(24, 28.2), (696, 0.0)])
+    fresh = _allowed_ratio_walk([(696, 0.0), (24, 28.2)])
+    assert old.hours_left(1.5, 100.0) > 10 * fresh.hours_left(1.5, 100.0)
+
+
+def test_hours_before_an_operation_had_traffic_have_nothing_to_subtract():
+    young = WindowWalk(Counts(12_000.0, 90.0), [Counts(0.0, 0.0)] * 600 + [Counts(100.0, 0.75)] * 120, 0.99)
+    # Nothing leaves: 90 + 2t bad of 12,000 + 100t requests reaches 1% at t = 30.
+    assert young.hours_left(2.0, 100.0) == pytest.approx(30, rel=0.01)
+
+
+def test_a_rate_only_being_supposed_reads_an_even_window():
+    assert even_window(0.5, 30).hours_left(2.0, 1.0) == pytest.approx(240.0)
+    assert even_window(0.5, 30).hours_left(1.0, 1.0) is None
 
 
 @pytest.mark.parametrize(("errors", "status"), [(5, "healthy"), (10, "healthy"), (50, "at_risk"), (200, "breached")])

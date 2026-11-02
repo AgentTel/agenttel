@@ -217,17 +217,17 @@ async def test_reason_falls_back_to_heuristics_when_llm_fails():
 
 
 async def test_reason_skips_covered_operations():
-    """Operations already covered by an SLO should not get proposals."""
+    """Operations covered by an SLO of each type should not get proposals."""
     await _seed_service()
-    slo = SloDefinition(
-        id="slo-exist",
-        name="existing-slo",
-        service_name="payment-service",
-        operation_name="POST /api/payments",
-        slo_type=SloType.AVAILABILITY,
-        target=0.999,
-    )
-    await storage.save_slo(slo)
+    for slo_type, target in ((SloType.AVAILABILITY, 0.999), (SloType.LATENCY, 300.0)):
+        await storage.save_slo(SloDefinition(
+            id=f"slo-{slo_type.value}",
+            name="existing-slo",
+            service_name="payment-service",
+            operation_name="POST /api/payments",
+            slo_type=slo_type,
+            target=target,
+        ))
 
     agent = SloAgent()
     obs = await agent.observe()

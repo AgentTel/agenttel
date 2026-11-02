@@ -34,7 +34,7 @@ row has one exception, for a real outage in a window that's only partly held (``
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Mapping
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
 from typing import Protocol
@@ -267,19 +267,42 @@ def burn_alerts(
     ]
 
 
-def hours_until_exhausted(remaining: float | None, burn: float | None, window_days: int) -> float | None:
-    """Hours until the budget is gone at this burn rate: 0 once it's spent, at any burn, and None
-    if it never would be. A window rolls, so a steady burn of 1 or under settles at 1 − burn left
-    and never reaches zero.
+@dataclass(frozen=True)
+class WindowWalk:
+    """What an SLO's window holds now, an hour at a time oldest first, to run forward. Hours before
+    the operation had traffic hold nothing, so nothing leaves with them."""
 
-    Bad requests leave the window as new ones come in, so the budget drains at the difference. What
-    leaves is taken at the window's own average rate, 1 − remaining in burn terms: exact on steady
-    traffic, and an estimate when an old burst is about to roll off. So 6.4% left at a burn of 1.03
-    is about 490 hours, not the 45 that ignoring the roll-off says."""
-    if remaining is None:
+    window: Counts
+    leaving: Sequence[Counts]
+    objective: float
+
+    def hours_left(self, burn: float | None, volume: float) -> float | None:
+        """Hours until the budget is gone if ``volume`` requests an hour keep arriving at this burn:
+        each hour takes off the hour leaving and adds one at that rate, until bad / total reaches
+        1 − objective. None if it doesn't get there. The window rolls, so what happens next depends
+        on what's in it: after a fresh burst nothing old is leaving, and an old burst is about to
+        give back what it took."""
+        allowed = 1.0 - self.objective
+        if burn is None or burn <= 0 or volume <= 0 or allowed <= 0:
+            return None
+        total, bad = self.window.total, self.window.bad
+        if total > 0 and bad / total >= allowed:
+            return 0.0
+        arriving_bad = min(1.0, burn * allowed) * volume
+        for elapsed, hour in enumerate(self.leaving):
+            gain_total, gain_bad = volume - hour.total, arriving_bad - hour.bad
+            next_total, next_bad = total + gain_total, bad + gain_bad
+            # The margin: a steady burn of exactly 1 only ever reads as equal, in floats either way.
+            if next_total > 0 and next_bad / next_total > allowed * (1.0 + 1e-9):
+                return elapsed + (allowed * total - bad) / (gain_bad - allowed * gain_total)  # inside the hour
+            total, bad = next_total, next_bad
         return None
-    if remaining <= 0:
-        return 0.0
-    if burn is None or burn <= 1.0:
-        return None
-    return remaining * window_days * 24 / (burn - (1.0 - remaining))
+
+
+def even_window(remaining: float, window_days: int) -> WindowWalk:
+    """A window with this much budget left and no hours to read, for a rate only being supposed: its
+    bad requests spread evenly, which is all that says about it."""
+    objective = 0.99  # any: burn and budget left are ratios of the allowed share
+    hours = window_days * 24
+    bad = (1.0 - remaining) * (1.0 - objective)
+    return WindowWalk(Counts(float(hours), bad * hours), [Counts(1.0, bad)] * hours, objective)

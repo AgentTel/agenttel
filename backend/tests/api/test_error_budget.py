@@ -38,7 +38,9 @@ async def test_unfreeze_returns_200_or_404(client: AsyncClient):
         assert "not found" in body.get("detail", "").lower()
 
 
-async def _measured(service: str = "checkout-service", remaining: float = 0.6, burn: float = 2.0, firing: bool = False) -> None:
+async def _measured(
+    service: str = "checkout-service", remaining: float = 0.6, burn: float = 2.0, firing: bool = False, exhaustion_hours: float | None = None,
+) -> None:
     """An availability SLO on ``service`` with a measured budget."""
     import uuid
 
@@ -50,7 +52,7 @@ async def _measured(service: str = "checkout-service", remaining: float = 0.6, b
         slo_type=SloType.AVAILABILITY, target=0.999,
     )
     await storage.save_slo(slo)
-    await storage.save_slo_budget(SloBudget(slo_id=slo.id, budget_remaining=remaining, burn_rate=burn,
+    await storage.save_slo_budget(SloBudget(slo_id=slo.id, budget_remaining=remaining, burn_rate=burn, exhaustion_hours=exhaustion_hours,
         firing_alert={"severity": "medium", "long_burn_rate": burn} if firing else None,
     ))
 
@@ -91,15 +93,14 @@ async def test_what_if_invalid_body_returns_422(client: AsyncClient):
 
 async def test_forecast_returns_response(client: AsyncClient, memory_telemetry_store):
     """GET forecast projects what runs out soonest, at its firing row's rate."""
-    await _measured(remaining=0.5, burn=2.0, firing=True)
+    await _measured(remaining=0.5, burn=2.0, firing=True, exhaustion_hours=240.0)
     resp = await client.get("/api/error-budget/services/checkout-service/forecast")
     assert resp.status_code == 200
     body = resp.json()
     assert body["error"] is None
     assert body["data"]["service"] == "checkout-service"
     assert body["data"]["burn_rate_current"] == 2.0
-    # Half a 30-day budget at 2x lasts 10 days: half of the window's budget rolls off as it burns
-    assert body["data"]["hours_to_exhaustion"] == pytest.approx(0.5 * 30 * 24 / (2.0 - 0.5), rel=0.01)
+    assert body["data"]["hours_to_exhaustion"] == 240.0  # what the SLO's budget says
     assert body["data"]["slo_name"] == "checkout-service-availability"
 
 

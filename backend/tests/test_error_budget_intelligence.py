@@ -537,6 +537,7 @@ class TestHeuristicAnalysisWithForecasting:
                 "max_burn_rate": 10.0,
                 "forecast_remaining": 0.03,
                 "forecast_burn_rate": 10.0,
+                "forecast_hours": 2.2,
                 "forecast_window_days": 30,
                 "forecast_firing": True,
                 "forecast_slo_name": "payment availability",

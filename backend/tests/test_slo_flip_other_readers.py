@@ -170,17 +170,17 @@ async def test_the_forecast_reports_the_soonest_across_slos_and_names_it():
     fast = SloDefinition(id="fast", name="checkout latency", service_name=SERVICE, operation_name=OPERATION, slo_type=SloType.LATENCY, target=300.0)
     budgets = {
         "tight": SloBudget(slo_id="tight", budget_remaining=0.4, burn_rate=0.0),
-        "fast": SloBudget(slo_id="fast", budget_remaining=0.98, burn_rate=100.0, firing_alert={"severity": "critical", "long_burn_rate": 100.0}),
+        "fast": SloBudget(slo_id="fast", budget_remaining=0.98, burn_rate=100.0, exhaustion_hours=7.1, firing_alert={"severity": "critical", "long_burn_rate": 100.0}),
     }
     sb = summarize([tight, fast], budgets)[SERVICE]
     assert sb.tightest_slo_id == "tight"  # it still sets the zone
-    assert (sb.forecast_slo_id, sb.forecast_burn_rate, sb.forecast_firing) == ("fast", 100.0, True)
+    assert (sb.forecast_slo_id, sb.forecast_burn_rate, sb.forecast_firing, sb.forecast_hours) == ("fast", 100.0, True, 7.1)
 
     forecast = forecast_exhaustion_with_confidence(
         sb.forecast_remaining, sb.forecast_burn_rate, sb.forecast_window_days, sustained=sb.forecast_firing,
-        slo_name=sb.forecast_slo_name,
+        slo_name=sb.forecast_slo_name, runs_out=lambda _: sb.forecast_hours,
     )
-    assert forecast["hours_to_exhaustion"] == pytest.approx(7.06, abs=0.01)  # the roll-off barely counts at 100x
+    assert forecast["hours_to_exhaustion"] == 7.1
     assert forecast["summary"].startswith("checkout latency: Runs out in")
     assert forecast["is_critical"] is True
 
@@ -359,10 +359,11 @@ async def test_a_freeze_request_closes_when_the_zone_stops_being_red(memory_tele
     request = await _freeze_request()
     other = await _freeze_request("still-red")
 
-    await agent.decide({
+    for action in await agent.decide({
         "service_assessments": [],
         "service_zones": {SERVICE: {"zone": "yellow", "budget_remaining": 0.4}, "still-red": {"zone": "red", "budget_remaining": 0.05}},
-    })
+    }):
+        await agent.act(action)
 
     closed = await storage.get_approval(request)
     assert (closed.status.value, closed.closed_reason) == ("expired", "budget recovered")
@@ -667,11 +668,14 @@ async def test_what_if_projects_on_the_slos_own_window(client, memory_telemetry_
     await _seed()
     slo = await _slo(SloType.AVAILABILITY, 0.999, window_days=7)
     await storage.save_slo_budget(SloBudget(slo_id=slo.id, budget_remaining=0.5, burn_rate=2.0))
+    now = datetime.now(timezone.utc)
+    for hours_ago in range(1, 7 * 24):
+        await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=2000, errors=1, at=now - timedelta(hours=hours_ago))
 
     answer = (await client.post("/api/error-budget/what-if", json={"service": SERVICE, "assumed_error_rate": 0.002})).json()["data"]
 
-    # Burn 2 on half a 7-day budget: 56 h, not the 240 h of a 30-day one.
-    assert answer["projected_exhaustion_hours"] == pytest.approx(56.0, abs=0.1)
+    # Burn 2 on half a 7-day budget, spread evenly: 56 h, not the 240 h of a 30-day one.
+    assert answer["projected_exhaustion_hours"] == pytest.approx(56.0, abs=1.5)
 
 
 def test_waiting_rows_read_as_asked_for_every_action_that_waits():

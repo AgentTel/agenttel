@@ -191,6 +191,23 @@ _FLOOR_NOTES = re.compile(
 )
 
 
+# What the benchmark comparison concludes, and the chips it can stand beside.
+_VERDICTS = {
+    "This is tight but achievable if current baselines support it.": {ProposalRisk.TIGHT},
+    "This is a well-calibrated target.": {ProposalRisk.ROOMY},
+    "This is a balanced target.": {ProposalRisk.ROOMY},
+}
+
+
+def without_verdict(reasoning: str, risk: ProposalRisk | None = None) -> str:
+    """Reasoning without a heuristic's verdict that contradicts ``risk``, or any with no risk given:
+    when a note says something more exact, or a person chose the target it was about."""
+    for verdict, fits in _VERDICTS.items():
+        if risk is None or risk not in fits:
+            reasoning = reasoning.replace(f" {verdict}", "").replace(verdict, "")
+    return reasoning.strip()
+
+
 def strip_floor_note(reasoning: str) -> str:
     return _FLOOR_NOTES.sub("", reasoning).strip()
 
@@ -233,6 +250,7 @@ def proposal_risk(
     if hours < FULL_DAY_HOURS:
         return ProposalRisk.RISKY
     left = budget_left_at(objective, share)
+    left = round(left, 6) if left is not None else None  # exactly half reads as half, in floats too
     if left is not None and left <= NEARLY_SPENT:
         return ProposalRisk.RISKY
     if share_decides and left is not None:

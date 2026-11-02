@@ -216,11 +216,28 @@ FREEZE_CLOSED_BUDGET_RECOVERED = "budget recovered"
 FREEZE_CLOSED_SLO_CHANGED = "SLO changed"
 
 
-async def close_freeze_requests(services: Iterable[str], reason: str) -> None:
-    """Close what's waiting on a person about these services, and tell open approval screens. A
-    late approve gets the same refusal as any other closed request."""
+async def close_freeze_requests(
+    services: Iterable[str], reason: str, *, person: str | None = None,
+) -> list[ApprovalRequest]:
+    """Close what's waiting on a person about these services, record each (the row saying it was
+    asked stays as it is), and tell open approval screens. A late approve gets the same refusal as any
+    other closed request. ``person``: who did it, when a person's edit closed it."""
     closed = await storage.expire_freeze_requests(list(services), reason, datetime.now(timezone.utc))
     for approval in closed:
+        service = str(approval.params.get("service", ""))
+        try:
+            await audit_logger.log_action(
+                agent_id=approval.agent_id,
+                action_type="close_freeze_request",
+                description=f"Closed the freeze request on {service}: {reason}",
+                input_data={"service": service, "approval_id": approval.id},
+                output_data={"approval_id": approval.id, "closed_reason": reason},
+                status="executed",
+                person=person,
+                service=service,
+            )
+        except Exception:
+            logger.warning("Failed to record approval %s closed", approval.id, exc_info=True)
         try:
             await event_bus.publish(
                 "approval_resolved",
@@ -233,3 +250,4 @@ async def close_freeze_requests(services: Iterable[str], reason: str) -> None:
             )
         except Exception:
             logger.warning("Failed to announce approval %s closed", approval.id, exc_info=True)
+    return closed

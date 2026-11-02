@@ -31,7 +31,7 @@ NO_TARGET_MATHS = ["agents/slo/tools.py"]
 
 MATHS = frozenset({
     "bad_ratio", "burn_rate", "budget_remaining", "burn_rows", "burn_alerts", "may_fire_early", "budget_minutes_remaining",
-    "slice_status", "hours_until_exhausted", "allowed_bad", "can_fire", "budget_left_at", "ratio_met",
+    "slice_status", "WindowWalk", "allowed_bad", "can_fire", "budget_left_at", "ratio_met",
 })
 
 

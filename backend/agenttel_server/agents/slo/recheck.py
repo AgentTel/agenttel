@@ -39,6 +39,7 @@ from agenttel_server.platform.slo.proposals import (
     risk_of,
     strip_floor_note,
     target_moved,
+    without_verdict,
 )
 from agenttel_server.platform.slo.proposals import data_hours as calculate_data_hours
 from agenttel_server.platform.slo.reads import BASELINE_DAYS
@@ -109,7 +110,7 @@ def recheck_update(
         target = proposal.proposed_target
         update: dict[str, object] = {
             "headroom_pct": headroom_pct(slo_type, baseline, target),
-            "reasoning": tidy_numbers(strip_floor_note(strip_provisional(proposal.reasoning))),
+            "reasoning": tidy_numbers(without_verdict(strip_floor_note(strip_provisional(proposal.reasoning)))),
             "previous_target": None,
         }
     else:
@@ -124,6 +125,7 @@ def recheck_update(
     met = met_pct(history, slo_type, target)
     share = observed_share(slo_type, target, window)
     objective = slo_objective(slo_type, target, proposal.latency_objective)
+    risk = risk_of(slo_type, objective, baseline, share, met, data_hours, enough_requests=enough_to_judge(window, objective))
     update.update({
         "observed_baseline": baseline,
         "data_hours": data_hours,
@@ -132,9 +134,8 @@ def recheck_update(
         "observed_share": share,
         "observed_share_from": window.start.isoformat() if window is not None and share is not None else None,
         "observed_share_days": BASELINE_DAYS if share is not None else None,
-        "risk": risk_of(
-            slo_type, objective, baseline, share, met, data_hours, enough_requests=enough_to_judge(window, objective),
-        ).value,
+        "risk": risk.value,
+        "reasoning": without_verdict(str(update["reasoning"]), risk),
         "rechecked_at": now.isoformat(),
     })
     if proposal.status == "snoozed":
@@ -153,17 +154,18 @@ def evidence_update(proposal: SloProposal, window: SliBucket | None, now: dateti
     share = observed_share(proposal.slo_type, proposal.proposed_target, window)
     hours = calculate_data_hours(window.start, now) if window is not None else proposal.data_hours
     objective = slo_objective(proposal.slo_type, proposal.proposed_target, proposal.latency_objective)
+    risk = risk_of(
+        proposal.slo_type, objective, proposal.observed_baseline, share, proposal.met_pct, hours,
+        enough_requests=enough_to_judge(window, objective),
+    )
     return {
-        "reasoning": tidy_numbers(_ZERO_TARGET.sub("", strip_provisional(proposal.reasoning))).strip(),
+        "reasoning": without_verdict(tidy_numbers(_ZERO_TARGET.sub("", strip_provisional(proposal.reasoning))).strip(), risk),
         "data_hours": hours,
         "provisional": hours < FULL_DAY_HOURS,
         "observed_share": share,
         "observed_share_from": window.start.isoformat() if window is not None and share is not None else None,
         "observed_share_days": BASELINE_DAYS if share is not None else None,
-        "risk": risk_of(
-            proposal.slo_type, objective, proposal.observed_baseline, share, proposal.met_pct, hours,
-            enough_requests=enough_to_judge(window, objective),
-        ).value,
+        "risk": risk.value,
         "rechecked_at": now.isoformat(),
     }
 

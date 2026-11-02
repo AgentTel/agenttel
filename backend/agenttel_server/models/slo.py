@@ -280,7 +280,7 @@ class SloBudget(BaseModel):
     burn_windows: list[BurnWindow] | None = None
     # The share of good requests over the measured window: availability, or the share under the
     # threshold. None, never 0, when there's nothing to measure. Hours until the budget runs out:
-    # 0 once spent, then only while a burn row is firing, at that row's rate (measure.runs_out_in).
+    # 0 once spent, then only while a burn row is firing, at that row's rate (measure._with_forecasts).
     sli: float | None = None
     # The window's requests and bad requests, and how many bad ones the objective allows: the
     # budget as counts. Correction windows removed. None until measured.
@@ -366,8 +366,9 @@ class SloProposal(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def observed_budget_left(self) -> float | None:
-        share = self.observed_baseline if self.slo_type == SloType.AVAILABILITY else self.observed_share
-        return budget_left_rounded_down(share if share else None, self.objective)
+        # A baseline of 0 is one nobody measured; a share of 0 is a threshold under every request.
+        share = (self.observed_baseline or None) if self.slo_type == SloType.AVAILABILITY else self.observed_share
+        return budget_left_rounded_down(share, self.objective)
 
     # What its accept would promise, as SloDefinition has them.
     @computed_field  # type: ignore[prop-decorator]

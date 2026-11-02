@@ -64,6 +64,7 @@ from agenttel_server.platform.slo.proposals import (
     observed_share,
     risk_of,
     strip_floor_note,
+    without_verdict,
 )
 from agenttel_server.platform.slo.reads import (
     BASELINE_DAYS,
@@ -847,7 +848,7 @@ async def _set_target(proposal: SloProposal, target: float, objective: float | N
     if objective is not None:
         proposal.latency_objective = objective
     proposal.target_edited = True
-    proposal.reasoning = strip_floor_note(proposal.reasoning)  # it was about the threshold the agent had
+    proposal.reasoning = without_verdict(strip_floor_note(proposal.reasoning))  # it was about the threshold the agent had
     if proposal.observed_baseline > 0:
         proposal.headroom_pct = headroom_pct(proposal.slo_type, proposal.observed_baseline, target)
     await _reassess(proposal)
@@ -1134,7 +1135,7 @@ async def patch_slo_target(
 
     # Recalculate budget against the new target
     await _measure_and_save(slo)
-    await close_freeze_requests([slo.service_name], FREEZE_CLOSED_SLO_CHANGED)
+    await close_freeze_requests([slo.service_name], FREEZE_CLOSED_SLO_CHANGED, person=user.username)
 
     # Audit (a window change too: the Report's window_changed note reads it)
     edit: dict[str, object] = {
