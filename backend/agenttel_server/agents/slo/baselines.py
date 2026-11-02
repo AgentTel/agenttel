@@ -156,7 +156,7 @@ def detect_growth_trend(
         metric: Which metric to analyze (default: throughput_rpm).
 
     Returns:
-        Dict with growth_rate_pct_per_week, is_growing, projected_4w.
+        Dict with growth_rate_pct_per_week, is_growing, current, projected_4w, projected_30d.
     """
     if len(history) < 10:
         return {
@@ -230,7 +230,9 @@ def detect_growth_trend(
     return {
         "growth_rate_pct_per_week": growth_rate_pct,
         "is_growing": growth_rate_pct > 1.0,  # >1% weekly growth
+        "current": round(current_estimate, 2),
         "projected_4w": projected_4w,
+        "projected_30d": max(0.0, round(slope * (current_hours + 720) + intercept, 2)),
         "details": (
             f"Linear trend: {growth_rate_pct:+.2f}% per week. "
             f"Current ~{current_estimate:.1f}, projected 4w ~{projected_4w:.1f}."

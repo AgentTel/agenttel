@@ -1018,12 +1018,11 @@ async def get_slo_agent_insights(
                 service=key.service_name,
                 operation=op_name,
                 is_growing=True,
-                growth_rate_pct_monthly=float(trend.get("growth_rate_pct_monthly", 0)),
-                current_throughput_rpm=float(trend.get("current_throughput_rpm", 0)),
-                projected_throughput_rpm_30d=float(trend.get("projected_throughput_rpm_30d", 0)),
-                latency_trend_ms_per_week=trend.get("latency_trend_ms_per_week"),
-                impact_description=str(trend.get("impact_description", "")),
-                confidence=float(trend.get("confidence", 0.5)),
+                growth_rate_pct_monthly=round(float(trend["growth_rate_pct_per_week"]) * 30 / 7, 2),
+                current_throughput_rpm=float(trend["current"]),
+                projected_throughput_rpm_30d=float(trend["projected_30d"]),
+                impact_description=str(trend["details"]),
+                confidence=0.5,
             ))
 
         seasonal = detect_seasonal_patterns(clean)
@@ -1033,11 +1032,10 @@ async def get_slo_agent_insights(
                 operation=op_name,
                 has_daily_pattern=bool(seasonal.get("has_daily_pattern")),
                 has_weekly_pattern=bool(seasonal.get("has_weekly_pattern")),
-                daily_peak_hours_utc=seasonal.get("daily_peak_hours_utc"),
-                peak_error_rate_multiplier=seasonal.get("peak_error_rate_multiplier"),
-                impact_description=str(seasonal.get("impact_description", "")),
-                suggested_action=str(seasonal.get("suggested_action", "")),
-                reasoning=str(seasonal.get("reasoning", "")),
+                daily_peak_hours_utc=seasonal["peak_hours"] or None,
+                impact_description=str(seasonal["details"]),
+                suggested_action="",
+                reasoning=str(seasonal["details"]),
             ))
 
     response = SloInsightsResponse(
