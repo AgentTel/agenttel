@@ -662,6 +662,11 @@ class SloAgent(BaseAgent):
                 OperationKey(str(p.get("service", "")), str(p.get("operation", "")) or None)
                 for p in proposals if _slo_type(p.get("type")) == SloType.LATENCY
             )
+            if windows is None or get_tenant_id() in self._no_history_tenants:
+                # Nothing to guard a latency threshold with: not offered this run, rather than unguarded.
+                # The look an hour after this one comes as usual, and a skip stays a skip until then.
+                proposals = [p for p in proposals if _slo_type(p.get("type")) != SloType.LATENCY]
+                windows = {}
             proposals = [
                 self._with_evidence(p, entries.get((p.get("service"), p.get("operation"))) or {}, histories_now, windows or {}, now)
                 for p in proposals
@@ -785,15 +790,15 @@ class SloAgent(BaseAgent):
 
     async def _baseline_windows(self, keys: Iterable[OperationKey]) -> dict[OperationKey, SliBucket] | None:
         """The baseline buckets latency proposals read, one read. None when the store couldn't
-        answer, which isn't the same as a key with no histogram: a new proposal goes without a
-        share this run, and a re-check leaves the proposal as it is and tries again."""
+        answer, which isn't the same as a key with no histogram: a new latency proposal waits, and a
+        re-check leaves the proposal as it is and tries again."""
         wanted = list(keys)
         if not wanted:
             return {}
         try:
             return await baseline_windows(get_tenant_id(), wanted, datetime.now(timezone.utc))
         except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
-            logger.warning("Telemetry store can't answer: latency proposals have no observed share this run")
+            logger.warning("Telemetry store can't answer: latency proposals wait for the next run")
             return None
 
     def _looked_at_before(self, entry: Mapping[str, object], slo_type: str) -> bool:

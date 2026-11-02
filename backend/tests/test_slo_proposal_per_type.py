@@ -11,6 +11,7 @@ import json
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
+import pytest
 from ulid import ULID
 
 from agenttel_server.agents.slo import agent as slo_agent_module
@@ -21,7 +22,7 @@ from agenttel_server.models.agent import AgentConfig
 from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.slo import SloDefinition, SloProposal, SloType
 from agenttel_server.platform.slo import reads
-from agenttel_server.platform.telemetry_store import telemetry_store
+from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError, telemetry_store
 from agenttel_server.platform.telemetry_store.memory import MemoryTelemetryStore
 from tests.sli_traffic import OPERATION, SERVICE, seed_operation, write_traffic
 from tests.test_slo_proposal_floor import _heavy_tail, _operation
@@ -292,3 +293,47 @@ async def test_the_llm_is_told_only_about_what_it_hasnt_answered(heuristic_slo_a
     assert operation["missing_types"] == ["availability", "latency"]
     assert heuristic_slo_agent.cadence_stamp(f"llm_unanswered_{SERVICE}_{OPERATION}_latency")
     assert not heuristic_slo_agent.cadence_stamp(f"llm_unanswered_{SERVICE}_{OPERATION}_availability")
+
+
+@pytest.mark.parametrize("failure", ["baseline_windows", "baseline_histories"])
+async def test_a_failed_read_at_the_hourly_look_doesnt_let_a_skipped_card_out(failure, heuristic_slo_agent, memory_telemetry_store, monkeypatch):
+    """It came out at 108 ms, then a re-check took it to 200 ms: "leaves 0%", risky, and it stayed."""
+    await _operation()
+    await _heavy_tail(memory_telemetry_store, slow=0.02)
+    await heuristic_slo_agent.run_cycle()
+    assert await _pending_types() == {"availability"}
+
+    async def down(*_a, **_k):
+        raise TelemetryStoreUnavailableError("down")
+
+    monkeypatch.setattr(slo_agent_module, failure, down)
+    await heuristic_slo_agent.memory.set(heuristic_slo_agent.cadence_key(f"skip_looked_{SERVICE}_{OPERATION}"), _ago(hours=2).isoformat())
+    heuristic_slo_agent._last_fingerprint_by_tenant.clear()
+    await heuristic_slo_agent.run_cycle()
+
+    assert await _pending_types() == {"availability"}
+    assert heuristic_slo_agent.cadence_stamp(f"skipped_proposal_{SERVICE}_{OPERATION}")
+    # Its next look is the usual hour off, not the next cycle: the store is what's wrong.
+    assert heuristic_slo_agent.memory.get(heuristic_slo_agent.cadence_key(f"skip_looked_{SERVICE}_{OPERATION}")) > _ago(minutes=5).isoformat()
+
+
+@pytest.mark.parametrize("failure", ["baseline_windows", "baseline_histories"])
+async def test_a_failed_read_at_a_first_look_holds_latency_and_availability_goes_on(failure, heuristic_slo_agent, memory_telemetry_store, monkeypatch):
+    await _operation()
+    await _heavy_tail(memory_telemetry_store, slow=0.02)
+
+    async def down(*_a, **_k):
+        raise TelemetryStoreUnavailableError("down")
+
+    real = getattr(slo_agent_module, failure)
+    monkeypatch.setattr(slo_agent_module, failure, down)
+    await heuristic_slo_agent.run_cycle()
+
+    assert await _pending_types() == {"availability"}
+    assert await _skip_rows() == []
+
+    monkeypatch.setattr(slo_agent_module, failure, real)
+    heuristic_slo_agent._last_fingerprint_by_tenant.clear()
+    await heuristic_slo_agent.run_cycle()
+
+    assert len(await _skip_rows()) == 1  # with what it reads back, it's the skip it should have been
