@@ -136,12 +136,16 @@ export const CSV_HEADERS = [
 
 /** One row per SLO, with the API's own numbers (fractions as fractions), for a spreadsheet. */
 export function csvRows(report: ReportResponse): (string | number)[][] {
-  return report.slos.map(s => [
-    s.service, s.operation ?? '', s.type, s.target, s.objective, s.window_days, s.result, s.requests,
-    s.errors ?? '', s.bad ?? '', s.sli ?? '', s.p99_ms ?? '',
-    s.budget_used_in_range ?? '', s.budget_left_now ?? '', s.status_now ?? '', rowNote(s) ?? '',
-    s.removed_at ?? '',
-  ].map(csvSafe))
+  return report.slos.map(s => {
+    // Not measured, however much traffic it sees: a 0 would say it had none
+    const unmeasured = rowNeedsOperation(s)
+    return [
+      s.service, s.operation ?? '', s.type, s.target, s.objective, s.window_days, s.result, unmeasured ? '' : s.requests,
+      s.errors ?? '', unmeasured ? '' : s.bad ?? '', s.sli ?? '', s.p99_ms ?? '',
+      s.budget_used_in_range ?? '', s.budget_left_now ?? '', s.status_now ?? '', rowNote(s) ?? '',
+      s.removed_at ?? '',
+    ].map(csvSafe)
+  })
 }
 
 /** slo-results-2026-10-20-to-2026-10-27 (UTC days; the end is the range's last day). */

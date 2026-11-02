@@ -235,7 +235,8 @@ export function ReliabilityReport() {
             <DataTable data={data.slos} columns={sloColumns(data.days, data.to)} getRowId={s => s.slo_id} label="SLO results" />
             <p className="mt-1.5 text-xs text-text-3">
               Each cell is a UTC day; past a month, a week. Warming-up days (an SLO’s first 24 h of data) are shown and counted.
-              Hatched days have no data: before the store had data, or no requests that day.
+              Hatched days have no data: before the store had data,{' '}
+              {data.slos.some(rowNeedsOperation) ? 'no requests that day, or the SLO needs an operation.' : 'or no requests that day.'}
             </p>
           </>
         ) : now.firstSloAt ? (

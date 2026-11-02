@@ -134,6 +134,7 @@ describe('Reliability report', () => {
       expect(within(cell).getByText('needs an operation')).toBeInTheDocument();
     }
     expect(within(row).queryByText(/no requests/i)).not.toBeInTheDocument();
+    expect(screen.getByText(/Hatched days have no data: before the store had data, no requests that day, or the SLO needs an operation\./)).toBeInTheDocument();
   });
 
   it('shows a removed service-wide SLO with dashes, not as needing an operation now', async () => {

@@ -408,6 +408,21 @@ describe('Home once set up', () => {
     expect(screen.queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument()
   })
 
+  it("doesn't count an SLO that needs an operation as a budget, and still lists it", async () => {
+    const wide = slo({ id: 'wide', service_name: 'search', operation_name: null, slo_type: 'latency', budget_status: 'no_data', budget_remaining: null, budget_has_data: false, unmeasurable_reason: 'needs_operation' })
+    api.listSlos.mockResolvedValue([slo({}), wide])
+    const { unmount } = renderHome()
+    expect(await screen.findByText(/Tracking 1 budget on checkout\./)).toBeInTheDocument()
+    expect(screen.getAllByText('needs an operation').length).toBeGreaterThan(0)
+    unmount()
+
+    api.listSlos.mockResolvedValue([wide])
+    renderHome()
+    expect(await screen.findByText('No budgets yet.')).toBeInTheDocument()
+    expect(screen.queryByText(/Tracking/)).not.toBeInTheDocument()
+    expect(screen.getAllByText('needs an operation').length).toBeGreaterThan(0)
+  })
+
   it('lists budgets with the status the API gives them, under h2 card headings', async () => {
     renderHome()
     const ebCard = await card('Error Budget Agent')

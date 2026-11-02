@@ -8,7 +8,7 @@ import { formatCountOf, formatWhen } from '../../lib/format'
 import { cn } from '../../lib/utils'
 import { BudgetCell, STATUS_RANK } from '../../ui'
 import { deployAnswer, worstFirst, type DeployAnswer } from '../agent-page/deployAdvice'
-import { noDataText } from '../slo/sloText'
+import { needsOperation, noDataText } from '../slo/sloText'
 import { AgentCard, CardFailed, CardLoading } from './AgentCard'
 
 export interface ErrorBudgetAgentCardProps {
@@ -46,7 +46,9 @@ export function ErrorBudgetAgentCard({ agent }: ErrorBudgetAgentCardProps) {
   const slos: SloInfo[] = query.data ?? []
   const warming = slos.filter(s => s.budget_warming_up)
   const until = warming.map(s => s.budget_warming_up_until).filter((t): t is string => !!t).sort().pop() ?? null
-  const services = [...new Set(slos.map(s => s.service_name))]
+  // One that needs an operation is listed, but has no budget to track
+  const tracked = slos.filter(s => !needsOperation(s))
+  const services = [...new Set(tracked.map(s => s.service_name))]
   const rows = [...slos].sort(
     (a, b) => STATUS_RANK[b.budget_status ?? 'no_data'] - STATUS_RANK[a.budget_status ?? 'no_data'],
   )
@@ -74,8 +76,14 @@ export function ErrorBudgetAgentCard({ agent }: ErrorBudgetAgentCardProps) {
     body = (
       <>
         <p className="font-medium text-text">
-          Tracking {formatCountOf(slos.length, 'budget')} on {services.length === 1 ? services[0] : formatCountOf(services.length, 'service')}
-          {warming.length === slos.length ? ', warming up.' : '.'}
+          {tracked.length ? (
+            <>
+              Tracking {formatCountOf(tracked.length, 'budget')} on {services.length === 1 ? services[0] : formatCountOf(services.length, 'service')}
+              {warming.length === tracked.length ? ', warming up.' : '.'}
+            </>
+          ) : (
+            'No budgets yet.'
+          )}
         </p>
         <ul className="mt-2.5">
           {rows.slice(0, ROWS).map(slo => (
