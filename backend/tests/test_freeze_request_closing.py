@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from agenttel_server.agents.coordinator import AgentMessage
 from agenttel_server.agents.error_budget import agent as agent_module
 from agenttel_server.agents.error_budget.agent import ErrorBudgetAgent
 from agenttel_server.agents.slo.actions import adjust_slo_target
@@ -214,3 +215,52 @@ async def test_under_record_only_nothing_closes_and_it_says_it_would_have_once(m
     [row] = await _rows()
     assert row.status == "skipped"
     assert row.input_data["approval_id"] == request and row.input_data["closed_reason"] == "budget recovered"
+
+
+async def test_an_llm_with_no_assessments_counts_as_no_answer(memory_telemetry_store, monkeypatch):
+    """A red service gets its freeze from the heuristics."""
+    llm = AsyncMock()
+    llm.analyze = AsyncMock(return_value=LLMResponse(
+        content=json.dumps({"service_assessments": [], "overall_summary": "nothing to add"}), model="m", usage={"input_tokens": 1, "output_tokens": 1},
+    ))
+    monkeypatch.setattr(agent_module, "get_provider_for_scope", lambda *_a, **_k: llm)
+    slo = await _slo()
+    await _left(slo, 0.05)
+    agent = _agent()
+
+    for _ in range(3):
+        await _cycle(agent)
+
+    assert llm.analyze.called
+    assert len(await _requests("pending")) == 1
+
+
+async def test_a_real_regression_gets_its_warning_with_no_assessments_at_all(memory_telemetry_store):
+    actions = await _agent().decide({
+        "service_assessments": [],
+        "service_zones": {SERVICE: {"zone": "orange", "budget_remaining": 0.2}},
+        "deploy_correlations": [{
+            "is_likely_cause": True, "deploy_service": SERVICE, "deploy_version": "2", "deployed_at": "t",
+            "correlation_confidence": 0.9, "burn_rate_change": 4.0, "burn_rate_before": 1.0, "burn_rate_after": 5.0,
+        }],
+    })
+
+    [warning] = [a for a in actions if a.action_type == "budget_warning"]
+    assert (warning.params["service"], warning.params["zone"], warning.params["budget_remaining"]) == (SERVICE, "orange", 0.2)
+
+
+@pytest.mark.parametrize(("hours", "reason"), [
+    (43.2, "Budget at 86.9%. checkout availability: Runs out in 1.8 days at the current burn"),
+    (480.0, "Budget healthy at 86.9% -- deploy freely"),
+])
+async def test_the_deploy_check_doesnt_say_deploy_freely_while_its_forecast_is_critical(hours, reason, memory_telemetry_store):
+    slo = await _slo()
+    await storage.save_slo_budget(SloBudget(
+        slo_id=slo.id, budget_remaining=0.869, burn_rate=15.0, exhaustion_hours=hours, bad=13.1, total=100_000.0, allowed_bad=100.0,
+        firing_alert={"severity": "critical", "long_burn_rate": 15.0},
+    ))
+    agent = _agent()
+
+    answer = await agent._handle_can_deploy(AgentMessage(from_agent="t", to_agent=agent.id, query="can_deploy", params={"service": SERVICE}))
+
+    assert (answer["reason"], answer["can_deploy"], answer["zone"]) == (reason, True, "green")
