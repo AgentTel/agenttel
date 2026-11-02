@@ -17,10 +17,13 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from agenttel_server.agents.coordinator import AgentMessage
 from agenttel_server.agents.error_budget import agent as agent_module
+from agenttel_server.agents.error_budget.handlers import execute_freeze
 from agenttel_server.agents.error_budget.service_budgets import active_freezes
 from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import LLMResponse
+from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.slo import SloDefinition, SloType
 from tests.test_freeze_request_closing import SERVICE, _agent, _cycle, _left, _requests
@@ -246,16 +249,25 @@ async def test_a_red_zone_of_a_services_own_doesnt_lift(memory_telemetry_store, 
     assert await _lifts() == []
 
 
-async def test_one_reallocation_an_episode_to_a_service_that_isnt_red(memory_telemetry_store, monkeypatch):
-    llm = _says(_answer())
+def _names_a_reallocation_to(service: str) -> AsyncMock:
+    llm = AsyncMock()
     llm.analyze = AsyncMock(return_value=LLMResponse(
         content=json.dumps({
             "service_assessments": [_answer()],
-            "reallocation_recommendations": [{"from_service": OTHER, "to_service": SERVICE, "reasoning": "slack"}],
+            "reallocation_recommendations": [{"from_service": OTHER, "to_service": service, "reasoning": "slack"}],
             "overall_summary": "summary",
         }), model="m", usage={"input_tokens": 1, "output_tokens": 1},
     ))
-    _using(monkeypatch, llm)
+    return llm
+
+
+async def _reallocations() -> int:
+    return len((await storage.query_audit_entries(AuditQuery(action_types=("recommend_budget_reallocation",)), limit=50)).entries)
+
+
+async def test_an_llm_cant_name_a_reallocation_to_a_service_that_isnt_red(memory_telemetry_store, monkeypatch):
+    """A row every cycle, on one LLM call."""
+    _using(monkeypatch, _names_a_reallocation_to(SERVICE))
     await _slo_on(SERVICE, 0.4)
     await _slo_on(OTHER, 0.9)
     agent = _agent()
@@ -263,5 +275,46 @@ async def test_one_reallocation_an_episode_to_a_service_that_isnt_red(memory_tel
     for _ in range(4):
         await _cycle(agent)
 
-    rows = await storage.query_audit_entries(AuditQuery(action_types=("recommend_budget_reallocation",)), limit=20)
-    assert len(rows.entries) == 1
+    assert await _reallocations() == 0
+
+
+async def test_each_episode_in_the_red_gets_its_reallocation(memory_telemetry_store, monkeypatch):
+    _using(monkeypatch, _names_a_reallocation_to(SERVICE))
+    slo = await _slo_on(SERVICE, 0.05)
+    await _slo_on(OTHER, 0.9)
+    agent = _agent()
+
+    counts = []
+    for left in (0.05, 0.4, 0.05):
+        for _ in range(3):
+            await _left(slo, left)
+            await _cycle(agent)
+        counts.append(await _reallocations())
+
+    assert counts == [1, 1, 2]
+
+
+async def test_a_freeze_asked_for_through_the_tool_stays_once_approved(memory_telemetry_store):
+    await _slo_on(SERVICE, 0.9)
+    action = AgentAction(
+        id="a1", agent_id="error-budget-agent", action_type="enforce_deployment_freeze", description="d",
+        params={"service": SERVICE, "reason": "launch week", "requested_by": "sam"},
+    )
+    await execute_freeze("error-budget-agent", action)
+    agent = _agent()
+
+    for _ in range(2):
+        await _cycle(agent)
+
+    assert (await storage.get_active_deploy_freeze(SERVICE)).started_by == "sam"
+    answer = await agent._handle_can_deploy(AgentMessage(from_agent="t", to_agent=agent.id, query="can_deploy", params={"service": SERVICE}))
+    assert answer["can_deploy"] is False and "sam" in answer["reason"] and answer["zone"] == "green"
+
+
+async def test_a_freeze_another_agent_recorded_lifts_on_a_recovered_budget(memory_telemetry_store):
+    await _slo_on(SERVICE, 0.9)
+    await storage.start_deploy_freeze(SERVICE, reason="plan", started_by="other-agent")
+
+    await _cycle(_agent())
+
+    assert await storage.get_active_deploy_freeze(SERVICE) is None
