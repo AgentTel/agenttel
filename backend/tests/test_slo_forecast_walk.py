@@ -217,22 +217,37 @@ async def test_it_counts_what_the_budget_counts_with_a_correction_taken_out(memo
     assert plain.exhaustion_hours is not None
 
 
-async def test_a_failed_hourly_read_keeps_the_figure_it_had(memory_telemetry_store, monkeypatch):
-    """A hang starting in this read turned 206 h into 354 h for as long as it lasted."""
+async def _failing_read_after(store, monkeypatch, burn: Burn, saved_hours: float | None) -> SloBudget:
     slo = await _slo(SloType.AVAILABILITY)
-    await _traffic(memory_telemetry_store, _burst(0.836, -96, 1.05), SloType.AVAILABILITY)
-    saved = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
-    await storage.save_slo_budget(saved)
+    await _traffic(store, burn, SloType.AVAILABILITY)
+    budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
+    await storage.save_slo_budget(budget.model_copy(update={"exhaustion_hours": saved_hours if saved_hours is not None else budget.exhaustion_hours}))
 
     async def fails(*_args, **_kwargs):
         raise RuntimeError("no")
 
-    monkeypatch.setattr(memory_telemetry_store, "sli_series", fails)
-    status = (await measure_slos(get_tenant_id(), [slo]))[slo.id]
+    monkeypatch.setattr(store, "sli_series", fails)
+    return (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
 
-    assert status.budget.exhaustion_hours == saved.exhaustion_hours == pytest.approx(41, abs=4)
-    assert status.budget.firing_alert["projected_exhaustion_hours"] == saved.exhaustion_hours
-    assert status.alerts
+
+async def test_a_failed_hourly_read_keeps_a_figure_sooner_than_the_even_window(memory_telemetry_store, monkeypatch):
+    """A hang starting in this read turned 206 h into 354 h for as long as it lasted."""
+    budget = await _failing_read_after(memory_telemetry_store, monkeypatch, _burst(0.836, -96, 1.05), None)
+
+    assert budget.exhaustion_hours == pytest.approx(41, abs=4)
+    assert budget.firing_alert["projected_exhaustion_hours"] == budget.exhaustion_hours
+
+
+async def test_a_failed_hourly_read_doesnt_keep_a_figure_the_budget_has_passed(memory_telemetry_store, monkeypatch):
+    budget = await _failing_read_after(memory_telemetry_store, monkeypatch, _burst(0.836, -96, 1.05), 5_000.0)
+
+    assert budget.exhaustion_hours == pytest.approx(390, rel=0.1)  # as an even window reads this budget and burn
+
+
+async def test_a_failed_hourly_read_doesnt_read_a_saved_0_as_spent(memory_telemetry_store, monkeypatch):
+    budget = await _failing_read_after(memory_telemetry_store, monkeypatch, _burst(0.836, -96, 1.05), 0.0)
+
+    assert budget.exhaustion_hours > 0
 
 
 @pytest.mark.parametrize("failure", [RuntimeError("no"), TelemetryQueryLimitError("too much"), TelemetryStoreUnavailableError("down")])
@@ -434,7 +449,7 @@ async def test_a_short_row_at_a_daily_trough_doesnt_project_the_trough(trough_fr
 
 
 async def test_a_surge_keeps_its_own_rows_volume(memory_telemetry_store):
-    """The 72 h mean alone is 2.7x too long here: 15.7 h on a budget really gone in about 5.8."""
+    """The week's mean alone is too long here: on a budget really gone in about 5.8 h."""
     budget = await _forecast(memory_telemetry_store, lambda h: 20.0 if h >= -3 else 0.3, lambda h: 6000.0 if h >= -3 else 2000.0)
 
     assert budget.firing_alert
@@ -442,8 +457,8 @@ async def test_a_surge_keeps_its_own_rows_volume(memory_telemetry_store):
 
 
 async def test_a_lasting_drop_reads_too_soon_on_purpose(memory_telemetry_store):
-    """A tenth of the traffic from 2 h ago, and it stays there: really 192 h. It reads the 3-day mean until
-    the drop has lasted 3 days, the safe direction, since nothing yet says the traffic won't come back."""
+    """A tenth of the traffic from 2 h ago, and it stays there: really 192 h. It reads the week's mean until
+    the drop has left it, the safe direction, since nothing yet says the traffic won't come back."""
     budget = await _forecast(memory_telemetry_store, _OUTAGE, lambda h: 1200.0 if h >= -2 else 12_000.0)
 
     assert budget.firing_alert
@@ -456,16 +471,29 @@ async def test_steady_traffic_reads_the_same_either_way(memory_telemetry_store):
     assert budget.exhaustion_hours == pytest.approx(24.5, abs=1.5)
 
 
-def test_the_volume_is_a_usual_busy_hour_as_often_as_its_busy():
+def test_the_volume_is_a_mean_over_the_week():
     def hours(*totals) -> list[Counts]:
         return [Counts(float(total), 0.0) for total in totals]
 
-    assert recent_volume(hours(100, *[100] * 72)) == 100.0
+    assert recent_volume(hours(9_999, *[100] * 168)) == 100.0
     assert recent_volume(hours(*[0] * 71, 100)) == 100.0  # a young key: nothing before its first request counts
     assert recent_volume([]) == 0.0
     assert recent_volume(hours(*([10_000] + [0] * 23) * 30)) == pytest.approx(10_000 / 24)  # an hour a day
-    assert recent_volume(hours(*[100] * 684, *[1000] * 24, *[100] * 12)) == 100.0  # a surge that ended
-    assert recent_volume(hours(*[100] * 672, *[0] * 48)) == pytest.approx(100 * 672 / 720)  # 2 days corrected
+    assert recent_volume(hours(*([12_000] * 8 + [200] * 16) * 30)) == pytest.approx((8 * 12_000 + 16 * 200) / 24)  # busy under half the day
+    corrected = [Counts(100.0, 0.0)] * 120 + [Counts(0.0, 0.0, held=0.0)] * 48
+    assert recent_volume(corrected) == 100.0  # what a correction took out isn't idle
+
+
+@pytest.mark.parametrize(("quiet", "burn"), [(200.0, 20.0), (2_000.0, 20.0), (200.0, 8.0)])
+async def test_a_row_firing_in_the_quiet_hours_reads_the_busy_ones_too(quiet, burn, memory_telemetry_store):
+    """12k an hour for 8 h of the day, read 16 hours on from them. A usual hour read as the quiet one: 12.9 days."""
+    burning: Burn = lambda h: burn if h >= -7 else 0.5  # noqa: E731
+    volume = lambda h: 12_000.0 if (h + 16) % 24 < 8 else quiet  # noqa: E731
+
+    budget = await _forecast(memory_telemetry_store, burning, volume)
+
+    assert budget.firing_alert
+    assert budget.exhaustion_hours == pytest.approx(_ran_forward(burning, volume, -HOURS), rel=0.35)
 
 
 async def test_a_job_that_runs_an_hour_a_day_reads_as_an_hour_a_day(memory_telemetry_store):
@@ -476,14 +504,41 @@ async def test_a_job_that_runs_an_hour_a_day_reads_as_an_hour_a_day(memory_telem
     assert budget.exhaustion_hours == pytest.approx(168, abs=25)
 
 
-async def test_a_surge_that_ended_doesnt_read_as_still_there(memory_telemetry_store):
-    """100x for 3 h two days ago, then steady at burn 8. Read 17.6 h. Really about 85 h."""
+async def test_a_job_over_a_trickle_reads_the_same(memory_telemetry_store):
+    budget = await _forecast(memory_telemetry_store, lambda h: 3.0 if h >= -73 else 0.0, lambda h: 10_000.0 if (h + 2) % 24 < 1 else 10.0)
+
+    assert budget.firing_alert
+    assert budget.exhaustion_hours == pytest.approx(168, abs=30)
+
+
+async def test_a_long_correction_doesnt_read_as_idle(memory_telemetry_store):
+    """Corrected for 4 days up to 35 minutes ago, at burn 8: nothing in the last 3 days to read a volume from."""
+    budget = await _forecast(memory_telemetry_store, lambda h: 8.0 if h >= -98 else 0.7, _steady, corrected=(-96.0, -35 / 60))
+
+    assert budget.firing_alert
+    assert budget.exhaustion_hours == pytest.approx(25, abs=5)
+
+
+async def test_a_surge_that_ended_reads_too_soon_on_purpose(memory_telemetry_store):
+    """100x for 3 h two days ago, then steady at burn 8: really about 85 h. It's in the week's mean until it leaves."""
     budget = await _forecast(
         memory_telemetry_store, lambda h: 8.0 if h >= -6 else 0.0, lambda h: 100_000.0 if -51 <= h < -48 else 1_000.0,
     )
 
     assert budget.firing_alert
-    assert budget.exhaustion_hours > 48
+    assert 24 < budget.exhaustion_hours < 85
+
+
+async def test_what_if_reads_the_busy_hours_too(client, memory_telemetry_store):
+    await memory_telemetry_store.write_spans(
+        get_tenant_id(), _fine_spans(lambda h: 2.0, lambda h: 12_000.0 if (h + 16) % 24 < 8 else 200.0, now=datetime.now(timezone.utc)),
+    )
+    slo = await _slo(SloType.AVAILABILITY)
+    await storage.save_slo_budget((await measure_slos(get_tenant_id(), [slo]))[slo.id].budget)
+
+    answer = (await client.post("/api/error-budget/what-if", json={"service": SERVICE, "assumed_error_rate": 0.2})).json()["data"]
+
+    assert answer["projected_exhaustion_hours"] < 48 and answer["projected_is_critical"] is True
 
 
 async def test_what_if_on_a_clean_service_says_when_a_supposed_rate_would_spend_it(client, memory_telemetry_store):

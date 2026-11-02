@@ -34,7 +34,6 @@ from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from itertools import accumulate, dropwhile
-from statistics import mean, median
 
 from agenttel_server.models.slo import CorrectionWindow, SloDefinition
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSeries
@@ -319,21 +318,18 @@ async def hourly_counts(
     return result
 
 
-# The span the key's own volume is read over: the longest alert row's, in whole days.
-RECENT_VOLUME_HOURS = 72
+# The span the key's own volume is read over: a whole week, so a day's and a week's rhythm both average out.
+RECENT_VOLUME_HOURS = 7 * 24
 
 
 def recent_volume(hours: Sequence[Counts]) -> float:
-    """The requests an hour a key usually gets, from its window by the hour: a usual busy hour of the
-    last 3 days, as often as it's busy since its first request. The whole window says how often, so a
-    job that runs an hour a day doesn't read as that hour all day, and hours a correction took out
-    don't read as idle. The median, so a surge that ended doesn't carry on for 3 days."""
-    recent = [c.total for c in hours[-RECENT_VOLUME_HOURS:] if c.total > 0]
-    if not recent:
-        return 0.0
-    since_first = [c.total for c in dropwhile(lambda c: c.total <= 0, hours)]
-    busy = sum(1 for total in since_first if total > 0) / len(since_first)
-    return min(mean(recent), median(recent)) * busy
+    """Requests an hour over the last week, from a key's window by the hour: a plain mean, idle hours
+    included, so a night isn't every hour and a job that runs an hour a day isn't that hour all day.
+    Hours before its first request don't count, and neither does what a correction took out. Traffic
+    that has changed reads as what it was until it leaves the week."""
+    recent = list(dropwhile(lambda c: c.total <= 0, hours))[-RECENT_VOLUME_HOURS:]
+    seen = sum(c.held for c in recent)
+    return sum(c.total for c in recent) / seen if seen > 0 else 0.0
 
 
 async def supposing(tenant_id: str, slo: SloDefinition, now: datetime) -> Callable[[float], float | None]:
@@ -354,7 +350,8 @@ def _corrected_counts(
     if not parts:
         return counts
     end = bucket.start + step
-    return without(counts, [part.over(bucket.start, end) for part in parts])
+    left = without(counts, [part.over(bucket.start, end) for part in parts])
+    return Counts(left.total, left.bad, held=left.total / counts.total if counts.total > 0 else 1.0)
 
 
 async def _parts_by_slo(

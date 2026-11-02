@@ -242,8 +242,9 @@ async def _with_forecasts(
     tenant_id: str, slos: list[SloDefinition], statuses: dict[str, SloStatus], readings: dict[str, SloReading], now: datetime,
 ) -> None:
     """When each firing SLO's budget runs out. One whose hours can't be read keeps its status, budget
-    and alerts, since those are measured. Only the forecast is unread: it stays the figure last saved,
-    or with none saved, this cycle's takes its window as even."""
+    and alerts, since those are measured. Only the forecast is unread: this cycle's takes its window as
+    even, and stays at the figure last saved where that's sooner, since the budget may have moved on
+    from it and an even window can read long."""
     firing = [slo for slo in slos if (status := statuses.get(slo.id)) and status.alerts and status.budget.budget_remaining > 0]
     if not firing:
         return
@@ -256,25 +257,22 @@ async def _with_forecasts(
     for slo in firing:
         status = statuses[slo.id]
         counted = hours.get(slo.id)
+        kept = saved[slo.id].exhaustion_hours if counted is None and slo.id in saved else None
         if counted is None:
-            kept = saved[slo.id].exhaustion_hours if slo.id in saved else None
-            if kept is not None:
-                logger.warning("SLO %s keeps its last forecast this cycle: its hours could not be read", slo.id)
-                for alert in status.alerts:
-                    alert["projected_exhaustion_hours"] = kept
-                status.budget = status.budget.model_copy(update={"exhaustion_hours": kept, "firing_alert": status.alerts[0]})
-                continue
             logger.warning("SLO %s's forecast takes its window as even this cycle: its hours could not be read", slo.id)
         walk = (
             WindowWalk(readings[slo.id].slo_window, counted, slo.objective) if counted is not None
             else even_window(status.budget.budget_remaining, slo.window_days)
         )
         # Whichever is more: a short row in a daily trough, or just after a correction, is short of
-        # traffic that will come back. A surge's own row isn't. A lasting drop reads too soon, for 3 days.
+        # traffic that will come back. A surge's own row isn't. A lasting drop, or a surge that has
+        # ended, reads too soon until it leaves the week.
         usual = recent_volume(counted) if counted is not None else 0.0
         for alert in status.alerts:
             volume = max(_row_volume(alert, readings[slo.id], now), usual) if counted is not None else 1.0
             left = walk.hours_left(float(alert["long_burn_rate"]), volume)
+            if kept:  # a saved 0 said spent, and this budget isn't
+                left = min(left, kept) if left is not None else kept
             # It isn't spent yet, so it never rounds to the 0 that says it is.
             alert["projected_exhaustion_hours"] = max(round(left, 1), 0.1) if left is not None else None
         status.budget = status.budget.model_copy(update={

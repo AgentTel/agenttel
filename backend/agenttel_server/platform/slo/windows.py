@@ -35,7 +35,7 @@ row has one exception, for a real outage in a window that's only partly held (``
 from __future__ import annotations
 
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import timedelta
 from typing import Protocol
 
@@ -62,10 +62,12 @@ SUBTRACTION_RESIDUE = 1e-9
 
 @dataclass(frozen=True)
 class Counts:
-    """Requests and bad requests over some span of time (float sampling weights)."""
+    """Requests and bad requests over some span of time (float sampling weights). ``held`` is the share
+    of its requests a correction left, so a span corrections took out doesn't read as a quiet one."""
 
     total: float
     bad: float
+    held: float = field(default=1.0, compare=False)
 
 
 def without(window: SliCounts, excluded: Iterable[SliCounts]) -> Counts:
