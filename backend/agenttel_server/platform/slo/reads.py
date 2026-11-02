@@ -33,7 +33,8 @@ from bisect import bisect_left
 from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from itertools import accumulate
+from itertools import accumulate, dropwhile
+from statistics import mean, median
 
 from agenttel_server.models.slo import CorrectionWindow, SloDefinition
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSeries
@@ -323,9 +324,16 @@ RECENT_VOLUME_HOURS = 72
 
 
 def recent_volume(hours: Sequence[Counts]) -> float:
-    """Requests an hour over the last 3 days' hours with requests, from a key's window by the hour."""
+    """The requests an hour a key usually gets, from its window by the hour: a usual busy hour of the
+    last 3 days, as often as it's busy since its first request. The whole window says how often, so a
+    job that runs an hour a day doesn't read as that hour all day, and hours a correction took out
+    don't read as idle. The median, so a surge that ended doesn't carry on for 3 days."""
     recent = [c.total for c in hours[-RECENT_VOLUME_HOURS:] if c.total > 0]
-    return sum(recent) / len(recent) if recent else 0.0
+    if not recent:
+        return 0.0
+    since_first = [c.total for c in dropwhile(lambda c: c.total <= 0, hours)]
+    busy = sum(1 for total in since_first if total > 0) / len(since_first)
+    return min(mean(recent), median(recent)) * busy
 
 
 async def supposing(tenant_id: str, slo: SloDefinition, now: datetime) -> Callable[[float], float | None]:

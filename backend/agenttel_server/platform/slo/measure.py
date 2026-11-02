@@ -242,15 +242,28 @@ async def _with_forecasts(
     tenant_id: str, slos: list[SloDefinition], statuses: dict[str, SloStatus], readings: dict[str, SloReading], now: datetime,
 ) -> None:
     """When each firing SLO's budget runs out. One whose hours can't be read keeps its status, budget
-    and alerts, since those are measured: only this cycle's forecast takes its window as even."""
+    and alerts, since those are measured. Only the forecast is unread: it stays the figure last saved,
+    or with none saved, this cycle's takes its window as even."""
     firing = [slo for slo in slos if (status := statuses.get(slo.id)) and status.alerts and status.budget.budget_remaining > 0]
     if not firing:
         return
     hours = await _hours_of(tenant_id, firing, now)
+    saved: dict[str, SloBudget] = {}
+    if any(slo.id not in hours for slo in firing):
+        from agenttel_server.platform.storage import storage
+
+        saved = await storage.get_all_slo_budgets()
     for slo in firing:
         status = statuses[slo.id]
         counted = hours.get(slo.id)
         if counted is None:
+            kept = saved[slo.id].exhaustion_hours if slo.id in saved else None
+            if kept is not None:
+                logger.warning("SLO %s keeps its last forecast this cycle: its hours could not be read", slo.id)
+                for alert in status.alerts:
+                    alert["projected_exhaustion_hours"] = kept
+                status.budget = status.budget.model_copy(update={"exhaustion_hours": kept, "firing_alert": status.alerts[0]})
+                continue
             logger.warning("SLO %s's forecast takes its window as even this cycle: its hours could not be read", slo.id)
         walk = (
             WindowWalk(readings[slo.id].slo_window, counted, slo.objective) if counted is not None

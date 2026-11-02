@@ -217,6 +217,24 @@ async def test_it_counts_what_the_budget_counts_with_a_correction_taken_out(memo
     assert plain.exhaustion_hours is not None
 
 
+async def test_a_failed_hourly_read_keeps_the_figure_it_had(memory_telemetry_store, monkeypatch):
+    """A hang starting in this read turned 206 h into 354 h for as long as it lasted."""
+    slo = await _slo(SloType.AVAILABILITY)
+    await _traffic(memory_telemetry_store, _burst(0.836, -96, 1.05), SloType.AVAILABILITY)
+    saved = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
+    await storage.save_slo_budget(saved)
+
+    async def fails(*_args, **_kwargs):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(memory_telemetry_store, "sli_series", fails)
+    status = (await measure_slos(get_tenant_id(), [slo]))[slo.id]
+
+    assert status.budget.exhaustion_hours == saved.exhaustion_hours == pytest.approx(41, abs=4)
+    assert status.budget.firing_alert["projected_exhaustion_hours"] == saved.exhaustion_hours
+    assert status.alerts
+
+
 @pytest.mark.parametrize("failure", [RuntimeError("no"), TelemetryQueryLimitError("too much"), TelemetryStoreUnavailableError("down")])
 async def test_a_failed_hourly_read_doesnt_take_the_alert_down(failure, memory_telemetry_store, monkeypatch, caplog):
     broken = await _slo(SloType.AVAILABILITY, service="broken")
@@ -438,14 +456,38 @@ async def test_steady_traffic_reads_the_same_either_way(memory_telemetry_store):
     assert budget.exhaustion_hours == pytest.approx(24.5, abs=1.5)
 
 
-def test_the_volume_is_the_last_3_days_hours_with_requests():
-    assert recent_volume([Counts(9_999.0, 0.0)] + [Counts(100.0, 0.0)] * 72) == 100.0
-    assert recent_volume([Counts(0.0, 0.0)] * 71 + [Counts(100.0, 0.0)]) == 100.0  # a young key, or corrected hours
+def test_the_volume_is_a_usual_busy_hour_as_often_as_its_busy():
+    def hours(*totals) -> list[Counts]:
+        return [Counts(float(total), 0.0) for total in totals]
+
+    assert recent_volume(hours(100, *[100] * 72)) == 100.0
+    assert recent_volume(hours(*[0] * 71, 100)) == 100.0  # a young key: nothing before its first request counts
     assert recent_volume([]) == 0.0
+    assert recent_volume(hours(*([10_000] + [0] * 23) * 30)) == pytest.approx(10_000 / 24)  # an hour a day
+    assert recent_volume(hours(*[100] * 684, *[1000] * 24, *[100] * 12)) == 100.0  # a surge that ended
+    assert recent_volume(hours(*[100] * 672, *[0] * 48)) == pytest.approx(100 * 672 / 720)  # 2 days corrected
+
+
+async def test_a_job_that_runs_an_hour_a_day_reads_as_an_hour_a_day(memory_telemetry_store):
+    """10k requests an hour a day, 3% failing for 3 runs, 70% left. Read 10.5 h as if every hour were that hour."""
+    budget = await _forecast(memory_telemetry_store, lambda h: 3.0 if h >= -73 else 0.0, lambda h: 10_000.0 if (h + 2) % 24 < 1 else 0.0)
+
+    assert budget.firing_alert
+    assert budget.exhaustion_hours == pytest.approx(168, abs=25)
+
+
+async def test_a_surge_that_ended_doesnt_read_as_still_there(memory_telemetry_store):
+    """100x for 3 h two days ago, then steady at burn 8. Read 17.6 h. Really about 85 h."""
+    budget = await _forecast(
+        memory_telemetry_store, lambda h: 8.0 if h >= -6 else 0.0, lambda h: 100_000.0 if -51 <= h < -48 else 1_000.0,
+    )
+
+    assert budget.firing_alert
+    assert budget.exhaustion_hours > 48
 
 
 async def test_what_if_on_a_clean_service_says_when_a_supposed_rate_would_spend_it(client, memory_telemetry_store):
-    """No bad requests in the window, and 5% failing against 1% allowed: 14.4 h, not "doesn't run out"."""
+    """No bad requests in the window, and 5% failing against 1% allowed: 24 h here, not "doesn't run out"."""
     await _traffic(memory_telemetry_store, lambda h: 0.0, SloType.AVAILABILITY, start=-96)
     slo = await _slo(SloType.AVAILABILITY)
     await storage.save_slo_budget((await measure_slos(get_tenant_id(), [slo]))[slo.id].budget)
