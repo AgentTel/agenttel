@@ -471,6 +471,17 @@ describe('Error Budget agent page: the verdict, exactly', () => {
     expect(verdict).not.toHaveTextContent('It lifts by itself')
   })
 
+  it('says a freeze a person started stays, on a healthy budget too', async () => {
+    const calls = setup({ eb: ebInsights({ service_budgets: [budget({ is_frozen: true, zone: 'green', min_budget_remaining: 90, freeze_lifts_by_itself: false })] }) })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    await waitFor(() => expect(verdict).toHaveTextContent('This one stays until someone lifts it.'))
+    expect(verdict).toHaveTextContent('Hold deploys to checkout')
+    expect(verdict).not.toHaveTextContent('Safe to deploy')
+    await userEvent.click(within(verdict).getByRole('button', { name: 'Lift freeze' }))
+    await waitFor(() => expect(calls.unfreeze).toHaveBeenCalledWith('checkout'))
+  })
+
   it('offers Lift freeze for a frozen service with no budget left', async () => {
     const calls = setup({
       slos: [],
@@ -486,7 +497,7 @@ describe('Error Budget agent page: the verdict, exactly', () => {
     expect(rows).toHaveTextContent('by alice. This one stays until someone lifts it.')
     expect(screen.queryByText('No freezes recorded.')).not.toBeInTheDocument()
     expect(screen.getByText(/^It lifts by itself once the budget is back above/)).toHaveTextContent(
-      "It lifts by itself once the budget is back above 15%, unless one of the service's SLOs was removed. You can lift it sooner.",
+      "It lifts by itself once the budget is back above 15%, unless a person started it or one of the service's SLOs was removed. You can lift it sooner.",
     )
     await userEvent.click(within(rows).getByRole('button', { name: 'Lift freeze' }))
     await waitFor(() => expect(calls.unfreeze).toHaveBeenCalledWith('payments'))
