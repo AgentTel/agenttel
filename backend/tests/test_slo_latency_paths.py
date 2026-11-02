@@ -24,15 +24,23 @@ from agenttel_server.api.slos import _measure_and_save
 from agenttel_server.data.storage import storage
 from agenttel_server.models.service import Service
 from agenttel_server.models.slo import CorrectionWindow, SloDefinition, SloType
-from agenttel_server.models.telemetry_store import SliBucket, SliSeries
+from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSeries
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.report import build_report
 from agenttel_server.platform.service_summary import status_history
+from agenttel_server.platform.slo import reads
 from agenttel_server.platform.slo.charts import budget_history, chart_series
 from agenttel_server.platform.slo.measure import measure_slos, window_budget
-from agenttel_server.platform.slo.reads import budget_series, burn_series, read_slos, sli_points
+from agenttel_server.platform.slo.reads import (
+    baseline_histories,
+    budget_series,
+    burn_series,
+    read_slos,
+    sli_points,
+)
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, floor_to
-from agenttel_server.platform.time_range import TimeRange
+from agenttel_server.platform.time_range import TimeRange, parse_time_range
 from tests.sli_traffic import OPERATION, SERVICE, write_history, write_traffic
 
 THRESHOLD = 300.0
@@ -276,12 +284,12 @@ class _HeavyStore:
     def __getattr__(self, name: str):
         return getattr(self.inner, name)
 
-    async def sli_series(self, tenant_id, keys, start, end, step, *, with_p50=False, with_latency=False):
-        if not with_latency:
-            return await self.inner.sli_series(tenant_id, keys, start, end, step, with_p50=with_p50)
-        gc.collect()
-        self.held = [ref for ref in self.held if ref() is not None]
-        self.most_held = max(self.most_held, len(self.held) + len(keys))
+    async def sli_series(self, tenant_id, keys, start, end, step, *, with_p50=False, with_latency=False, with_p99=True):
+        wants_histograms = with_p50 or with_latency or with_p99
+        if wants_histograms:
+            gc.collect()
+            self.held = [ref for ref in self.held if ref() is not None]
+            self.most_held = max(self.most_held, len(self.held) + len(keys))
         count = int((end - start) / step)
         first = floor_to(start, step)
         found = {}
@@ -289,12 +297,13 @@ class _HeavyStore:
             buckets = [
                 SliBucket(
                     start=first + i * step, total=1000.0, errors=0.0, latency_p99_ms=100.0,
-                    latency={index: 25.0 for index in range(200, 200 + self.buckets)},
+                    latency={index: 25.0 for index in range(200, 200 + self.buckets)} if wants_histograms else None,
                 )
                 for i in range(count)
             ]
             found[key] = SliSeries(key=key, step=step, resolution=step, buckets=buckets)
-            self.held.append(weakref.ref(found[key]))
+            if wants_histograms:
+                self.held.append(weakref.ref(found[key]))
         return found
 
 
@@ -325,3 +334,64 @@ async def test_a_long_read_holds_one_keys_histograms_at_a_time(memory_telemetry_
     assert all(points[slo.id] and burns[slo.id] for slo in slos)
     # One key's 2,184 hourly histograms of 40 buckets, and running counts: all 31 at once are over 200 MB.
     assert peak < 80 * 1024 * 1024, f"peak {peak / 1024 / 1024:.0f} MB"
+
+
+async def test_availability_slos_read_no_histograms_at_all_over_a_long_range(memory_telemetry_store):
+    """31 of them on 90-day windows hit 1 GiB on every Error Budget cycle, for histograms nothing read."""
+    await _service()
+    slos = [
+        SloDefinition(
+            id=str(uuid.uuid4()), name=f"s{i}", service_name=SERVICE, operation_name=f"GET /{i}",
+            slo_type=SloType.AVAILABILITY, target=0.999, window_days=90,
+        )
+        for i in range(31)
+    ]
+    heavy = _HeavyStore(memory_telemetry_store)
+    telemetry_store.set_backend(heavy)
+    try:
+        now = _now()
+        await budget_series(get_tenant_id(), slos, now)
+        await burn_series(get_tenant_id(), slos, now - timedelta(hours=24), now, HOUR)
+    finally:
+        telemetry_store.set_backend(memory_telemetry_store)
+    assert heavy.most_held == 0
+
+
+@pytest.mark.parametrize("slo_type", [SloType.AVAILABILITY, SloType.LATENCY])
+async def test_a_90_day_report_on_31_slos_stays_small(memory_telemetry_store, slo_type):
+    """One 90-day Report took a 1 GiB backend to its limit, and three at once restarted it: the
+    read that finds the last hour with requests held every key's hourly histograms."""
+    await _service()
+    for i in range(31):
+        await storage.save_slo(SloDefinition(
+            id=str(uuid.uuid4()), name=f"s{i}", service_name=SERVICE, operation_name=f"GET /{i}", slo_type=slo_type,
+            target=0.999 if slo_type == SloType.AVAILABILITY else 300.0, window_days=90,
+            created_at=_now() - timedelta(days=100),
+        ))
+    heavy = _HeavyStore(memory_telemetry_store, buckets_per_histogram=60)
+    telemetry_store.set_backend(heavy)
+    try:
+        now = floor_to(_now(), HOUR)
+        tracemalloc.start()
+        report = await build_report(parse_time_range((now - timedelta(days=90)).isoformat(), now.isoformat(), None, now=now))
+        _, peak = tracemalloc.get_traced_memory()
+        tracemalloc.stop()
+    finally:
+        telemetry_store.set_backend(memory_telemetry_store)
+
+    assert len(report.slos) == 31
+    # With R2 holding its histograms this is over 400 MB: 31 x 2,160 x 60 buckets.
+    assert peak < 200 * 1024 * 1024, f"peak {peak / 1024 / 1024:.0f} MB"
+
+
+async def test_baselines_read_a_key_at_a_time(memory_telemetry_store, monkeypatch):
+    monkeypatch.setattr(reads, "_baseline_cache", {})
+    keys = [OperationKey(SERVICE, f"GET /{i}") for i in range(31)]
+    heavy = _HeavyStore(memory_telemetry_store)
+    telemetry_store.set_backend(heavy)
+    try:
+        histories = await baseline_histories(get_tenant_id(), keys, _now())
+    finally:
+        telemetry_store.set_backend(memory_telemetry_store)
+    assert heavy.most_held == 1
+    assert all(histories[key] for key in keys)

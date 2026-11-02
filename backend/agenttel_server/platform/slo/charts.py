@@ -36,6 +36,7 @@ from agenttel_server.models.telemetry_store import SliBucket
 from agenttel_server.platform.slo.definition import sli_counts
 from agenttel_server.platform.slo.measure import window_budget
 from agenttel_server.platform.slo.reads import (
+    CURRENT,
     RunningCounts,
     bucket_burn,
     correction_parts,
@@ -84,7 +85,7 @@ def _series_bucket(slo: SloDefinition, bucket: SliBucket) -> SloSeriesBucket:
         bad=counts.bad,
         sli=round(1.0 - ratio, 6) if ratio is not None else None,
         burn_rate=round(burn, 4) if burn is not None else None,
-        p99_ms=round(bucket.latency_p99_ms, 2) if bucket.latency_p99_ms is not None else None,
+        p99_ms=round(bucket.latency_p99_ms, 2) if bucket.latency_p99_ms is not None and not slo.unmeasurable_reason else None,
     )
 
 
@@ -126,7 +127,7 @@ async def budget_history(tenant_id: str, slo: SloDefinition, now: datetime) -> S
     window = timedelta(days=slo.window_days)
     step = chart_step(window)
     read_from = now - window - window
-    series = (await slo_series(tenant_id, [slo], read_from, now, step)).get(slo.id)
+    series = (await slo_series(tenant_id, [slo], read_from, now, step, with_p99=False)).get(slo.id)
     corrections = await storage.list_correction_windows(slo.id, ending_after=read_from)
     if series:
         step = series.step
@@ -138,7 +139,7 @@ async def budget_history(tenant_id: str, slo: SloDefinition, now: datetime) -> S
 
     # As of now: the very reads and rule GET /budget's figure comes from, including its
     # coverage. The figure stands over what the store holds, and says from when.
-    reading = (await read_slos(tenant_id, [slo], now, set(), corrections=corrections))[slo.id]
+    reading = (await read_slos(tenant_id, [slo], now, {CURRENT}, corrections=corrections))[slo.id]
     budget = window_budget(slo, reading)
     points.append(BudgetHistoryPoint(
         at=now,

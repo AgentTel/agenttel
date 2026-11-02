@@ -30,6 +30,7 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.deployment import DeployFreeze
 from agenttel_server.models.slo import RemovedSlo, SloBudget, SloDefinition
 from agenttel_server.platform.slo.reads import budget_series, burn_series
+from agenttel_server.platform.slo.windows import hours_until_exhausted
 from agenttel_server.platform.telemetry_store.series import HOUR, floor_to, to_utc
 
 
@@ -104,7 +105,7 @@ def _soonest(
         burn = float((budget.firing_alert or {}).get("long_burn_rate") or 0.0)  # type: ignore[arg-type]
         if budget.budget_remaining > 0 and burn <= 1.0:
             continue  # no burn row firing over 1: it isn't running out
-        hours = 0.0 if budget.budget_remaining <= 0 else budget.budget_remaining * slo.window_days * 24 / burn
+        hours = hours_until_exhausted(budget.budget_remaining, burn, slo.window_days)
         if soonest is None or hours < soonest[0]:
             soonest = (hours, slo, budget, burn)
     if soonest is None:
@@ -168,17 +169,18 @@ async def held_freezes() -> set[str]:
 async def active_freezes() -> list[dict[str, object]]:
     """Every active freeze, as the freeze status and the insights serve it, whether or not its
     service has a budget. ``lifts_by_itself`` False: only a person lifts it, because it's held
-    (held_freezes) or its service has no SLOs left to recover."""
+    (held_freezes) or its service has no budget that can recover."""
     freezes = await storage.list_active_deploy_freezes()
     if not freezes:
         return []
     held = _held(freezes, await storage.list_removed_slos())
-    with_slos = {slo.service_name for slo in await storage.list_slos()}
+    # What lifts one is a budget recovering, so it takes a budget that can set a zone.
+    with_budget = set(summarize(await storage.list_slos(), await storage.get_all_slo_budgets()))
     return [
         {
             "service": f.service_name, "reason": f.reason,
             "started_at": f.started_at.isoformat(), "started_by": f.started_by,
-            "lifts_by_itself": f.service_name not in held and f.service_name in with_slos,
+            "lifts_by_itself": f.service_name not in held and f.service_name in with_budget,
         }
         for f in freezes
     ]

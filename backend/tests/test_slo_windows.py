@@ -91,14 +91,17 @@ def test_the_benchmark_table_converts_and_lists_every_window():
 
 def test_hours_until_exhausted():
     # Half the budget left, burning at 2× over a 30-day window: 7.5 days.
-    assert hours_until_exhausted(0.5, 2.0, 30) == pytest.approx(180.0)
+    # Half left: the window's rate leaving is 0.5, so a burn of 2 drains at 1.5, not 2.
+    assert hours_until_exhausted(0.5, 2.0, 30) == pytest.approx(240.0)
+    # Near 1 the roll-off is most of it: 6.4% left at 1.03 is about 490 hours, not 45.
+    assert hours_until_exhausted(0.0644, 1.0337, 30) == pytest.approx(0.0644 * 720 / (1.0337 - 0.9356))
     assert hours_until_exhausted(0.5, 0.0, 30) is None
     assert hours_until_exhausted(0.0, 0.0, 30) == 0.0  # spent, at any burn
     assert hours_until_exhausted(0.0, None, 30) == 0.0
     # A rolling window settles at 1 − burn: a steady burn of 1 or under never gets there.
     assert hours_until_exhausted(0.5, 1.0, 30) is None
     assert hours_until_exhausted(0.429, 0.57, 30) is None
-    assert hours_until_exhausted(0.5, 1.01, 30) == pytest.approx(356.4, abs=0.1)
+    assert hours_until_exhausted(0.5, 1.01, 30) == pytest.approx(0.5 * 720 / 0.51, abs=0.1)
     assert hours_until_exhausted(None, 2.0, 30) is None
 
 

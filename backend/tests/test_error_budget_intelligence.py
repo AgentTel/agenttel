@@ -65,9 +65,9 @@ class TestForecastExhaustion:
             assert "doesn't run out" in result["summary"]
 
     def test_just_over_1x_runs_out(self):
-        # consumed_per_day = 2.0/30, days = 0.5 / (2/30) = 7.5
+        # 0.5 of the budget drains at 2 less the 0.5 rolling off: 0.5 x 30 / 1.5 = 10 days
         result = forecast_exhaustion(0.5, 2.0, 30)
-        assert result["days_until_exhaustion"] == pytest.approx(7.5, rel=0.01)
+        assert result["days_until_exhaustion"] == pytest.approx(10.0, rel=0.01)
         assert result["is_critical"] is False
 
     def test_a_spent_budget_at_a_low_burn_is_spent(self):
@@ -83,9 +83,9 @@ class TestForecastExhaustion:
 
     def test_moderate_burn_rate(self):
         # burn_rate=2.0, budget=30%, window=30
-        # consumed_per_day = 2/30 = 0.0667, days = 0.3/0.0667 = 4.5
+        # 0.3 x 30 / (2 - 0.7) = 6.92 days
         result = forecast_exhaustion(0.3, 2.0, 30)
-        assert result["days_until_exhaustion"] == pytest.approx(4.5, rel=0.01)
+        assert result["days_until_exhaustion"] == pytest.approx(6.92, rel=0.01)
         assert result["is_critical"] is False
         assert "days" in result["summary"]
 

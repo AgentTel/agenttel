@@ -7,6 +7,8 @@ import math
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
 
+from agenttel_server.platform.slo.windows import format_burn, hours_until_exhausted
+
 
 def forecast_exhaustion(
     budget_remaining: float,
@@ -18,10 +20,9 @@ def forecast_exhaustion(
 ) -> dict[str, object]:
     """Simple linear forecast of when an error budget will be fully exhausted.
 
-    The model assumes the current ``burn_rate`` stays constant.  A burn rate
-    of 2.0 means it will be consumed in half the remaining window.  At 1.0 or
-    under it never runs out: the window rolls, so a steady burn settles at
-    1 − burn left.
+    The model assumes the current ``burn_rate`` stays constant, with bad requests leaving the
+    window at its average rate (windows.hours_until_exhausted). At 1.0 or under it never runs
+    out: the window rolls, so a steady burn settles at 1 − burn left.
 
     A spent budget reads the same at any burn. ``sustained`` False says no burn row is
     firing, so nothing has held long enough, on enough bad requests, to project: an hour
@@ -48,15 +49,15 @@ def forecast_exhaustion(
             "hours_until_exhaustion": 0.0,
             "exhaustion_date": datetime.now(timezone.utc).isoformat(),
             "is_critical": True,
-            "summary": f"{named}Budget is already exhausted",
+            "summary": f"{named}Budget is already spent",
         }
-    if not sustained:
+    if not sustained and burn_rate is not None and burn_rate > 1.0:
         return {
             "days_until_exhaustion": float("inf"),
             "hours_until_exhaustion": float("inf"),
             "exhaustion_date": None,
             "is_critical": False,
-            "summary": f"{named}No burn alert is firing, so it isn't running out at this rate",
+            "summary": f"{named}Burning at {format_burn(burn_rate)}, but no alert is firing, so no run-out is forecast",
         }
     if burn_rate is None:
         return {
@@ -76,12 +77,11 @@ def forecast_exhaustion(
             "summary": f"{named}At this rate the budget doesn't run out",
         }
 
-    # At burn_rate == 1.0, the full budget (1.0) would be consumed in
-    # exactly window_days.  The amount consumed per day is
-    # burn_rate / window_days, so the remaining budget lasts:
-    consumed_per_day = burn_rate / window_days if window_days > 0 else burn_rate
-    days_left = budget_remaining / consumed_per_day if consumed_per_day > 0 else float("inf")
-    hours_left = days_left * 24.0
+    # What rolls off the window counts (windows.hours_until_exhausted): budget drains at the burn
+    # less the rate leaving, so near a burn of 1 it takes far longer than the burn alone says.
+    hours_left = hours_until_exhausted(budget_remaining, burn_rate, window_days)
+    hours_left = float("inf") if hours_left is None else hours_left
+    days_left = hours_left / 24.0
 
     now = datetime.now(timezone.utc)
     if math.isinf(days_left):

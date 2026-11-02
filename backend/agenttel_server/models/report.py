@@ -20,6 +20,7 @@ DayStatus = Literal["healthy", "at_risk", "breached", "no_data"]
 NoteCode = Literal[
     "alert_firing",  # still warming up, and a burn alert is firing now; at = None
     "first_span_after_range",  # the service's first span is after `to`; at = first_seen
+    "needs_operation",  # a latency SLO on a whole service can't be measured; at = None
     "no_requests_since",  # no requests in the range; at = the last request before `from`, or None
     "target_changed",  # at = the first edit; previous_target = the target at `from`
     "window_changed",  # only the window changed; at, previous_window_days
@@ -79,6 +80,7 @@ class ReportSlo(BaseModel):
     bad: float | None  # what counted against it, correction windows removed
     sli: float | None  # 1 - bad/requests, 6 decimals: availability, or the share under the threshold
     p99_ms: float | None  # latency only: over the range, from the merged histogram
+    unmeasurable_reason: str | None = None  # needs_operation: a latency SLO saved on a whole service
     budget_used_in_range: float | None  # share of the window budget at `to`
     budget_left_now: float | None  # the saved budget over the SLO's window
     sli_now: float | None  # the saved budget's share of good requests over the SLO's window: as of now, not the range

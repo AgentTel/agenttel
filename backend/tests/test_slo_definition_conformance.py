@@ -209,7 +209,7 @@ def test_it_runs_out_only_over_a_burn_of_one_for_every_kind(kind):
     firing = _reading(kind, 100_000.0, 500.0)
     fast = sli_counts(kind.slo, kind.bucket(1000.0, 200.0))
     firing.by_window = {**firing.by_window, timedelta(hours=1): fast, timedelta(minutes=5): fast}
-    assert hours(0, 0, firing) == pytest.approx(0.5 * 720 / 20.0, abs=0.1)
+    assert hours(0, 0, firing) == pytest.approx(0.5 * 720 / 19.5, abs=0.1)
 
 
 @pytest.mark.parametrize(("objective", "rows"), [

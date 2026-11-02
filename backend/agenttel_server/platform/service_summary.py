@@ -321,7 +321,7 @@ async def status_history(service: Service, time_range: TimeRange, slices: int) -
     step = (end - start) / slices
     slos = await storage.list_slos(service.name)
     if slos:
-        series = await slo_series(get_tenant_id(), slos, start, end, step)
+        series = await slo_series(get_tenant_id(), slos, start, end, step, with_p99=False)
     else:
         series = {}
     any_series = next(iter(series.values()), None)

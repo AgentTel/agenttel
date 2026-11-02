@@ -100,9 +100,18 @@ def burn_or_none(value: object) -> float | None:
     return None if value is None else float(value)  # type: ignore[arg-type]
 
 
-def burn_words(rate: float | None, digits: int = 1) -> str:
+def format_burn(rate: float) -> str:
+    """A burn rate for a sentence, close to the screens' figure, with the digits that matter near 1:
+    1.03×, 8.3×, 14×."""
+    digits = 2 if rate < 2 else 1 if rate < 9.95 else 0
+    return f"{rate:.{digits}f}×"
+
+
+def burn_words(rate: float | None, digits: int | None = None) -> str:
     """A burn rate for a sentence: a quiet hour is said in words, never "0.0x" or "Nonex"."""
-    return "no requests in the last hour" if rate is None else f"{rate:.{digits}f}x"
+    if rate is None:
+        return "no requests in the last hour"
+    return format_burn(rate) if digits is None else f"{rate:.{digits}f}×"
 
 
 def budget_remaining(slo_window: SliCounts, objective: float) -> float | None:
@@ -261,12 +270,16 @@ def burn_alerts(
 def hours_until_exhausted(remaining: float | None, burn: float | None, window_days: int) -> float | None:
     """Hours until the budget is gone at this burn rate: 0 once it's spent, at any burn, and None
     if it never would be. A window rolls, so a steady burn of 1 or under settles at 1 − burn left
-    and never reaches zero."""
+    and never reaches zero.
+
+    Bad requests leave the window as new ones come in, so the budget drains at the difference. What
+    leaves is taken at the window's own average rate, 1 − remaining in burn terms: exact on steady
+    traffic, and an estimate when an old burst is about to roll off. So 6.4% left at a burn of 1.03
+    is about 490 hours, not the 45 that ignoring the roll-off says."""
     if remaining is None:
         return None
     if remaining <= 0:
         return 0.0
     if burn is None or burn <= 1.0:
         return None
-    # At burn rate b the whole budget lasts window/b; the remaining part lasts remaining × window/b.
-    return remaining * window_days * 24 / burn
+    return remaining * window_days * 24 / (burn - (1.0 - remaining))
