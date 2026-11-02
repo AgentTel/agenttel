@@ -381,7 +381,7 @@ def test_nothing_reads_the_slos_table_past_the_repository():
 async def test_the_heuristics_dont_propose_it_again(client, caplog):
     service = await _service_with_traffic("POST /pay")
     slo = await _slo(service)
-    assert await _proposed(service) == set()  # covered while it's there
+    assert await _proposed(service) == {("POST /pay", "latency")}  # availability is covered while it's there
     await _remove(client, slo)
 
     with caplog.at_level(logging.INFO, logger="agenttel_server.agents.slo.agent"):

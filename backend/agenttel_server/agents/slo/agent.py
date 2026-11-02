@@ -150,6 +150,14 @@ def _optional_float(value: object) -> float | None:
         return None
 
 
+# What an operation gets proposed: each by itself, as whatever the other has come to.
+PROPOSED_TYPES = (SloType.AVAILABILITY, SloType.LATENCY)
+
+
+def _skip_stamp(service: object, operation: object) -> str:
+    return f"skipped_proposal_{service}_{operation}"
+
+
 def _slo_type(value: object) -> SloType:
     try:
         return SloType(str(value))
@@ -186,7 +194,10 @@ def _skip_entry(proposal: Mapping[str, object]) -> dict[str, object]:
         "service": proposal.get("service", ""),
         "operation": proposal.get("operation", ""),
         "target": proposal.get("target"),
-        "reason": f"{proposal.get('at_cap', '')} An SLO has to be possible to meet under normal circumstances.",
+        "reason": (
+            f"{str(proposal.get('at_cap', '')).removesuffix('.')} over {proposal.get('at_cap_span', '')}. "
+            "It'll be looked at again as those requests leave the 14 days."
+        ),
     }
 
 
@@ -293,6 +304,7 @@ def with_threshold_floor(
         **({"headroom_pct": headroom_pct(SloType.LATENCY, baseline, kept)} if baseline > 0 else {}),
         "target": kept,
         "at_cap": what,
+        "at_cap_span": span,
         "reasoning": f"{opening} {moved}{what} {tail}",
     }
 
@@ -516,12 +528,13 @@ class SloAgent(BaseAgent):
             }
 
         existing_slos = await storage.list_slos()
-        covered = {(s.service_name, s.operation_name) for s in existing_slos}
+        # Each by operation and type: only the type that's missing is proposed.
+        covered = {(s.service_name, s.operation_name, s.slo_type.value) for s in existing_slos}
 
-        # Also exclude operations that already have pending proposals (the daily
+        # Also exclude types that already have pending proposals (the daily
         # re-check in decide() keeps those up to date).
         pending_proposals = await storage.list_slo_proposals("pending")
-        proposed = {(p.service_name, p.operation_name) for p in pending_proposals}
+        proposed = {(p.service_name, p.operation_name, p.slo_type.value) for p in pending_proposals}
         # And SLOs a person turned down: "Never" for good, "Not now" until the snooze
         # ends (#57). A snooze that has ended isn't proposed afresh either: the
         # re-check brings that proposal back.
@@ -535,13 +548,13 @@ class SloAgent(BaseAgent):
         }
         # And SLOs a person removed: a renamed route is a new operation, so it's still proposed.
         removed = {slo.subject for slo in await storage.list_removed_slos()}
+        held = covered | proposed | declined | removed
 
         uncovered = [
             # The LLM sees the flag; cap_provisional enforces it either way.
-            {**entry, "provisional": is_provisional(entry, _entry_hours(entry, now))}
+            {**entry, "provisional": is_provisional(entry, _entry_hours(entry, now)), "missing_types": missing}
             for entry in services_data
-            if (entry["service"], entry["operation"]) not in covered
-            and (entry["service"], entry["operation"]) not in proposed
+            if (missing := [t.value for t in PROPOSED_TYPES if (entry["service"], entry["operation"], t.value) not in held])
             and float(entry.get("throughput_rpm", 0)) >= 1
             and ready_for_proposal(entry)  # enough spans, or a baseline (sample.py)
             # Only where requests come in: not INTERNAL work or calls out (#187)
@@ -551,11 +564,15 @@ class SloAgent(BaseAgent):
 
         proposals: list[dict[str, object]] = []
         skipped: list[dict[str, object]] = []
-        if uncovered:
+        # One already skipped comes back here as its requests leave the 14 days. That can take a while,
+        # so it's the heuristics alone, hourly, rather than an LLM call and a long read every cycle.
+        first_look = [e for e in uncovered if not self.cadence_stamp(_skip_stamp(e["service"], e["operation"]))]
+        again = await self._skipped_due_again([e for e in uncovered if e not in first_look], now)
+        if first_look:
             try:
                 llm = get_provider_for_scope("background")
                 llm_data: dict[str, object] = {
-                    "operations": uncovered,
+                    "operations": first_look,
                     "existing_slos": [
                         {
                             "service": s.service_name,
@@ -587,14 +604,16 @@ class SloAgent(BaseAgent):
                     if validated:
                         proposals = [p.model_dump() for p in validated.proposals]
                     else:
-                        proposals = self._heuristic_proposals(uncovered)
+                        proposals = self._heuristic_proposals(first_look)
             except Exception as e:
                 log_llm_fallback(logger, "LLM analysis failed, falling back to heuristics", e)
-                proposals = self._heuristic_proposals(uncovered)
+                proposals = self._heuristic_proposals(first_look)
+        if first_look or again:
+            proposals = [*proposals, *self._heuristic_proposals(again)]
             proposals = _without_removed(cap_provisional(proposals, provisional), removed)
             entries = {(e["service"], e["operation"]): e for e in uncovered}
             histories_now = self._histories_by_tenant.get(get_tenant_id(), {})
-            proposals = [p for p in proposals if (p.get("service"), p.get("operation"), p.get("type")) not in declined]
+            proposals = [p for p in proposals if (p.get("service"), p.get("operation"), _slo_type(p.get("type")).value) not in held]
             windows = await self._baseline_windows(
                 OperationKey(str(p.get("service", "")), str(p.get("operation", "")) or None)
                 for p in proposals if _slo_type(p.get("type")) == SloType.LATENCY
@@ -730,6 +749,17 @@ class SloAgent(BaseAgent):
             logger.warning("Telemetry store can't answer: latency proposals have no observed share this run")
             return None
 
+    async def _skipped_due_again(self, entries: list[dict[str, object]], now: datetime) -> list[dict[str, object]]:
+        """The skipped operations an hour past their last look, and it's now their look."""
+        due: list[dict[str, object]] = []
+        for entry in entries:
+            key = self.cadence_key(f"skip_looked_{entry['service']}_{entry['operation']}")
+            last = self.memory.get(key)
+            if not last or now - datetime.fromisoformat(str(last)) >= timedelta(hours=1):
+                await self.memory.set(key, now.isoformat())
+                due.append(entry)
+        return due
+
     async def _end_proposal_episodes(self) -> None:
         """Under record-only a would-be proposal is recorded once per episode: the episode
         ends when the agent stops proposing for that operation and type, because it has an
@@ -738,12 +768,9 @@ class SloAgent(BaseAgent):
         prefix = f"{WOULD_HAVE_PREFIX}propose_slo:"
         if not any(self.memory.get(key) is not None for key in self.memory.keys_with_prefix(prefix)):
             return
-        covered = {(s.service_name, s.operation_name) for s in await storage.list_slos()} | {
-            (p.service_name, p.operation_name) for p in await storage.list_slo_proposals("pending")
-        }
-        subjects = {(svc, op, slo_type.value) for svc, op in covered for slo_type in SloType} | {
+        subjects = {(s.service_name, s.operation_name, s.slo_type.value) for s in await storage.list_slos()} | {
             (p.service_name, p.operation_name, p.slo_type.value)
-            for status in ("rejected", "snoozed")
+            for status in ("pending", "rejected", "snoozed")
             for p in await storage.list_slo_proposals(status)
         } | {slo.subject for slo in await storage.list_removed_slos()}
         for svc, op, slo_type in subjects:
@@ -970,7 +997,7 @@ class SloAgent(BaseAgent):
         repeat = timedelta(hours=self._param("recommendation_repeat_hours", 7 * 24))
         now = datetime.now(timezone.utc)
         for entry in skipped if isinstance(skipped, list) else []:
-            stamp = f"skipped_proposal_{entry['service']}_{entry['operation']}"
+            stamp = _skip_stamp(entry["service"], entry["operation"])
             last = self.cadence_stamp(stamp)
             if last and now - datetime.fromisoformat(str(last)) < repeat:
                 continue

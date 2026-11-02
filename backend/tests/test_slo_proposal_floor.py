@@ -363,8 +363,10 @@ async def test_no_new_proposal_that_leaves_nothing_even_at_the_cap_and_it_says_s
     assert [p for p in pending if p.slo_type == SloType.LATENCY] == []
     rows = (await storage.query_audit_entries(AuditQuery(action_types=("skip_slo_proposal",)), limit=5)).entries
     [row] = rows
-    assert row.description.startswith(f"No latency SLO proposed for {OPERATION} on {SERVICE}: 2.0% of requests over the last 3 days take about 800 ms, so 200 ms leaves 0% of the budget.")
-    assert row.description.endswith("An SLO has to be possible to meet under normal circumstances.")
+    assert row.description == (
+        f"No latency SLO proposed for {OPERATION} on {SERVICE}: 2.0% of requests over the last 3 days take about 800 ms, "
+        "so 200 ms leaves 0% of the budget over the last 3 days. It'll be looked at again as those requests leave the 14 days."
+    )
     assert action_label("skip_slo_proposal") == "Skipped proposing an SLO"
 
     # Once a week, not every cycle.
