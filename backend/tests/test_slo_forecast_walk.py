@@ -25,8 +25,10 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentConfig, AgentStatus
 from agenttel_server.models.service import Operation, Service
 from agenttel_server.models.slo import CorrectionWindow, SloBudget, SloDefinition, SloType
+from agenttel_server.models.telemetry_store import SpanRecord
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.measure import measure_slos
+from agenttel_server.platform.slo.reads import recent_volume
 from agenttel_server.platform.slo.windows import Counts, WindowWalk
 from tests.sli_traffic import write_traffic
 
@@ -281,3 +283,89 @@ async def test_the_saved_figure_is_what_the_service_reads():
     )})[SERVICE]
     assert (sb.forecast_hours, sb.forecast_firing) == (12.5, True)
     assert service_forecast(vars(SimpleNamespace(**vars(sb))))["hours_until_exhaustion"] == 12.5
+
+
+def _fine_spans(burn: Burn, volume: Callable[[float], float], *, now: datetime) -> list[SpanRecord]:
+    """The window's traffic, an hour at a time, and 5 minutes at a time close to now."""
+    spans = []
+    h = -float(HOURS)
+    while h < 0:
+        step = 1.0 if h < -24 else 1 / 12
+        mid = h + step / 2
+        total = volume(mid) * step
+        bad = min(1.0, burn(mid) * ALLOWED) * total
+        at = now + timedelta(hours=mid)
+        for weight, failed in ((total - bad, False), (bad, True)):
+            if weight > 0:
+                spans.append(SpanRecord(
+                    trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], parent_span_id="", service_name=SERVICE,
+                    operation_name=OPERATION, start_time=at - timedelta(milliseconds=50), end_time=at, duration_ms=50.0,
+                    status_code=2 if failed else 1, is_error=failed, sample_weight=weight, attributes={}, resource_attributes={},
+                ))
+        h += step
+    return spans
+
+
+async def _forecast(store, burn: Burn, volume: Callable[[float], float], corrected: tuple[float, float] | None = None) -> SloBudget:
+    now = datetime.now(timezone.utc)
+    await store.write_spans(get_tenant_id(), _fine_spans(burn, volume, now=now))
+    slo = await _slo(SloType.AVAILABILITY)
+    if corrected:
+        await storage.create_correction_window(CorrectionWindow(
+            id=str(uuid.uuid4()), slo_id=slo.id, start=now + timedelta(hours=corrected[0]), end=now + timedelta(hours=corrected[1]),
+            reason="planned", created_by="test",
+        ))
+    return (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
+
+
+def _nights(ratio: float, peak: float, trough_from: float) -> Callable[[float], float]:
+    return lambda h: peak / ratio if ((h - trough_from) % 24) < 8 else peak
+
+
+_OUTAGE: Burn = lambda h: 20.0 if h >= -1.5 else 0.3  # noqa: E731
+
+
+async def test_a_correction_in_the_row_doesnt_read_as_a_lull(memory_telemetry_store):
+    """Burn 8 for 8 h, 6 h of it corrected up to 35 minutes ago. Read 193 h, "8.0 days". Really spent at 26 h."""
+    budget = await _forecast(memory_telemetry_store, lambda h: 8.0 if h >= -8 else 0.7, _steady, corrected=(-6.0, -35 / 60))
+
+    assert budget.firing_alert
+    assert budget.exhaustion_hours == pytest.approx(26, abs=3)
+
+
+@pytest.mark.parametrize(("trough_from", "real"), [(-2.0, 30), (-6.0, 26)])
+async def test_a_short_row_at_a_daily_trough_doesnt_project_the_trough(trough_from, real, memory_telemetry_store):
+    """Traffic a tenth of its peak overnight, on a 1 h row. Read 148 h, "6.2 days"."""
+    budget = await _forecast(memory_telemetry_store, _OUTAGE, _nights(10, 20_000.0, trough_from))
+
+    assert budget.firing_alert["long_window_hours"] == 1.0
+    assert budget.exhaustion_hours == pytest.approx(real, abs=8)
+
+
+async def test_a_surge_keeps_its_own_rows_volume(memory_telemetry_store):
+    """The 72 h mean alone is 2.7x too long here: 15.7 h on a budget really gone in about 5.8."""
+    budget = await _forecast(memory_telemetry_store, lambda h: 20.0 if h >= -3 else 0.3, lambda h: 6000.0 if h >= -3 else 2000.0)
+
+    assert budget.firing_alert
+    assert budget.exhaustion_hours == pytest.approx(5.8, abs=0.8)
+
+
+async def test_a_lasting_drop_reads_too_soon_on_purpose(memory_telemetry_store):
+    """A tenth of the traffic from 2 h ago, and it stays there: really 192 h. It reads the 3-day mean until
+    the drop has lasted 3 days, the safe direction, since nothing yet says the traffic won't come back."""
+    budget = await _forecast(memory_telemetry_store, _OUTAGE, lambda h: 1200.0 if h >= -2 else 12_000.0)
+
+    assert budget.firing_alert
+    assert budget.exhaustion_hours == pytest.approx(26, abs=4)
+
+
+async def test_steady_traffic_reads_the_same_either_way(memory_telemetry_store):
+    budget = await _forecast(memory_telemetry_store, _OUTAGE, _steady)
+
+    assert budget.exhaustion_hours == pytest.approx(24.5, abs=1.5)
+
+
+def test_the_volume_is_the_last_3_days_hours_with_requests():
+    assert recent_volume([Counts(9_999.0, 0.0)] + [Counts(100.0, 0.0)] * 72) == 100.0
+    assert recent_volume([Counts(0.0, 0.0)] * 71 + [Counts(100.0, 0.0)]) == 100.0  # a young key, or corrected hours
+    assert recent_volume([]) == 0.0

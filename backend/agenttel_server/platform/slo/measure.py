@@ -41,7 +41,7 @@ from datetime import datetime, timedelta, timezone
 
 from agenttel_server.models.slo import BurnWindow, SloBudget, SloDefinition
 from agenttel_server.platform.benchmarks import BURN_RATE_ALERT_WINDOWS
-from agenttel_server.platform.slo.reads import SloReading, hourly_counts, read_slos
+from agenttel_server.platform.slo.reads import SloReading, hourly_counts, read_slos, recent_volume
 from agenttel_server.platform.slo.status import slo_status
 from agenttel_server.platform.slo.windows import (
     MIN_LONG_BAD,
@@ -252,8 +252,11 @@ async def _with_forecasts(
             del statuses[slo.id]
             continue
         walk = WindowWalk(readings[slo.id].slo_window, hours[slo.id], slo.objective)
+        # Whichever is more: a short row in a daily trough, or just after a correction, is short of
+        # traffic that will come back. A surge's own row isn't. A lasting drop reads too soon, for 3 days.
+        usual = recent_volume(hours[slo.id])
         for alert in status.alerts:
-            left = walk.hours_left(float(alert["long_burn_rate"]), _row_volume(alert, readings[slo.id], now))
+            left = walk.hours_left(float(alert["long_burn_rate"]), max(_row_volume(alert, readings[slo.id], now), usual))
             # It isn't spent yet, so it never rounds to the 0 that says it is.
             alert["projected_exhaustion_hours"] = max(round(left, 1), 0.1) if left is not None else None
         status.budget = status.budget.model_copy(update={

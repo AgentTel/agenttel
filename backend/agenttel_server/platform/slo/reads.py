@@ -310,8 +310,14 @@ async def hourly_counts(
     return result
 
 
-# The requests an hour a rate being supposed arrives at: the longest alert row's span.
-SUPPOSED_VOLUME_HOURS = 72
+# The span the key's own volume is read over: the longest alert row's, in whole days.
+RECENT_VOLUME_HOURS = 72
+
+
+def recent_volume(hours: Sequence[Counts]) -> float:
+    """Requests an hour over the last 3 days' hours with requests, from a key's window by the hour."""
+    recent = [c.total for c in hours[-RECENT_VOLUME_HOURS:] if c.total > 0]
+    return sum(recent) / len(recent) if recent else 0.0
 
 
 async def supposing(tenant_id: str, slo: SloDefinition, now: datetime) -> Callable[[float], float | None]:
@@ -320,8 +326,7 @@ async def supposing(tenant_id: str, slo: SloDefinition, now: datetime) -> Callab
     walk = WindowWalk(
         Counts(sum(c.total for c in leaving), sum(c.bad for c in leaving)), leaving, slo.objective,
     )
-    recent = [c.total for c in leaving[-SUPPOSED_VOLUME_HOURS:] if c.total > 0]
-    volume = sum(recent) / len(recent) if recent else 0.0
+    volume = recent_volume(leaving)
     return lambda burn: walk.hours_left(burn, volume)
 
 
