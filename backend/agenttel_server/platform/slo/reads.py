@@ -19,6 +19,8 @@ SLOs in it need them (``needs_latency``).
                                                     (both have correction windows removed)
     sli_points(tenant, slo, start, end, step, now) ──▶ an SLO's status history, per step,
                                                        and the range the store counted
+    hourly_counts(tenant, slos, now)            ──▶ each SLO's window by the hour: what a
+                                                    forecast walks forward (windows.WindowWalk)
     baseline_histories(tenant, keys, now)       ──▶ 14 days of hourly readings
     baseline_windows(tenant, keys, now)         ──▶ one bucket per key over those 14 days, with
                                                     its histogram: what a proposal's share reads
@@ -28,7 +30,7 @@ from __future__ import annotations
 
 import logging
 from bisect import bisect_left
-from collections.abc import AsyncIterator, Iterable, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from itertools import accumulate
@@ -38,6 +40,7 @@ from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliS
 from agenttel_server.platform.slo.definition import needs_latency, sli_counts
 from agenttel_server.platform.slo.windows import (
     Counts,
+    WindowWalk,
     budget_remaining,
     burn_rate,
     without,
@@ -105,7 +108,7 @@ async def _each_series(
         yield slo, series.get(slo_key(slo))
     for slo in slos:
         if needs_latency([slo]):
-            found = (await _series(tenant_id, [slo_key(slo)], start, end, step, with_latency=True)).get(slo_key(slo))
+            found = (await _series(tenant_id, [slo_key(slo)], start, end, step, with_latency=True, with_p99=False)).get(slo_key(slo))
             yield slo, found
             del found
 
@@ -275,6 +278,43 @@ async def budget_series(
                 })
             del found, running  # before the next read: this key's histograms go first
     return result
+
+
+async def hourly_counts(
+    tenant_id: str, slos: Sequence[SloDefinition], now: datetime,
+) -> dict[str, list[Counts]]:
+    """Each SLO's own window by the hour, oldest first, with the budget's counts: ``sli_counts``,
+    correction windows removed. No percentile is read, and what a latency SLO needs a histogram for
+    is read a key at a time. Every hour is there, so an hour without requests holds nothing."""
+    hour = timedelta(hours=1)
+    by_window: dict[int, list[SloDefinition]] = {}
+    for slo in slos:
+        if slo_window(slo) is not None:
+            by_window.setdefault(slo.window_days, []).append(slo)
+    result: dict[str, list[Counts]] = {}
+    for window_days, group in by_window.items():
+        start = floor_to(now - timedelta(days=window_days), hour)
+        excluded = await _parts_by_slo(tenant_id, group, start, now)
+        async for slo, found in _each_series(tenant_id, group, start, now, hour):
+            parts = excluded.get(slo.id, [])
+            result[slo.id] = [_corrected_counts(slo, b, hour, parts) for b in found.buckets] if found else []
+            del found  # before the next read: this key's histograms go first
+    return result
+
+
+# The requests an hour a rate being supposed arrives at: the longest alert row's span.
+SUPPOSED_VOLUME_HOURS = 72
+
+
+async def supposing(tenant_id: str, slo: SloDefinition, now: datetime) -> Callable[[float], float | None]:
+    """Hours left at any burn being supposed, from what's in the SLO's window and its recent volume."""
+    leaving = (await hourly_counts(tenant_id, [slo], now)).get(slo.id, [])
+    walk = WindowWalk(
+        Counts(sum(c.total for c in leaving), sum(c.bad for c in leaving)), leaving, slo.objective,
+    )
+    recent = [c.total for c in leaving[-SUPPOSED_VOLUME_HOURS:] if c.total > 0]
+    volume = sum(recent) / len(recent) if recent else 0.0
+    return lambda burn: walk.hours_left(burn, volume)
 
 
 def _corrected_counts(

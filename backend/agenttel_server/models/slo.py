@@ -280,7 +280,7 @@ class SloBudget(BaseModel):
     burn_windows: list[BurnWindow] | None = None
     # The share of good requests over the measured window: availability, or the share under the
     # threshold. None, never 0, when there's nothing to measure. Hours until the budget runs out:
-    # 0 once spent, then only while a burn row is firing, at that row's rate (measure.runs_out_in).
+    # 0 once spent, then only while a burn row is firing, at that row's rate (measure._with_forecasts).
     sli: float | None = None
     # The window's requests and bad requests, and how many bad ones the objective allows: the
     # budget as counts. Correction windows removed. None until measured.

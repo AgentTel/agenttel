@@ -14,6 +14,9 @@
                           enough bad requests, warming up or not; the fastest row can
                           fire on a real outage after 15 minutes (windows.may_fire_early);
                           the rows, firing_alert and the SLO agent's alerts all agree
+        _with_forecasts ▶ budget.exhaustion_hours: 0 once spent, and only while a row fires,
+                          by walking the SLO's hourly counts forward at that row's burn and
+                          volume (windows.WindowWalk). One read, batched, for firing SLOs only
         slo_status ─────▶ budget.status + status_reason + firing_alert: one word
                           for every screen (status.py); the saved row keeps
                           status_since while the status holds
@@ -38,10 +41,12 @@ from datetime import datetime, timedelta, timezone
 
 from agenttel_server.models.slo import BurnWindow, SloBudget, SloDefinition
 from agenttel_server.platform.benchmarks import BURN_RATE_ALERT_WINDOWS
-from agenttel_server.platform.slo.reads import SloReading, read_slos
+from agenttel_server.platform.slo.reads import SloReading, hourly_counts, read_slos
 from agenttel_server.platform.slo.status import slo_status
 from agenttel_server.platform.slo.windows import (
     MIN_LONG_BAD,
+    Counts,
+    WindowWalk,
     alert_windows,
     allowed_bad,
     bad_ratio,
@@ -51,7 +56,6 @@ from agenttel_server.platform.slo.windows import (
     burn_rate,
     burn_rows,
     can_fire,
-    hours_until_exhausted,
     may_fire_early,
     needed_windows,
     shown_burn,
@@ -158,8 +162,7 @@ def window_alerts(
         return []
     fired = burn_alerts(reading.by_window, slo.objective, ALERT_WINDOWS, covered, early)
     for alert in fired:
-        hours = hours_until_exhausted(budget.budget_remaining, float(alert["long_burn_rate"]), slo.window_days)
-        alert["projected_exhaustion_hours"] = round(hours, 1) if hours is not None else None
+        alert["projected_exhaustion_hours"] = 0.0 if budget.budget_remaining <= 0 else None  # _with_forecasts
     return fired
 
 
@@ -230,7 +233,60 @@ async def measure_slos(
             statuses[slo.id] = _measured(slo, reading, first_seen.get(slo.service_name), store_start, now)
         except Exception:
             logger.warning("SLO %s could not be measured: its last budget stays", slo.id, exc_info=True)
+    await _with_forecasts(tenant_id, slos, statuses, readings, now)
     return statuses
+
+
+async def _with_forecasts(
+    tenant_id: str, slos: list[SloDefinition], statuses: dict[str, SloStatus], readings: dict[str, SloReading], now: datetime,
+) -> None:
+    """When each firing SLO's budget runs out. One whose hours can't be read has no entry, like any
+    SLO that can't be read: "no forecast" would say no alert is firing."""
+    firing = [slo for slo in slos if (status := statuses.get(slo.id)) and status.alerts and status.budget.budget_remaining > 0]
+    if not firing:
+        return
+    hours = await _hours_of(tenant_id, firing, now)
+    for slo in firing:
+        status = statuses[slo.id]
+        if slo.id not in hours:
+            del statuses[slo.id]
+            continue
+        walk = WindowWalk(readings[slo.id].slo_window, hours[slo.id], slo.objective)
+        for alert in status.alerts:
+            left = walk.hours_left(float(alert["long_burn_rate"]), _row_volume(alert, readings[slo.id], now))
+            # It isn't spent yet, so it never rounds to the 0 that says it is.
+            alert["projected_exhaustion_hours"] = max(round(left, 1), 0.1) if left is not None else None
+        status.budget = status.budget.model_copy(update={
+            "exhaustion_hours": status.alerts[0]["projected_exhaustion_hours"],
+            "firing_alert": status.alerts[0],
+        })
+
+
+async def _hours_of(tenant_id: str, slos: list[SloDefinition], now: datetime) -> dict[str, list[Counts]]:
+    """Every SLO's hours in one batch, or SLO by SLO if that fails, so one loses only its own."""
+    try:
+        return await hourly_counts(tenant_id, slos, now)
+    except Exception:
+        logger.warning("Reading %d SLOs' hours together failed: reading them one by one", len(slos), exc_info=True)
+    found: dict[str, list[Counts]] = {}
+    for slo in slos:
+        try:
+            found.update(await hourly_counts(tenant_id, [slo], now))
+        except Exception:
+            logger.warning("SLO %s's hours could not be read: its last budget stays", slo.id, exc_info=True)
+    return found
+
+
+def _row_volume(alert: dict, reading: SloReading, now: datetime) -> float:
+    """The requests an hour over a row's long window, or the part of it the key has been around for."""
+    long = timedelta(hours=float(alert["long_window_hours"]))
+    counts = reading.by_window.get(long)
+    if counts is None:
+        return 0.0
+    held_from = reading.window_starts.get(long, now - long)
+    if reading.first_request is not None:
+        held_from = max(held_from, to_utc(reading.first_request))
+    return counts.total / max((now - held_from).total_seconds() / 3600, 1 / 60)
 
 
 async def _readings(tenant_id: str, slos: list[SloDefinition], now: datetime) -> dict[str, SloReading]:
@@ -296,27 +352,12 @@ def _measured(
     budget = budget.model_copy(update={
         "status": status,
         "status_reason": slo.unmeasurable_reason or status_reason(status, budget, alerts),
-        "exhaustion_hours": runs_out_in(slo, budget, alerts),
+        "exhaustion_hours": 0.0 if budget.has_data and budget.budget_remaining <= 0 else None,  # and _with_forecasts
         "status_since": budget.computed_at,
         "firing_alert": alerts[0] if alerts else None,
         "burn_windows": burn_window_table(slo, reading, budget, covered, early),
     })
     return SloStatus(budget=budget, alerts=alerts, corrections_removed=reading.corrections_removed)
-
-
-def runs_out_in(slo: SloDefinition, budget: SloBudget, alerts: list[dict]) -> float | None:
-    """Hours until the budget runs out: 0 once spent, and otherwise only while a burn row is firing,
-    at that row's rate. A row has held windows and enough bad requests behind it. One hour's burn
-    doesn't: on a budget near empty, the last hour just over 1 would say "in 1.9 days" of a budget
-    that rolls and never gets there."""
-    if not budget.has_data:
-        return None
-    if budget.budget_remaining <= 0:
-        return 0.0
-    if not alerts:
-        return None
-    hours = hours_until_exhausted(budget.budget_remaining, float(alerts[0]["long_burn_rate"]), slo.window_days)
-    return round(hours, 1) if hours is not None else None
 
 
 def status_reason(status: str, budget: SloBudget, alerts: list[dict]) -> str:

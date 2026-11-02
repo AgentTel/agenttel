@@ -44,6 +44,7 @@ from agenttel_server.platform.slo.reads import SloReading
 from agenttel_server.platform.slo.status import slice_status
 from agenttel_server.platform.slo.windows import (
     Counts,
+    WindowWalk,
     alert_windows,
     bad_ratio,
     budget_minutes_remaining,
@@ -52,7 +53,6 @@ from agenttel_server.platform.slo.windows import (
     burn_rate,
     burn_rows,
     enough_bad,
-    hours_until_exhausted,
     may_fire_early,
     without,
 )
@@ -127,9 +127,7 @@ def test_every_kind_has_the_same_budget_burn_and_status(kind, total, bad):
         budget_remaining(plain, OBJECTIVE), OBJECTIVE, 30,
     )
     assert slice_status(counts, objective) == slice_status(plain, OBJECTIVE)
-    assert hours_until_exhausted(left, burn_rate(counts, objective), 30) == hours_until_exhausted(
-        budget_remaining(plain, OBJECTIVE), burn_rate(plain, OBJECTIVE), 30,
-    )
+    assert WindowWalk(counts, [counts], objective).hours_left(3.0, 10.0) == WindowWalk(plain, [plain], OBJECTIVE).hours_left(3.0, 10.0)
 
 
 @each_kind
@@ -205,11 +203,6 @@ def test_it_runs_out_only_over_a_burn_of_one_for_every_kind(kind):
     near = _reading(kind, 100_000.0, 990.0)
     near.current = sli_counts(kind.slo, kind.bucket(1000.0, 11.0))
     assert hours(0, 0, near) is None
-    # A fast burn on a budget with plenty left: a row is firing, at that row's rate.
-    firing = _reading(kind, 100_000.0, 500.0)
-    fast = sli_counts(kind.slo, kind.bucket(1000.0, 200.0))
-    firing.by_window = {**firing.by_window, timedelta(hours=1): fast, timedelta(minutes=5): fast}
-    assert hours(0, 0, firing) == pytest.approx(0.5 * 720 / 19.5, abs=0.1)
 
 
 @pytest.mark.parametrize(("objective", "rows"), [

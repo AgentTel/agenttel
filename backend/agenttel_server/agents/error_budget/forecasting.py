@@ -4,10 +4,10 @@ for error budget exhaustion, burn rate trends, and recovery scenarios."""
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from datetime import datetime, timedelta, timezone
 
-from agenttel_server.platform.slo.windows import format_burn, hours_until_exhausted
+from agenttel_server.platform.slo.windows import even_window, format_burn
 
 
 def forecast_exhaustion(
@@ -17,12 +17,14 @@ def forecast_exhaustion(
     *,
     sustained: bool = True,
     slo_name: str | None = None,
+    runs_out: Callable[[float], float | None] | None = None,
 ) -> dict[str, object]:
-    """Simple linear forecast of when an error budget will be fully exhausted.
+    """When an error budget will be exhausted, at a ``burn_rate`` that stays constant.
 
-    The model assumes the current ``burn_rate`` stays constant, with bad requests leaving the
-    window at its average rate (windows.hours_until_exhausted). At 1.0 or under it never runs
-    out: the window rolls, so a steady burn settles at 1 − burn left.
+    ``runs_out`` says how many hours that takes at a burn, from the SLO's own hours walked forward
+    (windows.WindowWalk), and an SLO's real forecast is its saved ``exhaustion_hours``. Without one,
+    for a rate only being supposed, the window's bad requests are taken as evenly spread. The window
+    rolls, so a steady burn of 1 or under settles at 1 − burn left and never runs out.
 
     A spent budget reads the same at any burn. ``sustained`` False says no burn row is
     firing, so nothing has held long enough, on enough bad requests, to project: an hour
@@ -36,6 +38,7 @@ def forecast_exhaustion(
         window_days: Total SLO window in days.
         sustained: Whether a burn row is firing at this rate (above).
         slo_name: The SLO this is about, named in the summary.
+        runs_out: Hours left at a burn, None if it doesn't get there.
 
     Returns:
         A dict with ``days_until_exhaustion``, ``hours_until_exhaustion``,
@@ -68,7 +71,8 @@ def forecast_exhaustion(
             "summary": f"{named}No requests in the last hour, so there is no rate to project",
         }
 
-    if burn_rate <= 1.0 or budget_remaining >= 1.0:
+    hours_left = (runs_out or (lambda burn: even_window(budget_remaining, window_days).hours_left(burn, 1.0)))(burn_rate)
+    if hours_left is None or budget_remaining >= 1.0:
         return {
             "days_until_exhaustion": float("inf"),
             "hours_until_exhaustion": float("inf"),
@@ -77,24 +81,13 @@ def forecast_exhaustion(
             "summary": f"{named}At this rate the budget doesn't run out",
         }
 
-    # What rolls off the window counts (windows.hours_until_exhausted): budget drains at the burn
-    # less the rate leaving, so near a burn of 1 it takes far longer than the burn alone says.
-    hours_left = hours_until_exhausted(budget_remaining, burn_rate, window_days)
-    hours_left = float("inf") if hours_left is None else hours_left
     days_left = hours_left / 24.0
-
-    now = datetime.now(timezone.utc)
-    if math.isinf(days_left):
-        exhaustion_date = None
-        is_critical = False
-        summary = "Budget is not being consumed at the current rate"
+    exhaustion_date = (datetime.now(timezone.utc) + timedelta(days=days_left)).isoformat()
+    is_critical = days_left < 2.0
+    if days_left < 1.0:
+        summary = f"{named}Runs out in {hours_left:.1f} hours at the current burn"
     else:
-        exhaustion_date = (now + timedelta(days=days_left)).isoformat()
-        is_critical = days_left < 2.0
-        if days_left < 1.0:
-            summary = f"{named}Runs out in {hours_left:.1f} hours at the current burn"
-        else:
-            summary = f"{named}Runs out in {days_left:.1f} days at the current burn"
+        summary = f"{named}Runs out in {days_left:.1f} days at the current burn"
 
     return {
         "days_until_exhaustion": round(days_left, 2),
@@ -114,6 +107,7 @@ def service_forecast(summary: Mapping[str, object]) -> dict[str, object]:
         int(summary.get("forecast_window_days", 30)),  # type: ignore[call-overload]
         sustained=bool(summary.get("forecast_firing")),
         slo_name=str(summary["forecast_slo_name"]) if summary.get("forecast_firing") else None,
+        runs_out=lambda _: summary.get("forecast_hours"),  # type: ignore[arg-type,return-value]
     )
 
 
@@ -222,6 +216,8 @@ def forecast_exhaustion_with_confidence(
     *,
     sustained: bool = True,
     slo_name: str | None = None,
+    runs_out: Callable[[float], float | None] | None = None,
+    supposing: Callable[[float], float | None] | None = None,
 ) -> dict[str, object]:
     """Forecast budget exhaustion with confidence bands based on burn rate variance.
 
@@ -233,12 +229,14 @@ def forecast_exhaustion_with_confidence(
         burn_rate: Current burn rate multiplier; None without requests in the last hour.
         window_days: Total SLO window in days.
         burn_rate_history: List of {burn_rate, timestamp} dicts for variance.
+        runs_out: The forecast's hours left at a burn (``forecast_exhaustion``).
+        supposing: The same, for the rates of the bands.
 
     Returns:
         Dict with hours_to_exhaustion, best_case_hours, worst_case_hours,
         confidence level, and detailed forecast.
     """
-    base = forecast_exhaustion(budget_remaining, burn_rate, window_days, sustained=sustained, slo_name=slo_name)
+    base = forecast_exhaustion(budget_remaining, burn_rate, window_days, sustained=sustained, slo_name=slo_name, runs_out=runs_out)
     base_hours = base["hours_until_exhaustion"]
 
     if burn_rate_history is None:
@@ -263,8 +261,8 @@ def forecast_exhaustion_with_confidence(
         best_rate = max(0, mean - std_dev)
         worst_rate = mean + std_dev
 
-        best_forecast = forecast_exhaustion(budget_remaining, best_rate, window_days)
-        worst_forecast = forecast_exhaustion(budget_remaining, worst_rate, window_days)
+        best_forecast = forecast_exhaustion(budget_remaining, best_rate, window_days, runs_out=supposing)
+        worst_forecast = forecast_exhaustion(budget_remaining, worst_rate, window_days, runs_out=supposing)
 
         best_hours = best_forecast["hours_until_exhaustion"]
         worst_hours = worst_forecast["hours_until_exhaustion"]
@@ -304,6 +302,7 @@ def compute_what_if_scenario(
     assumed_error_rate: float,
     target: float = 0.999,
     window_days: int = 30,
+    supposing: Callable[[float], float | None] | None = None,
 ) -> dict[str, object]:
     """Model a what-if scenario: what happens if the error rate changes?
 
@@ -317,6 +316,7 @@ def compute_what_if_scenario(
         assumed_error_rate: Hypothetical error rate to model.
         target: SLO target (e.g. 0.999 for 99.9%).
         window_days: SLO window in days.
+        supposing: Hours left at a burn (``forecast_exhaustion``).
 
     Returns:
         Dict with projected_burn_rate, projected_exhaustion, projected_zone,
@@ -328,7 +328,7 @@ def compute_what_if_scenario(
 
     projected_burn_rate = assumed_error_rate / error_budget
 
-    forecast = forecast_exhaustion(current_budget_remaining, projected_burn_rate, window_days)
+    forecast = forecast_exhaustion(current_budget_remaining, projected_burn_rate, window_days, runs_out=supposing)
 
     burn_rate_delta = projected_burn_rate - current_burn_rate if current_burn_rate is not None else None
 
