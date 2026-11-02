@@ -200,6 +200,10 @@ class MemoryTelemetryStore(TelemetryStore):
             histogram.add(cell.latency, span.duration_ms, span.sample_weight)
         return assemble_window(plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99)
 
+    async def sli_retention_horizon(self) -> datetime | None:
+        self._check()
+        return self._horizon
+
     async def sli_window_start(self, start: datetime, end: datetime) -> datetime:
         self._check()
         return plan_window(start, end, now=self._now(), horizon=self._horizon, store_start=self._started_at).start

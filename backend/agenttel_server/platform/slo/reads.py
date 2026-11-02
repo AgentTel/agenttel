@@ -293,8 +293,11 @@ async def hourly_counts(
 ) -> dict[str, list[Counts]]:
     """Each SLO's own window by the hour, oldest first, with the budget's counts: ``sli_counts``,
     correction windows removed. No percentile is read, and what a latency SLO needs a histogram for
-    is read a key at a time. Every hour is there, so an hour without requests holds nothing."""
+    is read a key at a time. Every hour is there, so an hour without requests holds nothing. Hours
+    retention has deleted aren't: the window rolls at what's held, and they'd read as quiet ones that
+    leave nothing behind. A store that only began recently deleted nothing, so its empty hours stay."""
     hour = timedelta(hours=1)
+    horizon = await telemetry_store.sli_retention_horizon()
     by_window: dict[int, list[SloDefinition]] = {}
     for slo in slos:
         if slo_window(slo) is not None:
@@ -302,6 +305,11 @@ async def hourly_counts(
     result: dict[str, list[Counts]] = {}
     for window_days, group in by_window.items():
         start = floor_to(now - timedelta(days=window_days), hour)
+        if horizon is not None:
+            start = max(start, ceil_to(horizon, hour))
+        if start >= now:
+            result.update({slo.id: [] for slo in group})
+            continue
         excluded = await _parts_by_slo(tenant_id, group, start, now)
         async for slo, found in _each_series(tenant_id, group, start, now, hour):
             parts = excluded.get(slo.id, [])
