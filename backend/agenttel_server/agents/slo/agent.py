@@ -15,6 +15,7 @@ from agenttel_server.agents.memory import AgentMemory
 from agenttel_server.agents.parallel import gather_operation_metrics
 from agenttel_server.agents.report_cadence import mark_reported, report_due
 from agenttel_server.agents.schemas import SloDecideResponse, SloReasonResponse
+from agenttel_server.agents.schemas import SloProposal as SloProposalSchema
 from agenttel_server.agents.slo.baselines import (
     analyze_baseline_shifts,
     compute_percentile_baselines,
@@ -188,6 +189,23 @@ def _can_propose(entry: Mapping[str, object], slo_type: SloType) -> bool:
     normal = _optional_float(entry.get("baseline_error_rate"))
     normal = normal if normal is not None else _optional_float(entry.get("error_rate")) or 0.0
     return normal < 0.1
+
+
+def _only_what_was_asked(answer: Iterable[SloProposalSchema], asked: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
+    """An LLM's proposals for what it was asked about: an operation and type in ``missing_types``, the
+    first for each, with the type in the form everything reads. Anything else could be a duplicate, an
+    operation nobody saw, or one on its way past a skip."""
+    wanted = {(e["service"], e["operation"], t) for e in asked for t in e["missing_types"]}  # type: ignore[attr-defined]
+    kept: dict[tuple[object, object, str], dict[str, object]] = {}
+    for proposal in answer:
+        fields = proposal.model_dump()
+        slo_type = str(fields.get("type", "")).strip().lower()
+        subject = (fields.get("service"), fields.get("operation"), slo_type)
+        if subject not in wanted or subject in kept:
+            logger.info("Leaving out an LLM's proposal it wasn't asked for: %s", subject)
+            continue
+        kept[subject] = {**fields, "type": slo_type}
+    return list(kept.values())
 
 
 def _slo_type(value: object) -> SloType:
@@ -627,14 +645,14 @@ class SloAgent(BaseAgent):
                 content = response.content
                 validated = parse_and_validate(content, SloReasonResponse)
                 if validated:
-                    proposals = [p.model_dump() for p in validated.proposals]
+                    proposals = self._within_the_cap(_only_what_was_asked(validated.proposals, first_look), first_look)
                     await self._note_unanswered(first_look, proposals, now)
                 else:
                     # Try bare list: strip fences, wrap in dict, re-validate
                     wrapped = '{"proposals": ' + strip_code_fences(content) + '}'
                     validated = parse_and_validate(wrapped, SloReasonResponse)
                     if validated:
-                        proposals = [p.model_dump() for p in validated.proposals]
+                        proposals = self._within_the_cap(_only_what_was_asked(validated.proposals, first_look), first_look)
                         await self._note_unanswered(first_look, proposals, now)
                     else:
                         proposals = self._heuristic_proposals(first_look)
@@ -805,6 +823,29 @@ class SloAgent(BaseAgent):
         except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
             logger.warning("Telemetry store can't answer: latency proposals wait for the next run")
             return None
+
+    def _within_the_cap(self, proposals: list[dict[str, object]], asked: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
+        """An LLM's latency target, no higher than the cap a raise stops at: a target it wrote could
+        otherwise make an outage, or anything else over twice the normal p99, the promise."""
+        histories = self._histories_by_tenant.get(get_tenant_id(), {})
+        known = {
+            (e.get("service"), e.get("operation")): _optional_float(e.get("baseline_latency_p99_ms"))
+            for e in asked
+        }
+        limited = []
+        for proposal in proposals:
+            subject = (proposal.get("service"), proposal.get("operation"))
+            history = histories.get(OperationKey(str(subject[0]), str(subject[1] or "") or None), [])
+            normal = normal_p99(history, known.get(subject))
+            target = _optional_float(proposal.get("target")) or 0.0
+            cap = latency_target_ms(raise_cap(history, known.get(subject))) if normal is not None else None
+            if proposal.get("type") == SloType.LATENCY.value and cap is not None and target > cap:
+                proposal = {**proposal, "target": cap, "reasoning": (
+                    f"Latency SLO based on normal p99 of {format_ms(normal)}. "
+                    f"Lowered from {format_threshold(target)} to {format_threshold(cap)}, twice the normal p99."
+                )}
+            limited.append(proposal)
+        return limited
 
     def _looked_at_before(self, entry: Mapping[str, object], slo_type: str) -> bool:
         """It was skipped, or the LLM has been asked about this type and answered nothing for it."""

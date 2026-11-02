@@ -414,7 +414,7 @@ async def test_the_llm_doesnt_get_it_proposed_again(client, caplog):
 
     llm.analyze.assert_called()
     assert proposed == {("POST /pay", "latency")}
-    assert any("a person removed it" in r.getMessage() for r in caplog.records)
+    assert any("Leaving out an LLM's proposal" in r.getMessage() for r in caplog.records)  # it wasn't asked about it
 
 
 async def test_a_renamed_route_is_a_new_operation(client):

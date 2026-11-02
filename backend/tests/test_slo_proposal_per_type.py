@@ -20,6 +20,7 @@ from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import LLMResponse
 from agenttel_server.models.agent import AgentConfig
 from agenttel_server.models.audit import AuditQuery
+from agenttel_server.models.service import Operation
 from agenttel_server.models.slo import SloDefinition, SloProposal, SloType
 from agenttel_server.platform.slo import reads
 from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError, telemetry_store
@@ -455,3 +456,69 @@ async def test_a_type_looked_at_hourly_and_one_still_asked_about_dont_make_two_c
     await _cycles(heuristic_slo_agent, 1)
 
     assert sorted(p.slo_type.value for p in await storage.list_slo_proposals("pending") if p.operation_name == OPERATION) == ["availability", "latency"]
+
+
+async def test_an_llm_is_kept_to_what_it_was_asked(heuristic_slo_agent, memory_telemetry_store, monkeypatch):
+    """Twice each type made two cards; an operation nobody saw got a risky card of its own."""
+    llm = _says(
+        _AVAILABILITY,
+        {**_AVAILABILITY, "target": 0.98},  # the same subject again
+        {**_AVAILABILITY, "operation": "GET /ghost"},  # nobody saw it
+        {**_AVAILABILITY, "service": "elsewhere"},
+    )
+    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *_a, **_k: llm)
+    await _operation()
+    await _steady(memory_telemetry_store)
+
+    await _cycles(heuristic_slo_agent, 1)
+
+    [card] = await storage.list_slo_proposals("pending")
+    assert (card.service_name, card.operation_name, card.slo_type, card.proposed_target) == (SERVICE, OPERATION, SloType.AVAILABILITY, 0.99)
+
+
+async def test_an_llm_cant_get_past_a_skip_by_answering_about_something_else(heuristic_slo_agent, memory_telemetry_store, monkeypatch):
+    """Asked about a new operation only, it also said latency at 9000 ms on the one in a lasting skip."""
+    await _operation()
+    await _heavy_tail(memory_telemetry_store, slow=0.02)
+    await heuristic_slo_agent.run_cycle()
+    assert await _pending_types() == {"availability"}
+
+    new = "GET /new"
+    await storage.save_operation(Operation(name=new, service_name=SERVICE, last_seen=_ago(minutes=1)))
+    await storage.record_metrics(SERVICE, new, {"error_rate": 0.001, "baseline_error_rate": 0.001, "latency_p99_ms": 100.0, "baseline_latency_p99_ms": 100.0, "throughput_rpm": 600.0})
+    llm = _says({"service": SERVICE, "operation": OPERATION, "type": "latency", "target": 9000.0, "baseline": 100.0, "headroom_pct": 1.0, "reasoning": "r"})
+    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *_a, **_k: llm)
+
+    await _cycles(heuristic_slo_agent, 1)
+
+    assert await _pending_types() == {"availability"}
+
+
+@pytest.mark.parametrize("spelling", ["Latency", "LATENCY", " latency "])
+async def test_an_llms_type_is_read_whatever_its_case(spelling, heuristic_slo_agent, memory_telemetry_store, monkeypatch):
+    """'Latency' read as availability, failed in the handler, and wrote a failed audit row every cycle."""
+    llm = _says({"service": SERVICE, "operation": OPERATION, "type": spelling, "target": 130.0, "baseline": 100.0, "headroom_pct": 30.0, "reasoning": "r"})
+    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *_a, **_k: llm)
+    await _operation()
+    await _steady(memory_telemetry_store)
+
+    await _cycles(heuristic_slo_agent, 1)
+
+    [card] = await storage.list_slo_proposals("pending")
+    assert (card.slo_type, card.proposed_target) == (SloType.LATENCY, 130.0)
+
+
+async def test_an_llms_latency_target_stops_at_the_cap(client, heuristic_slo_agent, memory_telemetry_store, monkeypatch):
+    llm = _says({"service": SERVICE, "operation": OPERATION, "type": "latency", "target": 9000.0, "baseline": 100.0, "headroom_pct": 8900.0, "reasoning": "Roomy"})
+    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *_a, **_k: llm)
+    await _operation()
+    await _steady(memory_telemetry_store)
+
+    await _cycles(heuristic_slo_agent, 1)
+
+    [card] = await storage.list_slo_proposals("pending")
+    assert card.proposed_target == 200.0
+    assert card.reasoning == "Latency SLO based on normal p99 of 100 ms. Lowered from 9000 ms to 200 ms, twice the normal p99."
+
+    assert (await client.patch(f"/api/slos/proposals/{card.id}", json={"proposed_target": 150.0})).status_code == 200
+    assert "Lowered from" not in (await storage.get_slo_proposal(card.id)).reasoning
