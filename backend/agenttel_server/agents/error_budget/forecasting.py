@@ -72,7 +72,7 @@ def forecast_exhaustion(
         }
 
     hours_left = (runs_out or (lambda burn: even_window(budget_remaining, window_days).hours_left(burn, 1.0)))(burn_rate)
-    if hours_left is None or budget_remaining >= 1.0:
+    if hours_left is None:
         return {
             "days_until_exhaustion": float("inf"),
             "hours_until_exhaustion": float("inf"),

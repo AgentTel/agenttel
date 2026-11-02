@@ -51,9 +51,10 @@ class TestForecastExhaustion:
         assert result["is_critical"] is True
         assert result["exhaustion_date"] is not None
 
-    def test_full_budget_returns_infinity(self):
-        result = forecast_exhaustion(1.0, 2.0, 30)
-        assert result["days_until_exhaustion"] == float("inf")
+    def test_a_full_budget_at_a_burn_over_1_still_runs_out(self):
+        result = forecast_exhaustion(1.0, 48.0, 30)
+        assert result["hours_until_exhaustion"] == pytest.approx(15.0, abs=0.01)
+        assert result["is_critical"] is True
 
     def test_a_burn_of_1x_or_under_never_runs_out(self):
         # The window rolls: a steady burn b settles at 1 - b left.

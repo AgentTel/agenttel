@@ -21,7 +21,7 @@ import pytest
 from agenttel_server.agents.coordinator import AgentMessage
 from agenttel_server.agents.error_budget import agent as agent_module
 from agenttel_server.agents.error_budget.agent import ErrorBudgetAgent
-from agenttel_server.agents.error_budget.forecasting import service_forecast
+from agenttel_server.agents.error_budget.forecasting import forecast_exhaustion, service_forecast
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentConfig, AgentStatus
 from agenttel_server.models.service import Operation, Service
@@ -442,3 +442,24 @@ def test_the_volume_is_the_last_3_days_hours_with_requests():
     assert recent_volume([Counts(9_999.0, 0.0)] + [Counts(100.0, 0.0)] * 72) == 100.0
     assert recent_volume([Counts(0.0, 0.0)] * 71 + [Counts(100.0, 0.0)]) == 100.0  # a young key, or corrected hours
     assert recent_volume([]) == 0.0
+
+
+async def test_what_if_on_a_clean_service_says_when_a_supposed_rate_would_spend_it(client, memory_telemetry_store):
+    """No bad requests in the window, and 5% failing against 1% allowed: 14.4 h, not "doesn't run out"."""
+    await _traffic(memory_telemetry_store, lambda h: 0.0, SloType.AVAILABILITY, start=-96)
+    slo = await _slo(SloType.AVAILABILITY)
+    await storage.save_slo_budget((await measure_slos(get_tenant_id(), [slo]))[slo.id].budget)
+
+    answer = (await client.post("/api/error-budget/what-if", json={"service": SERVICE, "assumed_error_rate": 0.05})).json()["data"]
+
+    assert answer["current_budget_remaining"] == 1.0
+    # Nothing leaves yet, so 5t bad of 96 + t hours' requests reaches 1 at t = 24.
+    assert answer["projected_exhaustion_hours"] == pytest.approx(24.0, abs=1.5)
+    assert "doesn't run out" not in answer["summary"]
+
+
+def test_a_full_budget_with_no_hours_runs_out_at_a_supposed_rate():
+    forecast = forecast_exhaustion(1.0, 50.0, 30)
+    assert forecast["hours_until_exhaustion"] == pytest.approx(14.4, abs=0.01)
+    assert forecast["is_critical"] is True
+    assert forecast_exhaustion(1.0, 0.5, 30)["summary"] == "At this rate the budget doesn't run out"
