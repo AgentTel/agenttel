@@ -50,11 +50,12 @@ export function tightest(slos: SloInfo[], service: string) {
 function runsOut(slo: SloInfo | undefined): string | null {
   if (!slo) return null
   if ((slo.budget_remaining ?? 1) <= 0 || slo.budget_status_reason === 'budget_spent') return 'budget spent'
-  if (slo.burn_rate == null) return "isn't burning"
-  // Only while a burn row fires: over 1 without one is a spike, which may not last
+  // Only while a burn row fires, which can be with nothing in the last hour: a job between its runs
   const hours = slo.budget_exhaustion_hours
-  if (hours == null) return slo.burn_rate > 1 ? 'only runs out if this burn lasts' : "won't run out this window"
-  return `runs out in about ${formatHours(hours)} at this burn`
+  if (hours != null) return `runs out in about ${formatHours(hours)} at this burn`
+  if (slo.burn_rate == null) return "isn't burning"
+  // Over 1 without a burn row is a spike, which may not last
+  return slo.burn_rate > 1 ? 'only runs out if this burn lasts' : "won't run out this window"
 }
 
 export interface DeployAnswer {

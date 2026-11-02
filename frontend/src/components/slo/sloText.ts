@@ -98,13 +98,14 @@ export function runsOutText(status: SloStatusCode, budget: Budget | null | undef
   if (budget.warming_up) return 'Runs out: too early to say'
   if (status === 'stale') return 'Runs out: figures out of date'
   if (status === 'breached' || budget.budget_remaining <= 0) return 'Runs out: already spent'
+  // Only while a burn row fires, which can be with nothing in the last hour: a job between its runs
+  const hours = budget.exhaustion_hours
+  if (hours != null) return `Runs out in ${formatHours(hours)} at this rate`
   // Nothing counted in the last hour (no requests, or a correction covers it): there is no rate, which isn't
   // the same as a rate that spends nothing.
   if (budget.burn_rate == null) return 'Nothing counted in the last hour'
-  // Only while a burn row fires: a short spike over 1 doesn't mean the budget is going
-  const hours = budget.exhaustion_hours
-  if (hours == null) return budget.burn_rate > 1 ? 'Runs out: only if this lasts' : 'Runs out: not at this rate'
-  return `Runs out in ${formatHours(hours)} at this rate`
+  // A short spike over 1 doesn't mean the budget is going
+  return budget.burn_rate > 1 ? 'Runs out: only if this lasts' : 'Runs out: not at this rate'
 }
 
 /** The sentence under the answer row: what the status means for this SLO, in plain words. */

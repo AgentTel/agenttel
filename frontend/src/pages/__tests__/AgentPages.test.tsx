@@ -552,6 +552,14 @@ describe('Error Budget agent page: the verdict, exactly', () => {
     expect(await answer()).toHaveTextContent("isn't burning")
   })
 
+  it('keeps the run-out of a job between its runs, not that it isn\'t burning', async () => {
+    setup({ slos: [slo({ burn_rate: null, budget_exhaustion_hours: 23 })] })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    expect(verdict).toHaveTextContent(/runs out in about .* at this burn/)
+    expect(verdict).not.toHaveTextContent("isn't burning")
+  })
+
   it('says a spent budget is spent, not that it runs out in a minute', async () => {
     setup({
       slos: [slo({ budget_remaining: 0, budget_status: 'breached', budget_status_reason: 'budget_spent', budget_exhaustion_hours: 0 })],

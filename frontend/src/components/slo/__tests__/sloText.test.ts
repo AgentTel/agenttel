@@ -149,6 +149,10 @@ describe('SLO words', () => {
     expect(runsOutText('healthy', budget({ burn_rate: null, exhaustion_hours: null }))).toBe('Nothing counted in the last hour')
     expect(runsOutText('breached', budget({ burn_rate: null, budget_remaining: 0 }))).toBe('Runs out: already spent')
   })
+
+  it('keeps the run-out of a job between its runs: an alert fires with nothing in the last hour', () => {
+    expect(runsOutText('at_risk', budget({ burn_rate: null, exhaustion_hours: 168 }))).toMatch(/^Runs out in .* at this rate$/)
+  })
 })
 
 describe('burn rows', () => {
