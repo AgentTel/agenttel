@@ -3,14 +3,11 @@ import type { ColumnDef } from '@tanstack/react-table'
 import type { SloInfo, SloStatusCode } from '@/api/client'
 import { formatBurn, formatSince } from '@/lib/format'
 import { BudgetCell, STATUS_RANK, StatusPill } from '@/ui'
-import { sloKind, sloTargetText, sloTitle } from './sloText'
+import { noDataText, sloTitle } from './sloText'
 
 export function statusOf(slo: SloInfo): SloStatusCode {
   return slo.budget_status ?? 'no_data'
 }
-
-/** Latency SLOs are p99 against a target: no budget or burn yet (mock 3, C15). */
-const isLatency = (slo: SloInfo) => sloKind(slo) === 'latency'
 
 /**
  * The SLO table's columns, the same on the SLO list and a service's SLOs tab, so the
@@ -47,7 +44,7 @@ export function useSloColumns(): ColumnDef<SloInfo, unknown>[] {
           )
         },
       },
-      // Percentages and milliseconds don't sort against each other
+      // "99.9%" and "99% under 725 ms" don't sort against each other
       {
         id: 'target',
         header: 'Target',
@@ -57,8 +54,8 @@ export function useSloColumns(): ColumnDef<SloInfo, unknown>[] {
           const slo = row.original
           return (
             <span>
-              {sloTargetText(slo)}
-              {!isLatency(slo) && <span className="text-text-3"> · {slo.window_days} d</span>}
+              {slo.statement_short}
+              <span className="text-text-3"> · {slo.window_days} d</span>
             </span>
           )
         },
@@ -66,27 +63,20 @@ export function useSloColumns(): ColumnDef<SloInfo, unknown>[] {
       {
         id: 'budget',
         header: 'Budget left',
-        // Latency and no-data rows have no budget to rank: they stay last either way
-        accessorFn: s => (isLatency(s) || statusOf(s) === 'no_data' ? undefined : (s.budget_remaining ?? undefined)),
+        // No-data rows have no budget to rank: they stay last either way
+        accessorFn: s => (statusOf(s) === 'no_data' ? undefined : (s.budget_remaining ?? undefined)),
         sortUndefined: 'last',
         cell: ({ row }) => {
           const slo = row.original
-          if (isLatency(slo)) {
-            return (
-              <span className="text-text-3" title="Latency SLOs read in hours over target until request-based budgets land.">
-                —
-              </span>
-            )
-          }
           const status = statusOf(slo)
-          return <BudgetCell status={status} remaining={status === 'no_data' ? null : slo.budget_remaining} windowDays={slo.window_days} />
+          return <BudgetCell status={status} remaining={status === 'no_data' ? null : slo.budget_remaining} windowDays={slo.window_days} noDataText={noDataText(slo)} />
         },
       },
       {
         id: 'burn',
         header: 'Burn 1 h',
         meta: { align: 'right' },
-        accessorFn: s => (isLatency(s) || statusOf(s) === 'no_data' ? undefined : (s.burn_rate ?? undefined)),
+        accessorFn: s => (statusOf(s) === 'no_data' ? undefined : (s.burn_rate ?? undefined)),
         sortUndefined: 'last',
         sortDescFirst: true,
         cell: ({ getValue }) => {

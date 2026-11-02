@@ -1,7 +1,7 @@
 import { createColumnHelper } from '@tanstack/react-table'
 import { useState } from 'react'
 import type { SloStatusCode } from '@/api/client'
-import { formatMs, formatSloTarget } from '@/lib/format'
+import { formatMs, formatObjective } from '@/lib/format'
 import { BudgetCell } from '../../BudgetCell'
 import { Kbd } from '../../Chip'
 import { DataTable } from '../../DataTable'
@@ -24,13 +24,13 @@ interface SloRow {
 
 const SLOS: SloRow[] = [
   { id: 'checkout-availability', name: 'Checkout availability', service: 'checkout', type: 'availability', status: 'healthy', target: 0.999, budget: 0.749, windowDays: 30, burn1h: 0.17 },
-  { id: 'payments-p99', name: 'Payment p99 latency', service: 'payments', type: 'latency', status: 'at_risk', target: 300, budget: 0.142, windowDays: 30, burn1h: 2.4 },
+  { id: 'payments-latency', name: 'Payment latency', service: 'payments', type: 'latency', status: 'at_risk', target: 300, budget: 0.142, windowDays: 30, burn1h: 2.4 },
   { id: 'cart-availability', name: 'Cart availability', service: 'cart', type: 'availability', status: 'breached', target: 0.995, budget: -0.08, windowDays: 30, burn1h: 6.1 },
-  { id: 'search-p99', name: 'Search p99 latency', service: 'search', type: 'latency', status: 'healthy', target: 250, budget: 0.912, windowDays: 30, burn1h: 0.05 },
+  { id: 'search-latency', name: 'Search latency', service: 'search', type: 'latency', status: 'healthy', target: 250, budget: 0.912, windowDays: 30, burn1h: 0.05 },
   { id: 'login-availability', name: 'Login availability', service: 'auth', type: 'availability', status: 'healthy', target: 0.9995, budget: 0.583, windowDays: 28, burn1h: 0.6 },
   { id: 'inventory-availability', name: 'Inventory availability', service: 'inventory', type: 'availability', status: 'warming_up', target: 0.999, budget: 0.96, windowDays: 30, burn1h: 0.1, warmingUpHours: 9.4 },
-  { id: 'orders-p99', name: 'Order p99 latency', service: 'orders', type: 'latency', status: 'healthy', target: 800, budget: 0.387, windowDays: 30, burn1h: 1.1 },
-  { id: 'notify-p99', name: 'Notification p99 latency', service: 'notifications', type: 'latency', status: 'no_data', target: 1500, budget: null, windowDays: 7, burn1h: null },
+  { id: 'orders-latency', name: 'Order latency', service: 'orders', type: 'latency', status: 'healthy', target: 800, budget: 0.387, windowDays: 30, burn1h: 1.1 },
+  { id: 'notify-latency', name: 'Notification latency', service: 'notifications', type: 'latency', status: 'no_data', target: 1500, budget: null, windowDays: 7, burn1h: null },
 ]
 
 const slo = createColumnHelper<SloRow>()
@@ -51,12 +51,12 @@ const SLO_COLUMNS = [
     sortingFn: (a, b, id) => STATUS_RANK[a.getValue<SloStatusCode>(id)] - STATUS_RANK[b.getValue<SloStatusCode>(id)],
     cell: ({ getValue }) => <StatusPill status={getValue()} />,
   }),
-  // Percentages and milliseconds don't sort against each other
+  // "99.9%" and "99% under 725 ms" don't sort against each other
   slo.accessor('target', {
     header: 'Target',
     enableSorting: false,
     meta: { align: 'right' },
-    cell: ({ row }) => formatSloTarget(row.original.type, row.original.target),
+    cell: ({ row }) => (row.original.type === 'latency' ? `99% under ${row.original.target} ms` : formatObjective(row.original.target)),
   }),
   // No data has no budget to rank: it stays last either way
   slo.accessor(r => r.budget ?? undefined, {

@@ -6,7 +6,7 @@
 export { DecisionQueue, QueueEmpty } from './DecisionQueue'
 export type { DecisionQueueProps } from './DecisionQueue'
 export { DecisionHistory } from './DecisionHistory'
-export { ProposalDecision, RiskPill, RISK_RULE } from './ProposalDecision'
+export { ProposalDecision, RiskPill, riskRule } from './ProposalDecision'
 export { ApprovalDecision } from './ApprovalDecision'
 export { useDecisionQueue, useDecisionCount, usePendingProposals, decisionCount, PENDING_PROPOSALS_KEY } from './useDecisionQueue'
 export type { DecisionItem, ProposalItem, ApprovalItem, DecisionFilter } from './useDecisionQueue'

@@ -1,9 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
-import type { BurnWindow, CorrectionWindowInfo, SloBudgetInfo, SloInfo, SloSeries, StatusHistoryResponse } from '@/api/client'
+import { api, ResponseError, type BurnWindow, type CorrectionWindowInfo, type SloBudgetInfo, type SloInfo, type SloPreview, type SloRules, type SloSeries, type StatusHistoryResponse } from '@/api/client'
 import { WriteAccessProvider } from '@/ui'
 
 // The SLO page (mock 3): the answer row from the API's status, the status bar and
@@ -19,8 +19,32 @@ const checkout: SloInfo = {
   operation_name: 'POST /checkout',
   slo_type: 'availability',
   target: 0.9789,
+  objective: 0.9789,
+  threshold_ms: null,
+  statement: '97.89% availability',
+  statement_short: '97.89%',
+  bad_noun: 'failed requests',
   window_days: 30,
   created_by: 'slo-agent',
+}
+
+const latencySlo: SloInfo = {
+  ...checkout,
+  name: 'checkout-latency',
+  slo_type: 'latency',
+  target: 300,
+  objective: 0.99,
+  threshold_ms: 300,
+  statement: '99% of requests under 300 ms',
+  statement_short: '99% under 300 ms',
+  bad_noun: 'slow requests',
+}
+
+const RULES: SloRules = {
+  window_days: [7, 28, 30, 90],
+  availability_target: { min: 0.9, max: 0.99999 },
+  latency_threshold_min_ms: 0.001,
+  latency_objective: { min: 0.9, max: 0.999, default: 0.99 },
 }
 
 const mutate = vi.fn()
@@ -59,6 +83,18 @@ vi.mock('@/hooks/useSloAgent', () => ({
   useEditSloTarget: () => ({ mutate, isPending: false }),
   useSloCorrectionWindows: () => ({ data: corrections }),
 }))
+let previewAnswer: SloPreview | null
+const previewAsked = vi.fn()
+vi.mock('@/components/slo/sloForm', async importOriginal => ({
+  ...(await importOriginal<typeof import('@/components/slo/sloForm')>()),
+  useSloRules: () => RULES,
+  useSloPreview: (body: unknown) => {
+    previewAsked(body)
+    return previewAnswer
+  },
+}))
+const { toastDone, toastFailed } = vi.hoisted(() => ({ toastDone: vi.fn(), toastFailed: vi.fn() }))
+vi.mock('@/ui/toast', async importOriginal => ({ ...(await importOriginal<typeof import('@/ui/toast')>()), toastDone, toastFailed }))
 vi.mock('@/hooks/useDeployments', () => ({ useDeployments: () => ({ data: [] }) }))
 vi.mock('@/contexts/ThemeContext', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }))
 vi.mock('echarts-for-react/lib/core', () => ({ default: () => null }))
@@ -101,6 +137,7 @@ function renderPage({ url = '/slos/slo-1', role = 'operator' }: { url?: string; 
         <MemoryRouter initialEntries={[url]}>
           <Routes>
             <Route path="/slos/:sloId" element={<><SloDetail /><Where /></>} />
+            <Route path="/slos" element={<p>The SLO list</p>} />
           </Routes>
         </MemoryRouter>
       </WriteAccessProvider>
@@ -109,8 +146,13 @@ function renderPage({ url = '/slos/slo-1', role = 'operator' }: { url?: string; 
 }
 
 beforeEach(() => {
+  vi.restoreAllMocks()
+  toastDone.mockClear()
+  toastFailed.mockClear()
   mutate.mockClear()
   historyRange.mockClear()
+  previewAsked.mockClear()
+  previewAnswer = null
   corrections = []
   seriesQuery = {}
   burnDownQuery = {}
@@ -250,15 +292,6 @@ describe('SLO page', () => {
     expect(within(screen.getByRole('region', { name: 'Answer' })).getByText('At risk')).toBeInTheDocument()
   })
 
-  it('says the p99 is old in a quiet hour, not that it is the last hour', () => {
-    const at = new Date(NOW - 5 * H).toISOString()
-    withBudget({ budget_remaining: 0.9, burn_rate: null, p99_ms: 659, p99_at: at, status: 'healthy' }, { ...checkout, slo_type: 'latency', target: 725 })
-    renderPage()
-    expect(screen.getByText('p99, last hour with requests')).toBeInTheDocument()
-    expect(screen.queryByText('p99, last hour')).not.toBeInTheDocument()
-    expect(screen.getByText(/^Healthy: the most recent hour with requests \(.*\) had a p99 of 659 ms/)).toBeInTheDocument()
-  })
-
   it('says Out of date, and from when, never Not measured', () => {
     const budget = { budget_remaining: 0.7, burn_rate: 0.4, sli: 0.99, status: 'stale' as const, stale_since: new Date(NOW - H).toISOString(), computed_at: new Date(NOW - 2 * H).toISOString() }
     withBudget({ ...budget, burn_windows: [row({})] })
@@ -297,15 +330,6 @@ describe('SLO page', () => {
     expect(screen.getAllByRole('button', { name: 'Try again' })).toHaveLength(4)
   })
 
-  it('has no burn sections for a latency SLO', () => {
-    withBudget({ budget_remaining: 0.9, burn_rate: 0.91, p99_ms: 659, status: 'healthy' }, { ...checkout, slo_type: 'latency', target: 725 })
-    renderPage()
-    expect(screen.queryByRole('heading', { name: 'Error budget left' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'Burn rate' })).not.toBeInTheDocument()
-    expect(screen.queryByRole('heading', { name: 'Burn-rate alerts' })).not.toBeInTheDocument()
-    expect(screen.queryByText(/burn-down/)).not.toBeInTheDocument()
-  })
-
   describe('burn-rate alerts', () => {
     const budget = { budget_remaining: 0.7, burn_rate: 0.4, sli: 0.99, status: 'healthy' as const }
 
@@ -338,7 +362,7 @@ describe('SLO page', () => {
       renderPage()
       const cells = burnCells('1 h')
       expect(within(cells[1]!).getByText('20×')).not.toHaveClass('text-bad-text')
-      expect(cells[5]).toHaveTextContent('Too few failures')
+      expect(cells[5]).toHaveTextContent('Too few failed requests')
       expect(cells[5]).not.toHaveTextContent('Firing')
     })
 
@@ -416,21 +440,237 @@ describe('SLO page', () => {
     expect(screen.getByText('Status · Last 6 hours')).toBeInTheDocument()
   })
 
-  it('shows a latency SLO as p99 against its target, with no budget', () => {
-    history.segments = [
-      { start: new Date(NOW - 10 * H).toISOString(), end: new Date(NOW - 8 * H).toISOString(), status: 'at_risk', avg_sli: 800 },
-      { start: new Date(NOW - 8 * H).toISOString(), end: new Date(NOW).toISOString(), status: 'healthy', avg_sli: 600 },
-    ]
-    withBudget({ budget_remaining: 0.9, burn_rate: 0.91, p99_ms: 659, status: 'healthy' }, { ...checkout, slo_type: 'latency', target: 725 })
-    renderPage()
-    expect(screen.getByRole('heading', { level: 1, name: 'POST /checkout latency' })).toBeInTheDocument()
-    expect(screen.getByText('659 ms')).toBeInTheDocument()
-    expect(screen.getByText('Within target · 66 ms to spare')).toBeInTheDocument()
-    expect(screen.getByText('of 10 h')).toBeInTheDocument()
-    // Three real cells: no placeholder for what latency SLOs don't measure yet
-    expect(screen.queryByText(/not for latency/i)).not.toBeInTheDocument()
-    const row = screen.getByRole('region', { name: 'Answer' }).firstElementChild as HTMLElement
-    expect(row.style.getPropertyValue('--metric-cols')).toBe('3')
+  describe('a latency SLO', () => {
+    const measured = {
+      budget_remaining: 0.62,
+      burn_rate: 0.38,
+      sli: 0.9962,
+      p99_ms: 240,
+      status: 'healthy' as const,
+      status_reason: 'within_target' as const,
+      bad: 1024.4,
+      total: 269_000.2,
+      allowed_bad: 2690.002,
+    }
+
+    it('reads as availability does: threshold and objective, budget, burn and runs out', () => {
+      withBudget(measured, latencySlo)
+      renderPage()
+      expect(screen.getByRole('heading', { level: 1, name: 'POST /checkout latency' })).toBeInTheDocument()
+      expect(screen.getByText('99% of requests under 300 ms · 30-day rolling · created by the SLO agent')).toBeInTheDocument()
+      const answer = screen.getByRole('region', { name: 'Answer' })
+      expect(within(answer).getByText(/^Under 300 ms, 30-day window/)).toHaveAttribute('title', 'Requests within about 2% of the threshold can count as under it, because latency is stored in histogram buckets, so the slow count can run a little low.')
+      expect(within(answer).getByText('99.62%')).toBeInTheDocument()
+      expect(within(answer).getByText('vs 99%')).toBeInTheDocument()
+      expect(within(answer).getByText('Within objective')).toHaveClass('text-ok-text')
+      expect(within(answer).getByText(/p99, last hour 240 ms/)).toBeInTheDocument()
+      expect(within(answer).getByText('62.0%')).toBeInTheDocument()
+      expect(within(answer).getByText('0.38×')).toBeInTheDocument()
+      expect(within(answer).getByText('Runs out: not at this rate')).toBeInTheDocument()
+      expect(within(answer).getByText(/^Healthy: 99\.62% of requests were under 300 ms over the 30-day window, within the 99% objective/)).toBeInTheDocument()
+      const row = answer.firstElementChild as HTMLElement
+      expect(row.style.getPropertyValue('--metric-cols')).toBe('4')
+    })
+
+    it('has the same charts and burn table, in its own words, and a p99 chart with no target', () => {
+      withBudget(
+        { ...measured, burn_windows: [row({ can_fire: false }), row({ long_window_hours: 6, short_window_minutes: 30, threshold: 6, long_burn_rate: 7, short_burn_rate: 7, enough_traffic: false })] },
+        { ...latencySlo, objective: 0.92, statement: '92% of requests under 300 ms' },
+      )
+      series.buckets = [{ start: new Date(NOW - H).toISOString(), total: 150.4, errors: 2, bad: 12.2, sli: 0.988, burn_rate: 1.2, p99_ms: 310 }]
+      renderPage()
+      for (const name of ['Error budget left', 'Requests under 300 ms', 'Burn rate', 'Slow requests', 'p99 latency', 'Burn-rate alerts']) {
+        expect(screen.getByRole('heading', { name })).toBeInTheDocument()
+      }
+      expect(screen.queryByRole('heading', { name: 'Errors' })).not.toBeInTheDocument()
+      expect(screen.getByText(/12 over 300 ms in 150 requests/)).toBeInTheDocument()
+      expect(screen.getByText(/to read alongside; the SLO counts slow requests, not this line/)).toBeInTheDocument()
+      expect(screen.getByText(/on enough slow requests/)).toBeInTheDocument()
+      expect(screen.getByText(/the burn-down always shows the 30-day window/)).toBeInTheDocument()
+      expect(burnCells('1 h')[5]).toHaveTextContent("Can't fire at this objective")
+      expect(burnCells('6 h')[5]).toHaveTextContent('Too few slow requests')
+    })
+
+    it('stays grey through warm-up, even reading At risk, and asks for its numbers to be read as young', () => {
+      withBudget(
+        { ...measured, status: 'at_risk', status_reason: 'alert_firing', warming_up: true, warming_up_until: new Date(NOW + 15 * H).toISOString(), budget_remaining: 0.1 },
+        latencySlo,
+      )
+      history = { ...history, segments: [{ start: new Date(NOW - 2 * H).toISOString(), end: new Date(NOW).toISOString(), status: 'at_risk', avg_sli: 0.97 }] }
+      renderPage()
+      const answer = screen.getByRole('region', { name: 'Answer' })
+      expect(within(answer).getByText('At risk')).toBeInTheDocument()
+      expect(within(answer).getByText(/^Over 9 h so far/)).toBeInTheDocument()
+      expect(within(answer).queryByText('Below objective')).not.toBeInTheDocument()
+      const cells = within(screen.getByRole('group', { name: /status, / })).getAllByRole('button').map(c => c.getAttribute('aria-label') ?? '')
+      expect(cells.some(c => /Warming up/.test(c))).toBe(true)
+      expect(cells.some(c => /At risk/.test(c))).toBe(false)
+    })
+
+    it('reads a status slice as the share under the threshold', () => {
+      withBudget(measured, latencySlo)
+      renderPage()
+      const cells = within(screen.getByRole('group', { name: /status, / })).getAllByRole('button').map(c => c.getAttribute('aria-label') ?? '')
+      expect(cells.some(c => /99\.50% under 300 ms/.test(c))).toBe(true)
+    })
+
+    it('reads a spent budget on too few requests as At risk, with what was counted', () => {
+      withBudget(
+        { ...measured, budget_remaining: 0, sli: 0.9867, status: 'at_risk', status_reason: 'low_traffic', low_traffic: true, bad: 2, total: 150, allowed_bad: 1.5 },
+        latencySlo,
+      )
+      renderPage()
+      const answer = screen.getByRole('region', { name: 'Answer' })
+      expect(within(answer).getByText('Too few requests to act on')).toBeInTheDocument()
+      expect(within(answer).getByText(/but that's 2 slow requests in 150 requests\. Too few requests to act on, so no warning or freeze follows\. The budget allows only 1\.5 slow requests/)).toBeInTheDocument()
+    })
+
+    it('says No data from no requests in the window, never a 72-hour rule or a full budget', () => {
+      withBudget({ budget_remaining: 1, burn_rate: null, status: 'no_data', status_reason: 'no_requests' }, latencySlo)
+      renderPage()
+      const answer = screen.getByRole('region', { name: 'Answer' })
+      expect(within(answer).getByText('No requests in 30 days')).toBeInTheDocument()
+      expect(within(answer).getByText('Objective 99%')).toBeInTheDocument()
+      expect(within(answer).getByText('Not measured')).toBeInTheDocument()
+      expect(screen.queryByText(/72 hours/)).not.toBeInTheDocument()
+      expect(screen.queryByText('100.0%')).not.toBeInTheDocument()
+    })
+
+    it('modifies threshold and objective together, and previews what they would leave', async () => {
+      withBudget(measured, latencySlo)
+      previewAnswer = {
+        objective: 0.999,
+        threshold_ms: 300,
+        statement: '99.9% of requests under 300 ms',
+        statement_short: '99.9% under 300 ms',
+        has_data: true,
+        budget_remaining: 0,
+        status: 'breached',
+        status_reason: 'budget_spent',
+        warming_up: false,
+        low_traffic: false,
+        sli: 0.9962,
+        bad: 1024,
+        total: 269000,
+        allowed_bad: 269,
+        burn_rate: 3.8,
+        exhaustion_hours: null,
+        covered_from: new Date(NOW - 4.5 * 24 * H).toISOString(),
+        firing_rows: [row({ firing: true })],
+      }
+      renderPage()
+      await userEvent.click(screen.getByRole('button', { name: 'Modify target' }))
+      const dialog = screen.getByRole('dialog', { name: 'Modify target' })
+      expect(within(dialog).getByText(/^Current target/)).toHaveTextContent('Current target 99% of requests under 300 ms')
+      expect(within(dialog).getByLabelText('Threshold')).toHaveValue('300')
+      const objective = within(dialog).getByLabelText('Objective')
+      expect(objective).toHaveValue('99')
+      expect(within(dialog).getByRole('button', { name: 'Save target' })).toBeDisabled()
+      expect(within(dialog).getByText(/In milliseconds, from 0\.001\. Requests within about 2% of it can count as under\./)).toBeInTheDocument()
+      expect(within(dialog).getByText(/Between 90% and 99\.9%\./)).toBeInTheDocument()
+
+      await userEvent.clear(objective)
+      await userEvent.type(objective, '99.95')
+      expect(within(dialog).getByText('Enter a value between 90% and 99.9%.')).toBeInTheDocument()
+      expect(within(dialog).getByRole('button', { name: 'Save target' })).toBeDisabled()
+
+      await userEvent.clear(objective)
+      await userEvent.type(objective, '99.9')
+      expect(within(dialog).getByText('99.9% of requests under 300 ms')).toBeInTheDocument()
+      expect(previewAsked).toHaveBeenLastCalledWith({
+        service_name: 'checkout',
+        operation_name: 'POST /checkout',
+        slo_type: 'latency',
+        target: 300,
+        objective: 0.999,
+        slo_id: 'slo-1',
+      })
+      expect(within(dialog).getByText(/allows 0\.1% of requests to be slower\./)).toHaveTextContent(/Over the window, 99\.62% were under 300 ms, so the budget would already be spent/)
+      expect(within(dialog).getByText('Breached')).toBeInTheDocument()
+      expect(within(dialog).getByText(/The 1 h \/ 5 min alert would fire\./)).toBeInTheDocument()
+      expect(within(dialog).getByText('Budget measured over the last 4.5 of 30 days.')).toBeInTheDocument()
+
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Save target' }))
+      expect(mutate).toHaveBeenCalledWith(
+        { sloId: 'slo-1', body: { target: 300, objective: 0.999, reason: 'Changed on the SLO page' } },
+        expect.anything(),
+      )
+    })
+
+    it('says only if this lasts at a burn over 1 with no alert firing', () => {
+      withBudget({ ...measured, burn_rate: 8, exhaustion_hours: null }, latencySlo)
+      renderPage()
+      const answer = screen.getByRole('region', { name: 'Answer' })
+      expect(within(answer).getByText('8×')).toBeInTheDocument()
+      expect(within(answer).getByText('Runs out: only if this lasts')).toBeInTheDocument()
+    })
+
+    describe('saved on a whole service', () => {
+      const wide: SloInfo = { ...latencySlo, operation_name: null, name: 'checkout latency', unmeasurable_reason: 'needs_operation' }
+      const unmeasured = { budget_remaining: 1, burn_rate: null, status: 'no_data' as const, status_reason: 'needs_operation' as const }
+
+      it('says what it needs, not that nothing called it, and offers Remove and Create', async () => {
+        withBudget(unmeasured, wide)
+        renderPage()
+        expect(screen.getByText('This SLO needs an operation')).toBeInTheDocument()
+        expect(
+          screen.getByText(/It covers all of checkout\. A latency SLO counts slow requests on one operation, so this one isn't measured and sets no zone, warning or freeze\. Remove it, and create one on the operation you care about\./),
+        ).toBeInTheDocument()
+        const answer = screen.getByRole('region', { name: 'Answer' })
+        expect(within(answer).getByText("No data: this SLO covers all of checkout, so it isn't measured.")).toBeInTheDocument()
+        expect(within(answer).queryByText(/No requests/)).not.toBeInTheDocument()
+        expect(screen.queryByText(/route was renamed/)).not.toBeInTheDocument()
+        // Nothing below the card: it isn't measured, so nothing there could say otherwise
+        expect(screen.queryByText(/Charts and status follow/)).not.toBeInTheDocument()
+        expect(screen.queryByRole('group', { name: /status, / })).not.toBeInTheDocument()
+        for (const name of ['Error budget left', 'Slow requests', 'Burn rate', 'p99 latency', 'Burn-rate alerts']) {
+          expect(screen.queryByRole('heading', { name })).not.toBeInTheDocument()
+        }
+
+        await userEvent.click(screen.getByRole('button', { name: 'Remove SLO' }))
+        await userEvent.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Keep' }))
+        await userEvent.click(screen.getByRole('button', { name: 'Create SLO' }))
+        expect(await screen.findByRole('dialog', { name: 'Create SLO' })).toBeInTheDocument()
+      })
+
+      it('explains Modify target instead of opening it', async () => {
+        withBudget(unmeasured, wide)
+        renderPage()
+        await userEvent.click(screen.getByRole('button', { name: 'Modify target' }))
+        expect(await screen.findByRole('status')).toHaveTextContent("Modify target isn't available. This SLO needs an operation.")
+        expect(screen.queryByRole('dialog', { name: 'Modify target' })).not.toBeInTheDocument()
+      })
+    })
+
+    it('says a correction leaves p99 as it was', () => {
+      withBudget(measured, latencySlo)
+      corrections = [{ start: new Date(NOW - 3 * H).toISOString(), end: new Date(NOW - 2 * H).toISOString() } as CorrectionWindowInfo]
+      renderPage()
+      expect(screen.getByText(/left out of the budget and burn-rate alerts\. The status bar and charts, p99 included, still show what the service did\./)).toBeInTheDocument()
+    })
+
+    it('reads a quiet hour as that, with no p99 and no rate', () => {
+      withBudget({ ...measured, p99_ms: null, burn_rate: null }, latencySlo)
+      renderPage()
+      const answer = screen.getByRole('region', { name: 'Answer' })
+      expect(within(answer).getByText(/no requests in the last hour/)).toBeInTheDocument()
+      expect(within(answer).getByText('Nothing counted in the last hour')).toBeInTheDocument()
+      expect(within(answer).queryByText(/p99, last hour/)).not.toBeInTheDocument()
+    })
+
+    it('still lets you save when the preview has no answer', async () => {
+      withBudget(measured, latencySlo)
+      previewAnswer = null
+      renderPage()
+      await userEvent.click(screen.getByRole('button', { name: 'Modify target' }))
+      const dialog = screen.getByRole('dialog', { name: 'Modify target' })
+      const threshold = within(dialog).getByLabelText('Threshold')
+      await userEvent.clear(threshold)
+      await userEvent.type(threshold, '12.5')
+      expect(within(dialog).getByText(/allows 1% of requests to be slower\.$/)).toBeInTheDocument()
+      expect(within(dialog).queryByText(/Over the window/)).not.toBeInTheDocument()
+      expect(within(dialog).getByRole('button', { name: 'Save target' })).toBeEnabled()
+    })
   })
 
   it('saves a new availability target as a fraction, with a default reason', async () => {
@@ -445,7 +685,7 @@ describe('SLO page', () => {
     expect(within(dialog).getByRole('button', { name: 'Save target' })).toBeDisabled()
     await userEvent.clear(field)
     await userEvent.type(field, '99.5')
-    expect(within(dialog).getByText(/99\.50% allows 0\.5% of requests to fail: about 4 h of full outage in 30 days\./)).toBeInTheDocument()
+    expect(dialog).toHaveTextContent('99.50% allows 0.5% of requests to fail: about 4 h of full outage in 30 days.')
     await userEvent.click(within(dialog).getByRole('button', { name: 'Save target' }))
     expect(mutate).toHaveBeenCalledWith(
       { sloId: 'slo-1', body: { target: 0.995, reason: 'Changed on the SLO page' } },
@@ -497,6 +737,131 @@ describe('SLO page', () => {
     renderPage()
     expect(screen.getByText(/Couldn't load the status history/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+  })
+
+  describe('removing it', () => {
+    const openFromMenu = async () => {
+      await userEvent.click(screen.getByRole('button', { name: 'More actions' }))
+      await userEvent.click(await screen.findByRole('menuitem', { name: 'Remove SLO' }))
+      return screen.findByRole('alertdialog', { name: 'Remove this SLO?' })
+    }
+
+    it('names the SLO and what happens next, with Keep focused first, and Keep does nothing', async () => {
+      const remove = vi.spyOn(api, 'removeSlo')
+      renderPage()
+      const dialog = await openFromMenu()
+      expect(dialog).toHaveTextContent('POST /checkout availability · checkout')
+      expect(dialog).toHaveTextContent('97.89% availability')
+      expect(dialog).toHaveTextContent("AgentTel stops measuring it and it leaves your lists. Its history stays in the audit log and past reports. The SLO agent won't propose it again, but you can add it back by hand.")
+      expect(dialog).not.toHaveTextContent('freeze')
+      const keep = within(dialog).getByRole('button', { name: 'Keep' })
+      expect(keep).toHaveFocus()
+      await userEvent.click(keep)
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      await waitFor(() => expect(screen.getByRole('button', { name: 'More actions' })).toHaveFocus())
+      expect(remove).not.toHaveBeenCalled()
+    })
+
+    it('closes on Escape, and a click outside does not choose', async () => {
+      renderPage()
+      const dialog = await openFromMenu()
+      fireEvent.pointerDown(document.body)
+      expect(dialog).toBeInTheDocument()
+      await userEvent.keyboard('{Escape}')
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    })
+
+    it('says a recorded freeze stays', async () => {
+      // Beside the budget, as the route serves it
+      budgetResult = { data: { slo: checkout, budget: { budget_remaining: 0, burn_rate: 3, sli: 0.9, status: 'breached' }, service_frozen: true }, isLoading: false, isError: false, refetch: vi.fn() }
+      renderPage()
+      expect(await openFromMenu()).toHaveTextContent(
+        "checkout has a freeze recorded. Removing this SLO doesn't lift it. You can lift it on the Error Budget agent page.",
+      )
+    })
+
+    it('removes it, then goes back to the list and says so', async () => {
+      const remove = vi.spyOn(api, 'removeSlo').mockResolvedValue({ id: 'slo-1', removed_at: new Date(NOW).toISOString(), removed_by: 'alice' })
+      renderPage()
+      const dialog = await openFromMenu()
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Remove SLO' }))
+      expect(remove).toHaveBeenCalledWith('slo-1')
+      await waitFor(() => expect(toastDone).toHaveBeenCalledWith('SLO removed'))
+      expect(await screen.findByText('The SLO list')).toBeInTheDocument()
+    })
+
+    it('keeps the dialog and says why when the removal fails', async () => {
+      vi.spyOn(api, 'removeSlo').mockRejectedValue(new Error('API error: 503'))
+      renderPage()
+      const dialog = await openFromMenu()
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Remove SLO' }))
+      await waitFor(() => expect(toastFailed).toHaveBeenCalledWith("Couldn't remove the SLO", 'API error: 503'))
+      expect(screen.getByRole('alertdialog')).toBeInTheDocument()
+    })
+
+    it('explains to a viewer, from the menu and the No data card, and opens nothing', async () => {
+      const remove = vi.spyOn(api, 'removeSlo')
+      withBudget({ budget_remaining: 1, burn_rate: null, status: 'no_data' })
+      renderPage({ role: 'viewer' })
+      await userEvent.click(screen.getByRole('button', { name: 'More actions' }))
+      await userEvent.click(await screen.findByRole('menuitem', { name: 'Remove SLO' }))
+      expect(await screen.findByRole('status')).toHaveTextContent("Remove SLO isn't available.")
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      await userEvent.keyboard('{Escape}{Escape}')
+      await userEvent.click(screen.getByRole('button', { name: 'Remove SLO' }))
+      expect(await screen.findByRole('status')).toHaveTextContent("Remove SLO isn't available.")
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      expect(remove).not.toHaveBeenCalled()
+    })
+
+    it('offers it on the No data card, in the words that say why', async () => {
+      withBudget({ budget_remaining: 1, burn_rate: null, status: 'no_data' })
+      renderPage()
+      expect(screen.getByText(/If the route was renamed, remove this SLO: the SLO agent proposes one for the new route once it sees traffic\./)).toBeInTheDocument()
+      const button = screen.getByRole('button', { name: 'Remove SLO' })
+      await userEvent.click(button)
+      const dialog = await screen.findByRole('alertdialog')
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Keep' }))
+      await waitFor(() => expect(button).toHaveFocus())
+    })
+
+    it('says an old link was removed, by whom and when, with the audit log', () => {
+      budgetResult = {
+        isLoading: false,
+        isError: true,
+        refetch: vi.fn(),
+        error: new ResponseError(404, 'SLO checkout-availability was removed', {
+          removed_at: new Date(NOW - 2 * H).toISOString(),
+          removed_by: 'alice',
+          name: 'checkout-availability',
+          statement: '97.89% availability',
+        }),
+      }
+      renderPage()
+      expect(screen.getByText('This SLO was removed')).toBeInTheDocument()
+      expect(screen.getByText('checkout-availability')).toBeInTheDocument()
+      expect(screen.getByText('97.89% availability')).toBeInTheDocument()
+      expect(screen.getByText(/^Removed by alice /)).toBeInTheDocument()
+      expect(screen.getByRole('link', { name: 'Open the audit log' }).getAttribute('href')).toMatch(/^\/settings\/audit\?routine=1&from=/)
+      expect(screen.queryByText("Couldn't load this SLO")).not.toBeInTheDocument()
+    })
+
+    it('reads the same on a page left open when someone else removes it', () => {
+      budgetResult = {
+        ...budgetResult,
+        isError: true,
+        error: new ResponseError(404, 'SLO x was removed', { removed_at: new Date(NOW).toISOString(), removed_by: 'alice', name: 'x', statement: '99%' }),
+      }
+      renderPage()
+      expect(screen.getByText('This SLO was removed')).toBeInTheDocument()
+      expect(screen.queryByRole('heading', { name: 'Error budget left' })).not.toBeInTheDocument()
+    })
+
+    it('keeps "SLO not found" for an unknown id', () => {
+      budgetResult = { isLoading: false, isError: true, refetch: vi.fn(), error: new ResponseError(404, 'SLO nope not found', { detail: 'SLO nope not found' }) }
+      renderPage()
+      expect(screen.getByText('SLO not found')).toBeInTheDocument()
+    })
   })
 
   it('shows a loading state, not an empty page', () => {

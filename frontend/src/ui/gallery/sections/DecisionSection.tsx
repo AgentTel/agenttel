@@ -15,15 +15,15 @@ export function DecisionSection() {
           lines={[
             { content: <><b>99.9%</b> of requests succeed</>, aside: <Pill tone="ok">Roomy</Pill> },
             {
-              content: <>p99 under <b>725 ms</b> <span className="text-text-3">(now 659 ms)</span></>,
+              content: <><b>99% of requests under 725 ms</b> <span className="text-text-3">(99.68% over the last 14 days)</span></>,
               aside: <Pill tone="warn">Tight</Pill>,
             },
           ]}
           evidence={[
             { term: 'Measured over', detail: '4 days 6 h, 1.2 M requests' },
-            { term: 'Baseline', detail: '99.95% · p99 659 ms' },
+            { term: 'Baseline', detail: '99.95% · 99.68% under 725 ms · p99 659 ms' },
             { term: 'Backtest', detail: 'Within target in 99% and 96% of past hours' },
-            { term: 'Industry, standard tier', detail: '99.9% · p99 under 1 s' },
+            { term: 'Industry, standard tier', detail: '99.9% · 99% under 1000 ms' },
           ]}
           accept={{ label: 'Accept 2 SLOs', onClick: () => setLast('Accepted 2 SLOs.') }}
           secondary={{ label: 'Change target', onClick: () => setLast('Opened Change target.') }}

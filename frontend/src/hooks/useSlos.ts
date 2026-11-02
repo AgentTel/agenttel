@@ -1,5 +1,5 @@
 import { useQuery, useQueries } from '@tanstack/react-query'
-import { api, type SloListParams, type SloListPaginated, type TimeRangeParams } from '../api/client'
+import { api, ResponseError, type SloListParams, type SloListPaginated, type TimeRangeParams } from '../api/client'
 
 export function useSlos(options?: { refetchInterval?: number }) {
   return useQuery({ queryKey: ['slos'], queryFn: api.listSlos, ...options })
@@ -30,6 +30,8 @@ export function useSloBudget(sloId: string) {
     queryFn: () => api.getSlobudget(sloId),
     enabled: !!sloId,
     refetchInterval: 30000,
+    // A 404 stays one: a removed SLO's old link says so at once
+    retry: (failures, error) => !(error instanceof ResponseError && error.status === 404) && failures < 3,
   })
 }
 

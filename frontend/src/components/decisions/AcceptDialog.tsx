@@ -1,7 +1,7 @@
 import { useState } from 'react'
 import { Button } from '@/ui/Button'
 import { Dialog } from '@/ui/Dialog'
-import { RiskPill } from './ProposalDecision'
+import { itemRiskRule, RiskPill } from './ProposalDecision'
 import { opLabel, sloCount, targetsPhrase, useDecisionActions } from './useDecisionActions'
 import type { ProposalItem } from './useDecisionQueue'
 
@@ -54,7 +54,7 @@ export function AcceptDialog({ open, onOpenChange, items, filtered, leftOut = 0 
           </label>
           <span className="text-[12.5px] text-text-2">{targetsPhrase(item.proposals)}</span>
         </div>
-        {item.risk && <RiskPill risk={item.risk} />}
+        {item.risk && <RiskPill risk={item.risk} rule={itemRiskRule(item)} />}
       </li>
     )
   }

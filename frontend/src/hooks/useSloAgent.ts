@@ -5,7 +5,6 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import { api } from '../api/client'
-import { formatSloTarget } from '../lib/format'
 import type {
   CorrectionWindowCreateBody,
   CorrectionWindowInfo,
@@ -51,8 +50,7 @@ export function useEditSloTarget() {
   return useMutation<TargetEditResponse, Error, { sloId: string; body: SloTargetUpdateBody }>({
     mutationFn: ({ sloId, body }) => api.patchSloTarget(sloId, body),
     onSuccess: (data) => {
-      const type = data.slo.slo_type
-      toast.success(`Target updated: ${formatSloTarget(type, data.previous_target)} → ${formatSloTarget(type, data.slo.target)}`)
+      toast.success(`Target changed to ${data.slo.statement}. Recorded in the audit log.`)
       // Every list and detail that shows the target or its budget.
       for (const key of ['slos', 'slos-paginated', 'agent-insights', 'slo-budget']) {
         queryClient.invalidateQueries({ queryKey: [key] })

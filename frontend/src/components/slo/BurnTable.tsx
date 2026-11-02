@@ -1,5 +1,6 @@
+import { useMemo } from 'react'
 import { createColumnHelper } from '@tanstack/react-table'
-import type { BurnWindow } from '@/api/client'
+import type { BurnWindow, SloInfo } from '@/api/client'
 import { formatBurn } from '@/lib/format'
 import { DataTable, Pill } from '@/ui'
 import { burnRowQuiet, windowText } from './sloText'
@@ -20,7 +21,7 @@ function WindowRate({ length, rate, firing }: { length: string; rate: number | n
   )
 }
 
-const COLUMNS = [
+const columns = (slo: Pick<SloInfo, 'slo_type' | 'bad_noun'>) => [
   col.accessor('severity', {
     header: 'Severity',
     enableSorting: false,
@@ -54,11 +55,12 @@ const COLUMNS = [
     header: 'Firing',
     // Firing means it's burning now. Whether anyone was told is in the notifications and the audit log.
     cell: ({ row: { original: r } }) =>
-      r.firing ? <Pill tone="bad">Firing</Pill> : <span className="text-text-3">{burnRowQuiet(r)}</span>,
+      r.firing ? <Pill tone="bad">Firing</Pill> : <span className="text-text-3">{burnRowQuiet(r, slo)}</span>,
   }),
 ]
 
 /** The rows the agent alerts on (mock 3). Keyed by the long window: two rows share a severity. */
-export function BurnTable({ rows }: { rows: BurnWindow[] }) {
-  return <DataTable data={rows} columns={COLUMNS} getRowId={r => String(r.long_window_hours)} label="Burn-rate alerts" />
+export function BurnTable({ rows, slo }: { rows: BurnWindow[]; slo: Pick<SloInfo, 'slo_type' | 'bad_noun'> }) {
+  const cols = useMemo(() => columns(slo), [slo])
+  return <DataTable data={rows} columns={cols} getRowId={r => String(r.long_window_hours)} label="Burn-rate alerts" />
 }
