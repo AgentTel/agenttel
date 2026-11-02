@@ -60,17 +60,13 @@ class SloDecideResponse(BaseModel):
 # ---------------------------------------------------------------------------
 
 class ErrorBudgetServiceAssessment(BaseModel):
-    """Per-service budget assessment from the Error Budget Agent."""
+    """What an LLM says about a service. The budgets decide (ErrorBudgetAgent.reason): an answer gives
+    words. ``needs_freeze`` and ``can_lift_freeze`` are read only to see whether the words argue
+    against what the budgets decided: None says nothing either way."""
 
     service: str
-    zone: str = "green"
-    avg_budget_remaining: float = 1.0
-    min_budget_remaining: float = 1.0
-    # None without requests in the last hour: no rate, not a rate of zero.
-    avg_burn_rate: float | None = None
-    max_burn_rate: float | None = None
-    needs_freeze: bool = False
-    can_lift_freeze: bool = False
+    needs_freeze: bool | None = None
+    can_lift_freeze: bool | None = None
     deployment_recommendation: str = ""
     reasoning: str = ""
 

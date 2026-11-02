@@ -34,7 +34,7 @@ function countCells(children: ReactNode): number {
 
 export interface MetricProps {
   /** Names the window: "SLI, 30-day window", "Burn, last 1 h". */
-  label: string
+  label: ReactNode
   /** The number, or a StatusPill for the status cell. */
   value: ReactNode
   /** A smaller comparison after the value: "vs 97.89%". */

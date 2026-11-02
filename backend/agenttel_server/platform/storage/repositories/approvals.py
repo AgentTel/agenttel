@@ -3,11 +3,12 @@
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
 from agenttel_server.models.approval import ApprovalCount, ApprovalRequest, ApprovalStatus
-from agenttel_server.models.slo import SLO_REMOVED_REASON, RemovedSlo, slo_subject
+from agenttel_server.models.slo import AGENT_DECIDER, SLO_REMOVED_REASON, RemovedSlo, slo_subject
 
 
 def _dt(val: str | None) -> datetime | None:
@@ -123,6 +124,27 @@ class ApprovalRepository:
         ) as cur:
             row = await cur.fetchone()
         return None if row is None else self._row_to_approval(row)
+
+    async def expire_freeze_requests(
+        self, db: Any, tenant_id: str, services: Sequence[str], reason: str, at: datetime,
+    ) -> list[ApprovalRequest]:
+        """Close the freeze requests waiting on a person for these services that rest on a budget
+        (they have budget_remaining): status expired, with ``reason``. Their figure is from when they
+        asked, and approving one would freeze a service that no longer needs it. One a person
+        asked for with a reason of its own stays. Returns them."""
+        if not services:
+            return []
+        async with db.execute(
+            """UPDATE approvals SET status = 'expired', closed_reason = ?, resolved_by = ?, resolved_at = ?
+               WHERE tenant_id = ? AND status = 'pending'
+                 AND action_type IN ('enforce_deployment_freeze', 'enforce_deploy_freeze')
+                 AND params->>'service' = ANY(?::text[]) AND params->>'budget_remaining' IS NOT NULL
+               RETURNING *""",
+            (reason, AGENT_DECIDER, at.isoformat(), tenant_id, list(services)),
+        ) as cur:
+            rows = await cur.fetchall()
+        await db.commit()
+        return [self._row_to_approval(r) for r in rows]
 
     async def expire_for_removed_slo(
         self, db: Any, tenant_id: str, slo: RemovedSlo, at: datetime,

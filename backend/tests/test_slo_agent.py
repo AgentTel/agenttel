@@ -217,17 +217,17 @@ async def test_reason_falls_back_to_heuristics_when_llm_fails():
 
 
 async def test_reason_skips_covered_operations():
-    """Operations already covered by an SLO should not get proposals."""
+    """Operations covered by an SLO of each type should not get proposals."""
     await _seed_service()
-    slo = SloDefinition(
-        id="slo-exist",
-        name="existing-slo",
-        service_name="payment-service",
-        operation_name="POST /api/payments",
-        slo_type=SloType.AVAILABILITY,
-        target=0.999,
-    )
-    await storage.save_slo(slo)
+    for slo_type, target in ((SloType.AVAILABILITY, 0.999), (SloType.LATENCY, 300.0)):
+        await storage.save_slo(SloDefinition(
+            id=f"slo-{slo_type.value}",
+            name="existing-slo",
+            service_name="payment-service",
+            operation_name="POST /api/payments",
+            slo_type=slo_type,
+            target=target,
+        ))
 
     agent = SloAgent()
     obs = await agent.observe()
@@ -416,9 +416,10 @@ async def test_budget_computation_latency(memory_telemetry_store):
 
     budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
 
-    # burn_rate = p99 / target = 180 / 250 = 0.72 (histogram error ≤ 2.2%)
-    assert budget.burn_rate == pytest.approx(0.72, rel=0.025)
+    assert budget.burn_rate == 0.0  # none of them over 250 ms
     assert budget.budget_remaining == 1.0
+    assert budget.sli == 1.0
+    assert budget.p99_ms == pytest.approx(180.0, rel=0.025)  # to read
 
 
 async def test_observe_saves_budget_to_storage(memory_telemetry_store):

@@ -5,6 +5,7 @@
     snoozed, and snoozed_until has passed ───────┴──▶ today's data, same heuristics as a new proposal
         ├─ proposed_target, observed_baseline, headroom_pct, reasoning
         ├─ data_hours, provisional (under 24 h), met_pct, risk
+        ├─ a latency proposal's observed share over the baseline, and the window it read
         ├─ rechecked_at = now, on every re-check
         ├─ previous_target = the old target when it moved more than 5 %, else cleared
         └─ a snoozed proposal comes back as pending (decided_by "agent", decided_at = now)
@@ -21,25 +22,53 @@ snooze a person ended meanwhile stays their decision).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 
 from agenttel_server.agents.slo.formatting import tidy_numbers
 from agenttel_server.agents.slo.sample import strip_provisional
-from agenttel_server.models.slo import AGENT_DECIDER, SloProposal
+from agenttel_server.models.slo import AGENT_DECIDER, SloProposal, SloType, slo_objective
+from agenttel_server.models.telemetry_store import SliBucket
 from agenttel_server.platform.slo.proposals import (
+    FULL_DAY_HOURS,
+    enough_to_judge,
     headroom_pct,
     met_pct,
-    proposal_risk,
+    observed_share,
+    risk_of,
+    strip_floor_note,
     target_moved,
+    without_verdict,
 )
+from agenttel_server.platform.slo.proposals import data_hours as calculate_data_hours
+from agenttel_server.platform.slo.reads import BASELINE_DAYS
 
 RECHECK_EVERY = timedelta(hours=24)
+# Old reasoning with a sub-millisecond target printed as 0 ms, which says nothing true.
+_ZERO_TARGET = re.compile(r"Latency target 0 ?ms [^.]*(?:\.\d+[^.]*)*\.\s*")
+
+
+def missing_share(proposal: SloProposal) -> bool:
+    """A pending latency proposal with no observed share, its target the agent's: made under the
+    old rule, or when the store couldn't answer. Its card has no figure until it's checked."""
+    return (
+        proposal.status == "pending" and proposal.slo_type == SloType.LATENCY
+        and proposal.observed_share is None and not proposal.target_edited
+    )
 
 
 def recheck_due(proposal: SloProposal, now: datetime, every: timedelta = RECHECK_EVERY) -> bool:
     """Pending and unchecked for ``every``, or brought back (POST .../restore) since its
-    last check; or snoozed until a time that has passed."""
+    last check; or snoozed until a time that has passed. Without a share (``missing_share``), at
+    once: the first run after an upgrade fills them."""
+    if missing_share(proposal):
+        return True
+    return recheck_timed(proposal, now, every)
+
+
+def recheck_timed(proposal: SloProposal, now: datetime, every: timedelta = RECHECK_EVERY) -> bool:
+    """``recheck_due``, leaving out a missing share."""
     if proposal.status == "pending":
         last_checked = proposal.rechecked_at or proposal.created_at
         # A restore sets decided_at; the re-check bringing a snooze back sets it to rechecked_at.
@@ -65,12 +94,14 @@ def recheck_update(
     data_hours: float,
     provisional: bool,
     now: datetime,
+    window: SliBucket | None = None,
 ) -> dict[str, object]:
     """The fields a re-check sets on ``proposal`` (JSON-shaped, for the action's params).
 
     ``fresh`` is the proposal today's data gives for the same operation and
-    type (``target``, ``baseline``, ``headroom_pct``, ``reasoning``); ``history``
-    the operation's hourly readings for the backtest.
+    type (``target``, ``baseline``, ``headroom_pct``, ``reasoning``), its threshold floor
+    already applied; ``history`` the operation's hourly readings for the backtest, ``window``
+    its one bucket over the same baseline for a latency proposal's observed share.
     """
     slo_type = proposal.slo_type
     baseline = float(fresh["baseline"])  # type: ignore[arg-type]
@@ -79,7 +110,7 @@ def recheck_update(
         target = proposal.proposed_target
         update: dict[str, object] = {
             "headroom_pct": headroom_pct(slo_type, baseline, target),
-            "reasoning": tidy_numbers(strip_provisional(proposal.reasoning)),
+            "reasoning": tidy_numbers(without_verdict(strip_floor_note(strip_provisional(proposal.reasoning)))),
             "previous_target": None,
         }
     else:
@@ -92,12 +123,19 @@ def recheck_update(
             "previous_target": proposal.proposed_target if moved else None,
         }
     met = met_pct(history, slo_type, target)
+    share = observed_share(slo_type, target, window)
+    objective = slo_objective(slo_type, target, proposal.latency_objective)
+    risk = risk_of(slo_type, objective, baseline, share, met, data_hours, enough_requests=enough_to_judge(window, objective))
     update.update({
-        "observed_baseline": baseline,
+        "observed_baseline": round(baseline, 6),  # the chip above has read it whole
         "data_hours": data_hours,
         "provisional": provisional,
         "met_pct": met,
-        "risk": proposal_risk(slo_type, target, baseline, met, data_hours).value,
+        "observed_share": share,
+        "observed_share_from": window.start.isoformat() if window is not None and share is not None else None,
+        "observed_share_days": BASELINE_DAYS if share is not None else None,
+        "risk": risk.value,
+        "reasoning": without_verdict(str(update["reasoning"]), risk),
         "rechecked_at": now.isoformat(),
     })
     if proposal.status == "snoozed":
@@ -107,6 +145,29 @@ def recheck_update(
             "decided_by": AGENT_DECIDER, "decided_at": now.isoformat(),
         })
     return update
+
+
+def evidence_update(proposal: SloProposal, window: SliBucket | None, now: datetime) -> dict[str, object]:
+    """A re-check with nothing new to propose: no traffic in today's metrics, or no target from them.
+    The target and baseline stay; the share, the hours behind it and the risk come from the store's
+    own history, so a card made before shares has a figure. A number an older agent wrote raw goes."""
+    share = observed_share(proposal.slo_type, proposal.proposed_target, window)
+    hours = calculate_data_hours(window.start, now) if window is not None else proposal.data_hours
+    objective = slo_objective(proposal.slo_type, proposal.proposed_target, proposal.latency_objective)
+    risk = risk_of(
+        proposal.slo_type, objective, proposal.observed_baseline, share, proposal.met_pct, hours,
+        enough_requests=enough_to_judge(window, objective),
+    )
+    return {
+        "reasoning": without_verdict(tidy_numbers(_ZERO_TARGET.sub("", strip_provisional(proposal.reasoning))).strip(), risk),
+        "data_hours": hours,
+        "provisional": hours < FULL_DAY_HOURS,
+        "observed_share": share,
+        "observed_share_from": window.start.isoformat() if window is not None and share is not None else None,
+        "observed_share_days": BASELINE_DAYS if share is not None else None,
+        "risk": risk.value,
+        "rechecked_at": now.isoformat(),
+    }
 
 
 # What a re-check of a snoozed proposal changes besides the evidence: its status, and who

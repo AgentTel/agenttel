@@ -10,6 +10,8 @@ export interface BudgetCellProps {
   windowDays: number
   /** While warming up: hours of history so far, of the 24 it takes. */
   warmingUpHours?: number | null
+  /** Why there's no budget, when it isn't that nothing called it. */
+  noDataText?: string
   className?: string
 }
 
@@ -26,13 +28,13 @@ const TONE: Record<SloStatusCode, { fill: string; value: string }> = {
  * The same budget cell on every screen: a bar, the share left and its window.
  * "No data" never shows a full budget: the bar is hatched instead.
  */
-export function BudgetCell({ status, remaining, windowDays, warmingUpHours, className }: BudgetCellProps) {
+export function BudgetCell({ status, remaining, windowDays, warmingUpHours, noDataText, className }: BudgetCellProps) {
   const noData = status === 'no_data' || remaining == null
   const tone = TONE[noData ? 'no_data' : status]
   const width = noData ? 0 : Math.max(0, Math.min(1, remaining)) * 100
 
   let window = `of ${windowDays} d`
-  if (noData) window = 'no requests in the window'
+  if (noData) window = noDataText ?? 'no requests in the window'
   else if (status === 'warming_up') {
     window = warmingUpHours != null ? `warming up · ${Math.floor(warmingUpHours)} of 24 h` : 'warming up'
   } else if (status === 'at_risk') window += ' · at risk'

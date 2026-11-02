@@ -78,7 +78,7 @@ describe('cellLabel', () => {
   it('names the slice, its status and its SLI', () => {
     const [cell] = statusCells([seg(0, 4, 'at_risk', 0.9941)], FROM, at(4), 1)
     expect(cellLabel(cell!)).toBe('21 Oct 00:00 – 21 Oct 04:00: At risk, SLI 99.41%')
-    expect(cellLabel(cell!, v => `${v * 1000} ms`)).toBe('21 Oct 00:00 – 21 Oct 04:00: At risk, SLI 994.1 ms')
+    expect(cellLabel(cell!, v => `${v * 1000} ms`)).toBe('21 Oct 00:00 – 21 Oct 04:00: At risk, 994.1 ms')
   })
 
   it('says No data without a number', () => {

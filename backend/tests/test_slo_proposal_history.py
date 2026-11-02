@@ -364,7 +364,7 @@ def test_recheck_due_after_a_restore():
         return SloProposal(
             id="p", agent_id="slo-agent", service_name="s", operation_name="o", slo_type=SloType.LATENCY,
             proposed_target=1.0, reasoning="r", observed_baseline=0.0, headroom_pct=0.0,
-            created_at=now - timedelta(days=3), rechecked_at=checked, **fields,
+            created_at=now - timedelta(days=3), rechecked_at=checked, observed_share=1.0, **fields,
         )
 
     assert not recheck_due(pending(), now)

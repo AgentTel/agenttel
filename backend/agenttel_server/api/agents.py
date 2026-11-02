@@ -32,7 +32,12 @@ from agenttel_server.models.agent import (
     AgentConfigUpdate,
     AgentExecutionStats,
 )
-from agenttel_server.models.slo import AnalyzeServiceRequest
+from agenttel_server.models.slo import (
+    AnalyzeServiceRequest,
+    SloBudget,
+    SloType,
+    slo_statement_short,
+)
 from agenttel_server.platform.context import dry_run
 from agenttel_server.platform.policy import saved_agent_config
 
@@ -253,6 +258,19 @@ async def get_agent_insights(agent_id: str) -> dict:
     }
 
 
+def _coverage_slo(slo_id: str, statement_short: str, budget: SloBudget | None) -> dict:
+    """An operation's SLO on the coverage rows. Not measured, or nothing served in its window, is
+    "No data": no budget, never a full one."""
+    has_data = bool(budget and budget.has_data)
+    return {
+        "slo_id": slo_id,
+        "statement_short": statement_short,
+        "has_data": has_data,
+        "budget_remaining": budget.budget_remaining if budget and has_data else None,
+        "burn_rate": budget.burn_rate if budget and has_data else None,
+    }
+
+
 async def _slo_agent_insights(agent: object) -> dict:
     """Assemble SLO agent insights: coverage, proposals, budgets, benchmarks."""
     # 1) Coverage map
@@ -275,23 +293,17 @@ async def _slo_agent_insights(agent: object) -> dict:
 
         avail_slo = None
         if row["avail_slo_id"]:
-            b = all_budgets.get(row["avail_slo_id"])
-            avail_slo = {
-                "slo_id": row["avail_slo_id"],
-                "target": row["avail_target"],
-                "budget_remaining": b.budget_remaining if b else 1.0,
-                "burn_rate": b.burn_rate if b else None,
-            }
+            avail_slo = _coverage_slo(
+                row["avail_slo_id"], slo_statement_short(SloType.AVAILABILITY, row["avail_target"], row["avail_target"]),
+                all_budgets.get(row["avail_slo_id"]),
+            )
 
         lat_slo = None
         if row["lat_slo_id"]:
-            b = all_budgets.get(row["lat_slo_id"])
-            lat_slo = {
-                "slo_id": row["lat_slo_id"],
-                "target": row["lat_target"],
-                "budget_remaining": b.budget_remaining if b else 1.0,
-                "burn_rate": b.burn_rate if b else None,
-            }
+            lat_slo = _coverage_slo(
+                row["lat_slo_id"], slo_statement_short(SloType.LATENCY, row["lat_target"], row["lat_objective"]),
+                all_budgets.get(row["lat_slo_id"]),
+            )
 
         services_map[svc]["operations"].append({
             "name": row["operation_name"],
@@ -329,8 +341,9 @@ async def _slo_agent_insights(agent: object) -> dict:
     proposal_dicts = [p.model_dump() for p in proposals]
     # Convert datetime objects to strings for JSON serialization
     for p in proposal_dicts:
-        if hasattr(p.get("created_at"), "isoformat"):
-            p["created_at"] = p["created_at"].isoformat()
+        for key in ("created_at", "observed_share_from"):
+            if hasattr(p.get(key), "isoformat"):
+                p[key] = p[key].isoformat()
         if hasattr(p.get("slo_type"), "value"):
             p["slo_type"] = p["slo_type"].value
 
@@ -347,10 +360,14 @@ async def _slo_agent_insights(agent: object) -> dict:
             "operation_name": slo.operation_name or "",
             "slo_type": slo.slo_type.value,
             "target": slo.target,
-            "budget_remaining": budget.budget_remaining if budget else 1.0,
+            "objective": slo.objective,
+            "threshold_ms": slo.threshold_ms,
+            "statement": slo.statement,
+            "statement_short": slo.statement_short,
+            # No saved budget yet, or nothing served in the window: "No data", not a full budget.
+            "budget_remaining": budget.budget_remaining if budget and budget.has_data else None,
             "burn_rate": budget.burn_rate if budget else None,
             "budget_minutes_remaining": budget.budget_minutes_remaining if budget else 0.0,
-            # No saved budget yet, or nothing served in the window: "No data", not a full budget.
             "has_data": bool(budget and budget.has_data),
             "covered_from": (
                 budget.covered_from.isoformat() if budget and budget.has_data and budget.covered_from else None
@@ -713,8 +730,12 @@ async def generate_report(
             "operation": slo.operation_name or "",
             "slo_type": slo.slo_type.value,
             "target": slo.target,
-            "budget_remaining": budget.budget_remaining if budget else 1.0,
+            "statement_short": slo.statement_short,
+            # No data isn't a full budget: the report counts it neither way. Nor does it count
+            # a budget still warming up as failing.
+            "budget_remaining": budget.budget_remaining if budget and budget.has_data else None,
             "burn_rate": budget.burn_rate if budget else None,
+            "warming_up": bool(budget and budget.has_data and budget.warming_up),
         })
 
     # Call the standalone report generator (Issue #16)

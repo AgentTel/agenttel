@@ -157,12 +157,14 @@ def heuristic_availability_target(
     with_headroom = normal_avail - normal_error * headroom
 
     if normal_avail <= LOW_AVAILABILITY:
-        return _readable_step_below(with_headroom, normal_avail), round(normal_avail, 4)
+        return _readable_step_below(with_headroom, normal_avail), normal_avail
 
     target = max(LOW_AVAILABILITY, with_headroom)
     ceiling = get_benchmark_for_tier(tier)["availability_target"]
     target = min(target, normal_avail, ceiling)
-    return round(target, 4), round(normal_avail, 4)
+    # The normal availability as it is: at 99.99%, 4 decimals is the difference between 50% of the
+    # budget left and all of it. What shows it rounds it.
+    return round(target, 4), normal_avail
 
 
 # At or below this normal availability, targets are rounded down to readable steps.

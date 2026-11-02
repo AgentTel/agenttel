@@ -1,100 +1,98 @@
-import { useEffect, useId, useState } from 'react'
-import type { SloInfo } from '@/api/client'
+import { useEffect, useId, useState, type ReactNode } from 'react'
+import type { SloInfo, SloPreview } from '@/api/client'
 import { Modal } from '@/components/Modal'
 import { useEditSloTarget } from '@/hooks/useSloAgent'
-import { formatHours, formatMs, formatSloTarget } from '@/lib/format'
+import { formatBudgetLeft, formatCoverage, formatHours, formatPercent, formatSloTarget, formatThreshold } from '@/lib/format'
 import { cn } from '@/lib/utils'
-import { Button } from '@/ui'
-import { sloKind, sloTargetText, sloTitle, type SloKind } from './sloText'
+import { Button, StatusPill } from '@/ui'
+import {
+  availabilityHint,
+  previewSpan,
+  objectiveHint,
+  parseAvailabilityTarget,
+  parseObjective,
+  parseThreshold,
+  previewStatement,
+  thresholdHint,
+  useSloPreview,
+  useSloRules,
+} from './sloForm'
+import { alertName, sloKind, sloTitle } from './sloText'
 
 /** The API wants a reason of at least this many characters; an empty one gets a default. */
 const MIN_REASON = 5
 const DEFAULT_REASON = 'Changed on the SLO page'
 
-/**
- * What someone typed as a target, in the SLO's unit: a percentage for availability
- * (the API takes the fraction), whole milliseconds for latency. The dialog used to
- * show 97.89% and take 0.9789 (audit C7): one unit now, checked as you type.
- */
-export function parseTarget(kind: SloKind, raw: string): { value: number | null; error: string } {
-  const text = raw.trim()
-  if (kind === 'latency') {
-    const t = text.replace(/\s*ms$/i, '')
-    if (!t) return { value: null, error: 'Enter a target in milliseconds.' }
-    if (!/^\d+$/.test(t)) return { value: null, error: 'Enter whole milliseconds, like 750.' }
-    if (Number(t) <= 0) return { value: null, error: 'Enter a target above 0 ms.' }
-    return { value: Number(t), error: '' }
-  }
-  const t = text.replace(/\s*%$/, '').replace(',', '.')
-  if (!t) return { value: null, error: 'Enter a target, like 99.9.' }
-  if (!/^\d+(\.\d+)?$/.test(t)) return { value: null, error: 'Enter a number, like 99.9.' }
-  const n = Number(t)
-  if (n < 1) {
-    return { value: null, error: `That looks like a fraction. Enter a percentage: for ${t}, type ${Number((n * 100).toFixed(3))}.` }
-  }
-  if (n < 90 || n > 99.999) return { value: null, error: 'Enter a value between 90% and 99.999%.' }
-  if ((t.split('.')[1] ?? '').length > 3) return { value: null, error: 'Use at most 3 decimal places.' }
-  return { value: Math.round(n * 1000) / 100_000, error: '' }
-}
-
-/** The target as it's typed back: "99.9" for 0.999, "725" for latency. */
-function targetInput(slo: Pick<SloInfo, 'slo_type' | 'target'>): string {
-  return sloKind(slo) === 'latency' ? String(slo.target) : String(Number((slo.target * 100).toFixed(3)))
+/** What the fields start from: "99.9" for 0.999, and a latency SLO's threshold and objective. */
+function startingText(slo: SloInfo) {
+  return sloKind(slo) === 'latency'
+    ? { target: String(slo.threshold_ms ?? slo.target), objective: String(Number((slo.objective * 100).toFixed(3))) }
+    : { target: String(Number((slo.target * 100).toFixed(3))), objective: '' }
 }
 
 export interface ModifyTargetDialogProps {
   open: boolean
   onClose: () => void
   slo: SloInfo
-  /** The last hour's p99 (latency SLOs), for the line under the field. */
-  p99Ms?: number | null
 }
 
-export function ModifyTargetDialog({ open, onClose, slo, p99Ms }: ModifyTargetDialogProps) {
+export function ModifyTargetDialog({ open, onClose, slo }: ModifyTargetDialogProps) {
   const kind = sloKind(slo)
+  const latency = kind === 'latency'
   const edit = useEditSloTarget()
-  const [raw, setRaw] = useState(() => targetInput(slo))
+  const rules = useSloRules()
+  const [raw, setRaw] = useState(() => startingText(slo).target)
+  const [rawObjective, setRawObjective] = useState(() => startingText(slo).objective)
   const [reason, setReason] = useState('')
   const ids = useId()
 
   // Each opening starts from the current target
   useEffect(() => {
     if (open) {
-      setRaw(targetInput(slo))
+      const start = startingText(slo)
+      setRaw(start.target)
+      setRawObjective(start.objective)
       setReason('')
     }
   }, [open, slo])
 
-  const { value, error } = parseTarget(kind, raw)
-  const same = value != null && Math.abs(value - slo.target) < 1e-9
+  const { value, error } = latency ? parseThreshold(raw, rules) : parseAvailabilityTarget(raw, rules)
+  const { value: objective, error: objectiveError } = latency ? parseObjective(rawObjective, rules) : { value: null, error: '' }
+  const valid = value != null && (!latency || objective != null)
+  const same =
+    valid && Math.abs(value - slo.target) < 1e-9 && (objective == null || Math.abs(objective - slo.objective) < 1e-9)
   const reasonText = reason.trim()
   const reasonError = reasonText && reasonText.length < MIN_REASON ? `Write at least ${MIN_REASON} characters, or leave it empty.` : ''
-  const canSave = value != null && !same && !reasonError && !edit.isPending
+  const canSave = valid && !same && !reasonError && !edit.isPending
+
+  const preview = useSloPreview(
+    open && valid
+      ? {
+          service_name: slo.service_name,
+          operation_name: slo.operation_name,
+          slo_type: slo.slo_type,
+          target: value,
+          ...(latency && objective != null ? { objective } : {}),
+          slo_id: slo.id,
+        }
+      : null,
+  )
 
   const save = () => {
     if (!canSave || value == null) return
-    edit.mutate({ sloId: slo.id, body: { target: value, reason: reasonText || DEFAULT_REASON } }, { onSuccess: onClose })
-  }
-
-  let live = ''
-  if (value != null) {
-    const pre = same ? 'Same as the current target. ' : ''
-    if (kind === 'latency') {
-      live =
-        p99Ms != null
-          ? `${pre}The last hour's p99 was ${formatMs(p99Ms)}, ${formatMs(Math.abs(value - p99Ms))} ${p99Ms <= value ? 'under' : 'over'} ${formatMs(value)}.`
-          : `${pre}No requests in the last hour to compare with.`
-    } else {
-      const allowed = 1 - value
-      live =
-        `${pre}${formatSloTarget('availability', value)} allows ${Number((allowed * 100).toFixed(3))}% of requests to fail: ` +
-        `about ${formatHours(allowed * slo.window_days * 24)} of full outage in ${slo.window_days} days.`
-    }
+    edit.mutate(
+      {
+        sloId: slo.id,
+        body: { target: value, ...(latency && objective != null ? { objective } : {}), reason: reasonText || DEFAULT_REASON },
+      },
+      { onSuccess: onClose },
+    )
   }
 
   const field = `${ids}-target`
   const hint = `${ids}-hint`
   const err = `${ids}-error`
+  const objectiveField = `${ids}-objective`
   const liveId = `${ids}-live`
   const reasonId = `${ids}-reason`
 
@@ -103,45 +101,52 @@ export function ModifyTargetDialog({ open, onClose, slo, p99Ms }: ModifyTargetDi
       {/* Not a form: the read-only rule lives on the opener, and Enter saves from the field */}
       <div className="space-y-3 text-[13px]">
         <p className="text-text-2">
-          Current target <b className="font-semibold tabular-nums text-text">{sloTargetText(slo)}</b>
+          Current target <b className="font-semibold tabular-nums text-text">{slo.statement}</b>
         </p>
         <div>
           <label htmlFor={field} className="mb-1 block font-medium text-text">
-            {kind === 'latency' ? 'New p99 target' : 'New availability target'}
+            {latency ? 'Threshold' : 'New availability target'}
           </label>
-          <div
-            className={cn(
-              'flex h-control items-center rounded-lg border bg-surface px-3 focus-within:outline focus-within:outline-2 focus-within:outline-accent',
-              error ? 'border-bad' : 'border-line-strong',
-            )}
-          >
-            <input
-              id={field}
-              value={raw}
-              onChange={e => setRaw(e.target.value)}
-              onKeyDown={e => {
-                if (e.key === 'Enter') save()
-              }}
-              inputMode={kind === 'latency' ? 'numeric' : 'decimal'}
-              autoComplete="off"
-              spellCheck={false}
-              aria-invalid={error ? true : undefined}
-              aria-describedby={`${hint} ${err} ${liveId}`}
-              className="min-w-0 flex-1 bg-transparent tabular-nums text-text outline-none"
-            />
-            <span aria-hidden="true" className="text-text-3">
-              {kind === 'latency' ? 'ms' : '%'}
-            </span>
-          </div>
-          <p id={hint} className="mt-1 text-xs text-text-3">
-            {kind === 'latency' ? 'Whole milliseconds, above 0.' : 'Between 90% and 99.999%.'}
+          <UnitInput
+            id={field}
+            value={raw}
+            onChange={setRaw}
+            onEnter={save}
+            unit={latency ? 'ms' : '%'}
+            invalid={!!error}
+            describedBy={`${hint} ${err} ${liveId}`}
+          />
+          <p id={hint} className="mt-1 text-xs text-text-3 empty:hidden">
+            {latency ? thresholdHint(rules) : availabilityHint(rules)}
           </p>
           <p id={err} role="alert" className="mt-1 text-xs text-bad-text empty:hidden">
             {error}
           </p>
-          <p id={liveId} aria-live="polite" className="mt-1.5 text-text-2 empty:hidden">
-            {live}
-          </p>
+        </div>
+        {latency && (
+          <div>
+            <label htmlFor={objectiveField} className="mb-1 block font-medium text-text">
+              Objective
+            </label>
+            <UnitInput
+              id={objectiveField}
+              value={rawObjective}
+              onChange={setRawObjective}
+              onEnter={save}
+              unit="%"
+              invalid={!!objectiveError}
+              describedBy={`${objectiveField}-hint ${objectiveField}-error ${liveId}`}
+            />
+            <p id={`${objectiveField}-hint`} className="mt-1 text-xs text-text-3">
+              {objectiveHint(rules)}
+            </p>
+            <p id={`${objectiveField}-error`} role="alert" className="mt-1 text-xs text-bad-text empty:hidden">
+              {objectiveError}
+            </p>
+          </div>
+        )}
+        <div id={liveId} aria-live="polite" className="rounded-lg bg-surface-2 px-2.5 py-2 text-text-2 empty:hidden">
+          {valid && <LiveLine slo={slo} value={value} objective={objective} same={same} preview={preview} />}
         </div>
         <div>
           <label htmlFor={reasonId} className="mb-1 block font-medium text-text">
@@ -166,5 +171,121 @@ export function ModifyTargetDialog({ open, onClose, slo, p99Ms }: ModifyTargetDi
         </div>
       </div>
     </Modal>
+  )
+}
+
+/** A field with its unit inside the box. */
+export function UnitInput({
+  id,
+  value,
+  onChange,
+  onEnter,
+  unit,
+  invalid,
+  describedBy,
+}: {
+  id: string
+  value: string
+  onChange: (value: string) => void
+  onEnter?: () => void
+  unit: string
+  invalid: boolean
+  describedBy: string
+}) {
+  return (
+    <div
+      className={cn(
+        'flex h-control items-center rounded-lg border bg-surface px-3 focus-within:outline focus-within:outline-2 focus-within:outline-accent',
+        invalid ? 'border-bad' : 'border-line-strong',
+      )}
+    >
+      <input
+        id={id}
+        value={value}
+        onChange={e => onChange(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === 'Enter') onEnter?.()
+        }}
+        inputMode="decimal"
+        autoComplete="off"
+        spellCheck={false}
+        aria-invalid={invalid ? true : undefined}
+        aria-describedby={describedBy}
+        className="min-w-0 flex-1 bg-transparent tabular-nums text-text outline-none"
+      />
+      <span aria-hidden="true" className="text-text-3">
+        {unit}
+      </span>
+    </div>
+  )
+}
+
+/**
+ * What the typed target allows, from the numbers alone, then what it would measure now
+ * when the preview has answered. Without an answer the first sentence stands alone.
+ */
+function LiveLine({
+  slo,
+  value,
+  objective,
+  same,
+  preview,
+}: {
+  slo: SloInfo
+  value: number
+  objective: number | null
+  same: boolean
+  preview: SloPreview | null
+}) {
+  const latency = objective != null
+  const pre = same ? 'Same as the current target. ' : ''
+  const allowed = 1 - (latency ? objective : value)
+  const allowedPct = `${Number((allowed * 100).toFixed(3))}%`
+  return (
+    <>
+      {pre}
+      {latency ? (
+        <>
+          <b className="font-semibold text-text">{previewStatement('latency', value, objective)}</b> allows {allowedPct} of requests to be slower.
+        </>
+      ) : (
+        <>
+          <b className="font-semibold text-text">{formatSloTarget('availability', value)}</b> allows {allowedPct} of requests to fail: about{' '}
+          <b className="font-semibold text-text">{formatHours(allowed * slo.window_days * 24)}</b> of full outage in {slo.window_days} days.
+        </>
+      )}
+      {preview && <PreviewFacts slo={slo} preview={preview} threshold={latency ? formatThreshold(value) : null} />}
+    </>
+  )
+}
+
+function PreviewFacts({ slo, preview, threshold }: { slo: SloInfo; preview: SloPreview; threshold: string | null }) {
+  if (!preview.has_data) return <> No requests in {slo.window_days} days, so there is nothing to compare.</>
+  const share: ReactNode = threshold
+    ? `Over the window, ${formatPercent(preview.sli)} were under ${threshold}, so`
+    : `At the current SLI of ${formatPercent(preview.sli)},`
+  const firing = preview.firing_rows[0]
+  const coverage = formatCoverage(preview.covered_from, slo.window_days)
+  const measured = preview.warming_up ? `Budget measured over ${previewSpan(preview, slo.window_days)}.` : coverage ? `Budget ${coverage.text.charAt(0).toLowerCase()}${coverage.text.slice(1)}.` : null
+  return (
+    <>
+      {' '}
+      {share}{' '}
+      {preview.budget_remaining != null && preview.budget_remaining > 0 ? (
+        <>
+          <b className="font-semibold text-text">{formatBudgetLeft(preview.budget_remaining)}</b> of the budget would be left
+        </>
+      ) : (
+        'the budget would already be spent'
+      )}
+      {preview.status && (
+        <>
+          : <StatusPill status={preview.status} className="align-middle" />
+        </>
+      )}
+      {firing && <> The {alertName(firing)} would fire.</>}
+      {preview.low_traffic && <> Too few requests to act on, so no warning or freeze follows.</>}
+      {measured && <span className="mt-0.5 block text-xs text-text-3">{measured}</span>}
+    </>
   )
 }

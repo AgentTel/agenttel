@@ -438,9 +438,10 @@ async def test_a_slice_shows_the_worst_of_the_services_slos(client: AsyncClient,
     await _slo(service, target=0.99)
     await _slo(service, SloType.LATENCY, 200.0)
     at = [start + timedelta(minutes=30 * k + 15) for k in range(3)]
-    await write_traffic(memory_telemetry_store, service, OPERATION, requests=100, latency_ms=150.0, at=at[0])
-    await write_traffic(memory_telemetry_store, service, OPERATION, requests=100, latency_ms=300.0, at=at[1])  # 1.5x
-    await write_traffic(memory_telemetry_store, service, OPERATION, requests=100, latency_ms=500.0, at=at[2])  # 2.5x
+    await write_traffic(memory_telemetry_store, service, OPERATION, requests=1000, latency_ms=150.0, at=at[0])
+    await write_traffic(memory_telemetry_store, service, OPERATION, requests=980, latency_ms=150.0, at=at[1])
+    await write_traffic(memory_telemetry_store, service, OPERATION, requests=20, latency_ms=300.0, at=at[1])  # 2x
+    await write_traffic(memory_telemetry_store, service, OPERATION, requests=100, latency_ms=500.0, at=at[2])  # 100x
 
     statuses = [s["status"] for s in (await _history(client, service, start, end))["segments"]]
 

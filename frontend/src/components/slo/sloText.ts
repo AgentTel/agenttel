@@ -1,5 +1,5 @@
-import type { BurnWindow, FiringBurnAlert, SloBudgetHistory, SloBudgetInfo, SloInfo, SloStatusCode, StatusSegment } from '@/api/client'
-import { formatBurn, formatHours, formatMs, formatPercent, formatSince, formatSloTarget, formatWhen } from '@/lib/format'
+import type { BurnWindow, FiringBurnAlert, SloBudgetHistory, SloBudgetInfo, SloInfo, SloStatusCode } from '@/api/client'
+import { formatBurn, formatCountOf, formatHours, formatObjective, formatPercent, formatSince, formatSloTarget, formatThreshold, formatWhen } from '@/lib/format'
 
 /**
  * The words on the SLO list and the SLO page (mock 3). Status comes from the API;
@@ -18,16 +18,25 @@ export function sloTitle(slo: Pick<SloInfo, 'name' | 'operation_name' | 'service
   return op ? `${op} ${sloKind(slo)}` : slo.name
 }
 
-/** "99.90%" or "p99 under 725 ms". */
-export function sloTargetText(slo: Pick<SloInfo, 'slo_type' | 'target'>): string {
-  return sloKind(slo) === 'latency' ? `p99 under ${formatSloTarget('latency', slo.target)}` : formatSloTarget('availability', slo.target)
+/** "99.9% availability · 30-day rolling" or "99% of requests under 300 ms · 30-day rolling". */
+export function sloDefinitionText(slo: Pick<SloInfo, 'statement' | 'window_days'>): string {
+  return `${slo.statement} · ${slo.window_days}-day rolling`
 }
 
-/** "99.90% availability · 30-day rolling" or "p99 under 725 ms · measured over the last hour". */
-export function sloDefinitionText(slo: Pick<SloInfo, 'slo_type' | 'target' | 'window_days'>): string {
-  return sloKind(slo) === 'latency'
-    ? `${sloTargetText(slo)} · measured over the last hour`
-    : `${sloTargetText(slo)} availability · ${slo.window_days}-day rolling`
+/** "300 ms": what a latency SLO's requests have to beat. */
+export function thresholdText(slo: Pick<SloInfo, 'threshold_ms'>): string {
+  return slo.threshold_ms != null && Number.isFinite(slo.threshold_ms) ? formatThreshold(slo.threshold_ms) : 'the threshold'
+}
+
+/** A latency SLO saved on a whole service: it isn't measured, however much traffic it sees. */
+export function needsOperation(slo: Pick<SloInfo, 'unmeasurable_reason' | 'budget_status_reason'>): boolean {
+  // Both: before its first measure a row's reason still reads no_requests, but the definition already says this
+  return slo.unmeasurable_reason === 'needs_operation' || slo.budget_status_reason === 'needs_operation'
+}
+
+/** The budget cell's words for a row with no budget, when they aren't "no requests in the window". */
+export function noDataText(slo: Pick<SloInfo, 'unmeasurable_reason' | 'budget_status_reason'>): string | undefined {
+  return needsOperation(slo) ? 'needs an operation' : undefined
 }
 
 /** "1 h", "30 min": an alert window's length. */
@@ -57,21 +66,17 @@ export function warmupHours(warmingUpUntil: string | null | undefined, now: Date
 
 /** One line under the status pill: why it has that status. */
 export function statusDetail(
-  slo: Pick<SloInfo, 'slo_type' | 'window_days'>,
+  slo: Pick<SloInfo, 'window_days' | 'unmeasurable_reason'>,
   status: SloStatusCode,
   budget: Budget | null | undefined,
   now: Date,
 ): string {
   const windowDays = slo.window_days
-  if (sloKind(slo) === 'latency') {
-    if (status === 'healthy') return 'Within target'
-    if (status === 'at_risk' || status === 'breached') return 'Over target'
-    if (status === 'no_data') return 'No requests in the last 72 hours'
-  }
   switch (status) {
     case 'healthy':
       return 'No burn alerts firing'
     case 'at_risk':
+      if (budget?.status_reason === 'low_traffic') return 'Too few requests to act on'
       return budget?.firing_alert ? `${capitalise(alertName(budget.firing_alert))} firing` : 'Under 20% of the budget left'
     case 'breached':
       return 'Budget spent'
@@ -82,24 +87,25 @@ export function statusDetail(
       return hours == null ? 'Numbers shown, no budget warnings yet' : `${hours} of 24 h of history · no budget warnings yet`
     }
     case 'no_data':
-      return `No requests in ${windowDays} days`
+      return needsOperation(slo) ? 'Needs an operation' : `No requests in ${windowDays} days`
   }
 }
 
 /** "Runs out in 16 h at this rate", from the API's exhaustion_hours. */
-export function runsOutText(status: SloStatusCode, budget: Budget | null | undefined, windowDays: number): string {
+export function runsOutText(status: SloStatusCode, budget: Budget | null | undefined): string {
   if (!budget) return 'Runs out: nothing to project'
   // warming_up can hold while an alert fires and the status reads At risk
   if (budget.warming_up) return 'Runs out: too early to say'
   if (status === 'stale') return 'Runs out: figures out of date'
   if (status === 'breached' || budget.budget_remaining <= 0) return 'Runs out: already spent'
+  // Only while a burn row fires, which can be with nothing in the last hour: a job between its runs
+  const hours = budget.exhaustion_hours
+  if (hours != null) return `Runs out in ${formatHours(hours)} at this rate`
   // Nothing counted in the last hour (no requests, or a correction covers it): there is no rate, which isn't
   // the same as a rate that spends nothing.
   if (budget.burn_rate == null) return 'Nothing counted in the last hour'
-  const hours = budget.exhaustion_hours
-  if (hours == null) return 'Runs out: not at this rate'
-  if (hours > windowDays * 24) return `Runs out: not at this rate (about ${Math.round(hours / 24)} days)`
-  return `Runs out in ${formatHours(hours)} at this rate`
+  // A short spike over 1 doesn't mean the budget is going
+  return budget.burn_rate > 1 ? 'Runs out: only if this lasts' : 'Runs out: not at this rate'
 }
 
 /** The sentence under the answer row: what the status means for this SLO, in plain words. */
@@ -114,8 +120,16 @@ export function statusSentence(
   if (budget?.stale_since && status !== 'stale') {
     notes.push(`The last measurement failed, so these figures are ${budget.computed_at ? `from ${formatWhen(budget.computed_at, now)}` : 'older ones'}.`)
   }
-  if (budget?.low_traffic) notes.push('Too few requests to act on, so no warning or freeze follows.')
+  // A low-traffic status says so in its own sentence
+  if (budget?.low_traffic && budget.status_reason !== 'low_traffic') notes.push(LOW_TRAFFIC)
   return [sentence, ...notes].join(' ')
+}
+
+const LOW_TRAFFIC = 'Too few requests to act on, so no warning or freeze follows.'
+
+/** "2 slow requests", or one: `bad_noun` is plural. */
+function badCount(n: number, noun: string): string {
+  return formatCountOf(n, noun.replace(/s$/, ''), noun)
 }
 
 function statusReasonSentence(
@@ -124,12 +138,12 @@ function statusReasonSentence(
   budget: Budget | null | undefined,
   now: Date,
 ): string {
-  const target = formatSloTarget(sloKind(slo), slo.target)
+  const latency = sloKind(slo) === 'latency'
+  const target = latency ? formatObjective(slo.objective) : formatSloTarget('availability', slo.target)
   const op = slo.operation_name || slo.service_name
   if (status === 'no_data') {
-    return sloKind(slo) === 'latency'
-      ? `No data: nothing called ${op} in the last 72 hours, so there is no p99 to measure and nothing can alert.`
-      : `No data: nothing called ${op} in the last ${slo.window_days} days, so there is nothing to measure and nothing can alert.`
+    if (needsOperation(slo)) return `No data: this SLO covers all of ${slo.service_name}, so it isn't measured.`
+    return `No data: nothing called ${op} in the last ${slo.window_days} days, so there is nothing to measure and nothing can alert.`
   }
   if (status === 'stale') {
     return `Out of date: the last measurement of this SLO failed, so these figures are older ones and may not hold now.`
@@ -138,33 +152,33 @@ function statusReasonSentence(
     const until = budget?.warming_up_until ? ` Budget warnings and freezes start ${formatWhen(budget.warming_up_until, now)}.` : ''
     return `Warming up: budgets swing on a few hours of data, so this SLO shows its numbers but raises no budget warnings or freezes until it has 24 h of history.${until} Burn alerts can fire before then, once their windows fill.`
   }
-  if (sloKind(slo) === 'latency') {
-    const p99 = formatMs(budget?.p99_ms)
-    // A quiet hour keeps the p99 of the most recent hour with requests: say the figure is old
-    const reading = budget?.p99_at
-      ? `the most recent hour with requests (${formatWhen(budget.p99_at, now)}) had a p99 of ${p99}`
-      : `the last hour's p99 is ${p99}`
-    if (status === 'healthy') {
-      return `Healthy: ${reading}, under the ${target} target. A latency SLO is measured as the last hour's p99 against its target.`
-    }
-    return `${statusWord(status)}: ${reading}, over the ${target} target.`
+  const sli = budget?.sli
+  /** The share over the window against what it promised: "97.80% of requests were under 300 ms over the 30-day window, below the 99% objective". */
+  const short = latency
+    ? `${formatPercent(sli)} of requests were under ${thresholdText(slo)} over the ${slo.window_days}-day window, below the ${target} objective`
+    : `the SLI over the ${slo.window_days}-day window is ${formatPercent(sli)}, under the ${target} target`
+  if (status === 'healthy') {
+    if (!latency) return 'Healthy: the SLI is above target and no burn-rate alert is firing.'
+    return sli == null
+      ? 'Healthy: no burn-rate alert is firing.'
+      : `Healthy: ${formatPercent(sli)} of requests were under ${thresholdText(slo)} over the ${slo.window_days}-day window, within the ${target} objective, and no burn-rate alert is firing.`
   }
-  if (status === 'healthy') return 'Healthy: the SLI is above target and no burn-rate alert is firing.'
-  if (status === 'breached') {
-    return `Breached: the SLI over the ${slo.window_days}-day window is ${formatPercent(budget?.sli)}, under the ${target} target, so the error budget is spent.`
+  if (status === 'breached') return `Breached: ${short}, so the error budget is spent.`
+  if (budget?.status_reason === 'low_traffic') {
+    const counted = budget.bad != null && budget.total != null ? `, but that's ${badCount(budget.bad, slo.bad_noun)} in ${formatCountOf(budget.total, 'request')}` : ''
+    const allowed = budget.allowed_bad == null
+      ? ''
+      : ` The budget allows only ${Number(budget.allowed_bad.toFixed(1))} ${budget.allowed_bad === 1 ? slo.bad_noun.replace(/s$/, '') : slo.bad_noun}, so one request moves it a long way.`
+    return `At risk: ${short}${counted}. ${LOW_TRAFFIC}${allowed}`
   }
   const alert = budget?.firing_alert
   if (!alert) return 'At risk: under 20% of the budget is left.'
   const since = budget?.status_since ? ` ${formatSince(budget.status_since, now)}` : ''
   return (
-    `At risk: the ${alertName(alert)} has been firing${since}. Errors ran at ${formatBurn(alert.long_burn_rate)} the sustainable rate ` +
+    `At risk: the ${alertName(alert)} has been firing${since}. ${latency ? 'Slow requests' : 'Errors'} ran at ${formatBurn(alert.long_burn_rate)} the sustainable rate ` +
     `over the last ${windowText(alert.long_window_hours)} and ${formatBurn(alert.short_burn_rate)} over the last ` +
     `${windowText(alert.short_window_minutes / 60)}. Both are over the ${alert.threshold}× line.`
   )
-}
-
-function statusWord(status: SloStatusCode): string {
-  return { healthy: 'Healthy', at_risk: 'At risk', breached: 'Breached', stale: 'Out of date', warming_up: 'Warming up', no_data: 'No data' }[status]
 }
 
 function capitalise(text: string): string {
@@ -172,31 +186,18 @@ function capitalise(text: string): string {
 }
 
 /**
- * Hours over target in a latency SLO's window, from its status history: the
- * hourly slices the API rated At risk or Breached, of the hours with requests.
- */
-export function hoursOverTarget(segments: readonly StatusSegment[]): { over: number; measured: number } {
-  let over = 0
-  let measured = 0
-  for (const s of segments) {
-    if (s.status === 'no_data') continue
-    const hours = Math.round((Date.parse(s.end) - Date.parse(s.start)) / 3_600_000)
-    if (!(hours > 0)) continue
-    measured += hours
-    if (s.status === 'at_risk' || s.status === 'breached') over += hours
-  }
-  return { over, measured }
-}
-
-/**
  * What a burn row's Firing cell says when it isn't firing. A rate over its threshold doesn't
  * make a row fire, and a row short of history or failures isn't healthy, so these are its words.
  */
-export function burnRowQuiet(row: Pick<BurnWindow, 'covered' | 'enough_traffic' | 'long_burn_rate' | 'short_burn_rate' | 'threshold'>): string {
+export function burnRowQuiet(
+  row: Pick<BurnWindow, 'covered' | 'enough_traffic' | 'can_fire' | 'long_burn_rate' | 'short_burn_rate' | 'threshold'>,
+  slo: Pick<SloInfo, 'slo_type' | 'bad_noun'>,
+): string {
+  if (row.can_fire === false) return `Can't fire at this ${sloKind(slo) === 'latency' ? 'objective' : 'target'}`
   if (!row.covered) return 'Not enough history'
   if (row.long_burn_rate == null || row.short_burn_rate == null) return 'No data'
   const over = row.long_burn_rate >= row.threshold && row.short_burn_rate >= row.threshold
-  return over && row.enough_traffic === false ? 'Too few failures' : 'No'
+  return over && row.enough_traffic === false ? `Too few ${slo.bad_noun}` : 'No'
 }
 
 /** "line at 1×, the sustainable rate" or "lines at 1×, 6× and 14.4×". */

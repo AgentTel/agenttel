@@ -7,7 +7,7 @@ storage with their data.
 
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import pytest
@@ -16,6 +16,8 @@ import yaml
 from agenttel_server.data.storage import storage
 from agenttel_server.models.service import Operation, Service
 from agenttel_server.models.slo import SloDefinition, SloType
+from agenttel_server.platform.telemetry_store import telemetry_store
+from tests.sli_traffic import write_traffic
 
 SCENARIOS_DIR = Path(__file__).parent / "scenarios"
 
@@ -85,6 +87,15 @@ def seed_scenario():
                     svc_def["name"],
                     op_def["name"],
                     op_def["metrics"],
+                )
+
+        # Spans, for what's read from the store rather than the metrics: a proposal's floor,
+        # its share and its reasons. Every hour of the last ``hours`` gets the same traffic.
+        for traffic in seed_data.get("spans", []):
+            for hour in range(1, int(traffic.get("hours", 72))):
+                await write_traffic(
+                    telemetry_store, traffic["service"], traffic["operation"], requests=traffic["requests"],
+                    latency_ms=traffic["latency_ms"], errors=traffic.get("errors", 0.0), at=now - timedelta(hours=hour, minutes=1),
                 )
 
         # Seed existing SLOs (for "already covered" scenarios)

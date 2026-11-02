@@ -15,7 +15,6 @@
 from __future__ import annotations
 
 import asyncio
-import math
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -36,21 +35,21 @@ from agenttel_server.models.slo import (
 from agenttel_server.models.telemetry_store import RetentionSettings, SpanRecord
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.charts import budget_history
+from agenttel_server.platform.slo.definition import sli_counts
 from agenttel_server.platform.slo.measure import measure_slos, window_budget
 from agenttel_server.platform.slo.reads import (
-    CURRENT,
     SloReading,
     bucket_burn,
     is_cut_short,
     read_slos,
 )
-from agenttel_server.platform.slo.windows import Counts
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
     TelemetryStoreUnavailableError,
     telemetry_store,
 )
 from agenttel_server.platform.telemetry_store.clickhouse.store import _map_error
+from agenttel_server.platform.telemetry_store.histogram import bucket_index
 from agenttel_server.platform.telemetry_store.postgres import PostgresTelemetryStore
 from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, floor_to, plan_inside
 from agenttel_server.platform.time_range import TimeRangeError, parse_time_range
@@ -586,7 +585,8 @@ async def test_a_point_cut_short_is_computed_over_whats_held_and_says_so(memory_
     after = [p for p in past if p.at > held + timedelta(hours=7)]
     assert all(p.budget_remaining is None for p in before)
     assert after and all(p.budget_remaining is not None for p in after)
-    assert history.points[-1].partial is (raw_days != window)
+    # As of now, its first request is hours into the window: the figure says so whatever retention did.
+    assert history.points[-1].partial is True
     assert history.points[-1].budget_remaining is not None
 
 
@@ -677,8 +677,8 @@ async def test_a_latency_slo_keeps_its_budget_and_alerts_through_a_quiet_hour(me
 
     budget = status.budget
     assert budget.has_data and budget.burn_rate is None
-    assert budget.budget_remaining == 0.0  # 6.7x the target: the budget's rule, from the last p99 read
-    assert budget.p99_ms is not None and budget.p99_ms > 1000
+    assert budget.budget_remaining == 0.0  # all of it over the threshold, in the window
+    assert budget.p99_ms is None  # no requests in the last hour: nothing to read
     assert budget.status == "breached"
     assert status.alerts  # 72 h / 6 h has data in both windows
 
@@ -706,8 +706,8 @@ async def test_a_quiet_hour_doesnt_flip_a_latency_slos_status(memory_telemetry_s
     assert after.status_since == before.status_since
 
 
-async def test_a_quiet_hour_uses_the_most_recent_p99_read(memory_telemetry_store):
-    """A fine last day, a bad month: the last p99 read is what a quiet hour keeps, not the month's."""
+async def test_a_quiet_hour_keeps_the_whole_windows_budget(memory_telemetry_store):
+    """A fine last day, a bad month: the budget is the window's, as it is for availability."""
     await _service(first_seen=_ago(days=400))
     slo = await _slo(SloType.LATENCY, 300.0)
     for days in range(5, 25):
@@ -716,7 +716,8 @@ async def test_a_quiet_hour_uses_the_most_recent_p99_read(memory_telemetry_store
 
     budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
 
-    assert budget.budget_remaining == 1.0 and budget.status == "healthy"
+    assert budget.budget_remaining == 0.0 and budget.status == "breached"
+    assert (budget.bad, budget.total) == (20_000.0, 21_000.0)
 
 
 async def test_budget_history_keeps_the_latency_last_point_through_a_quiet_hour(memory_telemetry_store):
@@ -878,20 +879,16 @@ async def test_post_takes_the_smallest_latency_target_it_can_burn_on(client, mem
     assert resp.status_code == 200
 
 
-@pytest.mark.parametrize("target", [1e-320, 5e-324, float("nan"), float("inf")])
-def test_a_saved_latency_target_with_no_finite_burn_reads_as_no_data(target):
+@pytest.mark.parametrize("target", [float("nan"), float("inf"), 0.0, -1.0])
+def test_a_saved_latency_target_with_nothing_to_measure_reads_as_no_data(target):
     from agenttel_server.models.telemetry_store import SliBucket
 
     slo = SloDefinition(id="s", name="n", service_name="s", operation_name="o", slo_type=SloType.LATENCY, target=target)
-    bucket = SliBucket(start=_now(), total=10.0, errors=0.0, latency_p99_ms=1e10)
-    if not math.isfinite(1e10 / target) or not math.isfinite(target):
-        assert bucket_burn(slo, bucket) is None
-    reading = SloReading(
-        slo_window=Counts(10.0, 0.0), current=Counts(10.0, 0.0), p99_by_window={CURRENT: 1e10},
-    )
-    budget = window_budget(slo, reading)
-    if not math.isfinite(1e10 / target) or not math.isfinite(target):
-        assert not budget.has_data and budget.burn_rate is None
+    bucket = SliBucket(start=_now(), total=10.0, errors=0.0, latency_p99_ms=1e10, latency={bucket_index(1e10): 10.0})
+    assert bucket_burn(slo, bucket) is None
+    counts = sli_counts(slo, bucket)
+    budget = window_budget(slo, SloReading(slo_window=counts, current=counts))
+    assert not budget.has_data and budget.burn_rate is None
 
 
 async def test_a_saved_row_with_a_tiny_latency_target_doesnt_poison_the_agent(

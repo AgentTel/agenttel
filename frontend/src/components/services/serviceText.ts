@@ -2,7 +2,7 @@ import type { ServiceInfo, SloInfo } from '@/api/client'
 import { formatBudgetLeft, formatHours, formatMs, formatPercent, formatRate, formatWhen } from '@/lib/format'
 import { STATUS_LABEL, STATUS_RANK } from '@/ui'
 import { statusOf } from '../slo/sloColumns'
-import { sloKind, sloTargetText, sloTitle } from '../slo/sloText'
+import { needsOperation, sloTitle } from '../slo/sloText'
 
 /**
  * The words on the service page (mock 5): one sentence that answers "is it OK, and if
@@ -89,14 +89,10 @@ export function serviceVerdict(
 
   const worst = worstSlo(slos)!
   const title = sloTitle(worst)
-  const latency = sloKind(worst) === 'latency'
   switch (statusOf(worst)) {
     case 'breached':
-      return latency
-        ? `${title} is breached: the last hour's p99 is far over its ${sloTargetText(worst)} target.`
-        : `${title} is breached: its error budget for the ${worst.window_days}-day window is spent.`
+      return `${title} is breached: its error budget for the ${worst.window_days}-day window is spent.`
     case 'at_risk': {
-      if (latency) return `${title} is at risk: the last hour's p99 is over its ${sloTargetText(worst)} target.`
       const runsOut = worst.budget_exhaustion_hours != null ? `, and at this rate it runs out in ${formatHours(worst.budget_exhaustion_hours)}` : ''
       return `${title} is at risk: ${formatBudgetLeft(worst.budget_remaining)} of its budget is left${runsOut}.`
     }
@@ -106,9 +102,7 @@ export function serviceVerdict(
       return `${service.name}'s SLOs are warming up: they are measured, but raise no budget warnings until they have 24 hours of history. Over ${window} ${traffic}.`
     case 'healthy':
       if (slos.length === 1) {
-        return latency
-          ? `Its one SLO is on target: ${title} is within ${sloTargetText(worst)}.`
-          : `Its one SLO is on target: ${title} has ${formatBudgetLeft(worst.budget_remaining)} of its budget left.`
+        return `Its one SLO is on target: ${title} has ${formatBudgetLeft(worst.budget_remaining)} of its budget left.`
       }
       {
         const onTarget = slos.filter(s => statusOf(s) === 'healthy').length
@@ -120,6 +114,7 @@ export function serviceVerdict(
         )
       }
     case 'no_data':
+      if (needsOperation(worst)) return `${title} needs an operation, so it isn't measured. Over ${window} ${traffic}.`
       return `Its SLOs saw no requests in their windows, so they can't alert. Over ${window} ${traffic}.`
   }
 }

@@ -49,10 +49,10 @@ async def test_a_better_week_recommends_a_tighter_target(heuristic_slo_agent, me
 
 
 async def test_a_worse_week_warns_when_the_target_no_longer_fits(heuristic_slo_agent, memory_telemetry_store):
-    """p99 100 -> 150 ms: a 180 ms target no longer has headroom (150 x 1.35 = 202)."""
+    """p99 100 -> 150 ms, over a 120 ms threshold: half the window over it, so the budget's spent."""
     agent = heuristic_slo_agent
     await seed_operation()
-    slo = await save_slo(SloType.LATENCY, 180.0)
+    slo = await save_slo(SloType.LATENCY, 120.0)
     await _two_weeks(memory_telemetry_store, before={"latency_ms": 100.0}, after={"latency_ms": 150.0})
 
     actions = await agent.run_cycle()
@@ -62,7 +62,7 @@ async def test_a_worse_week_warns_when_the_target_no_longer_fits(heuristic_slo_a
     assert warnings[0].params["slo_id"] == slo.id
     assert 195 <= warnings[0].params["suggested_target"] <= 210  # histogram p99 is within ~2 %
     [rec] = _recommendations(agent, slo.id)
-    assert rec["direction"] == "loosen" and rec["old_target"] == 180.0 and rec["new_target"] > 180.0
+    assert rec["direction"] == "loosen" and rec["old_target"] == 120.0 and rec["new_target"] > 120.0
 
 
 async def test_a_worse_week_that_still_fits_the_target_is_not_a_warning(heuristic_slo_agent, memory_telemetry_store):

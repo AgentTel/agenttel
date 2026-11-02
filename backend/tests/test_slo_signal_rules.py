@@ -29,7 +29,7 @@ from agenttel_server.models.service import Operation, Service
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.measure import measure_slos
-from agenttel_server.platform.slo.reads import budget_series, read_slos
+from agenttel_server.platform.slo.reads import budget_series
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
     TelemetryStoreUnavailableError,
@@ -328,51 +328,52 @@ async def test_the_fast_row_needs_volume_and_real_spend_to_fire_early(memory_tel
 # --- p99 ----------------------------------------------------------------------------------
 
 
-async def test_one_old_slow_request_is_no_data_and_no_freeze(memory_telemetry_store, heuristic_slo_agent, client):
+async def test_one_old_slow_request_is_too_few_to_act_on(memory_telemetry_store, heuristic_slo_agent, client):
     store = memory_telemetry_store
     await _service(_ago(days=60))
     slo = await _slo(SloType.LATENCY, 100.0)
     await write_traffic(store, SERVICE, OPERATION, requests=1, latency_ms=500.0, at=_ago(days=29))
 
     budget = (await _measure(slo)).budget
-    assert budget.has_data is False
-    assert budget.status == "no_data"
+    assert budget.has_data is True  # no 72-hour rule: it's in the window
+    assert (budget.status, budget.status_reason) == ("at_risk", "low_traffic")
+    assert budget.budget_remaining == 0.0
+    assert (budget.bad, budget.total, budget.allowed_bad) == (1.0, 1.0, 0.01)
+    assert budget.low_traffic is True and budget.drives_zones is False
 
     await heuristic_slo_agent.run_cycle()
-    assert (await client.get(f"/api/services/{SERVICE}")).json()["data"]["status"] == "no_data"
+    assert (await client.get(f"/api/services/{SERVICE}")).json()["data"]["status"] == "at_risk"
     assert await _freezes(_error_budget_agent()) == []
 
 
-async def test_a_quiet_latency_slo_reads_its_most_recent_traffic(memory_telemetry_store):
+async def test_a_quiet_latency_slo_keeps_what_its_window_holds(memory_telemetry_store):
     store = memory_telemetry_store
     await _service(_ago(days=60))
     slo = await _slo(SloType.LATENCY, 100.0)
     await write_traffic(store, SERVICE, OPERATION, requests=10_000, latency_ms=500.0, at=_ago(hours=23))
     await write_traffic(store, SERVICE, OPERATION, requests=100, latency_ms=20.0, at=_ago(hours=20))
 
-    first_day = (await _measure(slo)).budget  # the fix is its last traffic, whatever went before
+    first_day = (await _measure(slo)).budget
     assert first_day.status == "warming_up"
-    assert first_day.budget_remaining == 1.0
+    assert first_day.budget_remaining == 0.0
 
     await write_traffic(store, SERVICE, OPERATION, requests=100, latency_ms=20.0, at=_ago(days=5))
     budget = (await _measure(slo)).budget
-    assert budget.status == "healthy"
-    assert budget.budget_remaining == 1.0
-    assert budget.p99_ms == pytest.approx(20.0, abs=1.0)
-    assert budget.p99_at is not None and _ago(hours=22) < budget.p99_at < _ago(hours=19)
-    assert budget.burn_rate is None
+    assert budget.status == "breached"
+    assert budget.budget_remaining == 0.0
+    assert budget.p99_ms is None and budget.burn_rate is None  # no requests in the last hour
 
 
-async def test_a_p99_in_the_last_hour_says_no_p99_at(memory_telemetry_store):
+async def test_a_latency_slo_shows_the_last_hours_p99_to_read(memory_telemetry_store):
     store = memory_telemetry_store
     await _service(_ago(days=60))
     slo = await _slo(SloType.LATENCY, 100.0)
     await write_traffic(store, SERVICE, OPERATION, requests=100, latency_ms=20.0, at=_ago(minutes=2))
 
-    assert (await _measure(slo)).budget.p99_at is None
+    assert (await _measure(slo)).budget.p99_ms == pytest.approx(20.0, abs=1.0)
 
 
-async def test_a_quiet_hours_p99_keeps_its_status_but_sets_no_zone_and_no_freeze(memory_telemetry_store, heuristic_slo_agent):
+async def test_a_budget_spent_in_the_window_still_sets_a_zone_in_a_quiet_hour(memory_telemetry_store):
     store = memory_telemetry_store
     await _service(_ago(days=60))
     slo = await _slo(SloType.LATENCY, 100.0)
@@ -381,10 +382,7 @@ async def test_a_quiet_hours_p99_keeps_its_status_but_sets_no_zone_and_no_freeze
     budget = (await _measure(slo)).budget
     assert budget.status == "breached"
     assert budget.burn_rate is None
-    assert budget.drives_zones is False
-
-    await heuristic_slo_agent.run_cycle()
-    assert await _freezes(_error_budget_agent()) == []
+    assert budget.drives_zones is True  # the same as an availability budget: it isn't old news
 
 
 async def test_a_slow_last_hour_still_breaches_and_freezes(memory_telemetry_store, heuristic_slo_agent):
@@ -410,10 +408,10 @@ async def test_a_latency_slo_reads_the_same_alone_and_in_a_batch(memory_telemetr
     now = _now()
     together = (await measure_slos(get_tenant_id(), [latency, other], now))[latency.id].budget
     alone = (await measure_slos(get_tenant_id(), [latency], now))[latency.id].budget
-    assert (together.has_data, together.status, together.p99_ms) == (alone.has_data, alone.status, alone.p99_ms)
-
-    readings = await read_slos(get_tenant_id(), [latency, other], now, set())
-    assert timedelta(days=30) not in readings[latency.id].p99_by_window
+    assert (together.has_data, together.status, together.bad, together.total) == (
+        alone.has_data, alone.status, alone.bad, alone.total,
+    )
+    assert (alone.bad, alone.total) == (100.0, 1100.0)  # its own 90 days, not the batch's 30
 
 
 async def test_a_budget_spent_by_a_few_failures_freezes_nothing(memory_telemetry_store, heuristic_slo_agent):
@@ -423,7 +421,8 @@ async def test_a_budget_spent_by_a_few_failures_freezes_nothing(memory_telemetry
     await write_traffic(store, SERVICE, OPERATION, requests=1, errors=1, at=_ago(hours=30))
 
     budget = (await _measure(slo)).budget
-    assert budget.status == "breached"  # the sum is the sum
+    assert (budget.status, budget.status_reason) == ("at_risk", "low_traffic")  # too few to call it breached
+    assert budget.budget_remaining == 0.0  # the sum is the sum
     assert budget.low_traffic is True
     assert budget.drives_zones is False
     await heuristic_slo_agent.run_cycle()
@@ -669,15 +668,20 @@ async def test_overlapping_corrections_already_saved_subtract_once(memory_teleme
     assert budget.budget_remaining == round(1 - (5 / 10_100) / 0.001, 4)
 
 
-async def test_a_correction_on_a_latency_slo_is_refused(memory_telemetry_store, client):
+async def test_a_correction_on_a_latency_slo_takes_out_its_slow_requests(memory_telemetry_store, client):
     await _service(_ago(days=60))
     slo = await _slo(SloType.LATENCY, 100.0)
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, latency_ms=50.0, at=_ago(hours=3))
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=100, latency_ms=500.0, at=_ago(minutes=25))
+    assert (await _measure(slo)).budget.bad == 100.0
+
     response = await client.post(f"/api/slos/{slo.id}/correction-windows", json={
         "start": _ago(minutes=40).isoformat(), "end": _ago(minutes=10).isoformat(), "reason": "bad deploy",
     })
-    assert response.status_code == 422
-    assert "latency" in response.text.lower()
-    assert await storage.list_correction_windows(slo.id) == []
+
+    assert response.status_code == 201, response.text
+    saved = await storage.get_slo_budget(slo.id)
+    assert (saved.bad, saved.total, saved.budget_remaining) == (0.0, 1000.0, 1.0)
 
 
 async def test_budget_series_and_burn_history_remove_corrections(memory_telemetry_store, client):
@@ -770,7 +774,7 @@ async def test_a_seven_day_slo_on_seven_day_retention_is_not_cut_short(request):
     try:
         await _service(_ago(days=60))
         slo = await _slo(window_days=7)
-        await write_traffic(backend, SERVICE, OPERATION, requests=1000, at=_ago(days=3))
+        await write_traffic(backend, SERVICE, OPERATION, requests=1000, at=_ago(days=6, hours=23, minutes=30))
 
         assert (await _measure(slo)).budget.covered_from is None
         history = await budget_history(get_tenant_id(), slo, _now())

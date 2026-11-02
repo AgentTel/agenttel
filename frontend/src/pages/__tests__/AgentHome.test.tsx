@@ -390,6 +390,39 @@ describe('Home once set up', () => {
     expect(await screen.findByText('Nothing has happened yet')).toBeInTheDocument()
   })
 
+  it.each([
+    ['its reason', { budget_status_reason: 'needs_operation' as const }],
+    ['its definition, before the first measure', { unmeasurable_reason: 'needs_operation' as const, budget_status_reason: 'no_requests' as const }],
+  ])('says a saved service-wide SLO needs an operation, from %s, and links to its page without a Remove', async (_, why) => {
+    api.listSlos.mockResolvedValue([
+      slo({ id: 'wide', operation_name: null, slo_type: 'latency', statement: '99% of requests under 300 ms', budget_status: 'no_data', budget_remaining: null, budget_has_data: false, ...why }),
+    ])
+    renderHome('/?tab=observe')
+    const panel = await screen.findByRole('tabpanel')
+    const link = await within(panel).findByRole('link', { name: 'checkout · all operations' })
+    expect(link).toHaveAttribute('href', '/slos/wide')
+    const row = within(link.closest('li')!)
+    expect(row.getByText('No data')).toBeInTheDocument()
+    expect(row.getByText('needs an operation')).toBeInTheDocument()
+    expect(screen.queryByText(/no requests in the window/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument()
+  })
+
+  it("doesn't count an SLO that needs an operation as a budget, and still lists it", async () => {
+    const wide = slo({ id: 'wide', service_name: 'search', operation_name: null, slo_type: 'latency', budget_status: 'no_data', budget_remaining: null, budget_has_data: false, unmeasurable_reason: 'needs_operation' })
+    api.listSlos.mockResolvedValue([slo({}), wide])
+    const { unmount } = renderHome()
+    expect(await screen.findByText(/Tracking 1 budget on checkout\./)).toBeInTheDocument()
+    expect(screen.getAllByText('needs an operation').length).toBeGreaterThan(0)
+    unmount()
+
+    api.listSlos.mockResolvedValue([wide])
+    renderHome()
+    expect(await screen.findByText('No budgets yet.')).toBeInTheDocument()
+    expect(screen.queryByText(/Tracking/)).not.toBeInTheDocument()
+    expect(screen.getAllByText('needs an operation').length).toBeGreaterThan(0)
+  })
+
   it('lists budgets with the status the API gives them, under h2 card headings', async () => {
     renderHome()
     const ebCard = await card('Error Budget Agent')
@@ -502,7 +535,7 @@ describe("Home's deploy advice, the agent page's answer", () => {
 
   beforeEach(() => {
     api.verifyTelemetry.mockResolvedValue(SET_UP)
-    api.listSlos.mockResolvedValue([slo({ budget_exhaustion_hours: 9000 })])
+    api.listSlos.mockResolvedValue([slo({ budget_exhaustion_hours: null })])
   })
 
   it('says it is safe to deploy, with the budget left and when it runs out', async () => {
@@ -535,7 +568,7 @@ describe("Home's deploy advice, the agent page's answer", () => {
   it('names the tightest service when all are safe, not the first by name', async () => {
     api.listSlos.mockResolvedValue([
       slo({ id: 'a', service_name: 'accounts', budget_remaining: 0.9 }),
-      slo({ id: 'c', service_name: 'checkout', budget_remaining: 0.4, budget_exhaustion_hours: 9000 }),
+      slo({ id: 'c', service_name: 'checkout', budget_remaining: 0.4, budget_exhaustion_hours: null }),
       slo({ id: 's', service_name: 'storefront', budget_remaining: 0.7 }),
     ])
     insights([
@@ -567,7 +600,7 @@ describe("Home's deploy advice, the agent page's answer", () => {
   })
 
   it('says which services have no advice yet when only some warm up', async () => {
-    api.listSlos.mockResolvedValue([slo({ budget_exhaustion_hours: 9000 }), slo({ id: 'new', service_name: 'search', budget_warming_up: true, budget_status: 'warming_up', budget_warming_up_until: later(3_600_000) })])
+    api.listSlos.mockResolvedValue([slo({ budget_exhaustion_hours: null }), slo({ id: 'new', service_name: 'search', budget_warming_up: true, budget_status: 'warming_up', budget_warming_up_until: later(3_600_000) })])
     insights([budget()], ['search'])
     renderHome()
     const ebCard = await card('Error Budget Agent')

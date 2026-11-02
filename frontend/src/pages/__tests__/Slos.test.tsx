@@ -16,6 +16,11 @@ const row = (over: Partial<SloInfo>): SloInfo => ({
   operation_name: 'POST /checkout',
   slo_type: 'availability',
   target: 0.999,
+  objective: 0.999,
+  threshold_ms: null,
+  statement: '99.9% availability',
+  statement_short: '99.9%',
+  bad_noun: 'failed requests',
   window_days: 30,
   ...over,
 })
@@ -24,7 +29,7 @@ const SLOS: SloInfo[] = [
   row({ id: 'healthy', operation_name: 'POST /checkout', budget_status: 'healthy', budget_remaining: 0.749, burn_rate: 0.17, budget_has_data: true }),
   row({ id: 'risk', operation_name: 'POST /payments', budget_status: 'at_risk', budget_remaining: 0.142, burn_rate: 6.4, budget_has_data: true }),
   row({ id: 'idle', service_name: 'inventory', operation_name: 'GET /stock', budget_status: 'no_data', budget_remaining: 1, burn_rate: 0, budget_has_data: false }),
-  row({ id: 'lat', service_name: 'search', operation_name: 'GET /q', slo_type: 'latency', target: 300, budget_status: 'breached', budget_remaining: 0, burn_rate: 1.4 }),
+  row({ id: 'lat', service_name: 'search', operation_name: 'GET /q', slo_type: 'latency', target: 300, objective: 0.99, threshold_ms: 300, statement: '99% of requests under 300 ms', statement_short: '99% under 300 ms', bad_noun: 'slow requests', budget_status: 'breached', budget_remaining: 0, burn_rate: 1.4 }),
 ]
 
 let slosResult: { data?: SloInfo[]; isLoading: boolean; isError: boolean; error?: Error | null; refetch: () => void }
@@ -91,12 +96,27 @@ describe('SLO list', () => {
     expect(screen.getByRole('columnheader', { name: /Status/ })).toHaveAttribute('aria-sort', 'descending')
   })
 
-  it('never shows a full budget for no data, and no budget for latency', () => {
+  it('never shows a full budget for no data, and gives latency a budget and burn like the rest', () => {
     renderList()
     const [lat, , , idle] = bodyRows()
     expect(within(idle!).getByText('no requests in the window')).toBeInTheDocument()
     expect(within(idle!).queryByText('100.0%')).not.toBeInTheDocument()
-    expect(within(lat!).getByTitle('Latency SLOs read in hours over target until request-based budgets land.')).toBeInTheDocument()
+    expect(within(lat!).getByText('99% under 300 ms')).toBeInTheDocument()
+    expect(within(lat!).getByText('· 30 d', { exact: false })).toBeInTheDocument()
+    expect(within(lat!).getByText('0%')).toBeInTheDocument()
+    expect(within(lat!).getByText('1.4×')).toBeInTheDocument()
+  })
+
+  it('says a whole-service latency SLO needs an operation, under No data', () => {
+    const wide = row({ id: 'wide', operation_name: null, name: 'search latency', slo_type: 'latency', budget_status: 'no_data', budget_remaining: null, unmeasurable_reason: 'needs_operation' })
+    slosResult = { ...slosResult, data: [wide, ...SLOS] }
+    renderList()
+    const rows = bodyRows()
+    const wideRow = rows.find(r => within(r).queryByText('search latency'))!
+    expect(within(wideRow).getByText('needs an operation')).toBeInTheDocument()
+    expect(within(wideRow).queryByText('no requests in the window')).not.toBeInTheDocument()
+    // A row nothing called keeps its own words
+    expect(rows.some(r => within(r).queryByText('no requests in the window'))).toBe(true)
   })
 
   it('opens an SLO with the keyboard: j moves, Enter opens', async () => {

@@ -3,7 +3,7 @@
     POST, PATCH, accept, agent actions ──▶ check_definition ──▶ 422, or a refusal
     slos.latency_objective ──▶ SloDefinition ──▶ objective, threshold_ms, statement, bad_noun
 
-Nothing here takes an objective from a caller yet: nothing would measure it.
+What an objective does to a budget is in test_slo_preview_api.py and test_slo_latency_paths.py.
 """
 
 from __future__ import annotations
@@ -140,15 +140,27 @@ async def test_benchmarks_serve_the_rules(client):
 # --- An objective isn't taken yet -------------------------------------------------------------------
 
 
-async def test_post_and_patch_take_no_objective(client, memory_telemetry_store):
-    created = await client.post("/api/slos", json=_body(slo_type="latency", target=300.0, objective=0.95, latency_objective=0.95))
-    assert created.status_code == 200
-    assert created.json()["data"]["objective"] == 0.99
+async def test_post_and_patch_take_an_objective(client, memory_telemetry_store):
+    created = await client.post("/api/slos", json=_body(slo_type="latency", target=300.0, objective=0.95))
+    assert created.status_code == 200, created.text
+    row = created.json()["data"]
+    assert (row["objective"], row["statement"]) == (0.95, "95% of requests under 300 ms")
+    # A field that isn't one of the request's is ignored, as it always was.
+    other = await client.post("/api/slos", json=_body(slo_type="latency", target=300.0, latency_objective=0.95))
+    assert other.json()["data"]["objective"] == 0.99
 
-    slo_id = created.json()["data"]["id"]
-    patch = {"target": 300.0, "reason": "try an objective", "objective": 0.95, "latency_objective": 0.95}
-    assert (await client.patch(f"/api/slos/{slo_id}", json=patch)).status_code == 200
-    assert (await storage.get_slo(slo_id)).latency_objective == 0.99
+    slo_id = row["id"]
+    patch = {"target": 300.0, "reason": "try an objective", "objective": 0.999}
+    patched = await client.patch(f"/api/slos/{slo_id}", json=patch)
+    assert patched.status_code == 200, patched.text
+    assert patched.json()["data"]["previous_objective"] == 0.95
+    assert patched.json()["data"]["slo"]["statement"] == "99.9% of requests under 300 ms"
+    assert (await storage.get_slo(slo_id)).latency_objective == 0.999
+
+    # Left out, it stays.
+    await client.patch(f"/api/slos/{slo_id}", json={"target": 250.0, "reason": "a tighter threshold"})
+    saved = await storage.get_slo(slo_id)
+    assert (saved.target, saved.latency_objective) == (250.0, 0.999)
 
 
 # --- The ranges -------------------------------------------------------------------------------------
@@ -232,14 +244,17 @@ async def test_a_new_service_wide_availability_slo_is_still_taken(client, memory
     assert resp.json()["data"]["operation_name"] is None
 
 
-async def test_a_saved_service_wide_latency_slo_stays_editable(client, memory_telemetry_store):
+async def test_a_saved_service_wide_latency_slo_needs_an_operation_to_be_edited(client, memory_telemetry_store):
     slo = _slo()
     await storage.save_slo(slo)
 
     resp = await client.patch(f"/api/slos/{slo.id}", json={"target": 450.0, "reason": "more room"})
 
-    assert resp.status_code == 200, resp.text
-    assert (await storage.get_slo(slo.id)).target == 450.0
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == "This SLO covers a whole service, so it can't be measured. Remove it, and create one on an operation."
+    assert (await storage.get_slo(slo.id)).target == slo.target
+    # And it says so wherever it's listed.
+    assert (await client.get("/api/slos")).json()["data"][0]["unmeasurable_reason"] == "needs_operation"
 
 
 # --- The SLO agent's actions ------------------------------------------------------------------------
@@ -283,10 +298,11 @@ async def test_the_action_refuses_a_target_out_of_range(slo_type, target, bad):
     assert (await storage.get_slo(slo.id)).target == target
 
 
-async def test_the_action_adjusts_a_saved_service_wide_latency_slo():
+async def test_the_action_refuses_a_saved_service_wide_latency_slo():
     slo = _slo()
     await storage.save_slo(slo)
-    assert (await adjust_slo_target({"slo_id": slo.id, "new_target": 450.0}, _ctx(), SERVICE))["success"]
+    result = await adjust_slo_target({"slo_id": slo.id, "new_target": 450.0}, _ctx(), SERVICE)
+    assert result["success"] is False and "operation" in result["message"]
 
 
 @pytest.fixture
@@ -318,7 +334,8 @@ async def test_the_tool_refuses_before_asking_anyone_to_approve(asked, fields, s
 
 @pytest.mark.parametrize(("slo", "new_target", "says"), [
     (_slo(SloType.AVAILABILITY, 0.999), 99.9, "0.9"),
-    (_slo(SloType.LATENCY, 300.0), 0.0, "milliseconds"),
+    (_slo(SloType.LATENCY, 300.0, operation_name=OPERATION), 0.0, "milliseconds"),
+    (_slo(SloType.LATENCY, 300.0), 450.0, "covers a whole service"),
 ])
 async def test_the_adjust_tool_refuses_before_asking_anyone_to_approve(asked, slo, new_target, says):
     await storage.save_slo(slo)

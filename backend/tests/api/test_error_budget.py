@@ -6,7 +6,6 @@ import pytest
 from httpx import AsyncClient
 
 
-@pytest.mark.anyio
 async def test_freeze_returns_200_or_404(client: AsyncClient):
     """POST freeze for a service returns 200 (success) or 404 (agent not running)."""
     resp = await client.post(
@@ -23,7 +22,6 @@ async def test_freeze_returns_200_or_404(client: AsyncClient):
         assert "not found" in body.get("detail", "").lower()
 
 
-@pytest.mark.anyio
 async def test_unfreeze_returns_200_or_404(client: AsyncClient):
     """POST unfreeze for a service returns 200 (success) or 404 (agent not running)."""
     resp = await client.post(
@@ -40,7 +38,9 @@ async def test_unfreeze_returns_200_or_404(client: AsyncClient):
         assert "not found" in body.get("detail", "").lower()
 
 
-async def _measured(service: str = "checkout-service", remaining: float = 0.6, burn: float = 2.0) -> None:
+async def _measured(
+    service: str = "checkout-service", remaining: float = 0.6, burn: float = 2.0, firing: bool = False, exhaustion_hours: float | None = None,
+) -> None:
     """An availability SLO on ``service`` with a measured budget."""
     import uuid
 
@@ -52,10 +52,11 @@ async def _measured(service: str = "checkout-service", remaining: float = 0.6, b
         slo_type=SloType.AVAILABILITY, target=0.999,
     )
     await storage.save_slo(slo)
-    await storage.save_slo_budget(SloBudget(slo_id=slo.id, budget_remaining=remaining, burn_rate=burn))
+    await storage.save_slo_budget(SloBudget(slo_id=slo.id, budget_remaining=remaining, burn_rate=burn, exhaustion_hours=exhaustion_hours,
+        firing_alert={"severity": "medium", "long_burn_rate": burn} if firing else None,
+    ))
 
 
-@pytest.mark.anyio
 async def test_what_if_returns_response(client: AsyncClient):
     """POST what-if computes from the service's measured budget."""
     await _measured()
@@ -74,7 +75,6 @@ async def test_what_if_returns_response(client: AsyncClient):
     assert data["current_error_rate"] == pytest.approx(0.002)  # 2x the 0.1 % allowed
 
 
-@pytest.mark.anyio
 async def test_what_if_and_forecast_need_a_measured_budget(client: AsyncClient):
     """No made-up 50 % budget: a service with no measured SLO is a 404."""
     what_if = await client.post("/api/error-budget/what-if", json={"service": "nobody", "assumed_error_rate": 0.01})
@@ -82,7 +82,6 @@ async def test_what_if_and_forecast_need_a_measured_budget(client: AsyncClient):
     assert what_if.status_code == 404 and forecast.status_code == 404
 
 
-@pytest.mark.anyio
 async def test_what_if_invalid_body_returns_422(client: AsyncClient):
     """POST what-if with missing required fields returns 422."""
     resp = await client.post(
@@ -92,21 +91,26 @@ async def test_what_if_invalid_body_returns_422(client: AsyncClient):
     assert resp.status_code == 422
 
 
-@pytest.mark.anyio
 async def test_forecast_returns_response(client: AsyncClient, memory_telemetry_store):
-    """GET forecast projects the tightest SLO's budget at its own burn rate."""
-    await _measured(remaining=0.5, burn=2.0)
+    """GET forecast projects what runs out soonest, at its firing row's rate."""
+    await _measured(remaining=0.5, burn=2.0, firing=True, exhaustion_hours=240.0)
     resp = await client.get("/api/error-budget/services/checkout-service/forecast")
     assert resp.status_code == 200
     body = resp.json()
     assert body["error"] is None
     assert body["data"]["service"] == "checkout-service"
     assert body["data"]["burn_rate_current"] == 2.0
-    # Half a 30-day budget at 2x lasts 7.5 days
-    assert body["data"]["hours_to_exhaustion"] == pytest.approx(0.5 * 30 * 24 / 2.0, rel=0.01)
+    assert body["data"]["hours_to_exhaustion"] == 240.0  # what the SLO's budget says
+    assert body["data"]["slo_name"] == "checkout-service-availability"
 
 
-@pytest.mark.anyio
+async def test_forecast_doesnt_project_one_hours_burn(client: AsyncClient, memory_telemetry_store):
+    """No burn row firing: a last hour at 2x on half a budget isn't "runs out in 7.5 days"."""
+    await _measured(remaining=0.5, burn=2.0)
+    data = (await client.get("/api/error-budget/services/checkout-service/forecast")).json()["data"]
+    assert data["hours_to_exhaustion"] is None and data["is_critical"] is False
+
+
 async def test_attribution_treemap_returns_response(client: AsyncClient):
     """GET treemap returns 200 or 404 depending on agent state."""
     resp = await client.get("/api/error-budget/attribution/treemap")
@@ -120,7 +124,6 @@ async def test_attribution_treemap_returns_response(client: AsyncClient):
         assert "total_operations" in data
 
 
-@pytest.mark.anyio
 async def test_freeze_unknown_service(client: AsyncClient):
     """POST freeze for a nonexistent service returns 200 or 404.
 
@@ -139,7 +142,6 @@ async def test_freeze_unknown_service(client: AsyncClient):
         assert body["data"]["frozen"] is True
 
 
-@pytest.mark.anyio
 async def test_what_if_negative_error_rate(client: AsyncClient):
     """POST what-if with negative error_rate still returns a response.
 
@@ -160,7 +162,6 @@ async def test_what_if_negative_error_rate(client: AsyncClient):
         assert body["data"]["assumed_error_rate"] == -0.05
 
 
-@pytest.mark.anyio
 async def test_what_if_without_a_rate_models_the_current_one(client: AsyncClient):
     """The Forecasting tab starts its slider at the service's current error rate."""
     await _measured()
@@ -171,7 +172,6 @@ async def test_what_if_without_a_rate_models_the_current_one(client: AsyncClient
     assert data["projected_burn_rate"] == pytest.approx(2.0)
 
 
-@pytest.mark.anyio
 async def test_what_if_at_zero_errors_never_runs_out(client: AsyncClient):
     """No burn means no exhaustion: null, not an infinity JSON can't carry (it was a 500)."""
     await _measured()

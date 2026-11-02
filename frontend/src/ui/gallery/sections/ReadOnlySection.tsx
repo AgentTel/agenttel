@@ -21,8 +21,8 @@ export function ReadOnlySection() {
                 agent="SLO agent"
                 meta="proposed 2 days ago"
                 title="Add an SLO for checkout · POST /cart"
-                lines={[{ content: <>p99 under <b>180 ms</b></>, aside: <Pill tone="ok">Roomy</Pill> }]}
-                evidence={[{ term: 'Baseline', detail: 'p99 152 ms' }]}
+                lines={[{ content: <><b>99% of requests under 180 ms</b></>, aside: <Pill tone="ok">Roomy</Pill> }]}
+                evidence={[{ term: 'Baseline', detail: '99.30% under 180 ms · p99 152 ms' }]}
                 accept={{ label: 'Accept SLO', onClick: () => {} }}
                 secondary={{ label: 'Change target', onClick: () => {} }}
                 notNow={[{ label: 'Ask again in 7 days', onSelect: () => {} }]}

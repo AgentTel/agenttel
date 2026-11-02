@@ -177,7 +177,8 @@ async def test_a_freeze_the_agent_decided_still_says_its_budget(budget_agent, fr
     assert await _loop_answer(budget_agent, "enforce_deployment_freeze", "checkout") == "ran"
 
     [body] = freeze_notices
-    assert "3.0%" in body and "5.0x" in body
+    assert "3.0%" in body and "5.0×" in body
+    assert "10%" not in body  # it lifts at the agent's own threshold, not the red line
 
 
 # --- lifting: two names on purpose -----------------------------------------------------------

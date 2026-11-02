@@ -1,11 +1,10 @@
 import { describe, it, expect } from 'vitest'
-import type { SloInfo, StatusSegment } from '@/api/client'
-import { parseTarget } from '../ModifyTargetDialog'
+import type { SloInfo } from '@/api/client'
 import {
   budgetHistoryNote,
   burnLinesText,
   burnRowQuiet,
-  hoursOverTarget,
+  noDataText,
   runsOutText,
   sloDefinitionText,
   sloTitle,
@@ -25,9 +24,23 @@ const checkout: SloInfo = {
   operation_name: 'POST /checkout',
   slo_type: 'availability',
   target: 0.9789,
+  objective: 0.9789,
+  threshold_ms: null,
+  statement: '97.89% availability',
+  statement_short: '97.89%',
+  bad_noun: 'failed requests',
   window_days: 30,
 }
-const latency: SloInfo = { ...checkout, slo_type: 'latency', target: 725 }
+const latency: SloInfo = {
+  ...checkout,
+  slo_type: 'latency',
+  target: 300,
+  objective: 0.99,
+  threshold_ms: 300,
+  statement: '99% of requests under 300 ms',
+  statement_short: '99% under 300 ms',
+  bad_noun: 'slow requests',
+}
 
 function budget(over: Partial<Budget> = {}): Budget {
   return { budget_remaining: 0.749, burn_rate: 0.17, sli: 0.9947, status: 'healthy', ...over }
@@ -43,7 +56,7 @@ describe('SLO words', () => {
 
   it('says the target and its window in the SLO unit', () => {
     expect(sloDefinitionText(checkout)).toBe('97.89% availability · 30-day rolling')
-    expect(sloDefinitionText(latency)).toBe('p99 under 725 ms · measured over the last hour')
+    expect(sloDefinitionText(latency)).toBe('99% of requests under 300 ms · 30-day rolling')
   })
 
   it('names the firing alert by its windows', () => {
@@ -59,52 +72,86 @@ describe('SLO words', () => {
     expect(statusDetail(checkout, 'at_risk', budget({ status: 'at_risk' }), NOW)).toBe('Under 20% of the budget left')
   })
 
-  it('reads latency SLOs against their target, without a budget', () => {
-    expect(statusDetail(latency, 'healthy', budget({ p99_ms: 659 }), NOW)).toBe('Within target')
-    expect(statusDetail(latency, 'breached', budget({ p99_ms: 1600 }), NOW)).toBe('Over target')
-    expect(statusSentence(latency, 'healthy', budget({ p99_ms: 659 }), NOW)).toMatch(/^Healthy: the last hour's p99 is 659 ms, under the 725 ms target\./)
+  it('reads latency SLOs by what they count, with the same rules as availability', () => {
+    expect(statusDetail(latency, 'healthy', budget(), NOW)).toBe('No burn alerts firing')
+    expect(statusDetail(latency, 'breached', budget(), NOW)).toBe('Budget spent')
+    expect(statusDetail(latency, 'no_data', null, NOW)).toBe('No requests in 30 days')
+    expect(statusSentence(latency, 'healthy', budget({ sli: 0.9968 }), NOW)).toBe(
+      'Healthy: 99.68% of requests were under 300 ms over the 30-day window, within the 99% objective, and no burn-rate alert is firing.',
+    )
+    expect(statusSentence(latency, 'breached', budget({ sli: 0.978, budget_remaining: 0 }), NOW)).toBe(
+      'Breached: 97.80% of requests were under 300 ms over the 30-day window, below the 99% objective, so the error budget is spent.',
+    )
+    expect(statusSentence(latency, 'no_data', null, NOW)).toBe(
+      'No data: nothing called POST /checkout in the last 30 days, so there is nothing to measure and nothing can alert.',
+    )
+    const firing = budget({
+      status: 'at_risk',
+      firing_alert: { severity: 'critical', long_window_hours: 1, short_window_minutes: 5, threshold: 14.4, long_burn_rate: 20, short_burn_rate: 22 },
+    })
+    expect(statusSentence(latency, 'at_risk', firing, NOW)).toMatch(/Slow requests ran at 20× the sustainable rate/)
+  })
+
+  it('says a low-traffic budget is at risk, with what was counted, for both kinds', () => {
+    const low = budget({ status: 'at_risk', status_reason: 'low_traffic', low_traffic: true, sli: 0.9867, budget_remaining: 0, bad: 1.8, total: 150.2, allowed_bad: 1.502 })
+    expect(statusDetail(latency, 'at_risk', low, NOW)).toBe('Too few requests to act on')
+    expect(statusSentence(latency, 'at_risk', low, NOW)).toBe(
+      "At risk: 98.67% of requests were under 300 ms over the 30-day window, below the 99% objective, but that's 2 slow requests in 150 requests. " +
+        'Too few requests to act on, so no warning or freeze follows. The budget allows only 1.5 slow requests, so one request moves it a long way.',
+    )
+    expect(statusSentence(checkout, 'at_risk', low, NOW)).toMatch(/^At risk: the SLI over the 30-day window is 98\.67%, under the 97\.89% target, but that's 2 failed requests in 150 requests\./)
+  })
+
+  it('leaves out low-traffic counts not measured yet, never reading them as 0', () => {
+    const low = budget({ status: 'at_risk', status_reason: 'low_traffic', low_traffic: true, sli: 0.9867, bad: null, total: null, allowed_bad: null })
+    expect(statusSentence(latency, 'at_risk', low, NOW)).toBe(
+      'At risk: 98.67% of requests were under 300 ms over the 30-day window, below the 99% objective. Too few requests to act on, so no warning or freeze follows.',
+    )
   })
 
   it('never calls warming up or no data a full budget', () => {
     const warm = budget({ status: 'warming_up', warming_up: true, warming_up_until: new Date(NOW.getTime() + 15 * H).toISOString() })
     expect(warmupHours(warm.warming_up_until, NOW)).toBe(9)
     expect(statusDetail(checkout, 'warming_up', warm, NOW)).toBe('9 of 24 h of history · no budget warnings yet')
-    expect(runsOutText('warming_up', warm, 30)).toBe('Runs out: too early to say')
+    expect(runsOutText('warming_up', warm)).toBe('Runs out: too early to say')
     // A firing alert reads At risk, and the budget is still too young to project
-    expect(runsOutText('at_risk', { ...warm, budget_remaining: 0, exhaustion_hours: 0 }, 30)).toBe('Runs out: too early to say')
+    expect(runsOutText('at_risk', { ...warm, budget_remaining: 0, exhaustion_hours: 0 })).toBe('Runs out: too early to say')
     expect(statusDetail(checkout, 'no_data', null, NOW)).toBe('No requests in 30 days')
-    expect(runsOutText('no_data', null, 30)).toBe('Runs out: nothing to project')
+    expect(runsOutText('no_data', null)).toBe('Runs out: nothing to project')
     expect(statusSentence(checkout, 'no_data', null, NOW)).toBe(
       'No data: nothing called POST /checkout in the last 30 days, so there is nothing to measure and nothing can alert.',
     )
   })
 
   it("says when the budget runs out from the API's exhaustion hours", () => {
-    expect(runsOutText('at_risk', budget({ exhaustion_hours: 16.2 }), 30)).toBe('Runs out in 16 h at this rate')
-    expect(runsOutText('healthy', budget({ exhaustion_hours: null }), 30)).toBe('Runs out: not at this rate')
-    expect(runsOutText('healthy', budget({ exhaustion_hours: 1500 }), 30)).toBe('Runs out: not at this rate (about 63 days)')
-    expect(runsOutText('breached', budget({ budget_remaining: 0 }), 30)).toBe('Runs out: already spent')
+    expect(runsOutText('at_risk', budget({ exhaustion_hours: 16.2 }))).toBe('Runs out in 16 h at this rate')
+    expect(runsOutText('healthy', budget({ exhaustion_hours: null }))).toBe('Runs out: not at this rate')
+    expect(runsOutText('breached', budget({ budget_remaining: 0 }))).toBe('Runs out: already spent')
+  })
+
+  it('says only if this lasts over 1 with no row firing, for both kinds of SLO', () => {
+    expect(runsOutText('healthy', budget({ burn_rate: 8, exhaustion_hours: null }))).toBe('Runs out: only if this lasts')
+    expect(runsOutText('healthy', budget({ burn_rate: 1, exhaustion_hours: null }))).toBe('Runs out: not at this rate')
+    expect(runsOutText('at_risk', budget({ burn_rate: 8, exhaustion_hours: 3 }))).toBe('Runs out in 3 h at this rate')
+    // Spent is spent, whatever the last hour did
+    expect(runsOutText('at_risk', budget({ burn_rate: 0.2, budget_remaining: 0, exhaustion_hours: 0 }))).toBe('Runs out: already spent')
+  })
+
+  it('says a whole-service latency SLO needs an operation, not that nothing called it', () => {
+    const wide: SloInfo = { ...latency, operation_name: null, unmeasurable_reason: 'needs_operation' }
+    expect(statusDetail(wide, 'no_data', null, NOW)).toBe('Needs an operation')
+    expect(statusSentence(wide, 'no_data', null, NOW)).toBe("No data: this SLO covers all of checkout, so it isn't measured.")
+    expect(noDataText(wide)).toBe('needs an operation')
+    expect(noDataText(latency)).toBeUndefined()
   })
 
   it('says there is no rate when the last hour had no requests, not that nothing is burning', () => {
-    expect(runsOutText('healthy', budget({ burn_rate: null, exhaustion_hours: null }), 30)).toBe('Nothing counted in the last hour')
-    expect(runsOutText('breached', budget({ burn_rate: null, budget_remaining: 0 }), 30)).toBe('Runs out: already spent')
-  })
-})
-
-describe('status history', () => {
-  const seg = (startH: number, hours: number, status: StatusSegment['status']): StatusSegment => ({
-    start: new Date(NOW.getTime() - startH * H).toISOString(),
-    end: new Date(NOW.getTime() - (startH - hours) * H).toISOString(),
-    status,
-    avg_sli: status === 'no_data' ? null : 600,
+    expect(runsOutText('healthy', budget({ burn_rate: null, exhaustion_hours: null }))).toBe('Nothing counted in the last hour')
+    expect(runsOutText('breached', budget({ burn_rate: null, budget_remaining: 0 }))).toBe('Runs out: already spent')
   })
 
-  it('counts hours over target among the hours with requests', () => {
-    expect(hoursOverTarget([seg(100, 10, 'no_data'), seg(90, 80, 'healthy'), seg(10, 2, 'at_risk'), seg(8, 1, 'breached')])).toEqual({
-      over: 3,
-      measured: 83,
-    })
+  it('keeps the run-out of a job between its runs: an alert fires with nothing in the last hour', () => {
+    expect(runsOutText('at_risk', budget({ burn_rate: null, exhaustion_hours: 168 }))).toMatch(/^Runs out in .* at this rate$/)
   })
 })
 
@@ -112,12 +159,23 @@ describe('burn rows', () => {
   const row = { covered: true, enough_traffic: true, long_burn_rate: 1, short_burn_rate: 1, threshold: 6 }
 
   it('names why a row is not firing', () => {
-    expect(burnRowQuiet(row)).toBe('No')
-    expect(burnRowQuiet({ ...row, covered: false })).toBe('Not enough history')
-    expect(burnRowQuiet({ ...row, enough_traffic: false })).toBe('No')
-    expect(burnRowQuiet({ ...row, enough_traffic: false, long_burn_rate: 7, short_burn_rate: 7 })).toBe('Too few failures')
-    expect(burnRowQuiet({ ...row, long_burn_rate: null })).toBe('No data')
-    expect(burnRowQuiet({ ...row, covered: false, long_burn_rate: null })).toBe('Not enough history')
+    expect(burnRowQuiet(row, checkout)).toBe('No')
+    expect(burnRowQuiet({ ...row, covered: false }, checkout)).toBe('Not enough history')
+    expect(burnRowQuiet({ ...row, enough_traffic: false }, checkout)).toBe('No')
+    expect(burnRowQuiet({ ...row, long_burn_rate: null }, checkout)).toBe('No data')
+    expect(burnRowQuiet({ ...row, covered: false, long_burn_rate: null }, checkout)).toBe('Not enough history')
+  })
+
+  it("says what's too few in the SLO's own words", () => {
+    const held = { ...row, enough_traffic: false, long_burn_rate: 7, short_burn_rate: 7 }
+    expect(burnRowQuiet(held, checkout)).toBe('Too few failed requests')
+    expect(burnRowQuiet(held, latency)).toBe('Too few slow requests')
+  })
+
+  it('names a row that can never fire, from can_fire, in the word for each kind', () => {
+    expect(burnRowQuiet({ ...row, can_fire: false }, latency)).toBe("Can't fire at this objective")
+    expect(burnRowQuiet({ ...row, can_fire: false }, checkout)).toBe("Can't fire at this target")
+    expect(burnRowQuiet({ ...row, can_fire: true }, latency)).toBe('No')
   })
 
   it('names the lines on the burn chart', () => {
@@ -162,29 +220,7 @@ describe('status sentence, extra notes', () => {
   })
 })
 
-describe('parseTarget', () => {
-  it('takes availability as a percentage and sends the fraction', () => {
-    expect(parseTarget('availability', '99.9')).toEqual({ value: 0.999, error: '' })
-    expect(parseTarget('availability', '97.89 %')).toEqual({ value: 0.9789, error: '' })
-    expect(parseTarget('availability', '99,95')).toEqual({ value: 0.9995, error: '' })
-  })
-
-  it('explains what is wrong with a typed availability target', () => {
-    expect(parseTarget('availability', '0.999').error).toBe('That looks like a fraction. Enter a percentage: for 0.999, type 99.9.')
-    expect(parseTarget('availability', '85').error).toBe('Enter a value between 90% and 99.999%.')
-    expect(parseTarget('availability', '99.99999').error).toBe('Enter a value between 90% and 99.999%.')
-    expect(parseTarget('availability', '99.9995').error).toBe('Enter a value between 90% and 99.999%.')
-    expect(parseTarget('availability', '99.9x').error).toBe('Enter a number, like 99.9.')
-    expect(parseTarget('availability', '').error).toBe('Enter a target, like 99.9.')
-  })
-
-  it('takes latency as whole milliseconds', () => {
-    expect(parseTarget('latency', '750')).toEqual({ value: 750, error: '' })
-    expect(parseTarget('latency', '750 ms')).toEqual({ value: 750, error: '' })
-    expect(parseTarget('latency', '12.5').error).toBe('Enter whole milliseconds, like 750.')
-    expect(parseTarget('latency', '0').error).toBe('Enter a target above 0 ms.')
-  })
-
+describe('warm-up sentence', () => {
   it('says warming up holds back budget warnings and freezes, not burn alerts', () => {
     const until = new Date(NOW.getTime() + 15 * H).toISOString()
     const fixed =

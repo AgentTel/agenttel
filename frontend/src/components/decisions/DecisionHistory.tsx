@@ -81,7 +81,8 @@ function approvalRows(approvals: ApprovalInfo[], agentName: (id: string) => stri
             : a.closed_reason
               ? `Closed: ${a.closed_reason}`
               : 'Expired: nobody decided in time',
-      by: a.resolved_by,
+      // "agent": it closed by itself, as its figures no longer held
+      by: a.resolved_by === 'agent' ? `the ${agentName(a.agent_id)}` : a.resolved_by,
     }))
 }
 
@@ -166,7 +167,7 @@ function RowActions({ proposals }: { proposals: SloProposalInfo[] }) {
   const [busy, setBusy] = useState(false)
   const first = proposals[0]!
 
-  // Closed because its SLO was removed: the API won't bring it back.
+  // Closed without a decision: the API won't bring it back.
   if (first.status === 'expired') return null
 
   if (first.status === 'approved') {

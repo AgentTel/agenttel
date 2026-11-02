@@ -45,6 +45,10 @@ class SloProposalEntry(_Base):
     statement_short: str = ""
     bad_noun: str = ""
     observed_baseline: float = 0.0
+    observed_share: float | None = None  # latency: the share under the threshold over the baseline
+    observed_share_from: str | None = None
+    observed_share_days: int | None = None
+    observed_budget_left: float | None = None
     reasoning: str = ""
     status: str = "pending"
     headroom_pct: float = 0.0
@@ -62,7 +66,7 @@ class BurnAlertEntry(_Base):
     burn_rate: float | None = None  # the last hour's; None without requests in it
     budget_remaining: float = 0.0
     alert_window: dict = {}
-    projected_exhaustion_hours: float = 0.0
+    projected_exhaustion_hours: float | None = None  # None: no run-out. 0 reads as spent
     fired_at: str = ""
 
 
@@ -83,7 +87,11 @@ class BudgetHealthEntry(_Base):
     operation_name: str = ""
     slo_type: str = ""
     target: float = 0.0
-    budget_remaining: float = 1.0
+    objective: float = 0.0
+    threshold_ms: float | None = None  # latency's target; None for availability
+    statement: str = ""
+    statement_short: str = ""
+    budget_remaining: float | None = None  # None: not measured, or nothing served in the window
     burn_rate: float | None = None  # the last hour's; None without requests in it
     budget_minutes_remaining: float = 0.0
     has_data: bool = True  # False: nothing served in the SLO window ("No data")
@@ -143,7 +151,7 @@ class ActiveFreezeEntry(_Base):
     reason: str = ""
     started_at: str | None = None
     started_by: str = ""
-    lifts_by_itself: bool = True  # False: an SLO of the service was removed, or none are left
+    lifts_by_itself: bool = True  # False: someone else started it, an SLO of the service was removed, or none are left
     has_budget: bool = True  # False: no row in service_budgets, so nothing there to lift it from
 
 

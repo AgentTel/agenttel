@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -36,7 +37,7 @@ from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.report import build_report
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.telemetry_store.series import ceil_to, floor_to
-from agenttel_server.platform.time_range import parse_time_range
+from agenttel_server.platform.time_range import TimeRange, parse_time_range
 from tests.sli_traffic import OPERATION, write_traffic
 
 MINUTE, HOUR, DAY = timedelta(minutes=1), timedelta(hours=1), timedelta(days=1)
@@ -121,7 +122,10 @@ async def test_an_sli_at_the_target_is_met_and_just_under_it_is_missed(client: A
     met, missed = _row(data, at_target), _row(data, under)
     assert (met["result"], met["sli"], met["requests"], met["errors"]) == ("met", 0.999, 1000, 1)
     assert (missed["result"], missed["sli"]) == ("missed", 0.998999)
-    assert met["p99_ms"] is None and met["hours_over_target"] is None and met["hours_measured"] is None
+    assert met["p99_ms"] is None and "hours_over_target" not in met and "hours_measured" not in met
+    assert (met["objective"], met["statement"], met["statement_short"], met["bad"]) == (
+        0.999, "99.9% availability", "99.9%", 1,
+    )
 
 
 async def test_correction_windows_leave_the_sli_and_the_budget_used_but_not_the_days(
@@ -148,7 +152,7 @@ async def test_correction_windows_leave_the_sli_and_the_budget_used_but_not_the_
 # --- 2. latency -----------------------------------------------------------------------------------
 
 
-async def test_latency_is_met_by_the_range_p99_and_counts_the_hours_over(client: AsyncClient, memory_telemetry_store):
+async def test_latency_is_met_by_the_share_under_its_threshold(client: AsyncClient, memory_telemetry_store):
     to = floor_to(_now(), HOUR)
     service = await _service()
     slo = await _slo(service, SloType.LATENCY, 300.0)
@@ -156,7 +160,7 @@ async def test_latency_is_met_by_the_range_p99_and_counts_the_hours_over(client:
     for k in range(2, 12):  # ten good hours
         await write_traffic(memory_telemetry_store, service, OPERATION, requests=1000, latency_ms=100.0,
                             at=to - k * HOUR + 10 * MINUTE)
-    slow_hour = to - 15 * HOUR + 10 * MINUTE  # its p99 is over, but 5 of 10,005 requests isn't 1 %
+    slow_hour = to - 15 * HOUR + 10 * MINUTE  # that hour's p99 is over, but 5 of 10,005 requests isn't 1 %
     await write_traffic(memory_telemetry_store, service, OPERATION, requests=5, latency_ms=1000.0, at=slow_hour)
     await write_traffic(memory_telemetry_store, service, "GET /slow", requests=980, latency_ms=100.0, at=to - 2 * HOUR)
     await write_traffic(memory_telemetry_store, service, "GET /slow", requests=20, latency_ms=1000.0, at=to - 2 * HOUR)
@@ -164,21 +168,26 @@ async def test_latency_is_met_by_the_range_p99_and_counts_the_hours_over(client:
     data = await _report(client, to - DAY, to)
 
     row = _row(data, slo)
-    assert (row["result"], row["hours_measured"], row["hours_over_target"]) == ("met", 11, 1)  # quiet hours: neither
+    assert row["result"] == "met"
+    assert (row["requests"], row["bad"], row["errors"]) == (10_005, 5, None)
+    assert row["sli"] == pytest.approx(1 - 5 / 10_005, abs=1e-6)
+    assert row["budget_used_in_range"] == pytest.approx(5 / (10_005 * 0.01), abs=1e-4)
     assert row["p99_ms"] == pytest.approx(100.0, rel=0.025)
-    assert row["requests"] == 10_005 and row["errors"] is None and row["sli"] is None
+    assert (row["objective"], row["threshold_ms"], row["statement_short"]) == (0.99, 300.0, "99% under 300 ms")
+    assert "hours_over_target" not in row and "hours_measured" not in row
     slow = _row(data, slow_slo)
-    assert (slow["result"], slow["hours_measured"], slow["hours_over_target"]) == ("missed", 1, 1)
+    assert slow["result"] == "missed"
+    assert slow["sli"] == 0.98
     assert slow["p99_ms"] == pytest.approx(1000.0, rel=0.025)
 
-    # A correction window over the slow hour changes neither the verdict nor the hours.
+    # A correction window over the slow hour takes its slow requests out; a p99 can't be recomputed.
     await storage.create_correction_window(CorrectionWindow(
         id=str(uuid.uuid4()), slo_id=slo.id, start=slow_hour - 30 * MINUTE, end=slow_hour + 30 * MINUTE,
         reason="load test",
     ))
     again = _row(await _report(client, to - DAY, to), slo)
-    fields = ("result", "p99_ms", "hours_measured", "hours_over_target", "requests")
-    assert {f: again[f] for f in fields} == {f: row[f] for f in fields}
+    assert (again["result"], again["requests"], again["bad"], again["sli"]) == ("met", 10_000, 0, 1.0)
+    assert again["p99_ms"] == row["p99_ms"]
 
 
 # --- 3. warming up --------------------------------------------------------------------------------
@@ -685,7 +694,7 @@ async def test_budget_fields_come_from_the_saved_budget(client: AsyncClient, mem
     data = await _report(client)
 
     row = _row(data, latency)
-    assert (row["budget_left_now"], row["burn_rate_now"], row["p99_ms_now"]) == (None, 2.13, 640.0)
+    assert (row["budget_left_now"], row["burn_rate_now"], row["p99_ms_now"]) == (0.0, 2.13, 640.0)
     assert (row["status_now"], row["status_reason"], _time(row["status_since"])) == ("breached", "budget_spent", since)
     row = _row(data, availability)
     assert (row["budget_left_now"], row["burn_rate_now"], row["p99_ms_now"]) == (0.1423, 6.4, None)
@@ -837,7 +846,7 @@ async def _seed_slos(store, service: str, count: int, start: int = 0) -> None:
 
 
 async def test_store_reads_dont_grow_with_the_slos(client: AsyncClient, memory_telemetry_store, monkeypatch):
-    calls: dict[str, int] = {"sli_window": 0, "sli_series": 0}
+    calls: dict[str, int] = {"sli_window": 0, "sli_series": 0, "sli_last_bucket": 0}
     for name in calls:
         original = getattr(memory_telemetry_store, name)
 
@@ -857,8 +866,94 @@ async def test_store_reads_dont_grow_with_the_slos(client: AsyncClient, memory_t
     await _report(client)
     fifty = {name: calls[name] - one[name] for name in calls}
 
-    # R1, R4 (the 30-day window and the last hour) and R5; R2 and R3.
-    assert one == fifty == {"sli_window": 4, "sli_series": 2}
+    # R1, R4 (the 30-day window and the last hour) and R5; R3; R2.
+    assert one == fifty == {"sli_window": 4, "sli_series": 1, "sli_last_bucket": 1}
+
+
+async def test_the_last_hour_with_requests_builds_no_hourly_buckets(client: AsyncClient, memory_telemetry_store, monkeypatch):
+    service = await _service()
+    await _seed_slos(memory_telemetry_store, service, 1)
+    steps = []
+    real = memory_telemetry_store.sli_series
+
+    async def series(tenant, keys, start, end, step, **kwargs):
+        steps.append(step)
+        return await real(tenant, keys, start, end, step, **kwargs)
+
+    monkeypatch.setattr(memory_telemetry_store, "sli_series", series)
+    await _report(client)
+
+    assert steps == [timedelta(days=1)]  # R3 alone
+
+
+async def test_only_so_many_reports_build_at_once_and_the_rest_wait(monkeypatch):
+    from agenttel_server.platform import report as report_module
+
+    building, most = 0, 0
+    release = asyncio.Event()
+
+    async def slow(time_range, *, now):
+        nonlocal building, most
+        building += 1
+        most = max(most, building)
+        await release.wait()
+        building -= 1
+        return "built"
+
+    monkeypatch.setattr(report_module, "_build_report", slow)
+    waiting = [asyncio.create_task(report_module.build_report(None)) for _ in range(report_module.REPORTS_AT_ONCE + 3)]
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert building == most == report_module.REPORTS_AT_ONCE
+
+    release.set()
+
+    assert await asyncio.gather(*waiting) == ["built"] * len(waiting)
+    assert most == report_module.REPORTS_AT_ONCE
+
+
+async def test_a_hung_store_answers_503_rather_than_stacking_reports(client: AsyncClient, memory_telemetry_store, monkeypatch):
+    from agenttel_server.platform import report as report_module
+
+    service = await _service()
+    await _seed_slos(memory_telemetry_store, service, 1)
+    hung = asyncio.Event()
+
+    async def hangs(*_a, **_k):
+        await hung.wait()
+
+    monkeypatch.setattr(memory_telemetry_store, "sli_window", hangs)
+    monkeypatch.setattr(report_module, "REPORT_SLOT_WAIT", timedelta(milliseconds=50))
+    end = datetime.now(timezone.utc)
+    holding = [
+        asyncio.create_task(report_module.build_report(TimeRange(end - timedelta(days=1), end)))
+        for _ in range(report_module.REPORTS_AT_ONCE)
+    ]
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+    started = asyncio.get_running_loop().time()
+    resp = await client.get("/api/report", params={"from": (end - timedelta(days=1)).isoformat(), "to": end.isoformat()})
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "Telemetry store unavailable"
+    assert asyncio.get_running_loop().time() - started < 5
+
+    for task in holding:
+        task.cancel()
+    await asyncio.gather(*holding, return_exceptions=True)
+
+
+async def test_a_report_that_fails_gives_its_turn_back(monkeypatch):
+    from agenttel_server.platform import report as report_module
+
+    async def broken(time_range, *, now):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(report_module, "_build_report", broken)
+    for _ in range(report_module.REPORTS_AT_ONCE + 1):
+        with pytest.raises(RuntimeError):
+            await asyncio.wait_for(report_module.build_report(None), timeout=1)
 
 
 class _CountingStorage:

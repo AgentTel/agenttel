@@ -127,7 +127,7 @@ async def list_audit(
     "to record-only only recorded, which aren't in `count` and group apart under a \"Would have …\" "
     "label. A group is returned when its count, approvals.asked or outcomes.skipped is above 0. "
     "`approvals` counts the requests created in the "
-    "range by their status now (asked = approved + rejected + waiting_now). Rows waiting for "
+    "range by their status now (asked = approved + rejected + waiting_now + closed, closed being those that closed with nobody deciding). Rows waiting for "
     "approval and approval decisions aren't counted, except a decision whose action's run wrote "
     "no row of its own. `subjects` is up to 5 services and operations, most frequent first. "
     "Routine entries are left out and counted in meta.routine_left_out unless "
