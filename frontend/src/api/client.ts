@@ -1452,7 +1452,8 @@ export interface BurnRateAlert {
     long_avg_burn_rate: number
     short_avg_burn_rate: number
   }
-  projected_exhaustion_hours: number
+  /** Null when the budget never runs out at this rate. */
+  projected_exhaustion_hours: number | null
   fired_at: string
 }
 
