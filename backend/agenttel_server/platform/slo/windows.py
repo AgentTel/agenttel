@@ -102,16 +102,16 @@ def burn_or_none(value: object) -> float | None:
 
 def format_burn(rate: float) -> str:
     """A burn rate for a sentence, close to the screens' figure, with the digits that matter near 1:
-    1.03x, 8.3x, 14x."""
+    1.03×, 8.3×, 14×."""
     digits = 2 if rate < 2 else 1 if rate < 9.95 else 0
-    return f"{rate:.{digits}f}x"
+    return f"{rate:.{digits}f}×"
 
 
 def burn_words(rate: float | None, digits: int | None = None) -> str:
     """A burn rate for a sentence: a quiet hour is said in words, never "0.0x" or "Nonex"."""
     if rate is None:
         return "no requests in the last hour"
-    return format_burn(rate) if digits is None else f"{rate:.{digits}f}x"
+    return format_burn(rate) if digits is None else f"{rate:.{digits}f}×"
 
 
 def budget_remaining(slo_window: SliCounts, objective: float) -> float | None:

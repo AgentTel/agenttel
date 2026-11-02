@@ -49,7 +49,7 @@ def forecast_exhaustion(
             "hours_until_exhaustion": 0.0,
             "exhaustion_date": datetime.now(timezone.utc).isoformat(),
             "is_critical": True,
-            "summary": f"{named}Budget is already exhausted",
+            "summary": f"{named}Budget is already spent",
         }
     if not sustained and burn_rate is not None and burn_rate > 1.0:
         return {

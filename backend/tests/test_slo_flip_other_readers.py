@@ -161,7 +161,7 @@ async def test_the_forecasts_pair_the_tightest_slos_budget_with_its_own_burn_and
 
     # No burn row firing anywhere: neither the 1.5 nor the 8.3 is a projection.
     assert "CRITICAL" not in assessment["deployment_recommendation"]
-    assert "Burning at 1.50x, but no alert is firing, so no run-out is forecast" in assessment["reasoning"] or "no alert is firing" in assessment["reasoning"]
+    assert "Burning at 1.50×, but no alert is firing, so no run-out is forecast" in assessment["reasoning"] or "no alert is firing" in assessment["reasoning"]
 
 
 async def test_the_forecast_reports_the_soonest_across_slos_and_names_it():
@@ -189,7 +189,7 @@ async def test_the_forecast_reports_the_soonest_across_slos_and_names_it():
 def test_a_spent_budget_reads_the_same_at_any_burn(burn):
     forecast = forecast_exhaustion(0.0, burn, 30, sustained=False)
     assert (forecast["hours_until_exhaustion"], forecast["is_critical"], forecast["summary"]) == (
-        0.0, True, "Budget is already exhausted",
+        0.0, True, "Budget is already spent",
     )
 
 
@@ -197,7 +197,7 @@ def test_an_hour_just_over_1_on_a_nearly_empty_budget_isnt_critical():
     """The false "Budget exhausts in 1.9 days": 6.4% left, last hour at 1.03, no row firing."""
     forecast = forecast_exhaustion(0.0644, 1.0337, 30, sustained=False)
     assert forecast["is_critical"] is False and forecast["exhaustion_date"] is None
-    assert forecast["summary"] == "Burning at 1.03x, but no alert is firing, so no run-out is forecast"
+    assert forecast["summary"] == "Burning at 1.03×, but no alert is firing, so no run-out is forecast"
     assert forecast_exhaustion(0.5, 0.9, 30, sustained=False)["summary"] == "At this rate the budget doesn't run out"
     # With a row firing it projects, from what rolls off too: far off, so not critical either.
     firing = forecast_exhaustion(0.0644, 1.0337, 30)

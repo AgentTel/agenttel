@@ -186,7 +186,7 @@ _FLOOR_NOTES = re.compile(
     r"(?:Raising it far enough to leave half would mean the SLO no longer sees those requests\.|so it isn't raised that far\.)"
     r"|Only [\d,]+ requests over .*?That's too few to judge a budget by, so the threshold isn't raised\."
     r"|Raised from .*? to leave at least half the budget over .*?\."
-    r"|[\d.]+% leaves \d+% of the budget at the normal .*?, so a steady rate would go red\."
+    r"|[\d.]+% leaves \d+% of the budget at the normal .*?, so staying at that rate would turn the zone red\."
     r")",
 )
 

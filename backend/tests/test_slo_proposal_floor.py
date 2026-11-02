@@ -180,7 +180,7 @@ def test_a_long_slowdown_doesnt_read_as_normal_with_a_baseline_known():
     "Leaving half would take about 6.3 ms, over twice the normal p99 of 1.14 ms, so it isn't raised that far.",
     "Only 152 requests over the last 12 days, so 99.5% allows 0.8 slow ones. That's too few to judge a budget by, so the threshold isn't raised.",
     "Raised from 0.33 ms to 0.45 ms to leave at least half the budget over the last 9 hours.",
-    "99.45% leaves 9% of the budget at the normal 99.50%, so a steady rate would go red.",
+    "99.45% leaves 9% of the budget at the normal 99.50%, so staying at that rate would turn the zone red.",
 ])
 def test_a_persons_edit_takes_the_note_away_whatever_its_decimals(note):
     assert strip_floor_note(f"Based on what it saw. {note}") == "Based on what it saw."
@@ -198,7 +198,7 @@ def test_budget_left_rounds_down_on_the_card_and_in_the_reason(share, left):
 
 def test_availability_says_why_its_risky_at_10_percent_or_under():
     noted = _with_availability_note({"type": "availability", "target": 0.9945, "reasoning": "From the baseline."}, 0.995)
-    assert noted["reasoning"] == "From the baseline. 99.45% leaves 9% of the budget at the normal 99.50%, so a steady rate would go red."
+    assert noted["reasoning"] == "From the baseline. 99.45% leaves 9% of the budget at the normal 99.50%, so staying at that rate would turn the zone red."
     assert budget_left_rounded_down(0.995, 0.9945) == 0.09
     roomy = {"type": "availability", "target": 0.99, "reasoning": "r"}
     assert _with_availability_note(roomy, 0.995) == roomy

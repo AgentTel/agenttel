@@ -313,7 +313,7 @@ def _with_availability_note(proposal: dict[str, object], availability: float | N
         return proposal
     return {**proposal, "reasoning": (
         f"{proposal.get('reasoning', '')} {format_objective(target)} leaves {budget_left_words(target, availability)} "
-        f"of the budget at the normal {format_pct(availability)}, so a steady rate would go red."
+        f"of the budget at the normal {format_pct(availability)}, so staying at that rate would turn the zone red."
     ).strip()}
 
 
