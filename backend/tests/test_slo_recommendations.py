@@ -12,8 +12,11 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 
+import pytest
+
 from agenttel_server.agents.slo.agent import SloAgent
 from agenttel_server.models.slo import SloType
+from agenttel_server.models.telemetry_store import OperationKey
 from tests.sli_traffic import OPERATION, SERVICE, restarted, save_slo, seed_operation, write_traffic
 
 
@@ -129,3 +132,33 @@ async def test_the_insights_tab_lists_the_recommendation(heuristic_slo_agent, me
     finally:
         if registered_here:
             agent_registry.unregister(agent.id)
+
+
+async def test_trends_serve_the_figures_the_detectors_found(client, memory_telemetry_store, monkeypatch):
+    """The route read keys the detectors never returned, so every growth row read 0."""
+    await seed_operation(history=False)
+    start = datetime(2026, 10, 1, tzinfo=timezone.utc)
+    history = [
+        {
+            "timestamp": (start + timedelta(hours=hour)).isoformat(),
+            "throughput_rpm": 100.0 + hour,
+            "error_rate": {9: 0.03, 3: 0.001}.get(hour % 24, 0.01),
+        }
+        for hour in range(14 * 24)
+    ]
+
+    async def histories(*_args, **_kwargs):
+        return {OperationKey(SERVICE, OPERATION): history}
+
+    monkeypatch.setattr("agenttel_server.platform.slo.reads.baseline_histories", histories)
+
+    data = (await client.get("/api/agents/slo-agent/trends")).json()["data"]
+
+    [growth] = data["growth_trends"]
+    assert growth["current_throughput_rpm"] == pytest.approx(435)
+    assert growth["projected_throughput_rpm_30d"] == pytest.approx(1155)
+    assert growth["growth_rate_pct_monthly"] == pytest.approx(165.5, abs=0.1)  # 168 a week on 435, over 30 days
+    assert growth["impact_description"]
+    [seasonal] = data["seasonal_patterns"]
+    assert seasonal["daily_peak_hours_utc"] == [9]
+    assert seasonal["reasoning"]
