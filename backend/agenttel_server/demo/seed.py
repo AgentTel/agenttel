@@ -255,13 +255,13 @@ def _build_span(
         "agenttel.baseline.latency_p50_ms": op["latency_p50_ms"],
         "agenttel.baseline.latency_p99_ms": op["latency_p99_ms"],
         "agenttel.baseline.error_rate": op["error_rate"],
-        "agenttel.baseline.throughput_rpm": op["throughput_rpm"],
+        "agenttel.baseline.throughput_rps": op["throughput_rpm"] / 60.0,
     }
 
     # Dependency enrichment
     deps = svc_config.get("dependencies", {})
     if deps:
-        attrs["agenttel.dependency.targets"] = list(deps.keys())
+        attrs["agenttel.topology.dependencies"] = ",".join(deps)
         for target, dep_metrics in deps.items():
             attrs[f"agenttel.dependency.{target}.latency_ms"] = dep_metrics["latency_ms"]
             attrs[f"agenttel.dependency.{target}.error_rate"] = dep_metrics["error_rate"]

@@ -11,6 +11,15 @@ from pydantic import BaseModel, ConfigDict, Field
 # (UNSPECIFIED, or an operation discovered before kinds were recorded) can be.
 NON_ENTRY_SPAN_KINDS = frozenset({"INTERNAL", "CLIENT", "PRODUCER"})
 
+# The SDK's tiers the platform has no targets for. They'd fall through to standard's.
+_TIER_ALIASES = {"internal": "background", "experimental": "background"}
+
+
+def service_tier(tier: str) -> str:
+    """The platform's name for a tier the SDK sent: critical, standard or background."""
+    key = tier.strip().lower()
+    return _TIER_ALIASES.get(key, key)
+
 
 class Operation(BaseModel):
     """A single API operation discovered from telemetry."""
@@ -46,8 +55,8 @@ class Dependency(BaseModel):
     source: str  # calling service
     target: str  # called service
     operation: str | None = None  # specific operation if known
-    avg_latency_ms: float = 0.0  # declared by the SDK (agenttel.dependency.*)
-    error_rate: float = 0.0  # declared by the SDK
+    avg_latency_ms: float = 0.0  # declared by a sender (old keys, agenttel.dependency.*)
+    error_rate: float = 0.0  # declared by a sender
     # The SDK or discovery declared this edge. False: only ever measured from traces,
     # so it leaves the topology a day after its last call (api/topology.py).
     declared: bool = True

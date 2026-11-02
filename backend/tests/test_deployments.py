@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -601,6 +602,31 @@ async def test_a_deploy_log_without_a_version_falls_back_to_the_resource(client,
 
     [deploy] = await _list()
     assert (deploy.version, deploy.previous_version, deploy.environment) == ("3.1", "3.0", "production")
+
+
+async def test_a_deploy_log_reads_the_registry_and_otel_names(client, clock, caplog):
+    await client.post("/v1/logs", json=_deploy_log('{"version": "3.9"}'))  # the first version is the baseline
+    clock.advance()
+    body = '{"agenttel.deployment.version": "4.0", "deployment.environment": "production"}'
+    with caplog.at_level(logging.DEBUG, logger="agenttel_server.models.telemetry"):
+        await client.post("/v1/logs", json=_deploy_log(body))
+
+    [deploy] = await _list()
+    assert (deploy.version, deploy.environment) == ("4.0", "production")
+    assert [r for r in caplog.records if r.name == "agenttel_server.models.telemetry"] == []
+
+
+async def test_a_deploy_log_still_takes_the_old_names_and_logs_them(client, clock, caplog):
+    await client.post("/v1/logs", json=_deploy_log('{"version": "3.9"}'))  # the first version is the baseline
+    clock.advance()
+    body = '{"agenttel.deploy.version": "4.0", "agenttel.deploy.environment": "staging"}'
+    with caplog.at_level(logging.DEBUG, logger="agenttel_server.models.telemetry"):
+        await client.post("/v1/logs", json=_deploy_log(body))
+
+    [deploy] = await _list()
+    assert (deploy.version, deploy.environment) == ("4.0", "staging")
+    assert "agenttel.deploy.version" in caplog.text
+    assert "agenttel.deploy.environment" in caplog.text
 
 
 async def test_a_deploy_log_whose_version_is_unknown_names_none(client, clock):
