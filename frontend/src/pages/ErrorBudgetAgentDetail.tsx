@@ -426,7 +426,7 @@ function FreezeExplainer({ open, lift, held }: { open: boolean; lift: string; he
         </li>
         <li>
           It lifts by itself once the budget is back above {lift}
-          {held ? ", unless a person started it or one of the service's SLOs was removed" : ''}. You can lift it sooner.
+          {held ? ", if this agent recorded it and none of the service's SLOs was removed" : ''}. You can lift it sooner.
         </li>
         <li>
           Record each deploy so the agent can tie burn to a release:{' '}
