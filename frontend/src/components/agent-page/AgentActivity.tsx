@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useInfiniteQuery } from '@tanstack/react-query'
-import { api, type AuditEntryInfo } from '../../api/client'
+import { api, auditLabel, type AuditEntryInfo } from '../../api/client'
 import { formatChartTime, formatDayHeading } from '../../lib/format'
 import { Banner } from '@/ui/Banner'
 import { Button } from '@/ui/Button'
@@ -147,7 +147,7 @@ function ActivityRow({ entry }: { entry: AuditEntryInfo }) {
           {actor}
         </div>
         {/* The API's plain verb and what it's about; the agent's own description carries raw numbers */}
-        <p className="m-0 mt-0.5 break-words text-[13px] text-text">{entry.action_label || entry.description}</p>
+        <p className="m-0 mt-0.5 break-words text-[13px] text-text">{auditLabel(entry) || entry.description}</p>
         {entry.action_label && (entry.service || entry.operation) && (
           <p className="m-0 break-words text-xs text-text-2">{[entry.service, entry.operation].filter(Boolean).join(' · ')}</p>
         )}

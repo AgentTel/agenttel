@@ -222,6 +222,13 @@ describe('agent pages: the shell', () => {
     expect(await screen.findByRole('article', { name: 'checkout · POST /payments' })).toBeInTheDocument()
   })
 
+  it.each(['budget recovered', 'SLO changed'])('words a closed freeze request from its reason: %s', async reason => {
+    setup({ audit: [entry({ action_type: 'close_freeze_request', action_label: 'Closed the freeze request', input_data: { closed_reason: reason } })] })
+    renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
+    const day = await screen.findByRole('region', { name: /^Today · / })
+    expect(day).toHaveTextContent(`Closed the freeze request: ${reason}`)
+  })
+
   it('lists what changed by day, for this agent or every agent', async () => {
     const calls = setup({ audit: [entry({})] })
     renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
