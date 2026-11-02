@@ -338,7 +338,6 @@ class SloAgent(BaseAgent):
     # proposal, or one a person turned down); the re-checks' when none is due.
     record_only_repeats = {
         "propose_slo": ("service", "operation", "slo_type"),
-        "skip_slo_proposal": ("service", "operation"),
         "recheck_slo_proposals": (),
     }
 

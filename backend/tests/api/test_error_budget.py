@@ -98,8 +98,8 @@ async def test_forecast_returns_response(client: AsyncClient, memory_telemetry_s
     assert body["error"] is None
     assert body["data"]["service"] == "checkout-service"
     assert body["data"]["burn_rate_current"] == 2.0
-    # Half a 30-day budget at 2x lasts 7.5 days
-    assert body["data"]["hours_to_exhaustion"] == pytest.approx(0.5 * 30 * 24 / 2.0, rel=0.01)
+    # Half a 30-day budget at 2x lasts 10 days: half of the window's budget rolls off as it burns
+    assert body["data"]["hours_to_exhaustion"] == pytest.approx(0.5 * 30 * 24 / (2.0 - 0.5), rel=0.01)
     assert body["data"]["slo_name"] == "checkout-service-availability"
 
 
