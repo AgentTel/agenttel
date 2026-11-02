@@ -164,20 +164,28 @@ async def sli_window(
     return result
 
 
+async def last_buckets(
+    tenant_id: str, slos: Sequence[SloDefinition], start: datetime, end: datetime, step: timedelta,
+) -> dict[str, datetime | None]:
+    """Each SLO's last bucket of ``step`` with requests over [start, end), corrections kept."""
+    found: dict[OperationKey, datetime | None] = {}
+    for chunk in _chunks([slo_key(slo) for slo in slos]):
+        found.update(await telemetry_store.sli_last_bucket(tenant_id, chunk, start, end, step))
+    return {slo.id: found.get(slo_key(slo)) for slo in slos}
+
+
 async def slo_series(
     tenant_id: str, slos: Sequence[SloDefinition], start: datetime, end: datetime, step: timedelta,
-    *, counting: bool = True, with_p99: bool = True,
+    *, with_p99: bool = True,
 ) -> dict[str, SliSeries]:
     """Every SLO's SLI series over [start, end) in buckets of ``step`` (the store rounds the
     step up to its resolution and aligns the buckets to it), batched into as few calls as
     the store allows. Raises ``TelemetryStoreUnavailableError`` when the store can't answer.
 
     What a histogram costs, it costs on every store: only SLOs that count from one read one.
-    ``with_p99`` False is for a caller with no use for a p99: the others then read counts alone.
-    ``counting`` False is for a caller that only reads when requests came: no SLO reads one, and
-    ``sli_counts`` raises on such a latency bucket."""
-    latency = [slo for slo in slos if counting and needs_latency([slo])]
-    others = [slo for slo in slos if not (counting and needs_latency([slo]))]
+    ``with_p99`` False is for a caller with no use for a p99: the others then read counts alone."""
+    latency = [slo for slo in slos if needs_latency([slo])]
+    others = [slo for slo in slos if not needs_latency([slo])]
     plain = await _series(tenant_id, [slo_key(slo) for slo in others], start, end, step, with_p99=with_p99)
     counted = await _series(tenant_id, [slo_key(slo) for slo in latency], start, end, step, with_latency=True)
     return {

@@ -99,6 +99,18 @@ SLI_FIRST = {
     for resolution, table in _SLI_TABLES.items()
 }
 
+SLI_LAST = {
+    resolution: f"""
+        SELECT service_name, operation_name, max(bucket)
+        FROM {table}
+        WHERE tenant_id = {{tenant_id:String}}
+          AND {_KEY_FILTER}
+          AND bucket >= {{start:DateTime64(6, 'UTC')}} AND bucket < {{end:DateTime64(6, 'UTC')}}
+          AND total > 0
+        GROUP BY service_name, operation_name"""
+    for resolution, table in _SLI_TABLES.items()
+}
+
 # The hourly rollup keeps the longest history; a tenant with none gets NULL, not 1970.
 HISTORY_START = """
     SELECT minOrNull(bucket)
@@ -282,6 +294,8 @@ def all_templates() -> dict[str, str]:
         templates[f"SLI_WINDOW[{resolution}]"] = sql
     for resolution, sql in SLI_FIRST.items():
         templates[f"SLI_FIRST[{resolution}]"] = sql
+    for resolution, sql in SLI_LAST.items():
+        templates[f"SLI_LAST[{resolution}]"] = sql
     for resolution, sql in METRIC_SERIES.items():
         templates[f"METRIC_SERIES[{resolution}]"] = sql
     for table, sql in DELETE_TENANT.items():

@@ -8,11 +8,13 @@
     telemetry store (batched, ≤ 1,000 keys a call):
         R1 sli_window(SLO keys, from, to) ──▶ requests, bad requests, the range p99
            (+ one read per correction window inside the range)
-        R2 slo_series(from, to, 1 h) ──────▶ the last hour with requests
+        R2 sli_last_bucket(from, to, 1 h) ─▶ the last hour with requests
         R3 slo_series(day of from, to, 1 d) ▶ days[]
         R4 read_slos(SLOs, now=to) ─────────▶ the window budget's counts at `to`
                                                (budget_used_in_range)
         R5 summaries_over(services, strict) ▶ services[] and covered_from
+    At most REPORTS_AT_ONCE build at a time, as a long Report's reads are a real share of a small
+    process's memory, and clients repeating them shouldn't stop the API. The rest wait their turn.
     A past range keeps an SLO that existed in it. One removed inside the range reads corrections,
     edits and R1 to R4 again for each hour holding a removal, at most REMOVAL_READS_AT_ONCE at a
     time, up to the last whole hour before the removal: R4 always reads whole hours, so every read
@@ -33,6 +35,7 @@ from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
+from weakref import WeakKeyDictionary
 
 from agenttel_server.models.audit import AuditEntry, AuditQuery
 from agenttel_server.models.report import (
@@ -68,6 +71,7 @@ from agenttel_server.platform.slo.measure import WARMUP
 from agenttel_server.platform.slo.proposals import ratio_met
 from agenttel_server.platform.slo.reads import (
     SloReading,
+    last_buckets,
     read_slos,
     sli_window,
     slo_key,
@@ -91,6 +95,13 @@ EDIT_ACTIONS = ("slo_target_edited", "adjust_slo_target")
 EDIT_PAGE = 1000
 # How many rounds of store reads a Report runs at once, when SLOs removed in its range add rounds.
 REMOVAL_READS_AT_ONCE = 4
+REPORTS_AT_ONCE = 2
+_report_slots: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakKeyDictionary()
+
+
+def _report_slot() -> asyncio.Semaphore:
+    """A semaphore belongs to one event loop: a process has one, and tests have one each."""
+    return _report_slots.setdefault(asyncio.get_running_loop(), asyncio.Semaphore(REPORTS_AT_ONCE))
 
 # slos[]: the order the page shows them. Missed first, then not counted, then met, and removed SLOs after all of those.
 RESULT_ORDER: tuple[SloResult, ...] = ("missed", "warming_up", "no_data", "met")
@@ -103,6 +114,11 @@ async def build_report(time_range: TimeRange, *, now: datetime | None = None) ->
     can't answer one of its reads; a tenant with no services and no SLOs reads nothing
     from the store.
     """
+    async with _report_slot():
+        return await _build_report(time_range, now=now)
+
+
+async def _build_report(time_range: TimeRange, *, now: datetime | None) -> Report:
     now = now or datetime.now(timezone.utc)
     start, end = time_range.start, time_range.end
     tenant_id = get_tenant_id()
@@ -135,7 +151,7 @@ async def build_report(time_range: TimeRange, *, now: datetime | None = None) ->
                 tenant_id, slo, replace(time_range, end=start), now, day_starts,
                 service=by_name.get(slo.service_name),
                 last_seen=_last_seen(slo, by_name.get(slo.service_name), by_operation),
-                saved=None, bucket=None, hourly=None, daily=None, reading=None, corrections=(), edits=(),
+                saved=None, bucket=None, last_hour=None, daily=None, reading=None, corrections=(), edits=(),
             ) for slo in counted]
         async with at_once:
             return await _slo_rows(
@@ -233,7 +249,7 @@ async def _slo_rows(
 
     keys = [slo_key(slo) for slo in slos]
     measured = await sli_window(tenant_id, keys, start, end, with_latency=needs_latency(slos))  # R1
-    hourly = await slo_series(tenant_id, slos, start, end, HOUR, counting=False, with_p99=False)  # R2: totals alone
+    last_hours = await last_buckets(tenant_id, slos, start, end, HOUR)  # R2
     daily = await slo_series(tenant_id, slos, day_starts[0], end, DAY, with_p99=False)  # R3
     readings = await read_slos(tenant_id, slos, end, (), corrections=corrections)  # R4
 
@@ -247,7 +263,7 @@ async def _slo_rows(
             last_seen=last_seen,
             saved=budgets.get(slo.id),
             bucket=measured.get(slo_key(slo)),
-            hourly=hourly.get(slo.id),
+            last_hour=last_hours.get(slo.id),
             daily=daily.get(slo.id),
             reading=readings.get(slo.id),
             corrections=corrections_of.get(slo.id, []),
@@ -267,7 +283,7 @@ async def _slo_row(
     last_seen: datetime | None,
     saved: SloBudget | None,
     bucket: SliBucket | None,
-    hourly: SliSeries | None,
+    last_hour: datetime | None,
     daily: SliSeries | None,
     reading: SloReading | None,
     corrections: Sequence[CorrectionWindow],
@@ -300,12 +316,6 @@ async def _slo_row(
         result = "warming_up"
     else:
         result = "met" if ratio_met(ratio, slo.objective) else "missed"
-
-    # R2: the last UTC hour touching the span that had requests (correction windows kept).
-    last_hour: datetime | None = None
-    for hour in hourly.buckets if hourly else []:
-        if hour.total > 0:
-            last_hour = hour.start
 
     # R3: each UTC day's real status, and whether it was in the first 24 h of history.
     by_day = {b.start: b for b in daily.buckets} if daily else {}

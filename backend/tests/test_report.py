@@ -13,6 +13,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -845,7 +846,7 @@ async def _seed_slos(store, service: str, count: int, start: int = 0) -> None:
 
 
 async def test_store_reads_dont_grow_with_the_slos(client: AsyncClient, memory_telemetry_store, monkeypatch):
-    calls: dict[str, int] = {"sli_window": 0, "sli_series": 0}
+    calls: dict[str, int] = {"sli_window": 0, "sli_series": 0, "sli_last_bucket": 0}
     for name in calls:
         original = getattr(memory_telemetry_store, name)
 
@@ -865,8 +866,62 @@ async def test_store_reads_dont_grow_with_the_slos(client: AsyncClient, memory_t
     await _report(client)
     fifty = {name: calls[name] - one[name] for name in calls}
 
-    # R1, R4 (the 30-day window and the last hour) and R5; R2 and R3.
-    assert one == fifty == {"sli_window": 4, "sli_series": 2}
+    # R1, R4 (the 30-day window and the last hour) and R5; R3; R2.
+    assert one == fifty == {"sli_window": 4, "sli_series": 1, "sli_last_bucket": 1}
+
+
+async def test_the_last_hour_with_requests_builds_no_hourly_buckets(client: AsyncClient, memory_telemetry_store, monkeypatch):
+    service = await _service()
+    await _seed_slos(memory_telemetry_store, service, 1)
+    steps = []
+    real = memory_telemetry_store.sli_series
+
+    async def series(tenant, keys, start, end, step, **kwargs):
+        steps.append(step)
+        return await real(tenant, keys, start, end, step, **kwargs)
+
+    monkeypatch.setattr(memory_telemetry_store, "sli_series", series)
+    await _report(client)
+
+    assert steps == [timedelta(days=1)]  # R3 alone
+
+
+async def test_only_so_many_reports_build_at_once_and_the_rest_wait(monkeypatch):
+    from agenttel_server.platform import report as report_module
+
+    building, most = 0, 0
+    release = asyncio.Event()
+
+    async def slow(time_range, *, now):
+        nonlocal building, most
+        building += 1
+        most = max(most, building)
+        await release.wait()
+        building -= 1
+        return "built"
+
+    monkeypatch.setattr(report_module, "_build_report", slow)
+    waiting = [asyncio.create_task(report_module.build_report(None)) for _ in range(report_module.REPORTS_AT_ONCE + 3)]
+    for _ in range(5):
+        await asyncio.sleep(0)
+    assert building == most == report_module.REPORTS_AT_ONCE
+
+    release.set()
+
+    assert await asyncio.gather(*waiting) == ["built"] * len(waiting)
+    assert most == report_module.REPORTS_AT_ONCE
+
+
+async def test_a_report_that_fails_gives_its_turn_back(monkeypatch):
+    from agenttel_server.platform import report as report_module
+
+    async def broken(time_range, *, now):
+        raise RuntimeError("no")
+
+    monkeypatch.setattr(report_module, "_build_report", broken)
+    for _ in range(report_module.REPORTS_AT_ONCE + 1):
+        with pytest.raises(RuntimeError):
+            await asyncio.wait_for(report_module.build_report(None), timeout=1)
 
 
 class _CountingStorage:

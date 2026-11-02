@@ -63,6 +63,7 @@ from agenttel_server.platform.telemetry_store.series import (
     first_by_key,
     floor_to,
     join_inside,
+    last_by_key,
     plan_inside,
     plan_series,
     plan_window,
@@ -228,6 +229,22 @@ class MemoryTelemetryStore(TelemetryStore):
                 pair = (span.service_name, span.operation_name)
                 firsts[pair] = min(firsts.get(pair, when), floor_to(when, MINUTE))
         return first_by_key(keys, firsts)
+
+    async def sli_last_bucket(
+        self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, step: timedelta,
+    ) -> dict[OperationKey, datetime | None]:
+        self._check()
+        check_keys(keys)
+        plan = plan_series(start, end, step, now=self._now())
+        held = ceil_to(self._horizon, plan.resolution) if self._horizon is not None else None
+        lasts: dict[tuple[str, str], datetime] = {}
+        for span in self._spans.get(tenant_id, []):
+            bucket = plan.bucket_of(span.end_time)
+            if bucket is None or span.sample_weight <= 0 or (held is not None and floor_to(span.end_time, plan.resolution) < held):
+                continue
+            pair = (span.service_name, span.operation_name)
+            lasts[pair] = max(lasts.get(pair, bucket), bucket)
+        return last_by_key(keys, lasts)
 
     async def history_start(self, tenant_id: str) -> datetime | None:
         self._check()
