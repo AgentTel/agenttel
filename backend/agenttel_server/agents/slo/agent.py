@@ -196,8 +196,7 @@ def _skip_entry(proposal: Mapping[str, object]) -> dict[str, object]:
         "operation": proposal.get("operation", ""),
         "target": proposal.get("target"),
         "reason": (
-            f"{str(proposal.get('at_cap', '')).removesuffix('.')} over {proposal.get('at_cap_span', '')}. "
-            "It'll be looked at again as those requests leave the 14 days."
+            f"{proposal.get('at_cap', '')} It'll be looked at again as those requests leave the last 14 days."
         ),
     }
 
@@ -309,7 +308,6 @@ def with_threshold_floor(
         **({"headroom_pct": headroom_pct(SloType.LATENCY, baseline, kept)} if baseline > 0 else {}),
         "target": kept,
         "at_cap": what,
-        "at_cap_span": span,
         "reasoning": f"{opening} {moved}{what} {tail}",
     }
 
