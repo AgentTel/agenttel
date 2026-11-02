@@ -26,7 +26,7 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from statistics import median
 
-from agenttel_server.models.slo import ProposalRisk, SloType
+from agenttel_server.models.slo import ProposalRisk, SloType, budget_left_rounded_down
 from agenttel_server.models.telemetry_store import SliBucket
 from agenttel_server.platform.benchmarks import (
     PROPOSAL_MIN_ALLOWED_BAD,
@@ -137,16 +137,27 @@ def enough_to_judge(window: SliBucket | None, objective: float) -> bool:
     return window is None or allowed_bad(window.total, objective) >= PROPOSAL_MIN_ALLOWED_BAD
 
 
-def normal_p99(history: Iterable[Mapping[str, object]]) -> float | None:
-    """The operation's normal p99: the median of its hourly p99s, so an outage hour doesn't move it."""
+def normal_p99(history: Iterable[Mapping[str, object]], baseline: float | None = None) -> float | None:
+    """The operation's normal p99: the median of its hourly p99s, so an outage hour doesn't move it,
+    or a known baseline if that's lower, so a slowdown lasting most of the history doesn't read as
+    normal. None with neither."""
     p99s = [float(r["latency_p99_ms"]) for r in history if float(r.get("latency_p99_ms") or 0.0) > 0]  # type: ignore[arg-type]
-    return median(p99s) if p99s else None
+    known = [value for value in (median(p99s) if p99s else None, baseline) if value and value > 0]
+    return min(known) if known else None
 
 
-def raise_cap(history: Iterable[Mapping[str, object]]) -> float | None:
-    """How high a proposed threshold may be raised. None without an hour to read normal from."""
-    normal = normal_p99(history)
+def raise_cap(history: Iterable[Mapping[str, object]], baseline: float | None = None) -> float | None:
+    """How high a proposed threshold may be raised. None with nothing to read normal from."""
+    normal = normal_p99(history, baseline)
     return normal * PROPOSAL_RAISE_CAP_X_NORMAL_P99 if normal is not None else None
+
+
+def is_a_gap(window: SliBucket, floor: float, threshold_ms: float) -> bool:
+    """Whether what's over this threshold is a tight mode, with about nothing over the floor. Only
+    then would raising past it leave the SLO seeing none of them."""
+    if not window.latency:
+        return False
+    return weight_above(window.latency, floor) <= 0.05 * weight_above(window.latency, threshold_ms)
 
 
 def slow_mode(window: SliBucket, threshold_ms: float) -> tuple[float, float | None]:
@@ -166,12 +177,17 @@ def span_words(start: datetime, now: datetime) -> str:
     return f"the last {max(1, round(hours))} hour{'' if round(hours) <= 1 else 's'}"
 
 
-# What the agent says of a threshold it kept or raised. Three fixed shapes, so they can go when a
-# person edits the target: then they'd be about a threshold nobody is proposing.
+# What the agent says of a threshold it kept or raised, in fixed shapes, so they can go when a person
+# edits the target: then they'd be about a threshold nobody is proposing. Matched on their fixed
+# tails: a threshold's decimals are full of full stops.
 _FLOOR_NOTES = re.compile(
-    r"\s*(?:[\d.<]+% of requests take about [^.]*(?:\.\d+)?[^.]*\. Raising it far enough to leave half would mean the SLO no longer sees those requests\."
-    r"|Only [\d,]+ requests over [^.]*(?:\.\d+)?[^.]*\. That's too few to judge a budget by, so the threshold isn't raised\."
-    r"|Raised from [^.]*(?:\.\d+)?[^.]*(?:\.\d+)?[^.]* to leave at least half the budget on [^.]*\.)",
+    r"\s*(?:"
+    r"(?:Raised from .*?, as far as the cap allows\.\s*)?[\d.<]+% of requests over .*?"
+    r"(?:Raising it far enough to leave half would mean the SLO no longer sees those requests\.|so it isn't raised that far\.)"
+    r"|Only [\d,]+ requests over .*?That's too few to judge a budget by, so the threshold isn't raised\."
+    r"|Raised from .*? to leave at least half the budget over .*?\."
+    r"|[\d.]+% leaves \d+% of the budget at the normal .*?, so a steady rate would go red\."
+    r")",
 )
 
 
@@ -189,6 +205,11 @@ def risk_of(
     if SloType(slo_type) == SloType.AVAILABILITY:
         return proposal_risk(objective, availability, met, hours)
     return proposal_risk(objective, share, met, hours, share_decides=share is not None, enough_requests=enough_requests)
+
+
+def budget_left_words(objective: float, share: float | None) -> str:
+    """The budget left, as the reason says it and the card shows it: rounded down."""
+    return f"{(budget_left_rounded_down(share, objective) or 0.0) * 100:.0f}%"
 
 
 def budget_left_at(objective: float, share: float | None) -> float | None:

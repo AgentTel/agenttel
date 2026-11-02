@@ -22,6 +22,7 @@ snooze a person ended meanwhile stays their decision).
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta
 
@@ -30,6 +31,7 @@ from agenttel_server.agents.slo.sample import strip_provisional
 from agenttel_server.models.slo import AGENT_DECIDER, SloProposal, SloType, slo_objective
 from agenttel_server.models.telemetry_store import SliBucket
 from agenttel_server.platform.slo.proposals import (
+    FULL_DAY_HOURS,
     enough_to_judge,
     headroom_pct,
     met_pct,
@@ -38,9 +40,12 @@ from agenttel_server.platform.slo.proposals import (
     strip_floor_note,
     target_moved,
 )
+from agenttel_server.platform.slo.proposals import data_hours as calculate_data_hours
 from agenttel_server.platform.slo.reads import BASELINE_DAYS
 
 RECHECK_EVERY = timedelta(hours=24)
+# Old reasoning with a sub-millisecond target printed as 0 ms, which says nothing true.
+_ZERO_TARGET = re.compile(r"Latency target 0 ?ms [^.]*(?:\.\d+[^.]*)*\.\s*")
 
 
 def missing_share(proposal: SloProposal) -> bool:
@@ -139,6 +144,28 @@ def recheck_update(
             "decided_by": AGENT_DECIDER, "decided_at": now.isoformat(),
         })
     return update
+
+
+def evidence_update(proposal: SloProposal, window: SliBucket | None, now: datetime) -> dict[str, object]:
+    """A re-check with nothing new to propose: no traffic in today's metrics, or no target from them.
+    The target and baseline stay; the share, the hours behind it and the risk come from the store's
+    own history, so a card made before shares has a figure. A number an older agent wrote raw goes."""
+    share = observed_share(proposal.slo_type, proposal.proposed_target, window)
+    hours = calculate_data_hours(window.start, now) if window is not None else proposal.data_hours
+    objective = slo_objective(proposal.slo_type, proposal.proposed_target, proposal.latency_objective)
+    return {
+        "reasoning": tidy_numbers(_ZERO_TARGET.sub("", strip_provisional(proposal.reasoning))).strip(),
+        "data_hours": hours,
+        "provisional": hours < FULL_DAY_HOURS,
+        "observed_share": share,
+        "observed_share_from": window.start.isoformat() if window is not None and share is not None else None,
+        "observed_share_days": BASELINE_DAYS if share is not None else None,
+        "risk": risk_of(
+            proposal.slo_type, objective, proposal.observed_baseline, share, proposal.met_pct, hours,
+            enough_requests=enough_to_judge(window, objective),
+        ).value,
+        "rechecked_at": now.isoformat(),
+    }
 
 
 # What a re-check of a snoozed proposal changes besides the evidence: its status, and who

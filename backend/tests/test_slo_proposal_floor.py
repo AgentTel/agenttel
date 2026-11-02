@@ -13,15 +13,18 @@ from datetime import datetime, timedelta, timezone
 import pytest
 from ulid import ULID
 
-from agenttel_server.agents.slo.agent import with_threshold_floor
+from agenttel_server.agents.slo.agent import _with_availability_note, with_threshold_floor
 from agenttel_server.agents.slo.benchmarks import latency_target_ms
 from agenttel_server.agents.slo.recheck import recheck_due, recheck_update
 from agenttel_server.data.storage import storage
-from agenttel_server.models.slo import ProposalRisk, SloProposal, SloType
+from agenttel_server.models.audit import AuditQuery
+from agenttel_server.models.slo import ProposalRisk, SloProposal, SloType, budget_left_rounded_down
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket
+from agenttel_server.platform.audit_labels import action_label
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.proposals import (
     budget_left_at,
+    budget_left_words,
     enough_to_judge,
     hour_met,
     normal_p99,
@@ -33,7 +36,7 @@ from agenttel_server.platform.slo.proposals import (
     strip_floor_note,
     threshold_floor,
 )
-from agenttel_server.platform.slo.reads import baseline_windows
+from agenttel_server.platform.slo.reads import baseline_histories, baseline_windows
 from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
 from agenttel_server.platform.telemetry_store import histogram as hist
 from tests.sli_traffic import OPERATION, SERVICE, save_slo, seed_operation, write_traffic
@@ -93,7 +96,7 @@ def test_p99_with_headroom_is_raised_only_when_it_has_to_be(headroom, raised):
 
     assert (floored["target"] > target) is raised
     if raised:
-        assert floored["reasoning"].endswith("to leave at least half the budget on the last 14 days.")
+        assert floored["reasoning"].endswith("to leave at least half the budget over the last 14 days.")
         assert "Better than industry" not in floored["reasoning"]  # that was about the threshold it discarded
         assert floored["headroom_pct"] == pytest.approx((floored["target"] / p99 - 1) * 100, abs=0.1)
     else:
@@ -111,23 +114,90 @@ def test_ordinary_tails_still_rise_within_the_cap(shape):
     assert budget_left_at(0.99, observed_share(SloType.LATENCY, floored["target"], window)) >= 0.5 - 1e-6
 
 
+def _bimodal(share: float, slow_ms: float, total: int = 100_000) -> SliBucket:
+    return _window([100.0] * int(total * (1 - share)) + [slow_ms] * int(total * share))
+
+
 @pytest.mark.parametrize(("slow_ms", "share", "words"), [
-    (800.0, 0.008, "0.8% of requests take about 800 ms, so 110 ms leaves 20% of the budget."),
-    (30_000.0, 0.006, "0.6% of requests take about 30000 ms, so 110 ms leaves 40% of the budget."),
+    (800.0, 0.008, "0.8% of requests over the last 14 days take about 800 ms, so 200 ms leaves 20% of the budget."),
+    (30_000.0, 0.006, "0.6% of requests over the last 14 days take about 30000 ms, so 200 ms leaves 40% of the budget."),
 ])
-def test_past_the_cap_it_keeps_the_threshold_and_says_what_happened(slow_ms, share, words):
-    total = 100_000
-    window = _window([100.0] * int(total * (1 - share)) + [slow_ms] * int(total * share))
+def test_past_the_cap_it_rises_as_far_as_the_cap_and_says_what_happened(slow_ms, share, words):
     proposal = {"type": "latency", "target": 110.0, "baseline": 100.0, "headroom_pct": 10.0, "reasoning": "Better than industry good."}
 
-    kept = with_threshold_floor(proposal, window, _hours(100.0), NOW)
+    kept = with_threshold_floor(proposal, _bimodal(share, slow_ms), _hours(100.0), NOW)
 
-    assert kept["target"] == 110.0 and kept["headroom_pct"] == 10.0
+    assert kept["target"] == 200.0
     assert "Better than industry" not in kept["reasoning"]
-    assert words in kept["reasoning"]
-    assert kept["reasoning"].endswith("Raising it far enough to leave half would mean the SLO no longer sees those requests.")
+    assert kept["reasoning"] == (
+        f"Latency SLO based on normal p99 of 100 ms. Raised from 110 ms to 200 ms, as far as the cap allows. {words} "
+        "Raising it far enough to leave half would mean the SLO no longer sees those requests."
+    )
     # And a person's edit takes it away: it was about the threshold the agent had.
-    assert strip_floor_note(kept["reasoning"]) == "Latency SLO based on normal P99 100 ms."
+    assert strip_floor_note(kept["reasoning"]) == "Latency SLO based on normal p99 of 100 ms."
+
+
+def test_a_wide_slow_mode_isnt_said_to_go_unseen():
+    """Most of a wide mode is over the floor too: a raise to it would still count them."""
+    rng = random.Random(3)
+    window = _window([rng.lognormvariate(4.5, 0.2) for _ in range(99_200)] + [rng.lognormvariate(6.7, 1.0) for _ in range(800)])
+    p99 = hist.quantile(window.latency, 0.99)
+    kept = with_threshold_floor({"type": "latency", "target": 172.0, "baseline": p99, "reasoning": "r"}, window, _hours(114.0), NOW)
+
+    assert kept["target"] == latency_target_ms(228.0)
+    assert "no longer sees" not in kept["reasoning"]
+    assert ", over twice the normal p99 of 114 ms, so it isn't raised that far." in kept["reasoning"]
+    assert strip_floor_note(kept["reasoning"]) == "Latency SLO based on normal p99 of 114 ms."
+
+
+def test_a_threshold_already_over_the_cap_stays_and_says_so():
+    kept = with_threshold_floor(
+        {"type": "latency", "target": 300.0, "baseline": 100.0, "reasoning": "r"}, _bimodal(0.008, 800.0), _hours(100.0), NOW,
+    )
+    assert kept["target"] == 300.0 and "Raised from" not in kept["reasoning"]
+    assert "so 300 ms leaves 20% of the budget." in kept["reasoning"]
+
+
+def test_a_long_slowdown_doesnt_read_as_normal_with_a_baseline_known():
+    """8 days of a 14-day history at 909 ms: the median has moved, the SDK's baseline hasn't."""
+    hours = _hours(909.0, hours=192) + _hours(90.0, hours=144)
+    assert normal_p99(hours) == 909.0
+    assert normal_p99(hours, 90.0) == 90.0
+    window = _bimodal(0.57, 909.0)
+    kept = with_threshold_floor({"type": "latency", "target": 135.0, "baseline": 90.0, "reasoning": "r"}, window, hours, NOW)
+    assert kept["target"] == 180.0
+    assert kept["reasoning"].startswith("Latency SLO based on normal p99 of 90 ms. Raised from 135 ms to 180 ms, as far as the cap allows.")
+
+
+@pytest.mark.parametrize("note", [
+    "Raised from 1.27 ms to 2.54 ms, as far as the cap allows. 0.8% of requests over the last 3 days take about 8.5 ms, "
+    "so 2.54 ms leaves 20% of the budget. Raising it far enough to leave half would mean the SLO no longer sees those requests.",
+    "0.8% of requests over the last 12 days take about 8.9 ms, so 1.72 ms leaves 23% of the budget. "
+    "Leaving half would take about 6.3 ms, over twice the normal p99 of 1.14 ms, so it isn't raised that far.",
+    "Only 152 requests over the last 12 days, so 99.5% allows 0.8 slow ones. That's too few to judge a budget by, so the threshold isn't raised.",
+    "Raised from 0.33 ms to 0.45 ms to leave at least half the budget over the last 9 hours.",
+    "99.45% leaves 9% of the budget at the normal 99.50%, so a steady rate would go red.",
+])
+def test_a_persons_edit_takes_the_note_away_whatever_its_decimals(note):
+    assert strip_floor_note(f"Based on what it saw. {note}") == "Based on what it saw."
+
+
+@pytest.mark.parametrize(("share", "left"), [(0.99104, 0.10), (0.99096, 0.09), (0.99496, 0.49), (0.992, 0.2), (0.995, 0.5), (0.98, 0.0), (1.0, 1.0)])
+def test_budget_left_rounds_down_on_the_card_and_in_the_reason(share, left):
+    proposal = SloProposal(
+        id="p", agent_id="a", service_name=SERVICE, operation_name=OPERATION, slo_type=SloType.LATENCY, proposed_target=100.0,
+        reasoning="r", observed_baseline=90.0, headroom_pct=10.0, observed_share=share,
+    )
+    assert proposal.observed_budget_left == left
+    assert budget_left_words(0.99, share) == f"{left * 100:.0f}%"
+
+
+def test_availability_says_why_its_risky_at_10_percent_or_under():
+    noted = _with_availability_note({"type": "availability", "target": 0.9945, "reasoning": "From the baseline."}, 0.995)
+    assert noted["reasoning"] == "From the baseline. 99.45% leaves 9% of the budget at the normal 99.50%, so a steady rate would go red."
+    assert budget_left_rounded_down(0.995, 0.9945) == 0.09
+    roomy = {"type": "availability", "target": 0.99, "reasoning": "r"}
+    assert _with_availability_note(roomy, 0.995) == roomy
 
 
 def test_the_normal_p99_is_the_median_of_the_hours_so_an_outage_doesnt_move_it():
@@ -137,9 +207,9 @@ def test_the_normal_p99_is_the_median_of_the_hours_so_an_outage_doesnt_move_it()
     assert raise_cap([]) is None
 
 
-def test_no_hours_to_read_normal_from_means_no_raise():
+def test_nothing_to_read_normal_from_means_no_raise():
     window = _window([100.0] * 9900 + [150.0] * 100)
-    kept = with_threshold_floor({"type": "latency", "target": 105.0, "baseline": 100.0, "reasoning": "r"}, window, [], NOW)
+    kept = with_threshold_floor({"type": "latency", "target": 105.0, "baseline": 0.0, "reasoning": "r"}, window, [], NOW)
     assert kept["target"] == 105.0
 
 
@@ -163,8 +233,8 @@ def test_too_few_requests_are_not_raised_and_never_roomy():
 
 def test_a_raises_sentence_goes_too():
     assert strip_floor_note(
-        "Latency SLO based on normal P99 100 ms. Raised from 1.27 ms to 12.5 ms to leave at least half the budget on the last 9 hours.",
-    ) == "Latency SLO based on normal P99 100 ms."
+        "Latency SLO based on normal p99 of 100 ms. Raised from 1.27 ms to 12.5 ms to leave at least half the budget over the last 9 hours.",
+    ) == "Latency SLO based on normal p99 of 100 ms."
 
 
 def test_span_words():
@@ -262,19 +332,77 @@ async def test_a_new_proposal_is_raised_within_the_cap_and_serves_its_share(heur
     assert row["objective"] == 0.99
 
 
-async def test_a_gap_stays_unraised_with_its_real_figures(heuristic_slo_agent, memory_telemetry_store):
-    """0.8% at 800 ms, normal p99 100 ms: 799 ms would be nearly 8 x normal."""
+async def test_a_gap_stops_at_the_cap_with_its_real_figures(heuristic_slo_agent, memory_telemetry_store):
+    """0.8% at 800 ms, normal p99 100 ms: 799 ms would be nearly 8 x normal, so it stops at 200."""
     await _operation()
     await _heavy_tail(memory_telemetry_store)
 
     await heuristic_slo_agent.run_cycle()
 
     proposal = await _latency_proposal()
-    assert proposal.proposed_target < 200.0
+    assert proposal.proposed_target == 200.0
     assert proposal.observed_share == pytest.approx(0.992)
     assert proposal.risk == ProposalRisk.TIGHT
-    assert "0.8% of requests take about 800 ms, so " in proposal.reasoning
+    assert proposal.observed_budget_left == 0.2
+    assert "0.8% of requests over the last 3 days take about 800 ms, so 200 ms leaves 20% of the budget." in proposal.reasoning
     assert proposal.reasoning.endswith("the SLO no longer sees those requests.")
+
+
+async def test_no_new_proposal_that_leaves_nothing_even_at_the_cap_and_it_says_so(heuristic_slo_agent, memory_telemetry_store):
+    """An SLO has to be possible to meet under normal circumstances. A person can see why there's none."""
+    await _operation()
+    await _heavy_tail(memory_telemetry_store, slow=0.02)
+
+    await heuristic_slo_agent.run_cycle()
+
+    pending = await storage.list_slo_proposals("pending")
+    assert [p for p in pending if p.slo_type == SloType.LATENCY] == []
+    rows = (await storage.query_audit_entries(AuditQuery(action_types=("skip_slo_proposal",)), limit=5)).entries
+    [row] = rows
+    assert row.description.startswith(f"No latency SLO proposed for {OPERATION} on {SERVICE}: 2.0% of requests over the last 3 days take about 800 ms, so 200 ms leaves 0% of the budget.")
+    assert row.description.endswith("An SLO has to be possible to meet under normal circumstances.")
+    assert action_label("skip_slo_proposal") == "Skipped proposing an SLO"
+
+    # Once a week, not every cycle.
+    await heuristic_slo_agent.run_cycle()
+    assert len((await storage.query_audit_entries(AuditQuery(action_types=("skip_slo_proposal",)), limit=5)).entries) == 1
+
+
+async def test_a_pending_one_falling_to_nothing_stays_risky_with_an_honest_reason(heuristic_slo_agent, memory_telemetry_store):
+    await _operation()
+    await _heavy_tail(memory_telemetry_store, slow=0.02)
+    proposal = await _pending(110.0)
+
+    await heuristic_slo_agent.run_cycle()
+
+    stored = await storage.get_slo_proposal(proposal.id)
+    assert stored.status == "pending" and stored.risk == ProposalRisk.RISKY
+    assert stored.proposed_target == 200.0
+    assert "leaves 0% of the budget" in stored.reasoning
+
+
+async def test_a_quiet_proposals_card_gets_its_figure_from_the_stores_history(heuristic_slo_agent, memory_telemetry_store):
+    """No traffic in today's metrics: nothing new to propose, but the card shouldn't stay empty."""
+    await _operation()
+    quiet = "GET /quiet"
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, latency_ms=80.0, at=_ago(hours=1))
+    await write_traffic(memory_telemetry_store, SERVICE, quiet, requests=1000, latency_ms=0.3, at=_ago(days=3))
+    proposal = SloProposal(
+        id=str(ULID()), agent_id="slo-agent", service_name=SERVICE, operation_name=quiet, slo_type=SloType.LATENCY,
+        proposed_target=0.5, observed_baseline=0.3, headroom_pct=60.0, data_hours=3.0, provisional=True,
+        reasoning="P99=0.29817034202517106ms. Latency target 0ms is better than industry good. Rests on a short sample.",
+        rechecked_at=_ago(hours=1),
+    )
+    await storage.save_slo_proposal(proposal)
+
+    await heuristic_slo_agent.run_cycle()
+
+    stored = await storage.get_slo_proposal(proposal.id)
+    assert stored.observed_share == 1.0 and stored.proposed_target == 0.5
+    assert stored.provisional is False and stored.data_hours > 24
+    assert "0.29817" not in stored.reasoning and "0ms" not in stored.reasoning
+    # A second cycle has nothing to do.
+    assert not recheck_due(stored, _ago())
 
 
 async def test_an_outage_doesnt_become_the_threshold(heuristic_slo_agent, memory_telemetry_store):
@@ -285,7 +413,7 @@ async def test_an_outage_doesnt_become_the_threshold(heuristic_slo_agent, memory
     await heuristic_slo_agent.run_cycle()
 
     proposal = await _latency_proposal()
-    assert proposal.proposed_target < 200.0
+    assert proposal.proposed_target <= 200.0
     assert proposal.risk != ProposalRisk.ROOMY
 
 
@@ -526,3 +654,22 @@ async def test_a_tightening_never_goes_under_the_floor(heuristic_slo_agent, memo
     [advice] = await _shift(heuristic_slo_agent, memory_telemetry_store, "tighten", 2000.0, slow=0.008)
     assert advice.params["new_target"] > 790  # 135 ms would leave 20% on this traffic
     assert "Old target 99% under 2000 ms" in advice.description
+
+
+async def test_a_warning_past_the_cap_has_no_number(heuristic_slo_agent, memory_telemetry_store):
+    await _operation()
+    await _heavy_tail(memory_telemetry_store, slow=0.009)
+    await save_slo(SloType.LATENCY, 150.0)
+    histories = await baseline_histories(get_tenant_id(), [OperationKey(SERVICE, OPERATION)], _ago())
+    heuristic_slo_agent._histories_by_tenant[get_tenant_id()] = histories
+
+    [warning] = await heuristic_slo_agent._decide_target_adjustments([{
+        "service": SERVICE, "operation": OPERATION, "metric": "latency_p99_ms", "direction": "loosen",
+        "previous_avg": 80.0, "current_avg": 100.0, "change_pct": 25.0, "reasoning": "r",
+    }])
+
+    assert warning.description == (
+        f"WARNING: latency SLO for {OPERATION} on {SERVICE}: 0.9% of requests over the last 3 days take about 800 ms, "
+        "so 99% under 150 ms leaves 10% of the budget. Raising it far enough to leave half would mean the SLO no longer sees those requests."
+    )
+    assert warning.params["suggested_target"] is None and warning.params["suggested_target_statement"] is None

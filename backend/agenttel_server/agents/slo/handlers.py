@@ -495,6 +495,23 @@ async def execute_risk_warning(
     return action
 
 
+async def execute_skipped_proposal(agent_id: str, action: AgentAction) -> AgentAction:
+    """Say what wasn't proposed, on the agent's Activity and in the audit log. Nothing else happens."""
+    action.status = "executed"
+    action.executed_at = datetime.now(timezone.utc)
+    action.result = "No SLO proposed"
+    await audit_logger.log_action(
+        agent_id=agent_id,
+        action_type=action.action_type,
+        description=action.description,
+        input_data=dict(action.params),
+        status="executed",
+        service=str(action.params.get("service", "")) or None,
+        operation=str(action.params.get("operation", "")) or None,
+    )
+    return action
+
+
 async def execute_incident_budget_impact(
     agent_id: str,
     memory: AgentMemory,

@@ -136,6 +136,15 @@ def slo_bad_noun(slo_type: SloType) -> str:
     raise ValueError(f"Unknown SLO type: {slo_type}")
 
 
+def budget_left_rounded_down(share: float | None, objective: float) -> float | None:
+    """The share of budget left on an observed share of good requests, down to a whole percent:
+    10.4% and 9.6% read differently, as the risk rule does, and 49.6% can't read as half."""
+    if share is None or not 0.0 < objective < 1.0 or not 0.0 <= share <= 1.0:
+        return None
+    left = max(0.0, 1.0 - (1.0 - share) / (1.0 - objective))
+    return math.floor(left * 100 + 1e-6) / 100
+
+
 class SloDefinition(BaseModel):
     """An SLO definition. ``objective``, ``threshold_ms``, ``statement``, ``statement_short`` and
     ``bad_noun`` follow from the stored fields, so they stay right after an edit, and are ignored when read back
@@ -351,6 +360,14 @@ class SloProposal(BaseModel):
     observed_share_days: int | None = None
     # Why it closed without a person deciding on it: status expired, "SLO removed".
     closed_reason: str | None = None
+
+    # The budget left on what was observed, rounded down to a whole percent, as its reason says it.
+    # None without a share: availability's is its baseline, latency's its observed share.
+    @computed_field  # type: ignore[prop-decorator]
+    @property
+    def observed_budget_left(self) -> float | None:
+        share = self.observed_baseline if self.slo_type == SloType.AVAILABILITY else self.observed_share
+        return budget_left_rounded_down(share if share else None, self.objective)
 
     # What its accept would promise, as SloDefinition has them.
     @computed_field  # type: ignore[prop-decorator]
