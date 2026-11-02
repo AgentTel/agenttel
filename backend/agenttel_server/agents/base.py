@@ -125,7 +125,8 @@ class BaseAgent(ABC):
 
         # Shared patterns: rate limiting, log buffer
         self._rate_limiter: dict[str, RateLimit] = {}
-        self._log_buffer: list[AgentLogEntry] = []
+        # One agent runs every tenant's cycles: a log line is its tenant's alone.
+        self._log_buffer_by_tenant: dict[str, list[AgentLogEntry]] = {}
         self._max_log_buffer: int = 500
 
         # Observation fingerprinting — skip LLM when data unchanged.
@@ -153,9 +154,9 @@ class BaseAgent(ABC):
             action_type=action_type,
             duration_ms=duration_ms,
         )
-        self._log_buffer.append(entry)
-        if len(self._log_buffer) > self._max_log_buffer:
-            self._log_buffer = self._log_buffer[-self._max_log_buffer:]
+        tenant_id = self._get_tenant_id()
+        buffer = [*self._log_buffer_by_tenant.get(tenant_id, []), entry]
+        self._log_buffer_by_tenant[tenant_id] = buffer[-self._max_log_buffer:]
 
         log_fn = getattr(logger, level if level != "warn" else "warning", logger.info)
         log_fn("Agent %s: %s", self.id, message)
@@ -176,11 +177,15 @@ class BaseAgent(ABC):
     def get_logs(
         self, since: str | None = None, limit: int = 100,
     ) -> list[AgentLogEntry]:
-        """Return log entries, optionally filtered by timestamp."""
-        entries = self._log_buffer
+        """Return the current tenant's log entries, optionally filtered by timestamp."""
+        entries = self._log_buffer_by_tenant.get(self._get_tenant_id(), [])
         if since:
             entries = [e for e in entries if e.timestamp >= since]
         return entries[-limit:]
+
+    def log_count(self) -> int:
+        """How many log entries the current tenant has buffered."""
+        return len(self._log_buffer_by_tenant.get(self._get_tenant_id(), []))
 
     def recent_actions_for_tenant(
         self, tenant_id: str | None = None,
