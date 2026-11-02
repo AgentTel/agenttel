@@ -768,9 +768,12 @@ class SloAgent(BaseAgent):
             proposal = {**proposal, "target": target}
         hours = _entry_hours(entry, now)
         met = met_pct(histories.get(key, []), slo_type, target)
-        availability = _optional_float(proposal.get("baseline"))
-        if not availability or availability <= 0:
-            availability = _normal_availability(entry)
+        # What was measured, when it was: a card's figure and chip don't rest on what an LLM wrote.
+        stated = _optional_float(proposal.get("baseline"))
+        measured = _normal_availability(entry)
+        availability = measured if measured is not None else (stated if stated and stated > 0 else None)
+        if slo_type == SloType.AVAILABILITY and measured is not None and measured != stated:
+            proposal = {**proposal, "baseline": measured, "headroom_pct": headroom_pct(slo_type, measured, target)}
         share = share_fields(slo_type, target, window)
         objective = slo_objective(slo_type, target, DEFAULT_LATENCY_OBJECTIVE)
         proposal = _with_availability_note(proposal, availability)

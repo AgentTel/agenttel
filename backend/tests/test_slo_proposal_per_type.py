@@ -420,3 +420,38 @@ async def test_an_llms_availability_target_is_rounded_as_the_heuristics_are(heur
 
     [card] = [p for p in await storage.list_slo_proposals("pending") if p.slo_type == SloType.AVAILABILITY]
     assert card.proposed_target == 0.9995
+
+
+@pytest.mark.parametrize("said", [1.0, 0.9999, 0.995, 0.99995])
+async def test_a_cards_figure_and_chip_come_from_what_was_measured_not_the_llm(said, heuristic_slo_agent, memory_telemetry_store, monkeypatch):
+    """Measured 99.995%, target 99.99%, half the budget. An LLM's 1.0 read 100% and roomy, and 0.995 read 0%."""
+    llm = _says({**_AVAILABILITY, "target": 0.9999, "baseline": said, "reasoning": "As the LLM has it"})
+    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *_a, **_k: llm)
+    await seed_operation(history=False)
+    await storage.record_metrics(SERVICE, OPERATION, {
+        "error_rate": 0.00005, "baseline_error_rate": 0.00005, "latency_p99_ms": 100.0, "baseline_latency_p99_ms": 100.0, "throughput_rpm": 600.0,
+    })
+    await _steady(memory_telemetry_store)
+
+    analysis = await heuristic_slo_agent.reason(await heuristic_slo_agent.observe())
+
+    [proposal] = [p for p in analysis["proposals"] if p["type"] == "availability"]
+    assert proposal["baseline"] == pytest.approx(0.99995)
+    assert proposal["reasoning"].startswith("As the LLM has it")
+    await heuristic_slo_agent.run_cycle()
+    cards = [p for p in await storage.list_slo_proposals("pending") if p.slo_type == SloType.AVAILABILITY]
+    [card] = cards
+    assert card.observed_budget_left == 0.5
+
+
+async def test_a_type_looked_at_hourly_and_one_still_asked_about_dont_make_two_cards(heuristic_slo_agent, memory_telemetry_store, monkeypatch):
+    """Availability answered but not submitted, so still asked about. Latency answered nothing, so hourly."""
+    llm = _says(_AVAILABILITY)
+    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *_a, **_k: llm)
+    await _operation()
+    await _steady(memory_telemetry_store)
+
+    await heuristic_slo_agent.reason(await heuristic_slo_agent.observe())  # decided nothing: nothing's pending
+    await _cycles(heuristic_slo_agent, 1)
+
+    assert sorted(p.slo_type.value for p in await storage.list_slo_proposals("pending") if p.operation_name == OPERATION) == ["availability", "latency"]
