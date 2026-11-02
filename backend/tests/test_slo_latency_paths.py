@@ -307,6 +307,7 @@ class _HeavyStore:
         return found
 
 
+@pytest.mark.timeout(180)  # millions of objects under tracemalloc: 4 s on a laptop, over 30 s on CI
 async def test_a_long_read_holds_one_keys_histograms_at_a_time(memory_telemetry_store):
     """31 latency SLOs on 90-day windows ran a 1 GiB backend out of memory on every Error Budget
     cycle, holding every key's hourly histograms at once."""
