@@ -126,7 +126,10 @@ async def what_if_scenario(body: WhatIfRequest) -> dict:
     from agenttel_server.agents.error_budget.service_budgets import default_zone
     from agenttel_server.platform.context import get_tenant_id
     from agenttel_server.platform.slo.reads import supposing
-    from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
+    from agenttel_server.platform.telemetry_store import (
+        TelemetryQueryLimitError,
+        TelemetryStoreUnavailableError,
+    )
 
     slos, sb = await _measured_budgets(body.service, availability_only=True)
     agent = agent_registry.get_agent("error-budget-agent")
@@ -146,7 +149,7 @@ async def what_if_scenario(body: WhatIfRequest) -> dict:
     try:
         tightest = next(slo for slo in slos if slo.id == sb.tightest_slo_id)
         supposed = await supposing(get_tenant_id(), tightest, datetime.now(timezone.utc))
-    except TelemetryStoreUnavailableError:
+    except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
         supposed = None  # what's in the window can't be read: taken as evenly spread
     result = compute_what_if_scenario(
         current_budget_remaining=sb.min_budget_remaining,

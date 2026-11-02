@@ -9,6 +9,7 @@ back. Each case here is checked against the window run forward by arithmetic alo
 
 from __future__ import annotations
 
+import logging
 import math
 import uuid
 from collections.abc import Callable
@@ -30,6 +31,10 @@ from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.reads import recent_volume
 from agenttel_server.platform.slo.windows import Counts, WindowWalk
+from agenttel_server.platform.telemetry_store import (
+    TelemetryQueryLimitError,
+    TelemetryStoreUnavailableError,
+)
 from tests.sli_traffic import write_traffic
 
 OBJECTIVE = 0.99
@@ -212,7 +217,8 @@ async def test_it_counts_what_the_budget_counts_with_a_correction_taken_out(memo
     assert plain.exhaustion_hours is not None
 
 
-async def test_a_slo_whose_hours_cant_be_read_keeps_its_last_budget_alone(memory_telemetry_store, monkeypatch):
+@pytest.mark.parametrize("failure", [RuntimeError("no"), TelemetryQueryLimitError("too much"), TelemetryStoreUnavailableError("down")])
+async def test_a_failed_hourly_read_doesnt_take_the_alert_down(failure, memory_telemetry_store, monkeypatch, caplog):
     broken = await _slo(SloType.AVAILABILITY, service="broken")
     fine = await _slo(SloType.AVAILABILITY, service="fine")
     for slo in (broken, fine):
@@ -221,14 +227,81 @@ async def test_a_slo_whose_hours_cant_be_read_keeps_its_last_budget_alone(memory
 
     async def spy(tenant, keys, *args, **kwargs):
         if any(k.service_name == "broken" for k in keys):
-            raise RuntimeError("no")
+            raise failure
         return await real(tenant, keys, *args, **kwargs)
 
     monkeypatch.setattr(memory_telemetry_store, "sli_series", spy)
-    statuses = await measure_slos(get_tenant_id(), [broken, fine])
+    with caplog.at_level(logging.WARNING, logger="agenttel_server.platform.slo.measure"):
+        statuses = await measure_slos(get_tenant_id(), [broken, fine])
 
-    assert set(statuses) == {fine.id}
-    assert statuses[fine.id].budget.exhaustion_hours is not None
+    alone = statuses[broken.id]
+    assert alone.alerts and alone.budget.firing_alert and alone.budget.status == statuses[fine.id].budget.status
+    assert alone.budget.budget_remaining == pytest.approx(statuses[fine.id].budget.budget_remaining, abs=0.001)
+    # This cycle's estimate, as an even window reads, with the row's rate. Not a silence.
+    left = alone.budget.budget_remaining
+    assert alone.budget.exhaustion_hours == pytest.approx(left * HOURS / (1.05 - (1 - left)), rel=0.02)
+    assert statuses[fine.id].budget.exhaustion_hours == pytest.approx(41, abs=4)
+    assert any("takes its window as even" in r.getMessage() and broken.id in r.getMessage() for r in caplog.records)
+
+
+async def test_a_store_gone_quiet_mid_cycle_isnt_read_slo_by_slo(memory_telemetry_store, monkeypatch):
+    """Each read would wait out its timeout: 35 s for each firing SLO, one after another."""
+    slos = [await _slo(SloType.AVAILABILITY, service=f"s{i}") for i in range(3)]
+    for slo in slos:
+        await _traffic(memory_telemetry_store, _burst(0.836, -96, 1.05), SloType.AVAILABILITY, service=slo.service_name)
+    reads = []
+
+    async def down(*args, **_k):
+        reads.append(args)
+        raise TelemetryStoreUnavailableError("down")
+
+    async def not_answering():
+        return SimpleNamespace(ok=False)
+
+    monkeypatch.setattr(memory_telemetry_store, "sli_series", down)
+    monkeypatch.setattr(memory_telemetry_store, "health", not_answering)
+
+    statuses = await measure_slos(get_tenant_id(), slos)
+
+    assert len(reads) == 1
+    assert all(statuses[slo.id].alerts and statuses[slo.id].budget.exhaustion_hours for slo in slos)
+
+
+async def test_a_failed_read_still_raises_the_alert_through_the_agent(memory_telemetry_store, monkeypatch):
+    from agenttel_server.agents.slo import agent as slo_module
+    from agenttel_server.agents.slo.agent import SloAgent
+
+    def no_llm(*_a, **_k):
+        raise RuntimeError("no LLM here")
+
+    monkeypatch.setattr(slo_module, "get_provider_for_scope", no_llm)
+    slo = await _slo(SloType.AVAILABILITY)
+    await _traffic(memory_telemetry_store, _burst(0.836, -96, 1.05), SloType.AVAILABILITY)
+
+    async def down(*_a, **_k):
+        raise TelemetryStoreUnavailableError("down")
+
+    monkeypatch.setattr(memory_telemetry_store, "sli_series", down)
+    agent = SloAgent()
+    agent.status, agent.config = AgentStatus.RUNNING, AgentConfig(policy="require-approval")
+    actions = await agent.run_cycle()
+
+    assert [a for a in actions if a.action_type == "burn_rate_alert" and a.params.get("slo_id") == slo.id]
+    assert (await storage.get_slo_budget(slo.id)).firing_alert
+
+
+async def test_what_if_reads_an_even_window_when_the_store_refuses_the_read_as_too_costly(client, memory_telemetry_store, monkeypatch):
+    slo = await _slo(SloType.AVAILABILITY)
+    await storage.save_slo_budget(SloBudget(slo_id=slo.id, budget_remaining=0.5, burn_rate=2.0, bad=50.0, total=10_000.0, allowed_bad=100.0))
+
+    async def too_much(*_a, **_k):
+        raise TelemetryQueryLimitError("too much")
+
+    monkeypatch.setattr(memory_telemetry_store, "sli_series", too_much)
+    resp = await client.post("/api/error-budget/what-if", json={"service": SERVICE, "assumed_error_rate": ALLOWED * 2})
+
+    assert resp.status_code == 200, resp.text
+    assert resp.json()["data"]["projected_exhaustion_hours"] == pytest.approx(240.0, abs=0.1)
 
 
 async def test_the_agent_the_route_the_deploy_check_and_the_freeze_say_the_same(client, memory_telemetry_store, monkeypatch):

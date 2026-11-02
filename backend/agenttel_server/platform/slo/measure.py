@@ -56,6 +56,7 @@ from agenttel_server.platform.slo.windows import (
     burn_rate,
     burn_rows,
     can_fire,
+    even_window,
     may_fire_early,
     needed_windows,
     shown_burn,
@@ -240,23 +241,27 @@ async def measure_slos(
 async def _with_forecasts(
     tenant_id: str, slos: list[SloDefinition], statuses: dict[str, SloStatus], readings: dict[str, SloReading], now: datetime,
 ) -> None:
-    """When each firing SLO's budget runs out. One whose hours can't be read has no entry, like any
-    SLO that can't be read: "no forecast" would say no alert is firing."""
+    """When each firing SLO's budget runs out. One whose hours can't be read keeps its status, budget
+    and alerts, since those are measured: only this cycle's forecast takes its window as even."""
     firing = [slo for slo in slos if (status := statuses.get(slo.id)) and status.alerts and status.budget.budget_remaining > 0]
     if not firing:
         return
     hours = await _hours_of(tenant_id, firing, now)
     for slo in firing:
         status = statuses[slo.id]
-        if slo.id not in hours:
-            del statuses[slo.id]
-            continue
-        walk = WindowWalk(readings[slo.id].slo_window, hours[slo.id], slo.objective)
+        counted = hours.get(slo.id)
+        if counted is None:
+            logger.warning("SLO %s's forecast takes its window as even this cycle: its hours could not be read", slo.id)
+        walk = (
+            WindowWalk(readings[slo.id].slo_window, counted, slo.objective) if counted is not None
+            else even_window(status.budget.budget_remaining, slo.window_days)
+        )
         # Whichever is more: a short row in a daily trough, or just after a correction, is short of
         # traffic that will come back. A surge's own row isn't. A lasting drop reads too soon, for 3 days.
-        usual = recent_volume(hours[slo.id])
+        usual = recent_volume(counted) if counted is not None else 0.0
         for alert in status.alerts:
-            left = walk.hours_left(float(alert["long_burn_rate"]), max(_row_volume(alert, readings[slo.id], now), usual))
+            volume = max(_row_volume(alert, readings[slo.id], now), usual) if counted is not None else 1.0
+            left = walk.hours_left(float(alert["long_burn_rate"]), volume)
             # It isn't spent yet, so it never rounds to the 0 that says it is.
             alert["projected_exhaustion_hours"] = max(round(left, 1), 0.1) if left is not None else None
         status.budget = status.budget.model_copy(update={
@@ -269,6 +274,12 @@ async def _hours_of(tenant_id: str, slos: list[SloDefinition], now: datetime) ->
     """Every SLO's hours in one batch, or SLO by SLO if that fails, so one loses only its own."""
     try:
         return await hourly_counts(tenant_id, slos, now)
+    except TelemetryStoreUnavailableError:
+        # A store that has hung would take a read's whole timeout for each SLO, one after another.
+        if not await _store_answers():
+            logger.warning("The store isn't answering: no SLO's hours are read this cycle")
+            return {}
+        logger.warning("Reading %d SLOs' hours together failed on a healthy store: reading them one by one", len(slos), exc_info=True)
     except Exception:
         logger.warning("Reading %d SLOs' hours together failed: reading them one by one", len(slos), exc_info=True)
     found: dict[str, list[Counts]] = {}
@@ -276,7 +287,7 @@ async def _hours_of(tenant_id: str, slos: list[SloDefinition], now: datetime) ->
         try:
             found.update(await hourly_counts(tenant_id, [slo], now))
         except Exception:
-            logger.warning("SLO %s's hours could not be read: its last budget stays", slo.id, exc_info=True)
+            logger.warning("SLO %s's hours could not be read", slo.id, exc_info=True)
     return found
 
 

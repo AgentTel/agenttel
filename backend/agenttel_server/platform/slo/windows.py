@@ -300,9 +300,11 @@ class WindowWalk:
 
 
 def even_window(remaining: float, window_days: int) -> WindowWalk:
-    """A window with this much budget left and no hours to read, for a rate only being supposed: its
-    bad requests spread evenly, which is all that says about it."""
-    objective = 0.99  # any: burn and budget left are ratios of the allowed share
+    """A window with this much budget left and no hours to read, for a rate only being supposed, or a
+    read that failed: its bad requests spread evenly, which is all that says about it."""
+    # Burn and budget left are ratios of the allowed share, so its size doesn't matter unless every
+    # request fails: at 1% a burn over 100 would be capped. This leaves room for any burn.
+    objective = 1.0 - 1e-6
     hours = window_days * 24
     bad = (1.0 - remaining) * (1.0 - objective)
     return WindowWalk(Counts(float(hours), bad * hours), [Counts(1.0, bad)] * hours, objective)
