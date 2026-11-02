@@ -2300,8 +2300,8 @@ export interface AuditSummaryGroup {
   count: number
   /** skipped: actions an agent set to record-only only recorded (not in count). */
   outcomes: { executed: number; failed: number; denied: number; skipped?: number }
-  /** Requests created in the range, by their status now; asked = approved + rejected + waiting_now. */
-  approvals: { asked: number; approved: number; rejected: number; waiting_now: number }
+  /** Requests created in the range, by their status now; asked = approved + rejected + waiting_now + closed. */
+  approvals: { asked: number; approved: number; rejected: number; waiting_now: number; closed: number }
   /** Up to 5, most frequent first. */
   subjects: { service: string; operation: string | null }[]
   subjects_total: number
