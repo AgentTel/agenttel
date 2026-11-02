@@ -337,3 +337,32 @@ async def test_a_failed_read_at_a_first_look_holds_latency_and_availability_goes
     await heuristic_slo_agent.run_cycle()
 
     assert len(await _skip_rows()) == 1  # with what it reads back, it's the skip it should have been
+
+
+async def test_a_cached_analysis_doesnt_propose_twice(heuristic_slo_agent, memory_telemetry_store):
+    """On identical observations the analysis is reused, and each type doubled every cycle."""
+    await _operation()
+    await _steady(memory_telemetry_store)
+
+    for _ in range(3):
+        await heuristic_slo_agent.run_cycle()  # the fingerprint stays
+
+    pending = [p for p in await storage.list_slo_proposals("pending") if p.operation_name == OPERATION]
+    assert sorted(p.slo_type.value for p in pending) == ["availability", "latency"]
+
+
+@pytest.mark.parametrize("how", ["dismiss", "reject", "snooze"])
+async def test_a_cached_analysis_doesnt_bring_back_a_card_a_person_turned_down(how, client, heuristic_slo_agent, memory_telemetry_store):
+    await _operation()
+    await _steady(memory_telemetry_store)
+    await heuristic_slo_agent.run_cycle()
+    cards = [p for p in await storage.list_slo_proposals("pending") if p.operation_name == OPERATION]
+    assert len(cards) == 2
+    for card in cards:
+        assert (await client.post(f"/api/slos/proposals/{card.id}/{how}", json={"days": 7} if how == "snooze" else {})).status_code == 200
+
+    for _ in range(3):
+        await heuristic_slo_agent.run_cycle()  # the fingerprint stays: the same analysis, with its proposals
+
+    assert await _pending_types() == set()
+    assert {p.id for p in await storage.list_slo_proposals() if p.operation_name == OPERATION} == {c.id for c in cards}

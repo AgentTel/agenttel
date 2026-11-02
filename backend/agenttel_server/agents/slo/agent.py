@@ -163,6 +163,23 @@ def _unanswered_stamp(service: object, operation: object, slo_type: str) -> str:
     return f"llm_unanswered_{service}_{operation}_{slo_type}"
 
 
+async def _held_subjects(
+    existing: Iterable[SloDefinition] | None = None, removed: set[tuple[str, str, str]] | None = None,
+) -> set[tuple[str, str, str]]:
+    """The (service, operation, type)s not to propose: those with an SLO, or a proposal waiting (the
+    daily re-check keeps it up to date), and those a person turned down: "Never" for good, "Not now"
+    until the snooze ends (#57). A snooze that has ended isn't proposed afresh either: the re-check
+    brings that proposal back. And SLOs a person removed: a renamed route is a new operation, so it's
+    still proposed. ``existing`` and ``removed``, if the caller has read them."""
+    existing = await storage.list_slos() if existing is None else existing
+    removed = {slo.subject for slo in await storage.list_removed_slos()} if removed is None else removed
+    return {(s.service_name, s.operation_name, s.slo_type.value) for s in existing} | {
+        (p.service_name, p.operation_name, p.slo_type.value)
+        for status in ("pending", "rejected", "snoozed")
+        for p in await storage.list_slo_proposals(status)
+    } | removed
+
+
 def _can_propose(entry: Mapping[str, object], slo_type: SloType) -> bool:
     """Whether an operation's numbers can support this type, as ``_heuristic_proposals`` reads them:
     with no p99, or errors at 10% or more as normal, asking won't get a proposal."""
@@ -545,27 +562,9 @@ class SloAgent(BaseAgent):
             }
 
         existing_slos = await storage.list_slos()
-        # Each by operation and type: only the type that's missing is proposed.
-        covered = {(s.service_name, s.operation_name, s.slo_type.value) for s in existing_slos}
-
-        # Also exclude types that already have pending proposals (the daily
-        # re-check in decide() keeps those up to date).
-        pending_proposals = await storage.list_slo_proposals("pending")
-        proposed = {(p.service_name, p.operation_name, p.slo_type.value) for p in pending_proposals}
-        # And SLOs a person turned down: "Never" for good, "Not now" until the snooze
-        # ends (#57). A snooze that has ended isn't proposed afresh either: the
-        # re-check brings that proposal back.
         now = datetime.now(timezone.utc)
-        declined = {
-            (p.service_name, p.operation_name, p.slo_type.value)
-            for p in await storage.list_slo_proposals("rejected")
-        } | {
-            (p.service_name, p.operation_name, p.slo_type.value)
-            for p in await storage.list_slo_proposals("snoozed")
-        }
-        # And SLOs a person removed: a renamed route is a new operation, so it's still proposed.
         removed = {slo.subject for slo in await storage.list_removed_slos()}
-        held = covered | proposed | declined | removed
+        held = await _held_subjects(existing_slos, removed)
 
         uncovered = [
             # The LLM sees the flag; cap_provisional enforces it either way.
@@ -963,6 +962,14 @@ class SloAgent(BaseAgent):
             proposals = []
         if not isinstance(budgets, list):
             budgets = []
+        if proposals:
+            # An analysis can be a cached one: since it was made, a person may have turned one down, or
+            # it may already have been proposed.
+            held = await _held_subjects()
+            proposals = [
+                p for p in proposals
+                if (p.get("service"), p.get("operation"), _slo_type(p.get("type")).value) not in held
+            ]
 
         # --- LLM decision on proposals and budget alerts ---
         # (Target adjustments and incident correlations below don't depend on
