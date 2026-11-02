@@ -366,8 +366,9 @@ class SloProposal(BaseModel):
     @computed_field  # type: ignore[prop-decorator]
     @property
     def observed_budget_left(self) -> float | None:
-        share = self.observed_baseline if self.slo_type == SloType.AVAILABILITY else self.observed_share
-        return budget_left_rounded_down(share if share else None, self.objective)
+        # A baseline of 0 is one nobody measured; a share of 0 is a threshold under every request.
+        share = (self.observed_baseline or None) if self.slo_type == SloType.AVAILABILITY else self.observed_share
+        return budget_left_rounded_down(share, self.objective)
 
     # What its accept would promise, as SloDefinition has them.
     @computed_field  # type: ignore[prop-decorator]

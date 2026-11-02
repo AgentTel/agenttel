@@ -233,6 +233,7 @@ def proposal_risk(
     if hours < FULL_DAY_HOURS:
         return ProposalRisk.RISKY
     left = budget_left_at(objective, share)
+    left = round(left, 6) if left is not None else None  # exactly half reads as half, in floats too
     if left is not None and left <= NEARLY_SPENT:
         return ProposalRisk.RISKY
     if share_decides and left is not None:

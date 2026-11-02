@@ -14,7 +14,7 @@ import pytest
 from ulid import ULID
 
 from agenttel_server.agents.slo.agent import _with_availability_note, with_threshold_floor
-from agenttel_server.agents.slo.benchmarks import latency_target_ms
+from agenttel_server.agents.slo.benchmarks import heuristic_availability_target, latency_target_ms
 from agenttel_server.agents.slo.recheck import recheck_due, recheck_update
 from agenttel_server.data.storage import storage
 from agenttel_server.models.audit import AuditQuery
@@ -679,3 +679,31 @@ async def test_a_warning_past_the_cap_has_no_number(heuristic_slo_agent, memory_
         "so 99% under 150 ms leaves 10% of the budget. Raising it far enough to leave half would mean the SLO no longer sees those requests."
     )
     assert warning.params["suggested_target"] is None and warning.params["suggested_target_statement"] is None
+
+
+@pytest.mark.parametrize(("target", "error_rate", "left", "risk"), [
+    (0.9999, 0.00005, 0.50, ProposalRisk.ROOMY),
+    (0.9998, 0.00015, 0.25, ProposalRisk.TIGHT),
+    (0.9996, 0.00035, 0.12, ProposalRisk.TIGHT),  # 12.5%, rounded down
+    (0.999, 0.00095, 0.05, ProposalRisk.RISKY),
+])
+def test_availabilitys_budget_left_isnt_read_off_a_rounded_baseline(target, error_rate, left, risk):
+    _, normal = heuristic_availability_target(error_rate, error_rate, 0.0, "critical")
+    assert normal == 1.0 - error_rate
+
+    proposal = SloProposal(
+        id="p", agent_id="slo-agent", service_name=SERVICE, operation_name=OPERATION, slo_type=SloType.AVAILABILITY,
+        proposed_target=target, reasoning="r", observed_baseline=normal, headroom_pct=0.0,
+    )
+
+    assert proposal.observed_budget_left == left
+    assert risk_of(SloType.AVAILABILITY, target, normal, None, 100.0, 100.0) == risk
+
+
+def test_a_share_of_exactly_0_serves_0_not_null():
+    proposal = SloProposal(
+        id="p", agent_id="slo-agent", service_name=SERVICE, operation_name=OPERATION, slo_type=SloType.LATENCY,
+        proposed_target=1.0, reasoning="r", observed_baseline=100.0, headroom_pct=0.0, observed_share=0.0,
+    )
+    assert proposal.observed_budget_left == 0.0
+    assert budget_left_rounded_down(None, 0.99) is None
