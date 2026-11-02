@@ -31,7 +31,7 @@ from __future__ import annotations
 import logging
 from bisect import bisect_left
 from collections.abc import AsyncIterator, Callable, Iterable, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from itertools import accumulate, dropwhile
 
@@ -313,9 +313,15 @@ async def hourly_counts(
         excluded = await _parts_by_slo(tenant_id, group, start, now)
         async for slo, found in _each_series(tenant_id, group, start, now, hour):
             parts = excluded.get(slo.id, [])
-            result[slo.id] = [_corrected_counts(slo, b, hour, parts) for b in found.buckets] if found else []
+            result[slo.id] = [_so_far(_corrected_counts(slo, b, hour, parts), b.start, hour, now) for b in found.buckets] if found else []
             del found  # before the next read: this key's histograms go first
     return result
+
+
+def _so_far(counts: Counts, start: datetime, step: timedelta, now: datetime) -> Counts:
+    """An hour still running holds only the part of it that has passed."""
+    passed = (now - start) / step
+    return replace(counts, held=counts.held * passed) if passed < 1 else counts
 
 
 # The span the key's own volume is read over: a whole week, so a day's and a week's rhythm both average out.
@@ -323,13 +329,18 @@ RECENT_VOLUME_HOURS = 7 * 24
 
 
 def recent_volume(hours: Sequence[Counts]) -> float:
-    """Requests an hour over the last week, from a key's window by the hour: a plain mean, idle hours
-    included, so a night isn't every hour and a job that runs an hour a day isn't that hour all day.
-    Hours before its first request don't count, and neither does what a correction took out. Traffic
-    that has changed reads as what it was until it leaves the week."""
-    recent = list(dropwhile(lambda c: c.total <= 0, hours))[-RECENT_VOLUME_HOURS:]
-    seen = sum(c.held for c in recent)
-    return sum(c.total for c in recent) / seen if seen > 0 else 0.0
+    """Requests an hour over the last week not under a correction, from a key's window by the hour: a
+    plain mean, idle hours included, so a night isn't every hour and a job that runs an hour a day isn't
+    that hour all day. A correction's hours don't count, so it reads further back by as much, and neither
+    do hours before the key's first request. Traffic that has changed reads as what it was until it
+    leaves that week."""
+    seen = total = 0.0
+    for counts in reversed(list(dropwhile(lambda c: c.total <= 0, hours))):
+        if seen >= RECENT_VOLUME_HOURS:
+            break
+        seen += counts.held
+        total += counts.total
+    return total / seen if seen > 0 else 0.0
 
 
 async def supposing(tenant_id: str, slo: SloDefinition, now: datetime) -> Callable[[float], float | None]:
@@ -351,7 +362,12 @@ def _corrected_counts(
         return counts
     end = bucket.start + step
     left = without(counts, [part.over(bucket.start, end) for part in parts])
-    return Counts(left.total, left.bad, held=left.total / counts.total if counts.total > 0 else 1.0)
+    if counts.total > 0:
+        return Counts(left.total, left.bad, held=left.total / counts.total)
+    # No requests to take a share of, so it's a share of the time: a job's idle hours under a
+    # correction go with the hours it ran.
+    covered = sum((part.covered(bucket.start, end) for part in parts), timedelta())
+    return Counts(left.total, left.bad, held=max(1.0 - covered / step, 0.0))
 
 
 async def _parts_by_slo(
@@ -408,11 +424,18 @@ CURRENT = timedelta(hours=1)
 class RunningCounts:
     """An SLO's counts over any [lo, hi) of some buckets, oldest first, by prefix sums."""
 
-    def __init__(self, slo: SloDefinition, buckets: Sequence[SliBucket]) -> None:
+    def __init__(self, slo: SloDefinition, buckets: Sequence[SliBucket], span: tuple[datetime, datetime] | None = None) -> None:
+        self.span = span  # the time a correction's buckets were read over
         counts = [sli_counts(slo, b) for b in buckets]
         self.starts = [b.start for b in buckets]
         self.totals = list(accumulate((c.total for c in counts), initial=0.0))
         self.bad = list(accumulate((c.bad for c in counts), initial=0.0))
+
+    def covered(self, lo: datetime, hi: datetime) -> timedelta:
+        """How much of [lo, hi) the correction these were read for covers."""
+        if self.span is None:
+            return timedelta()
+        return max(min(self.span[1], hi) - max(self.span[0], lo), timedelta())
 
     def over(self, lo: datetime, hi: datetime) -> Counts:
         i, j = bisect_left(self.starts, lo), bisect_left(self.starts, hi)
@@ -445,7 +468,7 @@ async def correction_parts(
     parts: list[RunningCounts] = []
     for lo, hi in merged:
         found = await telemetry_store.sli_inside(tenant_id, [key], lo, hi, with_latency=needs_latency([slo]))
-        parts.append(RunningCounts(slo, found.get(key, [])))
+        parts.append(RunningCounts(slo, found.get(key, []), span=(lo, hi)))
     return parts
 
 

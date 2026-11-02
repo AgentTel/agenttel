@@ -29,7 +29,7 @@ from agenttel_server.models.slo import CorrectionWindow, SloBudget, SloDefinitio
 from agenttel_server.models.telemetry_store import SpanRecord
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.measure import measure_slos
-from agenttel_server.platform.slo.reads import recent_volume
+from agenttel_server.platform.slo.reads import hourly_counts, recent_volume
 from agenttel_server.platform.slo.windows import Counts, WindowWalk
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
@@ -560,3 +560,79 @@ def test_a_full_budget_with_no_hours_runs_out_at_a_supposed_rate():
     assert forecast["hours_until_exhaustion"] == pytest.approx(14.4, abs=0.01)
     assert forecast["is_critical"] is True
     assert forecast_exhaustion(1.0, 0.5, 30)["summary"] == "At this rate the budget doesn't run out"
+
+
+_A_JOB = lambda h: 10_000.0 if (h + 3) % 24 < 1 else 0.0  # noqa: E731
+_BUSINESS_HOURS = lambda h: 2_000.0 if (h + 3) % 24 < 8 else 0.0  # noqa: E731
+
+
+async def _corrected_slo(store, volume, *, burn=lambda h: 1.0, start: float, end: float, now=None):
+    now = now or datetime.now(timezone.utc)
+    await store.write_spans(get_tenant_id(), _fine_spans(burn, volume, now=now))
+    slo = await _slo(SloType.AVAILABILITY)
+    await storage.create_correction_window(CorrectionWindow(
+        id=str(uuid.uuid4()), slo_id=slo.id, start=now + timedelta(hours=start), end=now + timedelta(hours=end),
+        reason="planned", created_by="test",
+    ))
+    return slo, now
+
+
+@pytest.mark.parametrize(("volume", "mean"), [(_A_JOB, 10_000 / 24), (_BUSINESS_HOURS, 2_000 / 3)])
+async def test_a_keys_mean_is_its_own_with_most_of_the_week_corrected(volume, mean, memory_telemetry_store):
+    """Idle hours under a correction go with the busy ones: left in, a job read a seventh of itself."""
+    slo, now = await _corrected_slo(memory_telemetry_store, volume, start=-150.0, end=-6.0)
+
+    assert recent_volume((await hourly_counts(get_tenant_id(), [slo], now))[slo.id]) == pytest.approx(mean, rel=0.05)
+
+
+@pytest.mark.parametrize("days", [4, 5, 6])
+async def test_a_job_under_a_long_correction_reads_as_the_job(days, memory_telemetry_store):
+    budget = await _forecast(memory_telemetry_store, lambda h: 2.5 if h >= -30 else 0.8, _A_JOB, corrected=(-6.0 - 24 * days, -6.0))
+
+    assert budget.firing_alert
+    assert budget.exhaustion_hours == pytest.approx(46, abs=8)
+
+
+async def test_a_correction_leaving_little_of_the_week_reads_further_back(memory_telemetry_store):
+    """The few hours since it ended aren't the key's week: a job's one run in them would read as all day."""
+    slo, now = await _corrected_slo(memory_telemetry_store, _A_JOB, start=-172.0, end=-4.0)
+
+    assert recent_volume((await hourly_counts(get_tenant_id(), [slo], now))[slo.id]) == pytest.approx(10_000 / 24, rel=0.1)
+
+
+@pytest.mark.parametrize("minute", [3, 8, 20])
+async def test_an_hour_still_running_counts_as_the_part_that_has_passed(minute, memory_telemetry_store):
+    """Corrected right up to this hour, and nothing older to read: a few minutes' requests over a whole
+    hour read as a fraction of the traffic, and the forecast days too long."""
+    now = datetime.now(timezone.utc).replace(minute=minute, second=0, microsecond=0) - timedelta(hours=1)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        SpanRecord(
+            trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], parent_span_id="", service_name=SERVICE,
+            operation_name=OPERATION, start_time=at - timedelta(milliseconds=50), end_time=at, duration_ms=50.0,
+            status_code=1, is_error=False, sample_weight=200.0, attributes={}, resource_attributes={},
+        )
+        for at in (now - timedelta(minutes=m, seconds=30) for m in range(180))
+    ])
+    slo = await _slo(SloType.AVAILABILITY)
+    await storage.create_correction_window(CorrectionWindow(
+        id=str(uuid.uuid4()), slo_id=slo.id, start=now - timedelta(hours=4), end=now.replace(minute=0),
+        reason="planned", created_by="test",
+    ))
+
+    assert recent_volume((await hourly_counts(get_tenant_id(), [slo], now))[slo.id]) == pytest.approx(12_000.0, rel=0.05)
+
+
+async def test_the_forecast_route_serves_the_saved_figure_when_the_hourly_read_costs_too_much(client, memory_telemetry_store, monkeypatch):
+    budget = await _forecast(memory_telemetry_store, _step(0.5, 1.2), _steady)
+    await storage.save_slo_budget(budget)
+    assert budget.firing_alert
+
+    async def too_expensive(*args, **kwargs):
+        raise TelemetryQueryLimitError("too expensive")
+
+    monkeypatch.setattr(memory_telemetry_store, "sli_series", too_expensive)
+
+    response = await client.get(f"/api/error-budget/services/{SERVICE}/forecast")
+
+    assert response.status_code == 200
+    assert response.json()["data"]["hours_to_exhaustion"] == pytest.approx(budget.exhaustion_hours, abs=0.1)

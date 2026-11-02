@@ -63,7 +63,9 @@ SUBTRACTION_RESIDUE = 1e-9
 @dataclass(frozen=True)
 class Counts:
     """Requests and bad requests over some span of time (float sampling weights). ``held`` is the share
-    of its requests a correction left, so a span corrections took out doesn't read as a quiet one."""
+    of it that counts as time seen: what a correction left of its requests, or of its time if it holds
+    none, and of an hour still running the part that has passed. So a span corrections took out doesn't
+    read as a quiet one."""
 
     total: float
     bad: float

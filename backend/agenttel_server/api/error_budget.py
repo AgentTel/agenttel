@@ -185,7 +185,10 @@ async def service_forecast(service: str) -> dict:
     from agenttel_server.agents.error_budget.service_budgets import service_burn_history
     from agenttel_server.platform.context import get_tenant_id
     from agenttel_server.platform.slo.reads import supposing
-    from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
+    from agenttel_server.platform.telemetry_store import (
+        TelemetryQueryLimitError,
+        TelemetryStoreUnavailableError,
+    )
 
     slos, sb = await _measured_budgets(service)
     supposed = None
@@ -196,7 +199,7 @@ async def service_forecast(service: str) -> dict:
         history = (await service_burn_history(get_tenant_id(), about, now)).get(service, [])
         if sb.forecast_firing and about and sb.forecast_remaining > 0:
             supposed = await supposing(get_tenant_id(), about[0], now)
-    except TelemetryStoreUnavailableError:
+    except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
         history = []  # no bands: too few samples to read
 
     result = forecast_exhaustion_with_confidence(
