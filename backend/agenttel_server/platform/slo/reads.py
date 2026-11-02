@@ -96,11 +96,11 @@ async def _each_series(
     tenant_id: str, slos: Sequence[SloDefinition], start: datetime, end: datetime, step: timedelta,
 ) -> AsyncIterator[tuple[SloDefinition, SliSeries | None]]:
     """Every SLO's series over a long range, for a caller that turns each into counts and lets it
-    go. SLOs that read no histograms come in one batch. Those that do are read a key at a time, so
-    one key's histograms are held at once: 31 keys of 90 days' hourly histograms together are
-    more than a 1 GiB process has."""
+    go. SLOs that count without histograms come in one batch, reading none. Those that need them are
+    read a key at a time, so one key's histograms are held at once: 31 keys of 90 days' hourly
+    histograms together are more than a 1 GiB process has."""
     plain = [slo for slo in slos if not needs_latency([slo])]
-    series = await _series(tenant_id, [slo_key(slo) for slo in plain], start, end, step)
+    series = await _series(tenant_id, [slo_key(slo) for slo in plain], start, end, step, with_p99=False)
     for slo in plain:
         yield slo, series.get(slo_key(slo))
     for slo in slos:
@@ -118,29 +118,29 @@ def _chunks(keys: Sequence[OperationKey]) -> Iterable[list[OperationKey]]:
 
 async def _series(
     tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, step: timedelta,
-    *, with_latency: bool = False,
+    *, with_latency: bool = False, with_p99: bool = True,
 ) -> dict[OperationKey, SliSeries]:
     result: dict[OperationKey, SliSeries] = {}
     for chunk in _chunks(keys):
-        result.update(await _series_splitting(tenant_id, chunk, start, end, step, with_latency=with_latency))
+        result.update(await _series_splitting(tenant_id, chunk, start, end, step, with_latency=with_latency, with_p99=with_p99))
     return result
 
 
 async def _series_splitting(
     tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, step: timedelta,
-    *, with_latency: bool = False,
+    *, with_latency: bool = False, with_p99: bool = True,
 ) -> dict[OperationKey, SliSeries]:
     """One read; a batch over the store's limit on rows is halved and read again, so only a key
     that costs too much alone raises ``TelemetryQueryLimitError``."""
     try:
-        return await telemetry_store.sli_series(tenant_id, keys, start, end, step, with_latency=with_latency)
+        return await telemetry_store.sli_series(tenant_id, keys, start, end, step, with_latency=with_latency, with_p99=with_p99)
     except TelemetryQueryLimitError:
         if len(keys) < 2:
             raise
     middle = len(keys) // 2
     return {
-        **await _series_splitting(tenant_id, keys[:middle], start, end, step, with_latency=with_latency),
-        **await _series_splitting(tenant_id, keys[middle:], start, end, step, with_latency=with_latency),
+        **await _series_splitting(tenant_id, keys[:middle], start, end, step, with_latency=with_latency, with_p99=with_p99),
+        **await _series_splitting(tenant_id, keys[middle:], start, end, step, with_latency=with_latency, with_p99=with_p99),
     }
 
 
@@ -163,17 +163,24 @@ async def sli_window(
 
 async def slo_series(
     tenant_id: str, slos: Sequence[SloDefinition], start: datetime, end: datetime, step: timedelta,
-    *, counting: bool = True,
+    *, counting: bool = True, with_p99: bool = True,
 ) -> dict[str, SliSeries]:
     """Every SLO's SLI series over [start, end) in buckets of ``step`` (the store rounds the
     step up to its resolution and aligns the buckets to it), batched into as few calls as
     the store allows. Raises ``TelemetryStoreUnavailableError`` when the store can't answer.
-    ``counting`` False is for a caller that only reads when requests came, and leaves the
-    histograms unread: ``sli_counts`` raises on such a bucket."""
-    series = await _series(
-        tenant_id, [slo_key(slo) for slo in slos], start, end, step, with_latency=counting and needs_latency(slos),
-    )
-    return {slo.id: found for slo in slos if (found := series.get(slo_key(slo))) is not None}
+
+    What a histogram costs, it costs on every store: only SLOs that count from one read one.
+    ``with_p99`` False is for a caller with no use for a p99: the others then read counts alone.
+    ``counting`` False is for a caller that only reads when requests came: no SLO reads one, and
+    ``sli_counts`` raises on such a latency bucket."""
+    latency = [slo for slo in slos if counting and needs_latency([slo])]
+    others = [slo for slo in slos if not (counting and needs_latency([slo]))]
+    plain = await _series(tenant_id, [slo_key(slo) for slo in others], start, end, step, with_p99=with_p99)
+    counted = await _series(tenant_id, [slo_key(slo) for slo in latency], start, end, step, with_latency=True)
+    return {
+        **{slo.id: found for slo in others if (found := plain.get(slo_key(slo))) is not None},
+        **{slo.id: found for slo in latency if (found := counted.get(slo_key(slo))) is not None},
+    }
 
 
 async def burn_series(
@@ -207,7 +214,7 @@ async def sli_points(
     step the store used (it may round up) and the range it counted (``counted_range``). Steps
     without requests are left out."""
     series = (await _series(
-        tenant_id, [slo_key(slo)], floor_to(start, step), end, step, with_latency=needs_latency([slo]),
+        tenant_id, [slo_key(slo)], floor_to(start, step), end, step, with_latency=needs_latency([slo]), with_p99=False,
     )).get(slo_key(slo))
     points: list[dict[str, object]] = []
     for b in series.buckets if series else []:
@@ -502,9 +509,13 @@ async def baseline_histories(
         return cached[1]
     hour = timedelta(hours=1)
     end = floor_to(now, hour)
-    series = await _series(tenant_id, wanted, end - timedelta(days=BASELINE_DAYS), end, hour)
+    # A key at a time, its histograms turned into small dicts before the next: 14 days of them for
+    # hundreds of busy operations, all at once, are more than a 1 GiB process has.
     histories: dict[OperationKey, list[dict[str, object]]] = {}
-    for key, s in series.items():
+    for key in wanted:
+        s = (await _series(tenant_id, [key], end - timedelta(days=BASELINE_DAYS), end, hour)).get(key)
+        if s is None:
+            continue
         histories[key] = [
             {
                 "error_rate": b.errors / b.total,
@@ -515,6 +526,7 @@ async def baseline_histories(
             for b in s.buckets
             if b.total > 0
         ]
+        del s  # before the next read: this key's histograms go first
     # Drop expired entries (a tenant's key set changes as operations come and go).
     for cache_key in [k for k, (at, _) in _baseline_cache.items() if (now - at).total_seconds() >= BASELINE_CACHE_SECONDS]:
         del _baseline_cache[cache_key]

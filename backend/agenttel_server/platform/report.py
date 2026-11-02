@@ -233,8 +233,8 @@ async def _slo_rows(
 
     keys = [slo_key(slo) for slo in slos]
     measured = await sli_window(tenant_id, keys, start, end, with_latency=needs_latency(slos))  # R1
-    hourly = await slo_series(tenant_id, slos, start, end, HOUR, counting=False)  # R2
-    daily = await slo_series(tenant_id, slos, day_starts[0], end, DAY)  # R3
+    hourly = await slo_series(tenant_id, slos, start, end, HOUR, counting=False, with_p99=False)  # R2: totals alone
+    daily = await slo_series(tenant_id, slos, day_starts[0], end, DAY, with_p99=False)  # R3
     readings = await read_slos(tenant_id, slos, end, (), corrections=corrections)  # R4
 
     rows = []

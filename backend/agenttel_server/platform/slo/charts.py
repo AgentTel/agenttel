@@ -126,7 +126,7 @@ async def budget_history(tenant_id: str, slo: SloDefinition, now: datetime) -> S
     window = timedelta(days=slo.window_days)
     step = chart_step(window)
     read_from = now - window - window
-    series = (await slo_series(tenant_id, [slo], read_from, now, step)).get(slo.id)
+    series = (await slo_series(tenant_id, [slo], read_from, now, step, with_p99=False)).get(slo.id)
     corrections = await storage.list_correction_windows(slo.id, ending_after=read_from)
     if series:
         step = series.step

@@ -52,6 +52,31 @@ SLI_SERIES = {
     for resolution, table in _SLI_TABLES.items()
 }
 
+# The same rows with no histogram, for a caller that only counts: sumMap over a long range is most
+# of what such a read costs, here and in the process that receives it.
+SLI_SERIES_COUNTS = {
+    resolution: f"""
+        SELECT service_name, {_KEY_OPERATION} AS key_operation, {_STEP_BUCKET} AS step_bucket,
+               sum(total), sum(errors)
+        FROM {table}
+        WHERE tenant_id = {{tenant_id:String}}
+          AND {_KEY_FILTER}
+          AND bucket >= {{start:DateTime64(6, 'UTC')}} AND bucket < {{end:DateTime64(6, 'UTC')}}
+        GROUP BY service_name, key_operation, step_bucket"""
+    for resolution, table in _SLI_TABLES.items()
+}
+
+SLI_WINDOW_COUNTS = {
+    resolution: f"""
+        SELECT service_name, {_KEY_OPERATION} AS key_operation, sum(total), sum(errors)
+        FROM {table}
+        WHERE tenant_id = {{tenant_id:String}}
+          AND {_KEY_FILTER}
+          AND bucket >= {{start:DateTime64(6, 'UTC')}} AND bucket < {{end:DateTime64(6, 'UTC')}}
+        GROUP BY service_name, key_operation"""
+    for resolution, table in _SLI_TABLES.items()
+}
+
 SLI_WINDOW = {
     resolution: f"""
         SELECT service_name, {_KEY_OPERATION} AS key_operation, sum(total), sum(errors), sumMap(latency_buckets)
