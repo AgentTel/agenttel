@@ -785,8 +785,8 @@ class SloAgent(BaseAgent):
         target = float(proposal.get("target", 0) or 0)  # type: ignore[arg-type]
         if slo_type == SloType.AVAILABILITY:
             # An LLM's too, as the heuristic path has it, and under the 100% nobody can accept. Over 1 isn't
-            # a target at all: it stays what it is, and refused.
-            target = round(target, 4) if target >= 1 else min(round(target, 4), 0.9999)
+            # a target at all: it stays what it is, for Accept to refuse.
+            target = round(target, 4) if target > 1 else min(round(target, 4), 0.9999)
             proposal = {**proposal, "target": target}
         hours = _entry_hours(entry, now)
         met = met_pct(histories.get(key, []), slo_type, target)

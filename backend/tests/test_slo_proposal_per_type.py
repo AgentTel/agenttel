@@ -525,7 +525,7 @@ async def test_an_llms_latency_target_stops_at_the_cap(client, heuristic_slo_age
     assert "Lowered from" not in (await storage.get_slo_proposal(card.id)).reasoning
 
 
-@pytest.mark.parametrize("said", [0.99995, 0.99999])
+@pytest.mark.parametrize("said", [0.99995, 0.99999, 1.0])
 async def test_an_llms_target_doesnt_round_up_to_100(said, heuristic_slo_agent, memory_telemetry_store, monkeypatch):
     """It read "100% availability", and Accept answered 422."""
     llm = _says({**_AVAILABILITY, "target": said, "baseline": 0.9999})
