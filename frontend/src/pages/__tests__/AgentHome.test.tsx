@@ -390,6 +390,24 @@ describe('Home once set up', () => {
     expect(await screen.findByText('Nothing has happened yet')).toBeInTheDocument()
   })
 
+  it.each([
+    ['its reason', { budget_status_reason: 'needs_operation' as const }],
+    ['its definition, before the first measure', { unmeasurable_reason: 'needs_operation' as const, budget_status_reason: 'no_requests' as const }],
+  ])('says a saved service-wide SLO needs an operation, from %s, and links to its page without a Remove', async (_, why) => {
+    api.listSlos.mockResolvedValue([
+      slo({ id: 'wide', operation_name: null, slo_type: 'latency', statement: '99% of requests under 300 ms', budget_status: 'no_data', budget_remaining: null, budget_has_data: false, ...why }),
+    ])
+    renderHome('/?tab=observe')
+    const panel = await screen.findByRole('tabpanel')
+    const link = await within(panel).findByRole('link', { name: 'checkout · all operations' })
+    expect(link).toHaveAttribute('href', '/slos/wide')
+    const row = within(link.closest('li')!)
+    expect(row.getByText('No data')).toBeInTheDocument()
+    expect(row.getByText('needs an operation')).toBeInTheDocument()
+    expect(screen.queryByText(/no requests in the window/)).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument()
+  })
+
   it('lists budgets with the status the API gives them, under h2 card headings', async () => {
     renderHome()
     const ebCard = await card('Error Budget Agent')

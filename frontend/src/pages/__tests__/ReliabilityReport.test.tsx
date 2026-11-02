@@ -120,6 +120,22 @@ describe('Reliability report', () => {
     expect(within(row).queryByText(/no requests in the window/)).not.toBeInTheDocument();
   });
 
+  it('says a saved service-wide SLO needs an operation in both cells, never "no requests"', async () => {
+    getReport.mockResolvedValue(report({ slos: [reportSlo({
+      service: 'search', operation: null, result: 'no_data', requests: 0, sli: null, p99_ms: null, budget_left_now: null,
+      status_now: 'no_data', status_reason: 'needs_operation', status_since: null, note: { code: 'no_requests_since', at: null },
+    })] }));
+    render(<ReliabilityReport />);
+    const table = await screen.findByRole('table', { name: 'SLO results' });
+    const row = within(table).getAllByRole('row')[1]!;
+    const cells = within(row).getAllByRole('cell');
+    for (const cell of [cells[3]!, cells[4]!]) {
+      expect(within(cell).getByText('No data')).toBeInTheDocument();
+      expect(within(cell).getByText('needs an operation')).toBeInTheDocument();
+    }
+    expect(within(row).queryByText(/no requests/i)).not.toBeInTheDocument();
+  });
+
   it('lists the services with the status words from the API', async () => {
     render(<ReliabilityReport />);
     const table = await screen.findByRole('table', { name: 'Services' });

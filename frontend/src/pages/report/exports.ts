@@ -9,10 +9,12 @@ import { formatBudgetLeft, formatMs, formatPercent, formatRate } from '@/lib/for
 import { STATUS_LABEL } from '@/ui/status'
 import {
   coverageText,
-  noteText,
+  NEEDS_OPERATION,
   plain,
   removedText,
   resultOverRange,
+  rowNeedsOperation,
+  rowNote,
   serviceSlos,
   sloKind,
   sloName,
@@ -86,13 +88,14 @@ export function reportMarkdown(
   if (report.slos.length) {
     lines.push('## SLO results', '', row(['SLO', 'Target', 'Over the range', 'Budget left now', 'Status now']), '| --- | --- | --- | --- | --- |')
     for (const s of report.slos) {
-      const note = noteText(s.note, s)
+      const note = rowNote(s)
+      const unmeasured = rowNeedsOperation(s) ? `No data · ${NEEDS_OPERATION}` : null
       lines.push(row([
         sloName(s),
         [sloKind(s), removedText(s)].filter(Boolean).join(' · '),
         [RESULT_WORD[s.result], resultOverRange(s, report.to), note].filter(Boolean).join(' · '),
-        s.removed_at ? '—' : formatBudgetLeft(s.budget_left_now),
-        s.status_now ? STATUS_LABEL[s.status_now] : '—',
+        s.removed_at ? '—' : unmeasured ?? formatBudgetLeft(s.budget_left_now),
+        s.status_now ? unmeasured ?? STATUS_LABEL[s.status_now] : '—',
       ]))
     }
     lines.push('')
@@ -136,7 +139,7 @@ export function csvRows(report: ReportResponse): (string | number)[][] {
   return report.slos.map(s => [
     s.service, s.operation ?? '', s.type, s.target, s.objective, s.window_days, s.result, s.requests,
     s.errors ?? '', s.bad ?? '', s.sli ?? '', s.p99_ms ?? '',
-    s.budget_used_in_range ?? '', s.budget_left_now ?? '', s.status_now ?? '', noteText(s.note, s) ?? '',
+    s.budget_used_in_range ?? '', s.budget_left_now ?? '', s.status_now ?? '', rowNote(s) ?? '',
     s.removed_at ?? '',
   ].map(csvSafe))
 }

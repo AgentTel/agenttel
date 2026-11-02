@@ -29,12 +29,13 @@ export function thresholdText(slo: Pick<SloInfo, 'threshold_ms'>): string {
 }
 
 /** A latency SLO saved on a whole service: it isn't measured, however much traffic it sees. */
-export function needsOperation(slo: Pick<SloInfo, 'unmeasurable_reason'>): boolean {
-  return slo.unmeasurable_reason === 'needs_operation'
+export function needsOperation(slo: Pick<SloInfo, 'unmeasurable_reason' | 'budget_status_reason'>): boolean {
+  // Both: before its first measure a row's reason still reads no_requests, but the definition already says this
+  return slo.unmeasurable_reason === 'needs_operation' || slo.budget_status_reason === 'needs_operation'
 }
 
 /** The budget cell's words for a row with no budget, when they aren't "no requests in the window". */
-export function noDataText(slo: Pick<SloInfo, 'unmeasurable_reason'>): string | undefined {
+export function noDataText(slo: Pick<SloInfo, 'unmeasurable_reason' | 'budget_status_reason'>): string | undefined {
   return needsOperation(slo) ? 'needs an operation' : undefined
 }
 

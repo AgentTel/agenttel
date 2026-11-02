@@ -29,11 +29,13 @@ import { CSV_HEADERS, csvFilename, csvRows, reportLink, reportMarkdown } from '.
 import {
   coverageText,
   dayLabel,
+  NEEDS_OPERATION,
   needsYou,
-  noteText,
   removedText,
   resultOverRange,
   routineLeftOut,
+  rowNeedsOperation,
+  rowNote,
   serviceSlos,
   sloKind,
   sloName,
@@ -485,7 +487,7 @@ function sloColumns(days: string[], to: string) {
         const s = row.original
         const pill = RESULT_PILL[s.result]
         const reason = s.result === 'warming_up' ? 'Warming up' : s.result === 'no_data' ? 'No data' : null
-        const note = noteText(s.note, s)
+        const note = rowNote(s)
         return (
           <span className="block min-w-44 whitespace-normal py-1 leading-snug">
             <Pill tone={pill.tone} dot="none">{pill.text}</Pill>
@@ -517,7 +519,7 @@ function sloColumns(days: string[], to: string) {
       cell: ({ row }) => {
         const s = row.original
         if (s.removed_at || !s.status_now) return <span className="text-text-3">—</span>
-        return <BudgetCell status={s.status_now} remaining={s.budget_left_now} windowDays={s.window_days} />
+        return <BudgetCell status={s.status_now} remaining={s.budget_left_now} windowDays={s.window_days} noDataText={rowNeedsOperation(s) ? NEEDS_OPERATION : undefined} />
       },
     }),
     slo.display({
@@ -531,7 +533,9 @@ function sloColumns(days: string[], to: string) {
           ) : (
             <StatusPill status={row.original.status_now} />
           )}
-          {row.original.quiet_since && (
+          {rowNeedsOperation(row.original) ? (
+            <span className="block text-[11px] text-text-3">{NEEDS_OPERATION}</span>
+          ) : row.original.quiet_since && (
             <span className="block text-[11px] text-text-3">no requests since {when(row.original.quiet_since)}</span>
           )}
         </span>

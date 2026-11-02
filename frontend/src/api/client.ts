@@ -2131,6 +2131,7 @@ export type ReportDayStatus = 'healthy' | 'at_risk' | 'breached' | 'no_data'
 export type ReportNoteCode =
   | 'alert_firing' // still warming up, and a burn alert is firing now
   | 'first_span_after_range' // the service's first span is after `to`; at = first_seen
+  | 'needs_operation' // a latency SLO saved on a whole service: not measured, however much traffic it sees
   | 'no_requests_since' // no requests in the range; at = the last request before `from`, or null
   | 'target_changed' // at = the first edit; previous_target = the target at `from`
   | 'window_changed' // only the window changed
