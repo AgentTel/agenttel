@@ -223,10 +223,18 @@ describe('agent pages: the shell', () => {
   })
 
   it.each(['budget recovered', 'SLO changed'])('words a closed freeze request from its reason: %s', async reason => {
-    setup({ audit: [entry({ action_type: 'close_freeze_request', action_label: 'Closed the freeze request', input_data: { closed_reason: reason } })] })
+    setup({ audit: [entry({ action_type: 'close_freeze_request', action_label: 'Closed a freeze request', input_data: { service: 'checkout', approval_id: 'a1' }, output_data: { approval_id: 'a1', closed_reason: reason } })] })
     renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
     const day = await screen.findByRole('region', { name: /^Today · / })
     expect(day).toHaveTextContent(`Closed the freeze request: ${reason}`)
+  })
+
+  it('reads a record-only freeze close as what would have happened', async () => {
+    setup({ audit: [entry({ action_type: 'close_freeze_request', status: 'skipped', outcome: 'skipped', action_label: 'Would have closed a freeze request', input_data: { service: 'checkout', closed_reason: 'budget recovered' }, output_data: { action_id: 'a1', result: null } })] })
+    renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
+    const day = await screen.findByRole('region', { name: /^Today · / })
+    expect(day).toHaveTextContent('Would have closed a freeze request')
+    expect(day).not.toHaveTextContent('Closed the freeze request')
   })
 
   it('lists what changed by day, for this agent or every agent', async () => {

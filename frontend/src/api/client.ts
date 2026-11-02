@@ -1343,9 +1343,9 @@ export interface AuditEntryInfo {
   duration_ms?: number | null
 }
 
-/** "Closed the freeze request: budget recovered": the reason is in a close_freeze_request row's details. Else the API's label. */
+/** "Closed the freeze request: budget recovered": a request really closed has the reason in its row's output_data. Else the API's label: a record-only row names one in input_data, and closed nothing. */
 export function auditLabel(entry: AuditEntryInfo): string | undefined {
-  const reason = entry.action_type === 'close_freeze_request' ? (entry.input_data ?? entry.params ?? entry.output_data)?.closed_reason : null
+  const reason = entry.action_type === 'close_freeze_request' ? entry.output_data?.closed_reason : null
   return typeof reason === 'string' && reason ? `Closed the freeze request: ${reason}` : entry.action_label
 }
 
