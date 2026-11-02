@@ -671,10 +671,12 @@ class SloAgent(BaseAgent):
             proposals = _without_removed(cap_provisional(proposals, provisional), removed)
             entries = {(e["service"], e["operation"]): e for e in uncovered}
             histories_now = self._histories_by_tenant.get(get_tenant_id(), {})
-            proposals = [
-                p for p in proposals
-                if (subject := (p.get("service"), p.get("operation"), _slo_type(p.get("type")).value)) not in held and subject in allowed
-            ]
+            wanted: dict[tuple[object, object, str], dict[str, object]] = {}
+            for p in proposals:
+                subject = (p.get("service"), p.get("operation"), _slo_type(p.get("type")).value)
+                if subject not in held and subject in allowed:
+                    wanted.setdefault(subject, p)  # a type being looked at again can come from both looks
+            proposals = list(wanted.values())
             windows = await self._baseline_windows(
                 OperationKey(str(p.get("service", "")), str(p.get("operation", "")) or None)
                 for p in proposals if _slo_type(p.get("type")) == SloType.LATENCY
@@ -782,7 +784,9 @@ class SloAgent(BaseAgent):
         )
         target = float(proposal.get("target", 0) or 0)  # type: ignore[arg-type]
         if slo_type == SloType.AVAILABILITY:
-            target = round(target, 4)  # an LLM's too, as the heuristic path has it
+            # An LLM's too, as the heuristic path has it, and under the 100% nobody can accept. Over 1 isn't
+            # a target at all: it stays what it is, and refused.
+            target = round(target, 4) if target >= 1 else min(round(target, 4), 0.9999)
             proposal = {**proposal, "target": target}
         hours = _entry_hours(entry, now)
         met = met_pct(histories.get(key, []), slo_type, target)
@@ -840,7 +844,7 @@ class SloAgent(BaseAgent):
             target = _optional_float(proposal.get("target")) or 0.0
             cap = latency_target_ms(raise_cap(history, known.get(subject))) if normal is not None else None
             if proposal.get("type") == SloType.LATENCY.value and cap is not None and target > cap:
-                proposal = {**proposal, "target": cap, "reasoning": (
+                proposal = {**proposal, "target": cap, "headroom_pct": headroom_pct(SloType.LATENCY, normal, cap), "reasoning": (
                     f"Latency SLO based on normal p99 of {format_ms(normal)}. "
                     f"Lowered from {format_threshold(target)} to {format_threshold(cap)}, twice the normal p99."
                 )}

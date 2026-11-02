@@ -519,6 +519,43 @@ async def test_an_llms_latency_target_stops_at_the_cap(client, heuristic_slo_age
     [card] = await storage.list_slo_proposals("pending")
     assert card.proposed_target == 200.0
     assert card.reasoning == "Latency SLO based on normal p99 of 100 ms. Lowered from 9000 ms to 200 ms, twice the normal p99."
+    assert card.headroom_pct == pytest.approx(100, abs=1)  # of the target it has now, not the 8900% of the one it wrote
 
     assert (await client.patch(f"/api/slos/proposals/{card.id}", json={"proposed_target": 150.0})).status_code == 200
     assert "Lowered from" not in (await storage.get_slo_proposal(card.id)).reasoning
+
+
+@pytest.mark.parametrize("said", [0.99995, 0.99999])
+async def test_an_llms_target_doesnt_round_up_to_100(said, heuristic_slo_agent, memory_telemetry_store, monkeypatch):
+    """It read "100% availability", and Accept answered 422."""
+    llm = _says({**_AVAILABILITY, "target": said, "baseline": 0.9999})
+    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *_a, **_k: llm)
+    await _operation()
+    await _steady(memory_telemetry_store)
+
+    await _cycles(heuristic_slo_agent, 1)
+
+    [card] = [p for p in await storage.list_slo_proposals("pending") if p.slo_type == SloType.AVAILABILITY]
+    assert card.proposed_target == 0.9999
+
+
+async def test_a_type_coming_from_both_looks_makes_one_card(heuristic_slo_agent, memory_telemetry_store, monkeypatch):
+    """The LLM answers latency only as a read fails, then the read is back and the LLM raises: both
+    looks brought availability, and two cards of it were pending."""
+    llm = _says({"service": SERVICE, "operation": OPERATION, "type": "latency", "target": 200.0, "baseline": 100.0, "headroom_pct": 100.0, "reasoning": "r"})
+    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *_a, **_k: llm)
+    await _operation()
+    await _steady(memory_telemetry_store)
+    real = slo_agent_module.baseline_windows
+
+    async def down(*_a, **_k):
+        raise TelemetryStoreUnavailableError("down")
+
+    monkeypatch.setattr(slo_agent_module, "baseline_windows", down)
+    await _cycles(heuristic_slo_agent, 1)
+    monkeypatch.setattr(slo_agent_module, "baseline_windows", real)
+    llm.analyze = AsyncMock(side_effect=RuntimeError("no"))
+    await _cycles(heuristic_slo_agent, 1)
+
+    cards = [p for p in await storage.list_slo_proposals("pending") if p.slo_type == SloType.AVAILABILITY]
+    assert len(cards) == 1
