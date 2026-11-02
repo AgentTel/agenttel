@@ -339,7 +339,7 @@ async def execute_burn_rate_alert(
                 "burn_rate": entry.get("burn_rate", 0),
                 "budget_remaining": entry.get("budget_remaining", 0),
                 "alert_window": entry.get("alert_window", {}),
-                "projected_exhaustion_hours": entry.get("projected_exhaustion_hours", 0),
+                "projected_exhaustion_hours": entry.get("projected_exhaustion_hours"),
                 "fired_at": datetime.now(timezone.utc).isoformat(),
             }
             for entry in entries
