@@ -6,7 +6,14 @@ import logging
 from datetime import datetime, timezone
 
 from agenttel_server.data.storage import storage
-from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS, Dependency, Operation, Service
+from agenttel_server.models.service import (
+    NON_ENTRY_SPAN_KINDS,
+    Dependency,
+    Operation,
+    Service,
+    service_tier,
+)
+from agenttel_server.models.telemetry import AgentTelAttributes
 from agenttel_server.platform.telemetry.server_values import with_server_values
 
 logger = logging.getLogger(__name__)
@@ -22,7 +29,7 @@ class ServiceDiscovery:
         domain = None
         tier = "standard"
         if isinstance(attrs, dict):
-            tier = str(attrs.get("agenttel.topology.tier", "standard"))
+            tier = service_tier(str(attrs.get("agenttel.topology.tier", "standard")))
             team_val = attrs.get("agenttel.topology.team")
             domain_val = attrs.get("agenttel.topology.domain")
             if team_val is not None:
@@ -90,16 +97,12 @@ class ServiceDiscovery:
         escalation_level = "standard"
         runbook_url = None
         if isinstance(attrs, dict):
-            if attrs.get("agenttel.decision.retryable"):
-                retryable = bool(attrs["agenttel.decision.retryable"])
-            if attrs.get("agenttel.decision.idempotent"):
-                idempotent = bool(attrs["agenttel.decision.idempotent"])
-            if attrs.get("agenttel.decision.fallback"):
-                fallback_available = True
-            if attrs.get("agenttel.decision.escalation_level"):
-                escalation_level = str(attrs["agenttel.decision.escalation_level"])
-            if attrs.get("agenttel.decision.runbook_url"):
-                runbook_url = str(attrs["agenttel.decision.runbook_url"])
+            tel = AgentTelAttributes.from_span_attributes(attrs)
+            retryable = bool(tel.decision_retryable)
+            idempotent = bool(tel.decision_idempotent)
+            fallback_available = bool(tel.decision_fallback_available)
+            escalation_level = tel.decision_escalation_level or escalation_level
+            runbook_url = tel.decision_runbook_url or None
 
         operation = Operation(
             name=operation_name,

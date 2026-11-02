@@ -5,6 +5,7 @@ from __future__ import annotations
 import math
 
 from agenttel_server.agents.slo.formatting import format_ms, format_pct
+from agenttel_server.models.service import service_tier
 from agenttel_server.platform.benchmarks import (
     AVAILABILITY_BENCHMARKS,
     LATENCY_BENCHMARKS,
@@ -19,7 +20,7 @@ def get_benchmark_for_tier(tier: str) -> dict:
     Returns a dict with availability_target, latency_p99_ms, references,
     nines_label, and downtime_month for the given tier.
     """
-    tier_key = tier.lower() if tier else "standard"
+    tier_key = service_tier(tier) if tier else "standard"
     if tier_key not in SERVICE_TIER_DEFAULTS:
         tier_key = "standard"
 
@@ -60,7 +61,7 @@ def compare_target_to_industry(
     Returns a dict with vs_industry, industry_typical, industry_range,
     references, and recommendation.
     """
-    tier_key = tier.lower() if tier else "standard"
+    tier_key = service_tier(tier) if tier else "standard"
     if tier_key not in SERVICE_TIER_DEFAULTS:
         tier_key = "standard"
 
@@ -112,7 +113,7 @@ def compute_dynamic_headroom(
         base_headroom = min(0.50, 0.40 + (cv - 0.3) * 0.5)  # 40% to 50% max
 
     # Tier adjustment: critical = tighter, background = looser
-    tier_key = tier.lower() if tier else "standard"
+    tier_key = service_tier(tier) if tier else "standard"
     tier_multiplier = {
         "critical": 0.75,   # 25% tighter
         "standard": 1.0,    # No adjustment

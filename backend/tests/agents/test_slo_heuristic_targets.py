@@ -13,6 +13,9 @@ import pytest
 import yaml
 
 from agenttel_server.agents.slo.benchmarks import (
+    compare_target_to_industry,
+    compute_dynamic_headroom,
+    get_benchmark_for_tier,
     heuristic_availability_target,
     heuristic_latency_target,
 )
@@ -85,3 +88,19 @@ def test_latency_spike_does_not_set_the_target():
 
     assert normal == 250.0
     assert target_ms < 400.0
+
+
+@pytest.mark.parametrize("sdk_tier", ["internal", "experimental", "INTERNAL"])
+def test_the_sdks_other_tiers_get_backgrounds_targets_not_standards(sdk_tier):
+    """They used to fall through to standard, 10x stricter on availability (#172)."""
+    assert get_benchmark_for_tier(sdk_tier) == get_benchmark_for_tier("background")
+    assert get_benchmark_for_tier(sdk_tier)["availability_target"] == 0.99
+    assert compute_dynamic_headroom(0.01, 0.0, sdk_tier) == compute_dynamic_headroom(0.01, 0.0, "background")
+    for slo_type, target in (("availability", 0.99), ("latency", 3000.0)):
+        assert compare_target_to_industry(target, slo_type, sdk_tier) == (
+            compare_target_to_industry(target, slo_type, "background")
+        )
+
+
+def test_a_tier_nobody_defines_still_gets_standards_targets():
+    assert get_benchmark_for_tier("something-else") == get_benchmark_for_tier("standard")
