@@ -110,6 +110,8 @@ hours, flag this explicitly regardless of current zone.
 Return a JSON object with:
 - service_assessments: array of {
     service: string,
+    needs_freeze: boolean (as in budget_decisions),
+    can_lift_freeze: boolean (as in budget_decisions),
     deployment_recommendation: string,
     reasoning: string,
     forecast_summary: string,
@@ -133,6 +135,8 @@ forecast shows exhaustion in 3.6 days.
 Expected assessment:
 {
   "service": "payment-service",
+  "needs_freeze": false,
+  "can_lift_freeze": false,
   "deployment_recommendation": "Bug fixes only. Investigate POST /api/charge \
 error spike. Budget exhausts in 3.6 days at current rate.",
   "reasoning": "Payment service is in the orange zone with an accelerating \

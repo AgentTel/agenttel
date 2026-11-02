@@ -5,7 +5,8 @@
                            what it says of a freeze or lift agrees
 
 So a really red service gets its request whatever a model says, and a freeze a person approved
-isn't undone on a budget that hasn't recovered, with nobody asked.
+isn't undone on a budget that hasn't recovered, with nobody asked. A freeze a person started isn't
+undone by a budget at all.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from agenttel_server.agents.error_budget import agent as agent_module
+from agenttel_server.agents.error_budget.service_budgets import active_freezes
 from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import LLMResponse
 from agenttel_server.models.audit import AuditQuery
@@ -130,11 +132,11 @@ async def test_words_that_dont_argue_stay(flags, memory_telemetry_store, monkeyp
 
 
 @pytest.mark.parametrize("left", [0.05, 0.12])
-async def test_a_persons_approved_freeze_survives_an_llm_saying_lift(left, memory_telemetry_store, monkeypatch):
+async def test_an_approved_freeze_survives_an_llm_saying_lift(left, memory_telemetry_store, monkeypatch):
     """Below the margin: at 5% lifted on cycle 1 with nobody asked, and told "Deployments are now allowed"."""
     _using(monkeypatch, _says(_answer(can_lift_freeze=True, reasoning="All better")))
     await _slo_on(SERVICE, left)
-    await storage.start_deploy_freeze(SERVICE, reason="approved", started_by="sam")
+    await storage.start_deploy_freeze(SERVICE, reason="approved", started_by="error-budget-agent")
     agent = _agent()
 
     for _ in range(4):
@@ -147,7 +149,7 @@ async def test_a_persons_approved_freeze_survives_an_llm_saying_lift(left, memor
 async def test_a_recovered_freeze_lifts_though_the_llm_says_no(memory_telemetry_store, monkeypatch):
     _using(monkeypatch, _says(_answer(can_lift_freeze=False)))
     await _slo_on(SERVICE, 0.4)
-    await storage.start_deploy_freeze(SERVICE, reason="approved", started_by="sam")
+    await storage.start_deploy_freeze(SERVICE, reason="approved", started_by="error-budget-agent")
 
     await _cycle(_agent())
 
@@ -162,7 +164,7 @@ async def test_a_frozen_green_service_lifts_beside_a_neighbour_the_llm_was_asked
     _using(monkeypatch, llm)
     await _slo_on(SERVICE, 0.9)
     await _slo_on(OTHER, 0.2)
-    await storage.start_deploy_freeze(SERVICE, reason="approved", started_by="sam")
+    await storage.start_deploy_freeze(SERVICE, reason="approved", started_by="error-budget-agent")
 
     await _cycle(_agent())
 
@@ -175,7 +177,7 @@ async def test_a_frozen_green_service_lifts_beside_a_neighbour_the_llm_was_asked
 async def test_the_figure_in_a_lift_is_the_budgets_whatever_the_llm_quotes(memory_telemetry_store, monkeypatch):
     _using(monkeypatch, _says(_answer(can_lift_freeze=True, min_budget_remaining=0.99)))
     await _slo_on(SERVICE, 0.4)
-    await storage.start_deploy_freeze(SERVICE, reason="approved", started_by="sam")
+    await storage.start_deploy_freeze(SERVICE, reason="approved", started_by="error-budget-agent")
 
     await _cycle(_agent())
 
@@ -197,3 +199,69 @@ async def test_a_hovering_budget_asks_once_and_lifts_nothing(policy, freezes, as
     assert await _lifts() == []
     assert len(await _requests()) == asks
     assert (await storage.get_active_deploy_freeze(SERVICE) is not None) is bool(freezes)
+
+
+@pytest.mark.parametrize("llm", [True, False], ids=["with an LLM", "with none"])
+async def test_a_freeze_a_person_started_stays_on_a_healthy_budget(llm, memory_telemetry_store, monkeypatch):
+    """"Launch week, hold deploys": lifted on the next cycle, and the deploy check said deploy freely."""
+    if llm:
+        _using(monkeypatch, _says(_answer(OTHER)))
+        await _slo_on(OTHER, 0.2)
+    await _slo_on(SERVICE, 0.9)
+    await storage.start_deploy_freeze(SERVICE, reason="launch week, hold deploys", started_by="sam")
+    agent = _agent()
+
+    for _ in range(3):
+        await _cycle(agent)
+
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+    assert await _lifts() == []
+    [freeze] = await active_freezes()
+    assert freeze["lifts_by_itself"] is False
+
+
+async def test_an_llm_is_told_a_held_freeze_doesnt_lift(memory_telemetry_store, monkeypatch):
+    llm = _says(_answer())
+    _using(monkeypatch, llm)
+    await _slo_on(SERVICE, 0.2)
+    await storage.start_deploy_freeze(SERVICE, reason="mine", started_by="sam")
+
+    await _cycle(_agent())
+
+    assert llm.analyze.call_args.kwargs["data"]["budget_decisions"][SERVICE]["can_lift_freeze"] is False
+
+
+async def test_a_red_zone_of_a_services_own_doesnt_lift(memory_telemetry_store, monkeypatch):
+    """A red line of 30% with 20% left: it read "budget recovered" and went round again."""
+    monkeypatch.setattr(agent_module, "get_provider_for_scope", lambda *_a, **_k: _says(_answer()))
+    slo = await _slo_on(SERVICE, 0.2)
+    await storage.start_deploy_freeze(SERVICE, reason="r", started_by="error-budget-agent")
+    agent = _agent("auto-approve")
+    await agent.memory.set(f"zone_thresholds_{SERVICE}", {"green": 0.5, "yellow": 0.4, "orange": 0.3})
+
+    for _ in range(4):
+        await _left(slo, 0.2)
+        await _cycle(agent)
+
+    assert await _lifts() == []
+
+
+async def test_one_reallocation_an_episode_to_a_service_that_isnt_red(memory_telemetry_store, monkeypatch):
+    llm = _says(_answer())
+    llm.analyze = AsyncMock(return_value=LLMResponse(
+        content=json.dumps({
+            "service_assessments": [_answer()],
+            "reallocation_recommendations": [{"from_service": OTHER, "to_service": SERVICE, "reasoning": "slack"}],
+            "overall_summary": "summary",
+        }), model="m", usage={"input_tokens": 1, "output_tokens": 1},
+    ))
+    _using(monkeypatch, llm)
+    await _slo_on(SERVICE, 0.4)
+    await _slo_on(OTHER, 0.9)
+    agent = _agent()
+
+    for _ in range(4):
+        await _cycle(agent)
+
+    rows = await storage.query_audit_entries(AuditQuery(action_types=("recommend_budget_reallocation",)), limit=20)
+    assert len(rows.entries) == 1

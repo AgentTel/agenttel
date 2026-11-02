@@ -148,20 +148,22 @@ async def load_service_budgets() -> dict[str, ServiceBudget]:
 
 
 def _held(freezes: Iterable[DeployFreeze], removed: Iterable[RemovedSlo]) -> set[str]:
-    """The services among ``freezes`` with an SLO removed while the freeze held."""
+    """The services among ``freezes`` a budget doesn't lift: one someone else started, for reasons of
+    their own, or with an SLO removed while the freeze held."""
     removals: dict[str, datetime] = {}
     for slo in removed:
         at = to_utc(slo.removed_at)
         removals[slo.service_name] = max(at, removals.get(slo.service_name, at))
     return {
         f.service_name for f in freezes
-        if f.service_name in removals and removals[f.service_name] >= to_utc(f.started_at)
+        if f.started_by != "error-budget-agent"
+        or (f.service_name in removals and removals[f.service_name] >= to_utc(f.started_at))
     }
 
 
 async def held_freezes() -> set[str]:
-    """Services whose active freeze the agent won't lift: an SLO of theirs was removed while it
-    held, so only a person lifts it. A freeze started after the removal isn't held."""
+    """Services whose active freeze the agent won't lift, so only a person does: someone else started
+    it, or an SLO of theirs was removed while it held. Its own, started after the removal, isn't held."""
     freezes = await storage.list_active_deploy_freezes()
     return _held(freezes, await storage.list_removed_slos()) if freezes else set()
 

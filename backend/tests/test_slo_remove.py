@@ -970,7 +970,7 @@ async def test_a_held_freeze_with_other_slos_says_so_on_its_row(client, all_agen
     await _slo(service, "GET /cart", budget=0.95)
     await _slo(plain, budget=0.02)
     await storage.start_deploy_freeze(service, reason="r", started_by="error-budget-agent")
-    await storage.start_deploy_freeze(plain, reason="r", started_by="ops")
+    await storage.start_deploy_freeze(plain, reason="r", started_by="error-budget-agent")
     await _remove(client, low)
 
     insights = (await client.get("/api/agents/error-budget-agent/insights")).json()["data"]
@@ -987,7 +987,7 @@ async def test_a_freeze_started_after_the_removal_isnt_held(client):
     low = await _slo(service, budget=0.02)
     await _slo(service, "GET /cart", budget=0.95)
     await _remove(client, low)
-    await storage.start_deploy_freeze(service, reason="later", started_by="ops")
+    await storage.start_deploy_freeze(service, reason="later", started_by="error-budget-agent")
 
     _, actions = await _loop(_budget_agent())
 
@@ -997,7 +997,7 @@ async def test_a_freeze_started_after_the_removal_isnt_held(client):
 async def test_a_removal_on_another_service_holds_nothing_here(client):
     service, elsewhere = _name(), _name()
     await _slo(service, budget=0.9)
-    await storage.start_deploy_freeze(service, reason="r", started_by="ops")
+    await storage.start_deploy_freeze(service, reason="r", started_by="error-budget-agent")
     await _remove(client, await _slo(elsewhere))
 
     _, actions = await _loop(_budget_agent())
