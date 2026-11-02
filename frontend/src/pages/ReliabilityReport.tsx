@@ -533,7 +533,7 @@ function sloColumns(days: string[], to: string) {
           ) : (
             <StatusPill status={row.original.status_now} />
           )}
-          {rowNeedsOperation(row.original) ? (
+          {row.original.status_now && rowNeedsOperation(row.original) ? (
             <span className="block text-[11px] text-text-3">{NEEDS_OPERATION}</span>
           ) : row.original.quiet_since && (
             <span className="block text-[11px] text-text-3">no requests since {when(row.original.quiet_since)}</span>

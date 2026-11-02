@@ -81,7 +81,8 @@ function approvalRows(approvals: ApprovalInfo[], agentName: (id: string) => stri
             : a.closed_reason
               ? `Closed: ${a.closed_reason}`
               : 'Expired: nobody decided in time',
-      by: a.resolved_by,
+      // "agent": it closed by itself, as its figures no longer held
+      by: a.resolved_by === 'agent' ? `the ${agentName(a.agent_id)}` : a.resolved_by,
     }))
 }
 

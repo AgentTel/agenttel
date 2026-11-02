@@ -94,6 +94,15 @@ function typeName(p: SloProposalInfo) {
   return isAvailability(p) ? 'Availability' : 'Latency'
 }
 
+/** The API's own figure, as its reason says it, and what it's over: "20% over the last 14 days". */
+function budgetLeftText(p: SloProposalInfo, left: number) {
+  // Already whole: the round only takes off the float's tail (0.29 * 100)
+  const pct = `${Math.round(left * 100)}%`
+  return isAvailability(p)
+    ? `${pct} at the measured ${formatPercent(p.observed_baseline)}`
+    : `${pct} over ${heldPhrase(p.observed_share_from, p.observed_share_days ?? 14)}`
+}
+
 /** The proposal's age and freshness: "proposed 4 days ago · re-checked 2 hours ago". */
 function freshness(item: ProposalItem): string {
   const first = item.proposals.reduce((a, b) => (a.created_at < b.created_at ? a : b))
@@ -114,6 +123,9 @@ function evidence(item: ProposalItem) {
   }
   const baseline = baselineText(item.proposals)
   if (baseline) rows.push({ term: 'Baseline', detail: baseline })
+  for (const p of item.proposals) {
+    if (p.observed_budget_left != null) rows.push({ term: `${typeName(p)} budget left`, detail: budgetLeftText(p, p.observed_budget_left) })
+  }
   for (const p of item.proposals) {
     if (p.met_pct != null) {
       rows.push({ term: `${typeName(p)} backtest`, detail: `Within target in ${Math.floor(p.met_pct)}% of past hours` })

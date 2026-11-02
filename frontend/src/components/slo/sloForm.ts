@@ -106,8 +106,7 @@ export function heldPhrase(from: string | null | undefined, windowDays: number, 
 }
 
 /**
- * What a preview's figures are over: on a young operation its own hours, since `covered_from`
- * is the store's start there, else what's held of the window.
+ * What a preview's figures are over: its hours while warming up, else what's held of the window.
  */
 export function previewSpan(preview: Pick<SloPreview, 'covered_from' | 'warming_up_until'>, windowDays: number, now: Date = new Date()): string {
   const hours = warmupHours(preview.warming_up_until, now)

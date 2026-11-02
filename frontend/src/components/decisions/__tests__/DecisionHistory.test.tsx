@@ -79,6 +79,13 @@ describe('Decision history: what a removed SLO closed', () => {
     expect(screen.queryByRole('button')).not.toBeInTheDocument()
   })
 
+  it('says the agent closed it, not a person called "agent"', async () => {
+    history([], [approval({ status: 'expired', closed_reason: 'budget recovered', resolved_by: 'agent' })])
+    const closed = await screen.findByText('Closed: budget recovered')
+    expect(closed.parentElement).toHaveTextContent(/by the .+ · /)
+    expect(closed.parentElement).not.toHaveTextContent('by agent')
+  })
+
   it('still reads as timed out on an approval expired with no reason', async () => {
     history([], [approval({ status: 'expired' })])
     expect(await screen.findByText('Expired: nobody decided in time')).toBeInTheDocument()

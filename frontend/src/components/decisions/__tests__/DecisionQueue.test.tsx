@@ -187,6 +187,25 @@ describe('DecisionQueue: what it shows', () => {
     expect(screen.getByText(/3 proposals on 2 operations/)).toBeInTheDocument()
   })
 
+  it('shows the budget left as the API rounds it, one per proposal, and nothing without the field', async () => {
+    const [availability, latency, other] = PROPOSALS
+    setup({
+      proposals: [
+        { ...availability!, observed_budget_left: 0.29 },
+        { ...latency!, observed_share: 0.9971, observed_share_from: '2026-10-01T00:00:00Z', observed_share_days: 14, observed_budget_left: 0 },
+        { ...other!, observed_budget_left: null },
+      ],
+    })
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    await user().click(within(pay).getByRole('button', { name: 'Evidence' }))
+    expect(pay).toHaveTextContent(/Availability budget left\s*29% at the measured/)
+    expect(pay).toHaveTextContent(/Latency budget left\s*0% over the last/)
+    const qa = await screen.findByRole('article', { name: QA })
+    await user().click(within(qa).getByRole('button', { name: 'Evidence' }))
+    expect(qa).not.toHaveTextContent(/(Availability|Latency) budget left/)
+  })
+
   it('keeps the evidence one click away', async () => {
     setup()
     renderQueue()
@@ -441,6 +460,13 @@ describe('DecisionQueue: deciding', () => {
     await undoPasses()
     expect(await screen.findByText("Couldn't approve the request")).toBeInTheDocument()
     expect(await screen.findByRole('article', { name: 'Freeze deploys to checkout' })).toBeInTheDocument()
+  })
+
+  it.each(['budget recovered', 'SLO changed'])('has no card for a freeze request closed as "%s"', async reason => {
+    setup({ proposals: [], approvals: [{ ...APPROVAL, status: 'expired', closed_reason: reason } as ApprovalInfo] })
+    renderQueue()
+    expect(await screen.findByText(/Nothing|No decisions|waiting/i)).toBeInTheDocument()
+    expect(screen.queryByRole('article', { name: 'Freeze deploys to checkout' })).not.toBeInTheDocument()
   })
 
   it('takes a request closed meanwhile out of the queue when a late approve gets the 409', async () => {

@@ -965,7 +965,7 @@ export interface SloInfo {
   budget_computed_at?: string | null
   /** False until a budget is measured, or while the SLO window has no requests ("No data"). */
   budget_has_data?: boolean
-  /** Set when the telemetry store's history starts inside the SLO window: the budget covers this time to now. */
+  /** Set when the store's history, or the SLO's own first request, starts inside its window: the budget covers this time to now. */
   budget_covered_from?: string | null
   /** True while the SLO has under 24 hours of history: shown, but no zones, budget warnings or freezes. Burn alerts can still fire. */
   budget_warming_up?: boolean
@@ -1140,7 +1140,7 @@ export interface SloPreview {
   status: SloStatusCode | null
   status_reason: SloStatusReason | null
   warming_up: boolean
-  /** On a young operation `covered_from` is still the store's start: this says how young. */
+  /** While warming up: `covered_from` can't say the hours, and this does. */
   warming_up_until?: string | null
   low_traffic: boolean
   sli: number | null
@@ -1229,6 +1229,8 @@ export interface SloProposalInfo {
   observed_share?: number | null
   observed_share_from?: string | null
   observed_share_days?: number | null
+  /** The budget left on what was observed (availability: its baseline), a fraction rounded down to a whole percent: 0.2 is the 20% its reason says. Null without a share. */
+  observed_budget_left?: number | null
   headroom_pct: number
   created_at: string
   updated_at?: string | null
@@ -1461,7 +1463,8 @@ export interface TargetRecommendation {
   operation: string
   slo_type: string
   old_target?: number
-  new_target?: number
+  /** Null past the threshold cap. */
+  new_target?: number | null
   current_target?: number
   direction: 'tighten' | 'loosen'
   change_pct: number
@@ -1567,7 +1570,7 @@ export interface BudgetHealth {
   budget_minutes_remaining: number
   /** False: nothing measured yet, or nothing served in the SLO window ("No data"). */
   has_data?: boolean
-  /** Set when the telemetry store's history starts inside the SLO window: the budget covers this time to now. */
+  /** Set when the store's history, or the SLO's own first request, starts inside its window: the budget covers this time to now. */
   covered_from?: string | null
   /** True while the SLO has under 24 hours of history: shown, but no zones, budget warnings or freezes. Burn alerts can still fire. */
   warming_up?: boolean
@@ -2195,6 +2198,8 @@ export interface ReportSlo {
   status_since: string | null
   status_reason: SloStatusReason | null
   burn_rate_now: number | null
+  /** A latency SLO saved on a whole service: not measured, however much traffic it sees. */
+  unmeasurable_reason?: 'needs_operation' | null
   /** Latency only: the saved budget's last-hour p99. */
   p99_ms_now: number | null
   warming_up_until: string | null

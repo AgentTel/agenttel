@@ -11,7 +11,8 @@ import { TopBar } from '../TopBar'
 
 const llm = vi.hoisted(() => ({ mode: null as 'rules' | 'paused' | null }))
 vi.mock('../../../contexts/LLMStatusContext', () => ({ useLLMStatus: () => llm }))
-vi.mock('../../../hooks/useWebSocket', () => ({ useWebSocket: () => ({ connected: false, lastEvent: null }) }))
+const ws = vi.hoisted(() => ({ lastEvent: null as { type: string } | null }))
+vi.mock('../../../hooks/useWebSocket', () => ({ useWebSocket: () => ({ connected: false, lastEvent: ws.lastEvent }) }))
 vi.mock('../../../api/client', () => ({
   api: { getNotificationInbox: async () => [], markNotificationRead: vi.fn(), markAllNotificationsRead: vi.fn() },
 }))
@@ -20,9 +21,9 @@ function Where() {
   return <output data-testid="where">{useLocation().pathname}</output>
 }
 
-function renderAt(url: string) {
-  render(
-    <QueryClientProvider client={new QueryClient()}>
+function tree(url: string, client: QueryClient) {
+  return (
+    <QueryClientProvider client={client}>
       <ThemeProvider>
         <MemoryRouter initialEntries={[url]}>
           <SidebarProvider>
@@ -35,13 +36,27 @@ function renderAt(url: string) {
           </SidebarProvider>
         </MemoryRouter>
       </ThemeProvider>
-    </QueryClientProvider>,
+    </QueryClientProvider>
   )
+}
+
+function renderAt(url: string) {
+  render(tree(url, new QueryClient()))
 }
 
 describe('TopBar', () => {
   beforeEach(() => {
     llm.mode = null
+    ws.lastEvent = null
+  })
+
+  it.each(['approval_resolved', 'approval_requested'])('asks for the approvals again on %s, so a closed request leaves an open queue', type => {
+    const client = new QueryClient()
+    const invalidate = vi.spyOn(client, 'invalidateQueries')
+    const view = render(tree('/decisions', client))
+    ws.lastEvent = { type }
+    view.rerender(tree('/decisions', client))
+    expect(invalidate).toHaveBeenCalledWith({ queryKey: ['approvals'] })
   })
 
   it('shows the time control on a page the range drives', () => {

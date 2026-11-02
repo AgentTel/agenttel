@@ -136,6 +136,19 @@ describe('Reliability report', () => {
     expect(within(row).queryByText(/no requests/i)).not.toBeInTheDocument();
   });
 
+  it('shows a removed service-wide SLO with dashes, not as needing an operation now', async () => {
+    getReport.mockResolvedValue(report({ slos: [reportSlo({
+      operation: null, result: 'no_data', unmeasurable_reason: 'needs_operation', note: { code: 'needs_operation', at: null },
+      status_now: null, status_reason: null, budget_left_now: null, removed_at: '2026-10-25T09:17:00Z',
+    })] }));
+    render(<ReliabilityReport />);
+    const table = await screen.findByRole('table', { name: 'SLO results' });
+    const cells = within(within(table).getAllByRole('row')[1]!).getAllByRole('cell');
+    expect(cells[3]).toHaveTextContent(/^—$/);
+    expect(cells[4]).toHaveTextContent(/^—$/);
+    expect(cells[1]).toHaveTextContent('needs an operation');
+  });
+
   it('lists the services with the status words from the API', async () => {
     render(<ReliabilityReport />);
     const table = await screen.findByRole('table', { name: 'Services' });
