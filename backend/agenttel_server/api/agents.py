@@ -753,7 +753,7 @@ async def get_agent_logs(
     if level != "all":
         entries = [e for e in entries if e.level == level]
 
-    total_buffered = len(agent._log_buffer)
+    total_buffered = agent.log_count()
     return {
         "data": {
             "entries": [e.model_dump() for e in entries],
