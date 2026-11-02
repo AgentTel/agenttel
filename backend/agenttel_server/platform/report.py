@@ -14,7 +14,9 @@
                                                (budget_used_in_range)
         R5 summaries_over(services, strict) ▶ services[] and covered_from
     At most REPORTS_AT_ONCE build at a time, as a long Report's reads are a real share of a small
-    process's memory, and clients repeating them shouldn't stop the API. The rest wait their turn.
+    process's memory, and clients repeating them shouldn't stop the API. The rest wait their turn, up
+    to REPORT_SLOT_WAIT, and then read as the store being unavailable: with a hung store each turn
+    takes as long as a read's timeout, and waits would stack on it.
     A past range keeps an SLO that existed in it. One removed inside the range reads corrections,
     edits and R1 to R4 again for each hour holding a removal, at most REMOVAL_READS_AT_ONCE at a
     time, up to the last whole hour before the removal: R4 always reads whole hours, so every read
@@ -82,6 +84,7 @@ from agenttel_server.platform.slo.reads import (
 from agenttel_server.platform.slo.status import slo_status
 from agenttel_server.platform.slo.windows import allowed_bad, bad_ratio
 from agenttel_server.platform.storage import storage
+from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError
 from agenttel_server.platform.telemetry_store.series import floor_to, to_utc
 from agenttel_server.platform.time_range import TimeRange
 
@@ -96,6 +99,7 @@ EDIT_PAGE = 1000
 # How many rounds of store reads a Report runs at once, when SLOs removed in its range add rounds.
 REMOVAL_READS_AT_ONCE = 4
 REPORTS_AT_ONCE = 2
+REPORT_SLOT_WAIT = timedelta(seconds=45)
 _report_slots: WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore] = WeakKeyDictionary()
 
 
@@ -114,8 +118,17 @@ async def build_report(time_range: TimeRange, *, now: datetime | None = None) ->
     can't answer one of its reads; a tenant with no services and no SLOs reads nothing
     from the store.
     """
-    async with _report_slot():
+    slot = _report_slot()
+    try:
+        await asyncio.wait_for(slot.acquire(), timeout=REPORT_SLOT_WAIT.total_seconds())
+    except asyncio.TimeoutError:
+        raise TelemetryStoreUnavailableError(
+            f"No turn to build a Report within {REPORT_SLOT_WAIT.total_seconds():.0f} s",
+        ) from None
+    try:
         return await _build_report(time_range, now=now)
+    finally:
+        slot.release()
 
 
 async def _build_report(time_range: TimeRange, *, now: datetime | None) -> Report:
