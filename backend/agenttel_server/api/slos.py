@@ -1134,7 +1134,7 @@ async def patch_slo_target(
 
     # Recalculate budget against the new target
     await _measure_and_save(slo)
-    await close_freeze_requests([slo.service_name], FREEZE_CLOSED_SLO_CHANGED)
+    await close_freeze_requests([slo.service_name], FREEZE_CLOSED_SLO_CHANGED, person=user.username)
 
     # Audit (a window change too: the Report's window_changed note reads it)
     edit: dict[str, object] = {

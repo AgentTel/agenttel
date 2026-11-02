@@ -359,10 +359,11 @@ async def test_a_freeze_request_closes_when_the_zone_stops_being_red(memory_tele
     request = await _freeze_request()
     other = await _freeze_request("still-red")
 
-    await agent.decide({
+    for action in await agent.decide({
         "service_assessments": [],
         "service_zones": {SERVICE: {"zone": "yellow", "budget_remaining": 0.4}, "still-red": {"zone": "red", "budget_remaining": 0.05}},
-    })
+    }):
+        await agent.act(action)
 
     closed = await storage.get_approval(request)
     assert (closed.status.value, closed.closed_reason) == ("expired", "budget recovered")
