@@ -139,6 +139,12 @@ def test_a_rate_only_being_supposed_reads_an_even_window():
     assert even_window(0.5, 30).hours_left(1.0, 1.0) is None
 
 
+def test_an_even_window_has_room_for_any_burn():
+    # All of it failing at a 99.9% objective is a burn of 1000. At an allowed share of 1%, 500 read 3.62 h.
+    assert even_window(0.5, 30).hours_left(500.0, 1.0) == pytest.approx(0.5 * 720 / 499.5)
+    assert even_window(0.5, 30).hours_left(5000.0, 1.0) == pytest.approx(0.5 * 720 / 4999.5)
+
+
 @pytest.mark.parametrize(("errors", "status"), [(5, "healthy"), (10, "healthy"), (50, "at_risk"), (200, "breached")])
 def test_status_from_the_burn_rate(errors, status):
     assert slice_status(Counts(10_000, errors), TARGET) == status

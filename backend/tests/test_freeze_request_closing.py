@@ -264,3 +264,52 @@ async def test_the_deploy_check_doesnt_say_deploy_freely_while_its_forecast_is_c
     answer = await agent._handle_can_deploy(AgentMessage(from_agent="t", to_agent=agent.id, query="can_deploy", params={"service": SERVICE}))
 
     assert (answer["reason"], answer["can_deploy"], answer["zone"]) == (reason, True, "green")
+
+
+async def test_under_record_only_a_hovering_budget_says_it_would_have_frozen_once(memory_telemetry_store, monkeypatch):
+    """What acting would do: 1 request. It wrote 4, so the record read as four times what would happen."""
+    monkeypatch.setattr(agent_module, "get_provider_for_scope", _no_llm)
+    slo = await _slo()
+    agent = _agent("record-only")
+
+    for left in [0.095, 0.095, 0.105] * 4:
+        await _left(slo, left)
+        await _cycle(agent)
+
+    rows = (await storage.query_audit_entries(AuditQuery(action_types=("enforce_deployment_freeze",)), limit=20)).entries
+    assert [row.status for row in rows] == ["skipped"]
+
+
+async def test_under_record_only_a_real_recovery_starts_a_new_episode(memory_telemetry_store, monkeypatch):
+    monkeypatch.setattr(agent_module, "get_provider_for_scope", _no_llm)
+    slo = await _slo()
+    agent = _agent("record-only")
+
+    for left in [0.05, 0.05, 0.5, 0.05, 0.05]:
+        await _left(slo, left)
+        await _cycle(agent)
+
+    rows = (await storage.query_audit_entries(AuditQuery(action_types=("enforce_deployment_freeze",)), limit=20)).entries
+    assert len(rows) == 2
+
+
+async def test_an_ask_that_closes_still_counts_as_asked_in_the_audit_summary(client, memory_telemetry_store, monkeypatch):
+    """It read as if the agent had never asked, while GET /api/audit showed both rows."""
+    monkeypatch.setattr(agent_module, "get_provider_for_scope", _no_llm)
+    slo = await _slo()
+    await _left(slo, 0.05)
+    agent = _agent()
+    await _cycle(agent)
+    await _cycle(agent)
+
+    async def asked() -> dict:
+        groups = (await client.get("/api/audit/summary")).json()["data"]
+        [group] = [g for g in groups if "enforce_deployment_freeze" in g["action_types"]]
+        return group["approvals"]
+
+    assert await asked() == {"asked": 1, "approved": 0, "rejected": 0, "waiting_now": 1, "closed": 0}
+
+    await _left(slo, 0.5)
+    await _cycle(agent)
+
+    assert await asked() == {"asked": 1, "approved": 0, "rejected": 0, "waiting_now": 0, "closed": 1}

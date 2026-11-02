@@ -37,7 +37,7 @@ from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.report import build_report
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.telemetry_store.series import ceil_to, floor_to
-from agenttel_server.platform.time_range import parse_time_range
+from agenttel_server.platform.time_range import TimeRange, parse_time_range
 from tests.sli_traffic import OPERATION, write_traffic
 
 MINUTE, HOUR, DAY = timedelta(minutes=1), timedelta(hours=1), timedelta(days=1)
@@ -910,6 +910,38 @@ async def test_only_so_many_reports_build_at_once_and_the_rest_wait(monkeypatch)
 
     assert await asyncio.gather(*waiting) == ["built"] * len(waiting)
     assert most == report_module.REPORTS_AT_ONCE
+
+
+async def test_a_hung_store_answers_503_rather_than_stacking_reports(client: AsyncClient, memory_telemetry_store, monkeypatch):
+    from agenttel_server.platform import report as report_module
+
+    service = await _service()
+    await _seed_slos(memory_telemetry_store, service, 1)
+    hung = asyncio.Event()
+
+    async def hangs(*_a, **_k):
+        await hung.wait()
+
+    monkeypatch.setattr(memory_telemetry_store, "sli_window", hangs)
+    monkeypatch.setattr(report_module, "REPORT_SLOT_WAIT", timedelta(milliseconds=50))
+    end = datetime.now(timezone.utc)
+    holding = [
+        asyncio.create_task(report_module.build_report(TimeRange(end - timedelta(days=1), end)))
+        for _ in range(report_module.REPORTS_AT_ONCE)
+    ]
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+    started = asyncio.get_running_loop().time()
+    resp = await client.get("/api/report", params={"from": (end - timedelta(days=1)).isoformat(), "to": end.isoformat()})
+
+    assert resp.status_code == 503
+    assert resp.json()["detail"] == "Telemetry store unavailable"
+    assert asyncio.get_running_loop().time() - started < 5
+
+    for task in holding:
+        task.cancel()
+    await asyncio.gather(*holding, return_exceptions=True)
 
 
 async def test_a_report_that_fails_gives_its_turn_back(monkeypatch):

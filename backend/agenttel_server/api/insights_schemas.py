@@ -66,7 +66,7 @@ class BurnAlertEntry(_Base):
     burn_rate: float | None = None  # the last hour's; None without requests in it
     budget_remaining: float = 0.0
     alert_window: dict = {}
-    projected_exhaustion_hours: float = 0.0
+    projected_exhaustion_hours: float | None = None  # None: no run-out. 0 reads as spent
     fired_at: str = ""
 
 
@@ -151,7 +151,7 @@ class ActiveFreezeEntry(_Base):
     reason: str = ""
     started_at: str | None = None
     started_by: str = ""
-    lifts_by_itself: bool = True  # False: an SLO of the service was removed, or none are left
+    lifts_by_itself: bool = True  # False: a person started it, an SLO of the service was removed, or none are left
     has_budget: bool = True  # False: no row in service_budgets, so nothing there to lift it from
 
 

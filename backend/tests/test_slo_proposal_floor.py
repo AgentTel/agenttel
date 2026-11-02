@@ -497,7 +497,7 @@ def test_recheck_update_serves_the_share_it_read():
     assert none["risk"] == ProposalRisk.TIGHT.value  # no share: can't call it roomy
 
 
-async def test_a_store_that_cant_answer_leaves_a_proposal_without_a_share(heuristic_slo_agent, memory_telemetry_store, monkeypatch):
+async def test_a_store_that_cant_answer_holds_a_latency_proposal(heuristic_slo_agent, memory_telemetry_store, monkeypatch):
     from agenttel_server.agents.slo import agent as agent_module
 
     async def down(*args: object, **kwargs: object) -> dict:
@@ -509,9 +509,7 @@ async def test_a_store_that_cant_answer_leaves_a_proposal_without_a_share(heuris
 
     await heuristic_slo_agent.run_cycle()
 
-    proposal = await _latency_proposal()
-    assert proposal.observed_share is None and proposal.observed_share_days is None
-    assert proposal.risk != ProposalRisk.ROOMY
+    assert [p for p in await storage.list_slo_proposals("pending") if p.slo_type == SloType.LATENCY] == []
 
 
 async def test_baseline_windows_are_14_days_with_histograms(memory_telemetry_store):

@@ -33,7 +33,8 @@ from bisect import bisect_left
 from collections.abc import AsyncIterator, Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
-from itertools import accumulate
+from itertools import accumulate, dropwhile
+from statistics import mean, median
 
 from agenttel_server.models.slo import CorrectionWindow, SloDefinition
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSeries
@@ -293,8 +294,11 @@ async def hourly_counts(
 ) -> dict[str, list[Counts]]:
     """Each SLO's own window by the hour, oldest first, with the budget's counts: ``sli_counts``,
     correction windows removed. No percentile is read, and what a latency SLO needs a histogram for
-    is read a key at a time. Every hour is there, so an hour without requests holds nothing."""
+    is read a key at a time. Every hour is there, so an hour without requests holds nothing. Hours
+    retention has deleted aren't: the window rolls at what's held, and they'd read as quiet ones that
+    leave nothing behind. A store that only began recently deleted nothing, so its empty hours stay."""
     hour = timedelta(hours=1)
+    horizon = await telemetry_store.sli_retention_horizon()
     by_window: dict[int, list[SloDefinition]] = {}
     for slo in slos:
         if slo_window(slo) is not None:
@@ -302,6 +306,11 @@ async def hourly_counts(
     result: dict[str, list[Counts]] = {}
     for window_days, group in by_window.items():
         start = floor_to(now - timedelta(days=window_days), hour)
+        if horizon is not None:
+            start = max(start, ceil_to(horizon, hour))
+        if start >= now:
+            result.update({slo.id: [] for slo in group})
+            continue
         excluded = await _parts_by_slo(tenant_id, group, start, now)
         async for slo, found in _each_series(tenant_id, group, start, now, hour):
             parts = excluded.get(slo.id, [])
@@ -310,8 +319,21 @@ async def hourly_counts(
     return result
 
 
-# The requests an hour a rate being supposed arrives at: the longest alert row's span.
-SUPPOSED_VOLUME_HOURS = 72
+# The span the key's own volume is read over: the longest alert row's, in whole days.
+RECENT_VOLUME_HOURS = 72
+
+
+def recent_volume(hours: Sequence[Counts]) -> float:
+    """The requests an hour a key usually gets, from its window by the hour: a usual busy hour of the
+    last 3 days, as often as it's busy since its first request. The whole window says how often, so a
+    job that runs an hour a day doesn't read as that hour all day, and hours a correction took out
+    don't read as idle. The median, so a surge that ended doesn't carry on for 3 days."""
+    recent = [c.total for c in hours[-RECENT_VOLUME_HOURS:] if c.total > 0]
+    if not recent:
+        return 0.0
+    since_first = [c.total for c in dropwhile(lambda c: c.total <= 0, hours)]
+    busy = sum(1 for total in since_first if total > 0) / len(since_first)
+    return min(mean(recent), median(recent)) * busy
 
 
 async def supposing(tenant_id: str, slo: SloDefinition, now: datetime) -> Callable[[float], float | None]:
@@ -320,8 +342,7 @@ async def supposing(tenant_id: str, slo: SloDefinition, now: datetime) -> Callab
     walk = WindowWalk(
         Counts(sum(c.total for c in leaving), sum(c.bad for c in leaving)), leaving, slo.objective,
     )
-    recent = [c.total for c in leaving[-SUPPOSED_VOLUME_HOURS:] if c.total > 0]
-    volume = sum(recent) / len(recent) if recent else 0.0
+    volume = recent_volume(leaving)
     return lambda burn: walk.hours_left(burn, volume)
 
 
