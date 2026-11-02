@@ -1301,7 +1301,7 @@ export interface ApprovalInfo {
   /** After approval: whether the action ran. */
   execution_status?: 'executed' | 'failed' | null
   execution_result?: string | null
-  /** Why it closed without anyone deciding on it (status expired): "SLO removed". */
+  /** Why it closed without anyone deciding on it (status expired): "SLO removed", "budget recovered", "SLO changed". */
   closed_reason?: string | null
   incident_id?: string
   related_incident_id?: string

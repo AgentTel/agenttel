@@ -166,7 +166,7 @@ function RowActions({ proposals }: { proposals: SloProposalInfo[] }) {
   const [busy, setBusy] = useState(false)
   const first = proposals[0]!
 
-  // Closed because its SLO was removed: the API won't bring it back.
+  // Closed without a decision: the API won't bring it back.
   if (first.status === 'expired') return null
 
   if (first.status === 'approved') {

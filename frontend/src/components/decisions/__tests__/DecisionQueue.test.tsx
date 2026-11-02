@@ -443,6 +443,21 @@ describe('DecisionQueue: deciding', () => {
     expect(await screen.findByRole('article', { name: 'Freeze deploys to checkout' })).toBeInTheDocument()
   })
 
+  it('takes a request closed meanwhile out of the queue when a late approve gets the 409', async () => {
+    const calls = setup({ proposals: [], approvals: [APPROVAL] })
+    // Its budget recovered, or its SLO changed, while the card was open
+    calls.resolve.mockImplementation(async () => {
+      calls.listApprovals.mockResolvedValue([])
+      throw new Error('Already expired')
+    })
+    renderQueue()
+    await user().click(within(await screen.findByRole('article', { name: 'Freeze deploys to checkout' })).getByRole('button', { name: 'Approve' }))
+    await undoPasses()
+    expect(await screen.findByText("Couldn't approve the request")).toBeInTheDocument()
+    expect(screen.getByText('Already expired')).toBeInTheDocument()
+    await waitFor(() => expect(screen.queryByRole('article', { name: 'Freeze deploys to checkout' })).not.toBeInTheDocument())
+  })
+
   it('says what was created when only some of a card went through', async () => {
     const calls = setup()
     calls.accept.mockImplementation(async id => {
