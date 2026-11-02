@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # Span kinds that are never a request into the service: work inside it (INTERNAL)
 # and calls out of it (CLIENT, PRODUCER). SERVER, CONSUMER and an unknown kind
@@ -103,6 +103,12 @@ class Service(BaseModel):
     # it last changed (platform/service_summary.py). Never written by an API read.
     status: str | None = None
     status_since: datetime | None = None
+
+    @field_validator("tier")
+    @classmethod
+    def _platform_tier(cls, tier: str) -> str:
+        """A row saved before internal and experimental read as background reads the same."""
+        return service_tier(tier)
 
 
 # A service's status: the worst of its SLOs' (platform/slo/status.py), or no_slo.
