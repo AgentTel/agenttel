@@ -9,6 +9,7 @@ from ulid import ULID
 from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.slo import SloDefinition, SloType, slo_subject
 from agenttel_server.platform.actions import register_action_handler
+from agenttel_server.platform.approval import FREEZE_CLOSED_SLO_CHANGED, close_freeze_requests
 from agenttel_server.platform.slo.definition import (
     SloDefinitionError,
     check_definition,
@@ -80,6 +81,7 @@ async def adjust_slo_target(params: dict, context: ToolCallContext, service: str
         return {"success": False, "message": "Couldn't change the SLO's target"}
     if updated is None:
         return {"success": False, "message": f"SLO {slo_id} not found"}
+    await close_freeze_requests([updated.service_name], FREEZE_CLOSED_SLO_CHANGED)
     return {
         "success": True,
         "message": f"Adjusted SLO to {updated.statement}",

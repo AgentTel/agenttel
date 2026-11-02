@@ -14,7 +14,7 @@ the agent registry, so the platform runs approvals without knowing any agent.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable
 from datetime import datetime, timezone
 
 from ulid import ULID
@@ -209,3 +209,27 @@ class ApprovalWorkflow:
 
 # Singleton
 approval_workflow = ApprovalWorkflow()
+
+
+# Why a pending freeze request closed: its figures no longer hold.
+FREEZE_CLOSED_BUDGET_RECOVERED = "budget recovered"
+FREEZE_CLOSED_SLO_CHANGED = "SLO changed"
+
+
+async def close_freeze_requests(services: Iterable[str], reason: str) -> None:
+    """Close what's waiting on a person about these services, and tell open approval screens. A
+    late approve gets the same refusal as any other closed request."""
+    closed = await storage.expire_freeze_requests(list(services), reason, datetime.now(timezone.utc))
+    for approval in closed:
+        try:
+            await event_bus.publish(
+                "approval_resolved",
+                {
+                    "approval_id": approval.id, "status": approval.status.value, "decided_by": None,
+                    "action_type": approval.action_type, "execution_status": None,
+                    "closed_reason": approval.closed_reason,
+                },
+                agent_id=approval.agent_id,
+            )
+        except Exception:
+            logger.warning("Failed to announce approval %s closed", approval.id, exc_info=True)

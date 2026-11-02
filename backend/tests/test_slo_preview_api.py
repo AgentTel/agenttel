@@ -58,7 +58,7 @@ async def test_a_preview_measures_an_unsaved_slo_and_saves_nothing(client, memor
     assert data["burn_rate"] == 0.5
     assert data["exhaustion_hours"] is None  # at burn 0.5 it never runs out
     assert data["has_data"] is True
-    assert data["covered_from"] is None
+    assert data["covered_from"] is not None  # its traffic began 5 days ago, inside the window
     assert data["firing_rows"] == []
     assert (data["objective"], data["threshold_ms"]) == (0.99, 300.0)
     assert (data["statement"], data["statement_short"]) == ("99% of requests under 300 ms", "99% under 300 ms")

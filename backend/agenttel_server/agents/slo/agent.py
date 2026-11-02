@@ -111,7 +111,7 @@ from agenttel_server.platform.slo.proposals import (
     threshold_floor,
 )
 from agenttel_server.platform.slo.reads import BASELINE_DAYS, baseline_histories, baseline_windows
-from agenttel_server.platform.slo.windows import allowed_bad, burn_or_none
+from agenttel_server.platform.slo.windows import allowed_bad, burn_or_none, format_burn
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
     TelemetryStoreUnavailableError,
@@ -1041,8 +1041,8 @@ class SloAgent(BaseAgent):
 
             description = (
                 f"SLO {budget.get('slo_name', slo_id)} burning budget at "
-                f"{alert['long_burn_rate']:.1f}x over {alert['long_window_hours']:g}h "
-                f"and {alert['short_burn_rate']:.1f}x over {alert['short_window_minutes']:g}m "
+                f"{format_burn(alert['long_burn_rate'])} over {alert['long_window_hours']:g}h "
+                f"and {format_burn(alert['short_burn_rate'])} over {alert['short_window_minutes']:g}m "
                 f"(threshold {alert['threshold']}x). "
                 f"Budget remaining: "
                 f"{float(budget.get('budget_remaining', 0)) * 100:.1f}%."
@@ -1524,6 +1524,7 @@ class SloAgent(BaseAgent):
                             "burn_rate": b.burn_rate,
                             "budget_minutes_remaining": b.budget_minutes_remaining,
                             "has_data": b.has_data,
+                            "unmeasurable_reason": slo.unmeasurable_reason,
                             "statement": slo.statement,
                             "window_days": slo.window_days,
                             "exhaustion_hours": b.exhaustion_hours,

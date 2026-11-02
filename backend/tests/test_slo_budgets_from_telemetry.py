@@ -255,11 +255,21 @@ async def test_a_budget_over_a_shorter_history_says_where_it_starts(memory_telem
 
 async def test_a_budget_over_the_whole_window_has_no_start(memory_telemetry_store):
     slo = await _slo()
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, errors=1, at=_ago(days=29, hours=23, minutes=30))
     await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, errors=1)
 
     budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
 
     assert budget.has_data and budget.covered_from is None
+
+
+async def test_an_slo_younger_than_its_window_says_when_its_traffic_began(memory_telemetry_store):
+    slo = await _slo()
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, errors=1, at=_ago(days=3))
+
+    budget = (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget
+
+    assert _ago(days=3, minutes=2) < budget.covered_from < _ago(days=2, hours=23)
 
 
 async def test_a_latency_budget_says_when_its_history_is_cut_short(memory_telemetry_store):

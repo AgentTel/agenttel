@@ -46,6 +46,7 @@ from agenttel_server.models.slo import (
     SloType,
 )
 from agenttel_server.models.telemetry_store import OperationKey
+from agenttel_server.platform.approval import FREEZE_CLOSED_SLO_CHANGED, close_freeze_requests
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.charts import budget_history, chart_series, chart_step
 from agenttel_server.platform.slo.definition import (
@@ -1133,6 +1134,7 @@ async def patch_slo_target(
 
     # Recalculate budget against the new target
     await _measure_and_save(slo)
+    await close_freeze_requests([slo.service_name], FREEZE_CLOSED_SLO_CHANGED)
 
     # Audit (a window change too: the Report's window_changed note reads it)
     edit: dict[str, object] = {

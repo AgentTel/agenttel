@@ -774,7 +774,7 @@ async def test_a_seven_day_slo_on_seven_day_retention_is_not_cut_short(request):
     try:
         await _service(_ago(days=60))
         slo = await _slo(window_days=7)
-        await write_traffic(backend, SERVICE, OPERATION, requests=1000, at=_ago(days=3))
+        await write_traffic(backend, SERVICE, OPERATION, requests=1000, at=_ago(days=6, hours=23, minutes=30))
 
         assert (await _measure(slo)).budget.covered_from is None
         history = await budget_history(get_tenant_id(), slo, _now())

@@ -585,7 +585,8 @@ async def test_a_point_cut_short_is_computed_over_whats_held_and_says_so(memory_
     after = [p for p in past if p.at > held + timedelta(hours=7)]
     assert all(p.budget_remaining is None for p in before)
     assert after and all(p.budget_remaining is not None for p in after)
-    assert history.points[-1].partial is (raw_days != window)
+    # As of now, its first request is hours into the window: the figure says so whatever retention did.
+    assert history.points[-1].partial is True
     assert history.points[-1].budget_remaining is not None
 
 

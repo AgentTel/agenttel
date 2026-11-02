@@ -471,11 +471,20 @@ async def read_slos(
             by_window={w: _corrected(slo, buckets[w].get(key), parts, counted_end) for w in alert_windows},
             current_p99=b.latency_p99_ms if needs_latency([slo]) and (b := buckets[CURRENT].get(key)) else None,
             corrections_removed=sum(1 for c in own if max(c.start, counted_from) < min(c.end, now)),
-            covered_from=whole.start if whole and is_cut_short(whole.start, window_start) else None,
+            covered_from=_covered_from(whole, first_requests.get(key), window_start),
             window_starts={w: b.start for w in alert_windows if (b := buckets[w].get(key))},
             first_request=first_requests.get(key),
         )
     return readings
+
+
+def _covered_from(whole: SliBucket | None, first_request: datetime | None, window_start: datetime) -> datetime | None:
+    """When a window's figure really starts, if inside it: the later of what the store holds and,
+    when it was read, the key's own first request. An SLO younger than its window isn't its window."""
+    if whole is None:
+        return None
+    start = max(whole.start, first_request) if first_request is not None else whole.start
+    return start if is_cut_short(start, window_start) else None
 
 
 async def _first_requests(

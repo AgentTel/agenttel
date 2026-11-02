@@ -283,7 +283,7 @@ async def _slo_row(
     requests, bad = counts.total, counts.bad
     ratio = bad_ratio(counts)
     has_requests = ratio is not None
-    p99 = bucket.latency_p99_ms if is_latency and bucket and bucket.total > 0 else None
+    p99 = bucket.latency_p99_ms if is_latency and not slo.unmeasurable_reason and bucket and bucket.total > 0 else None
 
     # History start, as the status bar has it (service_summary._history_start), or later
     # when the SLO's own traffic began later, as its budget has it.
@@ -349,6 +349,7 @@ async def _slo_row(
         bad=round(bad, 3),
         sli=round(1.0 - ratio, 6) if ratio is not None else None,
         p99_ms=round(p99, 2) if p99 is not None else None,
+        unmeasurable_reason=slo.unmeasurable_reason,
         budget_used_in_range=budget_used,
         budget_left_now=saved.budget_remaining if saved is not None and has_budget else None,
         sli_now=saved.sli if saved is not None and has_budget else None,
@@ -400,6 +401,8 @@ def _note(
     start, end = time_range.start, time_range.end
     if first_seen is not None and first_seen >= end:
         return ReportNote(code="first_span_after_range", at=first_seen)
+    if slo.unmeasurable_reason:
+        return ReportNote(code="needs_operation", at=None)
     if not has_requests:
         # The last request before the range; unknown when the operation sent again after it.
         return ReportNote(code="no_requests_since", at=last_seen if last_seen is not None and last_seen < start else None)

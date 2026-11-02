@@ -132,15 +132,16 @@ async def test_only_the_points_whose_window_is_cut_short_are_marked(client, memo
     assert data["points"][-1]["budget_remaining"] == budget["budget_remaining"]
 
 
-async def test_a_history_inside_the_stores_coverage_has_no_covered_from(client, memory_telemetry_store):
+async def test_a_history_says_when_its_own_traffic_began(client, memory_telemetry_store):
     await _old_service()
     slo = await _slo()
     await _traffic_with_a_burst(memory_telemetry_store, 2)
     await _measure_and_save(slo)
 
     data = (await client.get(f"/api/slos/{slo.id}/budget-history")).json()["data"]
+    budget = (await client.get(f"/api/slos/{slo.id}/budget")).json()["data"]["budget"]
 
-    assert data["covered_from"] is None
+    assert data["covered_from"] is not None and _at({"at": data["covered_from"]}) == _at({"at": budget["covered_from"]})
 
 
 async def test_the_series_says_when_retention_removed_part_of_the_range(client, memory_telemetry_store):
