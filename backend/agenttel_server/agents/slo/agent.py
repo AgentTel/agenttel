@@ -763,6 +763,9 @@ class SloAgent(BaseAgent):
             proposal, window, histories.get(key, []), now, known_baseline=_optional_float(entry.get("baseline_latency_p99_ms")),
         )
         target = float(proposal.get("target", 0) or 0)  # type: ignore[arg-type]
+        if slo_type == SloType.AVAILABILITY:
+            target = round(target, 4)  # an LLM's too, as the heuristic path has it
+            proposal = {**proposal, "target": target}
         hours = _entry_hours(entry, now)
         met = met_pct(histories.get(key, []), slo_type, target)
         availability = _optional_float(proposal.get("baseline"))
@@ -1052,7 +1055,7 @@ class SloAgent(BaseAgent):
                     "operation": p.get("operation", ""),
                     "slo_type": p.get("type", "availability"),
                     "target": p.get("target", 0),
-                    "baseline": p.get("baseline", 0),
+                    "baseline": round(baseline, 6) if baseline is not None else 0,
                     "headroom_pct": round(headroom, 2) if headroom is not None else 0,
                     "reasoning": p.get("reasoning", ""),
                     "confidence": p.get("confidence", 0.5),

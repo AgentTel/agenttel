@@ -366,3 +366,57 @@ async def test_a_cached_analysis_doesnt_bring_back_a_card_a_person_turned_down(h
 
     assert await _pending_types() == set()
     assert {p.id for p in await storage.list_slo_proposals() if p.operation_name == OPERATION} == {c.id for c in cards}
+
+
+async def test_a_long_baseline_doesnt_reach_audit_rows_or_tools(heuristic_slo_agent, memory_telemetry_store):
+    """1 error in 3,000: 0.9996666666666667 in the audit row, the tool's output and the card."""
+    await seed_operation(history=False)
+    await storage.record_metrics(SERVICE, OPERATION, {
+        "error_rate": 1 / 3000, "baseline_error_rate": 1 / 3000, "latency_p99_ms": 100.0, "baseline_latency_p99_ms": 100.0, "throughput_rpm": 600.0,
+    })
+    await _steady(memory_telemetry_store)
+
+    await heuristic_slo_agent.run_cycle()
+
+    [row] = [
+        r for r in (await storage.query_audit_entries(AuditQuery(action_types=("propose_slo",)), limit=20)).entries
+        if r.input_data.get("slo_type") == "availability"
+    ]
+    assert row.input_data["baseline"] == 0.999667
+    [card] = [p for p in await storage.list_slo_proposals("pending") if p.slo_type == SloType.AVAILABILITY]
+    assert card.observed_baseline == 0.999667
+
+
+async def test_a_recheck_keeps_the_baseline_short_and_the_chip_whole():
+    from agenttel_server.agents.slo.recheck import recheck_update
+
+    update = recheck_update(
+        _proposal(SloType.AVAILABILITY, "pending"), {"target": 0.9995, "baseline": 1 - 1 / 3000, "headroom_pct": 1.0, "reasoning": "r"},
+        [], 100.0, False, datetime.now(timezone.utc),
+    )
+    assert update["observed_baseline"] == 0.999667
+
+
+async def test_the_tool_serves_a_short_baseline():
+    from agenttel_server.agents.slo.tools import SLOProposalQueryInput, _tool_list_slo_proposals
+    from agenttel_server.models.capabilities import ToolCallContext
+
+    proposal = _proposal(SloType.AVAILABILITY, "pending")
+    proposal.observed_baseline = 1 - 1 / 3000
+    await storage.save_slo_proposal(proposal)
+
+    output = await _tool_list_slo_proposals(SLOProposalQueryInput(), ToolCallContext(tenant_id="ignored", caller_agent_id="slo-agent"))
+
+    assert output.proposals[0].observed_baseline == 0.999667
+
+
+async def test_an_llms_availability_target_is_rounded_as_the_heuristics_are(heuristic_slo_agent, memory_telemetry_store, monkeypatch):
+    llm = _says({**_AVAILABILITY, "target": 0.99947, "baseline": 0.9999})
+    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *_a, **_k: llm)
+    await _operation()
+    await _steady(memory_telemetry_store)
+
+    await _cycles(heuristic_slo_agent, 1)
+
+    [card] = [p for p in await storage.list_slo_proposals("pending") if p.slo_type == SloType.AVAILABILITY]
+    assert card.proposed_target == 0.9995

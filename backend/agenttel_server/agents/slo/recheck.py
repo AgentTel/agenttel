@@ -127,7 +127,7 @@ def recheck_update(
     objective = slo_objective(slo_type, target, proposal.latency_objective)
     risk = risk_of(slo_type, objective, baseline, share, met, data_hours, enough_requests=enough_to_judge(window, objective))
     update.update({
-        "observed_baseline": baseline,
+        "observed_baseline": round(baseline, 6),  # the chip above has read it whole
         "data_hours": data_hours,
         "provisional": provisional,
         "met_pct": met,
