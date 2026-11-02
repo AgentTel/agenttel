@@ -311,10 +311,15 @@ async def test_a_freeze_asked_for_through_the_tool_stays_once_approved(memory_te
     assert answer["can_deploy"] is False and "sam" in answer["reason"] and answer["zone"] == "green"
 
 
-async def test_a_freeze_another_agent_recorded_lifts_on_a_recovered_budget(memory_telemetry_store):
+@pytest.mark.parametrize("started_by", ["other-agent", "release-agent"])
+async def test_only_the_agents_own_freeze_lifts_on_a_budget(started_by, memory_telemetry_store):
+    """Who started it is a name: another agent's plan, or a person whose name ends like one."""
     await _slo_on(SERVICE, 0.9)
-    await storage.start_deploy_freeze(SERVICE, reason="plan", started_by="other-agent")
+    await storage.start_deploy_freeze(SERVICE, reason="launch week", started_by=started_by)
+    agent = _agent()
 
-    await _cycle(_agent())
+    await _cycle(agent)
 
-    assert await storage.get_active_deploy_freeze(SERVICE) is None
+    assert (await storage.get_active_deploy_freeze(SERVICE)).started_by == started_by
+    answer = await agent._handle_can_deploy(AgentMessage(from_agent="t", to_agent=agent.id, query="can_deploy", params={"service": SERVICE}))
+    assert answer["can_deploy"] is False and started_by in answer["reason"] and "launch week" in answer["reason"]
