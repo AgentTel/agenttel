@@ -4,12 +4,21 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 # Span kinds that are never a request into the service: work inside it (INTERNAL)
 # and calls out of it (CLIENT, PRODUCER). SERVER, CONSUMER and an unknown kind
 # (UNSPECIFIED, or an operation discovered before kinds were recorded) can be.
 NON_ENTRY_SPAN_KINDS = frozenset({"INTERNAL", "CLIENT", "PRODUCER"})
+
+# The SDK's tiers the platform has no targets for. They'd fall through to standard's.
+_TIER_ALIASES = {"internal": "background", "experimental": "background"}
+
+
+def service_tier(tier: str) -> str:
+    """The platform's name for a tier the SDK sent: critical, standard or background."""
+    key = tier.strip().lower()
+    return _TIER_ALIASES.get(key, key)
 
 
 class Operation(BaseModel):
@@ -46,8 +55,8 @@ class Dependency(BaseModel):
     source: str  # calling service
     target: str  # called service
     operation: str | None = None  # specific operation if known
-    avg_latency_ms: float = 0.0  # declared by the SDK (agenttel.dependency.*)
-    error_rate: float = 0.0  # declared by the SDK
+    avg_latency_ms: float = 0.0  # declared by a sender (old keys, agenttel.dependency.*)
+    error_rate: float = 0.0  # declared by a sender
     # The SDK or discovery declared this edge. False: only ever measured from traces,
     # so it leaves the topology a day after its last call (api/topology.py).
     declared: bool = True
@@ -94,6 +103,12 @@ class Service(BaseModel):
     # it last changed (platform/service_summary.py). Never written by an API read.
     status: str | None = None
     status_since: datetime | None = None
+
+    @field_validator("tier")
+    @classmethod
+    def _platform_tier(cls, tier: str) -> str:
+        """A row saved before internal and experimental read as background reads the same."""
+        return service_tier(tier)
 
 
 # A service's status: the worst of its SLOs' (platform/slo/status.py), or no_slo.

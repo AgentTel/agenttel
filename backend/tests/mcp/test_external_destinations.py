@@ -342,7 +342,8 @@ async def test_the_listing_shows_the_host_and_only_an_admin_the_url(mcp_client, 
         row = next(r for r in resp.json()["data"] if r["name"] == "s")
         assert row["display_url"] == "example.com", role
         assert row["url"] is None, role
-        for secret in ("URL-PASSWORD", "URL-SECRET-TOKEN", "svc:", "/mcp", "8091", "HDR-SECRET"):
+        # ":8091", not "8091": a timestamp's microseconds can hold those digits.
+        for secret in ("URL-PASSWORD", "URL-SECRET-TOKEN", "svc:", "/mcp", ":8091", "HDR-SECRET"):
             assert secret not in resp.text, (role, secret)
 
     resp = await mcp_client.get("/api/mcp/servers", headers=admin)
