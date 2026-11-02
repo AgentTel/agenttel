@@ -6,7 +6,6 @@ import pytest
 from httpx import AsyncClient
 
 
-@pytest.mark.anyio
 async def test_freeze_returns_200_or_404(client: AsyncClient):
     """POST freeze for a service returns 200 (success) or 404 (agent not running)."""
     resp = await client.post(
@@ -23,7 +22,6 @@ async def test_freeze_returns_200_or_404(client: AsyncClient):
         assert "not found" in body.get("detail", "").lower()
 
 
-@pytest.mark.anyio
 async def test_unfreeze_returns_200_or_404(client: AsyncClient):
     """POST unfreeze for a service returns 200 (success) or 404 (agent not running)."""
     resp = await client.post(
@@ -57,7 +55,6 @@ async def _measured(service: str = "checkout-service", remaining: float = 0.6, b
     ))
 
 
-@pytest.mark.anyio
 async def test_what_if_returns_response(client: AsyncClient):
     """POST what-if computes from the service's measured budget."""
     await _measured()
@@ -76,7 +73,6 @@ async def test_what_if_returns_response(client: AsyncClient):
     assert data["current_error_rate"] == pytest.approx(0.002)  # 2x the 0.1 % allowed
 
 
-@pytest.mark.anyio
 async def test_what_if_and_forecast_need_a_measured_budget(client: AsyncClient):
     """No made-up 50 % budget: a service with no measured SLO is a 404."""
     what_if = await client.post("/api/error-budget/what-if", json={"service": "nobody", "assumed_error_rate": 0.01})
@@ -84,7 +80,6 @@ async def test_what_if_and_forecast_need_a_measured_budget(client: AsyncClient):
     assert what_if.status_code == 404 and forecast.status_code == 404
 
 
-@pytest.mark.anyio
 async def test_what_if_invalid_body_returns_422(client: AsyncClient):
     """POST what-if with missing required fields returns 422."""
     resp = await client.post(
@@ -94,7 +89,6 @@ async def test_what_if_invalid_body_returns_422(client: AsyncClient):
     assert resp.status_code == 422
 
 
-@pytest.mark.anyio
 async def test_forecast_returns_response(client: AsyncClient, memory_telemetry_store):
     """GET forecast projects what runs out soonest, at its firing row's rate."""
     await _measured(remaining=0.5, burn=2.0, firing=True)
@@ -109,7 +103,6 @@ async def test_forecast_returns_response(client: AsyncClient, memory_telemetry_s
     assert body["data"]["slo_name"] == "checkout-service-availability"
 
 
-@pytest.mark.anyio
 async def test_forecast_doesnt_project_one_hours_burn(client: AsyncClient, memory_telemetry_store):
     """No burn row firing: a last hour at 2x on half a budget isn't "runs out in 7.5 days"."""
     await _measured(remaining=0.5, burn=2.0)
@@ -117,7 +110,6 @@ async def test_forecast_doesnt_project_one_hours_burn(client: AsyncClient, memor
     assert data["hours_to_exhaustion"] is None and data["is_critical"] is False
 
 
-@pytest.mark.anyio
 async def test_attribution_treemap_returns_response(client: AsyncClient):
     """GET treemap returns 200 or 404 depending on agent state."""
     resp = await client.get("/api/error-budget/attribution/treemap")
@@ -131,7 +123,6 @@ async def test_attribution_treemap_returns_response(client: AsyncClient):
         assert "total_operations" in data
 
 
-@pytest.mark.anyio
 async def test_freeze_unknown_service(client: AsyncClient):
     """POST freeze for a nonexistent service returns 200 or 404.
 
@@ -150,7 +141,6 @@ async def test_freeze_unknown_service(client: AsyncClient):
         assert body["data"]["frozen"] is True
 
 
-@pytest.mark.anyio
 async def test_what_if_negative_error_rate(client: AsyncClient):
     """POST what-if with negative error_rate still returns a response.
 
@@ -171,7 +161,6 @@ async def test_what_if_negative_error_rate(client: AsyncClient):
         assert body["data"]["assumed_error_rate"] == -0.05
 
 
-@pytest.mark.anyio
 async def test_what_if_without_a_rate_models_the_current_one(client: AsyncClient):
     """The Forecasting tab starts its slider at the service's current error rate."""
     await _measured()
@@ -182,7 +171,6 @@ async def test_what_if_without_a_rate_models_the_current_one(client: AsyncClient
     assert data["projected_burn_rate"] == pytest.approx(2.0)
 
 
-@pytest.mark.anyio
 async def test_what_if_at_zero_errors_never_runs_out(client: AsyncClient):
     """No burn means no exhaustion: null, not an infinity JSON can't carry (it was a 500)."""
     await _measured()
