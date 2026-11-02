@@ -10,7 +10,7 @@ from agenttel_server.platform.actions import register_action_handler
 async def enforce_deploy_freeze(params: dict, context: ToolCallContext, service: str) -> dict:
     _, started = await storage.start_deploy_freeze(
         service, reason=str(params.get("reason") or "Budget exhausted"),
-        started_by=context.person or context.caller_agent_id or "error-budget-agent",
+        started_by=context.person or context.caller_agent_id or "freeze tool",
     )
     return {"success": True, "message": f"Deploy freeze enforced on {service}" if started else f"{service} was already frozen"}
 

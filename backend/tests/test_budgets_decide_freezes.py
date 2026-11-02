@@ -19,13 +19,16 @@ import pytest
 
 from agenttel_server.agents.coordinator import AgentMessage
 from agenttel_server.agents.error_budget import agent as agent_module
+from agenttel_server.agents.error_budget.actions import enforce_deploy_freeze
 from agenttel_server.agents.error_budget.handlers import execute_freeze
 from agenttel_server.agents.error_budget.service_budgets import active_freezes
 from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import LLMResponse
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.audit import AuditQuery
+from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.slo import SloDefinition, SloType
+from agenttel_server.platform.context import get_tenant_id
 from tests.test_freeze_request_closing import SERVICE, _agent, _cycle, _left, _requests
 
 OTHER = "payments"
@@ -309,6 +312,18 @@ async def test_a_freeze_asked_for_through_the_tool_stays_once_approved(memory_te
     assert (await storage.get_active_deploy_freeze(SERVICE)).started_by == "sam"
     answer = await agent._handle_can_deploy(AgentMessage(from_agent="t", to_agent=agent.id, query="can_deploy", params={"service": SERVICE}))
     assert answer["can_deploy"] is False and "sam" in answer["reason"] and answer["zone"] == "green"
+
+
+async def test_a_tool_freeze_with_no_name_on_it_isnt_the_agents(memory_telemetry_store):
+    """Under auto-approve the tool runs this handler, not execute_freeze."""
+    await _slo_on(SERVICE, 0.9)
+    context = ToolCallContext(tenant_id=get_tenant_id(), caller_agent_id="")
+    await enforce_deploy_freeze({"reason": "launch week"}, context, SERVICE)
+
+    for _ in range(2):
+        await _cycle(_agent())
+
+    assert (await storage.get_active_deploy_freeze(SERVICE)).started_by == "freeze tool"
 
 
 @pytest.mark.parametrize("started_by", ["other-agent", "release-agent"])
