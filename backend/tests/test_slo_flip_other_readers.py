@@ -460,6 +460,9 @@ async def test_the_reports_row_says_a_service_wide_slo_needs_an_operation(client
     report = (await client.get("/api/report", params={"from": (to - timedelta(days=1)).isoformat(), "to": to.isoformat()})).json()["data"]
     [row] = [r for r in report["slos"] if r["slo_id"] == slo.id]
     assert (row["unmeasurable_reason"], row["note"]["code"], row["p99_ms"], row["result"]) == ("needs_operation", "needs_operation", None, "no_data")
+    series = (await client.get(f"/api/slos/{slo.id}/series", params={"from": (to - timedelta(days=1)).isoformat(), "to": to.isoformat()})).json()["data"]
+    assert series["buckets"]
+    assert {bucket["p99_ms"] for bucket in series["buckets"]} == {None}
 
 
 async def test_the_budget_tools_print_no_percentage_on_a_service_wide_slo(memory_telemetry_store):
@@ -523,6 +526,32 @@ async def test_the_breach_tool_uses_the_budgets_own_figure_on_its_own_window(mem
     output = await _tool_forecast_slo_breach(ForecastBreachInput(service=SERVICE), ToolCallContext(tenant_id="ignored", caller_agent_id="slo-agent"))
     [forecast] = output.forecasts
     assert (forecast.hours_to_breach, forecast.risk_level) == (1.7, "critical")
+
+
+@pytest.mark.parametrize("hours, risk", [(47.9, "critical"), (48.0, "warning"), (490.0, "warning")])
+async def test_the_breach_tool_calls_it_critical_under_two_days_as_the_forecast_does(hours, risk, monkeypatch):
+    from agenttel_server.agents.coordinator import coordinator
+    from agenttel_server.agents.slo.tools import ForecastBreachInput, _tool_forecast_slo_breach
+
+    async def ask(message):
+        return SimpleNamespace(data={"budgets": [{"slo_name": "b", "budget_remaining": 0.5, "burn_rate": 2.0, "exhaustion_hours": hours}]})
+
+    monkeypatch.setattr(coordinator, "send", ask)
+    [forecast] = (await _tool_forecast_slo_breach(ForecastBreachInput(service=SERVICE), ToolCallContext(tenant_id="t", caller_agent_id="c"))).forecasts
+    assert (forecast.hours_to_breach, forecast.risk_level) == (hours, risk)
+
+
+@pytest.mark.parametrize("held", [1.0, None])
+async def test_the_breach_tool_says_no_data_rather_than_safe_at_100(held, monkeypatch):
+    from agenttel_server.agents.coordinator import coordinator
+    from agenttel_server.agents.slo.tools import ForecastBreachInput, _tool_forecast_slo_breach
+
+    async def ask(message):
+        return SimpleNamespace(data={"budgets": [{"slo_name": "b", "budget_remaining": held, "burn_rate": None, "has_data": False}]})
+
+    monkeypatch.setattr(coordinator, "send", ask)
+    [forecast] = (await _tool_forecast_slo_breach(ForecastBreachInput(service=SERVICE), ToolCallContext(tenant_id="t", caller_agent_id="c"))).forecasts
+    assert (forecast.budget_remaining_pct, forecast.hours_to_breach, forecast.risk_level) == (None, None, "no_data")
 
 
 def test_a_row_is_what_makes_a_burn_critical():

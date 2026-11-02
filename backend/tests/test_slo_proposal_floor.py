@@ -146,7 +146,11 @@ def test_a_wide_slow_mode_isnt_said_to_go_unseen():
 
     assert kept["target"] == latency_target_ms(228.0)
     assert "no longer sees" not in kept["reasoning"]
-    assert ", over twice the normal p99 of 114 ms, so it isn't raised that far." in kept["reasoning"]
+    assert kept["reasoning"] == (
+        "Latency SLO based on normal p99 of 114 ms. Raised from 172 ms to 228 ms, as far as the cap allows. "
+        "0.7% of requests over the last 14 days take about 870 ms, so 228 ms leaves 30% of the budget. "
+        "Leaving half would take about 520 ms, over twice the normal p99 of 114 ms, so it isn't raised that far."
+    )
     assert strip_floor_note(kept["reasoning"]) == "Latency SLO based on normal p99 of 114 ms."
 
 
