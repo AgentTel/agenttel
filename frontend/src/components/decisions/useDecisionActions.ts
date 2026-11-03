@@ -12,7 +12,7 @@ import { useAgentNames, type ApprovalItem, type ProposalItem } from './useDecisi
  */
 export const SEND: RequestInit = { keepalive: true }
 
-/** "Not now" on a proposal (M2). */
+/** "Not now" on a proposal. */
 export const SNOOZE_DAYS = 7
 
 /** What the person typed in Change target, by proposal id, in the API's units: only what they changed. */

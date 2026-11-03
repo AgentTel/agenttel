@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
 import { extensions } from '@extensions';
 
-// Settings: one page, a URL per section (/settings/<section>, mock 6).
+// Settings: one page, a URL per section (/settings/<section>).
 
 const auth = vi.hoisted(() => ({ value: { authEnabled: false as boolean | null, user: null as { role: string } | null } }));
 
@@ -287,7 +287,7 @@ describe('Settings: who sees what', () => {
   });
 });
 
-describe('Settings: hidden for launch', () => {
+describe('Settings: hidden sections', () => {
   it('has no Business value or Digest section', () => {
     renderAt('/settings/general');
     expect(within(nav()).queryByRole('link', { name: 'Business value' })).not.toBeInTheDocument();

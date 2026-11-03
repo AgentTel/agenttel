@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { FieldError, type LLMConfig, type LlmStatus } from '../../api/client';
 import { WriteAccessProvider, type WriteAccessInput } from '../../ui/WriteAccess';
 
-// Settings → LLM (mock 6): the agents' mode in plain words, a key per provider, and
+// Settings → LLM: the agents' mode in plain words, a key per provider, and
 // only under "Local or other" a server address and a model name.
 
 const { getLLMConfig, updateLLMConfig, testLlmConnection, getMe, refresh, toastDone, toastFailed } = vi.hoisted(() => ({

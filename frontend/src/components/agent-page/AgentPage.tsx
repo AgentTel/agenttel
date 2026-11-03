@@ -36,7 +36,7 @@ export interface AgentPageProps {
 }
 
 /**
- * One page per agent (mock 4): the answer first, one status line, and four tabs:
+ * One page per agent: the answer first, one status line, and four tabs:
  * Overview, Decisions (its slice of the one queue), Activity (what changed) and
  * Settings. Tabs another build registers (`agentDetailTabs`) go before Settings.
  */
@@ -125,7 +125,7 @@ function abbr(agent: AgentInfo) {
     .slice(0, 3)
 }
 
-/** "Running · last check 12 s ago · 15:40 · watching 2 SLOs on 1 service" (B8): the last real check, not a timer. */
+/** "Running · last check 12 s ago · 15:40 · watching 2 SLOs on 1 service": the last real check, not a timer. */
 function StatusLine({ agent, scope }: { agent: AgentInfo; scope?: ReactNode }) {
   const running = agent.status === 'running'
   const parts: ReactNode[] = [

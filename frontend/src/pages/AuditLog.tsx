@@ -27,7 +27,7 @@ const OUTCOME_WORD: Record<string, string> = {
   skipped: 'Recorded only',
 }
 
-/** Outcomes that need a look stand out by weight: colour means SLO state only (DS1). */
+/** Outcomes that need a look stand out by weight: colour means SLO state only. */
 const NOTABLE = new Set(['pending', 'failed'])
 
 /** The outcome in words: the server's detail when it has one ("Rejected by sam"), else the outcome. */
@@ -101,7 +101,7 @@ const COLUMNS = [
 ]
 
 /**
- * Settings → Audit log (mock 6): what the agents and people did, newest first,
+ * Settings → Audit log: what the agents and people did, newest first,
  * read-only. Routine bookkeeping (hourly reports, proposal re-checks) is hidden
  * unless asked for. The filters live in the URL: ?actor=agent&routine=1, and a range
  * (?from=…&to=…, as the Report links here) narrows the log to it.

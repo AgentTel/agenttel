@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import type { ServiceDetail as ServiceDetailInfo, SloInfo, SpanInfo, TopologyData } from '@/api/client'
 
-// A service's page (mock 5): status from its SLOs and since when, a verdict, the health
+// A service's page: status from its SLOs and since when, a verdict, the health
 // score as a neutral number with its breakdown, numbers over the range, then the tabs.
 
 const NOW = new Date(2026, 9, 29, 14, 0).getTime() // mid-afternoon: 'x h ago' reads 'yesterday' once it crosses midnight
@@ -221,7 +221,7 @@ describe('Service page', () => {
   it('lists failed requests first in Traces', async () => {
     renderAt('/services/checkout?tab=traces')
     const row = (await screen.findByText('POST /payments')).closest('tr')!
-    // Red means SLO state only (DS1): an error here is weighted, not red
+    // Red means SLO state only: an error here is weighted, not red
     expect(within(row).getByText('Error')).not.toHaveClass('text-bad-text')
     expect(within(row).getByText('HTTP 502')).toBeInTheDocument()
     expect(within(row).getByText('1.2 s')).toBeInTheDocument()

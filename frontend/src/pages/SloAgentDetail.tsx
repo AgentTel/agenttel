@@ -187,7 +187,7 @@ function Overview({ agentId, staleSince }: { agentId: string; staleSince: string
 }
 
 /**
- * An insight only when there is one (B18): the burn alerts firing now. The API marks a
+ * An insight only when there is one: the burn alerts firing now. The API marks a
  * firing SLO (`budget_status_reason: alert_firing`) and serves its most severe alert
  * with its budget; the agent's alert memory keeps past ones too, so it isn't used here.
  */

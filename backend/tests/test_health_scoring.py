@@ -555,7 +555,7 @@ class TestHealthAPI:
 
     @pytest.mark.asyncio
     async def test_topology_uses_the_same_health_as_the_services_list(self, client):
-        """The map called a 250 ms service degraded while the list called it healthy (D1)."""
+        """The map called a 250 ms service degraded while the list called it healthy."""
         await _create_service("svc-a")
         await _create_operation("svc-a", "op1", latency_p99_ms=250.0)
         health = {

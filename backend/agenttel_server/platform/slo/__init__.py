@@ -7,5 +7,5 @@
     charts.py   what the SLO page draws over time: chart series, budget history
     proposals.py  a proposal's data hours, hourly backtest (met_pct) and risk
 
-Shared by the SLO and Error Budget agents and the SLO API (runtime spec §5.3).
+Shared by the SLO and Error Budget agents and the SLO API.
 """

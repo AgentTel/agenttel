@@ -1,5 +1,5 @@
 /**
- * The channel form's rules (mock 6, Notifications), against the server's channel
+ * The channel form's rules, against the server's channel
  * secrets: it never returns a secret, only a mask, and it keeps a stored secret only
  * when the mask comes back unchanged, at the same place, to the same destination.
  *
@@ -299,7 +299,7 @@ export function settledTests(
 /**
  * What the Last test cell says: this visit's result in the server's words, else
  * "still trying" until the stored status catches up, else the stored status ("Delivered · 2 h ago · 09:15"), else "Not tested yet". A failure
- * stands out by weight, never by colour (DS1).
+ * stands out by weight, never by colour.
  */
 export function lastTest(
   ch: Pick<NotificationChannel, 'last_test_status' | 'last_test_at'>,

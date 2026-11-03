@@ -210,7 +210,7 @@ export function TopBar() {
         {/* What the agents run on, only when it isn't the LLM: a chip, not a toast (#206) */}
         <ModeChip mode={mode} onClick={() => navigate('/settings/llm')} />
 
-        {/* One time range for the page, in the URL (D2) */}
+        {/* One time range for the page, in the URL */}
         {showTime && <TimeControl />}
 
         {/* Search */}

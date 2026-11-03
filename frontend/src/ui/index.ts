@@ -1,5 +1,5 @@
 /**
- * The shared components every screen is built from (design system, Wave 1).
+ * The shared components every screen is built from.
  * Screens import from here; the gallery at /dev/ui shows each one live.
  */
 export { Button, IconButton, buttonClassName } from './Button'

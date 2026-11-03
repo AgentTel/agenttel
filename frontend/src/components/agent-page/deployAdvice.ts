@@ -8,7 +8,7 @@ import type { VerdictTone } from './Verdict'
  */
 export type Zone = ErrorBudgetServiceStatus['zone']
 
-/** The agent's zone for a service, said as deploy advice: safe, with care, fixes only, hold (DS6: nuance in the verb). */
+/** The agent's zone for a service, said as deploy advice: safe, with care, fixes only, hold: nuance in the verb. */
 const ADVICE: Record<Zone, { tone: VerdictTone; say: (service: string) => string }> = {
   green: { tone: 'ok', say: s => `Safe to deploy ${s}` },
   yellow: { tone: 'warn', say: s => `Deploy ${s} with care` },
@@ -74,7 +74,7 @@ export interface DeployAnswer {
 
 /**
  * The answer, from services worst first (`worstFirst`); null when the agent has judged
- * none, as while every budget warms up: no budget, no verdict (A3).
+ * none, as while every budget warms up: no budget, no verdict.
  */
 export function deployAnswer(budgets: ErrorBudgetServiceStatus[], slos: SloInfo[]): DeployAnswer | null {
   const worst = budgets[0]

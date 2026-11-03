@@ -15,7 +15,7 @@ const FIELD =
   'h-control w-full min-w-0 rounded-lg border border-line-strong bg-surface px-3 text-[13px] text-text placeholder:text-text-3 focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent'
 
 /**
- * Add correction (mock 3d): a time left out of the budget and burn-rate alerts, with a written
+ * Add correction: a time left out of the budget and burn-rate alerts, with a written
  * reason. The route's own refusals (an overlap, the span, 90 days) show here, as it words them.
  */
 export function AddCorrectionDialog({

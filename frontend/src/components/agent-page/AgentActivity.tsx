@@ -33,7 +33,7 @@ function initials(label: string) {
 }
 
 /**
- * What changed, not a heartbeat (B4, B21): the agent's actions and people's
+ * What changed, not a heartbeat: the agent's actions and people's
  * decisions about it, newest first, grouped by day, each with its evidence.
  * Routine reports are left out by the API. "Every agent" shows them all.
  */

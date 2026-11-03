@@ -781,7 +781,6 @@ class BaseAgent(ABC):
 
         Called by start() to register tools with CapabilityRegistry.
         Default returns empty list — agents without tools still work.
-        TASKS_02 overrides this in each domain agent.
         """
         return []
 

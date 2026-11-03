@@ -1,4 +1,4 @@
-"""One status for every screen, served by the API (UX pass, 27 Oct).
+"""One status for every screen, served by the API.
 
     budget + firing burn alerts ──▶ slo_status ──▶ healthy · at_risk · breached · warming_up · no_data
     saved row ──▶ status_since kept while the status holds

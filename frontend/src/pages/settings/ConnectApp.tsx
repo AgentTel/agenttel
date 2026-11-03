@@ -22,7 +22,7 @@ import { IngestKeys, type ShownKey } from './IngestKeys'
 
 /** The server's "recent" window: spans per second and the services sending are measured over it. */
 const RECENT_MS = 5 * 60_000
-/** The last snippet language, remembered in this browser (M7 5). */
+/** The last snippet language, remembered in this browser. */
 const LANG_KEY = 'agenttel.connect.lang'
 const ENVIRONMENTS = ['production', 'staging', 'development']
 
@@ -58,7 +58,7 @@ function isReceiving(v: TelemetryVerification): boolean {
 }
 
 /**
- * Connect your app (mock 7, M7): a key that's already there, a snippet with this
+ * Connect your app: a key that's already there, a snippet with this
  * server's address and the key filled in, and a live line that turns into
  * "Received from checkout", or says why nothing arrives. Once an app is connected
  * the steps fold into one line. Below them, the ingest keys.
@@ -90,7 +90,7 @@ export function ConnectApp() {
   const stepsOpen = !connected || arrivedNow || another || !!shown
   useEffect(() => setQuiet(!stepsOpen), [stepsOpen])
 
-  // Made on the first admin visit before any data (M1); POST is idempotent
+  // Made on the first admin visit before any data; POST is idempotent
   const firstApp = useFirstAppKey(seesKeys && !!v && !connected)
   const first = firstApp.data
   const firstRaw =

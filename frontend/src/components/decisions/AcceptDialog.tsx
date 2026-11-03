@@ -17,8 +17,8 @@ export interface AcceptDialogProps {
 }
 
 /**
- * Bulk accept asks first and lists what it creates (C14). Risky operations come
- * first and stay unticked unless the person ticks them (M2).
+ * Bulk accept asks first and lists what it creates. Risky operations come
+ * first and stay unticked unless the person ticks them.
  */
 export function AcceptDialog({ open, onOpenChange, items, filtered, leftOut = 0 }: AcceptDialogProps) {
   const actions = useDecisionActions()

@@ -19,8 +19,8 @@ export interface SetupStep {
 const STATE_TEXT: Record<SetupStepState, string> = { done: 'Done', now: 'In progress', todo: 'Not started' }
 
 /**
- * The first-run steps, live: Home shows them until data and SLOs exist (mock 1),
- * Connect your app the same steps in full (mock 7).
+ * The first-run steps, live: Home shows them until data and SLOs exist,
+ * Connect your app the same steps in full.
  */
 export function SetupChecklist({ steps, label, className }: { steps: SetupStep[]; label: string; className?: string }) {
   return (

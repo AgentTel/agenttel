@@ -25,7 +25,7 @@ describe('writeAccess', () => {
 
   it("uses the server's quickstart link, else the README's", () => {
     expect(writeAccess({ readOnlyDemo: true, role: null, quickstartUrl: 'https://example.test/start' }).quickstartUrl).toBe('https://example.test/start')
-    expect(writeAccess({ readOnlyDemo: true, role: null }).quickstartUrl).toMatch(/#quick-start$/)
+    expect(writeAccess({ readOnlyDemo: true, role: null }).quickstartUrl).toMatch(/#quickstart$/)
   })
 })
 
@@ -47,7 +47,7 @@ describe('Button write', () => {
     expect(onClick).not.toHaveBeenCalled()
     const note = screen.getByRole('status')
     expect(note).toHaveTextContent("Accept SLO isn't available. This is a read-only demo.")
-    expect(screen.getByRole('link', { name: /Run it yourself in a few minutes/ })).toHaveAttribute('href', expect.stringContaining('quick-start'))
+    expect(screen.getByRole('link', { name: /Run it yourself in a few minutes/ })).toHaveAttribute('href', expect.stringContaining('quickstart'))
     expect(button).toHaveFocus()
   })
 

@@ -4,7 +4,7 @@ Revision ID: 010
 Revises: 009
 Create Date: 2026-10-30
 
-audit_logger.list_actions() (the feed, insights, postmortems, toil detection, the ROI figures)
+audit_logger.list_actions() (the feed, insights, the ROI figures)
 reads the newest rows that aren't outcome skipped. After a long record-only period those newest
 rows are all skipped, and the read walked every one of them: 13 ms at 120,000 rows, 60 ms at
 300,000, 105 ms at 600,000, 200 to 310 ms and 65,000 blocks read at a million. With this index,

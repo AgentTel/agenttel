@@ -3,7 +3,7 @@ import { fireEvent, render, screen, within } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter } from 'react-router-dom';
 
-// Settings → General (mock 6): the theme, and what this server runs.
+// Settings → General: the theme, and what this server runs.
 
 const state = vi.hoisted(() => ({
   theme: 'system',
@@ -137,7 +137,7 @@ describe('Settings → General', () => {
     });
   });
 
-  it('keeps date format, timezone and the Tenant card hidden for launch', () => {
+  it('keeps date format, timezone and the Tenant card hidden', () => {
     renderGeneral();
     expect(screen.queryByLabelText('Date format')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('Timezone')).not.toBeInTheDocument();

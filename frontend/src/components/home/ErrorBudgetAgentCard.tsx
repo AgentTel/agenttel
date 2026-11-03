@@ -34,7 +34,7 @@ const ANSWER_TONE: Record<DeployAnswer['tone'], string> = {
 }
 
 /**
- * The Error Budget agent on Home (mock 1, A3): "No budgets yet" until an SLO
+ * The Error Budget agent on Home: "No budgets yet" until an SLO
  * exists, then each budget with the status the API gives it, worst first, and the
  * agent's answer to "Can I deploy?", the same one its page gives. No deploy advice
  * while budgets warm up (the first 24 h swing too much), or from a stopped agent.

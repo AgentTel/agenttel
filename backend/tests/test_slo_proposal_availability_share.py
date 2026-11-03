@@ -5,7 +5,7 @@
                                   └─▶ "99% leaves 40% of the budget over the last 14 days."
     no counts ──▶ no share: "(measured X)", the chip by the hourly backtest, as before
 
-The median of hourly values hides a burst. In the mock's example one bad afternoon read Roomy, and
+The median of hourly values hides a burst. In this example one bad afternoon read Roomy, and
 reads Tight on its real requests:
 
     336 hours of 1,000 requests = 336,000 requests. 333 normal hours at 0.1% = 333 failed, 3 bad hours
@@ -393,7 +393,7 @@ async def test_a_latency_proposals_read_keeps_what_a_correction_covers(store):
 async def test_a_pending_card_is_filled_on_the_first_run_chip_and_reason_moving_target_not(heuristic_slo_agent, store):
     """Made 5 hours ago under the old rule: due at once, as a latency card without a share is.
 
-    The mock's example a hundred times smaller, at the target the heuristic gives a critical service:
+    This module's example a hundred times smaller, at the target the heuristic gives a critical service:
     99.99%, of which the normal 99.999% leaves 90%, so Roomy today. 20.16 failed of 336,000 (16.83
     of them in 3 hours) is 99.994%, which leaves 40%: Tight.
     """

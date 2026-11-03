@@ -48,7 +48,7 @@ import {
   type Part,
 } from './report/words'
 
-/** The Report's ranges (M8 3): the last 7 days by default, the last 30, and last week Mon–Sun in UTC. */
+/** The Report's ranges: the last 7 days by default, the last 30, and last week Mon–Sun in UTC. */
 const REPORT_PRESETS: PagePreset[] = [
   pagePreset('now-7d'),
   pagePreset('now-30d'),
@@ -74,7 +74,7 @@ function utcStamp(d: Date): string {
 }
 
 /**
- * The Report (mock 8): did we meet our targets over the range, and what needs us?
+ * The Report: did we meet our targets over the range, and what needs us?
  * Built from SLOs (GET /api/report), with what the agents did (GET /api/audit/summary)
  * and the deploys in the range. Days and times are UTC, as the report counts them.
  * "As of now" and "nothing yet" read the install now (GET /api/slos, /api/services),
@@ -178,7 +178,7 @@ export function ReliabilityReport() {
     </>
   )
 
-  // Nothing in the range: a fresh install, or a range from before the first data (E7)
+  // Nothing in the range: a fresh install, or a range from before the first data
   if (data.services.length === 0) {
     if (servicesNow.isPending) {
       return (
@@ -507,7 +507,7 @@ function sloColumns(days: string[], to: string) {
           label={`${sloName(row.original)}, each day`}
           days={row.original.days.map((d, i) => ({
             label: dayLabel(days[i] ?? ''),
-            // Warm-up days in the warming-up colour, as the status bar draws them (M8 API, Q12)
+            // Warm-up days in the warming-up colour, as the status bar draws them
             status: d.warming_up && d.status !== 'no_data' ? 'warming_up' : d.status,
           }))}
         />

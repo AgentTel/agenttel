@@ -12,7 +12,7 @@ export interface HowItDecides {
   detail: ReactNode
 }
 
-/** The policy words from Settings → Agent policies (M6b). */
+/** The policy words from Settings → Agent policies. */
 const POLICY: Record<string, string> = {
   'require-approval': 'Asks you first',
   'auto-approve': 'Acts on its own',

@@ -5,7 +5,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { FieldError, ResponseError, type NotificationChannel } from '../../api/client';
 import { WriteAccessProvider, type WriteAccessInput } from '../../ui/WriteAccess';
 
-// Settings → Notifications (mock 6): channels, Send test, masked secrets, the form.
+// Settings → Notifications: channels, Send test, masked secrets, the form.
 
 const { listChannels, getNotificationCapabilities, getMe, createChannel, updateChannel, deleteChannel, testNotificationChannel, toastDone, toastFailed } = vi.hoisted(() => ({
   listChannels: vi.fn(),

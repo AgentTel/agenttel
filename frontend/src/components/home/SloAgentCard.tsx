@@ -12,7 +12,7 @@ export interface SloAgentCardProps {
 }
 
 /**
- * The SLO agent on Home (mock 1, A18): what it will do before data arrives, what
+ * The SLO agent on Home: what it will do before data arrives, what
  * it's studying, then the proposals waiting and how many services have an SLO.
  * It reads the same stage as Home's checklist, so the two never disagree.
  */

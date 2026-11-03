@@ -7,7 +7,7 @@ vi.mock('../../auth/useAuth', () => ({ useAuth: () => ({ signupEnabled: true, si
 
 import { Signup } from '../Signup'
 
-// Q3: the setup wizard retired; a new account starts on Home's setup checklist
+// The setup wizard retired; a new account starts on Home's setup checklist
 describe('Sign-up', () => {
   it('lands a new account on Home, not a setup wizard', async () => {
     render(

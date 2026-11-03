@@ -1,0 +1,240 @@
+"""Tenant isolation across the whole API (QA row CC-UC-01, #98).
+
+    tenant A: one of everything, each carrying a unique marker
+    tenant B: GET every route in the OpenAPI spec, with A's ids in the path
+        ──▶ A's marker must not appear in any response
+
+A new GET route is swept automatically. A route whose path parameter has no
+seeded value is skipped and listed in UNSEEDED_PARAMS, so a skip is a
+decision someone made, not an accident.
+"""
+
+from __future__ import annotations
+
+import re
+import uuid
+from datetime import datetime, timedelta, timezone
+
+import pytest
+
+from agenttel_server.agents.registry import agent_registry
+from agenttel_server.data.storage import storage
+from agenttel_server.main import app
+from agenttel_server.models.approval import ApprovalRequest
+from agenttel_server.models.audit import AuditEntry
+from agenttel_server.models.deployment import Deployment, DeploymentSource
+from agenttel_server.models.incident import Incident, Severity
+from agenttel_server.models.notification import NotificationChannel, NotificationRecord
+from agenttel_server.models.service import Operation, Service
+from agenttel_server.models.slo import (
+    CorrectionWindow,
+    SloBudget,
+    SloDefinition,
+    SloProposal,
+    SloType,
+)
+from agenttel_server.platform.context import set_tenant_id
+
+# Path parameters the sweep has no tenant-A value for. Each is either not
+# tenant data or is covered elsewhere.
+UNSEEDED_PARAMS = {
+    "conversation_id",  # installed plugins: conversations are per user (their own tests)
+    "insight_id", "plan_id", "record_id", "action_id",  # ids from in-memory agent state
+    "trace_id", "span_id",  # telemetry store reads, tenant-scoped by the store contract tests
+}
+
+
+async def _seed_tenant_a(tenant: str, mark: str) -> dict[str, str]:
+    """One of each kind of tenant data, named with ``mark``; returns path values."""
+    set_tenant_id(tenant)
+    now = datetime.now(timezone.utc)
+    # Names that go into paths don't carry the marker: routes echo their path
+    # back ("service x not found"), which isn't a leak.
+    suffix = uuid.uuid4().hex[:8]
+    service, operation = f"svc{suffix}", f"GET /op{suffix}"
+    await storage.save_service(Service(
+        name=service, tier="critical", first_seen=now, last_seen=now, metadata={"owner": mark},
+    ))
+    await storage.save_operation(Operation(name=operation, service_name=service, last_seen=now))
+    await storage.record_metrics(service, operation, {"error_rate": 0.01, "latency_p99_ms": 120.0, "throughput_rpm": 60.0})
+
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name=f"{mark}-slo", service_name=service, operation_name=operation,
+        slo_type=SloType.AVAILABILITY, target=0.999,
+    )
+    await storage.save_slo(slo)
+    await storage.save_slo_budget(SloBudget(slo_id=slo.id, budget_remaining=0.5, burn_rate=1.0))
+    await storage.save_slo_proposal(SloProposal(
+        id=str(uuid.uuid4()), agent_id="slo-agent", service_name=service, operation_name=operation,
+        slo_type=SloType.LATENCY, proposed_target=250.0, reasoning=f"{mark} proposal",
+        observed_baseline=120.0, headroom_pct=20.0,
+    ))
+    window_id = str(uuid.uuid4())
+    await storage.create_correction_window(CorrectionWindow(
+        id=window_id, slo_id=slo.id, start=now - timedelta(hours=2), end=now - timedelta(hours=1),
+        reason=f"{mark} maintenance", created_by="ops",
+    ))
+    await storage.save_approval(ApprovalRequest(
+        id=str(uuid.uuid4()), agent_id="error-budget-agent", action_id=str(uuid.uuid4()),
+        action_type="enforce_deployment_freeze", description=f"{mark} freeze", reasoning=f"{mark} burning",
+    ))
+    await storage.start_deploy_freeze(service, reason=f"{mark} release train", started_by="ops")
+    await storage.record_deployment(Deployment(
+        id=str(uuid.uuid4()), service=service, version=f"{mark}-v2", environment=mark,
+        deployed_at=now - timedelta(hours=1), source=DeploymentSource.API,
+    ))
+    incident = Incident(
+        id=str(uuid.uuid4()), title=f"{mark} outage", severity=Severity.HIGH, service_name=service,
+    )
+    await storage.save_incident(incident)
+    channel = NotificationChannel(id=str(uuid.uuid4()), name=f"{mark}-channel", channel_type="webhook", config={"url": "https://example.com"})
+    await storage.save_channel(channel)
+    await storage.save_notification(NotificationRecord(
+        id=str(uuid.uuid4()), channel_type="in_app", recipient="ops", subject=f"{mark} alert", body=mark, status="sent",
+    ))
+    await storage.save_audit_entry(AuditEntry(
+        id=str(uuid.uuid4()), agent_id="slo-agent", action_type="propose_slo",
+        description=f"{mark} audited", status="executed",
+    ))
+    rule_id = str(uuid.uuid4())
+    await storage.save_alert_rule({
+        "id": rule_id, "service_name": service, "operation_name": operation, "metric_name": "error_rate",
+        "threshold": 0.05, "created_by": f"{mark}-rule",
+    })
+    key_id = str(uuid.uuid4())
+    await storage.save_ingest_key(
+        key_id=key_id, name=f"{mark}-key", key_hash=uuid.uuid4().hex, key_prefix="atk_",
+        client_name=f"{mark}-client", environment="test", rate_limit_rpm=100,
+        created_at=now.isoformat(), tenant_id=tenant,
+    )
+    from agenttel_server.auth.models import Role, UserCreate
+    from agenttel_server.auth.storage import auth_storage
+
+    await auth_storage.initialize(storage.db)
+    from agenttel_server.platform.task_queue import task_queue
+
+    await task_queue.initialize(storage.db)
+    task = await task_queue.submit("report_generation", {"note": f"{mark} task"})
+    await auth_storage.create_user(UserCreate(
+        username=f"{mark}user", password="a-test-password-1", email=f"{mark}@test.local",
+        role=Role.VIEWER, tenant_id=tenant,
+    ))
+    return {
+        "slo_id": slo.id, "service": service, "service_name": service, "source": service, "target": service,
+        "operation_name": operation, "incident_id": incident.id, "channel_id": channel.id,
+        "rule_id": rule_id, "key_id": key_id, "agent_id": "slo-agent", "tenant_id": tenant,
+        "task_id": task.id, "window_id": window_id,
+    }
+
+
+def _clear_rate_limits() -> None:
+    """Empty every rate limiter's buckets: ~170 requests in a few seconds would
+    otherwise get 429s, and a 429 hides whatever the route would have returned."""
+    from agenttel_server.middleware.rate_limit import RateLimitMiddleware
+
+    obj = app.middleware_stack
+    while obj is not None:
+        if isinstance(obj, RateLimitMiddleware):
+            obj._buckets.clear()
+        obj = getattr(obj, "app", None)
+
+
+def _get_routes() -> list[str]:
+    return sorted(path for path, ops in app.openapi()["paths"].items() if "get" in ops)
+
+
+def _core_paths() -> set[str]:
+    """GET routes the core serves itself; installed plugins add the rest."""
+    return {
+        route.path for route in app.routes
+        if getattr(route, "endpoint", None) is not None
+        and route.endpoint.__module__.startswith("agenttel_server.")
+    }
+
+
+async def test_no_get_route_shows_another_tenants_data(client, isolated_test_tenant, all_agents):
+    tenant_a, mark = f"test_{uuid.uuid4().hex[:8]}", f"isomark{uuid.uuid4().hex[:10]}"
+    values = await _seed_tenant_a(tenant_a, mark)
+    # What a cycle leaves in memory, not the database: one agent runs every tenant's cycles.
+    set_tenant_id(tenant_a)
+    for agent_id in all_agents:
+        agent_registry.get(agent_id)._emit_log("info", f"{mark} from tenant A's cycle")
+    set_tenant_id(isolated_test_tenant)  # tenant B: the client's tenant
+
+    leaks, errors, swept = [], [], 0
+    core_paths = _core_paths()
+    for path in _get_routes():
+        params = re.findall(r"{([^}]+)}", path)
+        if any(p in UNSEEDED_PARAMS for p in params):
+            continue
+        missing = [p for p in params if p not in values]
+        assert not missing, f"{path}: no seeded value for {missing}; seed one or add it to UNSEEDED_PARAMS"
+        # Agent routes run for every agent: each builds its own view of tenant data.
+        for agent_id in (all_agents if "agent_id" in params else [values["agent_id"]]):
+            url = re.sub(r"{([^}]+)}", lambda m, aid=agent_id: aid if m.group(1) == "agent_id" else values[m.group(1)], path)
+            _clear_rate_limits()
+            try:
+                resp = await client.get(url)
+            except Exception as exc:
+                # A route that fails outright returns nothing to leak. A core route
+                # failing is a bug; a plugin route's failures belong to its own tests.
+                if path in core_paths:
+                    errors.append(f"GET {url}: {type(exc).__name__}")
+                continue
+            swept += 1
+            assert resp.status_code != 429, f"GET {url} was rate limited, so the sweep can't see its data"
+            if mark in resp.text:
+                leaks.append(f"{resp.status_code} GET {url}")
+
+    assert swept > 80  # the sweep really ran over the API (more with installed plugins)
+    assert {"slo-agent", "error-budget-agent"} <= set(all_agents)
+    assert leaks == [], "tenant A's data reached tenant B:\n" + "\n".join(leaks)
+    assert errors == []
+
+
+@pytest.mark.parametrize(("method", "path", "body"), [
+    ("DELETE", "/api/tasks/{task_id}", None),
+    ("PATCH", "/api/slos/{slo_id}", {"target": 0.99, "reason": "cross-tenant edit"}),
+    ("DELETE", "/api/slos/{slo_id}", None),
+    ("POST", "/api/slos/{slo_id}/correction-windows", None),
+    ("DELETE", "/api/slos/{slo_id}/correction-windows/{window_id}", None),
+    ("POST", "/api/error-budget/services/{service}/unfreeze", {}),
+])
+async def test_writes_cant_reach_another_tenants_data(client, isolated_test_tenant, method, path, body):
+    tenant_a, mark = f"test_{uuid.uuid4().hex[:8]}", f"isomark{uuid.uuid4().hex[:10]}"
+    values = await _seed_tenant_a(tenant_a, mark)
+    set_tenant_id(isolated_test_tenant)
+    if body is None and method != "DELETE":
+        now = datetime.now(timezone.utc)
+        body = {"start": (now - timedelta(hours=1)).isoformat(), "end": now.isoformat(), "reason": "cross-tenant"}
+
+    await client.request(method, re.sub(r"{([^}]+)}", lambda m: values[m.group(1)], path), json=body)
+
+    from agenttel_server.platform.task_queue import TaskStatus, task_queue
+
+    set_tenant_id(tenant_a)
+    slo = await storage.get_slo(values["slo_id"])
+    assert slo.target == 0.999
+    assert [w.reason for w in await storage.list_correction_windows(values["slo_id"])] == [f"{mark} maintenance"]
+    assert await storage.get_active_deploy_freeze(values["service"]) is not None
+    assert (await task_queue.get_task(values["task_id"])).status == TaskStatus.PENDING
+    set_tenant_id(isolated_test_tenant)
+
+
+async def test_an_agents_log_lines_stay_with_their_tenant(client, isolated_test_tenant, all_agents):
+    agent = agent_registry.get(next(iter(all_agents)))
+    other, mine = f"test_{uuid.uuid4().hex[:8]}", isolated_test_tenant
+    set_tenant_id(other)
+    for i in range(agent._max_log_buffer + 1):
+        agent._emit_log("info", f"theirs {i}")
+    set_tenant_id(mine)
+    agent._emit_log("info", "ours")
+
+    data = (await client.get(f"/api/agents/{agent.id}/logs")).json()["data"]
+
+    # Another tenant's busy cycles neither show here nor push this tenant's lines out.
+    assert [entry["message"] for entry in data["entries"]] == ["ours"]
+    assert data["total_buffered"] == 1
+    set_tenant_id(other)
+    assert agent.log_count() == agent._max_log_buffer
+    set_tenant_id(mine)

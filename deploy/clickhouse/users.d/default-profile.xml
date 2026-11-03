@@ -1,0 +1,12 @@
+<!-- The default profile on a single machine. The reader user's
+     limits live in its own settings profile, which the migration creates. -->
+<clickhouse>
+    <profiles>
+        <default>
+            <max_threads>2</max_threads>
+            <max_block_size>8192</max_block_size>
+            <max_insert_threads>1</max_insert_threads>
+            <log_queries>0</log_queries>
+        </default>
+    </profiles>
+</clickhouse>

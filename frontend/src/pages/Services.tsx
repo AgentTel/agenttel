@@ -111,7 +111,7 @@ export function ServicesList({ services, label }: { services: ServiceInfo[]; lab
         cell: ({ row }) => formatMs(row.original.p99_ms),
       },
       {
-        // A neutral number: colour means SLO state only (DS1). The breakdown is on the service page.
+        // A neutral number: colour means SLO state only. The breakdown is on the service page.
         id: 'health',
         header: 'Health',
         meta: { align: 'right' },

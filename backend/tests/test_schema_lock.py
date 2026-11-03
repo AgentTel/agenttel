@@ -1,4 +1,4 @@
-"""Workers starting together don't race on schema setup (the M2 smoke test deadlock)."""
+"""Workers starting together don't race on schema setup."""
 
 from __future__ import annotations
 

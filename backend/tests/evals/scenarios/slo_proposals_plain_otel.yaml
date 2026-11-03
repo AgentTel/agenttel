@@ -1,4 +1,4 @@
-# SLO Agent evaluation scenarios: plain OpenTelemetry (M2b).
+# SLO Agent evaluation scenarios: plain OpenTelemetry.
 #
 # Same format and grading as slo_proposals.yaml, but the services send plain
 # OTel spans with no AgentTel SDK, so the only metrics are the ones the server

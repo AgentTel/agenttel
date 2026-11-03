@@ -1,0 +1,311 @@
+"""The telemetry store interface: the only way code writes or reads telemetry.
+
+Spans, logs, metric points and the SLI series live behind this interface.
+Postgres keeps everything else (the control plane). Three implementations
+pass one contract suite (``tests/telemetry_store/``): in-memory (the test
+fake), Postgres (today's tables) and ClickHouse (the default).
+
+Rules every implementation keeps:
+
+    tenant ─────────▶ always an argument, never the ContextVar
+    sli_series ─────▶ dense buckets, epoch-aligned, [start, end), resolution
+                      by age (minutes within 7 days, hours beyond)
+    sli_window ─────▶ one bucket per key over [start, end), not aligned to W;
+                      its start says how far back the store's data goes
+                      (sli_window_start says the same without reading)
+    sli_inside ─────▶ only what lies wholly inside [start, end), for correction windows:
+                      whole minutes while they're held, then whole hours
+    sli_first_request ▶ each key's own first request in a range: an operation can be
+                      newer than its service
+    totals ─────────▶ sums of sampling weights (floats)
+    latency ────────▶ percentiles from the shared exponential histogram,
+                      so every store returns the same values
+    can't answer ───▶ TelemetryStoreUnavailableError, never an empty result
+    over a limit ───▶ ValueError (bad request) or TelemetryQueryLimitError (the
+                      store refused the query's cost)
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from collections.abc import Sequence
+from datetime import datetime, timedelta, timezone
+
+from agenttel_server.models.telemetry_store import (
+    LogQuery,
+    LogRecord,
+    MetricBucket,
+    MetricPoint,
+    OperationActivity,
+    OperationKey,
+    RetentionSettings,
+    ServiceEdge,
+    SliBucket,
+    SliSeries,
+    SpanQuery,
+    SpanRecord,
+    StoreHealth,
+    TraceQuery,
+    TraceSummary,
+)
+
+# Limits. Callers with more SLO keys split them into chunks.
+MAX_KEYS_PER_CALL = 1000
+MAX_BUCKETS_PER_KEY = 10_080  # 7 days of minutes
+MAX_TRACES = 100
+MAX_SPANS = 100
+MAX_LOGS = 500
+DEFAULT_LOOKUP_RANGE = timedelta(hours=1)
+MAX_LOOKUP_RANGE = timedelta(days=7)
+
+# Attribute prefixes the worker's derive pass reads.
+DERIVE_PREFIXES: tuple[str, ...] = (
+    "agenttel.baseline.",
+    "agenttel.slo.",
+    "agenttel.deployment.",
+    "agenttel.deploy.",
+    "agenttel.topology.",
+    "agenttel.dependency.",
+)
+DERIVE_RESOURCE_KEYS: tuple[str, ...] = ("service.version", "deployment.environment")
+
+
+class TelemetryStoreUnavailableError(Exception):
+    """The store can't answer right now. Never the same as "no data"."""
+
+
+class TelemetryQueryLimitError(Exception):
+    """The store refused a query that went over its time or memory limits."""
+
+
+class TelemetryRequestError(ValueError):
+    """A request the store won't run: over a limit, or an empty or too-long range."""
+
+
+def check_keys(keys: Sequence[OperationKey]) -> None:
+    """Reject an ``sli_series`` call over the key limit; callers chunk instead."""
+    if len(keys) > MAX_KEYS_PER_CALL:
+        raise TelemetryRequestError(
+            f"{len(keys)} keys in one call; the limit is {MAX_KEYS_PER_CALL}, split them into chunks",
+        )
+
+
+def check_limit(limit: int, maximum: int) -> None:
+    """Reject a lookup asking for more rows than the store returns."""
+    if limit < 1 or limit > maximum:
+        raise TelemetryRequestError(f"limit must be between 1 and {maximum}")
+
+
+def lookup_window(
+    start: datetime | None, end: datetime | None, *, now: datetime | None = None,
+) -> tuple[datetime, datetime]:
+    """The time range of a trace or log lookup: the last hour by default, 7 days at most."""
+    from agenttel_server.platform.telemetry_store.series import to_utc
+
+    end = to_utc(end) if end else to_utc(now) if now else datetime.now(timezone.utc)
+    start = to_utc(start) if start else end - DEFAULT_LOOKUP_RANGE
+    if end <= start:
+        raise TelemetryRequestError("end must be after start")
+    if end - start > MAX_LOOKUP_RANGE:
+        raise TelemetryRequestError("a lookup covers at most 7 days")
+    return start, end
+
+
+class TelemetryStore(ABC):
+    """Writes and reads telemetry for one tenant at a time."""
+
+    name: str = "abstract"
+
+    async def initialize(self) -> None:  # noqa: B027 - optional hook
+        """Connect and prepare; called once at startup."""
+
+    async def close(self) -> None:  # noqa: B027 - optional hook
+        """Release connections; called once at shutdown."""
+
+    @abstractmethod
+    async def health(self) -> StoreHealth:
+        """Whether the store can answer queries right now."""
+
+    # -- writes: return once stored, else raise TelemetryStoreUnavailableError --------
+
+    @abstractmethod
+    async def write_spans(
+        self, tenant_id: str, spans: Sequence[SpanRecord], *, dedup_token: str | None = None,
+    ) -> None:
+        """Store spans. A batch resent with the same token is stored once."""
+
+    @abstractmethod
+    async def write_logs(
+        self, tenant_id: str, logs: Sequence[LogRecord], *, dedup_token: str | None = None,
+    ) -> None:
+        """Store log records. A batch resent with the same token is stored once."""
+
+    @abstractmethod
+    async def write_metric_points(
+        self, tenant_id: str, points: Sequence[MetricPoint], *, dedup_token: str | None = None,
+    ) -> None:
+        """Store metric data points; a batch resent with the same ``dedup_token`` is stored once."""
+
+    # -- reads ---------------------------------------------------------------------
+
+    @abstractmethod
+    async def sli_series(
+        self,
+        tenant_id: str,
+        keys: Sequence[OperationKey],
+        start: datetime,
+        end: datetime,
+        step: timedelta,
+        *,
+        with_p50: bool = False,
+        with_latency: bool = False,
+        with_p99: bool = True,
+    ) -> dict[OperationKey, SliSeries]:
+        """Total, errors and latency per bucket for every key, in one call. ``with_p99`` False is for
+        a caller that only counts: asked for no percentile and no histogram, the store reads none,
+        which on a long range over many keys is most of the read's memory."""
+
+    @abstractmethod
+    async def sli_window(
+        self,
+        tenant_id: str,
+        keys: Sequence[OperationKey],
+        start: datetime,
+        end: datetime,
+        *,
+        with_p50: bool = False,
+        with_latency: bool = False,
+        with_p99: bool = True,
+    ) -> dict[OperationKey, SliBucket]:
+        """One bucket per key over [start floored to the resolution, end): totals and a merged p99.
+
+        For burn windows and budgets ("the last 6 hours", "the last 30 days"):
+        unlike ``sli_series`` with step = W, the bucket isn't aligned to a
+        multiple of W. When the store's retention starts after ``start``, the
+        bucket's ``start`` is the oldest time it covers, so callers can tell
+        a short history from a quiet one.
+        """
+
+    @abstractmethod
+    async def sli_window_start(self, start: datetime, end: datetime) -> datetime:
+        """Where ``sli_window(start, end)`` would start, without reading any telemetry: later
+        than ``start`` when retention, or the store's own start, cuts the window short."""
+
+    @abstractmethod
+    async def sli_retention_horizon(self) -> datetime | None:
+        """The oldest time retention leaves in the SLI rollup a long read uses, None while nothing is
+        deleted. Retention alone, unlike ``sli_window_start``: a store that began recently has deleted
+        nothing, and its windows really are still growing."""
+
+    @abstractmethod
+    async def sli_inside(
+        self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
+        *, with_latency: bool = False,
+    ) -> dict[OperationKey, list[SliBucket]]:
+        """Per key, the buckets with requests lying wholly inside [start, end), oldest first:
+        whole minutes while the store holds minutes, whole hours before that, at any age
+        (``series.plan_inside``). What a correction window subtracts: a bucket only partly
+        inside stays counted, so nothing outside the correction is ever removed.
+        """
+
+    @abstractmethod
+    async def sli_first_request(
+        self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
+    ) -> dict[OperationKey, datetime | None]:
+        """Per key, the start of the first bucket with requests in [start, end), None for a key
+        with none. To the minute within the last 3 days, a whole hour may be all a store
+        says before that. No later than the first request, and never from before retention.
+        """
+
+    @abstractmethod
+    async def sli_last_bucket(
+        self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, step: timedelta,
+    ) -> dict[OperationKey, datetime | None]:
+        """Per key, the start of the last bucket of ``step`` with requests: what ``sli_series`` over
+        the same arguments has as its last bucket with requests, without building the others. None for
+        a key with none."""
+
+    @property
+    def started_at(self) -> datetime | None:
+        """When this store began holding telemetry, if it started later than the service
+        did (a switch to a new store); None when it's as old as the install's telemetry."""
+        return None
+
+    @abstractmethod
+    async def history_start(self, tenant_id: str) -> datetime | None:
+        """When the tenant's history starts: its oldest span the store still answers for,
+        None when it has none. Never earlier than where an ``sli_window`` over all of
+        time would start (retention, and a store's own start); a store that reads hourly
+        rollups for this answers to the hour.
+        """
+
+    @abstractmethod
+    async def get_trace(self, tenant_id: str, trace_id: str) -> list[SpanRecord]:
+        """Every span of one trace, oldest first; empty if it expired or never existed."""
+
+    @abstractmethod
+    async def find_traces(self, tenant_id: str, query: TraceQuery) -> list[TraceSummary]:
+        """Recent, slow or failed traces, newest first."""
+
+    @abstractmethod
+    async def find_spans(self, tenant_id: str, query: SpanQuery) -> list[SpanRecord]:
+        """Spans in [start, end) by when they ended, each filtered on its own service,
+        status and duration. Newest or slowest first, once each. No other span of
+        their traces is read, so its cost doesn't depend on how big the traces are.
+        """
+
+    @abstractmethod
+    async def search_logs(self, tenant_id: str, query: LogQuery) -> list[LogRecord]:
+        """Log records matching the query, newest first."""
+
+    @abstractmethod
+    async def metric_series(
+        self,
+        tenant_id: str,
+        service_name: str,
+        operation_name: str | None,
+        metric_name: str,
+        start: datetime,
+        end: datetime,
+        step: timedelta,
+    ) -> list[MetricBucket]:
+        """Metric points bucketed by step, only buckets that have points, oldest first."""
+
+    @abstractmethod
+    async def operation_activity(
+        self, tenant_id: str, since: datetime, prefixes: Sequence[str] = DERIVE_PREFIXES,
+    ) -> dict[OperationKey, OperationActivity]:
+        """Per operation since ``since`` floored to the minute: last seen, weighted span
+        count, and the latest value of every attribute under ``prefixes`` (plus the derive
+        resource keys). Whole minutes, so a store can answer from minute rollups; ``prefixes``
+        must be a subset of DERIVE_PREFIXES (ClickHouse keeps only those)."""
+
+    @abstractmethod
+    async def latest_metric_values(
+        self, tenant_id: str, since: datetime,
+    ) -> dict[OperationKey, dict[str, float]]:
+        """Per (service, operation) with metric points since ``since``: each metric's newest value.
+
+        The derive pass puts OTLP metrics in the snapshot with it. The
+        operation is as written: ``""`` for a service-level metric, never None.
+        """
+
+    @abstractmethod
+    async def service_edges(self, tenant_id: str, start: datetime, end: datetime) -> list[ServiceEdge]:
+        """Calls between services over [start, end), from CLIENT and PRODUCER spans (#188).
+
+        The rule is in ``edges.py``: a client span whose child SERVER or CONSUMER span is in
+        another service is a call to it; one with no such child, a call to the leaf its
+        attributes name; a child in the same service, no edge. At most MAX_EDGES edges,
+        most calls first. Raises TelemetryRequestError for a range over MAX_EDGE_RANGE.
+        """
+
+    # -- ops -----------------------------------------------------------------------
+
+    @abstractmethod
+    async def apply_retention(self, retention: RetentionSettings) -> None:
+        """Remove telemetry older than the retention settings."""
+
+    @abstractmethod
+    async def delete_tenant(self, tenant_id: str) -> None:
+        """Remove every row of one tenant."""

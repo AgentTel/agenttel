@@ -1,4 +1,4 @@
-"""One summary per service on every page (UX audit, 27 Oct).
+"""One summary per service on every page.
 
 The Services list, a service's page, Topology and the Report each computed a service's
 numbers their own way: three readings for one service, and a 5-minute snapshot labelled
@@ -315,7 +315,7 @@ async def test_the_list_the_page_topology_and_the_report_agree(client: AsyncClie
     assert listed["p99_ms"] == page["p99_ms"] == node["p99_latency_ms"] == row["p99_ms"] is not None
     assert listed["p50_ms"] == page["p50_ms"] == row["p50_ms"] is not None
     assert listed["health_score"] == page["health_score"] == node["health_score"]
-    assert "health_score" not in row and "health_components" not in row  # the Report has no score (M8)
+    assert "health_score" not in row and "health_components" not in row  # the Report has no score
     assert page["health"]["status"] == "at_risk" and page["health"]["avg_error_rate"] == listed["error_rate"]
     assert listed["from"] == page["from"] == row["from"] and listed["to"] == page["to"] == row["to"]
     assert topology["summary"]["status_counts"] == {"at_risk": 1}

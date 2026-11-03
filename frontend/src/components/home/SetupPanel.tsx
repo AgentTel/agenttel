@@ -31,7 +31,7 @@ export interface SetupPanelProps {
 }
 
 /**
- * "Set up AgentTel" (mock 1, A1/A14): asks for data, then ticks itself off as it
+ * "Set up AgentTel": asks for data, then ticks itself off as it
  * arrives, with the time of each tick. Step 1 is everything needed to connect:
  * this server's address, the first-app key and the variables, each with Copy.
  */

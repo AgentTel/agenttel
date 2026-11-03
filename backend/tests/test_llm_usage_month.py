@@ -1,4 +1,4 @@
-"""LLM usage month to date (UX audit E22): "Current month" was the all-time total.
+"""LLM usage month to date: "Current month" was the all-time total.
 
     llm_usage rows ──▶ summary: total_* (all time, or since=) + month_to_date_* (from the 1st, UTC)
 

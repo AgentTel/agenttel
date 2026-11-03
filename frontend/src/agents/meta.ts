@@ -1,6 +1,6 @@
 /**
  * Agent display metadata, from the extension registry: every agent declares its
- * own label, colours, icon and page (D19). Unknown ids get neutral defaults.
+ * own label, colours, icon and page. Unknown ids get neutral defaults.
  */
 import { Bot, type LucideIcon } from 'lucide-react'
 import { extensions } from '@extensions'

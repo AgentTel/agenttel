@@ -6,7 +6,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { render } from '../../test/utils';
 import { audit, DEPLOYS, group, NOW, report, reportService, reportSlo } from './reportFixture';
 
-// The Report (mock 8): from SLOs over the range, Needs you, SLO results, services,
+// The Report: from SLOs over the range, Needs you, SLO results, services,
 // what the agents did, and the exports.
 
 const { getReport, getAuditSummary, listDeployments, listSlos, listServices, copyText, copyWithToast, exportTableToCsv, toastDone } = vi.hoisted(() => ({
@@ -102,7 +102,7 @@ describe('Reliability report', () => {
     const me = within(rows[3]!);
     expect(me.getByText('Not counted')).toBeInTheDocument();
     expect(me.getByText('Warming up', { selector: 'span.ml-1\\.5' })).toBeInTheDocument();
-    // Warm-up days are drawn as warming up (M8 API, Q12)
+    // Warm-up days are drawn as warming up
     expect(me.getByRole('img', { name: /27 Oct: Warming up$/ })).toBeInTheDocument();
     expect(screen.getByText(/Each cell is a UTC day.*before the store had data, or no requests that day/)).toBeInTheDocument();
   });
@@ -191,7 +191,7 @@ describe('Reliability report', () => {
     print.mockRestore();
   });
 
-  it('on a fresh install says what the report will show, and offers no export (E7)', async () => {
+  it('on a fresh install says what the report will show, and offers no export', async () => {
     getReport.mockResolvedValue(report({ services: [], slos: [], covered_from: null }));
     listServices.mockResolvedValue([]);
     listSlos.mockResolvedValue([]);
