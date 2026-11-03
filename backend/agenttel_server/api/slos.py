@@ -1267,6 +1267,48 @@ async def create_correction_window(
     return {"data": window.model_dump(), "error": None}
 
 
+@router.delete(
+    "/{slo_id}/correction-windows/{window_id}",
+    summary="Remove correction window",
+    description="Delete a correction window for good: that time goes back in the SLO's budget, burn "
+    "rates and alerts, and the budget is measured again, so the service can turn red and the Error "
+    "Budget agent can ask for a freeze. The audit log keeps the window's start, end and reason. "
+    "404 for an unknown window, another SLO's or another tenant's. Operator or admin.",
+)
+async def remove_correction_window(
+    slo_id: str,
+    window_id: str,
+    user: UserResponse = Depends(require_operator),
+) -> dict:
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+
+    window = next((w for w in await storage.list_correction_windows(slo_id) if w.id == window_id), None)
+    if window is None:
+        raise HTTPException(status_code=404, detail=f"Correction window {window_id} not found")
+    audit = audit_logger.entry(
+        agent_id="user",
+        action_type="correction_window_removed",
+        description=f"Removed the correction window for SLO {slo.name}: {window.reason}",
+        input_data={
+            "slo_id": slo_id, "window_id": window_id, "start": window.start.isoformat(), "end": window.end.isoformat(),
+            "reason": window.reason, "created_by": window.created_by,
+        },
+        status="executed",
+        person=user.username,
+        service=slo.service_name,
+        operation=slo.operation_name,
+    )
+    if await storage.delete_correction_window(slo_id, window_id, audit) is None:  # another request removed it first
+        raise HTTPException(status_code=404, detail=f"Correction window {window_id} not found")
+
+    # That time counts again
+    await _measure_and_save(slo)
+
+    return {"data": window.model_dump(), "error": None}
+
+
 @router.get(
     "/{slo_id}/correction-windows",
     summary="List correction windows",
