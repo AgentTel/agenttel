@@ -1024,7 +1024,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 tenant_id=get_tenant_id(),
             )
         why = self._lift_ask_words(svc, left, change, counted)
-        if why is None or await self._lift_already_asked(svc, freeze.id):
+        if why is None or await self._lift_already_asked(freeze.id):
             return None
         return AgentAction(
             id=str(ULID()),
@@ -1059,11 +1059,13 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         what = f"{_and(operations)} on {svc}" if operations else svc
         return words.format(left=f"{left:.1f}", what=what, lookback=change.lookback_days)
 
-    async def _lift_already_asked(self, svc: str, freeze_id: str) -> bool:
+    async def _lift_already_asked(self, freeze_id: str) -> bool:
         """A person was asked to lift this freeze: waiting, approved or rejected, their answer stands for
-        it, as a rejected freeze request stands for a while (``_freeze_already_requested``)."""
-        latest = await storage.get_latest_approval_for_service(self.id, "lift_deploy_freeze", svc)
-        return latest is not None and latest.params.get("freeze_id") == freeze_id and latest.status != ApprovalStatus.EXPIRED
+        it, as a rejected freeze request stands for a while (``_freeze_already_requested``). Only this
+        agent's own requests name a freeze: one a person made through a tool, under the same agent and
+        type, is theirs, and doesn't stand for it."""
+        latest = await storage.get_latest_approval_for_freeze(self.id, "lift_deploy_freeze", freeze_id)
+        return latest is not None and latest.status != ApprovalStatus.EXPIRED
 
     async def _freeze_requests_to_close(
         self, zones: Mapping[str, object], counted: Mapping[str, object] | None = None,

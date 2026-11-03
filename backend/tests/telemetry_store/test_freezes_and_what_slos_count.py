@@ -20,8 +20,10 @@ import pytest
 from httpx import AsyncClient
 from opentelemetry.trace import SpanKind
 
+from agenttel_server.agents.error_budget.tools import DeployFreezeInput, _tool_lift_deploy_freeze
 from agenttel_server.data.storage import storage
 from agenttel_server.models.approval import ApprovalRequest
+from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.models.telemetry_store import SliSet
 from agenttel_server.platform.telemetry_store import telemetry_store
@@ -359,3 +361,50 @@ async def test_a_retired_route_still_calling_out_asks_and_names_it(on, client: A
         f"Its budget reads 100.0% left, but POST /legacy on {SERVICE} hasn't served a request in 90 days, so its "
         "SLOs count every span again, and its successful calls may hide the failures that froze it."
     )
+
+
+async def _a_person_asks_through_the_chat_tool(tenant_id: str) -> None:
+    out = await _tool_lift_deploy_freeze(
+        DeployFreezeInput(service=SERVICE, reason="please lift"), ToolCallContext(tenant_id=tenant_id, person="pat"),
+    )
+    assert out.executed is False
+
+
+@pytest.mark.parametrize("tool_answer", ["pending", "rejected"])
+async def test_a_lift_asked_for_through_the_chat_tool_after_a_rejected_ask_asks_nothing_more(
+    on, client: AsyncClient, run, isolated_test_tenant, tool_answer,
+):
+    """The agent's ask rejected, then a person's own through the chat tool, answered or not: the agent
+    has asked about this freeze, and doesn't again (rev353-g's g5)."""
+    slo = await _frozen_worker(client, run)
+    await _one_probe_and_more_failures(client)
+    ask = await _asked_to_lift(slo, run)
+    decided = await client.post(f"/api/approvals/{ask.id}", json={"approved": False})
+    assert decided.status_code == 200, decided.text
+    await _a_person_asks_through_the_chat_tool(isolated_test_tenant)
+    [tool] = [a for a in await _lift_requests("pending") if "freeze_id" not in a.params]
+    if tool_answer == "rejected":
+        decided = await client.post(f"/api/approvals/{tool.id}", json={"approved": False})
+        assert decided.status_code == 200, decided.text
+
+    for _ in range(3):
+        await run()
+
+    assert sorted((a.id, a.status.value) for a in await _lift_requests()) == sorted([(ask.id, "rejected"), (tool.id, tool_answer)])
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+
+
+async def test_a_lift_asked_for_through_the_chat_tool_while_the_ask_waits_asks_nothing_more(
+    on, client: AsyncClient, run, isolated_test_tenant,
+):
+    """(rev353-g's g5c)."""
+    slo = await _frozen_worker(client, run)
+    await _one_probe_and_more_failures(client)
+    ask = await _asked_to_lift(slo, run)
+    await _a_person_asks_through_the_chat_tool(isolated_test_tenant)
+
+    for _ in range(3):
+        await run()
+
+    pending = await _lift_requests("pending")
+    assert sorted(a.params.get("freeze_id", "tool") for a in pending) == sorted([ask.params["freeze_id"], "tool"])

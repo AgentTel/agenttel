@@ -24,7 +24,7 @@ from agenttel_server.agents.error_budget.service_budgets import (
 )
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.data.storage import storage
-from agenttel_server.models.approval import ApprovalDecision
+from agenttel_server.models.approval import ApprovalDecision, ApprovalRequest
 from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
 from agenttel_server.models.telemetry_store import SliSet
@@ -315,3 +315,32 @@ async def test_the_words_name_what_counts_only_what_it_serves_when_another_slo_d
         "Its budget reads 90.0% left, but since the freeze its SLOs for the whole service count only the requests "
         "it serves, so the 90.0% may leave out the failures that froze it."
     )
+
+
+def _tool_request(**params) -> ApprovalRequest:
+    """A lift asked for through the chat or MCP tool: the agent's id and action type, no freeze."""
+    return ApprovalRequest(
+        id=str(uuid.uuid4()), agent_id=AGENT, action_id=str(uuid.uuid4()), action_type="lift_deploy_freeze",
+        description=f"Lift deploy freeze on {SERVICE}: please", reasoning="pat asked for this",
+        params={"service": SERVICE, "reason": "please", **params}, risk_level="medium",
+    )
+
+
+@pytest.mark.parametrize("answer", ["rejected", "pending"])
+async def test_a_lift_asked_for_through_a_tool_doesnt_make_it_ask_again(agent, answer):
+    """Asked once a freeze, whatever the newest lift request on the service: a person's, through the
+    tool, after the agent's (rev353-g's g5 and g5c)."""
+    slo = await _slo()
+    await _left(slo, 0.9, SliSet.SERVED)
+    await storage.start_deploy_freeze(SERVICE, reason="r", started_by=AGENT, sli_sets={slo.id: "all"})
+    await _cycle(agent)
+    [ask] = await _asks()
+    if answer == "rejected":
+        await approval_workflow.resolve(ask.id, ApprovalDecision(approved=False, decided_by="u-lead"))
+    tool = _tool_request()
+    await storage.save_approval(tool)
+
+    for _ in range(3):
+        await _cycle(agent)
+
+    assert sorted((a.id, a.status.value) for a in await _asks()) == sorted([(ask.id, answer), (tool.id, "pending")])
