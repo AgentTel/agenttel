@@ -1,6 +1,6 @@
 /** Centralized design tokens — import from here instead of hardcoding hex values */
 
-/** Severity colors used across incidents, alerts, SLOs */
+/** Severity colors used across alerts and SLOs */
 export const severity = {
   critical: { bg: '#fef2f2', text: '#b91c1c', border: '#fecaca', fill: '#ef4444' },
   high:     { bg: '#fff7ed', text: '#c2410c', border: '#fed7aa', fill: '#f97316' },

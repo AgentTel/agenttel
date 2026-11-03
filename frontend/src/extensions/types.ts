@@ -119,6 +119,25 @@ export interface SearchGroup {
   showAllPath: string
 }
 
+/**
+ * A query an extension's screens read that live events change. The socket refreshes it
+ * when one of its events arrives, and again after reconnecting, since nothing replays
+ * what it missed.
+ */
+export interface LiveQuery {
+  /** A TanStack Query key; every query under it refreshes. */
+  queryKey: readonly unknown[]
+  /** The event types (`WsEvent.type`) that change it. */
+  refreshOn: (eventType: string) => boolean
+}
+
+/** Suggested questions for the chat panel, opened from an extension's own pages. */
+export interface ChatSuggestions {
+  /** Whether the chat was opened from one of its pages (the context's `page`, lower-cased). */
+  matches: (page: string) => boolean
+  questions: string[]
+}
+
 /** Runs a feed-card action (e.g. "acknowledge") on one entity of the slot's type. */
 export type EntityActionHandler = (action: string, entityId: string) => Promise<void>
 
@@ -132,6 +151,10 @@ export interface Extensions {
   settingsTabs: SettingsTab[]
   /** Command-palette search groups, after services and SLOs, in registry order. */
   searchGroups: SearchGroup[]
+  /** Queries live events refresh, on top of core's own. */
+  liveQueries: LiveQuery[]
+  /** Chat suggestions for an extension's pages; the first that matches wins over core's. */
+  chatSuggestions: ChatSuggestions[]
   chat: ChatExtension
   /** Feed-card actions by entity type (the part of the card id before the first "-"). */
   entityActions: Record<string, EntityActionHandler>

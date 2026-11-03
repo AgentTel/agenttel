@@ -219,7 +219,7 @@ function BusinessValueTab() {
               className="w-full bg-surface-50 border border-surface-200 rounded-md px-3 py-2 text-sm text-surface-700 placeholder-surface-400 focus:outline-none focus:border-primary-600"
             />
             <p className="text-xs text-surface-500 mt-1">
-              Average number of active users per hour. Used to estimate user impact during incidents.
+              Average number of active users per hour.
             </p>
           </div>
 

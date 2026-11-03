@@ -94,8 +94,6 @@ export function TopBar() {
     prevEventRef.current = lastEvent
     const t = lastEvent.type
     if (
-      t === 'incident_detected' ||
-      t === 'incident_resolved' ||
       t === 'approval_requested' ||
       t === 'approval_resolved' ||
       t === 'slo_budget_alert' ||
