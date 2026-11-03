@@ -1,0 +1,1631 @@
+"""Error Budget Agent — enforces error budgets, manages deployment policies, and
+provides data for reliability-vs-velocity tradeoff conversations."""
+
+from __future__ import annotations
+
+import logging
+import math
+from collections.abc import Mapping
+from datetime import datetime, timedelta, timezone
+
+from ulid import ULID
+
+from agenttel_server.agents.base import WOULD_HAVE_PREFIX, BaseAgent
+from agenttel_server.agents.coordinator import AgentMessage, coordinator
+from agenttel_server.agents.error_budget.attribution import (
+    attribute_burn_to_operations,
+    correlate_burn_with_deploys,
+    correlate_burn_with_incidents,
+)
+from agenttel_server.agents.error_budget.forecasting import (
+    compute_recovery_scenario,
+    detect_burn_trend,
+    forecast_exhaustion,
+    service_forecast,
+)
+from agenttel_server.agents.error_budget.handlers import (
+    execute_budget_report,
+    execute_budget_warning,
+    execute_freeze,
+    execute_lift_freeze,
+    execute_reallocation,
+)
+from agenttel_server.agents.error_budget.learning import (
+    summarize_error_budget_learning,
+    track_budget_event,
+)
+from agenttel_server.agents.error_budget.policy import get_deployment_policy
+from agenttel_server.agents.error_budget.prompts import BUDGET_ANALYSIS_PROMPT, ERROR_BUDGET_SYSTEM
+from agenttel_server.agents.error_budget.service_budgets import (
+    held_freezes,
+    service_burn_history,
+    summarize,
+)
+from agenttel_server.agents.llm_helpers import parse_and_validate
+from agenttel_server.agents.memory import AgentMemory
+from agenttel_server.agents.reactive import ReactiveEventHandler
+from agenttel_server.agents.report_cadence import mark_reported, report_due
+from agenttel_server.agents.schemas import ErrorBudgetReasonResponse
+from agenttel_server.core.approval import approval_workflow
+from agenttel_server.core.audit import audit_logger
+from agenttel_server.core.policy import PolicyDecision, policy_engine
+from agenttel_server.data.storage import storage
+from agenttel_server.llm.base import get_provider_for_scope, log_llm_fallback
+from agenttel_server.models.agent import AgentAction
+from agenttel_server.models.approval import ApprovalStatus
+from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
+from agenttel_server.models.events import AgentEvent, EventType
+from agenttel_server.platform.actions import has_action_handler
+from agenttel_server.platform.approval import FREEZE_CLOSED_BUDGET_RECOVERED, close_freeze_requests
+from agenttel_server.platform.context import get_tenant_id, in_dry_run
+from agenttel_server.platform.slo.measure import measure_slos
+from agenttel_server.platform.slo.windows import burn_or_none, burn_words
+from agenttel_server.platform.telemetry.server_values import prefer_server
+from agenttel_server.platform.telemetry_store import (
+    TelemetryQueryLimitError,
+    TelemetryStoreUnavailableError,
+)
+from agenttel_server.platform.telemetry_store.series import to_utc
+
+logger = logging.getLogger(__name__)
+
+# What the deploy check says with no budget to go on: never a made-up full one.
+NO_ZONE_REASON = "No budget can set a zone yet: too few bad requests or under 24 h of history"
+NEEDS_OPERATION_REASON = "This SLO covers a whole service, so it sets no budget. Create one on an operation."
+
+# A saved budget older than this is measured again before it drives a zone or freeze.
+BUDGET_MAX_AGE = timedelta(minutes=5)
+
+
+def _json_safe(forecast: dict[str, object]) -> dict[str, object]:
+    """A forecast that goes into an action's params and the agent's memory: "never" as None,
+    since JSON has no infinity and Postgres refuses the row (and with it the whole cycle)."""
+    return {k: None if isinstance(v, float) and math.isinf(v) else v for k, v in forecast.items()}
+
+
+def _incident_from_event(entry: dict) -> dict:
+    """An ``event_incidents`` entry as an incident: the event's data, timed by the event.
+
+    An incident event's data can hold only the service and severity, so the
+    event's own time is when the incident started (unless the data says otherwise).
+    """
+    data = entry.get("data")
+    if not isinstance(data, dict):
+        return entry
+    return {"timestamp": entry.get("timestamp"), **data}
+
+
+def _budgets_decide(heuristic: Mapping[str, object], answer: ErrorBudgetReasonResponse) -> dict[str, object]:
+    """Budgets decide, and an LLM writes words. Every assessment is the budgets' own: its zone, figures,
+    freeze and lift, for every service, whatever the answer left out. It takes an answer's words for a
+    service only where they don't argue against that decision, so a request never carries an argument
+    against itself."""
+    said = {a.service: a for a in answer.service_assessments}
+    assessments = []
+    for assessment in heuristic["service_assessments"]:  # type: ignore[attr-defined]
+        words = said.get(str(assessment["service"]))
+        agrees = words is not None and all(
+            stated is None or stated == assessment[key]
+            for key, stated in (("needs_freeze", words.needs_freeze), ("can_lift_freeze", words.can_lift_freeze))
+        )
+        assessments.append({**assessment, **({
+            "deployment_recommendation": words.deployment_recommendation or assessment["deployment_recommendation"],
+            "reasoning": words.reasoning or assessment["reasoning"],
+        } if agrees else {})})
+    return {**answer.model_dump(), "service_assessments": assessments, "overall_summary": answer.overall_summary or heuristic["overall_summary"]}
+
+
+class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
+    """Enforces error budgets across teams, manages deployment policies when
+    budget is low, and provides data for reliability-vs-velocity tradeoffs."""
+
+    display_order = 40
+    audits_own_actions = True  # act() and every execute path log (#198)
+    # Under record-only no freeze is recorded or lifted, so these would be decided again
+    # every run: their "would have" is written once per episode instead (BaseAgent). An
+    # episode ends when the service stops needing the freeze, or the lift.
+    record_only_repeats = {
+        "enforce_deployment_freeze": ("service",),
+        "lift_deployment_freeze": ("service",),
+        "close_freeze_request": ("service", "approval_id"),
+    }
+
+    def __init__(self, runtime=None) -> None:
+        super().__init__(
+            agent_id="error-budget-agent",
+            name="Error Budget Agent",
+            description=(
+                "Enforces error budgets across services, manages deployment "
+                "freeze policies, and provides reliability-vs-velocity insights"
+            ),
+            runtime=runtime,
+        )
+        self.memory = AgentMemory("error-budget-agent")
+        coordinator.register_handler(self.id, self.handle_message)
+
+        # V2: Initialize reactive event handling
+        ReactiveEventHandler.__init_reactive__(self)
+        self._register_reactive_action(
+            EventType.INCIDENT_CREATED, self._reactive_recalculate_budget
+        )
+
+        # Wrap REACTIVE subscription; others stay unwrapped (PASSIVE)
+        coordinator.subscribe(
+            self.id, EventType.INCIDENT_CREATED,
+            self._wrap_subscription_reactive(EventType.INCIDENT_CREATED, self._on_incident_created),
+        )
+        coordinator.subscribe(self.id, EventType.SLO_PROPOSED, self._on_slo_proposed)
+        coordinator.subscribe(self.id, EventType.DEPLOY_DETECTED, self._on_deploy_detected)
+        coordinator.subscribe(self.id, EventType.SLO_TARGET_CHANGED, self._on_slo_target_changed)
+
+    def stop(self) -> None:
+        """Unsubscribe from events and stop the agent."""
+        self.cancel_reactive_tasks()
+        try:
+            coordinator.unsubscribe(self.id, EventType.DEPLOY_DETECTED)
+            coordinator.unsubscribe(self.id, EventType.INCIDENT_CREATED)
+            coordinator.unsubscribe(self.id, EventType.SLO_PROPOSED)
+            coordinator.unsubscribe(self.id, EventType.SLO_TARGET_CHANGED)
+        except Exception:
+            pass
+        super().stop()
+
+    def register_capabilities(self) -> list:
+        from agenttel_server.agents.error_budget.tools import create_tools
+        return create_tools()
+
+    def _param(self, key: str, default: float) -> float:
+        """Read a tuning parameter from AgentConfig.params, falling back to *default*."""
+        try:
+            return float(self.config.params.get(key, default))
+        except (ValueError, TypeError):
+            return default
+
+    # ------------------------------------------------------------------
+    # observe: gather all SLOs + budgets, compute consumption rates
+    # NOTE: This agent iterates SLOs (not services/operations), so the
+    # shared gather_operation_metrics helper does not apply here.
+    # ------------------------------------------------------------------
+
+    async def observe(self) -> dict[str, object]:
+        """Gather SLOs and their budgets, compute per-service budget stats."""
+        all_slos = await storage.list_slos()
+        if not all_slos:
+            logger.debug("No SLOs found — skipping error budget observation")
+            return {}
+
+        budget_entries: list[dict[str, object]] = []
+        by_service: dict[str, list[dict[str, object]]] = {}
+
+        # Budgets the SLO agent saved on its last run. Any it hasn't measured,
+        # or measured too long ago (it may be stopped for this tenant), are
+        # measured here from the telemetry store the same way (platform/slo).
+        all_budgets = await storage.get_all_slo_budgets()
+        fresh_after = datetime.now(timezone.utc) - BUDGET_MAX_AGE
+        unmeasured = [
+            slo for slo in all_slos
+            if (b := all_budgets.get(slo.id)) is None
+            or b.computed_at.replace(tzinfo=b.computed_at.tzinfo or timezone.utc) < fresh_after
+        ]
+        if unmeasured:
+            try:
+                statuses = await measure_slos(get_tenant_id(), unmeasured)
+            except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
+                logger.warning("Telemetry store can't answer: %d SLO budgets not measured", len(unmeasured))
+                statuses = {}
+            for slo_id, status in statuses.items():
+                await storage.save_slo_budget(status.budget)
+                all_budgets[slo_id] = status.budget
+
+        no_data: list[str] = []
+        warming_up: list[str] = []
+        for slo in all_slos:
+            budget = all_budgets.get(slo.id)
+            if budget is None:
+                continue
+            if not budget.has_data:
+                no_data.append(slo.id)  # nothing served: no zone, no freeze
+                continue
+            if budget.warming_up:
+                warming_up.append(slo.id)  # under 24 h of history: no zone, warning or freeze (#199)
+                continue
+            if not budget.drives_zones:
+                continue  # too few bad requests behind it: no zone, warning or freeze
+            entry: dict[str, object] = {
+                "slo_id": slo.id,
+                "slo_name": slo.name,
+                "service": slo.service_name,
+                "operation": slo.operation_name,
+                "slo_type": slo.slo_type.value,
+                "target": slo.target,
+                "objective": slo.objective,
+                "statement": slo.statement,
+                "window_days": slo.window_days,
+                "budget_remaining": budget.budget_remaining,
+                "burn_rate": budget.burn_rate,
+                "budget_minutes_remaining": budget.budget_minutes_remaining,
+            }
+            budget_entries.append(entry)
+            by_service.setdefault(slo.service_name, []).append(entry)
+
+        # Per-service budgets (the tightest SLO sets the zone)
+        service_summaries: list[dict[str, object]] = []
+        for svc_name, sb in summarize(all_slos, all_budgets).items():
+            service_summaries.append({
+                "service": svc_name,
+                "slo_count": sb.slo_count,
+                "avg_budget_remaining": sb.avg_budget_remaining,
+                "min_budget_remaining": sb.min_budget_remaining,
+                "avg_burn_rate": sb.avg_burn_rate,
+                "max_burn_rate": sb.max_burn_rate,
+                # The SLO that sets the zone: the forecast pairs its budget with its burn and window.
+                "tightest_burn_rate": sb.tightest_burn_rate,
+                "tightest_window_days": sb.window_days,
+                "forecast_slo_name": sb.forecast_slo_name,
+                "forecast_remaining": sb.forecast_remaining,
+                "forecast_burn_rate": sb.forecast_burn_rate,
+                "forecast_hours": sb.forecast_hours,
+                "forecast_window_days": sb.forecast_window_days,
+                "forecast_firing": sb.forecast_firing,
+                "zone": self._classify_zone(sb.min_budget_remaining, service=svc_name),
+                "slos": by_service.get(svc_name, []),
+            })
+
+        # Each service's 5-minute burn and the hour's budget over the last day, from the
+        # SLI series: the trend, deploy and incident correlation read it.
+        measured = [slo for slo in all_slos if slo.service_name in by_service]
+        try:
+            burn_history = await service_burn_history(get_tenant_id(), measured, datetime.now(timezone.utc))
+        except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
+            logger.warning("Telemetry store can't answer: no burn history this run")
+            burn_history = {}
+
+        # Services with an active freeze (deploy_freezes)
+        await self._move_memory_freezes_to_table()
+        frozen = await self._frozen_services()
+        active_freezes = [str(s["service"]) for s in service_summaries if str(s["service"]) in frozen]
+
+        # Collect per-service operation metrics for attribution (batch fetch)
+        operation_metrics: list[dict[str, object]] = []
+        op_pairs = list({
+            (str(be.get("service", "")), str(be.get("operation", "")))
+            for be in budget_entries
+            if be.get("operation")
+        })
+        if op_pairs:
+            batch_op_metrics = await storage.get_metrics_batch(op_pairs)
+            for (svc_name, op_name), metrics in batch_op_metrics.items():
+                operation_metrics.append({
+                    "service": svc_name,
+                    "operation": op_name,
+                    "error_rate": prefer_server(metrics, "error_rate"),
+                    "throughput_rpm": float(metrics.get("throughput_rpm", 1.0) or 1.0),
+                })
+
+        # Collect deploy events and incidents from memory for correlation
+        deploy_events = self.memory.get("deploy_events", [])
+        if not isinstance(deploy_events, list):
+            deploy_events = []
+        event_incidents = self.memory.get("event_incidents", [])
+        if not isinstance(event_incidents, list):
+            event_incidents = []
+
+        return {
+            "budgets": budget_entries,
+            "no_data_slos": no_data,
+            "warming_up_slos": warming_up,
+            "service_summaries": service_summaries,
+            "burn_history": burn_history,
+            "active_freezes": active_freezes,
+            "held_freezes": sorted(await held_freezes()),
+            "operation_metrics": operation_metrics,
+            "deploy_events": deploy_events,
+            "event_incidents": event_incidents,
+        }
+
+    def _classify_zone(self, budget_remaining: float, service: object = None) -> str:
+        """Map budget_remaining to a deployment zone.
+
+        Checks per-service threshold overrides from agent memory before
+        falling back to global ``_param()`` values.
+        """
+        overrides = None
+        if service:
+            raw = self.memory.get(f"zone_thresholds_{service}")
+            if isinstance(raw, dict):
+                overrides = raw
+
+        if overrides:
+            green = float(overrides.get("green", self._param("zone_green_threshold", 0.50)))
+            yellow = float(overrides.get("yellow", self._param("zone_yellow_threshold", 0.25)))
+            orange = float(overrides.get("orange", self._param("zone_orange_threshold", 0.10)))
+        else:
+            green = self._param("zone_green_threshold", 0.50)
+            yellow = self._param("zone_yellow_threshold", 0.25)
+            orange = self._param("zone_orange_threshold", 0.10)
+
+        if budget_remaining > green:
+            return "green"
+        if budget_remaining > yellow:
+            return "yellow"
+        if budget_remaining > orange:
+            return "orange"
+        return "red"
+
+    # ------------------------------------------------------------------
+    # reason: LLM-powered budget health analysis with heuristic fallback
+    # ------------------------------------------------------------------
+
+    async def reason(self, observations: dict[str, object]) -> dict[str, object]:
+        """Analyze budget health across services, identify freeze/lift needs.
+
+        Enriches the analysis with:
+        - Per-service budget exhaustion forecasts
+        - Burn rate trend detection (accelerating / stable / decelerating)
+        - Operation-level burn attribution
+        """
+        summaries = observations.get("service_summaries", [])
+        active_freezes = observations.get("active_freezes", [])
+        budgets = observations.get("budgets", [])
+        operation_metrics = observations.get("operation_metrics", [])
+        burn_history = observations.get("burn_history", {})
+        if not isinstance(burn_history, dict):
+            burn_history = {}
+
+        if not isinstance(summaries, list) or not summaries:
+            return {}
+
+        # ----- Forecasting: per-service exhaustion + trend -----
+        forecasts: dict[str, dict[str, object]] = {}
+        trends: dict[str, dict[str, object]] = {}
+        for summary in summaries:
+            svc = str(summary["service"])
+            forecasts[svc] = _json_safe(service_forecast(summary))
+
+            # Retrieve burn rate history from memory
+            history = burn_history.get(svc, [])
+            if isinstance(history, list) and history:
+                trends[svc] = detect_burn_trend(history)
+            else:
+                trends[svc] = detect_burn_trend([])
+
+        # ----- Attribution: which operations are burning budget -----
+        attributions: list[dict[str, object]] = []
+        if isinstance(budgets, list) and isinstance(operation_metrics, list):
+            attributions = attribute_burn_to_operations(budgets, operation_metrics)
+
+        # ----- Deploy correlation: did a deploy cause the burn spike? -----
+        deploy_events = observations.get("deploy_events", [])
+        deploy_correlations: list[dict[str, object]] = []
+        if isinstance(deploy_events, list) and deploy_events:
+            for summary in summaries:
+                svc = str(summary["service"])
+                history = burn_history.get(svc, [])
+                if isinstance(history, list) and history:
+                    svc_deploys = [
+                        d for d in deploy_events
+                        if isinstance(d, dict) and str(d.get("service", "")) == svc
+                    ]
+                    if svc_deploys:
+                        deploy_correlations.extend(
+                            correlate_burn_with_deploys(history, svc_deploys)
+                        )
+
+        # ----- Incident correlation: is an incident driving budget burn? -----
+        event_incidents = observations.get("event_incidents", [])
+        incident_correlations: list[dict[str, object]] = []
+        if isinstance(event_incidents, list) and event_incidents:
+            incidents = [_incident_from_event(inc) for inc in event_incidents if isinstance(inc, dict)]
+            for summary in summaries:
+                svc = str(summary["service"])
+                history = burn_history.get(svc, [])
+                if isinstance(history, list) and history:
+                    svc_incidents = [inc for inc in incidents if str(inc.get("service", "")) == svc]
+                    if svc_incidents:
+                        # Determine window_days for this service from budgets
+                        svc_window_days = 30
+                        for b in budgets:
+                            if isinstance(b, dict) and str(b.get("service", "")) == svc:
+                                svc_window_days = int(b.get("window_days", 30))
+                                break
+                        incident_correlations.extend(
+                            correlate_burn_with_incidents(history, svc_incidents, window_days=svc_window_days)
+                        )
+
+        # Smart filtering: only send non-green services to LLM.
+        # Green services are summarized as a single count to save tokens.
+        non_green = [s for s in summaries if s.get("zone") != "green"]
+        green_count = len(summaries) - len(non_green)
+        non_green_names = {str(s["service"]) for s in non_green}
+
+        filtered_summaries = non_green if non_green else summaries[:1]  # always send at least 1
+        filtered_deploy_corr = [
+            c for c in deploy_correlations
+            if isinstance(c, dict) and str(c.get("service", "")) in non_green_names
+        ] if non_green_names else deploy_correlations
+        filtered_incident_corr = [
+            c for c in incident_correlations
+            if isinstance(c, dict) and str(c.get("service", "")) in non_green_names
+        ] if non_green_names else incident_correlations
+
+        # Build enriched data payload for LLM
+        enriched_data: dict[str, object] = {
+            "service_summaries": filtered_summaries,
+            "active_freezes": active_freezes,
+            "forecasts": {k: v for k, v in forecasts.items() if k in non_green_names} if non_green_names else forecasts,
+            "trends": {k: v for k, v in trends.items() if k in non_green_names} if non_green_names else trends,
+            "attributions": attributions,
+            "deploy_correlations": filtered_deploy_corr,
+            "incident_correlations": filtered_incident_corr,
+        }
+        if green_count > 0:
+            enriched_data["stable_services_summary"] = f"{green_count} services in green zone (healthy, no action needed)"
+
+        learning_ctx = summarize_error_budget_learning(self.memory)
+        if learning_ctx:
+            enriched_data["learning_context"] = learning_ctx
+
+        # Tiered reasoning: run heuristics first, only call LLM for complex situations
+        heuristic_result = self._heuristic_analysis(summaries, active_freezes)
+        # A freeze held for a person isn't the agent's to lift (held_freezes), and an LLM is told so.
+        held = observations.get("held_freezes", [])
+        for assessment in heuristic_result["service_assessments"]:  # type: ignore[attr-defined]
+            if assessment["service"] in held:
+                assessment["can_lift_freeze"] = False
+        shown = {str(s["service"]) for s in filtered_summaries}
+        enriched_data["budget_decisions"] = {
+            a["service"]: {"zone": a["zone"], "needs_freeze": a["needs_freeze"], "can_lift_freeze": a["can_lift_freeze"]}
+            for a in heuristic_result["service_assessments"] if a["service"] in shown
+        }
+
+        # LLM gate: only call LLM when there are non-green services, zone transitions,
+        # or forecasts showing <48h exhaustion
+        has_fast_burn = any(
+            isinstance(f, dict) and f.get("hours_until_exhaustion") is not None and float(f["hours_until_exhaustion"]) < 48
+            for f in forecasts.values()
+        )
+        needs_llm = bool(non_green) or has_fast_burn or bool(deploy_correlations) or bool(incident_correlations)
+
+        if needs_llm:
+            try:
+                llm = get_provider_for_scope("background")
+                response = await llm.analyze(
+                    system_prompt=ERROR_BUDGET_SYSTEM,
+                    data=enriched_data,
+                    question=BUDGET_ANALYSIS_PROMPT,
+                )
+                validated = parse_and_validate(response.content, ErrorBudgetReasonResponse)
+                analysis = _budgets_decide(heuristic_result, validated) if validated else heuristic_result
+            except Exception as e:
+                log_llm_fallback(logger, "LLM analysis failed, falling back to heuristics", e)
+                analysis = heuristic_result
+        else:
+            analysis = heuristic_result
+
+        analysis["active_freezes"] = active_freezes
+        # Zones from the budgets themselves, never from the LLM: decide() publishes changes.
+        analysis["service_zones"] = {
+            str(s["service"]): {
+                "zone": str(s.get("zone", "green")),
+                "budget_remaining": float(s.get("min_budget_remaining", 1.0)),
+            }
+            for s in summaries
+        }
+        # The SLOs the report covers, for its cadence (a new SLO or a breach reports at once).
+        budget_dicts = [b for b in budgets if isinstance(b, dict)] if isinstance(budgets, list) else []
+        analysis["report_slos"] = {
+            "measured": [str(b.get("slo_id", "")) for b in budget_dicts],
+            "breached": [
+                str(b.get("slo_id", "")) for b in budget_dicts
+                if float(b.get("budget_remaining", 1.0) or 0.0) <= 0
+            ],
+        }
+        analysis["forecasts"] = forecasts
+        analysis["trends"] = trends
+        analysis["attributions"] = attributions
+        analysis["deploy_correlations"] = deploy_correlations
+        analysis["incident_correlations"] = incident_correlations
+
+        # Persist correlation results for API access
+        if deploy_correlations:
+            await self.memory.set("deploy_correlation_results", deploy_correlations)
+        if incident_correlations:
+            await self.memory.set("incident_correlation_results", incident_correlations)
+
+        return analysis
+
+    def _heuristic_analysis(
+        self,
+        summaries: list[dict[str, object]],
+        active_freezes: list[str] | object,
+    ) -> dict[str, object]:
+        """Fallback analysis when LLM is unavailable."""
+        if not isinstance(active_freezes, list):
+            active_freezes = []
+
+        assessments: list[dict[str, object]] = []
+        red_services: list[str] = []
+        green_services: list[str] = []
+
+        for summary in summaries:
+            svc = str(summary["service"])
+            zone = str(summary.get("zone", "green"))
+            min_remaining = float(summary.get("min_budget_remaining", 1.0))
+            max_burn = burn_or_none(summary.get("max_burn_rate"))
+            avg_remaining = float(summary.get("avg_budget_remaining", 1.0))
+
+            needs_freeze = zone == "red" and svc not in active_freezes
+            # Hysteresis: lift threshold is higher than freeze threshold to
+            # prevent flip-flopping when budget hovers near the boundary.
+            can_lift = svc in active_freezes and zone != "red" and min_remaining > self._freeze_lift_threshold()
+
+            # Use graduated deployment policy
+            policy = get_deployment_policy(zone)
+            recommendation = str(policy.get("description", ""))
+
+            # Enrich recommendation with forecast context: what runs out soonest, named
+            fc = service_forecast(summary)
+            forecast_summary = str(fc.get("summary", ""))
+            if fc.get("is_critical"):
+                recommendation += f". CRITICAL: {forecast_summary}"
+
+            assessments.append({
+                "service": svc,
+                "zone": zone,
+                "avg_budget_remaining": avg_remaining,
+                "min_budget_remaining": min_remaining,
+                "avg_burn_rate": burn_or_none(summary.get("avg_burn_rate")),
+                "max_burn_rate": max_burn,
+                "needs_freeze": needs_freeze,
+                "can_lift_freeze": can_lift,
+                "deployment_recommendation": recommendation,
+                "reasoning": (
+                    f"Budget zone is {zone} with {min_remaining * 100:.1f}% "
+                    f"minimum remaining. Max burn rate: {burn_words(max_burn, 2)}. "
+                    f"Forecast: {forecast_summary}"
+                ),
+            })
+
+            if zone == "red":
+                red_services.append(svc)
+            elif zone == "green":
+                green_services.append(svc)
+
+        # Simple reallocation: suggest from green to red
+        reallocations: list[dict[str, object]] = []
+        for red_svc in red_services:
+            for green_svc in green_services:
+                reallocations.append({
+                    "from_service": green_svc,
+                    "to_service": red_svc,
+                    "reasoning": (
+                        f"{green_svc} has excess budget that could offset "
+                        f"{red_svc}'s depleted budget through relaxed targets"
+                    ),
+                })
+                break  # one suggestion per red service
+
+        zone_counts = {"green": 0, "yellow": 0, "orange": 0, "red": 0}
+        for a in assessments:
+            zone_counts[str(a["zone"])] = zone_counts.get(str(a["zone"]), 0) + 1
+
+        return {
+            "service_assessments": assessments,
+            "reallocation_recommendations": reallocations,
+            "overall_summary": (
+                f"Analyzed {len(assessments)} services: "
+                f"{zone_counts['green']} green, {zone_counts['yellow']} yellow, "
+                f"{zone_counts['orange']} orange, {zone_counts['red']} red."
+            ),
+        }
+
+    # ------------------------------------------------------------------
+    # decide: generate enforcement, warning, and reporting actions
+    # ------------------------------------------------------------------
+
+    async def decide(self, analysis: dict[str, object]) -> list[AgentAction]:
+        """Generate actions based on budget analysis.
+
+        Uses graduated deployment policy from the policy module and enriches
+        action descriptions with forecast data (e.g., "Budget exhausts in
+        4.2 days at current rate").
+        """
+        assessments = analysis.get("service_assessments", [])
+        reallocations = analysis.get("reallocation_recommendations", [])
+        active_freezes = analysis.get("active_freezes", [])
+        forecasts = analysis.get("forecasts", {})
+        trends = analysis.get("trends", {})
+
+        if not isinstance(assessments, list):
+            assessments = []
+        if not isinstance(reallocations, list):
+            reallocations = []
+        if not isinstance(active_freezes, list):
+            active_freezes = []
+        if not isinstance(forecasts, dict):
+            forecasts = {}
+        if not isinstance(trends, dict):
+            trends = {}
+
+        deploy_correlations = analysis.get("deploy_correlations", [])
+        if not isinstance(deploy_correlations, list):
+            deploy_correlations = []
+
+        service_zones = analysis.get("service_zones", {})
+        closing: list[AgentAction] = []
+        if isinstance(service_zones, dict):
+            await self._publish_zone_changes(service_zones)
+            closing = await self._freeze_requests_to_close(service_zones)
+
+        if not assessments:
+            return [*closing, *await self._deploy_warnings(deploy_correlations, assessments, service_zones)]
+
+        actions: list[AgentAction] = closing
+        # Read now, as an SLO can be removed while the run is on its way here.
+        held = await held_freezes()
+
+        for assessment in assessments:
+            svc = str(assessment.get("service", ""))
+            zone = str(assessment.get("zone", "green"))
+            min_remaining = float(assessment.get("min_budget_remaining", 1.0))
+            max_burn = burn_or_none(assessment.get("max_burn_rate"))
+            recommendation = str(assessment.get("deployment_recommendation", ""))
+            reasoning = str(assessment.get("reasoning", ""))
+
+            # Graduated policy for this zone
+            policy = get_deployment_policy(zone)
+
+            # Forecast context for enriched descriptions
+            svc_forecast = forecasts.get(svc, {})
+            forecast_summary = str(svc_forecast.get("summary", ""))
+            is_critical_forecast = bool(svc_forecast.get("is_critical", False))
+
+            # Trend context
+            svc_trend = trends.get(svc, {})
+            trend_direction = str(svc_trend.get("trend", "stable"))
+
+            # --- Deployment freeze enforcement (red zone, <10%) ---
+            # Only on the budgets' own red, whatever an LLM said. Not while a freeze request is
+            # waiting for approval or was just rejected.
+            if (
+                assessment.get("needs_freeze") and self._budgets_say_red(analysis, svc, zone)
+                and svc not in active_freezes
+                and not await self._freeze_already_requested(svc)
+            ):
+                freeze_key = f"freeze_count_{svc}"
+                count = int(self.memory.get(freeze_key, 0) or 0) + 1
+                await self.memory.set(freeze_key, count)
+
+                if count >= int(self._param("freeze_sustained_cycles", 2)):
+                    forecast_note = f". {forecast_summary}" if svc_forecast.get("exhaustion_date") else ""
+                    actions.append(AgentAction(
+                        id=str(ULID()),
+                        agent_id=self.id,
+                        action_type="enforce_deployment_freeze",
+                        description=(
+                            f"Enforce deployment freeze on {svc}: budget at "
+                            f"{min_remaining * 100:.1f}% (burn rate {burn_words(max_burn, 2)}) "
+                            f"for {count} consecutive cycles{forecast_note}"
+                        ),
+                        params={
+                            "service": svc,
+                            "zone": zone,
+                            "budget_remaining": min_remaining,
+                            "burn_rate": max_burn,
+                            "sustained_cycles": count,
+                            "reasoning": reasoning,
+                            "forecast": svc_forecast,
+                            "trend": trend_direction,
+                            "policy": policy,
+                        },
+                    ))
+                    await self.memory.set(freeze_key, 0)
+            else:
+                await self.memory.set(f"freeze_count_{svc}", 0)
+                # A freeze it would decide from here on is a new episode (record-only): once the budget
+                # has really recovered, as a request closes. Hovering around the line isn't a new one.
+                if not self._budgets_say_red(analysis, svc, zone) and min_remaining > self._freeze_lift_threshold():
+                    await self.end_would_have("enforce_deployment_freeze", {"service": svc})
+
+            # --- Lift deployment freeze (budget recovered above orange) ---
+            if assessment.get("can_lift_freeze") and svc in active_freezes and svc not in held:
+                actions.append(AgentAction(
+                    id=str(ULID()),
+                    agent_id=self.id,
+                    action_type="lift_deployment_freeze",
+                    description=(
+                        f"Lift deployment freeze on {svc}: budget recovered to "
+                        f"{min_remaining * 100:.1f}% remaining"
+                    ),
+                    params={
+                        "service": svc,
+                        "zone": zone,
+                        "budget_remaining": min_remaining,
+                        "burn_rate": max_burn,
+                        "reasoning": reasoning,
+                        "policy": policy,
+                    },
+                ))
+            else:
+                await self.end_would_have("lift_deployment_freeze", {"service": svc})
+
+            # --- Budget warning (yellow or orange zone) ---
+            if zone in ("yellow", "orange"):
+                warn_key = f"warning_count_{svc}"
+                count = int(self.memory.get(warn_key, 0) or 0) + 1
+                await self.memory.set(warn_key, count)
+
+                if count >= int(self._param("warning_sustained_cycles", 2)) and self._should_warn(svc, zone):
+                    severity = "high" if zone == "orange" else "medium"
+                    # Escalate severity if forecast is critical
+                    if is_critical_forecast and severity == "medium":
+                        severity = "high"
+                    forecast_note = (
+                        f" {forecast_summary}."
+                        if svc_forecast.get("exhaustion_date") else ""
+                    )
+                    actions.append(AgentAction(
+                        id=str(ULID()),
+                        agent_id=self.id,
+                        action_type="budget_warning",
+                        description=(
+                            f"Budget warning for {svc}: {zone} zone with "
+                            f"{min_remaining * 100:.1f}% remaining. "
+                            f"{recommendation}.{forecast_note}"
+                        ),
+                        params={
+                            "service": svc,
+                            "zone": zone,
+                            "severity": severity,
+                            "budget_remaining": min_remaining,
+                            "burn_rate": max_burn,
+                            "recommendation": recommendation,
+                            "reasoning": reasoning,
+                            "forecast": svc_forecast,
+                            "trend": trend_direction,
+                            "policy": policy,
+                        },
+                    ))
+                    # Under record-only a stamp of its own: a warning only recorded wasn't sent.
+                    await self.stamp_decided(
+                        actions[-1], self.cadence_key(f"warned_{svc}"),
+                        {"zone": zone, "at": datetime.now(timezone.utc).isoformat()},
+                    )
+                    await self.memory.set(warn_key, 0)
+            else:
+                await self.memory.set(f"warning_count_{svc}", 0)
+                # Warn again when it re-enters (whether the last warning went out or not).
+                for key in (f"warned_{svc}", f"{WOULD_HAVE_PREFIX}warned_{svc}"):
+                    if self.memory.get(key) is not None:
+                        await self.memory.set(key, None)
+
+        # --- Budget reallocation recommendations ---
+        assessed_zones = {str(a.get("service")): a.get("zone") for a in assessments if isinstance(a, dict)}
+        for realloc in reallocations:
+            from_svc = str(realloc.get("from_service", ""))
+            to_svc = str(realloc.get("to_service", ""))
+            realloc_reasoning = str(realloc.get("reasoning", ""))
+
+            # Budget goes to a service the budgets say is in need, whatever an LLM names.
+            if not self._budgets_say_red(analysis, to_svc, str(assessed_zones.get(to_svc, ""))):
+                continue
+
+            # One per service in need, per episode: it's read as toil if it comes every pass.
+            stamp = f"reallocation_for_{to_svc}"
+            if self.cadence_stamp(stamp):
+                continue
+
+            # Guard: prevent self-to-self reallocation
+            if from_svc and to_svc and from_svc != to_svc:
+                actions.append(AgentAction(
+                    id=str(ULID()),
+                    agent_id=self.id,
+                    action_type="recommend_budget_reallocation",
+                    description=(
+                        f"Recommend budget reallocation from {from_svc} to "
+                        f"{to_svc}: {realloc_reasoning}"
+                    ),
+                    params={
+                        "from_service": from_svc,
+                        "to_service": to_svc,
+                        "reasoning": realloc_reasoning,
+                    },
+                ))
+                await self.stamp_decided(actions[-1], self.cadence_key(stamp))
+
+        # The episode ends when the service is out of the red.
+        for a in assessments:
+            if isinstance(a, dict) and a.get("zone") != "red":
+                for key in (f"reallocation_for_{a.get('service')}", f"{WOULD_HAVE_PREFIX}reallocation_for_{a.get('service')}"):
+                    if self.memory.get(key) is not None:
+                        await self.memory.set(key, None)
+
+        actions.extend(await self._deploy_warnings(deploy_correlations, assessments, service_zones))
+
+        # --- Budget report: at most once an hour, or at once when a zone, the set
+        # of SLOs or a breach changed (agents/report_cadence.py) ---
+        overall_summary = str(analysis.get("overall_summary", ""))
+        state = self._report_state(analysis, assessments)
+        if (
+            assessments
+            and overall_summary
+            and report_due(self.memory, state, timedelta(hours=self._param("report_interval_hours", 1)))
+        ):
+            await mark_reported(self.memory, state)
+            actions.append(AgentAction(
+                id=str(ULID()),
+                agent_id=self.id,
+                action_type="generate_budget_report",
+                description=f"Error budget report: {overall_summary}",
+                params={
+                    "service_count": len(assessments),
+                    "assessments": assessments,
+                    "summary": overall_summary,
+                },
+            ))
+
+        return actions
+
+    async def _deploy_warnings(
+        self, deploy_correlations: list[object], assessments: list[object], service_zones: object,
+    ) -> list[AgentAction]:
+        """Budget warnings for deploys that look like the cause of a burn. They rest on the budgets,
+        so they don't wait on an assessment."""
+        actions: list[AgentAction] = []
+        # --- Deploy-correlated budget warnings ---
+        for corr in deploy_correlations:
+            if not isinstance(corr, dict):
+                continue
+            if not corr.get("is_likely_cause"):
+                continue
+            deploy_svc = str(corr.get("deploy_service", ""))
+            deploy_ver = str(corr.get("deploy_version", ""))
+            confidence = float(corr.get("correlation_confidence", 0) or 0)
+            burn_change = float(corr.get("burn_rate_change", 0) or 0)
+            # Look up actual budget_remaining for this service from assessments
+            # The budgets' own zones first: an LLM's assessments leave out services it wasn't shown.
+            zone_info = service_zones.get(deploy_svc) if isinstance(service_zones, dict) else None
+            assessment = (
+                {"zone": zone_info.get("zone", "green"), "min_budget_remaining": zone_info.get("budget_remaining", 1.0)}
+                if isinstance(zone_info, dict)
+                else next((a for a in assessments if isinstance(a, dict) and str(a.get("service", "")) == deploy_svc), None)
+            )
+            if assessment is None:
+                continue  # no budget that can set a zone: nothing true to say about one
+            # Once per deploy: the correlation holds for as long as the burn stays in the day's history.
+            stamp = f"deploy_warned_{deploy_svc}_{deploy_ver}_{corr.get('deployed_at', '')}"
+            if self.cadence_stamp(stamp):
+                continue
+            deploy_budget_remaining = float(assessment.get("min_budget_remaining", 1.0))
+            actions.append(AgentAction(
+                id=str(ULID()),
+                agent_id=self.id,
+                action_type="budget_warning",
+                description=(
+                    f"Deploy {deploy_svc} v{deploy_ver} correlated with "
+                    f"burn rate increase of {burn_change:.2f}x "
+                    f"(confidence: {confidence:.0%})"
+                ),
+                params={
+                    "service": deploy_svc,
+                    "zone": str(assessment.get("zone", "green")),
+                    "severity": "high",
+                    "budget_remaining": deploy_budget_remaining,
+                    "burn_rate": float(corr.get("burn_rate_after", 0)),
+                    "recommendation": f"Consider rolling back {deploy_svc} v{deploy_ver}",
+                    "reasoning": (
+                        f"Deploy correlation: burn rate went from "
+                        f"{corr.get('burn_rate_before', 0):.4f} to "
+                        f"{corr.get('burn_rate_after', 0):.4f} after deploy"
+                    ),
+                    "deploy_correlation": corr,
+                },
+            ))
+            await self.stamp_decided(actions[-1], self.cadence_key(stamp))
+        return actions
+
+    def _freeze_lift_threshold(self) -> float:
+        """The margin over the red line: lifting, closing a request and a new would-have episode wait for it."""
+        return self._param("freeze_lift_threshold", self._param("zone_orange_threshold", 0.10) + 0.05)
+
+    @staticmethod
+    def _budgets_say_red(analysis: Mapping[str, object], service: str, assessed_zone: str) -> bool:
+        """A service's zone is red, from the budgets (``service_zones``) when reason() set them, else
+        from its assessment. One the budgets have no zone for isn't red."""
+        zones = analysis.get("service_zones")
+        if not isinstance(zones, dict):
+            return assessed_zone == "red"
+        info = zones.get(service)
+        return isinstance(info, dict) and info.get("zone") == "red"
+
+    async def _freeze_requests_to_close(self, zones: Mapping[str, object]) -> list[AgentAction]:
+        """Requests for a freeze, still waiting, on a budget that has recovered: past the margin
+        lifting a freeze uses too, so one hovering around the red line isn't asked about again and
+        again. One a person asked for with a reason of its own isn't resting on a budget, and stays."""
+        lift_threshold = self._freeze_lift_threshold()
+        recovered = {
+            str(service): info for service, info in zones.items()
+            if isinstance(info, dict) and info.get("zone") != "red" and float(info.get("budget_remaining", 0.0)) > lift_threshold
+        }
+        if not recovered:
+            return []
+        actions: list[AgentAction] = []
+        for request in await storage.list_approvals(status=ApprovalStatus.PENDING.value):
+            service = str(request.params.get("service", ""))
+            if (
+                request.action_type in ("enforce_deployment_freeze", "enforce_deploy_freeze")
+                and service in recovered and request.params.get("budget_remaining") is not None
+            ):
+                actions.append(AgentAction(
+                    id=str(ULID()),
+                    agent_id=self.id,
+                    action_type="close_freeze_request",
+                    description=f"Close the freeze request on {service}: {FREEZE_CLOSED_BUDGET_RECOVERED}",
+                    params={
+                        "service": service, "approval_id": request.id, "closed_reason": FREEZE_CLOSED_BUDGET_RECOVERED,
+                        "budget_remaining": recovered[service].get("budget_remaining"),
+                    },
+                ))
+        return actions
+
+    @staticmethod
+    def _report_state(analysis: dict[str, object], assessments: list[object]) -> dict[str, object]:
+        """What the budget report is about: each service's zone, the SLOs measured
+        and the ones breached (budget gone). Zones come from the budgets
+        (``service_zones``) when reason() set them, else from the assessments."""
+        zones = analysis.get("service_zones")
+        if isinstance(zones, dict) and zones:
+            by_service = {str(svc): str(info.get("zone", "")) for svc, info in zones.items() if isinstance(info, dict)}
+        else:
+            by_service = {
+                str(a.get("service", "")): str(a.get("zone", ""))
+                for a in assessments if isinstance(a, dict)
+            }
+        slos = analysis.get("report_slos")
+        slos = slos if isinstance(slos, dict) else {}
+        return {
+            "zones": by_service,
+            "slos": sorted(str(s) for s in slos.get("measured", [])),
+            "breached": sorted(str(s) for s in slos.get("breached", [])),
+        }
+
+    async def _publish_zone_changes(self, service_zones: dict[str, object]) -> None:
+        """Publish BUDGET_ZONE_CHANGED once per change of a service's zone,
+        recovery included. A service seen for the first time starts from green.
+
+        Not under record-only: no agent event goes out. ``zone_{svc}`` is the zone last
+        announced, so it stays too, and acting again announces the change from there. The
+        zone itself still shows in the agent's assessments and would-have warnings.
+        """
+        if self.records_only_for_tenant or in_dry_run():
+            return
+        for svc, info in service_zones.items():
+            if not isinstance(info, dict):
+                continue
+            zone = str(info.get("zone", "green"))
+            previous = str(self.memory.get(f"zone_{svc}") or "green")
+            if zone == previous:
+                continue
+            await self.memory.set(f"zone_{svc}", zone)
+            await coordinator.publish_event(AgentEvent(
+                event_type=EventType.BUDGET_ZONE_CHANGED,
+                source_agent=self.id,
+                data={
+                    "service": svc,
+                    "from_zone": previous,
+                    "to_zone": zone,
+                    "zone": zone,
+                    "budget_remaining": info.get("budget_remaining"),
+                },
+            ))
+
+    def _should_warn(self, svc: str, zone: str) -> bool:
+        """Warn on entering yellow or orange, then again only every
+        ``warning_repeat_hours`` while the service stays in that zone."""
+        warned = self.cadence_stamp(f"warned_{svc}")
+        if not isinstance(warned, dict) or warned.get("zone") != zone:
+            return True
+        try:
+            warned_at = datetime.fromisoformat(str(warned.get("at")))
+        except ValueError:
+            return True
+        repeat = timedelta(hours=self._param("warning_repeat_hours", 24))
+        return datetime.now(timezone.utc) - warned_at >= repeat
+
+    async def _frozen_services(self) -> set[str]:
+        """Services with an active deploy freeze for the current tenant."""
+        return {f.service_name for f in await storage.list_active_deploy_freezes()}
+
+    async def _move_memory_freezes_to_table(self) -> None:
+        """Once per tenant: carry freezes recorded in agent memory (before
+        ``deploy_freezes`` existed) into the table, so none is silently lost."""
+        if self.memory.get("freezes_moved_to_table") or in_dry_run():
+            return
+        for key in self.memory.keys_with_prefix("freeze_active_"):
+            if self.memory.get(key):
+                await storage.start_deploy_freeze(
+                    key.removeprefix("freeze_active_"),
+                    reason="Carried over from agent memory", started_by=self.id,
+                )
+            await self.memory.set(key, None)
+        legacy = self.memory.get("deploy_freezes", {})
+        if isinstance(legacy, dict):
+            for svc, freeze in legacy.items():
+                if isinstance(freeze, dict) and freeze.get("active"):
+                    await storage.start_deploy_freeze(
+                        svc, reason=str(freeze.get("reason") or "Carried over from agent memory"),
+                        started_by=self.id,
+                    )
+        await self.memory.set("freezes_moved_to_table", True)
+
+    async def _refuse_freeze_after_removal(self, action: AgentAction) -> AgentAction | None:
+        """An approved freeze resting on a budget, when an SLO of the service was removed after the
+        request was made: that budget no longer stands, and a freeze started now would start after
+        the removal, so it wouldn't be held and the next run could lift it. Removal expires a
+        request still waiting; this is one approved just before. None when the freeze can go on."""
+        request = await storage.get_approval_by_action_id(action.id)
+        if request is None or "budget_remaining" not in action.params:
+            return None  # decided this run, or a person's own reason with no budget behind it
+        svc = str(action.params.get("service", ""))
+        asked = to_utc(request.created_at)
+        removed = await storage.list_removed_slos()
+        if not any(slo.service_name == svc and to_utc(slo.removed_at) > asked for slo in removed):
+            return None
+        sentence = f"An SLO on {svc} was removed after this was asked, so the budget it rests on no longer stands: no freeze was recorded"
+        logger.info("Agent %s: %s", self.id, sentence)
+        action.status = "failed"
+        action.executed_at = datetime.now(timezone.utc)
+        action.result = sentence
+        await audit_logger.log_action(
+            agent_id=self.id,
+            action_type=action.action_type,
+            description=action.description,
+            input_data=action.params,
+            output_data={"result": sentence},
+            status="failed",
+            outcome_detail=sentence,
+        )
+        return action
+
+    async def _freeze_already_requested(self, svc: str) -> bool:
+        """A freeze request for ``svc`` is waiting for approval, or was rejected
+        within ``freeze_reask_hours``: don't ask again yet."""
+        latest = await storage.get_latest_approval_for_service(self.id, "enforce_deployment_freeze", svc)
+        if latest is None:
+            return False
+        if latest.status == ApprovalStatus.PENDING:
+            return True
+        if latest.status == ApprovalStatus.REJECTED and latest.resolved_at is not None:
+            reask = timedelta(hours=self._param("freeze_reask_hours", 6))
+            return datetime.now(timezone.utc) - latest.resolved_at < reask
+        return False
+
+    # ------------------------------------------------------------------
+    # act: route through PolicyEngine, execute actions
+    # ------------------------------------------------------------------
+
+    async def act(self, action: AgentAction) -> AgentAction:
+        """Execute action through policy engine and approval workflow."""
+        decision = policy_engine.evaluate(action, self.config.policy)
+
+        if decision == PolicyDecision.RECORD_ONLY:
+            return await self.record_only(action)
+
+        if decision == PolicyDecision.DENY:
+            action.status = "denied"
+            action.result = "Action denied by policy"
+            await audit_logger.log_action(
+                agent_id=self.id,
+                action_type=action.action_type,
+                description=action.description,
+                input_data=action.params,
+                status="denied",
+            )
+            return action
+
+        if decision == PolicyDecision.REQUIRE_APPROVAL:
+            request = await approval_workflow.create_request(
+                agent_id=self.id,
+                action_id=action.id,
+                action_type=action.action_type,
+                description=action.description,
+                reasoning=str(action.params.get("reasoning", action.description)),
+                params=action.params,
+                risk_level="high" if "freeze" in action.action_type else "medium",
+            )
+            action.status = "pending_approval"
+            action.result = (
+                f"Approval request {request.id} created, awaiting human review"
+            )
+            await audit_logger.log_action(
+                agent_id=self.id,
+                action_type=action.action_type,
+                description=action.description,
+                input_data=action.params,
+                status="pending_approval",
+            )
+            return action
+
+        # AUTO_APPROVE
+        return await self.execute(action)
+
+    async def _execute_close_freeze_request(self, action: AgentAction) -> AgentAction:
+        """The rows are ``close_freeze_requests``': one per request closed, none if nothing was."""
+        closed = await close_freeze_requests([str(action.params.get("service", ""))], str(action.params.get("closed_reason", "")))
+        action.status = "executed"
+        action.executed_at = datetime.now(timezone.utc)
+        action.result = f"Closed {len(closed)} freeze request(s)"
+        return action
+
+    async def execute(self, action: AgentAction) -> AgentAction:
+        """Carry out an action that policy or a person approved."""
+        try:
+            # enforce_deploy_freeze: a request saved before the tool raised enforce_deployment_freeze
+            if action.action_type in ("enforce_deployment_freeze", "enforce_deploy_freeze"):
+                return await self._refuse_freeze_after_removal(action) or await self._execute_freeze(action)
+            elif action.action_type == "lift_deployment_freeze":
+                return await self._execute_lift_freeze(action)
+            elif action.action_type == "close_freeze_request":
+                return await self._execute_close_freeze_request(action)
+            elif action.action_type == "budget_warning":
+                return await self._execute_budget_warning(action)
+            elif action.action_type == "recommend_budget_reallocation":
+                return await self._execute_reallocation(action)
+            elif action.action_type == "override_deployment_freeze":
+                return await self._execute_override_freeze(action)
+            elif action.action_type == "generate_budget_report":
+                return await self._execute_budget_report(action)
+            elif has_action_handler(action.action_type):
+                return await super().execute(action)
+            else:
+                action.status = "executed"
+                action.executed_at = datetime.now(timezone.utc)
+                action.result = f"Action {action.action_type} auto-approved and executed"
+                await audit_logger.log_action(
+                    agent_id=self.id,
+                    action_type=action.action_type,
+                    description=action.description,
+                    input_data=action.params,
+                    status="executed",
+                )
+                return action
+        except Exception:
+            logger.exception("Error executing %s", action.action_type)
+            action.status = "failed"
+            action.executed_at = datetime.now(timezone.utc)
+            action.result = ACTION_FAILED_MESSAGE
+            await audit_logger.log_action(
+                agent_id=self.id,
+                action_type=action.action_type,
+                description=action.description,
+                input_data=action.params,
+                output_data={"result": action.result},
+                status="failed",
+            )
+            return action
+
+    async def _execute_freeze(self, action: AgentAction) -> AgentAction:
+        """Enforce a deployment freeze on a service."""
+        return await execute_freeze(self.id, action)
+
+    async def _execute_lift_freeze(self, action: AgentAction) -> AgentAction:
+        """Lift a deployment freeze on a service."""
+        return await execute_lift_freeze(self.id, action)
+
+    async def _execute_budget_warning(self, action: AgentAction) -> AgentAction:
+        """Issue a budget warning notification."""
+        return await execute_budget_warning(self.id, action)
+
+    async def _execute_reallocation(self, action: AgentAction) -> AgentAction:
+        """Record a budget reallocation recommendation."""
+        return await execute_reallocation(self.id, action)
+
+    async def _execute_override_freeze(self, action: AgentAction) -> AgentAction:
+        """Override an active deployment freeze (requires approval)."""
+        service = str(action.params.get("service", ""))
+        # Lift the freeze via the standard mechanism
+        action.action_type = "lift_deployment_freeze"
+        result = await execute_lift_freeze(self.id, action)
+        # Restore original action type for audit
+        result.action_type = "override_deployment_freeze"
+        if result.status == "executed":
+            result.result = f"Deployment freeze overridden for {service}"
+        return result
+
+    async def _execute_budget_report(self, action: AgentAction) -> AgentAction:
+        """Generate and publish a budget report."""
+        return await execute_budget_report(self.id, action)
+
+    # ------------------------------------------------------------------
+    # learn: track budget history, freeze patterns, depletion forecasts
+    # ------------------------------------------------------------------
+
+    async def learn(self, actions: list[AgentAction]) -> None:
+        """Record actions and update budget consumption history for trending.
+
+        Also records per-service burn rate snapshots so that the forecasting
+        module can detect trends across cycles.
+        """
+        now_iso = datetime.now(timezone.utc).isoformat()
+
+        for action in actions:
+            await self.memory.append_to_list("actions", {
+                "action_id": action.id,
+                "action_type": action.action_type,
+                "params": action.params,
+                "status": action.status,
+                "timestamp": now_iso,
+            })
+
+            # Learning and recovery for freezes that happened, not ones still
+            # waiting for approval (the freeze history itself is deploy_freezes).
+            if action.action_type == "enforce_deployment_freeze" and action.status == "executed":
+                svc = str(action.params.get("service", ""))
+                remaining = float(action.params.get("budget_remaining", 0))
+                burn = burn_or_none(action.params.get("burn_rate"))
+                # Track budget event for learning module
+                await track_budget_event(self.memory, svc, "freeze_triggered", {
+                    "budget_remaining": remaining,
+                    "burn_rate": burn,
+                })
+
+                # Record recovery scenario for the frozen service
+                recovery = compute_recovery_scenario(
+                    current_remaining=remaining,
+                    current_burn_rate=burn,
+                    target_remaining=self._param("zone_orange_threshold", 0.10) + 0.05,
+                )
+                await self.memory.set(f"recovery_scenario_{svc}", {
+                    "computed_at": now_iso,
+                    **recovery,
+                })
+
+            elif action.action_type == "lift_deployment_freeze" and action.status == "executed":
+                svc = str(action.params.get("service", ""))
+                remaining = float(action.params.get("budget_remaining", 0))
+                burn = burn_or_none(action.params.get("burn_rate"))
+                # Track budget event for learning module
+                await track_budget_event(self.memory, svc, "freeze_lifted", {
+                    "budget_remaining": remaining,
+                    "burn_rate": burn,
+                })
+
+                # Clear recovery scenario when freeze is lifted
+                await self.memory.set(f"recovery_scenario_{svc}", None)
+
+            elif action.action_type == "budget_warning":
+                svc = str(action.params.get("service", ""))
+                remaining = float(action.params.get("budget_remaining", 0))
+                burn = burn_or_none(action.params.get("burn_rate"))
+                await track_budget_event(self.memory, svc, "zone_change", {
+                    "budget_remaining": remaining,
+                    "burn_rate": burn,
+                    "to_zone": str(action.params.get("zone", "")),
+                })
+
+            elif action.action_type == "generate_budget_report":
+                # Snapshot budget state for depletion forecasting
+                assessments = action.params.get("assessments", [])
+                if isinstance(assessments, list):
+                    snapshot: list[dict[str, object]] = []
+                    for a in assessments:
+                        if isinstance(a, dict):
+                            snapshot.append({
+                                "service": a.get("service", ""),
+                                "min_budget_remaining": a.get(
+                                    "min_budget_remaining", 0
+                                ),
+                                "avg_burn_rate": a.get("avg_burn_rate", 0),
+                                "zone": a.get("zone", ""),
+                            })
+                    await self.memory.append_to_list(
+                        "budget_snapshots",
+                        {
+                            "timestamp": now_iso,
+                            "services": snapshot,
+                        },
+                        max_items=50,
+                    )
+
+    # ------------------------------------------------------------------
+    # event handlers: react to pub/sub events from other agents
+    # ------------------------------------------------------------------
+
+    async def _on_incident_created(self, event: AgentEvent) -> None:
+        """Handle INCIDENT_CREATED events."""
+        await self.memory.append_to_list("event_incidents", {
+            "source": event.source_agent,
+            "data": event.data,
+            "timestamp": event.timestamp.isoformat(),
+        }, max_items=50)
+
+    async def _on_slo_proposed(self, event: AgentEvent) -> None:
+        """Handle SLO_PROPOSED events from SLO Agent."""
+        await self.memory.append_to_list("event_slo_proposals", {
+            "source": event.source_agent,
+            "data": event.data,
+            "timestamp": event.timestamp.isoformat(),
+        }, max_items=50)
+
+    async def _on_deploy_detected(self, event: AgentEvent) -> None:
+        """Handle DEPLOY_DETECTED events."""
+        try:
+            await self.memory.append_to_list("deploy_events", {
+                "service": event.data.get("service", ""),
+                "version": event.data.get("version", ""),
+                "timestamp": event.data.get("timestamp", datetime.now(timezone.utc).isoformat()),
+            }, max_items=100)
+        except (KeyError, TypeError, ValueError) as exc:
+            logger.exception("Failed to record deploy event: %s", exc)
+
+    async def _on_slo_target_changed(self, event: AgentEvent) -> None:
+        """Handle SLO_TARGET_CHANGED events — recalculate affected budgets."""
+        try:
+            data = event.data or {}
+            slo_id = str(data.get("slo_id", ""))
+            service = str(data.get("service", ""))
+            previous_target = data.get("previous_target")
+            new_target = data.get("new_target")
+            logger.info(
+                "Error Budget Agent: SLO target changed for %s (%s): %s -> %s",
+                slo_id, service, previous_target, new_target,
+            )
+            await self.memory.append_to_list("slo_target_changes", {
+                "slo_id": slo_id,
+                "service": service,
+                "previous_target": previous_target,
+                "new_target": new_target,
+                "reason": str(data.get("reason", "")),
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+            }, max_items=100)
+        except (KeyError, TypeError, ValueError) as exc:
+            logger.exception("Failed to process SLO target change event: %s", exc)
+
+    # ------------------------------------------------------------------
+    # V2 reactive event handlers
+    # ------------------------------------------------------------------
+
+    async def _reactive_recalculate_budget(self, event: AgentEvent) -> None:
+        """Immediate budget recalculation triggered by INCIDENT_CREATED event.
+
+        A whole cycle (run_reactive_cycle): the budgets are the agent's, not the one
+        service's, and what it decides is acted on as in any cycle.
+        """
+        service = str(event.data.get("service", event.data.get("service_name", "")))
+        if not service:
+            logger.warning("Reactive: INCIDENT_CREATED missing service — skipping")
+            return
+
+        logger.info("Reactive: recalculating budget for service=%s", service)
+        await self.run_reactive_cycle()
+
+    # ------------------------------------------------------------------
+    # handle_message: respond to inter-agent queries
+    # ------------------------------------------------------------------
+
+    async def handle_message(self, message: AgentMessage) -> dict[str, object]:
+        """Handle queries from other agents about budget status and deployment
+        eligibility."""
+
+        if message.query == "budget_status":
+            return await self._handle_budget_status(message)
+
+        if message.query == "can_deploy":
+            return await self._handle_can_deploy(message)
+
+        if message.query == "budget_report":
+            return await self._handle_budget_report()
+
+        return {"status": "error", "error": f"Unknown query: {message.query}"}
+
+    async def _handle_budget_status(
+        self, message: AgentMessage
+    ) -> dict[str, object]:
+        """Return budget status for a specific service or SLO."""
+        service = str(message.params.get("service", ""))
+        slo_id = str(message.params.get("slo_id", ""))
+
+        if slo_id:
+            budget = await storage.get_slo_budget(slo_id)
+            if budget:
+                slo = await storage.get_slo(slo_id)
+                zone = self._classify_zone(budget.budget_remaining) if budget.drives_zones else None
+                return {
+                    "status": "ok",
+                    "slo_id": slo_id,
+                    "slo_name": slo.name if slo else slo_id,
+                    "zone": zone,
+                    "budget": budget.model_dump(),
+                }
+            return {"status": "not_found", "error": f"No budget for SLO {slo_id}"}
+
+        if service:
+            slos = await storage.list_slos(service_name=service)
+            # Batch-fetch all budgets in a single query instead of per-SLO N+1
+            all_budgets = await storage.get_all_slo_budgets()
+            budgets: list[dict[str, object]] = []
+            for slo in slos:
+                b = all_budgets.get(slo.id)
+                if b:
+                    # A budget that can't set a zone is shown as what it is, without one.
+                    budgets.append({
+                        "slo_id": slo.id,
+                        "slo_name": slo.name,
+                        "slo_type": slo.slo_type.value,
+                        "target": slo.target,
+                        "statement": slo.statement,
+                        "budget_remaining": b.budget_remaining if b.has_data else None,
+                        "burn_rate": b.burn_rate,
+                        "firing_alert": b.firing_alert,
+                        "has_data": b.has_data,
+                        "unmeasurable_reason": slo.unmeasurable_reason,
+                        "low_traffic": b.low_traffic,
+                        "warming_up": b.warming_up,
+                        "zone": self._classify_zone(b.budget_remaining) if b.drives_zones else None,
+                    })
+
+            is_frozen = await storage.get_active_deploy_freeze(service) is not None
+            setting_zones = [float(b["budget_remaining"]) for b in budgets if b["zone"] is not None]
+            overall_zone = self._classify_zone(min(setting_zones)) if setting_zones else None
+
+            return {
+                "status": "ok",
+                "service": service,
+                "overall_zone": overall_zone,
+                "is_frozen": is_frozen,
+                "budgets": budgets,
+            }
+
+        return {"status": "error", "error": "Provide 'service' or 'slo_id'"}
+
+    async def _handle_can_deploy(
+        self, message: AgentMessage
+    ) -> dict[str, object]:
+        """Determine whether a service is allowed to deploy.
+
+        Uses the graduated policy module for zone-aware deployment rules.
+        """
+        service = str(message.params.get("service", ""))
+        if not service:
+            return {"status": "error", "error": "Missing 'service' parameter"}
+
+        freeze = await storage.get_active_deploy_freeze(service)
+        if freeze is not None:
+            policy = get_deployment_policy("red")
+            # A freeze can outlast the budget that asked for it: the figure is today's, or none.
+            frozen = summarize(await storage.list_slos(service_name=service), await storage.get_all_slo_budgets()).get(service)
+            return {
+                "status": "ok",
+                "service": service,
+                "can_deploy": False,
+                "reason": (
+                    "Deployment freeze is active due to budget exhaustion" if freeze.started_by == self.id
+                    else f"Deployment freeze started by {freeze.started_by}: {freeze.reason}"
+                ),
+                "zone": self._classify_zone(frozen.min_budget_remaining) if frozen is not None else None,
+                "budget_remaining": frozen.min_budget_remaining if frozen is not None else None,
+                "policy": policy,
+            }
+
+        slos = await storage.list_slos(service_name=service)
+        if not slos:
+            policy = get_deployment_policy("green")
+            return {
+                "status": "ok",
+                "service": service,
+                "can_deploy": True,
+                "reason": "No SLOs defined — no budget constraints",
+                "zone": None,
+                "budget_remaining": None,
+                "policy": policy,
+            }
+
+        # Batch-fetch all budgets in a single query instead of per-SLO N+1
+        all_budgets = await storage.get_all_slo_budgets()
+        # The budgets that can set a zone, as for the zone itself; the SLO with the least left sets it.
+        sb = summarize(slos, all_budgets).get(service)
+        if sb is None:
+            return {
+                "status": "ok",
+                "service": service,
+                "can_deploy": True,
+                "reason": NEEDS_OPERATION_REASON if all(slo.unmeasurable_reason for slo in slos) else NO_ZONE_REASON,
+                "zone": None,
+                "budget_remaining": None,
+                "policy": get_deployment_policy("green"),
+            }
+        min_remaining = sb.min_budget_remaining
+
+        zone = self._classify_zone(min_remaining)
+        policy = get_deployment_policy(zone)
+        can_deploy = bool(policy.get("can_deploy", True))
+
+        # Enrich with forecast
+        fc = forecast_exhaustion(
+            sb.forecast_remaining, sb.forecast_burn_rate, sb.forecast_window_days,
+            sustained=sb.forecast_firing, slo_name=sb.forecast_slo_name if sb.forecast_firing else None,
+            runs_out=lambda _: sb.forecast_hours,
+        )
+        forecast_summary = str(fc.get("summary", ""))
+
+        if zone == "red":
+            reason = (
+                f"Budget critically low ({min_remaining * 100:.1f}% remaining) "
+                f"-- deployment freeze pending. {forecast_summary}"
+            )
+        elif zone == "orange":
+            reason = (
+                f"Budget at {min_remaining * 100:.1f}% -- "
+                f"bug fixes only, approval required. {forecast_summary}"
+            )
+        elif zone == "yellow":
+            reason = (
+                f"Budget at {min_remaining * 100:.1f}% -- "
+                f"deploy with approval. {forecast_summary}"
+            )
+        elif fc.get("is_critical"):
+            reason = f"Budget at {min_remaining * 100:.1f}%. {forecast_summary}"
+        else:
+            reason = (
+                f"Budget healthy at {min_remaining * 100:.1f}% -- "
+                f"deploy freely"
+            )
+
+        return {
+            "status": "ok",
+            "service": service,
+            "can_deploy": can_deploy,
+            "reason": reason,
+            "zone": zone,
+            "budget_remaining": min_remaining,
+            "policy": policy,
+            "forecast": fc,
+        }
+
+    async def _handle_budget_report(self) -> dict[str, object]:
+        """Return a summary budget report across all services."""
+        all_slos = await storage.list_slos()
+        if not all_slos:
+            return {"status": "ok", "services": [], "summary": "No SLOs defined"}
+
+        # Batch-fetch all budgets in a single query instead of per-SLO N+1
+        all_budgets = await storage.get_all_slo_budgets()
+        by_service: dict[str, list[dict[str, object]]] = {}
+        for slo in all_slos:
+            b = all_budgets.get(slo.id)
+            if b:
+                entry = {
+                    "slo_id": slo.id,
+                    "slo_name": slo.name,
+                    "budget_remaining": b.budget_remaining,
+                    "burn_rate": b.burn_rate,
+                    "has_data": b.has_data,
+                    "low_traffic": b.low_traffic,
+                    "warming_up": b.warming_up,
+                    "zone": self._classify_zone(b.budget_remaining) if b.drives_zones else None,
+                }
+                by_service.setdefault(slo.service_name, []).append(entry)
+
+        frozen = await self._frozen_services()
+        services: list[dict[str, object]] = []
+        for svc_name, entries in by_service.items():
+            # Only budgets that can set a zone; a service with none reads as having none.
+            remaining_vals = [float(e["budget_remaining"]) for e in entries if e["zone"] is not None]
+            is_frozen = svc_name in frozen
+            services.append({
+                "service": svc_name,
+                "slo_count": len(entries),
+                "min_budget_remaining": min(remaining_vals) if remaining_vals else None,
+                "avg_budget_remaining": sum(remaining_vals) / len(remaining_vals) if remaining_vals else None,
+                "zone": self._classify_zone(min(remaining_vals)) if remaining_vals else None,
+                "is_frozen": is_frozen,
+                "slos": entries,
+            })
+
+        return {
+            "status": "ok",
+            "services": services,
+            "summary": (
+                f"{len(services)} services with {len(all_slos)} SLOs tracked"
+            ),
+        }
