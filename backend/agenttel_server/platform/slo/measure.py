@@ -19,8 +19,9 @@
                           volume (windows.WindowWalk). One read, batched, for firing SLOs only
         slo_status ─────▶ budget.status + status_reason + firing_alert: one word
                           for every screen (status.py); the saved row keeps
-                          status_since while the status holds. No data with spans
-                          its rule left out is stopped_serving, not no_requests
+                          status_since while the status holds. No data with nothing
+                          counted before corrections and spans its rule left out is
+                          stopped_serving, not no_requests
         burn_window_table ▶ budget.burn_windows: every row of the alert table, from
                           the same rows the alerts come from
 
@@ -377,7 +378,7 @@ def _measured(
     status = slo_status(budget, alerts)
     budget = budget.model_copy(update={
         "status": status,
-        "status_reason": slo.unmeasurable_reason or status_reason(status, budget, alerts, stopped_serving=reading.uncounted > 0),
+        "status_reason": slo.unmeasurable_reason or status_reason(status, budget, alerts, stopped_serving=reading.stopped_serving),
         "exhaustion_hours": 0.0 if budget.has_data and budget.budget_remaining <= 0 else None,  # and _with_forecasts
         "status_since": budget.computed_at,
         "firing_alert": alerts[0] if alerts else None,
@@ -387,10 +388,11 @@ def _measured(
 
 
 def status_reason(status: str, budget: SloBudget, alerts: list[dict], *, stopped_serving: bool = False) -> str:
-    """Why an SLO has its status, for the answer row's sentence. No data with spans in the window
-    that its rule left out is an operation that stopped serving: it had deciding spans in the lookback
-    and none in the window, and it still calls out. Its charts show those calls, so it isn't "no
-    requests" (#353)."""
+    """Why an SLO has its status, for the answer row's sentence. No data with nothing counted in the
+    window, before correction windows were removed, and spans its rule left out of it is an operation
+    that stopped serving (``SloReading.stopped_serving``): it had deciding spans in the lookback and
+    none in the window, and it still calls out. Its charts show those calls, so it isn't "no requests"
+    (#353). One whose requests a correction covers served, so it's no_requests, as before."""
     return {
         "no_data": "stopped_serving" if stopped_serving else "no_requests",
         "warming_up": "warming_up",

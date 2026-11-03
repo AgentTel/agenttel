@@ -2114,3 +2114,28 @@ async def test_an_operation_that_stopped_serving_says_its_calls_arent_counted(me
     assert sum(b.uncounted for b in series[key].buckets) == 400.0
     assert (window[quiet].total, window[quiet].uncounted) == (0.0, 0.0)
     assert (both.total, both.uncounted) == (400.0, 0.0)  # nothing is left out of a read of every span
+
+
+async def test_an_operation_whose_requests_a_correction_covers_hasnt_stopped_serving(measured_on):
+    """It served 100 requests 26 hours ago, all inside a correction window, and 50 calls out failed 10
+    hours ago. With the correction removed it counts nothing, so there's no budget, but it served in
+    the window: that's no_requests, as a window a correction covers whole reads, not stopped_serving
+    ("served no requests in the last 30 days")."""
+    tenant, now, service = get_tenant_id(), datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"
+    await measured_on.write_spans(tenant, [
+        _child(service, OP, now - timedelta(hours=26), 100.0, kind="SERVER"),
+        _child(service, OP, now - timedelta(hours=10), 50.0, kind="CLIENT", error=True),
+    ])
+    slo = _availability(service, OP)
+    await storage.save_slo(slo)
+    await storage.create_correction_window(CorrectionWindow(
+        id=str(uuid.uuid4()), slo_id=slo.id, start=now - timedelta(hours=27), end=now - timedelta(hours=25), reason="load test",
+    ))
+
+    budget = (await measure_slos(tenant, [slo], now))[slo.id].budget
+    window = (await measured_on.sli_window(tenant, [OperationKey(service, OP)], now - timedelta(days=30), now))[
+        OperationKey(service, OP)
+    ]
+
+    assert (window.total, window.uncounted) == (100.0, 50.0)  # before the correction is removed
+    assert (budget.has_data, budget.status, budget.status_reason) == (False, "no_data", "no_requests")

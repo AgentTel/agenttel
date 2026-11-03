@@ -424,10 +424,10 @@ class SloReading:
     # The SLO key's own first request (read when measuring alerts), None without one found:
     # how much of its windows have anything to do with it.
     first_request: datetime | None = None
-    # Weight of the spans in the SLO window that its rule left out (#353). With nothing counted, it's an
-    # operation that served in the lookback (a deciding span) but not in this window, and its calls out
-    # or inner work go on here.
-    uncounted: float = 0.0
+    # The SLO window counted nothing, before correction windows were removed, and its rule left spans
+    # out of it (#353): an operation that served in the lookback (a deciding span) but not in this
+    # window, whose calls out or inner work go on here. One whose requests a correction covers served.
+    stopped_serving: bool = False
 
 
 CURRENT = timedelta(hours=1)
@@ -575,7 +575,7 @@ async def read_slos(
             covered_from=_covered_from(whole, first_requests.get(key), window_start),
             window_starts={w: b.start for w in alert_windows if (b := buckets[w].get(key))},
             first_request=first_requests.get(key),
-            uncounted=whole.uncounted if whole else 0.0,
+            stopped_serving=whole is not None and whole.total == 0 and whole.uncounted > 0,
         )
     return readings
 
