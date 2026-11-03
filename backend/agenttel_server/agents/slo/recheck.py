@@ -11,6 +11,10 @@
         └─ a snoozed proposal comes back as pending (decided_by "agent", decided_at = now)
     rejected ("Never") ──▶ never re-checked, never proposed again
     target a person edited (PATCH) ──▶ kept: only the evidence is refreshed
+    what's due reads the store only if it can use the answer (``wants_baseline``)
+        no target from today's metrics, and a figure already ──▶ nothing to do, nothing read
+        no figure, and the store had nothing for it last time ──▶ looked for hourly
+        the daily check, with a target from today's metrics ───▶ always
 
 Before, a pending proposal was never looked at again: one made from 3 hours of
 data still said "under 24 hours of data" five days later.
@@ -46,6 +50,9 @@ from agenttel_server.platform.slo.proposals import data_hours as calculate_data_
 from agenttel_server.platform.slo.reads import BASELINE_DAYS
 
 RECHECK_EVERY = timedelta(hours=24)
+# How soon a card the store had nothing for is looked for again. Reads are the cost: at 30 s a cycle,
+# every cycle is 2,880 a day for each tenant, each over 14 days, for cards with nothing to fill in.
+LOOK_FOR_COUNTS_EVERY = timedelta(hours=1)
 # Old reasoning with a sub-millisecond target printed as 0 ms, which says nothing true.
 _ZERO_TARGET = re.compile(r"Latency target 0 ?ms [^.]*(?:\.\d+[^.]*)*\.\s*")
 
@@ -77,6 +84,18 @@ def recheck_timed(proposal: SloProposal, now: datetime, every: timedelta = RECHE
     if proposal.status == "snoozed":
         return proposal.snoozed_until is not None and proposal.snoozed_until <= now
     return False
+
+
+def wants_baseline(
+    proposal: SloProposal, has_fresh_target: bool, looked_at: datetime | None, now: datetime, every: timedelta = RECHECK_EVERY,
+) -> bool:
+    """Whether a due proposal can use this run's baseline read. ``has_fresh_target``: today's metrics
+    give a target for it. ``looked_at``: when the store last answered with nothing for it."""
+    if not missing_share(proposal):
+        return has_fresh_target  # with no new target, only a card with no figure gets anything
+    if has_fresh_target and recheck_timed(proposal, now, every):
+        return True
+    return looked_at is None or now - looked_at >= LOOK_FOR_COUNTS_EVERY
 
 
 def still_waiting(proposal: SloProposal, now: datetime) -> bool:

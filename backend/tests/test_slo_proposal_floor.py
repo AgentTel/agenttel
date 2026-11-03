@@ -252,6 +252,39 @@ def test_span_words():
     assert span_words(NOW - timedelta(minutes=20), NOW) == "the last 1 hour"
 
 
+@pytest.mark.parametrize(("since", "words"), [
+    # Under a day, whole hours held: 23.9 h is no day.
+    (timedelta(hours=23, minutes=59), "the last 23 hours"),
+    (timedelta(hours=23, minutes=40), "the last 23 hours"),
+    (timedelta(hours=9, minutes=50), "the last 9 hours"),
+    (timedelta(hours=1, minutes=50), "the last 1 hour"),
+    (timedelta(hours=2), "the last 2 hours"),
+    # From a day on, as ever.
+    (timedelta(hours=24), "the last 24 hours"),
+    (timedelta(hours=30, minutes=40), "the last 31 hours"),
+    (timedelta(hours=47, minutes=50), "the last 48 hours"),
+    (timedelta(hours=48), "the last 2 days"),
+    (timedelta(days=9, hours=11), "the last 9 days"),
+    (timedelta(days=9, hours=13), "the last 10 days"),
+])
+def test_span_words_says_no_more_than_it_has_under_a_day(since, words):
+    assert span_words(NOW - since, NOW) == words
+
+
+def test_latencys_sentences_read_the_same_over_a_day_and_hold_a_span_under_one():
+    """Latency's note is written by the same words: only a span under a day moves."""
+    proposal = {"type": "latency", "target": 1.0, "baseline": 1.0, "reasoning": "r"}
+    fast = _window([5.0] * 50_000)
+    raised = with_threshold_floor(proposal, fast.model_copy(update={"start": NOW - timedelta(days=14)}), _hours(5.0), NOW)
+    assert raised["reasoning"].endswith("to leave at least half the budget over the last 14 days.")
+    raised = with_threshold_floor(proposal, fast.model_copy(update={"start": NOW - timedelta(hours=30, minutes=40)}), _hours(5.0), NOW)
+    assert raised["reasoning"].endswith("to leave at least half the budget over the last 31 hours.")
+    raised = with_threshold_floor(proposal, fast.model_copy(update={"start": NOW - timedelta(hours=23, minutes=40)}), _hours(5.0), NOW)
+    assert raised["reasoning"].endswith("to leave at least half the budget over the last 23 hours.")
+    few = with_threshold_floor(proposal, _window([5.0] * 152).model_copy(update={"start": NOW - timedelta(days=12)}), _hours(5.0), NOW)
+    assert "Only 152 requests over the last 12 days, so 99% allows 1.5 slow ones." in few["reasoning"]
+
+
 @pytest.mark.parametrize("proposal", [
     {"type": "availability", "target": 0.999, "baseline": 0.9995, "reasoning": "r"},
 ])

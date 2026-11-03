@@ -152,9 +152,10 @@ async def _series_splitting(
 
 async def sli_window(
     tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
-    *, with_p50: bool = False, with_latency: bool = False,
+    *, with_p50: bool = False, with_latency: bool = False, with_p99: bool = True,
 ) -> dict[OperationKey, SliBucket]:
-    """One bucket per key over [start, end), in as few calls as the store allows.
+    """One bucket per key over [start, end), in as few calls as the store allows. ``with_p99`` False,
+    with no other latency asked for, reads no histograms.
 
     Raises ``TelemetryStoreUnavailableError`` when the store can't answer:
     callers skip the run rather than treat it as zero traffic.
@@ -162,7 +163,7 @@ async def sli_window(
     result: dict[OperationKey, SliBucket] = {}
     for chunk in _chunks(keys):
         result.update(await telemetry_store.sli_window(
-            tenant_id, chunk, start, end, with_p50=with_p50, with_latency=with_latency,
+            tenant_id, chunk, start, end, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
         ))
     return result
 
@@ -656,7 +657,7 @@ async def baseline_counts(
     One query for the corrections, and one read per correction that overlaps (usually none).
     """
     start = now - timedelta(days=BASELINE_DAYS)
-    found = await sli_window(tenant_id, keys, start, now)
+    found = await sli_window(tenant_id, keys, start, now, with_p99=False)
     corrections = await _corrections_by_key(set(found), start)
     counted: dict[OperationKey, SliBucket] = {}
     for key, bucket in found.items():

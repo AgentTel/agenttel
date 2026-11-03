@@ -68,6 +68,7 @@ from agenttel_server.agents.slo.recheck import (
     recheck_due,
     recheck_timed,
     recheck_update,
+    wants_baseline,
 )
 from agenttel_server.agents.slo.reports import generate_compliance_report
 from agenttel_server.agents.slo.sample import cap_provisional, is_provisional, ready_for_proposal
@@ -84,6 +85,7 @@ from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS
 from agenttel_server.models.slo import (
     DEFAULT_LATENCY_OBJECTIVE,
     SloDefinition,
+    SloProposal,
     SloType,
     format_objective,
     format_threshold,
@@ -287,6 +289,15 @@ def _entry_hours(entry: dict[str, object], now: datetime) -> float:
         return 0.0
 
 
+def _hours_behind(slo_type: SloType, window: SliBucket | None, entry: dict[str, object], now: datetime) -> float:
+    """Hours of data behind a card's chip. An availability card with a share counts them from where
+    its sentence does, the first request: observe()'s start is that hour's floor, so a card on 23.4 h
+    wouldn't read Risky while saying "the last 23 hours". Otherwise observe()'s."""
+    if slo_type == SloType.AVAILABILITY and window is not None and window.total > 0:
+        return data_hours(window.start, now)
+    return _entry_hours(entry, now)
+
+
 def _normal_availability(entry: dict[str, object]) -> float | None:
     """The operation's normal availability: its baseline when known."""
     error_rate = _optional_float(entry.get("baseline_error_rate"))
@@ -396,6 +407,32 @@ def share_fields(slo_type: SloType, target: float, window: SliBucket | None) -> 
     }
 
 
+def _no_counts_after(
+    due: Iterable[SloProposal],
+    read_for: Iterable[SloProposal],
+    read: Mapping[SloType, Mapping[OperationKey, SliBucket] | None],
+    looked_at: Mapping[str, datetime],
+    now: datetime,
+) -> dict[str, datetime]:
+    """Which cards the store had nothing for, after this run's read, and when. Only cards still waiting
+    for a figure: the rest are forgotten. A card read this run counts only if the store answered: one
+    made in an outage is filled by the next run."""
+    read_ids = {p.id for p in read_for}
+    after: dict[str, datetime] = {}
+    for proposal in due:
+        if not missing_share(proposal):
+            continue
+        if proposal.id not in read_ids:
+            if proposal.id in looked_at:
+                after[proposal.id] = looked_at[proposal.id]
+            continue
+        windows = read[proposal.slo_type]
+        key = OperationKey(proposal.service_name, proposal.operation_name or None)
+        if windows is not None and observed_share(proposal.slo_type, proposal.proposed_target, windows.get(key)) is None:
+            after[proposal.id] = now
+    return after
+
+
 class SloAgent(BaseAgent):
     """Analyzes traffic to propose data-driven SLOs and tracks error budgets."""
 
@@ -424,6 +461,9 @@ class SloAgent(BaseAgent):
         # the proposal backtests; tenants whose last observe couldn't read them.
         self._histories_by_tenant: dict[str, dict[OperationKey, list[dict]]] = {}
         self._no_history_tenants: set[str] = set()
+        # Per tenant, the cards the store last had nothing for, and when. In-process: a restart costs
+        # one read each, and nothing else depends on it.
+        self._no_counts_looked_at: dict[str, dict[str, datetime]] = {}
 
     def stop(self) -> None:
         """Stop the agent and clean up event subscriptions."""
@@ -803,7 +843,7 @@ class SloAgent(BaseAgent):
             rounded = round(target, 4)
             target = rounded if rounded > 1 else min(rounded, 0.9999)
             proposal = {**proposal, "target": target}
-        hours = _entry_hours(entry, now)
+        hours = _hours_behind(slo_type, window, entry, now)
         met = met_pct(histories.get(key, []), slo_type, target)
         # What was measured, when it was: a card's figure and chip don't rest on what an LLM wrote.
         stated = _optional_float(proposal.get("baseline"))
@@ -1187,24 +1227,34 @@ class SloAgent(BaseAgent):
             if recheck_due(p, now, every)
         ]
         if not due:
+            self._no_counts_looked_at.pop(tenant_id, None)
             await self.end_would_have("recheck_slo_proposals", {})  # the next one is a new episode
             return []
 
         entries = {(str(e.get("service")), str(e.get("operation"))): e for e in services if isinstance(e, dict)}
         histories = self._histories_by_tenant.get(tenant_id, {})
+        fresh_targets = {
+            p.id: [
+                fresh for fresh in self._heuristic_proposals([entry]) if fresh["type"] == p.slo_type.value
+            ] if (entry := entries.get((p.service_name, p.operation_name))) else []
+            for p in due
+        }
+        looked_at = self._no_counts_looked_at.get(tenant_id, {})
+        wanted = [p for p in due if wants_baseline(p, bool(fresh_targets[p.id]), looked_at.get(p.id), now, every)]
         read = {
             SloType.LATENCY: await self._baseline_windows(
-                OperationKey(p.service_name, p.operation_name or None) for p in due if p.slo_type == SloType.LATENCY
+                OperationKey(p.service_name, p.operation_name or None) for p in wanted if p.slo_type == SloType.LATENCY
             ),
             SloType.AVAILABILITY: await self._baseline_counts(
-                OperationKey(p.service_name, p.operation_name or None) for p in due if p.slo_type == SloType.AVAILABILITY
+                OperationKey(p.service_name, p.operation_name or None) for p in wanted if p.slo_type == SloType.AVAILABILITY
             ),
         }
+        self._no_counts_looked_at[tenant_id] = _no_counts_after(due, wanted, read, looked_at, now)
         rechecks: list[dict[str, object]] = []
         for proposal in due:
             windows = read[proposal.slo_type]
             entry = entries.get((proposal.service_name, proposal.operation_name))
-            fresh = [p for p in self._heuristic_proposals([entry]) if p["type"] == proposal.slo_type.value] if entry else []
+            fresh = fresh_targets[proposal.id]
             if not fresh:
                 # No traffic in today's metrics, or no target from them: nothing new to propose,
                 # but a card with no figure can still get one from the store's own history.
@@ -1219,12 +1269,12 @@ class SloAgent(BaseAgent):
                         "update": evidence_update(proposal, window, now),
                     })
                 continue
-            hours = _entry_hours(entry, now)
             key = OperationKey(proposal.service_name, proposal.operation_name or None)
             history = histories.get(key, [])
             if windows is None:
                 continue  # the store couldn't answer: as it is, and tried again next cycle
             window = (windows or {}).get(key)
+            hours = _hours_behind(proposal.slo_type, window, entry, now)
             if (
                 missing_share(proposal) and observed_share(proposal.slo_type, proposal.proposed_target, window) is None
                 and not recheck_timed(proposal, now, every)

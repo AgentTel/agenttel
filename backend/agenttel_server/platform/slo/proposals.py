@@ -23,6 +23,7 @@ Pure functions over readings: no storage, no clock. Shared by the SLO agent
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
@@ -51,6 +52,10 @@ ROOMY_BUDGET_LEFT = 0.5
 # At or under this, as the red zone starts: accepted, it would be read as spent on its first day.
 NEARLY_SPENT = 0.10
 MOVE_THRESHOLD = 0.05
+# A place of a share is more of a budget the higher the target: the sixth is 1% of 99.99%'s. These leave
+# about nothing of the highest target anyone can set, 99.999%, and only a float's noise goes.
+AVAILABILITY_SHARE_PLACES = 12
+LATENCY_SHARE_PLACES = 6
 
 
 def _utc(value: datetime) -> datetime:
@@ -79,10 +84,12 @@ def history_start(
 
 
 def data_hours(start: datetime | None, now: datetime) -> float:
-    """Hours of data from ``start`` to ``now``, to 0.1 h; 0 without a start."""
+    """Hours of data from ``start`` to ``now``, to 0.1 h; 0 without a start. Under a day never
+    rounds up to one: 24.0 is what makes a chip stop reading "under 24 h"."""
     if start is None:
         return 0.0
-    return round(max(0.0, (now - _utc(start)).total_seconds() / 3600), 1)
+    hours = max(0.0, (now - _utc(start)).total_seconds() / 3600)
+    return round(hours, 1) if hours >= FULL_DAY_HOURS else min(round(hours, 1), FULL_DAY_HOURS - 0.1)
 
 
 def ratio_met(ratio: float, objective: float) -> bool:
@@ -129,10 +136,10 @@ def observed_share(slo_type: SloType | str, target: float, window: SliBucket | N
     if window is None or window.total <= 0:
         return None
     if SloType(slo_type) == SloType.AVAILABILITY:
-        return round(1.0 - min(window.errors, window.total) / window.total, 6)
+        return round(1.0 - min(window.errors, window.total) / window.total, AVAILABILITY_SHARE_PLACES)
     if not window.latency:
         return None
-    return round(1.0 - weight_above(window.latency, target) / window.total, 6)
+    return round(1.0 - weight_above(window.latency, target) / window.total, LATENCY_SHARE_PLACES)
 
 
 def threshold_floor(window: SliBucket | None, objective: float) -> float | None:
@@ -183,11 +190,13 @@ def slow_mode(window: SliBucket, threshold_ms: float) -> tuple[float, float | No
 
 
 def span_words(start: datetime, now: datetime) -> str:
-    """A window in words, for a sentence: "the last 14 days", "the last 9 hours"."""
+    """A window in words, for a sentence: "the last 14 days", "the last 9 hours". Under a day it
+    says only the hours it has: 23.9 h on a card that reads "under 24 h" isn't "the last 24 hours"."""
     hours = max(0.0, (_utc(now) - _utc(start)).total_seconds() / 3600)
     if hours >= 48:
         return f"the last {round(hours / 24)} days"
-    return f"the last {max(1, round(hours))} hour{'' if round(hours) <= 1 else 's'}"
+    whole = max(1, round(hours) if hours >= FULL_DAY_HOURS else math.floor(hours))
+    return f"the last {whole} hour{'' if whole == 1 else 's'}"
 
 
 # What the agent says of a threshold it kept or raised, in fixed shapes, so they can go when a person
@@ -252,12 +261,12 @@ def availability_note(
     10% or less on the normal rate. None with nothing to say, or a target with no budget to leave."""
     share = observed_share(SloType.AVAILABILITY, target, window)
     if share is not None and window is not None and now is not None:
-        left = budget_left_at(target, share)
+        left = budget_left_as_read(target, share)
         if left is None:
             return None
         red = ", so staying at that rate would turn the zone red" if left <= NEARLY_SPENT else ""
         return f"{format_objective(target)} leaves {budget_left_words(target, share)} of the budget over {span_words(window.start, now)}{red}."
-    left = budget_left_at(target, availability)
+    left = budget_left_as_read(target, availability)
     if availability is None or left is None or left > NEARLY_SPENT:
         return None
     return (
@@ -274,6 +283,14 @@ def budget_left_at(objective: float, share: float | None) -> float | None:
     return budget_remaining(Counts(total=1.0, bad=1.0 - share), objective)
 
 
+def budget_left_as_read(objective: float, share: float | None) -> float | None:
+    """``budget_left_at`` without a float's noise, for what's compared to a border, so the chip and the
+    sentence read one figure: exactly 10% at 99.5% works out at 0.10000000000000087. As near as
+    ``budget_left_rounded_down`` comes to a whole percent, so 49.99996% is under half for both."""
+    left = budget_left_at(objective, share)
+    return round(left, 8) if left is not None else None
+
+
 def proposal_risk(
     objective: float,
     share: float | None,
@@ -286,8 +303,7 @@ def proposal_risk(
     """roomy, tight or risky (module docstring)."""
     if hours < FULL_DAY_HOURS:
         return ProposalRisk.RISKY
-    left = budget_left_at(objective, share)
-    left = round(left, 6) if left is not None else None  # exactly half reads as half, in floats too
+    left = budget_left_as_read(objective, share)
     if left is not None and left <= NEARLY_SPENT:
         return ProposalRisk.RISKY
     if share_decides and left is not None:
