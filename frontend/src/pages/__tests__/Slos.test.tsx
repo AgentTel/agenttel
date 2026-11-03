@@ -119,6 +119,20 @@ describe('SLO list', () => {
     expect(rows.some(r => within(r).queryByText('no requests in the window'))).toBe(true)
   })
 
+  it('says an operation that stopped serving served no requests, under No data', () => {
+    // Mock 3f: its outgoing calls go on, so "no requests in the window" would be wrong beside its charts
+    const stopped = row({ id: 'stopped', operation_name: 'POST /refund', budget_status: 'no_data', budget_remaining: null, budget_has_data: false, budget_status_reason: 'stopped_serving' })
+    slosResult = { ...slosResult, data: [stopped, ...SLOS] }
+    renderList()
+    const rows = bodyRows()
+    const stoppedRow = rows.find(r => within(r).getAllByRole('cell')[0]!.textContent?.startsWith('POST /refund'))!
+    expect(within(stoppedRow).getAllByText('No data')).toHaveLength(2) // the status pill and the budget cell
+    expect(within(stoppedRow).getByText('no requests served in the window')).toBeInTheDocument()
+    expect(within(stoppedRow).queryByText('no requests in the window')).not.toBeInTheDocument()
+    // A row nothing called keeps its own words
+    expect(rows.some(r => within(r).queryByText('no requests in the window'))).toBe(true)
+  })
+
   it('opens an SLO with the keyboard: j moves, Enter opens', async () => {
     renderList()
     const [first] = bodyRows()

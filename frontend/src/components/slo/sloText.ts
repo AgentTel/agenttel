@@ -35,8 +35,8 @@ export function needsOperation(slo: Pick<SloInfo, 'unmeasurable_reason' | 'budge
 }
 
 /**
- * An operation that served nothing in the window, though it served before it: its calls out aren't
- * counted while that's so, and its charts still show them, so it isn't "no requests".
+ * An operation that served nothing in the window, though it served before it: its outgoing calls aren't
+ * counted while that's so, and its charts still show them, so it isn't "no requests" (mock 3f).
  */
 function stoppedServing(reason: SloStatusReason | null | undefined): boolean {
   return reason === 'stopped_serving'
@@ -45,7 +45,7 @@ function stoppedServing(reason: SloStatusReason | null | undefined): boolean {
 /** The budget cell's words for a row with no budget, when they aren't "no requests in the window". */
 export function noDataText(slo: Pick<SloInfo, 'unmeasurable_reason' | 'budget_status_reason'>): string | undefined {
   if (needsOperation(slo)) return 'needs an operation'
-  return stoppedServing(slo.budget_status_reason) ? "served nothing · calls out aren't counted" : undefined
+  return stoppedServing(slo.budget_status_reason) ? 'no requests served in the window' : undefined
 }
 
 /** "1 h", "30 min": an alert window's length. */
@@ -97,7 +97,7 @@ export function statusDetail(
     }
     case 'no_data':
       if (needsOperation(slo)) return 'Needs an operation'
-      return stoppedServing(budget?.status_reason) ? `Served nothing in ${windowDays} days · calls out aren't counted` : `No requests in ${windowDays} days`
+      return stoppedServing(budget?.status_reason) ? `No requests served in ${windowDays} days` : `No requests in ${windowDays} days`
   }
 }
 
@@ -155,8 +155,8 @@ function statusReasonSentence(
     if (needsOperation(slo)) return `No data: this SLO covers all of ${slo.service_name}, so it isn't measured.`
     if (stoppedServing(budget?.status_reason)) {
       return (
-        `No data: ${op} served no requests in the last ${slo.window_days} days. It served before that, so its calls out aren't counted, ` +
-        'and there is nothing to measure and nothing can alert.'
+        `No data: ${op} served no requests in the last ${slo.window_days} days, so there is nothing to measure and nothing can alert. ` +
+        "The charts still show its outgoing calls, which aren't counted for an operation that serves requests."
       )
     }
     return `No data: nothing called ${op} in the last ${slo.window_days} days, so there is nothing to measure and nothing can alert.`

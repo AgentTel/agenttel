@@ -231,6 +231,24 @@ describe('SLO page', () => {
     expect(screen.getByText(/^Nothing called POST \/checkout on checkout in the SLO window/)).toBeInTheDocument()
   })
 
+  it('says an operation that stopped serving served no requests, and that its outgoing calls are not counted', () => {
+    // Mock 3f: the charts still show its outgoing calls, so "nothing called it" would read wrong beside them
+    withBudget({ budget_remaining: 1, burn_rate: null, sli: null, status: 'no_data', status_reason: 'stopped_serving' })
+    renderPage()
+    const answer = screen.getByRole('region', { name: 'Answer' })
+    expect(within(answer).getByText('No requests served in 30 days')).toBeInTheDocument()
+    expect(
+      within(answer).getByText(
+        "No data: POST /checkout served no requests in the last 30 days, so there is nothing to measure and nothing can alert. The charts still show its outgoing calls, which aren't counted for an operation that serves requests.",
+      ),
+    ).toBeInTheDocument()
+    expect(within(answer).queryByText(/No requests in 30 days/)).not.toBeInTheDocument()
+    expect(within(answer).queryByText(/100(\.0)?%/)).not.toBeInTheDocument()
+    // The card under it heads with the same words
+    expect(screen.getAllByText('No requests served in 30 days')).toHaveLength(2)
+    expect(screen.queryByText('No requests in 30 days')).not.toBeInTheDocument()
+  })
+
   it('opens at the 24 hours while warming up, and says when budget warnings start', () => {
     withBudget({
       budget_remaining: 0.96,

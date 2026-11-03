@@ -259,7 +259,8 @@ function SloPage({
         <Card className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 border-l-[3px] border-l-nodata">
           <div className="min-w-0 flex-[1_1_280px]">
             <p className="text-[13px] font-semibold text-text">
-              No requests in {slo.window_days} days
+              {/* The status line's words: "No requests served in 30 days" for an operation that stopped serving */}
+              {statusDetail(slo, status, budget, new Date())}
             </p>
             <p className="mt-1 max-w-[62ch] text-[13px] text-text-2">
               Nothing called {slo.operation_name || slo.service_name} on {slo.service_name} in the SLO window, so there is nothing to
