@@ -10,7 +10,8 @@ import { formatRelativeTime } from '../lib/format'
 export interface ChatPanelContext {
   page: string
   service?: string
-  incidentId?: string
+  /** What the caller calls this context, e.g. the record it was opened from; shown when there's no service. */
+  label?: string
   sloId?: string
 }
 
@@ -24,7 +25,7 @@ export interface ChatPanelProps {
 function getContextLabel(context?: ChatPanelContext): string {
   if (!context) return 'General'
   if (context.service) return `Context: ${context.service}`
-  if (context.incidentId) return `Context: Incident #${context.incidentId}`
+  if (context.label) return `Context: ${context.label}`
   if (context.sloId) return `Context: SLO ${context.sloId}`
   if (context.page.includes('dashboard')) return 'Context: Platform Overview'
   if (context.page.includes('slos')) return 'Context: SLO Dashboard'
@@ -254,7 +255,7 @@ function ChatEmptyState() {
       <Bot className="w-10 h-10 text-surface-300 mb-3" />
       <p className="text-sm font-medium text-surface-700 mb-1">Ask the agents anything</p>
       <p className="text-xs text-surface-500">
-        Questions are answered using context from your agents, services, and incidents.
+        Questions are answered using context from your agents, services and SLOs.
       </p>
     </div>
   )
@@ -272,17 +273,11 @@ const SUGGESTED_QUESTIONS: Record<string, string[]> = {
   dashboard: [
     "What's the current reliability status?",
     'Which agents need attention?',
-    "Show me today's incidents",
   ],
   slos: [
     'Which SLOs are burning?',
     'Recommend new SLO targets',
     "What's our error budget status?",
-  ],
-  incidents: [
-    'Summarize active incidents',
-    'What caused this incident?',
-    'Recommend a remediation',
   ],
   services: [
     'Which services are degraded?',
@@ -297,7 +292,6 @@ function getPageKey(context?: ChatPanelContext): string {
   const page = context.page.toLowerCase()
   if (page.includes('dashboard') || page === '/' || page === '') return 'dashboard'
   if (page.includes('slo')) return 'slos'
-  if (page.includes('incident')) return 'incidents'
   if (page.includes('service')) return 'services'
   return 'general'
 }
@@ -312,6 +306,10 @@ function SuggestedQuestions({
   hasMessages: boolean
 }) {
   const questions = useMemo((): string[] => {
+    // An extension's own pages first (extensions.chatSuggestions), then core's
+    const page = context?.page.toLowerCase() ?? ''
+    const own = context ? extensions.chatSuggestions.find(s => s.matches(page)) : undefined
+    if (own) return own.questions
     const key = getPageKey(context)
     return SUGGESTED_QUESTIONS[key] ?? FALLBACK_QUESTIONS
   }, [context])

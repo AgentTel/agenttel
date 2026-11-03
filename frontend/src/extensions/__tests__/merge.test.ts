@@ -16,6 +16,8 @@ describe('mergeExtensions', () => {
     expect(ext.agentMeta).toEqual([])
     expect(ext.agentPages).toEqual({})
     expect(ext.searchGroups).toEqual([])
+    expect(ext.liveQueries).toEqual([])
+    expect(ext.chatSuggestions).toEqual([])
     expect(ext.chat).toEqual({})
   })
 

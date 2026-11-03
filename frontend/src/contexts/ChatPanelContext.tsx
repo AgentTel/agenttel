@@ -3,7 +3,8 @@ import { createContext, useCallback, useContext, useMemo, useState, type ReactNo
 export interface ChatPanelPageContext {
   page: string
   service?: string
-  incidentId?: string
+  /** What the caller calls this context; see ChatPanel's `label`. */
+  label?: string
   sloId?: string
   prefill?: string
 }
