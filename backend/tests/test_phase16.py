@@ -1,9 +1,9 @@
-"""Phase 16 tests — Alert Rules, Spans (Traces), and LLM Usage tracking.
+"""Tests for Alert Rules, Spans (Traces), and LLM Usage tracking.
 
 Tests cover:
-  Wave 1: Alert Rules repository and API endpoints
-  Wave 2: Spans repository and Traces API endpoints
-  Wave 3: LLM cost computation, usage tracking, and API endpoints
+  Alert Rules repository and API endpoints
+  Spans repository and Traces API endpoints
+  LLM cost computation, usage tracking, and API endpoints
 """
 
 from __future__ import annotations
@@ -141,7 +141,7 @@ def _make_llm_usage(
 
 
 # ==========================================================================
-# Wave 1: Alert Rules (~18 tests)
+# Alert Rules (~18 tests)
 # ==========================================================================
 
 
@@ -318,7 +318,7 @@ class TestIncidentDeduplication:
 
 
 # ==========================================================================
-# Wave 2: Traces API (the store's own behavior is in tests/telemetry_store/)
+# Traces API (the store's own behavior is in tests/telemetry_store/)
 # ==========================================================================
 
 
@@ -633,7 +633,7 @@ class TestTracesOverARange:
 
 
 # ==========================================================================
-# Wave 3: LLM Usage (~10 tests)
+# LLM Usage (~10 tests)
 # ==========================================================================
 
 

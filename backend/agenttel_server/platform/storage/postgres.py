@@ -357,7 +357,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     progress DOUBLE PRECISION NOT NULL DEFAULT 0.0
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
--- Tasks belong to the tenant that submitted them (CC-UC-01: they were readable by every tenant).
+-- Tasks belong to the tenant that submitted them (they were readable by every tenant).
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT 'default';
 CREATE INDEX IF NOT EXISTS idx_tasks_tenant ON tasks(tenant_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_tasks_type ON tasks(task_type);

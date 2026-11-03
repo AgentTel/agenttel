@@ -789,7 +789,7 @@ class SloAgent(BaseAgent):
                         **seasonal,
                     })
 
-        # T12: Detect maintenance patterns and suggest correction windows
+        # Detect maintenance patterns and suggest correction windows
         suggested_correction_windows: list[dict[str, object]] = []
         for entry in services_data:
             history = histories.get(OperationKey(entry["service"], entry["operation"] or None), [])

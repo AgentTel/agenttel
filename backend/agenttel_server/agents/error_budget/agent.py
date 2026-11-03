@@ -143,7 +143,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         self.memory = AgentMemory("error-budget-agent")
         coordinator.register_handler(self.id, self.handle_message)
 
-        # V2: Initialize reactive event handling
+        # Initialize reactive event handling
         ReactiveEventHandler.__init_reactive__(self)
         self._register_reactive_action(
             EventType.INCIDENT_CREATED, self._reactive_recalculate_budget
@@ -1389,7 +1389,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             logger.exception("Failed to process SLO target change event: %s", exc)
 
     # ------------------------------------------------------------------
-    # V2 reactive event handlers
+    # Reactive event handlers
     # ------------------------------------------------------------------
 
     async def _reactive_recalculate_budget(self, event: AgentEvent) -> None:

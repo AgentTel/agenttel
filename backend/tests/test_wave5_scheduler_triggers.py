@@ -1,4 +1,4 @@
-"""Tests for Wave 5: Event-driven scheduler triggers.
+"""Tests for event-driven scheduler triggers.
 
 Verifies the AgentScheduler's trigger_agent() mechanism:
 1. trigger_agent() wakes the scheduler immediately

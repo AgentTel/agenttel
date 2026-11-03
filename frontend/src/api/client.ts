@@ -663,7 +663,7 @@ export const api = {
   rotateKey: (keyId: string) =>
     request<IngestionKeyRotated>(`/data-sources/${keyId}/rotate`, { method: 'POST' }),
 
-  // ─── v2: SLO Agent V2 APIs ───
+  // ─── SLO Agent APIs ───
   getSloStatusHistory: (sloId: string, period = '30d') =>
     request<StatusHistoryResponse>(`/slos/${sloId}/status-history?period=${period}`),
   /** The status history over a range rather than a period. */
@@ -2459,7 +2459,7 @@ export interface SpanDetail {
   links: { trace_id: string; span_id: string; attributes: Record<string, unknown> }[]
 }
 
-// ─── SLO Agent V2 Types (T13) ───
+// ─── SLO Agent types ───
 
 export interface StatusSegment {
   start: string

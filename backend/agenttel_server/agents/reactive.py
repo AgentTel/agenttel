@@ -1,4 +1,4 @@
-"""V2 Reactive Event Handling — mixin for agents that react immediately to events.
+"""Reactive Event Handling — mixin for agents that react immediately to events.
 
 Instead of saving events to memory and waiting for the next observe() cycle,
 reactive agents trigger immediate investigation for critical event types.
@@ -189,7 +189,7 @@ class ReactiveCircuitBreaker:
 class ReactiveMetrics:
     """Lightweight metrics for reactive event processing.
 
-    In production, these would be Prometheus counters/histograms. For V2 MVP,
+    In production, these would be Prometheus counters/histograms. For now
     they are in-memory counters accessible via API for observability.
     """
     events_processed_total: dict[str, int] = field(default_factory=dict)

@@ -1,4 +1,4 @@
-"""Tests for Wave 4: Deploy and incident correlation wiring in Error Budget Agent.
+"""Tests for the deploy and incident correlation wiring in the Error Budget Agent.
 
 Verifies that correlate_burn_with_deploys() and correlate_burn_with_incidents()
 are properly called from the Error Budget Agent's reason() method, and that
