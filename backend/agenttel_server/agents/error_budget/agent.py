@@ -312,6 +312,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 "forecast_hours": sb.forecast_hours,
                 "forecast_window_days": sb.forecast_window_days,
                 "forecast_firing": sb.forecast_firing,
+                "forecast_served_none": sb.forecast_served_none,
                 "zone": self._classify_zone(sb.min_budget_remaining, service=svc_name),
                 "slos": by_service.get(svc_name, []),
             })
@@ -1594,6 +1595,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                         "low_traffic": b.low_traffic,
                         "warming_up": b.warming_up,
                         "zone": self._classify_zone(b.budget_remaining) if b.drives_zones else None,
+                        "served_none_last_hour": b.served_none_last_hour,
                     })
 
             is_frozen = await storage.get_active_deploy_freeze(service) is not None
@@ -1676,7 +1678,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         fc = forecast_exhaustion(
             sb.forecast_remaining, sb.forecast_burn_rate, sb.forecast_window_days,
             sustained=sb.forecast_firing, slo_name=sb.forecast_slo_name if sb.forecast_firing else None,
-            runs_out=lambda _: sb.forecast_hours,
+            runs_out=lambda _: sb.forecast_hours, served_none=sb.forecast_served_none,
         )
         forecast_summary = str(fc.get("summary", ""))
 

@@ -92,7 +92,7 @@ async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
             slo_lines = []
             for slo in slos[:10]:
                 budget = await storage.get_slo_budget(slo.id)
-                budget_str = f"budget={budget.budget_remaining * 100:.1f}%, burn={burn_words(budget.burn_rate, 2)}" if budget else "no budget data"
+                budget_str = f"budget={budget.budget_remaining * 100:.1f}%, burn={burn_words(budget.burn_rate, 2, served_none=budget.served_none_last_hour)}" if budget else "no budget data"
                 slo_lines.append(f"  {slo.name}: {slo.statement}, {budget_str}")
             context_parts.append("SLOs:\n" + "\n".join(slo_lines))
             sources.append("slos")

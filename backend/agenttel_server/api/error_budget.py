@@ -211,6 +211,7 @@ async def service_forecast(service: str) -> dict:
         slo_name=sb.forecast_slo_name if sb.forecast_firing else None,
         runs_out=lambda _: sb.forecast_hours,
         supposing=supposed,
+        served_none=sb.forecast_served_none,
     )
     result["slo_id"] = sb.forecast_slo_id
     result["slo_name"] = sb.forecast_slo_name

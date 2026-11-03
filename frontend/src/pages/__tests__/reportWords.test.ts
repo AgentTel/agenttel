@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   coverageText, listOf, needsYou, noteText, plain, resultOverRange, resultValue, rowNoDataText, rowNote, serviceSlos, sloKind,
-  sloName, spanLabel, tally, verdict, whatTheyDid,
+  sloName, spanLabel, statusNowNote, tally, verdict, whatTheyDid,
 } from '../report/words';
 import { CSV_HEADERS, csvFilename, csvRows, csvSafe, mdEscape, reportLink, reportMarkdown } from '../report/exports';
 import type { ReportResponse } from '@/api/client';
@@ -196,6 +196,23 @@ describe('an SLO whose operation stopped serving', () => {
     const r = report({ slos: [STOPPED] });
     expect(reportMarkdown(r, needsYou(r), [], 'https://x.test/report')).toContain('no requests served in this range');
     expect(csvRows(r)[0]![CSV_HEADERS.indexOf('note')]).toBe('no requests served in this range');
+  });
+
+  it('says under its status now when it last served, from the day it stopped, while its calls go on', () => {
+    expect(statusNowNote({ stopped_serving: true, last_served: '2026-10-24T18:00:00Z', quiet_since: null })).toBe(
+      'no requests served since 24 Oct, 18:00',
+    );
+    // Its calls out stopped a day ago too: still the last request it served, not its last call
+    expect(statusNowNote({ stopped_serving: true, last_served: '2026-10-24T18:00:00Z', quiet_since: '2026-10-26T09:12:00Z' })).toBe(
+      'no requests served since 24 Oct, 18:00',
+    );
+    expect(statusNowNote({ stopped_serving: true, last_served: null, quiet_since: null })).toBe('no requests served');
+  });
+
+  it('keeps the status now line of a quiet row, and says nothing of one that serves', () => {
+    expect(statusNowNote({ stopped_serving: false, last_served: null, quiet_since: '2026-10-26T09:12:00Z' })).toBe('no requests since 26 Oct, 09:12');
+    expect(statusNowNote({ quiet_since: '2026-10-26T09:12:00Z' })).toBe('no requests since 26 Oct, 09:12');
+    expect(statusNowNote({ stopped_serving: false, last_served: null, quiet_since: null })).toBeNull();
   });
 
   it('keeps the words of a row nothing called, and of one that needs an operation', () => {

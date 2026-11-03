@@ -93,6 +93,10 @@ class ReportSlo(BaseModel):
     quiet_since: datetime | None  # the last request, when it was 24 h or more ago
     days: list[ReportDay]  # aligned with Report.days
     note: ReportNote | None
+    # Now: its operation served nothing for 24 h or more while spans its SLI leaves out went on (#353),
+    # and the last request it served, from the last hour its SLI counted; None when the store can't say.
+    stopped_serving: bool = False
+    last_served: datetime | None = None
     # Set when the SLO was removed after `from`: its counts stop at the last whole hour before
     # this, and what's about now (budget_left_now, status_now, burn_rate_now, p99_ms_now,
     # quiet_since...) is null.

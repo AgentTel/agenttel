@@ -68,6 +68,8 @@ class ServiceBudget:
     forecast_hours: float | None = None  # the SLO's own exhaustion_hours, while forecast_firing
     forecast_window_days: int = 30
     forecast_firing: bool = False
+    # The forecast SLO served nothing in the last hour while spans its rule leaves out went on (#353).
+    forecast_served_none: bool = False
 
 
 def summarize(
@@ -119,6 +121,7 @@ def _soonest(
             "forecast_slo_id": tightest_slo.id, "forecast_slo_name": tightest_slo.name,
             "forecast_remaining": round(tightest.budget_remaining, 4), "forecast_burn_rate": tightest.burn_rate,
             "forecast_window_days": tightest_slo.window_days, "forecast_firing": False,
+            "forecast_served_none": tightest.served_none_last_hour,
         }
     hours, slo, budget, burn = soonest
     return {

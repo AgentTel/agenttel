@@ -48,6 +48,7 @@ class ErrorBudgetEntry(BaseModel):
     low_traffic: bool = False
     warming_up: bool = False
     zone: str | None = ""  # None: this budget can't set a zone
+    served_none_last_hour: bool = False  # no burn rate: it served none while its calls went on
 
 
 class ErrorBudgetStatusOutput(BaseModel):
@@ -81,7 +82,7 @@ class ErrorBudgetStatusOutput(BaseModel):
                 f"{b.budget_remaining:.0%} remaining, "
                 + (
                     f"consuming budget {burn_words(b.burn_rate)} faster than sustainable"
-                    if b.burn_rate is not None else burn_words(None)
+                    if b.burn_rate is not None else burn_words(None, served_none=b.served_none_last_hour)
                 )
             )
             worst_burn = max(worst_burn, b.burn_rate or 0.0)

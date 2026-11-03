@@ -13,6 +13,9 @@
         R4 read_slos(SLOs, now=to) ─────────▶ the window budget's counts at `to`
                                                (budget_used_in_range)
         R5 summaries_over(services, strict) ▶ services[] and covered_from
+        R6 sli_last_bucket(lookback, now, 1 h) ▶ for SLOs counting what their operation serves (R4)
+                                               and not shown serving in the last day by R2: the
+                                               last hour served, for stopped_serving now
     At most REPORTS_AT_ONCE build at a time, as a long Report's reads are a real share of a small
     process's memory, and clients repeating them shouldn't stop the API. The rest wait their turn, up
     to REPORT_SLOT_WAIT, and then read as the store being unavailable: with a hung store each turn
@@ -61,7 +64,7 @@ from agenttel_server.models.slo import (
     SloDefinition,
     SloProposal,
 )
-from agenttel_server.models.telemetry_store import SliBucket, SliSeries
+from agenttel_server.models.telemetry_store import SliBucket, SliSeries, SliSet
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.service_summary import (
     _history_start,
@@ -268,6 +271,7 @@ async def _slo_rows(
     last_hours = await last_buckets(tenant_id, slos, start, end, HOUR)  # R2
     daily = await slo_series(tenant_id, slos, day_starts[0], end, DAY, with_p99=False)  # R3
     readings = await read_slos(tenant_id, slos, end, (), corrections=corrections)  # R4
+    served = await _last_served(tenant_id, slos, readings, last_hours, now)  # R6
 
     rows = []
     for slo in slos:
@@ -284,8 +288,28 @@ async def _slo_rows(
             reading=readings.get(slo.id),
             corrections=corrections_of.get(slo.id, []),
             edits=edits.get(slo.id, []),
+            served_hour=served.get(slo.id, ...),
         ))
     return rows
+
+
+async def _last_served(
+    tenant_id: str, slos: Sequence[SloDefinition], readings: Mapping[str, SloReading],
+    last_hours: Mapping[str, datetime | None], now: datetime,
+) -> dict[str, datetime | None]:
+    """R6: the last hour each SLO counted, up to now, of those whose SLI counts what their operation
+    serves (R4) and whose range (R2) doesn't show one in the last day: one read, over how far back the
+    store decides that. A removed SLO has nothing about now."""
+    wanted = [
+        slo for slo in slos
+        if not isinstance(slo, RemovedSlo) and (reading := readings.get(slo.id)) is not None
+        and reading.sli_set == SliSet.SERVED and reading.entry_lookback_days
+        and not ((hour := last_hours.get(slo.id)) is not None and hour + HOUR > now - QUIET)
+    ]
+    if not wanted:
+        return {}
+    lookback = timedelta(days=max(int(readings[slo.id].entry_lookback_days or 0) for slo in wanted))
+    return await last_buckets(tenant_id, wanted, now - lookback, now, HOUR)
 
 
 async def _slo_row(
@@ -304,7 +328,9 @@ async def _slo_row(
     reading: SloReading | None,
     corrections: Sequence[CorrectionWindow],
     edits: Sequence[_Edit],
+    served_hour: datetime | None | object = ...,
 ) -> ReportSlo:
+    """``served_hour``: R6's last hour served up to now, None when it found none, ``...`` when not read."""
     start, end = time_range.start, time_range.end
     is_latency = needs_latency([slo])
     window = slo_window(slo) or timedelta(0)
@@ -355,6 +381,7 @@ async def _slo_row(
 
     # A removed SLO has no saved budget to read (get_all_slo_budgets): nothing about it now.
     removed_at = slo.removed_at if isinstance(slo, RemovedSlo) else None
+    stopped, last_served = _stopped_serving(served_hour, last_seen, now)
     has_budget = saved is not None and saved.has_data
     first_seen = to_utc(service.first_seen) if service is not None and service.first_seen is not None else None
     return ReportSlo(
@@ -386,6 +413,8 @@ async def _slo_row(
         p99_ms_now=saved.p99_ms if saved is not None and has_budget and is_latency else None,
         warming_up_until=saved.warming_up_until if saved is not None else None,
         quiet_since=None if removed_at else _quiet_since(last_seen, now),
+        stopped_serving=stopped and not removed_at,
+        last_served=last_served if stopped and not removed_at else None,
         days=days,
         removed_at=removed_at,
         # A row that reads warming_up mustn't read as nothing wrong while an alert fires.
@@ -421,6 +450,22 @@ def _last_request(last_seen: datetime | None, last_hour: datetime, end: datetime
     if last_seen is not None and last_hour <= last_seen < min(last_hour + HOUR + LAST_SEEN_SLACK, end):
         return last_seen
     return last_hour
+
+
+def _stopped_serving(
+    served_hour: datetime | None | object, last_seen: datetime | None, now: datetime,
+) -> tuple[bool, datetime | None]:
+    """Whether the SLO's operation stopped serving a day or more ago while its other spans went on, and
+    the last request it served (R6), None when the store found no hour of it. Spans after that hour are
+    what says it stopped serving rather than went quiet, which quiet_since says."""
+    if not isinstance(served_hour, datetime):
+        # Not read (served in the last day, or counting every span), or read and found no whole hour of
+        # it: what it served is at the edge of what the store holds, so no date, while its other spans go on.
+        return (served_hour is None and last_seen is not None and last_seen > now - QUIET), None
+    last = _last_request(last_seen, served_hour, now)
+    if last > now - QUIET or last_seen is None or last_seen < served_hour + HOUR + LAST_SEEN_SLACK:
+        return False, None
+    return True, last
 
 
 def _note(

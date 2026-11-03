@@ -108,21 +108,28 @@ export function serviceVerdict(
         const onTarget = slos.filter(s => statusOf(s) === 'healthy').length
         const quiet = slos.filter(s => statusOf(s) !== 'healthy')
         if (!quiet.length) return `All ${slos.length} of its SLOs are on target. Over ${window} ${traffic}.`
-        return (
-          `${onTarget} of its ${slos.length} SLOs ${onTarget === 1 ? 'is' : 'are'} on target; ` +
-          `${quiet.length} saw ${noRequests(quiet)} in ${quiet.length === 1 ? 'its window' : 'their windows'}. Over ${window} ${traffic}.`
-        )
+        return `${onTarget} of its ${slos.length} SLOs ${onTarget === 1 ? 'is' : 'are'} on target; ${noRequests(quiet)}. Over ${window} ${traffic}.`
       }
     case 'no_data':
       if (needsOperation(worst)) return `${title} needs an operation, so it isn't measured. Over ${window} ${traffic}.`
-      return `Its SLOs saw ${noRequests(slos)} in their windows, so they can't alert. Over ${window} ${traffic}.`
+      return anyStoppedServing(slos)
+        ? `Its SLOs are on operations that served no requests in their windows, so they can't alert. Over ${window} ${traffic}.`
+        : `Its SLOs saw no requests in their windows, so they can't alert. Over ${window} ${traffic}.`
   }
 }
 
+/** An operation among them stopped serving: its outgoing calls go on, and this page's traffic counts them (mock 3f). */
+function anyStoppedServing(slos: SloInfo[]): boolean {
+  return slos.some(s => stoppedServing(s.budget_status_reason))
+}
+
 /**
- * "no requests served" when an operation among them stopped serving, as the SLO list says of it: its
- * outgoing calls go on, and this page's traffic counts them (mock 3f). Also true of one nothing called.
+ * "1 is on an operation that served no requests in its window" when an operation among them stopped
+ * serving, as the SLO list says of it; that's also true of one nothing called. Else "1 saw no requests".
  */
 function noRequests(slos: SloInfo[]): string {
-  return slos.some(s => stoppedServing(s.budget_status_reason)) ? 'no requests served' : 'no requests'
+  const one = slos.length === 1
+  return anyStoppedServing(slos)
+    ? `${slos.length} ${one ? 'is on an operation' : 'are on operations'} that served no requests in ${one ? 'its window' : 'their windows'}`
+    : `${slos.length} saw no requests in ${one ? 'its window' : 'their windows'}`
 }

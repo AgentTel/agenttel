@@ -67,17 +67,21 @@ describe('service verdict', () => {
     expect(serviceVerdict(service(), slos, 0, 'Last 1 hour', NOW)).toMatch(/^1 of its 2 SLOs is on target; 1 saw no requests in its window\./)
   })
 
-  it('says an SLO whose operation stopped serving saw no requests served, not no requests', () => {
+  it('says an SLO whose operation stopped serving is on an operation that served no requests', () => {
     // Mock 3f: its outgoing calls go on, and the service's traffic here counts them
     const stopped = slo({ id: 's', operation_name: 'POST /refund', budget_status: 'no_data', budget_remaining: null, budget_status_reason: 'stopped_serving' })
     const idle = slo({ id: 'i', operation_name: 'GET /never', budget_status: 'no_data', budget_remaining: null, budget_status_reason: 'no_requests' })
     expect(serviceVerdict(service({ status: 'no_data' }), [stopped], 0, 'Last 1 hour', NOW)).toMatch(
-      /^Its SLOs saw no requests served in their windows, so they can't alert\. Over the last 1 hour it served/,
+      /^Its SLOs are on operations that served no requests in their windows, so they can't alert\. Over the last 1 hour it served/,
     )
-    expect(serviceVerdict(service({ status: 'no_data' }), [idle, stopped], 0, 'Last 1 hour', NOW)).toMatch(/^Its SLOs saw no requests served in their windows/)
-    expect(serviceVerdict(service(), [slo({ id: 'h' }), stopped], 0, 'Last 1 hour', NOW)).toMatch(/^1 of its 2 SLOs is on target; 1 saw no requests served in its window\./)
+    expect(serviceVerdict(service({ status: 'no_data' }), [idle, stopped], 0, 'Last 1 hour', NOW)).toMatch(
+      /^Its SLOs are on operations that served no requests in their windows, so they can't alert\./,
+    )
+    expect(serviceVerdict(service(), [slo({ id: 'h' }), stopped], 0, 'Last 1 hour', NOW)).toMatch(
+      /^1 of its 2 SLOs is on target; 1 is on an operation that served no requests in its window\. Over the last 1 hour/,
+    )
     expect(serviceVerdict(service(), [slo({ id: 'h' }), stopped, idle], 0, 'Last 1 hour', NOW)).toMatch(
-      /^1 of its 3 SLOs is on target; 2 saw no requests served in their windows\./,
+      /^1 of its 3 SLOs is on target; 2 are on operations that served no requests in their windows\. Over the last 1 hour/,
     )
     // With nothing called, the words stay
     expect(serviceVerdict(service({ status: 'no_data' }), [idle], 0, 'Last 1 hour', NOW)).toMatch(/^Its SLOs saw no requests in their windows, so they can't alert\./)

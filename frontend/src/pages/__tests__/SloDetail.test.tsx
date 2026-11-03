@@ -249,6 +249,31 @@ describe('SLO page', () => {
     expect(screen.queryByText('No requests in 30 days')).not.toBeInTheDocument()
   })
 
+  it("says in the card that an operation that stopped serving served no requests, not that nothing called it", () => {
+    withBudget({ budget_remaining: 1, burn_rate: null, sli: null, status: 'no_data', status_reason: 'stopped_serving' })
+    renderPage()
+    expect(
+      screen.getByText(
+        'POST /checkout on checkout served no requests in the SLO window, so there is nothing to measure and nothing alerts. ' +
+          'If the route was renamed, remove this SLO: the SLO agent proposes one for the new route once it sees traffic.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/^Nothing called/)).not.toBeInTheDocument()
+    // The outgoing calls are said once, in the why line
+    expect(screen.getAllByText(/outgoing calls/)).toHaveLength(1)
+  })
+
+  it('keeps the card saying nothing called it when nothing did', () => {
+    withBudget({ budget_remaining: 1, burn_rate: null, sli: null, status: 'no_data', status_reason: 'no_requests' })
+    renderPage()
+    expect(
+      screen.getByText(
+        'Nothing called POST /checkout on checkout in the SLO window, so there is nothing to measure and nothing alerts. ' +
+          'If the route was renamed, remove this SLO: the SLO agent proposes one for the new route once it sees traffic.',
+      ),
+    ).toBeInTheDocument()
+  })
+
   it('says it served no requests in its SLI and burn cells too, not that it had none', () => {
     // Mock 3f: its outgoing calls go on in the window and the last hour, and its charts show them
     withBudget({ budget_remaining: 1, burn_rate: null, sli: null, status: 'no_data', status_reason: 'stopped_serving' })

@@ -2028,6 +2028,7 @@ class SloAgent(BaseAgent):
                             "firing_alert": b.firing_alert,
                             "low_traffic": b.low_traffic,
                             "warming_up": b.warming_up,
+                            "served_none_last_hour": b.served_none_last_hour,
                         })
                 return {"status": "ok", "service": service, "budgets": budgets}
 

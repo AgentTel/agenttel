@@ -264,8 +264,11 @@ function SloPage({
               {statusDetail(slo, status, budget, new Date())}
             </p>
             <p className="mt-1 max-w-[62ch] text-[13px] text-text-2">
-              Nothing called {slo.operation_name || slo.service_name} on {slo.service_name} in the SLO window, so there is nothing to
-              measure and nothing alerts. If the route was renamed, remove this SLO: the SLO agent proposes one for the new route once it sees traffic.
+              {/* An operation that stopped serving was called, by what it calls out to: its why line says so (mock 3f) */}
+              {stoppedServing(budget?.status_reason)
+                ? `${slo.operation_name || slo.service_name} on ${slo.service_name} served no requests in the SLO window, so there is nothing to measure and nothing alerts. `
+                : `Nothing called ${slo.operation_name || slo.service_name} on ${slo.service_name} in the SLO window, so there is nothing to measure and nothing alerts. `}
+              If the route was renamed, remove this SLO: the SLO agent proposes one for the new route once it sees traffic.
             </p>
           </div>
           <Button
