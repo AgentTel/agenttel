@@ -1116,6 +1116,7 @@ class SloAgent(BaseAgent):
                     "observed_share_days": p.get("observed_share_days"),
                     "risk": p.get("risk", "risky"),
                 },
+                tenant_id=get_tenant_id(),
             )
             actions.append(action)
         return actions
@@ -1138,6 +1139,7 @@ class SloAgent(BaseAgent):
                 action_type="skip_slo_proposal",
                 description=f"No latency SLO proposed for {entry['operation']} on {entry['service']}: {entry['reason']}",
                 params={**entry, "slo_type": "latency"},
+                tenant_id=get_tenant_id(),
             )
             actions.append(action)
             await self.stamp_decided(action, self.cadence_key(stamp), now.isoformat())
@@ -1227,6 +1229,7 @@ class SloAgent(BaseAgent):
                 + (f": {', '.join(details)}" if details else "")
             ),
             params={"rechecks": rechecks},
+            tenant_id=get_tenant_id(),
         )]
 
     async def _mark_unmeasured(
@@ -1362,6 +1365,7 @@ class SloAgent(BaseAgent):
                 action_type="burn_rate_alert",
                 description=description,
                 params={**slos[0], "slos": slos},
+                tenant_id=get_tenant_id(),
             )
             actions.append(action)
             for key in stamps[service]:
@@ -1466,6 +1470,7 @@ class SloAgent(BaseAgent):
                         "change_pct": shift["change_pct"],
                         "reasoning": shift["reasoning"],
                     },
+                    tenant_id=get_tenant_id(),
                 )
                 actions.append(action)
             else:
@@ -1505,6 +1510,7 @@ class SloAgent(BaseAgent):
                         "change_pct": shift["change_pct"],
                         "reasoning": shift["reasoning"],
                     },
+                    tenant_id=get_tenant_id(),
                 )
                 actions.append(action)
             await self.stamp_decided(action, dedup_key, now.isoformat())
@@ -1548,6 +1554,7 @@ class SloAgent(BaseAgent):
                         "estimated_budget_consumed_pct", 0
                     ),
                 },
+                tenant_id=get_tenant_id(),
             )
             actions.append(action)
         return actions
@@ -1595,6 +1602,7 @@ class SloAgent(BaseAgent):
                         + (f" ({report['compliance_pct']}%)" if report["compliance_pct"] is not None else "")
                     ),
                     params={"report": report},
+                    tenant_id=get_tenant_id(),
                 )
                 actions.append(action)
         return actions

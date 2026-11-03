@@ -318,6 +318,7 @@ async def test_a_stale_recheck_leaves_a_persons_restore_alone(client):
             "proposal_id": proposal.id, "from_target": proposal.proposed_target,
             "update": recheck_update(proposal, fresh, [], 48.0, False, planned_at),
         }]},
+        tenant_id=get_tenant_id(),
     )
     assert action.params["rechecks"][0]["update"]["decided_by"] == "agent"  # the plan, as decide() made it
     restored = (await client.post(f"/api/slos/proposals/{proposal.id}/restore")).json()["data"]

@@ -29,6 +29,7 @@ from agenttel_server.models.agent import AgentAction, AgentConfig, AgentStatus
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloProposal, SloType
 from agenttel_server.platform.audit import audit_logger
+from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.notifications import notification_service
 from agenttel_server.ws.events import event_bus
 from tests.test_record_only_sweep import AGENTS
@@ -108,7 +109,7 @@ class _QuietAgent(BaseAgent):
 
 async def test_the_scheduler_audits_for_agents_that_dont():
     agent = _QuietAgent()
-    actions = [AgentAction(id=str(uuid.uuid4()), agent_id=agent.id, action_type="observe", description=f"look {i}") for i in range(2)]
+    actions = [AgentAction(id=str(uuid.uuid4()), agent_id=agent.id, action_type="observe", description=f"look {i}", tenant_id=get_tenant_id()) for i in range(2)]
 
     await AgentScheduler._record_actions(agent, actions)
 
@@ -118,7 +119,7 @@ async def test_the_scheduler_audits_for_agents_that_dont():
 @pytest.mark.parametrize("audits_own", [True, False])
 async def test_an_action_the_agent_cant_carry_out_is_audited_once(audits_own):
     agent = _QuietAgent(audits_own=audits_own)
-    action = AgentAction(id=str(uuid.uuid4()), agent_id=agent.id, action_type="no_such_action", description="impossible")
+    action = AgentAction(id=str(uuid.uuid4()), agent_id=agent.id, action_type="no_such_action", description="impossible", tenant_id=get_tenant_id())
 
     action = await agent.execute(action)
     await AgentScheduler._record_actions(agent, [action])
@@ -138,6 +139,7 @@ async def test_a_custom_agent_alert_is_audited_once():
     action = AgentAction(
         id=str(uuid.uuid4()), agent_id=agent.id, action_type="custom_alert", description="errors high",
         params={"rule_name": "errors", "service": "checkout", "operation": "POST /pay", "severity": "high"},
+        tenant_id=get_tenant_id(),
     )
 
     action = await agent.act(action)
@@ -165,6 +167,7 @@ async def test_a_custom_agent_alert_is_returned_and_audited_when_its_event_cant_
     action = AgentAction(
         id=str(uuid.uuid4()), agent_id=agent.id, action_type="custom_alert", description="errors high",
         params={"rule_name": "errors", "service": "checkout", "operation": "POST /pay", "severity": "high"},
+        tenant_id=get_tenant_id(),
     )
 
     async def observe():
@@ -214,6 +217,7 @@ async def _one_cycle(monkeypatch, agent, action_type: str, params: dict) -> Agen
     action = AgentAction(
         id=str(uuid.uuid4()), agent_id=agent.id, action_type=action_type,
         description=f"Audit once {action_type}", params=params,
+                                                 tenant_id=get_tenant_id(),
     )
 
     async def observe():
