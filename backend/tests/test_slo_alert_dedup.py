@@ -18,6 +18,7 @@ from agenttel_server.agents.slo.agent import SloAgent
 from agenttel_server.agents.slo.handlers import execute_burn_rate_alert
 from agenttel_server.models.agent import AgentAction, AgentConfig
 from agenttel_server.models.slo import SloType
+from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.measure import ALERT_WINDOWS
 from agenttel_server.platform.slo.windows import (
     BurnAlertWindow,
@@ -206,6 +207,7 @@ def _alert_action(slo_id: str, severity: str = "critical", burn_rate: float = 20
             "slo_id": slo_id, "slo_name": slo_id, "service": "checkout", "operation": "POST /pay",
             "severity": severity, "burn_rate": burn_rate, "budget_remaining": 0.5,
         },
+        tenant_id=get_tenant_id(),
     )
 
 

@@ -15,7 +15,9 @@ describe('mergeExtensions', () => {
     expect(ext.routes).toEqual([])
     expect(ext.agentMeta).toEqual([])
     expect(ext.agentPages).toEqual({})
-    expect(ext.data).toEqual({})
+    expect(ext.searchGroups).toEqual([])
+    expect(ext.liveQueries).toEqual([])
+    expect(ext.chatSuggestions).toEqual([])
     expect(ext.chat).toEqual({})
   })
 
@@ -38,7 +40,7 @@ describe('mergeExtensions', () => {
     ['agentMeta', { agentMeta: [meta('a', 10)] }],
     ['agentDetailTabs', { agentDetailTabs: [{ id: 't', label: 'T', icon: Activity, Component: Page }] }],
     ['routes', { routes: [{ path: '/a', element: null }] }],
-    ['data', { data: { useAlertRuleCount: () => 0 } }],
+    ['searchGroups', { searchGroups: [{ id: 'g', label: 'G', badge: 'G', icon: null, useMatches: () => ({ matches: [], isLoading: false }), showAllPath: '/g' }] }],
   ])('refuses a %s key defined twice', (slot, part) => {
     expect(() => mergeExtensions(part, part)).toThrow(`"${slot}"`)
   })

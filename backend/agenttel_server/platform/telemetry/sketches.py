@@ -23,6 +23,9 @@ from datetime import datetime, timezone
 
 from ddsketch import DDSketch
 
+from agenttel_server.models.events import AgentEvent, EventType
+from agenttel_server.platform.telemetry.ingest_events import ingest_events
+
 logger = logging.getLogger(__name__)
 
 PER_TENANT_SKETCH_CAP = 10_000
@@ -44,7 +47,7 @@ class SketchStore:
     """In-memory DDSketch store keyed by (tenant, svc, op, minute_bucket).
 
     Called by: TelemetryIngestion.ingest_spans / ingest_spans_batch (hot path)
-    Calls: coordinator.publish_event + audit_logger.log_action (only on
+    Calls: ingest_events.publish + audit_logger.log_action (only on
         cap-exceeded, deduped at most 1 per tenant per 5 min)
     """
 
@@ -112,9 +115,6 @@ class SketchStore:
         try:
             import asyncio
 
-            from agenttel_server.agents.coordinator import coordinator
-            from agenttel_server.models.events import AgentEvent, EventType
-
             loop = asyncio.get_running_loop()
             event = AgentEvent(
                 event_type=EventType.CARDINALITY_WARNING,
@@ -127,7 +127,7 @@ class SketchStore:
                 },
                 tenant_id=tenant_id,
             )
-            loop.create_task(coordinator.publish_event(event))
+            loop.create_task(ingest_events.publish(event))
 
             try:
                 from agenttel_server.core.audit import audit_logger

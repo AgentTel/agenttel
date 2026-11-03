@@ -171,7 +171,7 @@ async def _ask(path: str) -> ApprovalRequest:
     row) or the gate's (execute_or_propose: a request only)."""
     if path == "loop":
         action = AgentAction(id=str(uuid.uuid4()), agent_id="slo-agent", action_type=FREEZE,
-                             description="Freeze search", params={"service": "search"})
+                             description="Freeze search", params={"service": "search"}, tenant_id=get_tenant_id())
         assert (await SloAgent().act(action)).status == "pending_approval"
     else:
         out = await actions.execute_or_propose(

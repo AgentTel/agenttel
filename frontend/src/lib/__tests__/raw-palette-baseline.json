@@ -7,8 +7,6 @@
   "components/BudgetBar.tsx": 9,
   "components/Card.tsx": 11,
   "components/ChangePasswordDialog.tsx": 1,
-  "components/CommandPalette.tsx": 2,
-  "components/ContextMenu.tsx": 6,
   "components/DeploymentMarker.tsx": 4,
   "components/IngestionWidget.tsx": 4,
   "components/MetricCard.tsx": 8,

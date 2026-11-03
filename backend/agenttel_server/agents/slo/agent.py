@@ -68,6 +68,7 @@ from agenttel_server.agents.slo.recheck import (
     recheck_due,
     recheck_timed,
     recheck_update,
+    wants_baseline,
 )
 from agenttel_server.agents.slo.reports import generate_compliance_report
 from agenttel_server.agents.slo.sample import cap_provisional, is_provisional, ready_for_proposal
@@ -84,6 +85,7 @@ from agenttel_server.models.service import NON_ENTRY_SPAN_KINDS
 from agenttel_server.models.slo import (
     DEFAULT_LATENCY_OBJECTIVE,
     SloDefinition,
+    SloProposal,
     SloType,
     format_objective,
     format_threshold,
@@ -98,8 +100,8 @@ from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.service_summary import record_service_statuses
 from agenttel_server.platform.slo.measure import ALERT_WINDOWS, measure_slos
 from agenttel_server.platform.slo.proposals import (
-    NEARLY_SPENT,
     ROOMY_BUDGET_LEFT,
+    availability_note,
     budget_left_at,
     budget_left_words,
     data_hours,
@@ -119,7 +121,12 @@ from agenttel_server.platform.slo.proposals import (
     threshold_floor,
     without_verdict,
 )
-from agenttel_server.platform.slo.reads import BASELINE_DAYS, baseline_histories, baseline_windows
+from agenttel_server.platform.slo.reads import (
+    BASELINE_DAYS,
+    baseline_counts,
+    baseline_histories,
+    baseline_windows,
+)
 from agenttel_server.platform.slo.windows import allowed_bad, burn_or_none, format_burn
 from agenttel_server.platform.telemetry.sketch_aggregator import (
     BASELINE_MIN_HOURS,
@@ -321,6 +328,15 @@ def _with_sli_normals(entry: dict[str, object], history: list[dict], now: dateti
     entry["baseline_latency_p99_ms"] = min(known) if known else None
 
 
+def _hours_behind(slo_type: SloType, window: SliBucket | None, entry: dict[str, object], now: datetime) -> float:
+    """Hours of data behind a card's chip. An availability card with a share counts them from where
+    its sentence does, the first request: observe()'s start is that hour's floor, so a card on 23.4 h
+    wouldn't read Risky while saying "the last 23 hours". Otherwise observe()'s."""
+    if slo_type == SloType.AVAILABILITY and window is not None and window.total > 0:
+        return data_hours(window.start, now)
+    return _entry_hours(entry, now)
+
+
 def _normal_availability(entry: dict[str, object]) -> float | None:
     """The operation's normal availability: its baseline when known."""
     error_rate = _optional_float(entry.get("baseline_error_rate"))
@@ -406,19 +422,19 @@ def _about(value: float) -> float:
     return float(format(value, ".2g"))
 
 
-def _with_availability_note(proposal: dict[str, object], availability: float | None) -> dict[str, object]:
-    """An availability target that leaves about nothing at the normal rate says so, for the card
-    that reads risky on it: the default target can go red the day it's accepted."""
+def _with_availability_note(
+    proposal: dict[str, object], availability: float | None, window: SliBucket | None = None, now: datetime | None = None,
+) -> dict[str, object]:
+    """An availability proposal says what its target leaves on real requests. With none to read, it
+    says so only when that's about nothing at the normal rate, for the card that reads risky on it:
+    the default target can go red the day it's accepted."""
     target = _optional_float(proposal.get("target"))
-    if _slo_type(proposal.get("type")) != SloType.AVAILABILITY or target is None or availability is None:
+    if _slo_type(proposal.get("type")) != SloType.AVAILABILITY or target is None:
         return proposal
-    left = budget_left_at(target, availability)
-    if left is None or left > NEARLY_SPENT:
+    note = availability_note(target, availability, window, now)
+    if note is None:
         return proposal
-    return {**proposal, "reasoning": (
-        f"{without_verdict(str(proposal.get('reasoning', '')))} {format_objective(target)} leaves {budget_left_words(target, availability)} "
-        f"of the budget at the normal {format_pct(availability)}, so staying at that rate would turn the zone red."
-    ).strip()}
+    return {**proposal, "reasoning": f"{without_verdict(str(proposal.get('reasoning', '')))} {note}".strip()}
 
 
 def share_fields(slo_type: SloType, target: float, window: SliBucket | None) -> dict[str, object]:
@@ -429,6 +445,32 @@ def share_fields(slo_type: SloType, target: float, window: SliBucket | None) -> 
         "observed_share_from": window.start.isoformat() if window is not None and share is not None else None,
         "observed_share_days": BASELINE_DAYS if share is not None else None,
     }
+
+
+def _no_counts_after(
+    due: Iterable[SloProposal],
+    read_for: Iterable[SloProposal],
+    read: Mapping[SloType, Mapping[OperationKey, SliBucket] | None],
+    looked_at: Mapping[str, datetime],
+    now: datetime,
+) -> dict[str, datetime]:
+    """Which cards the store had nothing for, after this run's read, and when. Only cards still waiting
+    for a figure: the rest are forgotten. A card read this run counts only if the store answered: one
+    made in an outage is filled by the next run."""
+    read_ids = {p.id for p in read_for}
+    after: dict[str, datetime] = {}
+    for proposal in due:
+        if not missing_share(proposal):
+            continue
+        if proposal.id not in read_ids:
+            if proposal.id in looked_at:
+                after[proposal.id] = looked_at[proposal.id]
+            continue
+        windows = read[proposal.slo_type]
+        key = OperationKey(proposal.service_name, proposal.operation_name or None)
+        if windows is not None and observed_share(proposal.slo_type, proposal.proposed_target, windows.get(key)) is None:
+            after[proposal.id] = now
+    return after
 
 
 class SloAgent(BaseAgent):
@@ -459,6 +501,9 @@ class SloAgent(BaseAgent):
         # the proposal backtests; tenants whose last observe couldn't read them.
         self._histories_by_tenant: dict[str, dict[OperationKey, list[dict]]] = {}
         self._no_history_tenants: set[str] = set()
+        # Per tenant, the cards the store last had nothing for, and when. In-process: a restart costs
+        # one read each, and nothing else depends on it.
+        self._no_counts_looked_at: dict[str, dict[str, datetime]] = {}
 
     def stop(self) -> None:
         """Stop the agent and clean up event subscriptions."""
@@ -727,8 +772,17 @@ class SloAgent(BaseAgent):
                 # The look an hour after this one comes as usual, and a skip stays a skip until then.
                 proposals = [p for p in proposals if _slo_type(p.get("type")) != SloType.LATENCY]
                 windows = {}
+            # With the store not answering an availability proposal is still offered: no share, its
+            # chip by the backtest, and the next run fills it (``missing_share``).
+            counts = await self._baseline_counts(
+                OperationKey(str(p.get("service", "")), str(p.get("operation", "")) or None)
+                for p in proposals if _slo_type(p.get("type")) == SloType.AVAILABILITY
+            )
             proposals = [
-                self._with_evidence(p, entries.get((p.get("service"), p.get("operation"))) or {}, histories_now, windows or {}, now)
+                self._with_evidence(
+                    p, entries.get((p.get("service"), p.get("operation"))) or {}, histories_now,
+                    (counts or {}) if _slo_type(p.get("type")) == SloType.AVAILABILITY else windows, now,
+                )
                 for p in proposals
             ]
             # One that leaves nothing even at the cap can't be met under normal circumstances: not
@@ -830,7 +884,7 @@ class SloAgent(BaseAgent):
             rounded = round(target, 4)
             target = rounded if rounded > 1 else min(rounded, 0.9999)
             proposal = {**proposal, "target": target}
-        hours = _entry_hours(entry, now)
+        hours = _hours_behind(slo_type, window, entry, now)
         met = met_pct(histories.get(key, []), slo_type, target)
         # What was measured, when it was: a card's figure and chip don't rest on what an LLM wrote.
         stated = _optional_float(proposal.get("baseline"))
@@ -840,7 +894,7 @@ class SloAgent(BaseAgent):
             proposal = {**proposal, "baseline": measured, "headroom_pct": headroom_pct(slo_type, measured, target)}
         share = share_fields(slo_type, target, window)
         objective = slo_objective(slo_type, target, DEFAULT_LATENCY_OBJECTIVE)
-        proposal = _with_availability_note(proposal, availability)
+        proposal = _with_availability_note(proposal, availability, window, now)
         if proposal.get("at_cap") and (budget_left_at(objective, share["observed_share"]) or 0.0) <= 0:  # type: ignore[arg-type]
             proposal = {**proposal, "skip": True}
         risk = risk_of(
@@ -868,6 +922,18 @@ class SloAgent(BaseAgent):
             return await baseline_windows(get_tenant_id(), wanted, datetime.now(timezone.utc))
         except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
             logger.warning("Telemetry store can't answer: latency proposals wait for the next run")
+            return None
+
+    async def _baseline_counts(self, keys: Iterable[OperationKey]) -> dict[OperationKey, SliBucket] | None:
+        """The baseline buckets availability proposals read, corrections removed, one read. None when
+        the store couldn't answer, which isn't the same as a key with no requests."""
+        wanted = list(keys)
+        if not wanted:
+            return {}
+        try:
+            return await baseline_counts(get_tenant_id(), wanted, datetime.now(timezone.utc))
+        except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
+            logger.warning("Telemetry store can't answer: availability shares wait for the next run")
             return None
 
     def _within_the_cap(self, proposals: list[dict[str, object]], asked: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
@@ -1162,6 +1228,7 @@ class SloAgent(BaseAgent):
                     "observed_share_days": p.get("observed_share_days"),
                     "risk": p.get("risk", "risky"),
                 },
+                tenant_id=get_tenant_id(),
             )
             actions.append(action)
         return actions
@@ -1184,6 +1251,7 @@ class SloAgent(BaseAgent):
                 action_type="skip_slo_proposal",
                 description=f"No latency SLO proposed for {entry['operation']} on {entry['service']}: {entry['reason']}",
                 params={**entry, "slo_type": "latency"},
+                tenant_id=get_tenant_id(),
             )
             actions.append(action)
             await self.stamp_decided(action, self.cadence_key(stamp), now.isoformat())
@@ -1207,18 +1275,34 @@ class SloAgent(BaseAgent):
             if recheck_due(p, now, every)
         ]
         if not due:
+            self._no_counts_looked_at.pop(tenant_id, None)
             await self.end_would_have("recheck_slo_proposals", {})  # the next one is a new episode
             return []
 
         entries = {(str(e.get("service")), str(e.get("operation"))): e for e in services if isinstance(e, dict)}
         histories = self._histories_by_tenant.get(tenant_id, {})
-        windows = await self._baseline_windows(
-            OperationKey(p.service_name, p.operation_name or None) for p in due if p.slo_type == SloType.LATENCY
-        )
+        fresh_targets = {
+            p.id: [
+                fresh for fresh in self._heuristic_proposals([entry]) if fresh["type"] == p.slo_type.value
+            ] if (entry := entries.get((p.service_name, p.operation_name))) else []
+            for p in due
+        }
+        looked_at = self._no_counts_looked_at.get(tenant_id, {})
+        wanted = [p for p in due if wants_baseline(p, bool(fresh_targets[p.id]), looked_at.get(p.id), now, every)]
+        read = {
+            SloType.LATENCY: await self._baseline_windows(
+                OperationKey(p.service_name, p.operation_name or None) for p in wanted if p.slo_type == SloType.LATENCY
+            ),
+            SloType.AVAILABILITY: await self._baseline_counts(
+                OperationKey(p.service_name, p.operation_name or None) for p in wanted if p.slo_type == SloType.AVAILABILITY
+            ),
+        }
+        self._no_counts_looked_at[tenant_id] = _no_counts_after(due, wanted, read, looked_at, now)
         rechecks: list[dict[str, object]] = []
         for proposal in due:
+            windows = read[proposal.slo_type]
             entry = entries.get((proposal.service_name, proposal.operation_name))
-            fresh = [p for p in self._heuristic_proposals([entry]) if p["type"] == proposal.slo_type.value] if entry else []
+            fresh = fresh_targets[proposal.id]
             if not fresh:
                 # No traffic in today's metrics, or no target from them: nothing new to propose,
                 # but a card with no figure can still get one from the store's own history.
@@ -1233,12 +1317,12 @@ class SloAgent(BaseAgent):
                         "update": evidence_update(proposal, window, now),
                     })
                 continue
-            hours = _entry_hours(entry, now)
             key = OperationKey(proposal.service_name, proposal.operation_name or None)
             history = histories.get(key, [])
-            if proposal.slo_type == SloType.LATENCY and windows is None:
+            if windows is None:
                 continue  # the store couldn't answer: as it is, and tried again next cycle
             window = (windows or {}).get(key)
+            hours = _hours_behind(proposal.slo_type, window, entry, now)
             if (
                 missing_share(proposal) and observed_share(proposal.slo_type, proposal.proposed_target, window) is None
                 and not recheck_timed(proposal, now, every)
@@ -1248,7 +1332,7 @@ class SloAgent(BaseAgent):
                 fresh[0], window, history, now, proposal.latency_objective,
                 known_baseline=_optional_float(entry.get("baseline_latency_p99_ms")),
             )
-            today = _with_availability_note(today, _optional_float(today.get("baseline")))
+            today = _with_availability_note(today, _optional_float(today.get("baseline")), window, now)
             rechecks.append({
                 "proposal_id": proposal.id,
                 "service": proposal.service_name,
@@ -1273,6 +1357,7 @@ class SloAgent(BaseAgent):
                 + (f": {', '.join(details)}" if details else "")
             ),
             params={"rechecks": rechecks},
+            tenant_id=get_tenant_id(),
         )]
 
     async def _mark_unmeasured(
@@ -1408,6 +1493,7 @@ class SloAgent(BaseAgent):
                 action_type="burn_rate_alert",
                 description=description,
                 params={**slos[0], "slos": slos},
+                tenant_id=get_tenant_id(),
             )
             actions.append(action)
             for key in stamps[service]:
@@ -1512,6 +1598,7 @@ class SloAgent(BaseAgent):
                         "change_pct": shift["change_pct"],
                         "reasoning": shift["reasoning"],
                     },
+                    tenant_id=get_tenant_id(),
                 )
                 actions.append(action)
             else:
@@ -1551,6 +1638,7 @@ class SloAgent(BaseAgent):
                         "change_pct": shift["change_pct"],
                         "reasoning": shift["reasoning"],
                     },
+                    tenant_id=get_tenant_id(),
                 )
                 actions.append(action)
             await self.stamp_decided(action, dedup_key, now.isoformat())
@@ -1594,6 +1682,7 @@ class SloAgent(BaseAgent):
                         "estimated_budget_consumed_pct", 0
                     ),
                 },
+                tenant_id=get_tenant_id(),
             )
             actions.append(action)
         return actions
@@ -1641,6 +1730,7 @@ class SloAgent(BaseAgent):
                         + (f" ({report['compliance_pct']}%)" if report["compliance_pct"] is not None else "")
                     ),
                     params={"report": report},
+                    tenant_id=get_tenant_id(),
                 )
                 actions.append(action)
         return actions

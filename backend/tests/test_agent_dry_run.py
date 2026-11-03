@@ -258,7 +258,7 @@ class _Stub(BaseAgent):
         return observations
 
     async def decide(self, analysis: dict[str, object]) -> list[AgentAction]:
-        return [AgentAction(id="a-1", agent_id=self.id, action_type="stub_action", description="Stub")]
+        return [AgentAction(id="a-1", agent_id=self.id, action_type="stub_action", description="Stub", tenant_id=get_tenant_id())]
 
     async def act(self, action: AgentAction) -> AgentAction:
         self.acted.append(action.action_type)

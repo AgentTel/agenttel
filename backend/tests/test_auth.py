@@ -403,7 +403,7 @@ async def test_get_me_with_invalid_api_key_401(auth_client: AsyncClient, enable_
     """GET /me with an invalid API key returns 401."""
     resp = await auth_client.get(
         "/api/auth/me",
-        headers={"X-API-Key": "at_invalid_key_12345"},
+        headers={"X-API-Key": "at_fake_invalid_12345"},
     )
     assert resp.status_code == 401
 

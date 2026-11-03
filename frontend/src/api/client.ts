@@ -24,6 +24,8 @@ const LONG_REQUEST = { retries: 0 }
 const LLM_WAIT_MS = 180_000
 /** One channel test: an email try is held to 175 s, whatever the server sends. */
 const CHANNEL_TEST_WAIT_MS = 200_000
+/** Adding or removing a correction measures the SLO's budget before it answers. */
+const CORRECTION_WAIT_MS = 60_000
 /** A digest sends inside the call: nginx waits 660 s on this route, and so do we. */
 const DIGEST_WAIT_MS = 660_000
 
@@ -672,10 +674,22 @@ export const api = {
     request<SloSeries>(`/slos/${sloId}/series${rangeQuery(range)}`),
   /** The budget over the SLO's window; the last point is as of now. */
   getSloBudgetHistory: (sloId: string) => request<SloBudgetHistory>(`/slos/${sloId}/budget-history`),
+  /** Every correction still in the budget: the SLO's window, or 30 days if that's shorter. */
   getSloCorrectionWindows: (sloId: string) =>
     request<CorrectionWindowInfo[]>(`/slos/${sloId}/correction-windows`),
+  /** Measures the budget again before it answers, which can take a while on a slow store. */
   createCorrectionWindow: (sloId: string, body: CorrectionWindowCreateBody) =>
-    request<CorrectionWindowInfo>(`/slos/${sloId}/correction-windows`, { method: 'POST', body: JSON.stringify(body) }),
+    request<CorrectionWindowInfo>(`/slos/${sloId}/correction-windows`, {
+      method: 'POST',
+      body: JSON.stringify(body),
+      timeoutMs: CORRECTION_WAIT_MS,
+    }),
+  /** That time counts again; measured before it answers, as an add is. A 404: already removed, or not this SLO's. */
+  removeCorrectionWindow: (sloId: string, windowId: string) =>
+    request<CorrectionWindowInfo>(`/slos/${sloId}/correction-windows/${encodeURIComponent(windowId)}`, {
+      method: 'DELETE',
+      timeoutMs: CORRECTION_WAIT_MS,
+    }),
   patchSloTarget: (sloId: string, body: SloTargetUpdateBody) =>
     request<TargetEditResponse>(`/slos/${sloId}`, { method: 'PATCH', body: JSON.stringify(body) }),
   createCompositeSlo: (body: { name: string; service_name: string; description?: string; child_slis: { slo_id: string; weight: number; label?: string }[]; window_days?: number }) =>
@@ -1226,11 +1240,11 @@ export interface SloProposalInfo {
   /** The evidence, numbers rounded; no "provisional" note (see `provisional`). */
   reasoning: string
   observed_baseline: number
-  /** Latency: the share of requests under the threshold over the last `observed_share_days`, counted from `observed_share_from`, later when less is held. Null for availability, which uses `observed_baseline`, and until read. */
+  /** The share of requests the target counts as good (availability: not failed, corrections left out; latency: under the threshold) over the last `observed_share_days`, counted from `observed_share_from`, later when less is held. Null until read, and without requests. Up to 12 decimals: format it. */
   observed_share?: number | null
   observed_share_from?: string | null
   observed_share_days?: number | null
-  /** The budget left on what was observed (availability: its baseline), a fraction rounded down to a whole percent: 0.2 is the 20% its reason says. Null without a share. */
+  /** The budget left on `observed_share`, a fraction rounded down to a whole percent: 0.2 is the 20% its reason says. Availability without a share uses `observed_baseline`; null with neither. */
   observed_budget_left?: number | null
   headroom_pct: number
   created_at: string
@@ -1246,7 +1260,10 @@ export interface SloProposalInfo {
   rechecked_at?: string | null
   /** The target before the last re-check, only when that re-check moved it more than 5%. */
   previous_target?: number | null
-  /** roomy: met in >= 99% of past hours with half the budget left; tight: >= 95%; risky: otherwise or under 24 h of data. */
+  /**
+   * With a share, of either kind: roomy with half the budget left on it and enough requests, risky at 10% or less, else tight.
+   * Without: roomy when met in >= 99% of past hours with half the budget left, tight at >= 95%, else risky. Under 24 h of data is risky.
+   */
   risk?: SloProposalRisk
   /** Share of past hours (percent) the target would have held in; null without a full hour of data. */
   met_pct?: number | null

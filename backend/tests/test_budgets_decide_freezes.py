@@ -302,6 +302,7 @@ async def test_a_freeze_asked_for_through_the_tool_stays_once_approved(memory_te
     action = AgentAction(
         id="a1", agent_id="error-budget-agent", action_type="enforce_deployment_freeze", description="d",
         params={"service": SERVICE, "reason": "launch week", "requested_by": "sam"},
+        tenant_id=get_tenant_id(),
     )
     await execute_freeze("error-budget-agent", action)
     agent = _agent()

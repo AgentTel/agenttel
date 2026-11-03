@@ -350,10 +350,10 @@ class SloProposal(BaseModel):
     slo_id: str | None = None
     # Latency proposals only: the share of requests to be under the target, as on an SLO.
     latency_objective: float = DEFAULT_LATENCY_OBJECTIVE
-    # Latency proposals: the share of requests under the proposed target over the last
-    # observed_share_days days, counted from observed_share_from, which is later when less is
-    # held. Refreshed by the daily re-check. None for availability (observed_baseline is its
-    # share), and until read.
+    # The share of requests the proposed target counts as good (not failed, or under the threshold)
+    # over the last observed_share_days days, counted from observed_share_from, which is later when
+    # less is held. Availability's has corrections removed. Refreshed by the daily re-check. None
+    # until read, and without requests.
     observed_share: float | None = None
     observed_share_from: datetime | None = None
     observed_share_days: int | None = None
@@ -361,12 +361,14 @@ class SloProposal(BaseModel):
     closed_reason: str | None = None
 
     # The budget left on what was observed, rounded down to a whole percent, as its reason says it.
-    # None without a share: availability's is its baseline, latency's its observed share.
+    # Its observed share; availability has its baseline until it has one. None with neither.
     @computed_field  # type: ignore[prop-decorator]
     @property
     def observed_budget_left(self) -> float | None:
         # A baseline of 0 is one nobody measured; a share of 0 is a threshold under every request.
-        share = (self.observed_baseline or None) if self.slo_type == SloType.AVAILABILITY else self.observed_share
+        share = self.observed_share
+        if share is None and self.slo_type == SloType.AVAILABILITY:
+            share = self.observed_baseline or None
         return budget_left_rounded_down(share, self.objective)
 
     # What its accept would promise, as SloDefinition has them.
