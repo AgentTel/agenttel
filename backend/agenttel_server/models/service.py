@@ -10,13 +10,17 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 # and calls out of it (CLIENT, PRODUCER). SERVER, CONSUMER and an unknown kind
 # (UNSPECIFIED, or an operation discovered before kinds were recorded) can be.
 NON_ENTRY_SPAN_KINDS = frozenset({"INTERNAL", "CLIENT", "PRODUCER"})
+# The one of those whose root is work the service started itself, as a scheduled job: nothing called
+# it, so it's what it served. A CLIENT or PRODUCER span describes a call out, with a parent or without
+# (OpenTelemetry's span kinds), so it never is.
+ENTRY_ROOT_SPAN_KIND = "INTERNAL"
 
 
 def is_entry_span(span_kind: str, parent_span_id: str | None) -> bool:
-    """Whether a span is one a service served, which is what an SLI counts: a root span of any
-    kind (nothing called it from inside a trace, as a scheduled job's INTERNAL root), or a SERVER,
-    CONSUMER or unknown kind. The stores' SQL says the same (``tests/telemetry_store``)."""
-    return not parent_span_id or span_kind not in NON_ENTRY_SPAN_KINDS
+    """Whether a span is one a service served, which is what an SLI counts: a SERVER, CONSUMER or
+    unknown kind, or an INTERNAL root (a scheduled job). Never a CLIENT or PRODUCER span, parentless or
+    not. The stores' SQL says the same (``tests/telemetry_store``)."""
+    return span_kind not in NON_ENTRY_SPAN_KINDS or (span_kind == ENTRY_ROOT_SPAN_KIND and not parent_span_id)
 
 # The SDK's tiers the platform has no targets for. They'd fall through to standard's.
 _TIER_ALIASES = {"internal": "background", "experimental": "background"}

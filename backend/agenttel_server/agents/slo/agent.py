@@ -113,6 +113,7 @@ from agenttel_server.platform.slo.proposals import (
     raise_cap,
     risk_of,
     sli_normal_error_rate,
+    sli_normal_p99,
     slow_mode,
     span_words,
     threshold_floor,
@@ -287,21 +288,37 @@ def _entry_hours(entry: dict[str, object], now: datetime) -> float:
         return 0.0
 
 
-def _with_sli_normal(entry: dict[str, object], history: list[dict], now: datetime) -> None:
-    """An availability proposal is measured on the SLI, its backtest and budget counting what the
-    operation serves (#353), so its normal is the SLI's too: ``baseline_error_rate`` from the hourly
-    readings, as the server takes a baseline. The server's own baseline is of every span under the
-    name, as the current ``error_rate`` is: kept as ``all_spans_baseline_error_rate``, only to compare
-    the two. Without a day of readings the server's figure goes; an SDK's own baseline stays.
+def _with_sli_normals(entry: dict[str, object], history: list[dict], now: datetime) -> None:
+    """A proposal is measured on the SLI, its backtest, share and budget counting what the operation
+    serves (#353), so its normals are the SLI's too, from the hourly readings over the window the
+    server takes its own baselines over: the last 7 days, a day of readings at least. The server's own
+    baselines are of every span under the name, as the current ``error_rate`` and ``latency_p99_ms``
+    are: kept as ``all_spans_baseline_*``, only to compare the two.
 
-    Not latency: its known baseline is the check on the hourly readings themselves (``normal_p99``:
-    a slowdown lasting most of them mustn't read as normal), so it can't come from them."""
+        baseline_error_rate      the SLI's normal; without a day of readings the server's figure goes,
+                                 an SDK's own stays
+        baseline_latency_p99_ms  the same, or the SDK's own if that's lower and the server has none,
+                                 so a long slowdown can't become what a proposal starts from
+
+    The latency one is also the known baseline the cap checks 14 days of hourly p99s against
+    (``normal_p99``), as the server's 7-day baseline was, or the SDK's when the server had none: a
+    week the server would take a baseline over, or what the SDK states, not the readings' own median.
+    It's counted as those readings are, so spans of another kind under the name can't stand in for
+    it: slow calls out lifting it, or fast inner spans holding the cap down."""
     entry["all_spans_baseline_error_rate"] = _optional_float(entry.get("baseline_error_rate"))
     normal = sli_normal_error_rate(history, now, days=BASELINE_WINDOW_DAYS, min_hours=BASELINE_MIN_HOURS)
     if normal is not None:
         entry["baseline_error_rate"] = normal
     elif entry.get("computed_baseline_error_rate") is not None:
         entry["baseline_error_rate"] = None
+
+    stated = _optional_float(entry.get("baseline_latency_p99_ms"))
+    entry["all_spans_baseline_latency_p99_ms"] = stated
+    if entry.get("computed_baseline_latency_p99_ms") is not None:
+        stated = None  # the server's, over every span: what replaces it is the SLI's own week
+    week = sli_normal_p99(history, now, days=BASELINE_WINDOW_DAYS, min_hours=BASELINE_MIN_HOURS)
+    known = [value for value in (week, stated) if value is not None and value > 0]
+    entry["baseline_latency_p99_ms"] = min(known) if known else None
 
 
 def _normal_availability(entry: dict[str, object]) -> float | None:
@@ -328,7 +345,8 @@ def with_threshold_floor(
     Otherwise up to twice the normal p99: past that an outage or a slow tail would become the
     promise. There it stops, ``at_cap``, with its real budget figure and why.
 
-    ``known_baseline``: a real baseline for the operation. Not the proposal's own ``baseline``, which
+    ``known_baseline``: a real baseline for the operation, of the requests its SLO counts: the SLI's
+    last week, or the SDK's own (``_with_sli_normals``). Not the proposal's own ``baseline``, which
     with none known is the last reading: one low reading would drop the cap under a steady p99.
     """
     if _slo_type(proposal.get("type")) != SloType.LATENCY or window is None or not window.latency:
@@ -516,7 +534,7 @@ class SloAgent(BaseAgent):
                 # A time, not hours: observations stay the same from run to run
                 # (their fingerprint lets the agent skip the LLM when nothing changed).
                 obs_entry["history_start"] = history_start(history, first_seen.get(svc_name), now).isoformat()
-                _with_sli_normal(obs_entry, history, now)
+                _with_sli_normals(obs_entry, history, now)
             if len(history) >= 10:
                 percentiles = compute_percentile_baselines(history)
                 if percentiles:

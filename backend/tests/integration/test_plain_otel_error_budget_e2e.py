@@ -330,9 +330,9 @@ async def test_failed_calls_out_spend_nothing_of_a_server_operations_budget(clie
     assert (left.total, left.bad, left.budget_remaining) == (100.0, 0.0, 1.0)
 
 
-async def test_a_parentless_call_out_still_spends_a_server_operations_budget(client: AsyncClient, cycle):
-    """A known consequence of root spans being entry spans: the same 20 failed calls with no parent,
-    made outside any request, count as what the operation served. 20 of 120 bad is over the 6 allowed."""
+async def test_a_parentless_call_out_spends_nothing_of_a_server_operations_budget(client: AsyncClient, cycle):
+    """A CLIENT span is a call out with a parent or without: the same 20 failed calls made outside any
+    request spend nothing either. When a root of any kind was an entry span, 20 of 120 bad spent it all."""
     await _past_warm_up()
     await _send(client, _ago(days=3), good=100)
     await _send(client, _ago(minutes=1), http_500=20, kind=SpanKind.CLIENT)
@@ -341,7 +341,54 @@ async def test_a_parentless_call_out_still_spends_a_server_operations_budget(cli
     await cycle()
 
     left = await storage.get_slo_budget(slo.id)
-    assert (left.total, left.bad, left.budget_remaining) == (120.0, 20.0, 0.0)
+    assert (left.total, left.bad, left.budget_remaining) == (100.0, 0.0, 1.0)
+
+
+async def _calls_out_red(client: AsyncClient, cycle):
+    """A person's SLO on an operation that only calls out, red and asking to freeze: 60 of 400 failed."""
+    await _past_warm_up()
+    await _send(client, _ago(days=3), good=340, kind=SpanKind.CLIENT, in_a_request=True)
+    await _send(client, _ago(hours=2), http_500=60, kind=SpanKind.CLIENT, in_a_request=True)
+    slo = await save_slo(SloType.AVAILABILITY, 0.95, SERVICE, OPERATION)
+    for _ in range(3):
+        await cycle()
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.total, left.bad, left.budget_remaining) == (400.0, 60.0, 0.0)
+    [request] = await _requests("pending")
+    return slo, request
+
+
+async def test_a_parentless_call_keeps_a_red_call_out_slo_and_its_freeze_request(client: AsyncClient, cycle):
+    """One good call made outside any request, as a job or a lost context makes, a day ago. When a
+    CLIENT root was an entry span, the SLO counted only that call: 1 request, 100% left, and the
+    request to freeze expired. It's one more call out: 60 of 401 failed."""
+    slo, request = await _calls_out_red(client, cycle)
+
+    await _send(client, _ago(hours=25), good=1, kind=SpanKind.CLIENT)
+    await cycle()
+
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.total, left.bad, left.budget_remaining) == (401.0, 60.0, 0.0)
+    assert [r.id for r in await _requests("pending")] == [request.id]
+
+
+async def test_a_parentless_call_doesnt_lift_the_agents_freeze_while_calls_keep_failing(client: AsyncClient, cycle):
+    """Frozen, then one parentless call and 100 more failed calls: when the call took the SLO off its
+    calls, the agent lifted its own freeze with 160 failed in the window."""
+    slo, request = await _calls_out_red(client, cycle)
+    decided = await client.post(f"/api/approvals/{request.id}", json={"approved": True})
+    assert decided.json()["data"]["execution_status"] == "executed", decided.text
+
+    await _send(client, _ago(hours=25), good=1, kind=SpanKind.CLIENT)
+    await _send(client, _ago(minutes=5), http_500=100, kind=SpanKind.CLIENT, in_a_request=True)
+    for _ in range(3):
+        await cycle()
+
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.total, left.bad, left.budget_remaining) == (501.0, 160.0, 0.0)
+    freeze = await storage.get_active_deploy_freeze(SERVICE)
+    assert freeze is not None and freeze.started_by == AGENT
+    assert await _rows("lift_deployment_freeze") == []
 
 
 async def test_a_persons_slo_on_a_service_with_only_calls_out_stays_measured(client: AsyncClient, cycle):

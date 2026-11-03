@@ -4,9 +4,10 @@
 --   spans ──┬─▶ sli_minute, sli_hour   per entry_class too: 0 from before this file, 1 entry, 2 other
 --           └─▶ sli_entry_ops          one row per operation: when it last had an entry span
 --
--- Entry is models.service.is_entry_span: a root span of any kind, or a kind outside
--- NON_ENTRY_SPAN_KINDS (a test checks). The class holds the parent check, which a raw kind in the
--- key couldn't: a CLIENT root and a CLIENT child are different classes.
+-- Entry is models.service.is_entry_span: a kind outside NON_ENTRY_SPAN_KINDS, or an INTERNAL root,
+-- as a scheduled job (a test checks). A CLIENT or PRODUCER span is a call out, parentless or not, so
+-- it's never one. The class holds the parent check, which a raw kind in the key couldn't: an INTERNAL
+-- root and an INTERNAL child are different classes.
 --
 -- Nothing is rewritten or deleted, and nothing is backfilled. A new column at the end of a sorting
 -- key is a metadata change (it can't have a default expression; a UInt8 reads as 0 without one).
@@ -41,12 +42,12 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS ${DATABASE}.sli_entry_ops_mv TO ${DATABAS
 DEFINER = ${ADMIN_USER} SQL SECURITY DEFINER AS
 SELECT tenant_id, service_name, operation_name, max(timestamp) AS last_entry
 FROM ${DATABASE}.spans
-WHERE parent_span_id = '' OR span_kind NOT IN ('CLIENT', 'INTERNAL', 'PRODUCER')
+WHERE span_kind NOT IN ('CLIENT', 'INTERNAL', 'PRODUCER') OR (span_kind = 'INTERNAL' AND parent_span_id = '')
 GROUP BY tenant_id, service_name, operation_name;
 
 ALTER TABLE ${DATABASE}.sli_minute_mv MODIFY QUERY
 SELECT tenant_id, service_name, operation_name, toStartOfMinute(timestamp) AS bucket,
-       toUInt8(if(parent_span_id = '' OR span_kind NOT IN ('CLIENT', 'INTERNAL', 'PRODUCER'), 1, 2)) AS entry_class,
+       toUInt8(if(span_kind NOT IN ('CLIENT', 'INTERNAL', 'PRODUCER') OR (span_kind = 'INTERNAL' AND parent_span_id = ''), 1, 2)) AS entry_class,
        sum(sample_weight) AS total,
        sumIf(sample_weight, is_error = 1) AS errors,
        sumMap(map(agenttel_latency_bucket(duration_ms), sample_weight)) AS latency_buckets,
@@ -56,7 +57,7 @@ GROUP BY tenant_id, service_name, operation_name, bucket, entry_class;
 
 ALTER TABLE ${DATABASE}.sli_hour_mv MODIFY QUERY
 SELECT tenant_id, service_name, operation_name, toStartOfHour(timestamp) AS bucket,
-       toUInt8(if(parent_span_id = '' OR span_kind NOT IN ('CLIENT', 'INTERNAL', 'PRODUCER'), 1, 2)) AS entry_class,
+       toUInt8(if(span_kind NOT IN ('CLIENT', 'INTERNAL', 'PRODUCER') OR (span_kind = 'INTERNAL' AND parent_span_id = ''), 1, 2)) AS entry_class,
        sum(sample_weight) AS total,
        sumIf(sample_weight, is_error = 1) AS errors,
        sumMap(map(agenttel_latency_bucket(duration_ms), sample_weight)) AS latency_buckets,
