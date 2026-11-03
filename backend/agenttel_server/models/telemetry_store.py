@@ -81,8 +81,9 @@ class SliBucket(BaseModel):
     latency_p99_ms: float | None  # None when total == 0
     latency_p50_ms: float | None = None  # filled only when asked (charts)
     latency: dict[int, float] | None = None  # histogram bucket -> weight; None means not asked for
-    # Weight of the spans the SLI's rule left out (#353): a key that counts only its entry spans, and
-    # its others in this bucket. 0 when every span counted, and in a read with all_spans.
+    # Weight of the spans the SLI's rule left out (#353): a key with a deciding span counts only its
+    # entry spans, and these are its others in this bucket. 0 when every span counted, and in a read
+    # with all_spans.
     uncounted: float = 0.0
 
 

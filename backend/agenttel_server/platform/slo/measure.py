@@ -388,8 +388,9 @@ def _measured(
 
 def status_reason(status: str, budget: SloBudget, alerts: list[dict], *, stopped_serving: bool = False) -> str:
     """Why an SLO has its status, for the answer row's sentence. No data with spans in the window
-    that its rule left out is an operation that stopped serving and still calls out: its charts show
-    those calls, so it isn't "no requests" (#353)."""
+    that its rule left out is an operation that stopped serving: it had deciding spans in the lookback
+    and none in the window, and it still calls out. Its charts show those calls, so it isn't "no
+    requests" (#353)."""
     return {
         "no_data": "stopped_serving" if stopped_serving else "no_requests",
         "warming_up": "warming_up",

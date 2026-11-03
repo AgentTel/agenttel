@@ -421,8 +421,9 @@ class SloReading:
     # The SLO key's own first request (read when measuring alerts), None without one found:
     # how much of its windows have anything to do with it.
     first_request: datetime | None = None
-    # Weight of the spans in the SLO window that its rule left out (#353): an operation that served
-    # in the lookback but not in this window, with only its calls out here.
+    # Weight of the spans in the SLO window that its rule left out (#353). With nothing counted, it's an
+    # operation that served in the lookback (a deciding span) but not in this window, and its calls out
+    # or inner work go on here.
     uncounted: float = 0.0
 
 

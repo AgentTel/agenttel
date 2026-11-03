@@ -10,17 +10,26 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 # and calls out of it (CLIENT, PRODUCER). SERVER, CONSUMER and an unknown kind
 # (UNSPECIFIED, or an operation discovered before kinds were recorded) can be.
 NON_ENTRY_SPAN_KINDS = frozenset({"INTERNAL", "CLIENT", "PRODUCER"})
-# The one of those whose root is work the service started itself, as a scheduled job: nothing called
-# it, so it's what it served. A CLIENT or PRODUCER span describes a call out, with a parent or without
-# (OpenTelemetry's span kinds), so it never is.
+# The one of those whose root is work the service started itself, as a scheduled job's run: nothing
+# called it. It counts beside what a key served, but never says that the key serves anything: a missing
+# parent is also what lost trace context or a background thread leaves. A CLIENT or PRODUCER span
+# describes a call out, with a parent or without (OpenTelemetry's span kinds).
 ENTRY_ROOT_SPAN_KIND = "INTERNAL"
 
 
+def is_deciding_span(span_kind: str) -> bool:
+    """Whether a span is a request the service served: a SERVER, CONSUMER or unknown kind, with a parent
+    or without. Only these decide that a key (an operation, or a service read whole) has entry spans, so
+    that its SLI counts only those (``is_entry_span``). Only a span's kind decides, never a missing
+    parent. The stores' SQL says the same (``tests/telemetry_store``)."""
+    return span_kind not in NON_ENTRY_SPAN_KINDS
+
+
 def is_entry_span(span_kind: str, parent_span_id: str | None) -> bool:
-    """Whether a span is one a service served, which is what an SLI counts: a SERVER, CONSUMER or
-    unknown kind, or an INTERNAL root (a scheduled job). Never a CLIENT or PRODUCER span, parentless or
-    not. The stores' SQL says the same (``tests/telemetry_store``)."""
-    return span_kind not in NON_ENTRY_SPAN_KINDS or (span_kind == ENTRY_ROOT_SPAN_KIND and not parent_span_id)
+    """Whether a key that has deciding spans counts this one: a deciding span, or an INTERNAL root, as a
+    scheduled job's run inside a serving service. Never a CLIENT or PRODUCER span, or an INTERNAL child.
+    A key with no deciding spans counts all its spans. The stores' SQL says the same."""
+    return is_deciding_span(span_kind) or (span_kind == ENTRY_ROOT_SPAN_KIND and not parent_span_id)
 
 # The SDK's tiers the platform has no targets for. They'd fall through to standard's.
 _TIER_ALIASES = {"internal": "background", "experimental": "background"}

@@ -41,8 +41,9 @@ _KEY_OPERATION = """if(has({whole_services:Array(String)}, service_name)
                   AND NOT has({operations:Array(String)}, operation_name), '', operation_name)"""
 
 # A key's entry spans apart from its others, as columns: still one row per bucket, so the reader's
-# limit on rows reads as it did. Class 0 is a row from before migration 0004, whose spans' kinds
-# were never kept: it's read with the entry spans (series.py says why).
+# limit on rows reads as it did. Entry spans are classes 1 (deciding) and 3 (INTERNAL roots). Class 0
+# is a row from before migration 0004, whose spans' kinds were never kept: it's read with the entry
+# spans (series.py says why).
 _ENTRY = "entry_class != 2"
 _OTHER = "entry_class = 2"
 _COUNTS = f"sumIf(total, {_ENTRY}), sumIf(errors, {_ENTRY}), sumIf(total, {_OTHER}), sumIf(errors, {_OTHER})"
@@ -119,7 +120,7 @@ SLI_LAST = {
     for resolution, table in _SLI_TABLES.items()
 }
 
-# Which operations have had an entry span lately: what decides what a key counts, whatever range
+# Which operations have had a deciding span lately: what decides what a key counts, whatever range
 # is read. Only spans written since migration 0004 are in it. A service read whole is one row, as above.
 SLI_ENTRY_OPS = f"""
     SELECT service_name, {_KEY_OPERATION} AS key_operation

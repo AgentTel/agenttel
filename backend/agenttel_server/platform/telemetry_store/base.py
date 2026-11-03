@@ -17,9 +17,10 @@ Rules every implementation keeps:
                       whole minutes while they're held, then whole hours
     sli_first_request ▶ each key's own first request in a range: an operation can be
                       newer than its service
-    what counts ────▶ a key's entry spans if it has any, else all its spans (#353), whatever
-                      range is read (series.py); all_spans=True is for a caller that isn't
-                      reading an SLI, and asks what an operation's spans did
+    what counts ────▶ a key's entry spans if it has a deciding one (SERVER, CONSUMER, unknown
+                      kind), else all its spans (#353), whatever range is read (series.py);
+                      all_spans=True is for a caller that isn't reading an SLI, and asks what an
+                      operation's spans did
     totals ─────────▶ sums of sampling weights (floats)
     latency ────────▶ percentiles from the shared exponential histogram,
                       so every store returns the same values

@@ -11,7 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 
-from agenttel_server.models.service import is_entry_span
+from agenttel_server.models.service import is_deciding_span, is_entry_span
 from agenttel_server.models.telemetry_store import (
     LogQuery,
     LogRecord,
@@ -159,10 +159,11 @@ class MemoryTelemetryStore(TelemetryStore):
         )
 
     def _entry_keys(self, tenant_id: str, keys: Sequence[OperationKey]) -> set[OperationKey]:
+        """The keys that count only their entry spans: those with a deciding span (series.py)."""
         cutoff = entry_cutoff(self._now(), self._horizon)
         return keys_with_entries(keys, (
             (span.service_name, span.operation_name) for span in self._spans.get(tenant_id, [])
-            if to_utc(span.end_time) >= cutoff and is_entry_span(span.span_kind, span.parent_span_id)
+            if to_utc(span.end_time) >= cutoff and is_deciding_span(span.span_kind)
         ))
 
     def _series(

@@ -18,13 +18,19 @@ hourly rollups and still agree exactly with a store that reads raw spans.
 
 What an SLI counts (#353), the same on every read of a key:
 
-    the key has an entry span since entry_cutoff ──▶ only its entry spans count
-    it has none ─────────────────────────────────▶ all its spans count (a person's SLO on a call out)
+    the key has a deciding span since entry_cutoff ──▶ only its entry spans count
+    it has none ───────────────────────────────────▶ all its spans count (a person's SLO on a call
+                                                     out, a scheduled job's own operation, a worker
+                                                     or a web frontend that serves nothing)
 
-Whether it has one doesn't depend on the range being read, so a 5-minute read holding only
-call-out spans can't count what the 30-day read leaves out. A key with ``operation_name=None``
-asks the same of its whole service. Spans whose kind a store can't tell (ClickHouse rollup rows
-from before migration 0004) count as entry spans, as an unknown kind does, and never decide it.
+A deciding span is a SERVER, CONSUMER or unknown kind (models.service.is_deciding_span). An entry
+span is one of those or an INTERNAL root, as a scheduled job's run (is_entry_span): it counts beside
+what a key served, but never decides, since lost context or a background thread leaves a span with
+no parent too. Whether a key has a deciding span doesn't depend on the range being read, so a
+5-minute read holding only call-out spans can't count what the 30-day read leaves out. A key with
+``operation_name=None`` asks the same of its whole service. Spans whose kind a store can't tell
+(ClickHouse rollup rows from before migration 0004) count as entry spans, as an unknown kind does,
+and never decide.
 """
 
 from __future__ import annotations
@@ -41,7 +47,7 @@ from agenttel_server.platform.telemetry_store.base import MAX_BUCKETS_PER_KEY, T
 MINUTE = timedelta(minutes=1)
 HOUR = timedelta(hours=1)
 MINUTE_HORIZON = timedelta(days=7)
-# How far back a key's entry spans are looked for: the longest window an SLO can be created with.
+# How far back a key's deciding spans are looked for: the longest window an SLO can be created with.
 ENTRY_LOOKBACK = timedelta(days=90)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
@@ -97,7 +103,7 @@ class SeriesPlan:
 
 
 def entry_cutoff(now: datetime, horizon: datetime | None = None) -> datetime:
-    """The oldest time an entry span says what a key counts. Anchored on now, never on a read's
+    """The oldest time a deciding span says what a key counts. Anchored on now, never on a read's
     range, so every read agrees; never before what retention still holds."""
     cutoff = to_utc(now) - ENTRY_LOOKBACK
     return max(cutoff, to_utc(horizon)) if horizon is not None else cutoff
@@ -106,8 +112,8 @@ def entry_cutoff(now: datetime, horizon: datetime | None = None) -> datetime:
 def keys_with_entries(
     keys: Sequence[OperationKey], entry_operations: Iterable[tuple[str, str]],
 ) -> set[OperationKey]:
-    """The keys that count only their entry spans, from the (service, operation) pairs that have
-    some: ``operation_name=None`` when any operation of its service does."""
+    """The keys that count only their entry spans, from the (service, operation) pairs that have a
+    deciding span: ``operation_name=None`` when any operation of its service does."""
     pairs = set(entry_operations)
     services = {service for service, _ in pairs}
     return {
@@ -172,8 +178,9 @@ def plan_series(
 
 @dataclass
 class SliCell:
-    """What a store collected for one (service, operation, bucket): entry spans, and those whose
-    kind it can't tell, apart from the others. Which of the two a key counts depends on the key."""
+    """What a store collected for one (service, operation, bucket): entry spans (deciding ones and
+    INTERNAL roots), and those whose kind it can't tell, apart from the others. Which of the two a key
+    counts depends on the key."""
 
     total: float = 0.0
     errors: float = 0.0

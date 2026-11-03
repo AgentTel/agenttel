@@ -14,7 +14,12 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from agenttel_server.models.service import ENTRY_ROOT_SPAN_KIND, NON_ENTRY_SPAN_KINDS
+from agenttel_server.models.service import (
+    ENTRY_ROOT_SPAN_KIND,
+    NON_ENTRY_SPAN_KINDS,
+    is_deciding_span,
+    is_entry_span,
+)
 from agenttel_server.models.telemetry_store import (
     OperationKey,
     RetentionSettings,
@@ -469,15 +474,49 @@ async def test_a_failed_connect_closes_what_it_opened(_clickhouse, _pg_storage, 
 # --- the rollups' entry class, and rows from before it (#353) -----------------------------
 
 
-def test_the_migration_says_what_is_entry_span_says():
-    """The views can't import it: this is what keeps the SQL and the Python one rule. The same
-    condition in all three, each kind as models.service has it, and the contract suite's
-    SPAN_KINDS runs it on every store."""
+def test_the_migration_says_what_models_service_says():
+    """The views can't import it: this is what keeps the SQL and the Python one rule. Only a deciding
+    span (is_deciding_span) goes into sli_entry_ops; the rollups' class is 1 for one, 3 for an INTERNAL
+    root (is_entry_span's other half) and 2 for the rest. The contract suite's SPAN_KINDS runs it on
+    every store."""
     sql = (migrate.MIGRATIONS_DIR / "0004_sli_entry_class.sql").read_text()
     kinds = ", ".join(f"'{kind}'" for kind in sorted(NON_ENTRY_SPAN_KINDS))
-    condition = f"span_kind NOT IN ({kinds}) OR (span_kind = '{ENTRY_ROOT_SPAN_KIND}' AND parent_span_id = '')"
-    assert sql.count(condition) == 3  # sli_entry_ops, sli_minute, sli_hour
+    deciding = f"span_kind NOT IN ({kinds})"
+    entry_ops = f"WHERE {deciding}\nGROUP BY"
+    entry_class = f"toUInt8(multiIf({deciding}, 1, span_kind = '{ENTRY_ROOT_SPAN_KIND}' AND parent_span_id = '', 3, 2)) AS entry_class"
+    assert sql.count(entry_ops) == 1  # sli_entry_ops: deciding spans and nothing else
+    assert sql.count(entry_class) == 2  # sli_minute, sli_hour
     assert len(re.findall(r"span_kind NOT IN", sql)) == 3  # and no other
+
+
+    def entry_class(kind: str, parent: str) -> int:
+        return 1 if is_deciding_span(kind) else 3 if is_entry_span(kind, parent) else 2
+
+    spans = [("SERVER", ""), ("CONSUMER", "p"), ("", "p"), ("INTERNAL", ""), ("INTERNAL", "p"), ("CLIENT", ""), ("PRODUCER", "")]
+    assert [entry_class(kind, parent) for kind, parent in spans] == [1, 1, 1, 3, 2, 2, 2]
+
+
+async def test_only_a_deciding_span_says_an_operation_has_entry_spans(_clickhouse, clickhouse_store):
+    """sli_entry_ops: what every SLI read asks first. A scheduled job's runs, calls out and inner work
+    never put an operation there, whatever their parents."""
+    tenant, base = _tenant(), floor_to(datetime.now(timezone.utc) - timedelta(hours=2), HOUR)
+    await clickhouse_store.write_spans(tenant, [
+        _span("svc", "served", base, span_kind="SERVER", parent_span_id="p"),
+        _span("svc", "consumed", base, span_kind="CONSUMER"),
+        _span("svc", "nightly", base, span_kind="INTERNAL"),
+        _span("svc", "calls", base, span_kind="CLIENT"),
+        _span("svc", "sends", base, span_kind="PRODUCER"),
+        _span("svc", "inner", base, span_kind="INTERNAL", parent_span_id="p"),
+    ])
+    admin = await _admin(_clickhouse)
+    try:
+        rows = (await admin.query(
+            "SELECT operation_name FROM sli_entry_ops WHERE tenant_id = {t:String} ORDER BY operation_name",
+            parameters={"t": tenant},
+        )).result_rows
+    finally:
+        await admin.close()
+    assert rows == [("consumed",), ("served",)]
 
 
 @pytest.mark.parametrize("table", ["sli_minute", "sli_hour"])
@@ -485,7 +524,8 @@ async def test_a_rollup_keeps_the_classes_apart_after_a_merge(_clickhouse, click
     tenant, base = _tenant(), floor_to(datetime.now(timezone.utc) - timedelta(hours=2), HOUR)
     await clickhouse_store.write_spans(tenant, [
         _span("svc", "op", base + timedelta(seconds=5), sample_weight=100.0, span_kind="SERVER", parent_span_id="p"),
-        _span("svc", "op", base + timedelta(seconds=6), sample_weight=4.0, span_kind="INTERNAL"),  # a root: a job
+        _span("svc", "op", base + timedelta(seconds=5), sample_weight=1.0, span_kind="CONSUMER"),  # a root: still deciding
+        _span("svc", "op", base + timedelta(seconds=6), sample_weight=4.0, span_kind="INTERNAL"),  # a root: a job's run
         _span("svc", "op", base + timedelta(seconds=6), sample_weight=7.0, span_kind="CLIENT"),  # a root: a call out
         _span("svc", "op", base + timedelta(seconds=7), sample_weight=20.0, span_kind="CLIENT", parent_span_id="p"),
         _span("svc", "op", base + timedelta(seconds=8), sample_weight=3.0, span_kind="INTERNAL", parent_span_id="p"),
@@ -499,7 +539,7 @@ async def test_a_rollup_keeps_the_classes_apart_after_a_merge(_clickhouse, click
         )).result_rows
     finally:
         await admin.close()
-    assert rows == [(1, 104.0), (2, 30.0)]
+    assert rows == [(1, 101.0), (2, 30.0), (3, 4.0)]
 
 
 async def _store_before_the_split(clickhouse, pg, monkeypatch):

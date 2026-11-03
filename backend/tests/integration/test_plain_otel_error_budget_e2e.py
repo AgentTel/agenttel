@@ -17,6 +17,7 @@ many agent cycles cheap. Figures are worked by hand: budget left = 1 - bad / (re
 
 from __future__ import annotations
 
+import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -46,11 +47,14 @@ from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.events import EventType
 from agenttel_server.models.service import Service
 from agenttel_server.models.slo import SloDefinition, SloType
+from agenttel_server.models.telemetry_store import SpanRecord
 from agenttel_server.platform import deployments
+from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.deployments import BASELINE_WINDOW
 from agenttel_server.platform.telemetry.derive import deploy_version_hash, derive_pass
 from agenttel_server.platform.telemetry.error_counters import error_counter_store
 from agenttel_server.platform.telemetry.sketches import sketch_store
+from agenttel_server.platform.telemetry_store import telemetry_store
 from tests.sli_traffic import save_slo
 from tests.test_freeze_request_closing import _agent, _cycle, _no_llm, _requests
 
@@ -415,3 +419,99 @@ async def test_a_service_wide_slo_counts_what_the_service_served(client: AsyncCl
 
     left = await storage.get_slo_budget(slo.id)
     assert (left.total, left.bad) == (100.0, 0.0)
+
+
+# A person's SLO on work done inside requests (INTERNAL spans with a parent), and spans of its name
+# with none: lost context, a background thread. Only a span's kind decides what an operation counts,
+# never a missing parent, so one stray span can't take the SLO off that work, either way.
+
+
+async def _inner_red(client: AsyncClient, cycle):
+    """Red and asking to freeze: 60 of 400 inner spans failed, at 95%."""
+    await _past_warm_up()
+    await _send(client, _ago(days=3), good=340, kind=SpanKind.INTERNAL, in_a_request=True)
+    await _send(client, _ago(hours=2), errors=60, kind=SpanKind.INTERNAL, in_a_request=True)
+    slo = await save_slo(SloType.AVAILABILITY, 0.95, SERVICE, OPERATION)
+    for _ in range(3):
+        await cycle()
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.total, left.bad, left.budget_remaining) == (400.0, 60.0, 0.0)
+    [request] = await _requests("pending")
+    return slo, request
+
+
+async def test_a_parentless_inner_span_keeps_a_red_slo_on_inner_work_and_its_freeze_request(client: AsyncClient, cycle):
+    """One good inner span with no parent, a day ago. When an INTERNAL root decided, the SLO counted
+    only that span: 1 request, 100% left, and the request to freeze expired. Now: 60 of 401 failed."""
+    slo, request = await _inner_red(client, cycle)
+
+    await _send(client, _ago(hours=25), good=1, kind=SpanKind.INTERNAL)
+    await cycle()
+
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.total, left.bad, left.budget_remaining) == (401.0, 60.0, 0.0)
+    assert [r.id for r in await _requests("pending")] == [request.id]
+
+
+async def test_a_parentless_inner_span_doesnt_lift_the_agents_freeze_while_inner_work_keeps_failing(client: AsyncClient, cycle):
+    """Frozen, then one parentless inner span and 100 more failed inner spans: when the span took the
+    SLO off its inner work, the agent lifted its own freeze with 160 failed in the window."""
+    slo, request = await _inner_red(client, cycle)
+    decided = await client.post(f"/api/approvals/{request.id}", json={"approved": True})
+    assert decided.json()["data"]["execution_status"] == "executed", decided.text
+
+    await _send(client, _ago(hours=25), good=1, kind=SpanKind.INTERNAL)
+    await _send(client, _ago(minutes=5), errors=100, kind=SpanKind.INTERNAL, in_a_request=True)
+    for _ in range(3):
+        await cycle()
+
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.total, left.bad, left.budget_remaining) == (501.0, 160.0, 0.0)
+    freeze = await storage.get_active_deploy_freeze(SERVICE)
+    assert freeze is not None and freeze.started_by == AGENT
+    assert await _rows("lift_deployment_freeze") == []
+
+
+async def test_an_old_parentless_inner_span_doesnt_turn_failures_into_no_data(client: AsyncClient, cycle):
+    """The span 45 days back, inside the lookback, and a second SLO on the service, serving fine. It
+    read No data (stopped_serving) with 60 failures in the window, the other SLO turned the zone green,
+    and the agent lifted its freeze."""
+    slo, request = await _inner_red(client, cycle)
+    decided = await client.post(f"/api/approvals/{request.id}", json={"approved": True})
+    assert decided.json()["data"]["execution_status"] == "executed", decided.text
+    await _send(client, _ago(days=3), good=200, operation="GET /health")
+    other = await save_slo(SloType.AVAILABILITY, 0.95, SERVICE, "GET /health")
+    end = _ago(days=45)  # ingest refuses spans this old: straight into the store
+    await telemetry_store.write_spans(get_tenant_id(), [SpanRecord(
+        trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], parent_span_id="", service_name=SERVICE,
+        operation_name=OPERATION, span_kind="INTERNAL", start_time=end - timedelta(milliseconds=FAST_MS), end_time=end,
+        duration_ms=float(FAST_MS), status_code=1, is_error=False, sample_weight=1.0,
+    )])
+
+    for _ in range(3):
+        await cycle()
+
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.has_data, left.total, left.bad, left.budget_remaining) == (True, 400.0, 60.0, 0.0)
+    assert (await storage.get_slo_budget(other.id)).budget_remaining == 1.0
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+    assert await _rows("lift_deployment_freeze") == []
+
+
+async def test_a_few_failed_parentless_inner_spans_dont_red_zone_healthy_inner_work(client: AsyncClient, cycle):
+    """1,000 good inner spans in requests, and 6 failed ones with no parent, as a retry loop that lost
+    its context. When those decided, the SLO counted only them, 6 of 6 failed, and asked to freeze.
+    Now: 6 of 1,006, 88% left, and no request."""
+    await _past_warm_up()
+    await _send(client, _ago(days=3), good=1000, kind=SpanKind.INTERNAL, in_a_request=True)
+    await _send(client, _ago(hours=26), errors=1, kind=SpanKind.INTERNAL)
+    await _send(client, _ago(hours=2), errors=5, kind=SpanKind.INTERNAL)
+    slo = await save_slo(SloType.AVAILABILITY, 0.95, SERVICE, OPERATION)
+
+    for _ in range(3):
+        await cycle()
+
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.total, left.bad) == (1006.0, 6.0)
+    assert left.budget_remaining == pytest.approx(1 - 6 / (1006 * 0.05), abs=1e-4)
+    assert await _requests("pending") == []

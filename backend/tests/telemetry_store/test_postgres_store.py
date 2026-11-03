@@ -198,9 +198,11 @@ async def test_history_starts_inside_retention_even_before_the_old_spans_are_del
 
 
 async def test_the_entry_lookup_uses_its_own_index(_pg_storage):
-    """Every SLI read asks this. Off idx_spans_sli it read every call out of a key with no entry span,
-    about a second per million. So: enough rows for the planner to choose, as analyzed, on the real
-    table with all its indexes, for both shapes of key. Rolled back, so no other test sees them."""
+    """Every SLI read asks this. Off idx_spans_sli it read every call out of a key with no deciding
+    span, about a second per million. So: enough rows for the planner to choose, as analyzed, on the
+    real table with all its indexes, for every shape of key: a named operation and a whole service,
+    with deciding spans and without. Only deciding spans are in the index, and only they're found: a
+    scheduled job's runs (INTERNAL roots) aren't. Rolled back, so no other test sees them."""
     store = PostgresTelemetryStore(_pg_storage, build_index=False)
     await store.ensure_sli_index()
     tenant = f"test_{uuid.uuid4().hex[:8]}"
@@ -211,22 +213,33 @@ async def test_the_entry_lookup_uses_its_own_index(_pg_storage):
             await conn.execute(
                 """INSERT INTO spans (id, tenant_id, trace_id, parent_span_id, service_name, operation_name, span_kind,
                                       status_code, start_time, end_time, duration_ms, recorded_at, is_error, sample_weight)
-                   SELECT $1 || g, $1, 'x', 'p', 'svc', CASE WHEN g % 10 = 0 THEN 'served' ELSE 'calls' END,
-                          CASE WHEN g % 10 = 0 THEN 'SERVER' ELSE 'CLIENT' END, 1, '2026-06-01', '2026-06-01', 5.0,
-                          '2026-06-01', false, 1.0
+                   SELECT $1 || g, $1, 'x', CASE WHEN g % 10 = 1 THEN '' ELSE 'p' END,
+                          CASE WHEN g % 10 = 2 THEN 'worker' ELSE 'svc' END,
+                          CASE g % 10 WHEN 0 THEN 'served' WHEN 1 THEN 'nightly' WHEN 2 THEN 'poll' ELSE 'calls' END,
+                          CASE g % 10 WHEN 0 THEN 'SERVER' WHEN 1 THEN 'INTERNAL' WHEN 2 THEN 'INTERNAL' ELSE 'CLIENT' END,
+                          1, '2026-06-01', '2026-06-01', 5.0, '2026-06-01', false, 1.0
                    FROM generate_series(1, 20000) g""",
                 tenant,
             )
             await conn.execute("ANALYZE spans")
-            plan = "\n".join(row[0] for row in await conn.fetch(
-                f"EXPLAIN {_ENTRY_KEYS_SQL}", tenant, ["svc"], ["calls"], ["svc"], "2026-01-01",
-            ))
-            found = await conn.fetch(_ENTRY_KEYS_SQL, tenant, ["svc", "svc"], ["served", "calls"], ["svc", "none"], "2026-01-01")
+            plans = {
+                shape: "\n".join(row[0] for row in await conn.fetch(f"EXPLAIN {_ENTRY_KEYS_SQL}", tenant, *args, "2026-01-01"))
+                for shape, args in {
+                    "operations with and without": (["svc", "svc", "svc"], ["served", "calls", "nightly"], []),
+                    "services with and without": ([], [], ["svc", "worker"]),
+                }.items()
+            }
+            found = await conn.fetch(
+                _ENTRY_KEYS_SQL, tenant, ["svc", "svc", "svc"], ["served", "calls", "nightly"], ["svc", "worker", "none"], "2026-01-01",
+            )
+            definition = await conn.fetchval("SELECT indexdef FROM pg_indexes WHERE indexname = $1", SLI_ENTRY_INDEX)
         finally:
             await transaction.rollback()
-    assert plan.count(SLI_ENTRY_INDEX) == 2, plan  # a named operation, and a whole service
-    assert "Seq Scan on spans" not in plan, plan
+    for shape, plan in plans.items():
+        assert SLI_ENTRY_INDEX in plan, (shape, plan)
+        assert "Seq Scan on spans" not in plan, (shape, plan)
     assert sorted((row["service_name"], row["operation_name"] or "") for row in found) == [("svc", ""), ("svc", "served")]
+    assert "parent_span_id" not in definition  # deciding spans only: a missing parent decides nothing
 
 
 async def test_a_read_answers_the_same_before_the_entry_index_is_built(_pg_storage):
@@ -397,3 +410,4 @@ async def test_a_build_leaves_its_connection_as_it_was(_pg_storage):
         assert await conn.fetchval("SHOW client_connection_check_interval") == "0"
     finally:
         await conn.close()
+

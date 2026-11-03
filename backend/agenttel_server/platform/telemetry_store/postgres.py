@@ -135,21 +135,23 @@ _BUCKET_SQL = (
     f"ELSE (ceil(log(2.0, duration_ms::numeric) * {BUCKETS_PER_DOUBLING}))::int - 1 END"
 )
 
-# models.service.is_entry_span in SQL: any kind that isn't a call out or work inside, or an INTERNAL
-# root (a scheduled job). A CLIENT or PRODUCER span never is, parentless or not.
+# models.service in SQL. A deciding span (is_deciding_span) is a SERVER, CONSUMER or unknown kind, with
+# a parent or without: only these say that a key has entry spans. An entry span (is_entry_span) is one
+# of those or an INTERNAL root, as a scheduled job's run: what a key with deciding spans counts. A
+# CLIENT or PRODUCER span never is, parentless or not, and neither is an INTERNAL child.
 _NON_ENTRY_KINDS_SQL = ", ".join(f"'{kind}'" for kind in sorted(NON_ENTRY_SPAN_KINDS))
+_IS_DECIDING_SQL = f"COALESCE(span_kind, '') NOT IN ({_NON_ENTRY_KINDS_SQL})"
 _IS_ENTRY_SQL = (
-    f"(COALESCE(span_kind, '') NOT IN ({_NON_ENTRY_KINDS_SQL})"
-    f" OR (span_kind = '{ENTRY_ROOT_SPAN_KIND}' AND COALESCE(parent_span_id, '') = ''))"
+    f"({_IS_DECIDING_SQL} OR (span_kind = '{ENTRY_ROOT_SPAN_KIND}' AND COALESCE(parent_span_id, '') = ''))"
 )
 
 _SLI_INDEX_COLUMNS = "ON spans (tenant_id, service_name, operation_name, recorded_at)"
-# The second holds only entry spans, so asking whether a key has one is a single probe, on every
-# SLI read, even for a key with a million calls out and none. Its condition must stay _IS_ENTRY_SQL
-# word for word, or the planner can't use it.
+# The second holds only deciding spans, so asking whether a key has one is a single probe, on every
+# SLI read, even for a key with a million calls out, or inner work, and none. Its condition must stay
+# _IS_DECIDING_SQL word for word, as the lookup has it, or the planner can't use it.
 _SLI_INDEXES = {
     SLI_INDEX: _SLI_INDEX_COLUMNS,
-    SLI_ENTRY_INDEX: f"{_SLI_INDEX_COLUMNS} WHERE {_IS_ENTRY_SQL}",
+    SLI_ENTRY_INDEX: f"{_SLI_INDEX_COLUMNS} WHERE {_IS_DECIDING_SQL}",
 }
 
 # Spans of some services in a time range, with the time floored to the
@@ -166,8 +168,8 @@ _SLI_SPANS_CTE = f"""WITH s AS (
       AND recorded_at >= $3 AND recorded_at < $4
 )"""
 
-# Which keys have an entry span: one row per key, named operations then whole services. Each asks
-# for the first in the entry index's own order, not EXISTS. The planner can't estimate _IS_ENTRY_SQL
+# Which keys have a deciding span: one row per key, named operations then whole services. Each asks
+# for the first in the entry index's own order, not EXISTS. The planner can't estimate _IS_DECIDING_SQL
 # and takes most rows to match, so under EXISTS it can choose a scan of the table that it expects to
 # stop at once, and that reads all of it for a key with none.
 _ENTRY_KEYS_SQL = f"""
@@ -176,7 +178,7 @@ _ENTRY_KEYS_SQL = f"""
     CROSS JOIN LATERAL (
         SELECT 1 FROM spans
         WHERE tenant_id = $1 AND service_name = k.service AND operation_name = k.operation
-          AND recorded_at >= $5 AND {_IS_ENTRY_SQL}
+          AND recorded_at >= $5 AND {_IS_DECIDING_SQL}
         ORDER BY recorded_at LIMIT 1
     ) AS found
     UNION ALL
@@ -184,7 +186,7 @@ _ENTRY_KEYS_SQL = f"""
     FROM unnest($4::text[]) AS k(service)
     CROSS JOIN LATERAL (
         SELECT 1 FROM spans
-        WHERE tenant_id = $1 AND service_name = k.service AND recorded_at >= $5 AND {_IS_ENTRY_SQL}
+        WHERE tenant_id = $1 AND service_name = k.service AND recorded_at >= $5 AND {_IS_DECIDING_SQL}
         ORDER BY operation_name, recorded_at LIMIT 1
     ) AS found"""
 
@@ -352,7 +354,7 @@ class PostgresTelemetryStore(TelemetryStore):
         Runs outside the schema lock and any transaction (CONCURRENTLY needs
         that). One process builds them at a time; others skip. Until the entry index is
         built, reads give the same answers, more slowly: a key with many calls out and no
-        entry spans can take its lookup past LOOKUP_TIMEOUT_MS, and that read fails as too costly.
+        deciding span can take its lookup past LOOKUP_TIMEOUT_MS, and that read fails as too costly.
 
         A build stops if this process dies (``BUILD_CLIENT_CHECK``), leaving an invalid index that
         the next try rebuilds, rather than hold spans' lock behind the next start.
@@ -486,8 +488,9 @@ class PostgresTelemetryStore(TelemetryStore):
         )
 
     async def _entry_keys(self, conn: Any, tenant_id: str, keys: Sequence[OperationKey]) -> set[OperationKey]:
-        """The keys that count only their entry spans (series.py). Under the lookup limit: off its
-        own index, while that's being built, a key with many calls out and none reads all of them."""
+        """The keys that count only their entry spans, those with a deciding span (series.py). Under the
+        lookup limit: off its own index, while that's being built, a key with many calls out and no
+        deciding span reads all of them."""
         named = [key for key in keys if key.operation_name is not None]
         async with conn.transaction():
             await conn.execute(f"SET LOCAL statement_timeout = {LOOKUP_TIMEOUT_MS}")
