@@ -548,14 +548,15 @@ describe('SLO page', () => {
     })
 
     it.each([
-      ['Overlaps with existing correction window', 'Overlaps with existing correction window.'],
-      ['Duration must be at most 7 days', 'Duration must be at most 7 days.'],
-      ['start cannot be more than 90 days in the past', 'Start cannot be more than 90 days in the past.'],
-    ])('shows the route refusing it (%s) in the dialog', async (detail, shown) => {
+      'This overlaps a correction already on this SLO.',
+      'A correction can be at most 7 days long.',
+      "A correction can't start more than 90 days ago.",
+      'The end must be after the start.',
+    ])('shows the route refusing it in its own words: %s', async detail => {
       addError = new ResponseError(422, detail)
       renderPage()
       const dialog = await openFromMenu()
-      expect(within(dialog).getByRole('alert')).toHaveTextContent(shown)
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(new RegExp(`^${detail.replace(/[.]/g, '\\.')}$`))
     })
 
     it('explains to a viewer instead of opening', async () => {

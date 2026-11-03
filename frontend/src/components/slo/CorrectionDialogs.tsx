@@ -101,7 +101,7 @@ export function AddCorrectionDialog({
           {reasonError && <p className="mt-1 text-xs text-bad-text">{reasonError}</p>}
         </div>
         <p id={err} role="alert" className="text-bad-text empty:hidden">
-          {create.error ? asSentence(capitalised(create.error.message)) : ''}
+          {create.error ? asSentence(create.error.message) : ''}
         </p>
         <div className="flex justify-end gap-2 pt-1">
           <Button disabled={create.isPending} onClick={close}>
@@ -114,11 +114,6 @@ export function AddCorrectionDialog({
       </div>
     </Modal>
   )
-}
-
-/** "end must be after start", as the route says it, at the start of a sentence. */
-function capitalised(text: string): string {
-  return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
 const TimeField = forwardRef<

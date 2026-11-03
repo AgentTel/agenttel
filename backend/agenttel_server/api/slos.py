@@ -1229,17 +1229,17 @@ async def create_correction_window(
 
     # Validation
     if body.end <= body.start:
-        raise HTTPException(status_code=422, detail="end must be after start")
+        raise HTTPException(status_code=422, detail="The end must be after the start.")
 
     duration = (body.end - body.start).total_seconds()
     if duration < 60:
-        raise HTTPException(status_code=422, detail="Duration must be at least 1 minute")
+        raise HTTPException(status_code=422, detail="A correction must be at least 1 minute long.")
     if duration > 7 * 24 * 3600:
-        raise HTTPException(status_code=422, detail="Duration must be at most 7 days")
+        raise HTTPException(status_code=422, detail="A correction can be at most 7 days long.")
 
     now = datetime.now(timezone.utc)
     if body.start < now - timedelta(days=90):
-        raise HTTPException(status_code=422, detail="start cannot be more than 90 days in the past")
+        raise HTTPException(status_code=422, detail="A correction can't start more than 90 days ago.")
 
     window = CorrectionWindow(
         id=str(ULID()),
@@ -1251,7 +1251,7 @@ async def create_correction_window(
     )
     # Checked and saved under one lock, so a double click can't save it twice.
     if not await storage.create_correction_window_if_free(window):
-        raise HTTPException(status_code=422, detail="Overlaps with existing correction window")
+        raise HTTPException(status_code=422, detail="This overlaps a correction already on this SLO.")
 
     # Recalculate budget with the new correction window excluded
     await _measure_and_save(slo)

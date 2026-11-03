@@ -65,9 +65,9 @@ async def test_a_time_without_a_timezone_is_a_clear_422_not_a_500(client, slo):
 
 
 @pytest.mark.parametrize(("hours", "detail"), [
-    (-1, "end must be after start"),
-    (0.001, "Duration must be at least 1 minute"),
-    (24 * 8, "Duration must be at most 7 days"),
+    (-1, "The end must be after the start."),
+    (0.001, "A correction must be at least 1 minute long."),
+    (24 * 8, "A correction can be at most 7 days long."),
 ])
 async def test_bad_ranges_are_rejected(client, slo, hours, detail):
     start = datetime.now(timezone.utc) - timedelta(days=1)
@@ -76,12 +76,19 @@ async def test_bad_ranges_are_rejected(client, slo, hours, detail):
     assert resp.json()["detail"] == detail
 
 
+async def test_a_start_over_90_days_ago_is_rejected(client, slo):
+    start = datetime.now(timezone.utc) - timedelta(days=91)
+    resp = await client.post(f"/api/slos/{slo.id}/correction-windows", json=_window(start, hours=2))
+    assert resp.status_code == 422
+    assert resp.json()["detail"] == "A correction can't start more than 90 days ago."
+
+
 async def test_overlapping_windows_are_rejected(client, slo):
     start = datetime.now(timezone.utc) - timedelta(hours=5)
     assert (await client.post(f"/api/slos/{slo.id}/correction-windows", json=_window(start, hours=2))).status_code == 201
     resp = await client.post(f"/api/slos/{slo.id}/correction-windows", json=_window(start + timedelta(hours=1)))
     assert resp.status_code == 422
-    assert resp.json()["detail"] == "Overlaps with existing correction window"
+    assert resp.json()["detail"] == "This overlaps a correction already on this SLO."
 
 
 # --- removing one -----------------------------------------------------------------------------------

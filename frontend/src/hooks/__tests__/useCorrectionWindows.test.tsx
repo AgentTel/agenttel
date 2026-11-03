@@ -51,10 +51,10 @@ describe('correction windows (mock 3d)', () => {
   })
 
   it("leaves a refusal to the dialog: no toast, and the hook's error carries the route's words", async () => {
-    createCorrectionWindow.mockRejectedValue(new ResponseError(422, 'Overlaps with existing correction window'))
+    createCorrectionWindow.mockRejectedValue(new ResponseError(422, 'This overlaps a correction already on this SLO.'))
     const { result } = setup(() => useCreateCorrectionWindow('s1'))
     result.current.mutate({ start: WINDOW.start, end: WINDOW.end, reason: WINDOW.reason })
-    await waitFor(() => expect(result.current.error?.message).toBe('Overlaps with existing correction window'))
+    await waitFor(() => expect(result.current.error?.message).toBe('This overlaps a correction already on this SLO.'))
     expect(toastFailed).not.toHaveBeenCalled()
   })
 
