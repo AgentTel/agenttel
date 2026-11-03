@@ -25,6 +25,7 @@ from agenttel_server.models.approval import ApprovalDecision, ApprovalRequest, A
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.platform.audit import audit_logger
 from agenttel_server.platform.audit_facts import NOT_RUNNING_SUFFIX
+from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.notifications import inbox_severity, notification_service
 from agenttel_server.ws.events import event_bus
 
@@ -180,6 +181,7 @@ class ApprovalWorkflow:
             description=request.description,
             params=request.params,
             status="approved",
+            tenant_id=get_tenant_id(),
         )
         if executor is None:
             outcome, result = "failed", f"{request.agent_id}{NOT_RUNNING_SUFFIX}"

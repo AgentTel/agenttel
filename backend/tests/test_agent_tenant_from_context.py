@@ -46,7 +46,7 @@ class _Agent(BaseAgent):
         return {"tick": observations["tick"]}
 
     async def decide(self, analysis: dict[str, object]) -> list[AgentAction]:
-        return [AgentAction(id=str(uuid.uuid4()), agent_id=self.id, action_type="note", description="A note")]
+        return [AgentAction(id=str(uuid.uuid4()), agent_id=self.id, action_type="note", description="A note", tenant_id=get_tenant_id())]
 
     async def act(self, action: AgentAction) -> AgentAction:
         await audit_logger.log_action(self.id, "note", "A note")

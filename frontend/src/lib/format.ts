@@ -245,6 +245,20 @@ export function formatWhen(iso: string | null | undefined, now: Date = new Date(
   return then.format('D MMM YYYY')
 }
 
+/** A moment by its date and clock, never "ago": "3 Nov, 02:00", or "3 Nov 2025, 02:00" in another year. */
+export function formatAt(iso: string | null | undefined, now: Date = new Date()): string {
+  if (!iso) return '—'
+  const then = dayjs(iso)
+  if (!then.isValid()) return '—'
+  return `${then.format(then.isSame(dayjs(now), 'year') ? 'D MMM' : 'D MMM YYYY')}, ${then.format('HH:mm')}`
+}
+
+/** "3 Nov, 02:00 to 04:00": the day said once when both ends are on it. */
+export function formatAtSpan(start: string, end: string, now: Date = new Date()): string {
+  const sameDay = dayjs(start).isValid() && dayjs(start).isSame(dayjs(end), 'day')
+  return `${formatAt(start, now)} to ${sameDay ? dayjs(end).format('HH:mm') : formatAt(end, now)}`
+}
+
 /** A day as the heading of a dated list: "Today · Thu 29 Oct", "Yesterday · Wed 28 Oct", "Mon 26 Oct". */
 export function formatDayHeading(iso: string | null | undefined, now: Date = new Date()): string {
   if (!iso) return '—'

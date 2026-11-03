@@ -9,7 +9,7 @@ import {
   type SnippetValues,
 } from '../otlp-snippets'
 
-const VALUES: SnippetValues = { endpoint: 'http://agenttel.internal:4318', key: 'at_7c1e5a90d24f', service: 'checkout' }
+const VALUES: SnippetValues = { endpoint: 'http://agenttel.internal:4318', key: 'at_fake5a90d24f', service: 'checkout' }
 const text = (lang: (typeof SNIPPET_LANGS)[number], values: SnippetValues = VALUES) => snippetText(snippetParts(lang, values))
 
 // #167: the Quick Start showed port 4320 and AgentTelSDK builder calls that don't exist.
@@ -19,7 +19,7 @@ describe('Connect your app snippets', () => {
     for (const lang of SNIPPET_LANGS) {
       const snippet = text(lang)
       expect(snippet, lang).toContain('http://agenttel.internal:4318')
-      expect(snippet, lang).toContain('at_7c1e5a90d24f')
+      expect(snippet, lang).toContain('at_fake5a90d24f')
       expect(snippet, lang).not.toContain('4320')
       expect(snippet, lang).not.toContain(':8000')
     }
@@ -30,7 +30,7 @@ describe('Connect your app snippets', () => {
 
   it('highlight exactly the values filled in', () => {
     const fills = snippetParts('env', VALUES).flatMap(p => (typeof p === 'string' || p.kind !== 'fill' ? [] : [p.text]))
-    expect(fills).toEqual(['http://agenttel.internal:4318', 'at_7c1e5a90d24f', 'checkout'])
+    expect(fills).toEqual(['http://agenttel.internal:4318', 'at_fake5a90d24f', 'checkout'])
   })
 
   it('send the key in the header ingest reads, and leave it out when auth is off', () => {
