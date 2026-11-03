@@ -89,7 +89,7 @@ class StorageBackend(abc.ABC):
     async def save_measured_dependencies(
         self, edges: Sequence[ServiceEdge], *, measured_at: datetime, window_seconds: float,
     ) -> None:
-        """Upsert dependencies with the calls the derive pass measured from traces (#188).
+        """Upsert dependencies with the calls the derive pass measured from traces.
 
         Writes only the measured columns: the SDK's declared values stay as they are.
         """

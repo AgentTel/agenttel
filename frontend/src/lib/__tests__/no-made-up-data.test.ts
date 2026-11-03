@@ -3,7 +3,7 @@ import zeroBaseline from './no-data-zeros-baseline.json'
 
 /**
  * Screens must never show invented numbers. These patterns are how made-up
- * data got in before (#142): random values and "mock" fallbacks when an API
+ * data got in before: random values and "mock" fallbacks when an API
  * call failed. Decorative animation is the only allowed use of randomness.
  */
 const sources = import.meta.glob('../../**/*.{ts,tsx}', { query: '?raw', import: 'default', eager: true }) as Record<string, string>

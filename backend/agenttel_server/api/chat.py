@@ -204,7 +204,7 @@ def _fallback_response(message: str, context: str, sources: list[str]) -> str:
     msg_lower = message.lower()
 
     if not context:
-        # The demo endpoints are off by default (DEMO_ENDPOINTS_ENABLED), so point at real ingest (#190).
+        # The demo endpoints are off by default (DEMO_ENDPOINTS_ENABLED), so point at real ingest.
         return (
             "No telemetry yet. To get started:\n"
             "1. Point an OpenTelemetry exporter at the ingest service: "

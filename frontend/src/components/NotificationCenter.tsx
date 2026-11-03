@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { Bell, Check } from 'lucide-react'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { formatRelativeTime } from '../lib/format'
+import { servesPath } from '../lib/served-paths'
 
 // --- Types ---
 
@@ -50,7 +51,8 @@ export function NotificationCenter({
   const handleClick = useCallback(
     (notification: NotificationItem) => {
       if (!notification.read) onMarkRead(notification.id)
-      navigate(notification.link)
+      // A link to a page this build doesn't have stays put: the item still shows and reads.
+      if (servesPath(notification.link)) navigate(notification.link)
     },
     [navigate, onMarkRead],
   )

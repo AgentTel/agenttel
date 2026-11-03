@@ -1,5 +1,5 @@
 /**
- * React Query hooks for SLO Agent V2 APIs (T14).
+ * React Query hooks for the SLO Agent APIs.
  */
 
 import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'

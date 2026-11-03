@@ -168,7 +168,7 @@ class CustomAgent(BaseAgent):
         }
     """
 
-    audits_own_actions = True  # act() logs every path; execute() is BaseAgent's (#198)
+    audits_own_actions = True  # act() logs every path; execute() is BaseAgent's
 
     def __init__(self, config: dict[str, object]) -> None:
         agent_id = str(config["agent_id"])

@@ -115,7 +115,7 @@ function ObservePanel({ v, slos }: { v: TelemetryVerification | undefined; slos:
   )
 }
 
-/** A changelog, not a heartbeat (#227): routine reports stay out (the audit API hides them). */
+/** A changelog, not a heartbeat: routine reports stay out (the audit API hides them). */
 function ActionPanel() {
   const recent = useRecentActions(ACTION_ROWS)
   if (recent.isPending) return <p className="py-4 text-[13px] text-text-3" aria-busy="true">Loading what happened…</p>

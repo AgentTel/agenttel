@@ -148,7 +148,7 @@ CREATE TABLE IF NOT EXISTS slo_budgets (
 
 -- No requests in the SLO window: no budget to report (runtime PR b2).
 ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS has_data BOOLEAN NOT NULL DEFAULT TRUE;
--- Dependency calls measured from traces by the derive pass (#188), beside the SDK's
+-- Dependency calls measured from traces by the derive pass, beside the SDK's
 -- declared avg_latency_ms and error_rate, so neither writer overwrites the other.
 ALTER TABLE dependencies ADD COLUMN IF NOT EXISTS kind TEXT;
 ALTER TABLE dependencies ADD COLUMN IF NOT EXISTS calls DOUBLE PRECISION;
@@ -157,13 +157,13 @@ ALTER TABLE dependencies ADD COLUMN IF NOT EXISTS p50_ms DOUBLE PRECISION;
 ALTER TABLE dependencies ADD COLUMN IF NOT EXISTS p99_ms DOUBLE PRECISION;
 ALTER TABLE dependencies ADD COLUMN IF NOT EXISTS window_seconds DOUBLE PRECISION;
 ALTER TABLE dependencies ADD COLUMN IF NOT EXISTS measured_at TEXT;
--- Rows from before #188 were all declared (by the SDK or discovery).
+-- Rows from before edges were measured from traces were all declared (by the SDK or discovery).
 ALTER TABLE dependencies ADD COLUMN IF NOT EXISTS declared BOOLEAN NOT NULL DEFAULT TRUE;
--- The span kind an operation was discovered from: only entry operations get SLOs (#187).
+-- The span kind an operation was discovered from: only entry operations get SLOs.
 ALTER TABLE operations ADD COLUMN IF NOT EXISTS span_kind TEXT NOT NULL DEFAULT '';
 -- The telemetry store's history starts inside the SLO window: the budget covers from here.
 ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS covered_from TEXT;
--- Under 24 h of history: shown, but no zones, warnings or freezes (#199).
+-- Under 24 h of history: shown, but no zones, warnings or freezes.
 ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS warming_up BOOLEAN NOT NULL DEFAULT FALSE;
 -- One status for every screen (platform/slo/status.py), since when it holds, and the
 -- answer row's figures.
@@ -273,7 +273,7 @@ CREATE TABLE IF NOT EXISTS audit_entries (
     duration_ms  DOUBLE PRECISION,
     timestamp    TEXT NOT NULL
 );
--- The audit log (#189): who acted, where, and how it ended, so it can be filtered.
+-- The audit log: who acted, where, and how it ended, so it can be filtered.
 -- Written with each entry; rows from before are filled once at start (backfill_audit_facts).
 ALTER TABLE audit_entries ADD COLUMN IF NOT EXISTS actor_kind TEXT;
 ALTER TABLE audit_entries ADD COLUMN IF NOT EXISTS actor TEXT;
@@ -357,7 +357,7 @@ CREATE TABLE IF NOT EXISTS tasks (
     progress DOUBLE PRECISION NOT NULL DEFAULT 0.0
 );
 CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
--- Tasks belong to the tenant that submitted them (CC-UC-01: they were readable by every tenant).
+-- Tasks belong to the tenant that submitted them (they were readable by every tenant).
 ALTER TABLE tasks ADD COLUMN IF NOT EXISTS tenant_id TEXT NOT NULL DEFAULT 'default';
 CREATE INDEX IF NOT EXISTS idx_tasks_tenant ON tasks(tenant_id, created_at DESC);
 CREATE INDEX IF NOT EXISTS idx_tasks_type ON tasks(task_type);
@@ -685,7 +685,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS uq_deploy_freezes_active
     ON deploy_freezes (tenant_id, service_name) WHERE lifted_at IS NULL;
 CREATE INDEX IF NOT EXISTS idx_deploy_freezes_tenant ON deploy_freezes (tenant_id, started_at DESC);
 
--- Deploys (#219): posted by a pipeline (source 'api'), or noticed at ingest when a
+-- Deploys: posted by a pipeline (source 'api'), or noticed at ingest when a
 -- service runs a version it hadn't before ('detected' from spans' service.version,
 -- 'log' from an AgentTel deploy log). Each publishes deploy.detected to the agents.
 CREATE TABLE IF NOT EXISTS deployments (
@@ -736,7 +736,7 @@ CREATE TABLE IF NOT EXISTS notification_reads (
     read_at TIMESTAMPTZ NOT NULL DEFAULT now(),
     PRIMARY KEY (tenant_id, user_id, notification_id)
 );
--- "Not now" on a proposal snoozes it until this time (#57).
+-- "Not now" on a proposal snoozes it until this time.
 ALTER TABLE slo_proposals ADD COLUMN IF NOT EXISTS snoozed_until TIMESTAMPTZ;
 -- What a proposal rests on, refreshed by the SLO agent's daily re-check: hours of data
 -- (provisional under a day), the share of past hours within the target, and its risk.

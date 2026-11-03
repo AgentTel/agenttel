@@ -306,8 +306,7 @@ export function DigestTab() {
           <div>
             <h2 className="text-lg font-medium">Weekly Digest</h2>
             <p className="text-sm text-surface-600 mt-1">
-              Send a recurring reliability summary to your team. Includes agent activity, incidents resolved,
-              SLO compliance, and recommendations.
+              Send a recurring summary to your team. Includes agent activity, SLO compliance and recommendations.
             </p>
           </div>
         </div>

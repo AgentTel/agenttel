@@ -1,4 +1,4 @@
-"""Chart series and the dashboard summary, read from the telemetry store (#155).
+"""Chart series and the dashboard summary, read from the telemetry store.
 
 Before the store, the "p99" chart plotted raw span durations, and the error
 rate and p50 charts were empty for plain OpenTelemetry apps. Now the chart

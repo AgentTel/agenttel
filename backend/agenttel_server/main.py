@@ -176,7 +176,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
                 "once per cycle. Use 1 worker until agent runs are queued.", workers,
             )
         scheduler_task = asyncio.create_task(agent_scheduler.run())
-        # V2: Start event bridge for durable event delivery (when reactive events enabled)
+        # Start event bridge for durable event delivery (when reactive events enabled)
         if settings.reactive_events_enabled:
             await event_bridge.start()
 
@@ -200,7 +200,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # The first-app key's kept copy goes 24 h after it was made, if no span came first.
         background.append(asyncio.create_task(reveal_sweep_loop()))
 
-    # Streaming pipeline (issue #58) — feeds computed_latency_p99_ms from
+    # Streaming pipeline — feeds computed_latency_p99_ms from
     # in-memory DDSketches and computed_error_rate from error counters, via Redis:
     # ingest processes flush their sketches, the worker aggregates them.
     if plan.sketch_flush:
@@ -213,7 +213,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         if plan.background_passes:
             background.append(asyncio.create_task(sketch_aggregator.aggregate_loop()))
 
-    # V3: Reconnect to external MCP servers on startup
+    # Reconnect to external MCP servers on startup
     if plan.control_plane and settings.mcp_enabled:
         from agenttel_server.mcp.startup import reconnect_external_mcp_servers
         await reconnect_external_mcp_servers()
@@ -384,7 +384,7 @@ def mount_api_routes(target: FastAPI) -> None:
     target.include_router(digest_router, prefix="/api/digest", tags=["digest"], dependencies=_auth_deps)
     target.include_router(error_budget_router, dependencies=_auth_deps)
     target.include_router(ws_router)
-    # V3: MCP protocol endpoints (gated by feature flag)
+    # MCP protocol endpoints (gated by feature flag)
     if settings.mcp_enabled:
         include_mcp_routes(target)
 

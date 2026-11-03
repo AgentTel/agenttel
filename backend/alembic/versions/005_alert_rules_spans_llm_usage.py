@@ -4,7 +4,7 @@ Revision ID: 005
 Revises: 004
 Create Date: 2026-03-12
 
-Phase 16: Production readiness — DB-backed alert rules, APM trace storage,
+Production readiness — DB-backed alert rules, APM trace storage,
 and LLM cost tracking.
 """
 from collections.abc import Sequence

@@ -57,7 +57,7 @@ def test_throughput_prefers_the_registry_rps_key():
 
 
 def test_the_sdk_topology_dependencies_become_dependency_targets():
-    """The Java SDK sends a JSON array of descriptors on the resource (#188)."""
+    """The Java SDK sends a JSON array of descriptors on the resource."""
     tel = AgentTelAttributes.from_span_attributes({
         "agenttel.topology.dependencies":
             '[{"name":"payment-service","type":"internal_service","criticality":"required"},'

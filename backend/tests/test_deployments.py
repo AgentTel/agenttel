@@ -1,4 +1,4 @@
-"""Deploys reach the agents (#219).
+"""Deploys reach the agents.
 
     POST /api/deployments ───────────── source "api"      ┐
     a span's new service.version ────── source "detected" ├─▶ deployments ─▶ deploy.detected ─▶ agents

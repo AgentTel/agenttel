@@ -1,4 +1,4 @@
-"""SLO agent recommendations from 14 days of SLI (#103, #104, #105, #106).
+"""SLO agent recommendations from 14 days of SLI.
 
     14 days of hourly traffic ──▶ baseline_histories ──▶ analyze_baseline_shifts
         last 7 days 20 %+ better  ──▶ recommend_target_adjustment (tighten)

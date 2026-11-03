@@ -92,7 +92,7 @@ def test_latency_spike_does_not_set_the_target():
 
 @pytest.mark.parametrize("sdk_tier", ["internal", "experimental", "INTERNAL"])
 def test_the_sdks_other_tiers_get_backgrounds_targets_not_standards(sdk_tier):
-    """They used to fall through to standard, 10x stricter on availability (#172)."""
+    """They used to fall through to standard, 10x stricter on availability."""
     assert get_benchmark_for_tier(sdk_tier) == get_benchmark_for_tier("background")
     assert get_benchmark_for_tier(sdk_tier)["availability_target"] == 0.99
     assert compute_dynamic_headroom(0.01, 0.0, sdk_tier) == compute_dynamic_headroom(0.01, 0.0, "background")

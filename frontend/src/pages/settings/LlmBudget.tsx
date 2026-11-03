@@ -8,7 +8,7 @@ import { Modal } from '@/components/Modal'
 import { isHidden } from '@/lib/hidden-features'
 import { Button } from '@/ui'
 
-// The monthly budget: hidden (#247), because the server stores nothing yet.
+// The monthly budget: hidden, because the server stores nothing yet.
 
 function formatCost(usd: number | undefined | null): string {
   const v = usd ?? 0

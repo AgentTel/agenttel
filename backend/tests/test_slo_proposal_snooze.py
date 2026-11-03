@@ -1,4 +1,4 @@
-"""Turning down an SLO proposal (#57), and the History listing.
+"""Turning down an SLO proposal, and the History listing.
 
     "Not now": POST .../snooze {"days": 7} (1-90, default 7), or the older
         POST .../reject {"reason": "snoozed_7d"} ──▶ status snoozed, snoozed_until = now + days

@@ -133,7 +133,7 @@ describe('Settings → LLM usage', () => {
   });
 
   it('compares the hidden monthly budget with this month, not all time', async () => {
-    vi.stubEnv('VITE_SHOW_HIDDEN', 'true'); // the budget is hidden (#247)
+    vi.stubEnv('VITE_SHOW_HIDDEN', 'true'); // the budget is hidden
     getLlmBudget.mockResolvedValue({ monthly_budget_usd: 100, alert_threshold_pct: 80 });
     usage.summary = summary({ total_calls: 40, total_cost_usd: 500, month_to_date_calls: 40, month_to_date_cost_usd: 12.5 });
     render(<LlmUsage />);

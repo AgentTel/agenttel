@@ -47,7 +47,7 @@ export type EdgeState = 'seen' | 'declared' | 'stale'
 export const edgeState = (e: TopologyEdge): EdgeState => (e.seen ? 'seen' : e.declared ? 'declared' : 'stale')
 const DASH: Record<EdgeState, string | undefined> = { seen: undefined, declared: '5 4', stale: '2 3' }
 
-/** Measured edges are the last 10 minutes of traces (#246), whatever the range. */
+/** Measured edges are the last 10 minutes of traces, whatever the range. */
 export function edgeText(e: TopologyEdge): string[] {
   const head = `${e.source} → ${e.target}`
   const state = edgeState(e)
@@ -87,7 +87,7 @@ export interface ServiceMapProps {
 
 /**
  * Services as a map: callers before callees, shape for kind, ring for
- * status, names under the nodes. Edges come from traces (#223, #246): solid when
+ * status, names under the nodes. Edges come from traces: solid when
  * seen, dashed when only declared. Click or Enter on a node for its panel.
  */
 export function ServiceMap({ nodes, edges, selected, onSelect, onOpen, rangeLabel, onClearFilters }: ServiceMapProps) {

@@ -894,7 +894,7 @@ async def test_progress_clamping():
 
 
 # ---------------------------------------------------------------------------
-# Tests — Tenants (CC-UC-01: tasks were readable and cancellable by every tenant)
+# Tests — Tenants (tasks were readable and cancellable by every tenant)
 # ---------------------------------------------------------------------------
 
 

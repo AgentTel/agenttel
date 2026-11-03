@@ -7,7 +7,7 @@ in, POST /payments fails a quarter of its requests for 3 minutes, so error
 budgets and burn rates have something to show.
 
 Requests make calls, as real apps do, so the demo has multi-span traces and a
-topology (#188). A call to another service is a CLIENT span whose SERVER child
+topology. A call to another service is a CLIENT span whose SERVER child
 the callee's own tracer provider exports, as a separate app would; a call to
 something that sends no spans is a CLIENT span named by its attributes:
 

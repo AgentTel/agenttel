@@ -26,7 +26,7 @@ async def test_preferences_say_they_are_not_stored(client: AsyncClient):
 
 
 async def test_llm_budget_says_it_is_not_stored(client: AsyncClient):
-    """It echoed the body back, so LLM Usage said the budget was saved (#247)."""
+    """It echoed the body back, so LLM Usage said the budget was saved."""
     for path in ("/api/llm/usage/budget", "/api/llm-usage/budget"):  # the UI calls the second
         get = await client.get(path)
         post = await client.post(path, json={"monthly_budget_usd": 50, "alert_threshold_pct": 80})

@@ -1,4 +1,4 @@
-"""Regression tests for issue #61 — SLO id format consistency.
+"""Regression tests for SLO id format consistency.
 
 Agent-created SLOs use server-side ULIDs (`01K...`). Before this fix,
 the manual-create path (`POST /api/slos`) trusted whatever id the client

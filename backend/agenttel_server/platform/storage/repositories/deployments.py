@@ -1,4 +1,4 @@
-"""Deployment repository: every recorded deploy, per tenant (#219)."""
+"""Deployment repository: every recorded deploy, per tenant."""
 
 from __future__ import annotations
 

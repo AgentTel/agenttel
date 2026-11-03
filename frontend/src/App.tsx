@@ -17,22 +17,11 @@ import { FeedProvider } from './contexts/FeedContext'
 import { extensions } from '@extensions'
 import { Banner } from '@/ui/Banner'
 import { DEFAULT_QUICKSTART_URL, WriteAccessProvider } from '@/ui/WriteAccess'
+import { CORE_ROUTES } from './routes'
 
-const AgentHome = lazy(() => import('./pages/AgentHome').then(m => ({ default: m.AgentHome })))
-const Decisions = lazy(() => import('./pages/Decisions').then(m => ({ default: m.Decisions })))
-const Slos = lazy(() => import('./pages/Slos').then(m => ({ default: m.Slos })))
-const SettingsPage = lazy(() => import('./pages/Settings').then(m => ({ default: m.Settings })))
-const AgentDetail = lazy(() => import('./pages/AgentDetailRouter').then(m => ({ default: m.AgentDetailRouter })))
 const NotFound = lazy(() => import('./pages/NotFound').then(m => ({ default: m.NotFound })))
 const Login = lazy(() => import('./pages/Login').then(m => ({ default: m.Login })))
 const Signup = lazy(() => import('./pages/Signup').then(m => ({ default: m.Signup })))
-const Traces = lazy(() => import('./pages/Traces').then(m => ({ default: m.Traces })))
-const TraceDetail = lazy(() => import('./pages/TraceDetail').then(m => ({ default: m.TraceDetail })))
-const ServicesViews = lazy(() => import('./pages/ServicesViews').then(m => ({ default: m.ServicesViews })))
-const ServiceDetail = lazy(() => import('./pages/ServiceDetail').then(m => ({ default: m.ServiceDetail })))
-const SloDetail = lazy(() => import('./pages/SloDetail').then(m => ({ default: m.SloDetail })))
-const ReliabilityReport = lazy(() => import('./pages/ReliabilityReport').then(m => ({ default: m.ReliabilityReport })))
-const Notifications = lazy(() => import('./pages/Notifications').then(m => ({ default: m.Notifications })))
 // The component gallery is for development only: production builds drop it.
 const UiGallery = import.meta.env.DEV ? lazy(() => import('./ui/gallery/Gallery').then(m => ({ default: m.Gallery }))) : null
 
@@ -82,7 +71,7 @@ function AppRoutes() {
     return <PageLoader />
   }
 
-  // No sign-in at all, or a visitor to the public read-only demo (#242), who reads
+  // No sign-in at all, or a visitor to the public read-only demo, who reads
   // everything as a viewer: the app itself, without the account controls
   if (!authEnabled || (readOnlyDemo && !isAuthenticated)) {
     return <AuthenticatedLayout showLogout={false} />
@@ -127,29 +116,9 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
                 <ErrorBoundary>
                   <Suspense fallback={<PageLoader />}>
                     <Routes>
-                      <Route path="/" element={<AgentHome />} />
-                      <Route path="/dashboard" element={<Navigate to="/" replace />} />
-                      <Route path="/feed" element={<Navigate to="/" replace />} />
-                      <Route path="/report" element={<ReliabilityReport />} />
-                      <Route path="/services" element={<ServicesViews />} />
-                      <Route path="/services/:serviceName" element={<ServiceDetail />} />
-                      <Route path="/slos" element={<Slos />} />
-                      <Route path="/slos/:sloId" element={<SloDetail />} />
-                      <Route path="/decisions" element={<Decisions />} />
-                      <Route path="/settings" element={<Navigate to="/settings/general" replace />} />
-                      <Route path="/settings/:section" element={<SettingsPage />} />
-                      <Route path="/agents/:agentId" element={<AgentDetail />} />
-                      <Route path="/traces" element={<Traces />} />
-                      <Route path="/traces/:traceId" element={<TraceDetail />} />
-                      <Route path="/notifications" element={<Notifications />} />
-                      {/* Old places, kept for bookmarks: Approvals is Decisions, Topology is the
-                          Services map, Metrics is each service's page, and Settings has a URL
-                          per section */}
-                      <Route path="/approvals" element={<Navigate to="/decisions" replace />} />
-                      <Route path="/topology" element={<Navigate to="/services?view=map" replace />} />
-                      <Route path="/metrics" element={<Navigate to="/services" replace />} />
-                      <Route path="/data-sources" element={<Navigate to="/settings/connect" replace />} />
-                      <Route path="/llm-usage" element={<Navigate to="/settings/usage" replace />} />
+                      {CORE_ROUTES.map(route => (
+                        <Route key={route.path} path={route.path} element={route.element} />
+                      ))}
                       {extensions.routes.map(route => (
                         <Route key={route.path} path={route.path} element={route.element} />
                       ))}
@@ -168,7 +137,7 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
   )
 }
 
-/** The live demo says what it is on every page (#242), with the way to run it yourself. */
+/** The live demo says what it is on every page, with the way to run it yourself. */
 function DemoBanner({ quickstartUrl }: { quickstartUrl: string }) {
   return (
     <Banner tone="info" title="Live demo." className="mb-4">

@@ -70,7 +70,7 @@ def _service_name_from_kv(attributes: list[OtlpKeyValue]) -> str:
 
 
 def _any_value(v: OtlpAnyValue) -> object:
-    """An OTLP AnyValue as a plain value. Falsy values (0, false, "") are kept (#153)."""
+    """An OTLP AnyValue as a plain value. Falsy values (0, false, "") are kept."""
     if v.string_value is not None:
         return v.string_value
     if v.bool_value is not None:
@@ -90,7 +90,7 @@ def _any_value(v: OtlpAnyValue) -> object:
 
 def _resource_text(value: object) -> str:
     """A resource value as text: arrays and maps as JSON, as the stores keep them. str()
-    gave Python's repr (['a', 'b']), which nothing could parse back (#188)."""
+    gave Python's repr (['a', 'b']), which nothing could parse back."""
     if isinstance(value, (list, dict)):
         return json.dumps(value, default=str)
     return str(value)
@@ -214,7 +214,7 @@ async def otlp_traces(
 
                 # Flatten span attributes to dict
                 flat["attributes"] = _attrs_to_flat(span.attributes)
-                # Kept since the telemetry store (#153): the resource (service.version,
+                # Kept for the telemetry store: the resource (service.version,
                 # deployment.environment), exceptions and other events, the status
                 # message, and the tracestate that carries the sampling threshold.
                 flat["resource_attributes"] = resource_attributes

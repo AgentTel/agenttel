@@ -10,7 +10,7 @@ or slo_streaming_error_rate_enabled is True; each flag gates its own part):
   avoid cross-instance write races without Lua. A minute stays visible to
   the aggregate pass until its write succeeds (a failed write keeps it for
   the next flush), and spans that arrive late for a minute already flushed
-  are merged into the stored sketch rather than overwriting it (#156).
+  are merged into the stored sketch rather than overwriting it.
 
 * `aggregate_loop`: every AGGREGATE_INTERVAL_SEC, SCANs all sketch keys,
   merges the last AGGREGATE_WINDOW_BUCKETS minutes per (tenant, svc, op)
@@ -172,7 +172,7 @@ class SketchAggregator:
         flushed = 0
         for key in closed:
             # Taken out but still visible to merges until the write ends; a
-            # failed write puts it back for the next flush (#156).
+            # failed write puts it back for the next flush.
             sketch = sketch_store.take_for_flush(key)
             if sketch is None:
                 continue
@@ -210,7 +210,7 @@ class SketchAggregator:
                     error_counter_store.pop(key)
             return
         # Taken out but still counted until the write ends; a failed write puts
-        # them back for the next flush (#156).
+        # them back for the next flush.
         taken = []
         for key in closed:
             counts = error_counter_store.take_for_flush(key)
@@ -457,7 +457,7 @@ class SketchAggregator:
         Local sketches cover every minute in the window this instance still
         holds: the current one, closed ones the flush hasn't moved yet, and
         ones whose flush is in progress. Merging only the current minute
-        dropped the just-closed one for up to a flush interval (#156).
+        dropped the just-closed one for up to a flush interval.
         """
         if not redis_client.available:
             return self._merge_local_only(tenant_id, svc, op)

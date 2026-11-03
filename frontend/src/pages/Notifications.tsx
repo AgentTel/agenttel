@@ -7,6 +7,7 @@ import { PageHeader } from '../components/PageHeader'
 import { EmptyState } from '../components/EmptyState'
 import { TablePageSkeleton } from '../components/Spinner'
 import { formatRelativeTime, formatTimestamp } from '../lib/format'
+import { servesPath } from '../lib/served-paths'
 import { api } from '../api/client'
 import type { NotificationInboxItem } from '../api/client'
 
@@ -84,7 +85,8 @@ export function Notifications() {
       if (!n.read) {
         markReadMutation.mutate(n.id)
       }
-      if (n.link) {
+      // A link to a page this build doesn't have stays put: the item still shows and reads.
+      if (servesPath(n.link)) {
         navigate(n.link)
       }
     },
@@ -215,7 +217,8 @@ export function Notifications() {
                   <span className="inline-flex items-center rounded-md font-medium px-2 py-0.5 text-xs border bg-surface-50 text-surface-600 border-surface-200 dark:bg-surface-800 dark:text-surface-400 dark:border-surface-700 capitalize">
                     {n.severity}
                   </span>
-                  {n.link && (
+                  {/* Offered only where a click opens a page, the same check as handleNotificationClick. */}
+                  {servesPath(n.link) && (
                     <span className="text-xs text-primary-600 dark:text-primary-400 hover:underline">
                       View details
                     </span>

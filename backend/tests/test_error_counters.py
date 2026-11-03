@@ -181,7 +181,7 @@ async def test_flag_off_aggregate_writes_no_error_rate(monkeypatch, _redis_clean
     assert await _error_rate("svc-off", "op-off") is None
 
 
-# --- #156: counts stay counted while their flush is in flight -------------------
+# --- counts stay counted while their flush is in flight -------------------------
 
 
 async def test_counts_stay_counted_while_their_flush_is_in_flight(_redis_clean, monkeypatch):

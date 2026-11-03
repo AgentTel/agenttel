@@ -225,7 +225,7 @@ async def verify_telemetry(request: Request, user: UserResponse = Depends(get_cu
         slos = await storage.count_slos()
         budgets = await storage.get_all_slo_budgets()
         slos_proposed, pending_proposals, slo_count = proposals_total > 0, pending, slos
-        # When the last SLO budget stops warming up (#199): zones and warnings start then.
+        # When the last SLO budget stops warming up: zones and warnings start then.
         budgets_warming_until = max(
             (b.warming_up_until for b in budgets.values() if b.has_data and b.warming_up and b.warming_up_until),
             default=None,

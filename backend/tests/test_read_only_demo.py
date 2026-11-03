@@ -1,4 +1,4 @@
-"""READ_ONLY_DEMO (#242): every change refused in one place, visitors signed in as a
+"""READ_ONLY_DEMO: every change refused in one place, visitors signed in as a
 viewer of the install's own tenant, sign-in and ingest still working.
 
 The forbidden_role 403 outside a demo: test_tenant_boundaries.py."""

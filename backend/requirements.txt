@@ -22,7 +22,7 @@ redis[hiredis]>=5.0.0
 boto3>=1.34.0
 numpy>=1.26.0
 testcontainers[postgres,redis]>=4.0.0
-# DDSketch for server-side streaming p50/p95/p99 (issue #58). 1% relative
+# DDSketch for server-side streaming p50/p95/p99. 1% relative
 # accuracy quantile sketch with mergeable proto serialization for cross-
 # instance aggregation in Redis.
 ddsketch[serialization]>=2.0

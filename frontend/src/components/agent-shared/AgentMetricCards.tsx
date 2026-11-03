@@ -9,7 +9,7 @@ dayjs.extend(relativeTime)
 
 export interface AgentMetricCardsProps {
   actionsToday: number
-  // Execution-success rate (renamed from accuracyPercent in #66) — measures
+  // Execution-success rate (renamed from accuracyPercent) — measures
   // whether act() returned without raising. Liveness signal, not decision
   // quality. Null when sample size is 0.
   executionSuccessPercent: number | null

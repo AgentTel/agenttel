@@ -202,7 +202,7 @@ def heuristic_latency_target(
 def latency_target_ms(value: float) -> float:
     """``value`` rounded up: to 1 ms from 10 ms, 0.1 ms from 1 ms, 0.01 ms below.
 
-    Rounding to whole ms gave a sub-millisecond operation a 0 ms target (#186);
+    Rounding to whole ms gave a sub-millisecond operation a 0 ms target;
     rounding up keeps the target above the p99 it's built from.
     """
     step = 1.0 if value >= 10 else 0.1 if value >= 1 else 0.01

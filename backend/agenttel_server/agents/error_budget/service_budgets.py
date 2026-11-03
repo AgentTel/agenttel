@@ -12,7 +12,7 @@
 The Error Budget agent, its insights and the forecast and what-if endpoints all
 read service budgets through here, so they agree. SLOs with no data are left
 out: a service whose SLOs saw no requests has no budget, not a full one. So are
-budgets still warming up (under 24 h of history, #199): they swing too much to
+budgets still warming up (under 24 h of history): they swing too much to
 set a zone, a warning or a freeze. So is a low budget spent by too few bad requests
 (SloBudget.drives_zones): one failure isn't a reason to stop deploys.
 
