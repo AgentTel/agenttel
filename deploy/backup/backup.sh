@@ -1,30 +1,110 @@
 #!/bin/sh
+# PostgreSQL backup script.
 #
+# Runs inside the postgres-backup container. Connects to the main postgres
+# service over the docker network and dumps the full database to
+# /backups/agenttel-YYYYMMDD-HHMMSS.sql.gz, keeping RETENTION_DAYS of them.
 #
+#   backup.sh                 back up now
+#   backup.sh --if-due        back up only if the newest good backup is older
+#                             than BACKUP_MAX_AGE_HOURS (cron runs this hourly,
+#                             so a night missed while the machine slept is
+#                             caught up as soon as it wakes)
+#
+# A backup counts only when it is complete: pg_dump must succeed (pipefail),
+# the gzip must be intact, and the dump must end with pg_dump's
+# "dump complete" marker. Anything less is deleted and the script exits 1,
+# so a failed backup is never mistaken for a good one.
 #
 # Restore (from host):
+#   gunzip -c ./backups/agenttel-YYYYMMDD-HHMMSS.sql.gz | \
+#     docker exec -i agenttel-postgres-1 psql -U agenttel -d agenttel
 #
 # (Note: restore against a live DB requires SET agenttel.allow_destructive='on'
 # at the start of the dump if it contains DROPs.)
 
+set -eu
+# busybox ash and bash both support pipefail: a failing pg_dump fails the pipe.
+set -o pipefail
 
 BACKUP_DIR="${BACKUP_DIR:-/backups}"
 RETENTION_DAYS="${RETENTION_DAYS:-7}"
+BACKUP_MAX_AGE_HOURS="${BACKUP_MAX_AGE_HOURS:-24}"
 PGHOST="${PGHOST:-postgres}"
 PGUSER="${PGUSER:-agenttel}"
 PGDATABASE="${PGDATABASE:-agenttel}"
+READY_TIMEOUT_SECONDS="${READY_TIMEOUT_SECONDS:-120}"
+export PGHOST PGUSER PGDATABASE
+
+# Read on every run, as compose keeps the password in a file (deploy/secrets/init.sh).
+if [ -n "${PGPASSWORD_FILE:-}" ]; then
+    PGPASSWORD="$(cat "$PGPASSWORD_FILE")"
+    export PGPASSWORD
+fi
+
+log() { echo "[$(date -Iseconds)] $*"; }
 
 mkdir -p "$BACKUP_DIR"
 
+newest_backup() {
+    find "$BACKUP_DIR" -maxdepth 1 -name 'agenttel-*.sql.gz' | sort | tail -n 1
+}
+
+if [ "${1:-}" = "--if-due" ]; then
+    NEWEST="$(newest_backup)"
+    if [ -n "$NEWEST" ]; then
+        # find prints the file only if it was modified within the max age.
+        if [ -n "$(find "$NEWEST" -mmin "-$((BACKUP_MAX_AGE_HOURS * 60))")" ]; then
+            exit 0  # a recent backup exists; nothing to do
+        fi
+    fi
+    log "Newest backup is older than ${BACKUP_MAX_AGE_HOURS}h (or there is none): backing up"
+fi
+
+# Wait for postgres to accept connections (startup, or a database restart).
+waited=0
+until pg_isready --quiet; do
+    if [ "$waited" -ge "$READY_TIMEOUT_SECONDS" ]; then
+        log "ERROR: postgres at $PGHOST not ready after ${READY_TIMEOUT_SECONDS}s; no backup taken"
+        exit 1
+    fi
+    sleep 2
+    waited=$((waited + 2))
+done
+
 TIMESTAMP="$(date +%Y%m%d-%H%M%S)"
 OUTPUT="$BACKUP_DIR/agenttel-$TIMESTAMP.sql.gz"
+TMP="$OUTPUT.tmp"
+trap 'rm -f "$TMP"' EXIT
 
+log "Starting backup -> $OUTPUT"
 
 # pg_dump options:
 #   --clean / --if-exists  : restore drops existing objects first (idempotent)
 #   --no-owner / --no-acl  : portable across environments (no owner-specific GRANTs)
 #   --format=plain         : plain SQL, easy to inspect / patch / partially restore
+if ! pg_dump --clean --if-exists --no-owner --no-acl --format=plain "$PGDATABASE" | gzip -9 > "$TMP"; then
+    log "ERROR: pg_dump failed; no backup taken"
+    exit 1
+fi
 
+# Verify before keeping it: an intact gzip that ends with pg_dump's marker.
+if ! gzip -t "$TMP" 2>/dev/null; then
+    log "ERROR: backup file is not a valid gzip; discarded"
+    exit 1
+fi
+if ! gunzip -c "$TMP" | tail -n 5 | grep -q 'PostgreSQL database dump complete'; then
+    log "ERROR: dump is incomplete (no 'dump complete' marker); discarded"
+    exit 1
+fi
 
+# Atomic move to the final name only after it has been verified.
+mv "$TMP" "$OUTPUT"
 SIZE_KB=$(du -k "$OUTPUT" | awk '{print $1}')
+log "Backup complete and verified: $OUTPUT (${SIZE_KB} KB)"
 
+# Retention: remove backups older than $RETENTION_DAYS, but never the newest one.
+log "Pruning backups older than $RETENTION_DAYS days"
+find "$BACKUP_DIR" -maxdepth 1 -name 'agenttel-*.sql.gz' -mtime "+$RETENTION_DAYS" ! -path "$OUTPUT" -delete
+REMAINING=$(find "$BACKUP_DIR" -maxdepth 1 -name 'agenttel-*.sql.gz' | wc -l)
+log "$REMAINING backup file(s) retained"
