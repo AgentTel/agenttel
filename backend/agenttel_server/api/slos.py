@@ -68,6 +68,7 @@ from agenttel_server.platform.slo.proposals import (
 )
 from agenttel_server.platform.slo.reads import (
     BASELINE_DAYS,
+    baseline_counts,
     baseline_histories,
     baseline_windows,
     covered_from,
@@ -862,7 +863,8 @@ async def _reassess(proposal: SloProposal) -> None:
     now = datetime.now(timezone.utc)
     try:
         history = (await baseline_histories(get_tenant_id(), [key], now)).get(key, [])
-        window = (await baseline_windows(get_tenant_id(), [key], now)).get(key)
+        read = baseline_counts if proposal.slo_type == SloType.AVAILABILITY else baseline_windows
+        window = (await read(get_tenant_id(), [key], now)).get(key)
     except TelemetryStoreUnavailableError:
         logger.warning("Telemetry store unavailable: proposal %s not backtested", proposal.id)
         history, window = [], None

@@ -5,7 +5,7 @@
     snoozed, and snoozed_until has passed ───────┴──▶ today's data, same heuristics as a new proposal
         ├─ proposed_target, observed_baseline, headroom_pct, reasoning
         ├─ data_hours, provisional (under 24 h), met_pct, risk
-        ├─ a latency proposal's observed share over the baseline, and the window it read
+        ├─ the observed share over the baseline, and the window it read
         ├─ rechecked_at = now, on every re-check
         ├─ previous_target = the old target when it moved more than 5 %, else cleared
         └─ a snoozed proposal comes back as pending (decided_by "agent", decided_at = now)
@@ -32,6 +32,7 @@ from agenttel_server.models.slo import AGENT_DECIDER, SloProposal, SloType, slo_
 from agenttel_server.models.telemetry_store import SliBucket
 from agenttel_server.platform.slo.proposals import (
     FULL_DAY_HOURS,
+    availability_note,
     enough_to_judge,
     headroom_pct,
     met_pct,
@@ -50,12 +51,10 @@ _ZERO_TARGET = re.compile(r"Latency target 0 ?ms [^.]*(?:\.\d+[^.]*)*\.\s*")
 
 
 def missing_share(proposal: SloProposal) -> bool:
-    """A pending latency proposal with no observed share, its target the agent's: made under the
-    old rule, or when the store couldn't answer. Its card has no figure until it's checked."""
-    return (
-        proposal.status == "pending" and proposal.slo_type == SloType.LATENCY
-        and proposal.observed_share is None and not proposal.target_edited
-    )
+    """A pending proposal with no observed share, its target the agent's: made under an older
+    rule, or when the store couldn't answer. Until it's checked, a latency card has no figure and an
+    availability card reads by the rule for when there are no counts."""
+    return proposal.status == "pending" and proposal.observed_share is None and not proposal.target_edited
 
 
 def recheck_due(proposal: SloProposal, now: datetime, every: timedelta = RECHECK_EVERY) -> bool:
@@ -101,7 +100,8 @@ def recheck_update(
     ``fresh`` is the proposal today's data gives for the same operation and
     type (``target``, ``baseline``, ``headroom_pct``, ``reasoning``), its threshold floor
     already applied; ``history`` the operation's hourly readings for the backtest, ``window``
-    its one bucket over the same baseline for a latency proposal's observed share.
+    its one bucket over the same baseline for the observed share (``reads.baseline_windows`` for
+    latency, ``reads.baseline_counts`` for availability).
     """
     slo_type = proposal.slo_type
     baseline = float(fresh["baseline"])  # type: ignore[arg-type]
@@ -150,7 +150,8 @@ def recheck_update(
 def evidence_update(proposal: SloProposal, window: SliBucket | None, now: datetime) -> dict[str, object]:
     """A re-check with nothing new to propose: no traffic in today's metrics, or no target from them.
     The target and baseline stay; the share, the hours behind it and the risk come from the store's
-    own history, so a card made before shares has a figure. A number an older agent wrote raw goes."""
+    own history, so a card made before shares has a figure. A number an older agent wrote raw goes,
+    and an availability card's note says what the share leaves, not what the normal rate does."""
     share = observed_share(proposal.slo_type, proposal.proposed_target, window)
     hours = calculate_data_hours(window.start, now) if window is not None else proposal.data_hours
     objective = slo_objective(proposal.slo_type, proposal.proposed_target, proposal.latency_objective)
@@ -158,8 +159,12 @@ def evidence_update(proposal: SloProposal, window: SliBucket | None, now: dateti
         proposal.slo_type, objective, proposal.observed_baseline, share, proposal.met_pct, hours,
         enough_requests=enough_to_judge(window, objective),
     )
+    reasoning = tidy_numbers(_ZERO_TARGET.sub("", strip_provisional(proposal.reasoning))).strip()
+    if proposal.slo_type == SloType.AVAILABILITY and share is not None:
+        note = availability_note(proposal.proposed_target, proposal.observed_baseline, window, now)
+        reasoning = f"{without_verdict(strip_floor_note(reasoning))} {note or ''}".strip()
     return {
-        "reasoning": without_verdict(tidy_numbers(_ZERO_TARGET.sub("", strip_provisional(proposal.reasoning))).strip(), risk),
+        "reasoning": without_verdict(reasoning, risk),
         "data_hours": hours,
         "provisional": hours < FULL_DAY_HOURS,
         "observed_share": share,

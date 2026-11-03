@@ -54,13 +54,13 @@ async def _hourly_traffic(store, hours: int, error_ratio: float = 0.001, latency
         )
 
 
-async def _stale_proposal(slo_type: SloType, target: float, made: timedelta = timedelta(days=4)) -> SloProposal:
+async def _stale_proposal(slo_type: SloType, target: float, made: timedelta = timedelta(days=4), **fields) -> SloProposal:
     """A proposal made ``made`` ago (4 days) from 3 hours of data, never re-checked."""
     proposal = SloProposal(
         id=str(ULID()), agent_id="slo-agent", service_name=SERVICE, operation_name=OPERATION,
         slo_type=slo_type, proposed_target=target, reasoning=STALE_REASONING,
         observed_baseline=0.999 if slo_type == SloType.AVAILABILITY else 100.0, headroom_pct=0.1,
-        created_at=datetime.now(timezone.utc) - made, provisional=True, data_hours=3.0,
+        created_at=datetime.now(timezone.utc) - made, provisional=True, data_hours=3.0, **fields,
     )
     await storage.save_slo_proposal(proposal)
     return proposal
@@ -114,7 +114,8 @@ async def test_rechecked_at_is_set_every_time_previous_target_only_on_a_big_move
 async def test_a_recent_proposal_isnt_rechecked_yet(heuristic_slo_agent, memory_telemetry_store):
     await seed_operation(history=False)
     await _hourly_traffic(memory_telemetry_store, hours=3)
-    proposal = await _stale_proposal(SloType.AVAILABILITY, 0.95, made=timedelta(hours=5))
+    # Already has its share: without one it's checked at once (test_slo_proposal_availability_share.py).
+    proposal = await _stale_proposal(SloType.AVAILABILITY, 0.95, made=timedelta(hours=5), observed_share=0.999)
 
     await heuristic_slo_agent.run_cycle()
 
@@ -193,9 +194,9 @@ def test_availability_moves_are_measured_on_the_error_budget(old, new, moved):
 def test_recheck_due():
     now = datetime.now(timezone.utc)
     assert recheck_due(_proposal(SloType.AVAILABILITY, 0.99, created_at=now - timedelta(hours=25)), now)
-    assert not recheck_due(_proposal(SloType.AVAILABILITY, 0.99, created_at=now - timedelta(hours=23)), now)
+    assert not recheck_due(_proposal(SloType.AVAILABILITY, 0.99, created_at=now - timedelta(hours=23), observed_share=0.999), now)
     assert not recheck_due(_proposal(
-        SloType.AVAILABILITY, 0.99, created_at=now - timedelta(days=9), rechecked_at=now - timedelta(hours=2),
+        SloType.AVAILABILITY, 0.99, created_at=now - timedelta(days=9), rechecked_at=now - timedelta(hours=2), observed_share=0.999,
     ), now)
     assert recheck_due(_proposal(SloType.LATENCY, 1.0, status="snoozed", snoozed_until=now - timedelta(minutes=1)), now)
     assert not recheck_due(_proposal(SloType.LATENCY, 1.0, status="snoozed", snoozed_until=now + timedelta(days=1)), now)

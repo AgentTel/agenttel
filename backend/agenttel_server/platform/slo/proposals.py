@@ -3,13 +3,15 @@
     hourly SLI readings (reads.baseline_histories, hours with requests, oldest first)
         ├─▶ history_start ──▶ data_hours ──▶ provisional under 24 h (the SLO agent)
         └─▶ met_pct(target)   share of those hours the target would have held in
-    one bucket over the baseline, with its histogram (reads.baseline_windows)
-        ├─▶ observed_share(target)   the share of requests a latency target would have kept
-        └─▶ threshold_floor          the threshold that leaves half the budget on that history,
-                                     bounded (raise_cap, enough_to_judge), with what happened in words
+    one bucket over the baseline: a histogram for latency (reads.baseline_windows), counts with
+    corrections removed for availability (reads.baseline_counts)
+        ├─▶ observed_share(target)   the share of requests the target would have counted as good
+        ├─▶ threshold_floor          the threshold that leaves half the budget on that history,
+        │                            bounded (raise_cap, enough_to_judge), with what happened in words
+        └─▶ availability_note        what an availability target leaves on it, in a sentence
     met_pct + budget left at the observed share + data_hours + enough to judge ──▶ proposal_risk
         risky   under 24 h of data, or the budget nearly spent on that share, whatever met_pct says
-        latency, with a share: it decides over the p99 backtest
+        either kind, with a share: it decides over the hourly backtest
                 roomy with at least half the budget left and enough requests to judge, otherwise tight
         else    roomy: met_pct ≥ 99 and at least half left. tight: met_pct ≥ 95. risky: otherwise
     target_moved(old, new) ──▶ a re-check moved the target more than 5 %
@@ -26,7 +28,13 @@ from collections.abc import Iterable, Mapping
 from datetime import datetime, timedelta, timezone
 from statistics import median
 
-from agenttel_server.models.slo import ProposalRisk, SloType, budget_left_rounded_down
+from agenttel_server.models.slo import (
+    ProposalRisk,
+    SloType,
+    budget_left_rounded_down,
+    format_objective,
+    format_pct,
+)
 from agenttel_server.models.telemetry_store import SliBucket
 from agenttel_server.platform.benchmarks import (
     PROPOSAL_MIN_ALLOWED_BAD,
@@ -115,9 +123,14 @@ def met_pct(
 
 
 def observed_share(slo_type: SloType | str, target: float, window: SliBucket | None) -> float | None:
-    """The share of a window's requests under a latency proposal's threshold, by the rule its
-    budget would use. None for availability, whose share is its baseline, and without a histogram."""
-    if SloType(slo_type) != SloType.LATENCY or window is None or not window.latency or window.total <= 0:
+    """The share of a window's requests that would count as good, by the rule the budget would use:
+    those that didn't fail, or those under a latency proposal's threshold. None without requests, or
+    a latency window without a histogram."""
+    if window is None or window.total <= 0:
+        return None
+    if SloType(slo_type) == SloType.AVAILABILITY:
+        return round(1.0 - min(window.errors, window.total) / window.total, 6)
+    if not window.latency:
         return None
     return round(1.0 - weight_above(window.latency, target) / window.total, 6)
 
@@ -188,6 +201,7 @@ _FLOOR_NOTES = re.compile(
     r"|Only [\d,]+ requests over .*?That's too few to judge a budget by, so the threshold isn't raised\."
     r"|Raised from .*? to leave at least half the budget over .*?\."
     r"|[\d.]+% leaves \d+% of the budget at the normal .*?, so staying at that rate would turn the zone red\."
+    r"|[\d.]+% leaves \d+% of the budget over the last \d+ (?:days|hours?)(?:, so staying at that rate would turn the zone red)?\."
     r")",
 )
 
@@ -217,17 +231,39 @@ def risk_of(
     slo_type: SloType | str, objective: float, availability: float | None, share: float | None, met: float | None, hours: float,
     *, enough_requests: bool = True,
 ) -> ProposalRisk:
-    """A proposal's risk from what it rests on. Availability's share of good requests is its
-    observed baseline, and its hourly backtest measures the same thing. Latency's is its observed
-    share: its baseline and backtest are p99s, which say little about a budget off a 99% objective."""
-    if SloType(slo_type) == SloType.AVAILABILITY:
-        return proposal_risk(objective, availability, met, hours)
-    return proposal_risk(objective, share, met, hours, share_decides=share is not None, enough_requests=enough_requests)
+    """A proposal's risk from what it rests on. A share of real requests decides, for either kind:
+    it's what the budget would see, and an hourly backtest or a median hides a burst or says little
+    off a 99% objective. Without one, the hourly backtest, with availability's observed baseline."""
+    if share is not None:
+        return proposal_risk(objective, share, met, hours, share_decides=True, enough_requests=enough_requests)
+    return proposal_risk(objective, availability if SloType(slo_type) == SloType.AVAILABILITY else None, met, hours)
 
 
 def budget_left_words(objective: float, share: float | None) -> str:
     """The budget left, as the reason says it and the card shows it: rounded down."""
     return f"{(budget_left_rounded_down(share, objective) or 0.0) * 100:.0f}%"
+
+
+def availability_note(
+    target: float, availability: float | None, window: SliBucket | None = None, now: datetime | None = None,
+) -> str | None:
+    """What an availability target leaves of its budget, for the card's reasoning. On real requests
+    always: "99% leaves 40% of the budget over the last 14 days." Without any, only a warning, at
+    10% or less on the normal rate. None with nothing to say, or a target with no budget to leave."""
+    share = observed_share(SloType.AVAILABILITY, target, window)
+    if share is not None and window is not None and now is not None:
+        left = budget_left_at(target, share)
+        if left is None:
+            return None
+        red = ", so staying at that rate would turn the zone red" if left <= NEARLY_SPENT else ""
+        return f"{format_objective(target)} leaves {budget_left_words(target, share)} of the budget over {span_words(window.start, now)}{red}."
+    left = budget_left_at(target, availability)
+    if availability is None or left is None or left > NEARLY_SPENT:
+        return None
+    return (
+        f"{format_objective(target)} leaves {budget_left_words(target, availability)} "
+        f"of the budget at the normal {format_pct(availability)}, so staying at that rate would turn the zone red."
+    )
 
 
 def budget_left_at(objective: float, share: float | None) -> float | None:

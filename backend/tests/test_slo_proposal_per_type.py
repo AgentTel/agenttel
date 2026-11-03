@@ -432,7 +432,8 @@ async def test_a_cards_figure_and_chip_come_from_what_was_measured_not_the_llm(s
     await storage.record_metrics(SERVICE, OPERATION, {
         "error_rate": 0.00005, "baseline_error_rate": 0.00005, "latency_p99_ms": 100.0, "baseline_latency_p99_ms": 100.0, "throughput_rpm": 600.0,
     })
-    await _steady(memory_telemetry_store)
+    for h in range(1, 72):  # the same 0.005% in the store's real counts
+        await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1000, errors=0.05, at=_ago(hours=h, minutes=1))
 
     analysis = await heuristic_slo_agent.reason(await heuristic_slo_agent.observe())
 

@@ -182,6 +182,9 @@ def test_a_long_slowdown_doesnt_read_as_normal_with_a_baseline_known():
     "Only 152 requests over the last 12 days, so 99.5% allows 0.8 slow ones. That's too few to judge a budget by, so the threshold isn't raised.",
     "Raised from 0.33 ms to 0.45 ms to leave at least half the budget over the last 9 hours.",
     "99.45% leaves 9% of the budget at the normal 99.50%, so staying at that rate would turn the zone red.",
+    "99% leaves 40% of the budget over the last 14 days.",
+    "99.45% leaves 9% of the budget over the last 9 days, so staying at that rate would turn the zone red.",
+    "99.5% leaves 100% of the budget over the last 1 hour.",
 ])
 def test_a_persons_edit_takes_the_note_away_whatever_its_decimals(note):
     assert strip_floor_note(f"Based on what it saw. {note}") == "Based on what it saw."
@@ -263,7 +266,8 @@ def test_no_histogram_no_floor_and_no_share():
     assert with_threshold_floor(proposal, empty, _hours(80.0), NOW) == proposal
     assert observed_share(SloType.LATENCY, 100.0, None) is None
     assert observed_share(SloType.LATENCY, 100.0, empty) is None
-    assert observed_share(SloType.AVAILABILITY, 0.999, _window([100.0])) is None
+    assert observed_share(SloType.AVAILABILITY, 0.999, None) is None
+    assert observed_share(SloType.AVAILABILITY, 0.999, empty) is None
 
 
 def test_the_share_uses_the_budgets_rule_at_the_threshold():
