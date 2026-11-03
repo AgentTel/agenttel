@@ -724,43 +724,6 @@ class DashboardSummary(BaseModel):
 
 
 # ---------------------------------------------------------------------------
-# Correlation responses
-# ---------------------------------------------------------------------------
-
-
-class CorrelationResultResponse(BaseModel):
-    """A correlation between two incidents."""
-
-    id: str = Field(..., description="Correlation ID")
-    incident_id: str = Field(..., description="Source incident ID")
-    correlated_incident_id: str = Field(..., description="Correlated incident ID")
-    correlation_score: float = Field(..., description="Score (0.0 to 1.0)", examples=[0.85])
-    correlation_type: str = Field(..., description="Type of correlation", examples=["temporal", "service", "cascading", "recurring"])
-    explanation: str = Field(..., description="Human-readable explanation")
-
-
-class RootCauseAnalysisResponse(BaseModel):
-    """Root cause analysis result for an incident."""
-
-    incident_id: str = Field(..., description="Analyzed incident ID")
-    probable_causes: list[dict] = Field(default_factory=list, description="List of probable causes with confidence scores")
-    affected_services: list[str] = Field(default_factory=list, description="Services affected")
-    blast_radius: dict = Field(default_factory=dict, description="Impact scope")
-    recommended_actions: list[str] = Field(default_factory=list, description="Recommended actions")
-    confidence: float = Field(0.0, description="Overall confidence (0.0 to 1.0)", examples=[0.75])
-
-
-class IncidentGroupResponse(BaseModel):
-    """A cluster of related incidents."""
-
-    id: str = Field(..., description="Group ID")
-    leader_id: str = Field(..., description="Earliest incident in the group")
-    incident_ids: list[str] = Field(default_factory=list, description="All incident IDs in the group")
-    service_names: list[str] = Field(default_factory=list, description="Affected services")
-    title: str = Field("", description="Group title")
-
-
-# ---------------------------------------------------------------------------
 # Task responses
 # ---------------------------------------------------------------------------
 

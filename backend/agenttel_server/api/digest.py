@@ -115,7 +115,7 @@ async def _build_digest_content() -> dict:
         "AgentTel Platform Weekly Digest",
         f"Week of {week_ago.strftime('%Y-%m-%d')} to {now.strftime('%Y-%m-%d')}",
         "",
-        f"Reliability Score: {avg_score:.1f}% (Grade {grade})",
+        f"Reliability: {avg_score:.1f}% (Grade {grade})",
         f"Services: {len(services)}",
         f"Active SLOs: {len(all_slos)}",
         f"Active Incidents: {len(active_incidents)}",

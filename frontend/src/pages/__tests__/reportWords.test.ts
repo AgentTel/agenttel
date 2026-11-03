@@ -263,7 +263,7 @@ describe('what the agents did', () => {
     expect(plain(line(3).find(l => l.key.includes('Skipped'))!.parts)).toMatch(/^Skipped proposing 3 SLOs/);
   });
 
-  it('says "Raised no …" for an agent with none, and "Paused now" when it is not running (Q13)', () => {
+  it('says "Raised no …" for an agent with none, and "Paused now" when it is not running', () => {
     const a = audit([], { agents: [{ actor: 'slo-agent', actor_label: 'SLO agent', running: false }] });
     expect(lines(report({ summary: { ...report().summary, proposals: { made: 0, accepted: 0, waiting: 0, snoozed: 0, dismissed: 0 } } }), a, []))
       .toEqual(['SLO agent (paused): Raised no burn alerts', 'AgentTel: Saw 1 new service (fastapi-qa), and inventory went quiet on 24 Oct']);

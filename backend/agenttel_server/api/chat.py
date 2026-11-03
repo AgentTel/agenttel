@@ -209,7 +209,7 @@ def _fallback_response(message: str, context: str, sources: list[str]) -> str:
             "No telemetry yet. To get started:\n"
             "1. Point an OpenTelemetry exporter at the ingest service: "
             "`OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318` with your ingest key "
-            "(Data Sources → Quick Start), or run the demo traffic: "
+            "(Settings → Connect your app), or run the demo traffic: "
             "`docker compose --profile demo up -d`\n"
             "2. Wait a minute for services to appear, then ask me again."
         )
