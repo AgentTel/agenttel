@@ -8,8 +8,9 @@ from collections import defaultdict
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+from enum import Enum
 
-from agenttel_server.models.events import AgentEvent, EventType
+from agenttel_server.models.events import AgentEvent
 from agenttel_server.platform.context import get_tenant_id
 
 logger = logging.getLogger(__name__)
@@ -51,7 +52,7 @@ class AgentCoordinator:
     def __init__(self) -> None:
         self._handlers: dict[str, object] = {}  # agent_id -> handler callable
         self._message_log: list[AgentMessage] = []
-        self._subscribers: dict[EventType, dict[str, Callable]] = defaultdict(dict)
+        self._subscribers: dict[Enum, dict[str, Callable]] = defaultdict(dict)
         self._event_log: list[AgentEvent] = []
 
     # ---- Point-to-point messaging (existing) ----
@@ -104,7 +105,7 @@ class AgentCoordinator:
 
     # ---- Pub/sub event bus (new) ----
 
-    def subscribe(self, agent_id: str, event_type: EventType, handler: Callable) -> None:
+    def subscribe(self, agent_id: str, event_type: Enum, handler: Callable) -> None:
         """Subscribe an agent to a specific event type.
 
         If the agent already has a subscription for this event type, the handler
@@ -118,7 +119,7 @@ class AgentCoordinator:
             len(self._subscribers[event_type]),
         )
 
-    def unsubscribe(self, agent_id: str, event_type: EventType) -> None:
+    def unsubscribe(self, agent_id: str, event_type: Enum) -> None:
         """Remove a subscription.
 
         No-op if the agent was not subscribed.
