@@ -62,14 +62,19 @@ describe('EmptyState', () => {
   });
 
   it('renders with different icon types without error', () => {
-    const icons: Array<'agents' | 'services' | 'incidents' | 'slos' | 'approvals'> = [
-      'agents', 'services', 'incidents', 'slos', 'approvals',
+    const icons: Array<'agents' | 'services' | 'slos' | 'approvals'> = [
+      'agents', 'services', 'slos', 'approvals',
     ];
     for (const icon of icons) {
       const { unmount } = render(<EmptyState title="Empty" icon={icon} />);
       expect(document.querySelector('svg')).toBeInTheDocument();
       unmount();
     }
+  });
+
+  it("draws a page's own icon", () => {
+    render(<EmptyState title="Empty" icon={<span data-testid="own-icon" />} />);
+    expect(screen.getByTestId('own-icon')).toBeInTheDocument();
   });
 
   it('has proper card-like styling', () => {
