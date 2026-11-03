@@ -54,8 +54,10 @@ from agenttel_server.platform.telemetry_store.edges import (
     edge_window,
 )
 from agenttel_server.platform.telemetry_store.series import (
+    ALL_SPANS,
     MINUTE,
     CellKey,
+    EntryRule,
     SeriesPlan,
     SliCell,
     assemble_series,
@@ -65,7 +67,6 @@ from agenttel_server.platform.telemetry_store.series import (
     first_by_key,
     floor_to,
     join_inside,
-    keys_with_entries,
     last_by_key,
     plan_inside,
     plan_series,
@@ -158,13 +159,14 @@ class MemoryTelemetryStore(TelemetryStore):
             tenant_id, keys, plan, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99, all_spans=all_spans,
         )
 
-    def _entry_keys(self, tenant_id: str, keys: Sequence[OperationKey]) -> set[OperationKey]:
+    def _entry_rule(self, tenant_id: str, keys: Sequence[OperationKey]) -> EntryRule:
         """The keys that count only their entry spans: those with a deciding span (series.py)."""
-        cutoff = entry_cutoff(self._now(), self._horizon)
-        return keys_with_entries(keys, (
+        now = self._now()
+        cutoff = entry_cutoff(now, self._horizon)
+        return EntryRule.decided(keys, (
             (span.service_name, span.operation_name) for span in self._spans.get(tenant_id, [])
             if to_utc(span.end_time) >= cutoff and is_deciding_span(span.span_kind)
-        ))
+        ), now, cutoff)
 
     def _series(
         self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, *,
@@ -188,7 +190,7 @@ class MemoryTelemetryStore(TelemetryStore):
             )
         return assemble_series(
             plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
-            entry_keys=() if all_spans else self._entry_keys(tenant_id, keys),
+            rule=ALL_SPANS if all_spans else self._entry_rule(tenant_id, keys),
         )
 
     async def sli_window(
@@ -218,7 +220,7 @@ class MemoryTelemetryStore(TelemetryStore):
             )
         return assemble_window(
             plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
-            entry_keys=() if all_spans else self._entry_keys(tenant_id, keys),
+            rule=ALL_SPANS if all_spans else self._entry_rule(tenant_id, keys),
         )
 
     async def sli_retention_horizon(self) -> datetime | None:
@@ -255,7 +257,7 @@ class MemoryTelemetryStore(TelemetryStore):
                 pair = (span.service_name, span.operation_name)
                 part = firsts if is_entry_span(span.span_kind, span.parent_span_id) else others
                 part[pair] = min(part.get(pair, when), floor_to(when, MINUTE))
-        return first_by_key(keys, firsts, others, self._entry_keys(tenant_id, keys))
+        return first_by_key(keys, firsts, others, self._entry_rule(tenant_id, keys).keys)
 
     async def sli_last_bucket(
         self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, step: timedelta,
@@ -273,7 +275,7 @@ class MemoryTelemetryStore(TelemetryStore):
             pair = (span.service_name, span.operation_name)
             part = lasts if is_entry_span(span.span_kind, span.parent_span_id) else others
             part[pair] = max(part.get(pair, bucket), bucket)
-        return last_by_key(keys, lasts, others, self._entry_keys(tenant_id, keys))
+        return last_by_key(keys, lasts, others, self._entry_rule(tenant_id, keys).keys)
 
     async def history_start(self, tenant_id: str) -> datetime | None:
         self._check()

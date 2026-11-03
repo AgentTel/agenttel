@@ -9,6 +9,7 @@ from enum import Enum
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, computed_field
 
 from agenttel_server.models.approval import ApprovalRequest
+from agenttel_server.models.telemetry_store import SliSet
 
 # The share of its requests a latency SLO promises under its threshold, unless it says otherwise.
 DEFAULT_LATENCY_OBJECTIVE = 0.99
@@ -295,6 +296,19 @@ class SloBudget(BaseModel):
     # Set while the last measurement failed, from when: these are older figures, as of
     # computed_at, and a status that was healthy or warming_up reads stale meanwhile.
     stale_since: datetime | None = None
+    # Which set its SLI counted (#353): what the key serves, as it had a deciding span in the last
+    # entry_lookback_days days, or every span. None on a budget saved before that rule, which counted
+    # every span (``counted_set``). A freeze the Error Budget agent raises records it (DeployFreeze.sli_sets).
+    sli_set: SliSet | None = None
+    entry_lookback_days: int | None = None
+    # The last hour counted nothing (burn_rate None) while spans its rule leaves out went on: it served
+    # none in that hour, and what says so says "served".
+    served_none_last_hour: bool = False
+
+    @property
+    def counted_set(self) -> SliSet:
+        """The set this budget counted: a budget saved before #353's rule counted every span."""
+        return self.sli_set or SliSet.ALL
 
     @property
     def drives_zones(self) -> bool:

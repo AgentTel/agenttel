@@ -80,8 +80,11 @@ from agenttel_server.platform.telemetry_store.histogram import (
     ZERO_THRESHOLD_MS,
 )
 from agenttel_server.platform.telemetry_store.series import (
+    ALL_SPANS,
+    DAY,
     MINUTE,
     CellKey,
+    EntryRule,
     SeriesPlan,
     SliCell,
     assemble_series,
@@ -506,11 +509,13 @@ class PostgresTelemetryStore(TelemetryStore):
             tenant_id, keys, plan, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99, all_spans=all_spans,
         )
 
-    async def _entry_keys(self, conn: Any, tenant_id: str, keys: Sequence[OperationKey]) -> set[OperationKey]:
+    async def _entry_rule(self, conn: Any, tenant_id: str, keys: Sequence[OperationKey]) -> EntryRule:
         """The keys that count only their entry spans, those with a deciding span (series.py). Under the
         lookup limit: off its own index, while that's being built, a key with many calls out and no
         deciding span reads all of them."""
         named = [key for key in keys if key.operation_name is not None]
+        now = datetime.now(timezone.utc)
+        cutoff = entry_cutoff(now, self._horizon())
         async with conn.transaction():
             await conn.execute(f"SET LOCAL statement_timeout = {LOOKUP_TIMEOUT_MS}")
             rows = await conn.fetch(
@@ -519,9 +524,11 @@ class PostgresTelemetryStore(TelemetryStore):
                 [key.service_name for key in named],
                 [key.operation_name for key in named],
                 sorted({key.service_name for key in keys if key.operation_name is None}),
-                _iso(entry_cutoff(datetime.now(timezone.utc), self._horizon())),
+                _iso(cutoff),
             )
-        return {OperationKey(row["service_name"], row["operation_name"]) for row in rows}
+        # The lookup answers for exactly these keys: a service read whole comes back under its own row.
+        found = {OperationKey(row["service_name"], row["operation_name"]) for row in rows}
+        return EntryRule(frozenset(found), round((now - cutoff) / DAY))
 
     async def _series(
         self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, *,
@@ -557,7 +564,7 @@ class PostgresTelemetryStore(TelemetryStore):
                 whole_services,
                 operations,
             )
-            entry_keys = set() if all_spans else await self._entry_keys(conn, tenant_id, keys)
+            rule = ALL_SPANS if all_spans else await self._entry_rule(conn, tenant_id, keys)
         cells: dict[CellKey, SliCell] = {}
         for row in rows:
             bucket = datetime.fromtimestamp(float(row["bucket"]), tz=timezone.utc)
@@ -569,7 +576,7 @@ class PostgresTelemetryStore(TelemetryStore):
                 int(row["h"]) if with_p50 or with_latency or with_p99 else None, entry=row["entry"],
             )
         return assemble_series(
-            plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99, entry_keys=entry_keys,
+            plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99, rule=rule,
         )
 
     async def sli_window(
@@ -608,13 +615,13 @@ class PostgresTelemetryStore(TelemetryStore):
                 whole_services,
                 operations,
             )
-            entry_keys = set() if all_spans else await self._entry_keys(conn, tenant_id, keys)
+            rule = ALL_SPANS if all_spans else await self._entry_rule(conn, tenant_id, keys)
         cells: dict[tuple[str, str], SliCell] = {}
         for row in rows:
             cell = cells.setdefault((row["service_name"], row["operation_name"]), SliCell())
             cell.add(float(row["total"]), float(row["errors"]), int(row["h"]), entry=row["entry"])
         return assemble_window(
-            plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99, entry_keys=entry_keys,
+            plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99, rule=rule,
         )
 
     async def sli_retention_horizon(self) -> datetime | None:
@@ -657,7 +664,7 @@ class PostgresTelemetryStore(TelemetryStore):
                    GROUP BY 1, 2, 3""",
                 tenant_id, services, _iso(start), _iso(end), whole_services, operations,
             )
-            entry_keys = await self._entry_keys(conn, tenant_id, keys)
+            entry_keys = (await self._entry_rule(conn, tenant_id, keys)).keys
         firsts = {
             part: {
                 (row["service_name"], row["operation_name"]): floor_to(parse_time(row["first_at"]), MINUTE)
@@ -695,7 +702,7 @@ class PostgresTelemetryStore(TelemetryStore):
                 whole_services,
                 operations,
             )
-            entry_keys = await self._entry_keys(conn, tenant_id, keys)
+            entry_keys = (await self._entry_rule(conn, tenant_id, keys)).keys
         lasts = {
             part: {
                 (row["service_name"], row["operation_name"]): floor_to(

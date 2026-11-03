@@ -32,6 +32,7 @@ from agenttel_server.models.telemetry_store import (
     MetricPoint,
     OperationKey,
     RetentionSettings,
+    SliSet,
     SpanOrder,
     SpanQuery,
     SpanRecord,
@@ -2139,3 +2140,75 @@ async def test_an_operation_whose_requests_a_correction_covers_hasnt_stopped_ser
 
     assert (window.total, window.uncounted) == (100.0, 50.0)  # before the correction is removed
     assert (budget.has_data, budget.status, budget.status_reason) == (False, "no_data", "no_requests")
+
+
+# Which set a read counted, and over what lookback the store decided it (#353): what a budget, and a
+# freeze resting on it, record, and what a lift on a change from it says to the person it goes to.
+
+
+async def test_a_read_says_which_set_it_counted_and_how_far_back_it_looked(store):
+    tenant, now, service = get_tenant_id(), datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"
+    await store.write_spans(tenant, [
+        _child(service, OP, now - timedelta(days=1), kind="SERVER"), _child(service, "GET inventory", now - timedelta(days=1), kind="CLIENT"),
+    ])
+    keys = [OperationKey(service, OP), OperationKey(service, "GET inventory"), OperationKey(service, None)]
+
+    window = await store.sli_window(tenant, keys, now - timedelta(days=2), now)
+    series = await store.sli_series(tenant, keys, now - timedelta(days=2), now, timedelta(hours=1))
+    every = await store.sli_window(tenant, keys, now - timedelta(days=2), now, all_spans=True)
+
+    assert [(window[k].sli_set, window[k].entry_lookback_days) for k in keys] == [
+        (SliSet.SERVED, 90), (SliSet.ALL, 90), (SliSet.SERVED, 90),
+    ]
+    assert {(b.sli_set, b.entry_lookback_days) for k in keys[::2] for b in series[k].buckets} == {(SliSet.SERVED, 90)}
+    assert {(b.sli_set, b.entry_lookback_days) for b in series[keys[1]].buckets} == {(SliSet.ALL, 90)}
+    assert {(b.sli_set, b.entry_lookback_days) for b in every.values()} == {(SliSet.ALL, None)}
+
+
+async def test_the_lookback_a_read_says_is_the_stores_own(store, _pg_storage):
+    """Postgres decides over its raw retention, ClickHouse over its hourly rollups', memory over what
+    retention left it: a span 10 days back decides nothing past a 7- or 8-day lookback."""
+    if isinstance(store, MemoryTelemetryStore):
+        await store.apply_retention(RetentionSettings(raw_days=7))
+        days = 7
+    elif isinstance(store, PostgresTelemetryStore):
+        store = PostgresTelemetryStore(_pg_storage, build_index=False, retention_days=7)
+        days = 7
+    else:
+        await store.apply_retention(RetentionSettings(hourly_rollup_days=8))
+        days = 8
+    tenant, now, service = get_tenant_id(), datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"
+    await store.write_spans(tenant, [
+        _child(service, OP, now - timedelta(days=10), kind="SERVER"), _child(service, OP, now - timedelta(days=1), kind="CLIENT"),
+    ])
+    key = OperationKey(service, OP)
+
+    found = (await store.sli_window(tenant, [key], now - timedelta(days=2), now))[key]
+
+    assert (found.sli_set, found.entry_lookback_days, found.total) == (SliSet.ALL, days, 1.0)
+
+
+async def test_a_budget_says_what_its_sli_counted_and_keeps_it(measured_on):
+    """It served 100 requests a day ago, and in the last hour only called out: the budget counts what it
+    served over a 90-day lookback, and says its last hour served none. Saved, it reads back the same."""
+    tenant, now, service = get_tenant_id(), datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"
+    await measured_on.write_spans(tenant, [
+        _child(service, OP, now - timedelta(hours=26), 100.0, kind="SERVER"),
+        _child(service, OP, now - timedelta(minutes=10), 5.0, kind="CLIENT", error=True),
+        _child(service, "GET inventory", now - timedelta(minutes=10), 5.0, kind="CLIENT"),
+    ])
+    served, calls = _availability(service, OP), _availability(service, "GET inventory")
+    for slo in (served, calls):
+        await storage.save_slo(slo)
+
+    measured = await measure_slos(tenant, [served, calls], now)
+    for status in measured.values():
+        await storage.save_slo_budget(status.budget)
+
+    budget, other = measured[served.id].budget, measured[calls.id].budget
+    assert (budget.total, budget.burn_rate, budget.sli_set, budget.entry_lookback_days, budget.served_none_last_hour) == (
+        100.0, None, SliSet.SERVED, 90, True,
+    )
+    assert (other.total, other.sli_set, other.entry_lookback_days, other.served_none_last_hour) == (5.0, SliSet.ALL, 90, False)
+    saved = await storage.get_slo_budget(served.id)
+    assert (saved.sli_set, saved.entry_lookback_days, saved.served_none_last_hour) == (SliSet.SERVED, 90, True)

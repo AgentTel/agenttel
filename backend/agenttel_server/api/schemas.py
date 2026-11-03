@@ -313,6 +313,9 @@ class SloBudgetResponse(BaseModel):
     exhaustion_hours: float | None = Field(None, description="Hours until the budget runs out: 0 once spent, then only while a burn row is firing, at that row's rate; null otherwise")
     low_traffic: bool = Field(False, description="A low budget spent by too few bad requests to act on: reads at_risk, not breached, and drives no zone, warning or freeze")
     stale_since: OptionalTimestamp = Field(None, description="Set while the last measurement failed, from when: the figures are as of computed_at")
+    sli_set: str | None = Field(None, description="Which spans its SLI counted: served (what the operation serves, as it had a SERVER, CONSUMER or unknown-kind span in the last entry_lookback_days days) or all (every span); null on a budget from before that rule, which counted every span")
+    entry_lookback_days: int | None = Field(None, description="How far back the store looked for a request it served, to decide sli_set")
+    served_none_last_hour: bool = Field(False, description="With no burn rate: its last hour served none while its other spans went on")
 
 
 class SloWithBudgetResponse(BaseModel):

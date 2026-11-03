@@ -72,6 +72,13 @@ class MetricPoint(BaseModel):
     value: float
 
 
+class SliSet(str, Enum):
+    """Which of a key's spans its SLI counts (#353, telemetry_store/series.py)."""
+
+    SERVED = "served"  # it had a deciding span in the lookback: only its entry spans, what it serves
+    ALL = "all"  # it had none: every span (and a read with all_spans, which isn't an SLI)
+
+
 class SliBucket(BaseModel):
     """One time bucket of an SLI series."""
 
@@ -85,6 +92,11 @@ class SliBucket(BaseModel):
     # entry spans, and these are its others in this bucket. 0 when every span counted, and in a read
     # with all_spans.
     uncounted: float = 0.0
+    # The set the rule counted for the key, the same in every bucket of a read, and how many days back
+    # the store looked for a deciding span to decide it: ENTRY_LOOKBACK, or less where retention keeps
+    # less. None in a read with all_spans.
+    sli_set: SliSet = SliSet.ALL
+    entry_lookback_days: int | None = None
 
 
 class SliSeries(BaseModel):

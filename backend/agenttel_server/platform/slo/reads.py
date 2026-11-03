@@ -41,7 +41,7 @@ from datetime import datetime, timedelta
 from itertools import accumulate, dropwhile
 
 from agenttel_server.models.slo import CorrectionWindow, SloDefinition
-from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSeries
+from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSeries, SliSet
 from agenttel_server.platform.slo.definition import availability_on, needs_latency, sli_counts
 from agenttel_server.platform.slo.windows import (
     Counts,
@@ -428,6 +428,14 @@ class SloReading:
     # out of it (#353): an operation that served in the lookback (a deciding span) but not in this
     # window, whose calls out or inner work go on here. One whose requests a correction covers served.
     stopped_serving: bool = False
+    # The same of the last hour: it served nothing in it while spans its rule leaves out went on. Its
+    # burn rate is None, and what says so says it served none.
+    served_none_last_hour: bool = False
+    # Which set its SLI counts (#353): what the key serves, as it had a deciding span in the lookback,
+    # or every span. The same lookup that decides what the read counts says so, with how many days
+    # back it looked (``SliBucket.sli_set``, ``entry_lookback_days``).
+    sli_set: SliSet = SliSet.ALL
+    entry_lookback_days: int | None = None
 
 
 CURRENT = timedelta(hours=1)
@@ -575,9 +583,18 @@ async def read_slos(
             covered_from=_covered_from(whole, first_requests.get(key), window_start),
             window_starts={w: b.start for w in alert_windows if (b := buckets[w].get(key))},
             first_request=first_requests.get(key),
-            stopped_serving=whole is not None and whole.total == 0 and whole.uncounted > 0,
+            stopped_serving=_served_none(whole),
+            served_none_last_hour=_served_none(buckets[CURRENT].get(key)),
+            sli_set=whole.sli_set if whole is not None else SliSet.ALL,
+            entry_lookback_days=whole.entry_lookback_days if whole is not None else None,
         )
     return readings
+
+
+def _served_none(bucket: SliBucket | None) -> bool:
+    """A window that counted nothing, before correction windows are removed, while its rule left spans of
+    the key out of it: what the key serves stopped, and its calls out or inner work went on."""
+    return bucket is not None and bucket.total == 0 and bucket.uncounted > 0
 
 
 def _covered_from(whole: SliBucket | None, first_request: datetime | None, window_start: datetime) -> datetime | None:

@@ -1105,6 +1105,11 @@ export interface SloBudgetInfo {
     stale_since?: string | null
     /** When these figures were measured. */
     computed_at?: string | null
+    /** Which spans its SLI counted: what the operation serves, as it had a SERVER, CONSUMER or unknown-kind span in the last entry_lookback_days days, or every span. Null before the rule: every span. */
+    sli_set?: 'served' | 'all' | null
+    entry_lookback_days?: number | null
+    /** No burn rate because its last hour served none while its other spans went on. */
+    served_none_last_hour?: boolean
   } | null
 }
 

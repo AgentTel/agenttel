@@ -81,9 +81,11 @@ from agenttel_server.platform.telemetry_store.edges import (
     edge_window,
 )
 from agenttel_server.platform.telemetry_store.series import (
+    ALL_SPANS,
     HOUR,
     MINUTE,
     MINUTE_HORIZON,
+    EntryRule,
     SeriesPlan,
     SliCell,
     WindowPlan,
@@ -94,7 +96,6 @@ from agenttel_server.platform.telemetry_store.series import (
     first_by_key,
     floor_to,
     join_inside,
-    keys_with_entries,
     last_by_key,
     plan_inside,
     plan_series,
@@ -501,14 +502,16 @@ class ClickHouseTelemetryStore(TelemetryStore):
             tenant_id, keys, plan, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99, all_spans=all_spans,
         )
 
-    async def _entry_keys(self, tenant_id: str, keys: Sequence[OperationKey]) -> set[OperationKey]:
+    async def _entry_rule(self, tenant_id: str, keys: Sequence[OperationKey]) -> EntryRule:
         """The keys that count only their entry spans (series.py)."""
+        now = datetime.now(timezone.utc)
+        cutoff = entry_cutoff(now, self._sli_horizon(HOUR))
         rows = await self._query(queries.SLI_ENTRY_OPS, {
             "tenant_id": tenant_id,
             **_key_params(keys),
-            "since": _ts(entry_cutoff(datetime.now(timezone.utc), self._sli_horizon(HOUR))),
+            "since": _ts(cutoff),
         })
-        return keys_with_entries(keys, ((service, operation) for service, operation in rows))
+        return EntryRule.decided(keys, ((service, operation) for service, operation in rows), now, cutoff)
 
     async def _series(
         self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, *,
@@ -530,7 +533,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         }
         return assemble_series(
             plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
-            entry_keys=() if all_spans else await self._entry_keys(tenant_id, keys),
+            rule=ALL_SPANS if all_spans else await self._entry_rule(tenant_id, keys),
         )
 
     async def sli_window(
@@ -562,7 +565,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         }
         return assemble_window(
             plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
-            entry_keys=() if all_spans else await self._entry_keys(tenant_id, keys),
+            rule=ALL_SPANS if all_spans else await self._entry_rule(tenant_id, keys),
         )
 
     def _window_plan(self, start: datetime, end: datetime) -> WindowPlan:
@@ -604,7 +607,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
             "tenant_id": tenant_id, **_key_params(keys), "start": _ts(held), "end": _ts(plan.end),
         })
         lasts, others = _times(rows, lambda when: floor_to(when, plan.step))
-        return last_by_key(keys, lasts, others, await self._entry_keys(tenant_id, keys))
+        return last_by_key(keys, lasts, others, (await self._entry_rule(tenant_id, keys)).keys)
 
     async def sli_first_request(
         self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
@@ -635,7 +638,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
                         part[pair] = exact[pair]
                     else:
                         del part[pair]
-        return first_by_key(keys, firsts, others, await self._entry_keys(tenant_id, keys))
+        return first_by_key(keys, firsts, others, (await self._entry_rule(tenant_id, keys)).keys)
 
     async def history_start(self, tenant_id: str) -> datetime | None:
         rows = await self._query(queries.HISTORY_START, {

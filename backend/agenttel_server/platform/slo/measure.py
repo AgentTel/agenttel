@@ -90,8 +90,13 @@ def window_budget(slo: SloDefinition, reading: SloReading) -> SloBudget:
     objective = slo.objective
     window = reading.slo_window
     remaining = budget_remaining(window, objective)
+    # What its SLI counted, which a freeze resting on this budget records (#353).
+    counted = {
+        "sli_set": reading.sli_set, "entry_lookback_days": reading.entry_lookback_days,
+        "served_none_last_hour": reading.served_none_last_hour,
+    }
     if remaining is None:
-        return SloBudget(slo_id=slo.id, budget_remaining=1.0, burn_rate=None, has_data=False)
+        return SloBudget(slo_id=slo.id, budget_remaining=1.0, burn_rate=None, has_data=False, **counted)
     current = burn_rate(reading.current, objective)
     minutes = budget_minutes_remaining(remaining, objective, slo.window_days) or 0.0
     bad = bad_ratio(window)
@@ -107,6 +112,7 @@ def window_budget(slo: SloDefinition, reading: SloReading) -> SloBudget:
         allowed_bad=round(allowed_bad(window.total, objective), 3),
         p99_ms=round(reading.current_p99, 2) if reading.current_p99 is not None else None,
         low_traffic=0.0 < window.bad < MIN_LONG_BAD and remaining < THIN_BUDGET,
+        **counted,
     )
 
 
