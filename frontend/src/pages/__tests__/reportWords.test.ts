@@ -232,7 +232,7 @@ describe('what the agents did', () => {
     ]);
   });
 
-  it('counts corrections a person added and removed (mock 3d)', () => {
+  it('counts corrections a person added and removed', () => {
     const person = { actor_kind: 'person', actor: 'rohit', actor_label: 'rohit', subjects: [{ service: 'checkout', operation: 'POST /checkout' }], subjects_total: 1 } as const;
     const a = audit([
       group({ ...person, action_label: 'Added a correction window', action_types: ['correction_window_created'], count: 2 }),

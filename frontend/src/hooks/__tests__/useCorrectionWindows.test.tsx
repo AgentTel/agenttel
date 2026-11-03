@@ -39,7 +39,7 @@ function setup<T>(hook: () => T) {
   return { result, invalidated }
 }
 
-describe('correction windows (mock 3d)', () => {
+describe('correction windows', () => {
   beforeEach(() => vi.clearAllMocks())
 
   it('adds one, says so, and refreshes the budget and everything that shows it', async () => {

@@ -722,7 +722,7 @@ function BurnSection({ slo, budget, now }: { slo: SloInfo; budget: Budget | null
 /**
  * Corrections come out of the budget and burn rates, and stay in the status bar and charts,
  * which show what the service did. They can disagree over the same outage, so say why. Each
- * can be removed from here (mock 3d), after one question.
+ * can be removed from here, after one question.
  */
 function CorrectionsNote({ slo, range, fallbackFocus }: { slo: SloInfo; range: TimeRangeValue; fallbackFocus: RefObject<HTMLElement> }) {
   const { data } = useSloCorrectionWindows(slo.id)
