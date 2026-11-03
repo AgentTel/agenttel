@@ -154,7 +154,7 @@ def _edge_values(dep: Dependency, now: datetime) -> dict:
             "has_regression": error_rate > 0.05,
             **source,
         }
-    # Declared by the SDK only: no request rate; p50 is still estimated (UX pass, audit D15).
+    # Declared by the SDK only: no request rate; p50 is still estimated.
     return {
         "requests_per_second": 0.0,
         "error_rate": round(dep.error_rate, 4),

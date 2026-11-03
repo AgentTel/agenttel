@@ -1,4 +1,4 @@
-"""Span ingestion: OTLP spans in, telemetry store out (spec §6.3).
+"""Span ingestion: OTLP spans in, telemetry store out.
 
     flat spans (from /v1/traces, /api/ingest/spans, the demo seed)
       │ span_records.build_span_records(): time, clamps, error, weight, names, typed attributes

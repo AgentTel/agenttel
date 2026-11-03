@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import type { ServiceInfo, TopologyData } from '@/api/client'
 
-// Services (mock 5): one page with a List and a Map view, one status from SLOs, shared
+// Services: one page with a List and a Map view, one status from SLOs, shared
 // filters and time range, all in the URL.
 
 const svc = (over: Partial<ServiceInfo>): ServiceInfo => ({

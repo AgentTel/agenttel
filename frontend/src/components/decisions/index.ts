@@ -1,5 +1,5 @@
 /**
- * The one decision queue (Q4): what the agents need from a person. The Decisions
+ * The one decision queue: what the agents need from a person. The Decisions
  * page shows it in full; Home's Decide tab, an agent's Decisions tab and a service
  * page show it filtered, with the same cards and verbs.
  */

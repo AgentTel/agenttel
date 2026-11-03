@@ -28,7 +28,7 @@ export interface PillProps {
   children: ReactNode
 }
 
-/** A small rounded label. Green, amber and red tones mean SLO state only (DS1). */
+/** A small rounded label. Green, amber and red tones mean SLO state only. */
 export function Pill({ tone, dot = 'solid', className, children }: PillProps) {
   return (
     <span

@@ -1,4 +1,4 @@
-"""One summary per service, the same on every page (UX audit, 27 Oct).
+"""One summary per service, the same on every page.
 
 The Services list, a service's page, Topology and the Report all read a service
 through here, so they agree on its status and its numbers. Before, each computed

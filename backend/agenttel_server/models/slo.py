@@ -401,7 +401,7 @@ class SloProposal(BaseModel):
 AGENT_DECIDER = "agent"
 
 
-# ── T1: Composite SLO Models ──
+# ── Composite SLO Models ──
 
 
 class CompositeChildSli(BaseModel):
@@ -436,7 +436,7 @@ class CompositeBudget(BaseModel):
     computed_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
 
-# ── T2: Correction Window Models ──
+# ── Correction Window Models ──
 
 
 class CorrectionWindow(BaseModel):
@@ -456,7 +456,7 @@ class CorrectionWindowCreate(BaseModel):
     reason: str = Field(..., min_length=3, max_length=500)
 
 
-# ── T3: Status History & Insights Models ──
+# ── Status History & Insights Models ──
 
 
 class SloSeriesBucket(BaseModel):
@@ -596,7 +596,7 @@ class SloInsightsResponse(BaseModel):
     baseline_shifts: list[BaselineShiftInsight]
 
 
-# ── T4: Target Update & Analyze Request Models ──
+# ── Target Update & Analyze Request Models ──
 
 
 class SloTargetUpdate(BaseModel):

@@ -22,7 +22,7 @@ export function useRangeTimeseries(
   })
 }
 
-/** The chart step for a range, as the SLO page draws it (spec §3.2): about 60 to 360 buckets. */
+/** The chart step for a range, as the SLO page draws it: about 60 to 360 buckets. */
 export function chartResolution(rangeMs: number): { resolution: string; bucketMs: number } {
   const MIN = 60_000
   const HOUR = 60 * MIN

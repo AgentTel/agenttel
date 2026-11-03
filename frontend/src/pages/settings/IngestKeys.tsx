@@ -38,7 +38,7 @@ function KeyState({ ingestKey }: { ingestKey: IngestionKey }) {
 }
 
 /**
- * The ingest keys (mock 7): Active, Rotating (the old key in its 24 h grace) and
+ * The ingest keys: Active, Rotating (the old key in its 24 h grace) and
  * Revoked, newest first. Rotate shows the new key once, in step 1; revoke asks first.
  * Values are never listed. Viewers and the live demo see the names, and the
  * buttons explain instead of acting.

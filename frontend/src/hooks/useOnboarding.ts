@@ -20,7 +20,7 @@ export function useTelemetryVerification(enabled: boolean, intervalMs = 5000) {
 
 /**
  * The "first-app" ingest key, made the first time an admin opens Home or Connect
- * your app before any data has arrived (M1, M7). The POST is idempotent: once the
+ * your app before any data has arrived. The POST is idempotent: once the
  * key exists it returns it, with `raw_key` until its first span or 24 hours.
  * Fetched once per visit; enable it only for an admin, never in the live demo.
  */

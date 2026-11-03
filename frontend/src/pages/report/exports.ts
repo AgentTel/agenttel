@@ -1,5 +1,5 @@
 /**
- * The Report's exports (mock 8, E8): a link that opens exactly this range, Markdown
+ * The Report's exports: a link that opens exactly this range, Markdown
  * for a doc or chat, and a CSV of SLO results. Names come from telemetry, so every
  * cell is escaped: Markdown can't be broken out of, and a spreadsheet won't run a
  * cell as a formula.

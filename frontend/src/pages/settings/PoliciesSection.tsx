@@ -11,7 +11,7 @@ interface Policy {
   what: string
 }
 
-/** What each policy means, in the words the section uses (mock 6, M6b 4). Ask me first is the default. */
+/** What each policy means, in the words the section uses. Ask me first is the default. */
 const POLICIES: Policy[] = [
   { value: 'require-approval', label: 'Ask me first', what: 'It proposes; you accept or decline in Decisions.' },
   { value: 'auto-approve', label: 'Act on its own', what: 'It acts, then records what it did in the audit log.' },
@@ -34,7 +34,7 @@ const RUN_STATE: Record<AgentStatus, string> = {
 const SELECT = 'h-control w-full rounded-lg border border-line-strong bg-surface px-2.5 text-[13px] text-text disabled:bg-surface-2 disabled:text-text-2'
 
 /**
- * Settings → Agent policies (mock 6): what each agent may do without asking.
+ * Settings → Agent policies: what each agent may do without asking.
  * A change saves at once, with Undo; a failed save puts the old value back.
  */
 export function PoliciesSection() {

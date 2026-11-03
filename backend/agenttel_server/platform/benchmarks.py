@@ -148,7 +148,7 @@ BURN_RATE_ALERT_WINDOWS: list[dict] = [
         "description": "Exhausts 30-day budget in ~5 days",
     },
     {
-        # The Workbook's third pair (UX pass D3, 27 Oct): a slow burn worth a ticket.
+        # The Workbook's third pair: a slow burn worth a ticket.
         "severity": "medium",
         "action": "ticket",
         "long_window_hours": 24,

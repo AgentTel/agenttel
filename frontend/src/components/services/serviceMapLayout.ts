@@ -1,7 +1,7 @@
 /**
  * Where each node of the service map sits: a layered layout, callers before the
- * services they call, so a request reads left to right (top to bottom on a phone,
- * decision M5-5). Pure, so the rules are unit-tested.
+ * services they call, so a request reads left to right (top to bottom on a phone).
+ * Pure, so the rules are unit-tested.
  *
  *   cycles ──▶ broken by depth-first search (a back edge doesn't push a layer)
  *   layers ──▶ longest path from a node nothing calls; databases, queues and

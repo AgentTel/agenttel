@@ -1,4 +1,47 @@
+"""OTLP metrics ingestion endpoint.
+
+Receives ``ExportMetricsServiceRequest`` payloads, extracts numeric data
+points from gauge, sum, and histogram metrics, and writes them through the
+telemetry store. The worker's derive pass puts each metric's latest value in
+the ``metrics`` snapshot; ingest writes no control-plane state.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import logging
+from collections.abc import Sequence
+from datetime import datetime, timedelta, timezone
+
+from fastapi import APIRouter, Depends
+
+from agenttel_server.api.otlp_codec import PROTOBUF_BODY_DOC, OtlpRoute
+from agenttel_server.config import settings
+from agenttel_server.middleware.ingest_auth import IngestionContext, verify_ingest_api_key
+from agenttel_server.models.otlp import (
+    ExportMetricsServiceRequest,
+    OtlpKeyValue,
+    OtlpResource,
     OtlpResourceMetrics,
+)
+from agenttel_server.models.telemetry_store import MetricPoint
+from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.ingest_stats import ingest_stats
+from agenttel_server.platform.metrics import normalize_metric_name
+from agenttel_server.platform.telemetry.span_records import FUTURE_TOLERANCE
+from agenttel_server.platform.telemetry_store import telemetry_store
+
+logger = logging.getLogger(__name__)
+
+# OtlpRoute lets the OTLP route below take protobuf and gzip bodies as well as JSON.
+router = APIRouter(route_class=OtlpRoute)
+
+# Attribute keys we extract from data points to derive operation/status grouping
+_ROUTE_KEYS = ("http.route", "url.path", "http.target")
+_STATUS_KEY = "http.response.status_code"
+_METHOD_KEY = "http.request.method"
+
+
 def _count_data_points(rm: OtlpResourceMetrics) -> int:
     """Count gauge/sum/histogram data points across a ResourceMetrics block."""
     total = 0
@@ -13,11 +56,231 @@ def _count_data_points(rm: OtlpResourceMetrics) -> int:
     return total
 
 
+def _extract_service_name(resource: OtlpResource) -> str:
+    """Pull ``service.name`` from OTLP resource attributes."""
+    for kv in resource.attributes:
+        if kv.key == "service.name":
+            v = kv.value
+            return v.string_value or str(v.int_value or "")
+    return ""
+
+
+def _extract_dp_attributes(attrs: list[OtlpKeyValue]) -> dict[str, str]:
+    """Extract key attributes from OTLP data point for operation/status grouping."""
+    result: dict[str, str] = {}
+    for kv in attrs:
+        if kv.key in _ROUTE_KEYS or kv.key in (_STATUS_KEY, _METHOD_KEY):
+            v = kv.value
+            result[kv.key] = v.string_value or str(v.int_value or v.double_value or "")
+    return result
+
+
+def _operation_from_attrs(attrs: dict[str, str]) -> str:
+    """Derive operation_name from extracted attributes.
+
+    Prefers ``http.route``, falls back to ``url.path`` / ``http.target``.
+    Prepends HTTP method when available (e.g. ``GET /api/orders``).
+    """
+    route = ""
+    for key in _ROUTE_KEYS:
+        if key in attrs:
+            route = attrs[key]
+            break
+    if not route:
+        return ""
+    method = attrs.get(_METHOD_KEY, "")
+    return f"{method} {route}".strip()
+
+
+def _estimate_percentiles(
+    bucket_counts: list[int],
+    explicit_bounds: list[float],
+    total_count: int,
+) -> tuple[float | None, float | None]:
+    """Estimate p50 and p99 from histogram bucket counts via linear interpolation."""
+    if total_count == 0 or not bucket_counts:
+        return None, None
+
+    # Build bounds: [-inf, b0, b1, ..., bn, +inf]
+    # bucket_counts has len(explicit_bounds) + 1 entries
+    bounds = list(explicit_bounds)
+
+    p50: float | None = None
+    p99: float | None = None
+    cumulative = 0
+
+    for i, count in enumerate(bucket_counts):
+        prev_cum = cumulative
+        cumulative += count
+
+        for target_pct, label in [(0.50, "p50"), (0.99, "p99")]:
+            target = total_count * target_pct
+            if prev_cum < target <= cumulative and count > 0:
+                # Determine bucket boundaries
+                lower = bounds[i - 1] if i > 0 else 0.0
+                upper = bounds[i] if i < len(bounds) else (lower * 2 if lower > 0 else 100.0)
+                # Linear interpolation within bucket
+                fraction = (target - prev_cum) / count
+                value = lower + fraction * (upper - lower)
+                if label == "p50":
+                    p50 = value
+                else:
+                    p99 = value
+
+    return p50, p99
+
+
+@router.post("/v1/metrics", tags=["otlp"], openapi_extra=PROTOBUF_BODY_DOC)
+async def otlp_metrics(
+    request: ExportMetricsServiceRequest,
+    _key: IngestionContext = Depends(verify_ingest_api_key),
+) -> dict:
+    """OTLP HTTP metrics receiver.
+
+    Accepts typed ``ExportMetricsServiceRequest`` JSON, extracts gauge, sum,
+    and histogram data points, and writes them through the telemetry store.
+    Points older than the raw retention are reported as OTLP partial success.
+    """
     dropped = 0
+    rows: list[tuple[str, str, str, float, str]] = []
+
+    for rm in request.resource_metrics:
+        service_name = _extract_service_name(rm.resource)
+        if not service_name:
             dropped += _count_data_points(rm)
+            continue
+        for sm in rm.scope_metrics:
+            for metric in sm.metrics:
+                data_points = []
+                if metric.gauge:
+                    data_points = metric.gauge.data_points
+                elif metric.sum:
+                    data_points = metric.sum.data_points
+
+                # Check if unit is seconds and target metric normalizes to _ms
+                is_seconds = metric.unit == "s"
+
+                for dp in data_points:
+                    value = dp.as_double if dp.as_double is not None else float(dp.as_int or 0)
+                    ts = (
+                        datetime.fromtimestamp(
+                            dp.time_unix_nano / 1e9, tz=timezone.utc,
+                        ).isoformat()
+                        if dp.time_unix_nano
+                        else datetime.now(timezone.utc).isoformat()
+                    )
+                    dp_attrs = _extract_dp_attributes(dp.attributes)
+                    op_name = _operation_from_attrs(dp_attrs)
+                    normalized_name = normalize_metric_name(metric.name)
+                    if is_seconds and normalized_name.endswith("_ms"):
+                        value *= 1000.0
+                    rows.append((service_name, op_name, normalized_name, value, ts))
+
+                # Histogram support
+                if metric.histogram:
+                    is_seconds = metric.unit == "s"
+                    # Accumulate per-route counts for error_rate derivation
+                    # key: (op_name, ts) → {total: int, errors: int}
+                    route_counts: dict[tuple[str, str], dict[str, int]] = {}
+
+                    for hp in metric.histogram.data_points:
+                        ts = (
+                            datetime.fromtimestamp(
+                                hp.time_unix_nano / 1e9, tz=timezone.utc,
+                            ).isoformat()
+                            if hp.time_unix_nano
+                            else datetime.now(timezone.utc).isoformat()
+                        )
+                        hp_attrs = _extract_dp_attributes(hp.attributes)
+                        op_name = _operation_from_attrs(hp_attrs)
+
+                        # Store count and mean
+                        if hp.count and hp.count > 0:
+                            count_name = normalize_metric_name(f"{metric.name}.count")
+                            rows.append((service_name, op_name, count_name, float(hp.count), ts))
+                            if hp.sum is not None:
+                                mean = hp.sum / hp.count
+                                mean_name = normalize_metric_name(f"{metric.name}.mean")
+                                if is_seconds and mean_name.endswith("_ms"):
+                                    mean *= 1000.0
+                                rows.append((service_name, op_name, mean_name, mean, ts))
+
+                        # Estimate percentiles from bucket distribution
+                        p50, p99 = _estimate_percentiles(
+                            hp.bucket_counts, hp.explicit_bounds, hp.count,
+                        )
+                        if p50 is not None:
+                            p50_val = p50 * 1000.0 if is_seconds else p50
+                            p50_name = normalize_metric_name(f"{metric.name}.p50")
+                            rows.append((service_name, op_name, p50_name, p50_val, ts))
+                        if p99 is not None:
+                            p99_val = p99 * 1000.0 if is_seconds else p99
+                            p99_name = normalize_metric_name(f"{metric.name}.p99")
+                            rows.append((service_name, op_name, p99_name, p99_val, ts))
+
+                        # Accumulate counts for error_rate derivation
+                        status_code = hp_attrs.get(_STATUS_KEY, "")
+                        rk = (op_name, ts)
+                        if rk not in route_counts:
+                            route_counts[rk] = {"total": 0, "errors": 0}
+                        route_counts[rk]["total"] += hp.count
+                        if status_code:
+                            try:
+                                if int(status_code) >= 400:
+                                    route_counts[rk]["errors"] += hp.count
+                            except (ValueError, TypeError):
+                                pass
+
+                    # Emit error_rate metric per route
+                    for (op, ts_val), counts in route_counts.items():
+                        if counts["total"] > 0:
+                            error_rate = counts["errors"] / counts["total"]
+                            rows.append((service_name, op, "error_rate", error_rate, ts_val))
+
+    points, rejected = _metric_points(rows, datetime.now(timezone.utc))
+    if points:
+        tenant_id = get_tenant_id()
+        await telemetry_store.write_metric_points(tenant_id, points, dedup_token=_dedup_token(tenant_id, points))
+    processed = len(points)
+
     await ingest_stats.record_metrics(count=processed, tenant_id=_key.tenant_id)
     if dropped > 0:
         logger.warning(
             "OTLP /v1/metrics: dropped %d data points (no service.name; infra metrics not supported)",
             dropped,
         )
+    logger.info("OTLP /v1/metrics: processed %d data points", processed)
+    body: dict = {"data": {"processed": processed, "dropped": dropped, "rejected": rejected}, "error": None}
+    if rejected:
+        body["partialSuccess"] = {
+            "rejectedDataPoints": rejected,
+            "errorMessage": "data points older than the raw retention were dropped",
+        }
+    return body
+
+
+def _dedup_token(tenant_id: str, points: Sequence[MetricPoint]) -> str:
+    """The same for a batch resent as is (points carry no ids of their own)."""
+    digest = hashlib.sha256(tenant_id.encode())
+    for point in points:
+        digest.update(b"\0" + point.model_dump_json().encode())
+    return digest.hexdigest()
+
+
+def _metric_points(
+    rows: list[tuple[str, str, str, float, str]], now: datetime,
+) -> tuple[list[MetricPoint], int]:
+    """Rows as metric points, and how many were older than the raw retention."""
+    oldest = now - timedelta(days=settings.retention_raw_days)
+    points: list[MetricPoint] = []
+    rejected = 0
+    for service_name, operation_name, metric_name, value, ts in rows:
+        when = datetime.fromisoformat(ts)
+        if when < oldest:
+            rejected += 1
+            continue
+        points.append(MetricPoint(
+            service_name=service_name, operation_name=operation_name, metric_name=metric_name,
+            timestamp=now if when > now + FUTURE_TOLERANCE else when, value=value,
+        ))
+    return points, rejected

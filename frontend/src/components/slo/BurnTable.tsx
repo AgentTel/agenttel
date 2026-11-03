@@ -59,7 +59,7 @@ const columns = (slo: Pick<SloInfo, 'slo_type' | 'bad_noun'>) => [
   }),
 ]
 
-/** The rows the agent alerts on (mock 3). Keyed by the long window: two rows share a severity. */
+/** The rows the agent alerts on. Keyed by the long window: two rows share a severity. */
 export function BurnTable({ rows, slo }: { rows: BurnWindow[]; slo: Pick<SloInfo, 'slo_type' | 'bad_noun'> }) {
   const cols = useMemo(() => columns(slo), [slo])
   return <DataTable data={rows} columns={cols} getRowId={r => String(r.long_window_hours)} label="Burn-rate alerts" />

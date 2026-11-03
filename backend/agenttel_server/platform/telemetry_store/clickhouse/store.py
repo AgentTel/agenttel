@@ -1,0 +1,803 @@
+"""The ClickHouse telemetry store.
+
+    write_* ──▶ agenttel_ingest: async insert, wait for the part, dedup token per batch
+                  └─▶ views fill sli_minute, sli_hour, op_latest, metric_points_hour
+    reads ────▶ agenttel_reader (readonly, limits it can't raise): rollups for SLIs,
+                raw tables for traces, logs and points; percentiles from the shared histogram
+    ops ──────▶ admin (worker only): migrations, TTL changes, tenant deletes
+
+Startup (decision 2A): ClickHouse unreachable → start anyway, every call raises
+TelemetryStoreUnavailableError, and a background task reconnects (and migrates)
+with backoff. A migration failing on a reachable ClickHouse raises MigrationError,
+which stops startup.
+
+Expiry: TTLs drop old parts lazily, so reads also filter by the retention
+horizon; data past retention is never returned, whichever store answers.
+
+Coverage: an install that switches to ClickHouse starts with no history,
+so an ``sli_window`` never starts before the store's first migration ran: a 30-day
+budget a day after the switch reports one day, not thirty.
+
+Resolution: minute rollups (and raw metric points) answer only as far back as they
+are kept; past min(7 days, that retention) reads use the hourly rollups.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import Sequence
+from datetime import datetime, timedelta, timezone
+from typing import Any
+from urllib.parse import urlsplit
+
+from agenttel_server.models.telemetry_store import (
+    LogQuery,
+    LogRecord,
+    MetricBucket,
+    MetricPoint,
+    OperationActivity,
+    OperationKey,
+    RetentionSettings,
+    ServiceEdge,
+    SliBucket,
+    SliSeries,
+    SpanQuery,
+    SpanRecord,
+    StoreHealth,
+    TraceQuery,
+    TraceSummary,
+)
+from agenttel_server.platform.telemetry_store.attributes import join_typed, read_back, split_typed
+from agenttel_server.platform.telemetry_store.base import (
+    DERIVE_PREFIXES,
+    MAX_LOGS,
+    MAX_SPANS,
+    MAX_TRACES,
+    TelemetryQueryLimitError,
+    TelemetryRequestError,
+    TelemetryStore,
+    TelemetryStoreUnavailableError,
+    check_keys,
+    check_limit,
+    lookup_window,
+)
+from agenttel_server.platform.telemetry_store.clickhouse import queries
+from agenttel_server.platform.telemetry_store.clickhouse.migrate import (
+    INGEST_USER,
+    READER_USER,
+    MigrationError,
+    identifier,
+    run_migrations,
+)
+from agenttel_server.platform.telemetry_store.edges import (
+    CHILD_SLACK,
+    MAX_EDGES,
+    EdgeCell,
+    EdgeCells,
+    assemble_edges,
+    edge_window,
+)
+from agenttel_server.platform.telemetry_store.series import (
+    HOUR,
+    MINUTE,
+    MINUTE_HORIZON,
+    SeriesPlan,
+    SliCell,
+    WindowPlan,
+    assemble_series,
+    assemble_window,
+    ceil_to,
+    first_by_key,
+    floor_to,
+    join_inside,
+    last_by_key,
+    plan_inside,
+    plan_series,
+    plan_window,
+    resolution_for,
+    split_keys,
+    to_utc,
+)
+from agenttel_server.platform.telemetry_store.traces import summarize_trace
+
+logger = logging.getLogger(__name__)
+
+INGEST_PASSWORD_SECRET = "clickhouse_ingest_password"
+READER_PASSWORD_SECRET = "clickhouse_reader_password"
+RECONNECT_BACKOFF_SEC = (1, 2, 5, 10, 30)
+# How long a read waits on the server: just over the 30 s its reader profile can run a query for
+# (migrate.py), so a store that has hung reads as unavailable, not as a read taking 300 s. Only the
+# reader's: a large insert or a migration can rightly take longer than any read.
+READER_SEND_RECEIVE_TIMEOUT_SEC = 35
+
+# A key's first request closer than this to the end of the read is read to the minute.
+_EXACT_FIRST_REQUEST = timedelta(hours=73)
+# Server errors that mean "this query cost too much": 422, the caller narrows it.
+_LIMIT_CODES = {
+    158,  # TOO_MANY_ROWS
+    159,  # TIMEOUT_EXCEEDED
+    160,  # TOO_SLOW
+    241,  # MEMORY_LIMIT_EXCEEDED
+    307,  # TOO_MANY_BYTES
+    396,  # TOO_MANY_ROWS_OR_BYTES
+}
+# Server errors that mean "ClickHouse can't answer right now": 503, retry.
+_UNAVAILABLE_CODES = {
+    3,  # UNEXPECTED_END_OF_FILE
+    32,  # ATTEMPT_TO_READ_AFTER_EOF
+    60,  # UNKNOWN_TABLE (not migrated yet)
+    81,  # UNKNOWN_DATABASE (not migrated yet)
+    202,  # TOO_MANY_SIMULTANEOUS_QUERIES
+    209,  # SOCKET_TIMEOUT
+    210,  # NETWORK_ERROR
+    252,  # TOO_MANY_PARTS
+    394,  # QUERY_WAS_CANCELLED
+    497,  # ACCESS_DENIED (users not created yet)
+    516,  # AUTHENTICATION_FAILED (users not created yet)
+}
+# TTLs by table: (expression template, which retention setting).
+_TTLS = {
+    "spans": ("toDateTime(timestamp) + INTERVAL {days} DAY", "raw_days"),
+    "metric_points": ("toDateTime(timestamp) + INTERVAL {days} DAY", "raw_days"),
+    "op_latest": ("toDateTime(last_seen) + INTERVAL {days} DAY", "raw_days"),
+    "logs": ("toDateTime(timestamp) + INTERVAL {days} DAY", "log_days"),
+    "sli_minute": ("bucket + INTERVAL {days} DAY", "minute_rollup_days"),
+    "sli_hour": ("bucket + INTERVAL {days} DAY", "hourly_rollup_days"),
+    "metric_points_hour": ("bucket + INTERVAL {days} DAY", "hourly_rollup_days"),
+}
+
+
+def _ts(value: datetime) -> str:
+    """A time as a DateTime64(6, 'UTC') parameter."""
+    return to_utc(value).strftime("%Y-%m-%d %H:%M:%S.%f")
+
+
+def _map_error(exc: Exception, *, writing: bool = False) -> Exception:
+    """The store error a client error means, or the error itself when it's a bug.
+
+    Any server error on a read means the store can't answer: an unknown code (out of memory,
+    out of disk, a replica gone) must not read as "no data". On a write an unknown code stays
+    as it is: it can be about that batch, and retrying won't help it.
+    """
+    from clickhouse_connect.driver.exceptions import DatabaseError, OperationalError
+
+    code = getattr(exc, "code", None)
+    if code in _LIMIT_CODES:
+        return TelemetryQueryLimitError(f"ClickHouse refused the query's cost (code {code})")
+    if (
+        isinstance(exc, (OperationalError, OSError, asyncio.TimeoutError))
+        or code in _UNAVAILABLE_CODES
+        or (isinstance(exc, DatabaseError) and (code is None or not writing))
+    ):
+        if code is not None and code not in _UNAVAILABLE_CODES:
+            logger.warning("ClickHouse answered an unmapped error, code %s: %s", code, exc)
+        return TelemetryStoreUnavailableError(f"ClickHouse unavailable: {type(exc).__name__} (code {code})")
+    return exc
+
+
+def _span_from_row(row: Sequence[Any]) -> SpanRecord:
+    (end, start, trace_id, span_id, parent, service, operation, kind, status_code, is_error,
+     status_message, duration_ms, weight, strings, numbers, bools, resource, events) = row
+    return SpanRecord(
+        trace_id=trace_id, span_id=span_id, parent_span_id=parent, service_name=service,
+        operation_name=operation, span_kind=kind, start_time=to_utc(start), end_time=to_utc(end),
+        duration_ms=duration_ms, status_code=status_code, status_message=status_message,
+        is_error=bool(is_error), sample_weight=weight,
+        attributes=join_typed(strings, numbers, bools), resource_attributes=dict(resource),
+        events=json.loads(events) if events else [],
+    )
+
+
+def _log_from_row(row: Sequence[Any]) -> LogRecord:
+    (when, service, severity_text, severity_number, trace_id, span_id, event_type, body,
+     strings, numbers, bools, resource) = row
+    return LogRecord(
+        timestamp=to_utc(when), service_name=service, severity_text=severity_text,
+        severity_number=severity_number, trace_id=trace_id, span_id=span_id, event_type=event_type,
+        body=body, attributes=join_typed(strings, numbers, bools), resource_attributes=dict(resource),
+    )
+
+
+def _key_params(keys: Sequence[OperationKey]) -> dict[str, list[str]]:
+    services, whole_services, operations = split_keys(keys)
+    return {"services": services, "whole_services": whole_services, "operations": operations}
+
+
+def _cell(total: float, errors: float, latency: dict) -> SliCell:
+    return SliCell(total=float(total), errors=float(errors), latency={int(k): float(v) for k, v in latency.items()})
+
+
+class ClickHouseTelemetryStore(TelemetryStore):
+    """Telemetry in ClickHouse; Postgres (``storage_backend``) only for secrets and the migration lock."""
+
+    name = "clickhouse"
+
+    def __init__(
+        self,
+        storage_backend: Any,
+        *,
+        url: str,
+        database: str,
+        admin_user: str,
+        admin_password: str,
+        migrate: bool,
+        retention: RetentionSettings,
+        async_insert_busy_timeout_ms: int = 200,
+        connector_limit: int | None = None,
+    ) -> None:
+        parts = urlsplit(url)
+        self._host = parts.hostname or "localhost"
+        self._port = parts.port or (8443 if parts.scheme == "https" else 8123)
+        self._secure = parts.scheme == "https"
+        self._database = identifier(database)
+        self._admin_user = identifier(admin_user)
+        self._admin_password = admin_password
+        self._storage = storage_backend
+        self._migrate = migrate
+        self._retention = retention
+        self._connector_limit = connector_limit
+        self._insert_settings = {
+            "async_insert": 1,
+            "wait_for_async_insert": 1,
+            "async_insert_busy_timeout_ms": async_insert_busy_timeout_ms,
+            "async_insert_busy_timeout_max_ms": async_insert_busy_timeout_ms,
+            "async_insert_use_adaptive_busy_timeout": 0,
+        }
+        self._writer: Any = None
+        self._reader: Any = None
+        self._admin: Any = None
+        self._reconnect_task: asyncio.Task | None = None
+        self._applied_ttls: dict[str, int] | None = None
+        self._started_at: datetime | None = None  # when the first migration ran (read at connect)
+
+    # -- lifecycle -------------------------------------------------------------------
+
+    async def initialize(self) -> None:
+        try:
+            await self._connect()
+        except MigrationError:
+            raise
+        except Exception as exc:
+            logger.warning(
+                "ClickHouse at %s:%s unreachable (%s); starting without it and retrying in the background",
+                self._host, self._port, type(exc).__name__,
+            )
+            self._reconnect_task = asyncio.create_task(self._reconnect_loop())
+
+    async def _client(
+        self, username: str, password: str, database: str | None, *, connector_limit: int | None = None,
+        send_receive_timeout: int | None = None,
+    ) -> Any:
+        import clickhouse_connect
+
+        return await clickhouse_connect.get_async_client(
+            host=self._host, port=self._port, secure=self._secure, username=username,
+            password=password, database=database, connector_limit=connector_limit,
+            **({"send_receive_timeout": send_receive_timeout} if send_receive_timeout is not None else {}),
+        )
+
+    async def _connect(self) -> None:
+        from agenttel_server.platform.secrets_bootstrap import ensure_platform_secret
+
+        ingest_password = await ensure_platform_secret(self._storage.db, INGEST_PASSWORD_SECRET)
+        reader_password = await ensure_platform_secret(self._storage.db, READER_PASSWORD_SECRET)
+        if self._migrate:
+            bootstrap = await self._client(self._admin_user, self._admin_password, None)
+            try:
+                applied = await run_migrations(
+                    bootstrap, self._storage.pool, database=self._database, admin_user=self._admin_user,
+                    ingest_password=ingest_password, reader_password=reader_password,
+                )
+            finally:
+                await bootstrap.close()
+            if applied:
+                logger.info("ClickHouse migrations applied: %s", ", ".join(applied))
+        # Every client this attempt opens is closed if a later step fails: a reconnect
+        # loop retrying every few seconds would otherwise leak a set of sessions each time.
+        opened: list[Any] = []
+        try:
+            admin = None
+            if self._migrate:
+                admin = await self._client(self._admin_user, self._admin_password, self._database)
+                opened.append(admin)
+            # Only the writer is capped: the in-flight limit is about ingest, not reads.
+            writer = await self._client(
+                INGEST_USER, ingest_password, self._database, connector_limit=self._connector_limit,
+            )
+            opened.append(writer)
+            reader = await self._client(
+                READER_USER, reader_password, self._database, send_receive_timeout=READER_SEND_RECEIVE_TIMEOUT_SEC,
+            )
+            opened.append(reader)
+            started = (await reader.query("SELECT minOrNull(applied_at) FROM schema_migrations")).result_rows
+        except BaseException:
+            await self._close_clients(opened)
+            raise
+        self._started_at = to_utc(started[0][0]) if started and started[0][0] is not None else None
+        previous = (self._writer, self._reader, self._admin)
+        self._writer, self._reader, self._admin = writer, reader, admin
+        await self._close_clients(previous)
+        logger.info("ClickHouse telemetry store connected (%s:%s/%s)", self._host, self._port, self._database)
+
+    async def _reconnect_loop(self) -> None:
+        attempt = 0
+        while self._reader is None:
+            await asyncio.sleep(RECONNECT_BACKOFF_SEC[min(attempt, len(RECONNECT_BACKOFF_SEC) - 1)])
+            attempt += 1
+            try:
+                await self._connect()
+            except MigrationError:
+                logger.exception("ClickHouse migration failed; the store stays unavailable")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.debug("ClickHouse still unreachable (%s)", type(exc).__name__)
+
+    async def close(self) -> None:
+        if self._reconnect_task is not None and not self._reconnect_task.done():
+            self._reconnect_task.cancel()
+        clients = (self._writer, self._reader, self._admin)
+        self._writer = self._reader = self._admin = None
+        await self._close_clients(clients)
+
+    @staticmethod
+    async def _close_clients(clients: Sequence[Any]) -> None:
+        for client in clients:
+            if client is not None:
+                try:
+                    await client.close()
+                except Exception:
+                    logger.debug("closing a ClickHouse client failed", exc_info=True)
+
+    async def health(self) -> StoreHealth:
+        try:
+            await self._query("SELECT 1", {})
+            return StoreHealth(ok=True, backend=self.name)
+        except TelemetryStoreUnavailableError as exc:
+            return StoreHealth(ok=False, backend=self.name, detail=str(exc))
+
+    # -- plumbing ----------------------------------------------------------------------
+
+    def _require(self, client: Any, what: str) -> Any:
+        if client is None:
+            raise TelemetryStoreUnavailableError(f"ClickHouse {what} not connected")
+        return client
+
+    async def _query(self, sql: str, params: dict[str, Any]) -> list[tuple]:
+        reader = self._require(self._reader, "reader")
+        try:
+            return list((await reader.query(sql, parameters=params)).result_rows)
+        except Exception as exc:
+            raise _map_error(exc) from exc
+
+    async def _insert(
+        self, table: str, rows: list[list[Any]], columns: Sequence[str], token: str | None = None,
+    ) -> None:
+        if not rows:
+            return
+        writer = self._require(self._writer, "writer")
+        settings = dict(self._insert_settings)
+        if token is not None:
+            settings.update(insert_deduplication_token=token, async_insert_deduplicate=1)
+        try:
+            await writer.insert(table, rows, column_names=list(columns), settings=settings)
+        except Exception as exc:
+            raise _map_error(exc, writing=True) from exc
+
+    async def _admin_command(self, sql: str, params: dict[str, Any] | None = None) -> None:
+        admin = self._require(self._admin, "admin (worker role only)")
+        try:
+            await admin.command(sql, parameters=params or None)
+        except Exception as exc:
+            raise _map_error(exc, writing=True) from exc
+
+    @property
+    def started_at(self) -> datetime | None:
+        """When this store began holding telemetry: its first migration (None until connected)."""
+        return self._started_at
+
+    def _horizon(self, days: int) -> datetime:
+        return datetime.now(timezone.utc) - timedelta(days=days)
+
+    def _sli_minute_horizon(self) -> timedelta:
+        return min(MINUTE_HORIZON, timedelta(days=self._retention.minute_rollup_days))
+
+    def _sli_horizon(self, resolution: timedelta) -> datetime:
+        """The oldest time the rollup a resolution reads still keeps."""
+        return self._horizon(
+            self._retention.minute_rollup_days if resolution == MINUTE else self._retention.hourly_rollup_days,
+        )
+
+    # -- writes ------------------------------------------------------------------------
+
+    async def write_spans(
+        self, tenant_id: str, spans: Sequence[SpanRecord], *, dedup_token: str | None = None,
+    ) -> None:
+        rows = []
+        for span in spans:
+            strings, numbers, bools = split_typed(span.attributes)
+            rows.append([
+                tenant_id, to_utc(span.end_time), to_utc(span.start_time), span.trace_id, span.span_id,
+                span.parent_span_id, span.service_name, span.operation_name, span.span_kind,
+                span.status_code, int(span.is_error), span.status_message, float(span.duration_ms),
+                float(span.sample_weight), strings, numbers, bools,
+                {str(k): str(v) for k, v in span.resource_attributes.items()},
+                json.dumps(span.events, default=str),
+            ])
+        token = f"{tenant_id}/spans/{dedup_token}" if dedup_token else None
+        await self._insert("spans", rows, queries.SPAN_COLUMNS, token)
+
+    async def write_logs(
+        self, tenant_id: str, logs: Sequence[LogRecord], *, dedup_token: str | None = None,
+    ) -> None:
+        rows = []
+        for record in logs:
+            strings, numbers, bools = split_typed(record.attributes)
+            rows.append([
+                tenant_id, to_utc(record.timestamp), record.service_name, record.severity_text,
+                record.severity_number, record.trace_id, record.span_id, record.event_type, record.body,
+                strings, numbers, bools, {str(k): str(v) for k, v in record.resource_attributes.items()},
+            ])
+        token = f"{tenant_id}/logs/{dedup_token}" if dedup_token else None
+        await self._insert("logs", rows, queries.LOG_COLUMNS, token)
+
+    async def write_metric_points(
+        self, tenant_id: str, points: Sequence[MetricPoint], *, dedup_token: str | None = None,
+    ) -> None:
+        rows = [
+            [tenant_id, p.service_name, p.operation_name, p.metric_name, to_utc(p.timestamp), float(p.value)]
+            for p in points
+        ]
+        token = f"{tenant_id}/metric_points/{dedup_token}" if dedup_token else None
+        await self._insert("metric_points", rows, queries.METRIC_POINT_COLUMNS, token)
+
+    # -- SLIs ----------------------------------------------------------------------------
+
+    async def sli_series(
+        self,
+        tenant_id: str,
+        keys: Sequence[OperationKey],
+        start: datetime,
+        end: datetime,
+        step: timedelta,
+        *,
+        with_p50: bool = False,
+        with_latency: bool = False,
+        with_p99: bool = True,
+    ) -> dict[OperationKey, SliSeries]:
+        check_keys(keys)
+        plan = plan_series(start, end, step, minute_horizon=self._sli_minute_horizon())
+        if not keys:
+            return {}
+        return await self._series(tenant_id, keys, plan, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99)
+
+    async def _series(
+        self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, *,
+        with_p50: bool = False, with_latency: bool = False, with_p99: bool = True,
+    ) -> dict[OperationKey, SliSeries]:
+        # Buckets past retention read as empty, even while TTL hasn't dropped their parts yet.
+        held = min(max(plan.start, ceil_to(self._sli_horizon(plan.resolution), plan.resolution)), plan.end)
+        counts_only = not (with_p50 or with_latency or with_p99)
+        rows = await self._query((queries.SLI_SERIES_COUNTS if counts_only else queries.SLI_SERIES)[plan.resolution], {
+            "tenant_id": tenant_id,
+            **_key_params(keys),
+            "start": _ts(held),
+            "end": _ts(plan.end),
+            "step": int(plan.step.total_seconds()),
+        })
+        cells = {
+            (row[0], row[1], to_utc(row[2])): _cell(row[3], row[4], {} if counts_only else row[5])
+            for row in rows
+        }
+        return assemble_series(plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99)
+
+    async def sli_window(
+        self,
+        tenant_id: str,
+        keys: Sequence[OperationKey],
+        start: datetime,
+        end: datetime,
+        *,
+        with_p50: bool = False,
+        with_latency: bool = False,
+        with_p99: bool = True,
+    ) -> dict[OperationKey, SliBucket]:
+        check_keys(keys)
+        plan = self._window_plan(start, end)
+        if not keys:
+            return {}
+        counts_only = not (with_p50 or with_latency or with_p99)
+        rows = await self._query((queries.SLI_WINDOW_COUNTS if counts_only else queries.SLI_WINDOW)[plan.resolution], {
+            "tenant_id": tenant_id,
+            **_key_params(keys),
+            "start": _ts(plan.start),
+            "end": _ts(plan.end),
+        })
+        cells = {
+            (row[0], row[1]): _cell(row[2], row[3], {} if counts_only else row[4])
+            for row in rows
+        }
+        return assemble_window(plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99)
+
+    def _window_plan(self, start: datetime, end: datetime) -> WindowPlan:
+        now = datetime.now(timezone.utc)
+        minute_horizon = self._sli_minute_horizon()
+        return plan_window(
+            start, end, now=now, minute_horizon=minute_horizon, store_start=self._started_at,
+            horizon=self._sli_horizon(resolution_for(start, now, minute_horizon)),
+        )
+
+    async def sli_retention_horizon(self) -> datetime | None:
+        return self._sli_horizon(HOUR)
+
+    async def sli_window_start(self, start: datetime, end: datetime) -> datetime:
+        return self._window_plan(start, end).start
+
+    async def sli_inside(
+        self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
+        *, with_latency: bool = False,
+    ) -> dict[OperationKey, list[SliBucket]]:
+        check_keys(keys)
+        if not keys:
+            return {}
+        # Minute rollups are kept far longer than the 7 days default reads use them for.
+        plans = plan_inside(start, end, minutes_from=self._sli_horizon(MINUTE))
+        return join_inside(keys, [
+            await self._series(tenant_id, keys, plan, with_latency=with_latency) for plan in plans
+        ])
+
+    async def sli_last_bucket(
+        self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, step: timedelta,
+    ) -> dict[OperationKey, datetime | None]:
+        check_keys(keys)
+        plan = plan_series(start, end, step, minute_horizon=self._sli_minute_horizon())
+        if not keys:
+            return {}
+        held = min(max(plan.start, ceil_to(self._sli_horizon(plan.resolution), plan.resolution)), plan.end)
+        rows = await self._query(queries.SLI_LAST[plan.resolution], {
+            "tenant_id": tenant_id, **_key_params(keys), "start": _ts(held), "end": _ts(plan.end),
+        })
+        return last_by_key(keys, {(service, operation): floor_to(to_utc(last), plan.step) for service, operation, last in rows})
+
+    async def sli_first_request(
+        self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
+    ) -> dict[OperationKey, datetime | None]:
+        """The hourly rollup says when a long-lived key began; a key that began in the last
+        3 days, where coverage turns on minutes, is read again from the minute rollup."""
+        check_keys(keys)
+        if not keys:
+            return {}
+        start, end = to_utc(start), to_utc(end)
+        params = {"tenant_id": tenant_id, **_key_params(keys), "end": _ts(end)}
+        rows = await self._query(queries.SLI_FIRST[HOUR], {
+            **params, "start": _ts(max(floor_to(start, HOUR), ceil_to(self._sli_horizon(HOUR), HOUR))),
+        })
+        firsts = {(service, operation): to_utc(first) for service, operation, first in rows}
+        recent = {pair: first for pair, first in firsts.items() if first >= end - _EXACT_FIRST_REQUEST}
+        minutes_held = ceil_to(self._sli_horizon(MINUTE), MINUTE)
+        if recent and min(recent.values()) >= minutes_held:
+            rows = await self._query(queries.SLI_FIRST[MINUTE], {
+                **params, "start": _ts(max(start, min(recent.values()))),
+            })
+            exact = {(service, operation): to_utc(first) for service, operation, first in rows}
+            for pair in recent:
+                # An hourly bucket can hold requests only from before `start` or after `end`.
+                if pair in exact:
+                    firsts[pair] = exact[pair]
+                else:
+                    del firsts[pair]
+        return first_by_key(keys, firsts)
+
+    async def history_start(self, tenant_id: str) -> datetime | None:
+        rows = await self._query(queries.HISTORY_START, {
+            "tenant_id": tenant_id,
+            "horizon": _ts(self._sli_horizon(HOUR)),
+        })
+        oldest = rows[0][0] if rows else None
+        if oldest is None:
+            return None
+        oldest = to_utc(oldest)
+        # Nothing is complete before the store began holding telemetry.
+        return max(oldest, floor_to(self._started_at, MINUTE)) if self._started_at else oldest
+
+    # -- traces and logs -------------------------------------------------------------
+
+    async def get_trace(self, tenant_id: str, trace_id: str) -> list[SpanRecord]:
+        rows = await self._query(queries.GET_TRACE, {
+            "tenant_id": tenant_id, "trace_id": trace_id,
+            "horizon": _ts(self._horizon(self._retention.raw_days)),
+        })
+        return [_span_from_row(row) for row in rows]
+
+    async def find_traces(self, tenant_id: str, query: TraceQuery) -> list[TraceSummary]:
+        check_limit(query.limit, MAX_TRACES)
+        start, end = lookup_window(query.start, query.end)
+        start = max(start, self._horizon(self._retention.raw_days))
+        if start >= end:
+            return []
+        window = {"tenant_id": tenant_id, "start": _ts(start), "end": _ts(end)}
+        trace_ids = [row[0] for row in await self._query(queries.FIND_TRACE_IDS, {
+            **window,
+            "service": query.service_name,
+            "errors_only": query.errors_only,
+            "min_duration_ms": query.min_duration_ms,
+            "limit": query.limit,
+        })]
+        if not trace_ids:
+            return []
+        rows = await self._query(queries.TRACE_SPANS, {**window, "trace_ids": trace_ids})
+        traces: dict[str, list[SpanRecord]] = {}
+        for row in rows:
+            span = _span_from_row(row)
+            traces.setdefault(span.trace_id, []).append(span)
+        summaries = [summarize_trace(t, spans) for t, spans in traces.items()]
+        summaries.sort(key=lambda t: (t.start_time, t.trace_id), reverse=True)
+        return summaries[: query.limit]
+
+    async def find_spans(self, tenant_id: str, query: SpanQuery) -> list[SpanRecord]:
+        check_limit(query.limit, MAX_SPANS)
+        start, end = lookup_window(query.start, query.end)
+        start = max(start, self._horizon(self._retention.raw_days))
+        if start >= end:
+            return []
+        rows = await self._query(queries.FIND_SPANS[query.order.value], {
+            "tenant_id": tenant_id, "start": _ts(start), "end": _ts(end),
+            "service": query.service_name, "errors_only": query.errors_only,
+            "min_duration_ms": query.min_duration_ms,
+            "limit": query.limit * 2,  # room for a retried batch's duplicates, dropped here
+        })
+        found: dict[tuple[str, str], SpanRecord] = {}
+        for row in rows:
+            span = _span_from_row(row)
+            found.setdefault((span.trace_id, span.span_id), span)
+        return list(found.values())[: query.limit]
+
+    async def search_logs(self, tenant_id: str, query: LogQuery) -> list[LogRecord]:
+        check_limit(query.limit, MAX_LOGS)
+        start, end = lookup_window(query.start, query.end)
+        start = max(start, self._horizon(self._retention.log_days))
+        if start >= end:
+            return []
+        rows = await self._query(queries.SEARCH_LOGS, {
+            "tenant_id": tenant_id, "start": _ts(start), "end": _ts(end),
+            "service": query.service_name, "trace_id": query.trace_id,
+            "min_severity": query.min_severity_number, "text": query.text, "limit": query.limit,
+        })
+        return [_log_from_row(row) for row in rows]
+
+    # -- metric points -------------------------------------------------------------------
+
+    async def metric_series(
+        self,
+        tenant_id: str,
+        service_name: str,
+        operation_name: str | None,
+        metric_name: str,
+        start: datetime,
+        end: datetime,
+        step: timedelta,
+    ) -> list[MetricBucket]:
+        # Minute buckets read raw points, kept for raw_days; hourly ones the hourly rollup.
+        plan = plan_series(
+            start, end, step, minute_horizon=min(MINUTE_HORIZON, timedelta(days=self._retention.raw_days)),
+        )
+        days = self._retention.raw_days if plan.resolution == MINUTE else self._retention.hourly_rollup_days
+        held = min(max(plan.start, ceil_to(self._horizon(days), plan.resolution)), plan.end)
+        rows = await self._query(queries.METRIC_SERIES[plan.resolution], {
+            "tenant_id": tenant_id, "service": service_name, "metric": metric_name,
+            "operation": operation_name, "start": _ts(held), "end": _ts(plan.end),
+            "step": int(plan.step.total_seconds()),
+        })
+        return [
+            MetricBucket(start=to_utc(b), count=int(count), sum=float(total), min=float(low), max=float(high))
+            for b, count, total, low, high in rows
+        ]
+
+    async def latest_metric_values(
+        self, tenant_id: str, since: datetime,
+    ) -> dict[OperationKey, dict[str, float]]:
+        rows = await self._query(queries.LATEST_METRIC_VALUES, {"tenant_id": tenant_id, "since": _ts(since)})
+        result: dict[OperationKey, dict[str, float]] = {}
+        for service, operation, metric, value in rows:
+            result.setdefault(OperationKey(service, operation), {})[metric] = float(value)
+        return result
+
+    # -- the derive pass ---------------------------------------------------------------
+
+    async def service_edges(self, tenant_id: str, start: datetime, end: datetime) -> list[ServiceEdge]:
+        start, end = edge_window(start, end)
+        rows = await self._query(queries.SERVICE_EDGES, {
+            "tenant_id": tenant_id, "start": _ts(start), "end": _ts(end),
+            "child_start": _ts(start - CHILD_SLACK), "limit": 2 * MAX_EDGES,
+        })
+        cells: EdgeCells = {}
+        for source, target, kind, calls, errors, latency in rows:
+            cell = cells.setdefault((source, target), EdgeCell(kind=kind))
+            if kind == "service":
+                cell.kind = "service"  # as edges.add_call: a target seen as a service is one
+            cell.calls += float(calls)
+            cell.errors += float(errors)
+            for index, weight in latency.items():
+                cell.latency[int(index)] = cell.latency.get(int(index), 0.0) + float(weight)
+        return assemble_edges(cells)
+
+    async def operation_activity(
+        self, tenant_id: str, since: datetime, prefixes: Sequence[str] = DERIVE_PREFIXES,
+    ) -> dict[OperationKey, OperationActivity]:
+        unknown = set(prefixes) - set(DERIVE_PREFIXES)
+        if unknown:
+            # op_latest keeps only the derive prefixes; a new prefix is a new migration.
+            raise TelemetryRequestError(f"ClickHouse keeps latest values only for {DERIVE_PREFIXES}")
+        since = floor_to(to_utc(since), MINUTE)
+        params = {"tenant_id": tenant_id, "since": _ts(since)}
+        result = {
+            OperationKey(service, operation): OperationActivity(
+                last_seen=to_utc(last_seen), span_count=float(total),
+            )
+            for service, operation, total, last_seen in await self._query(queries.OPERATION_TOTALS, params)
+        }
+        newest: dict[tuple[OperationKey, str], tuple[datetime, Any]] = {}
+        for service, operation, attr, value_type, value, seen in await self._query(queries.OPERATION_LATEST, params):
+            key = OperationKey(service, operation)
+            if key not in result or (value_type != "r" and not attr.startswith(tuple(prefixes))):
+                continue
+            if value_type == "n":
+                parsed: Any = read_back(float(value))
+            elif value_type == "b":
+                parsed = value == "true"
+            else:
+                parsed = value
+            seen = to_utc(seen)
+            if (key, attr) not in newest or newest[(key, attr)][0] <= seen:
+                newest[(key, attr)] = (seen, parsed)
+        for (key, attr), (_, value) in newest.items():
+            result[key].latest[attr] = value
+        return result
+
+    # -- ops -----------------------------------------------------------------------------
+
+    async def apply_retention(self, retention: RetentionSettings) -> None:
+        """Reads follow the new retention at once; table TTLs change without rewriting parts."""
+        self._retention = retention
+        if self._admin is None:
+            return  # only the worker changes TTLs; other roles just read with the new horizon
+        if self._applied_ttls is None:
+            self._applied_ttls = await self._current_ttls()
+        for table, (expression, setting) in _TTLS.items():
+            days = int(getattr(retention, setting))
+            if self._applied_ttls.get(table) == days:
+                continue
+            await self._admin_command(
+                f"ALTER TABLE {self._database}.{table} MODIFY TTL {expression.format(days=days)} "
+                "SETTINGS materialize_ttl_after_modify = 0",
+            )
+            self._applied_ttls[table] = days
+            logger.info("ClickHouse %s TTL set to %d days", table, days)
+
+    async def _current_ttls(self) -> dict[str, int]:
+        import re
+
+        admin = self._require(self._admin, "admin (worker role only)")
+        try:
+            rows = (await admin.query(
+                "SELECT name, engine_full FROM system.tables WHERE database = {db:String}",
+                parameters={"db": self._database},
+            )).result_rows
+        except Exception as exc:
+            raise _map_error(exc) from exc
+        ttls = {}
+        for name, engine in rows:
+            match = re.search(r"TTL .*?toIntervalDay\((\d+)\)", engine)
+            if match:
+                ttls[name] = int(match.group(1))
+        return ttls
+
+    def ttl_days(self) -> dict[str, int]:
+        """The TTLs this process last applied (tests and health detail)."""
+        return dict(self._applied_ttls or {})
+
+    async def delete_tenant(self, tenant_id: str) -> None:
+        for sql in queries.DELETE_TENANT.values():
+            await self._admin_command(sql, {"tenant_id": tenant_id})

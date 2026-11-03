@@ -2,7 +2,7 @@ import { Children, Fragment, isValidElement, type CSSProperties, type ReactNode 
 import { cn } from '@/lib/utils'
 
 /**
- * The answer row (mock 3): status first, then the numbers that apply, each naming
+ * The answer row: status first, then the numbers that apply, each naming
  * its window. One column per cell, two across on a phone; an odd last cell there
  * takes the whole row. The rules between cells are the 1px gaps over the line colour.
  */

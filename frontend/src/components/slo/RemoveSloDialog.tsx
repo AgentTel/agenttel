@@ -10,7 +10,7 @@ import { sloTitle } from './sloText'
 const REMOVAL_TOUCHES = ['slos', 'slos-paginated', 'services', 'proposals', 'slo-proposals', 'approvals', 'agent-insights', 'audit']
 
 /**
- * Asks once before an SLO is removed (mock 3b): it names the SLO and says what happens
+ * Asks once before an SLO is removed: it names the SLO and says what happens
  * next. Keep has focus first, and a click outside doesn't choose for you. Afterwards,
  * back to the list.
  */

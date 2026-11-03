@@ -46,7 +46,7 @@ export interface DecisionCardProps {
 
 /**
  * What an agent wants decided: the proposal, the evidence and one primary action.
- * The same card on Home's Decide tab and the Decisions page (Q4). A decided card
+ * The same card on Home's Decide tab and the Decisions page. A decided card
  * leaves the queue with an Undo toast; that's the list's job, not the card's.
  * Its actions explain instead of acting where this person can't decide (the live
  * demo, a viewer, an operator on what takes an admin); the evidence stays open to everyone.

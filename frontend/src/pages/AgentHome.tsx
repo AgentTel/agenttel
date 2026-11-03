@@ -23,10 +23,10 @@ function byOrder(agents: AgentInfo[]): AgentInfo[] {
 }
 
 /**
- * Home (mock 1). A status strip that tells the truth, the agents saying what they
+ * Home. A status strip that tells the truth, the agents saying what they
  * do, and beside them the setup checklist until every step is done (data, services,
  * SLOs, 24 h of budget history); then the tabs. With no data it asks for data: it
- * never says "All clear" about an install with no services (A1).
+ * never says "All clear" about an install with no services.
  */
 export function AgentHome() {
   const { verify, slos, stage, warmingUntil } = useFirstRun()

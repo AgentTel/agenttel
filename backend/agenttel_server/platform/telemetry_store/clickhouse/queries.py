@@ -1,4 +1,4 @@
-"""Every ClickHouse query the store runs, as named templates (spec §6.2).
+"""Every ClickHouse query the store runs, as named templates.
 
 Values are server-side parameters (``{name:Type}``), never formatted into the
 text. Each template's first predicate is ``tenant_id = {tenant_id:String}``,

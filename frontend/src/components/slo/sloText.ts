@@ -2,7 +2,7 @@ import type { BurnWindow, FiringBurnAlert, SloBudgetHistory, SloBudgetInfo, SloI
 import { formatBurn, formatCountOf, formatHours, formatObjective, formatPercent, formatSince, formatSloTarget, formatThreshold, formatWhen } from '@/lib/format'
 
 /**
- * The words on the SLO list and the SLO page (mock 3). Status comes from the API;
+ * The words on the SLO list and the SLO page. Status comes from the API;
  * these only name it and say why, so two screens can't disagree.
  */
 
@@ -12,7 +12,7 @@ export function sloKind(slo: Pick<SloInfo, 'slo_type'>): SloKind {
   return slo.slo_type === 'latency' ? 'latency' : 'availability'
 }
 
-/** "POST /checkout availability": from the operation and type, never the id (audit C6). */
+/** "POST /checkout availability": from the operation and type, never the id. */
 export function sloTitle(slo: Pick<SloInfo, 'name' | 'operation_name' | 'service_name' | 'slo_type'>): string {
   const op = slo.operation_name && slo.operation_name !== slo.service_name ? slo.operation_name : null
   return op ? `${op} ${sloKind(slo)}` : slo.name

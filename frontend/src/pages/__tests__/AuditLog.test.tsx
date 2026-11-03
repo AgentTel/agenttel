@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 import type { AuditEntryInfo, AuditListParams, AuditPage } from '../../api/client';
 
-// Settings → Audit log (mock 6): newest first, paged with the server's cursor,
+// Settings → Audit log: newest first, paged with the server's cursor,
 // plain-verb labels, filters in the URL, routine entries hidden unless asked for.
 
 const { listAuditPage } = vi.hoisted(() => ({ listAuditPage: vi.fn() }));
@@ -179,7 +179,7 @@ describe('Audit log', () => {
     expect(buttons).toEqual(['All', 'Agents', 'People']);
   });
 
-  it('marks what needs a look by weight, not by a status colour (DS1)', async () => {
+  it('marks what needs a look by weight, not by a status colour', async () => {
     listAuditPage.mockResolvedValue(page([
       entry({ id: 'p', outcome: 'pending', action_label: 'Proposed an SLO' }),
       entry({ id: 'f', outcome: 'failed', outcome_detail: 'Policy store unavailable' }),

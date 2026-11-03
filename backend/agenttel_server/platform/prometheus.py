@@ -1,0 +1,102 @@
+"""Platform metrics for Prometheus.
+
+    GET /metrics on each process's own port: 8000 (backend) and 4318 (ingest), both bound
+    to loopback by compose and never routed by Caddy or nginx. No tenant labels.
+
+    PROMETHEUS_MULTIPROC_DIR set (compose: a tmpfs) ──▶ every uvicorn worker writes its
+        samples there and /metrics adds them up across workers
+    unset ──▶ this process's own registry
+
+    ingest ...... requests by route and code, request duration, spans by outcome, shed
+                  requests, in-flight, store write latency, ingest-key lookups
+    worker ...... derive and aggregate pass duration and last success (lag = now − that)
+    any role .... telemetry store errors (unavailable, over a limit)
+"""
+
+from __future__ import annotations
+
+import os
+import time
+from collections.abc import Iterator
+from contextlib import contextmanager
+
+from prometheus_client import (
+    CONTENT_TYPE_LATEST,
+    CollectorRegistry,
+    Counter,
+    Gauge,
+    Histogram,
+    generate_latest,
+    multiprocess,
+)
+
+# Fixed route labels: anything else would let clients create series.
+INGEST_ROUTES = ("/v1/traces", "/v1/logs", "/v1/metrics", "/api/ingest/spans")
+
+INGEST_REQUESTS = Counter(
+    "agenttel_ingest_requests_total", "Ingest requests by route and HTTP status", ["route", "code"],
+)
+INGEST_REQUEST_SECONDS = Histogram(
+    "agenttel_ingest_request_seconds", "Ingest request duration in this process (not shed ones)", ["route"],
+    buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0),
+)
+INGEST_SHED = Counter(
+    "agenttel_ingest_shed_total", "Ingest requests answered 503 at the in-flight cap", ["route"],
+)
+INGEST_IN_FLIGHT = Gauge(
+    "agenttel_ingest_in_flight", "Ingest requests being handled", multiprocess_mode="livesum",
+)
+INGEST_SPANS = Counter(
+    "agenttel_ingest_spans_total",
+    "Spans by what ingest did with them (accepted, rejected, truncated, renamed)", ["outcome"],
+)
+INGEST_KEY_LOOKUPS = Counter(
+    "agenttel_ingest_key_lookups_total",
+    "Ingest key checks: cached, database, last_known (the IP was throttled but the key worked "
+    "recently), throttled (per-IP failure limit) or error (Postgres didn't answer)", ["result"],
+)
+STORE_WRITE_SECONDS = Histogram(
+    "agenttel_telemetry_store_write_seconds", "Telemetry store write latency", ["signal"],
+    buckets=(0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0),
+)
+STORE_ERRORS = Counter(
+    "agenttel_telemetry_store_errors_total",
+    "Telemetry store calls that failed: unavailable, or query_limit (over its time or memory limits)",
+    ["kind"],
+)
+PASS_SECONDS = Histogram(
+    "agenttel_background_pass_seconds", "Worker background pass duration", ["name"],
+    buckets=(0.05, 0.1, 0.25, 0.5, 1.0, 2.5, 5.0, 10.0, 30.0, 60.0),
+)
+PASS_LAST_SUCCESS = Gauge(
+    "agenttel_background_pass_last_success_timestamp_seconds",
+    "When each worker background pass last ran to the end (Unix time)", ["name"], multiprocess_mode="max",
+)
+
+
+def route_label(path: str) -> str:
+    return path if path in INGEST_ROUTES else "other"
+
+
+@contextmanager
+def background_pass(name: str) -> Iterator[None]:
+    """Time one pass of a worker loop; a pass that raises isn't counted as run."""
+    started = time.perf_counter()
+    yield
+    PASS_SECONDS.labels(name).observe(time.perf_counter() - started)
+    PASS_LAST_SUCCESS.labels(name).set(time.time())
+
+
+def process_exited() -> None:
+    """Drop this process's live gauges from the shared directory (graceful shutdown)."""
+    if os.environ.get("PROMETHEUS_MULTIPROC_DIR"):
+        multiprocess.mark_process_dead(os.getpid())
+
+
+def render() -> tuple[bytes, str]:
+    """The exposition text, added up across workers when they share a multiprocess directory."""
+    if os.environ.get("PROMETHEUS_MULTIPROC_DIR"):
+        registry = CollectorRegistry()
+        multiprocess.MultiProcessCollector(registry)
+        return generate_latest(registry), CONTENT_TYPE_LATEST
+    return generate_latest(), CONTENT_TYPE_LATEST

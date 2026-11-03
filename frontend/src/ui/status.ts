@@ -1,7 +1,7 @@
 import type { SloStatusCode } from '@/api/client'
 
 /**
- * The status words (design system DS6). The API decides an SLO's status;
+ * The status words. The API decides an SLO's status;
  * components only name it and draw it, so two screens can't disagree.
  * A service with no SLO shows "No SLO", never a colour.
  */

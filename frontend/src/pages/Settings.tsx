@@ -32,7 +32,7 @@ const AuditLog = lazy(() => import('./AuditLog').then(m => ({ default: m.AuditLo
 // ---------------------------------------------------------------------------
 
 /**
- * One page with a URL per section, /settings/<section> (mock 6). An unknown
+ * One page with a URL per section, /settings/<section>. An unknown
  * section, or one this viewer can't open, goes to General.
  */
 export function Settings() {

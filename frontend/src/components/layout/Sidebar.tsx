@@ -63,7 +63,7 @@ export function Sidebar({ showLogout = true, username }: SidebarProps) {
           <SidebarAgentList />
         </nav>
 
-        {/* One Settings item: its sections have their own URLs (mock 6) */}
+        {/* One Settings item: its sections have their own URLs */}
         <div className="border-t border-[var(--color-border-primary,theme(colors.surface.200))] p-2 shrink-0">
           <SidebarItem to="/settings" icon={<Settings className="w-4 h-4" />} label="Settings" />
         </div>

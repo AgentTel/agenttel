@@ -32,7 +32,7 @@ export interface VerdictProps {
   children?: ReactNode
 }
 
-/** An agent page leads with its answer (mock 4, B15): one question, one headline, its facts. */
+/** An agent page leads with its answer: one question, one headline, its facts. */
 export function Verdict({ question, tone, headline, facts, detail, staleSince, children }: VerdictProps) {
   const t = TONE[tone]
   return (

@@ -1,4 +1,4 @@
-"""One status vocabulary for SLOs and services, served by the API (UX pass, 27 Oct).
+"""One status vocabulary for SLOs and services, served by the API.
 
     healthy ── at_risk ── breached      plus warming_up and no_data (and a service's no_slo)
 

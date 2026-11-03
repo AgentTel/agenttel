@@ -1,0 +1,372 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+  coverageText, listOf, needsYou, noteText, plain, resultOverRange, resultValue, rowNote, serviceSlos, sloKind, sloName,
+  spanLabel, tally, verdict, whatTheyDid,
+} from '../report/words';
+import { CSV_HEADERS, csvFilename, csvRows, csvSafe, mdEscape, reportLink, reportMarkdown } from '../report/exports';
+import type { ReportResponse } from '@/api/client';
+import { DEPLOYS, ME, NOW, PAYMENTS, SEARCH_Q, STOCK, audit, group, report, reportService, reportSlo } from './reportFixture';
+
+// The Report's sentences.
+
+beforeEach(() => {
+  vi.useFakeTimers({ toFake: ['Date'] });
+  vi.setSystemTime(NOW);
+});
+afterEach(() => {
+  vi.useRealTimers();
+});
+
+describe('names and dates', () => {
+  it('names an SLO by service and operation, and a service-wide one by its service', () => {
+    expect(sloName(PAYMENTS)).toBe('checkout · POST /payments');
+    expect(sloName({ service: 'search', operation: null })).toBe('search');
+    expect(sloKind(PAYMENTS)).toBe('Availability, 99.9%');
+    expect(sloKind({ type: 'availability', target: 0.99999 })).toBe('Availability, 99.999%');
+    expect(sloKind(SEARCH_Q)).toBe('Latency, 99% < 300 ms');
+  });
+
+  it('spans the UTC days the range touches; the end is exclusive', () => {
+    expect(spanLabel('2026-10-20T14:29:00Z', '2026-10-27T14:29:00Z')).toBe('20 Oct – 27 Oct 2026');
+    expect(spanLabel('2026-10-19T00:00:00Z', '2026-10-26T00:00:00Z')).toBe('19 Oct – 25 Oct 2026');
+  });
+
+  it('says how much data the range rests on, only when the history starts inside it', () => {
+    expect(coverageText(report())?.text).toMatch(/^Based on 5 d 13 h of data, since 22 Oct$/);
+    expect(coverageText(report({ covered_from: null }))).toBeNull();
+  });
+
+  it('lists a few names, then how many more', () => {
+    expect(listOf(['a'])).toBe('a');
+    expect(listOf(['a', 'b'])).toBe('a and b');
+    expect(listOf(['a', 'b', 'c', 'd', 'e'])).toBe('a, b, c and 2 more');
+  });
+});
+
+describe('verdict and tally', () => {
+  it('counts met of measured and names what missed', () => {
+    expect(plain(verdict(report()))).toBe('2 of 3 measured SLOs met their target. search · GET /q missed 99% < 300 ms (97.80%).');
+    const missed = verdict(report()).find(p => p.text === 'search · GET /q');
+    expect(missed?.tone).toBe('bad');
+  });
+
+  it('says when everything measured met its target', () => {
+    const r = report({ slos: [PAYMENTS, STOCK, ME], summary: { ...report().summary, met: 2, missed: 0 } });
+    expect(plain(verdict(r))).toBe('Both measured SLOs met their target.');
+  });
+
+  it('never counts warming-up or quiet SLOs as met or missed', () => {
+    const r = report({
+      slos: [ME],
+      summary: { ...report().summary, slos: 2, met: 0, missed: 0, not_counted: [{ slo_id: 'a', reason: 'warming_up' }, { slo_id: 'b', reason: 'no_data' }] },
+    });
+    expect(plain(verdict(r))).toBe('None of the 2 SLOs could be measured over this range: 1 is warming up and 1 had no requests.');
+    expect(tally(r).map(t => `${t.count} ${t.label}`)).toContain('2 not counted (warming up, no data)');
+  });
+
+  it('tallies services and every decision waiting (proposals and agent requests)', () => {
+    const r = report({ summary: { ...report().summary, pending_approvals: 1 } });
+    expect(tally(r).map(t => `${t.count} ${t.label}`)).toEqual([
+      '2 met', '1 missed', '1 not counted (warming up)', '4 services', '4 decisions waiting',
+    ]);
+  });
+
+  it('has a sentence for no SLOs at all', () => {
+    expect(plain(verdict(report({ slos: [], summary: { ...report().summary, slos: 0, met: 0, missed: 0, not_counted: [] } })))).toBe('No SLOs to report on yet.');
+  });
+});
+
+describe('one SLO', () => {
+  it('reads availability as its SLI, latency as the share under its threshold, with p99 to read', () => {
+    expect(resultValue(PAYMENTS)).toBe('99.91%');
+    expect(resultValue(SEARCH_Q)).toBe('97.80% under 300 ms · p99 455 ms');
+  });
+
+  it('exports latency as availability: its budget, and no hours over target', () => {
+    const md = reportMarkdown(report(), [], [], 'https://x.test/report');
+    expect(md).toContain('| search · GET /q | Latency, 99% \\< 300 ms | Missed · 97.80% under 300 ms · p99 455 ms | 0% | Breached |');
+    expect(CSV_HEADERS).not.toContain('hours_over_target');
+    expect(CSV_HEADERS).not.toContain('hours_measured');
+    const row = csvRows(report({ slos: [SEARCH_Q] }))[0]!;
+    expect(row).toHaveLength(CSV_HEADERS.length);
+    expect(row[CSV_HEADERS.indexOf('target')]).toBe(300);
+    expect(row[CSV_HEADERS.indexOf('objective')]).toBe(0.99);
+    expect(row[CSV_HEADERS.indexOf('errors')]).toBe('');
+    expect(row[CSV_HEADERS.indexOf('bad')]).toBe(53083);
+    expect(row[CSV_HEADERS.indexOf('sli')]).toBe(0.978);
+    expect(row[CSV_HEADERS.indexOf('budget_left_now')]).toBe(0);
+  });
+
+  it('writes each note in words', () => {
+    expect(noteText(STOCK.note, STOCK)).toBe('no requests after 24 Oct');
+    expect(noteText({ code: 'target_changed', at: '2026-10-24T10:00:00Z', previous_target: 250 }, SEARCH_Q)).toBe('target changed on 24 Oct from 99% under 250 ms');
+    expect(noteText({ code: 'target_changed', at: '2026-10-24T10:00:00Z', previous_objective: 0.995 }, SEARCH_Q)).toBe('target changed on 24 Oct from 99.5% under 300 ms');
+    expect(noteText({ code: 'target_changed', at: '2026-10-24T10:00:00Z', previous_target: 0.995 }, PAYMENTS)).toBe('target changed on 24 Oct from 99.5%');
+    expect(noteText({ code: 'first_span_after_range', at: '2026-10-27T05:31:00Z' }, ME)).toBe('first span 27 Oct, after this range');
+    expect(noteText({ code: 'no_requests_since', at: null }, ME)).toBe('no requests in this range');
+    expect(noteText(null, ME)).toBeNull();
+  });
+});
+
+describe('a saved service-wide latency SLO', () => {
+  const WIDE = reportSlo({
+    slo_id: 'wide', service: 'search', operation: null, type: 'latency', target: 300, threshold_ms: 300, objective: 0.99,
+    result: 'no_data', requests: 0, bad: 0, sli: null, p99_ms: null, budget_used_in_range: null, budget_left_now: null,
+    status_now: 'no_data', status_reason: 'needs_operation', status_since: null,
+    note: { code: 'no_requests_since', at: null },
+  });
+  const notCounted = (over: Partial<ReportResponse['summary']> = {}) => ({
+    ...report().summary, slos: 1, met: 0, missed: 0, not_counted: [{ slo_id: 'wide', reason: 'no_data' as const }], ...over,
+  });
+
+  it('words the note code, and never says "no requests" on the row, whichever note it carries', () => {
+    expect(noteText({ code: 'needs_operation', at: null }, WIDE)).toBe('needs an operation');
+    expect(rowNote(WIDE)).toBe('needs an operation');
+    expect(rowNote({ ...WIDE, note: { code: 'needs_operation', at: null } })).toBe('needs an operation');
+    expect(rowNote({ ...WIDE, note: null })).toBeNull();
+    // Still true of it, so it stays
+    expect(rowNote({ ...WIDE, note: { code: 'first_span_after_range', at: '2026-11-01T00:00:00Z' } })).toMatch(/^first span 1 Nov/);
+    // Any other row keeps its words
+    expect(rowNote({ ...WIDE, status_reason: 'no_requests' })).toBe('no requests in this range');
+  });
+
+  it('reads the row\u2019s own reason too, when no budget is saved to give a status reason', () => {
+    expect(rowNote({ ...WIDE, status_reason: null, unmeasurable_reason: 'needs_operation' })).toBe('needs an operation');
+  });
+
+  it('takes a null p99', () => {
+    expect(resultValue(WIDE)).toBe('');
+    expect(resultOverRange(WIDE, report().to)).toBe('');
+  });
+
+  it('raises no story sentence: no "had no requests" in the verdict, nothing in Needs you', () => {
+    const alone = report({ slos: [WIDE], summary: notCounted() });
+    expect(plain(verdict(alone))).toBe('The one SLO could not be measured over this range.');
+    expect(tally(alone)[2]).toEqual({ count: 1, label: 'not counted (no data)' });
+    expect(needsYou(alone).filter(n => n.key.includes('wide'))).toEqual([]);
+
+    const beside = report({
+      slos: [WIDE, reportSlo({ slo_id: 'quiet', result: 'no_data', status_now: 'no_data', status_reason: 'no_requests' })],
+      summary: notCounted({ slos: 2, not_counted: [{ slo_id: 'wide', reason: 'no_data' }, { slo_id: 'quiet', reason: 'no_data' }] }),
+    });
+    expect(plain(verdict(beside))).toBe('None of the 2 SLOs could be measured over this range: 1 had no requests.');
+  });
+
+  it('says the same in Markdown', () => {
+    const r = report({ slos: [WIDE], summary: notCounted() });
+    const md = reportMarkdown(r, needsYou(r), [], 'https://x.test/report');
+    expect(md).toContain('| Not counted: no data · needs an operation | No data · needs an operation | No data · needs an operation |');
+    expect(md).not.toMatch(/no requests/i);
+  });
+
+  it('says the same in the CSV, leaving the number columns empty', () => {
+    const row = csvRows(report({ slos: [WIDE] }))[0]!;
+    const cell = (name: string) => row[CSV_HEADERS.indexOf(name)];
+    expect(cell('note')).toBe('needs an operation');
+    expect(cell('status_now')).toBe('no_data');
+    expect(cell('budget_left_now')).toBe('');
+    expect(cell('p99_ms')).toBe('');
+    expect(row.join(',')).not.toMatch(/no requests/i);
+    // Traffic may be flowing: a 0 would say it had none
+    expect(cell('requests')).toBe('');
+    expect(cell('bad')).toBe('');
+    // A quiet SLO that is measured keeps its 0
+    const quiet = csvRows(report({ slos: [{ ...WIDE, status_reason: 'no_requests' }] }))[0]!;
+    expect(quiet[CSV_HEADERS.indexOf('requests')]).toBe(0);
+  });
+});
+
+describe('Needs you', () => {
+  it('lists waiting proposals, then breached and at-risk SLOs, then quiet services, each with where to act', () => {
+    const items = needsYou(report());
+    expect(items.map(i => plain(i.parts))).toEqual([
+      'SLO proposals are waiting for checkout · POST /cart and fastapi-qa · GET /items',
+      'search · GET /q is breached: 97.20% of requests under 300 ms against 99% since 26 Oct, 12:10',
+      'checkout · POST /payments is at risk: 14.2% of its budget left, failing 0.64% since 27 Oct, 13:42',
+      'inventory has sent nothing since 24 Oct, 18:02. If it was retired, remove it and its SLO',
+    ]);
+    expect(items.map(i => i.count)).toEqual([3, 1, 1, 1]);
+    expect(items.map(i => i.link.to)).toEqual(['/decisions', '/slos/slo-search', '/services/checkout', '/services/inventory']);
+    expect(items[1]!.tone).toBe('bad');
+    expect(items[2]!.tone).toBe('warn');
+  });
+
+  it('names a service with no SLO and nothing proposed', () => {
+    const r = report({ services: [reportService({ name: 'billing', status: 'no_slo', slo_counts: {}, pending_proposals: 0 })] });
+    expect(needsYou(r).map(i => plain(i.parts))).toContain('billing has no SLO');
+  });
+
+  it('is empty when nothing needs anyone', () => {
+    const r = report({ slos: [reportSlo({})], services: [reportService({})], summary: { ...report().summary, pending_proposals: 0, pending_proposal_subjects: [] } });
+    expect(needsYou(r)).toEqual([]);
+  });
+});
+
+describe('services', () => {
+  it('sums each service’s SLO results over the range', () => {
+    expect(serviceSlos(reportService({ slo_results: { met: 1, missed: 1, warming_up: 0, no_data: 0 } }))).toBe('1 missed · 1 met');
+    expect(serviceSlos(reportService({ status: 'no_slo', pending_proposals: 2, slo_results: { met: 0, missed: 0, warming_up: 0, no_data: 0 } }))).toBe('No SLO · 2 proposals');
+  });
+});
+
+describe('what the agents did', () => {
+  const lines = (r = report(), a = audit([group({})]), deploys = DEPLOYS, live = true) =>
+    whatTheyDid(r, a, deploys, live).map(l => `${l.who}${l.paused ? ' (paused)' : ''}: ${plain(l.parts)}`);
+
+  it('writes counts as plain verbs, with where, and the proposals from the report', () => {
+    const a = audit([
+      group({ action_label: 'Proposed an SLO', action_types: ['propose_slo'], count: 7 }),
+      group({}),
+      group({ actor: 'error-budget-agent', actor_label: 'Error Budget agent', action_label: 'Recorded a freeze', action_types: ['enforce_deploy_freeze'], count: 1,
+        approvals: { asked: 1, approved: 1, rejected: 0, waiting_now: 0, closed: 0 }, subjects: [{ service: 'search', operation: null }], subjects_total: 1 }),
+      group({ actor_kind: 'person', actor: 'rohit', actor_label: 'rohit', action_label: 'Accepted an SLO proposal', action_types: ['accept_slo_proposal'], count: 4,
+        subjects: [{ service: 'checkout', operation: 'POST /checkout' }], subjects_total: 4 }),
+    ]);
+    expect(lines(report(), a)).toEqual([
+      'SLO agent: Proposed 7 SLOs · you accepted 4; 3 are waiting',
+      'SLO agent: Raised 3 burn alerts (search · GET /q and checkout · POST /payments)',
+      'Error Budget agent: Recorded 1 freeze (search) · asked you once: 1 approved',
+      'Error Budget agent: Raised no budget warnings',
+      'AgentTel: Saw 1 new service (fastapi-qa), and 2 deploys (checkout v2.3.1 and storefront v1.9.0), and inventory went quiet on 24 Oct',
+      'People: Accepted 4 SLO proposals (checkout · POST /checkout and 3 more)',
+    ]);
+  });
+
+  it('says a freeze request closed as the API labels it, with no reason in a group', () => {
+    const label = 'Closed a freeze request';
+    const line = (count: number) => plain(whatTheyDid(report(), audit([group({ actor: 'error-budget-agent', action_label: label, action_types: ['close_freeze_request'], count })]), [], true).find(l => l.key.includes(label))!.parts);
+    expect(line(1)).toMatch(new RegExp(`^${label}`));
+    expect(line(2)).toMatch(new RegExp(`^${label} · twice`));
+  });
+
+  it('keeps a record-only freeze close as "would have", as the API labels it', () => {
+    const a = audit([group({ actor: 'error-budget-agent', actor_label: 'Error Budget agent', action_label: 'Would have closed a freeze request', action_types: ['close_freeze_request'], count: 0,
+      outcomes: { executed: 0, failed: 0, denied: 0, skipped: 2 }, subjects: [{ service: 'search', operation: null }], subjects_total: 1 })]);
+    expect(lines(report(), a, [])).toContain('Error Budget agent: Would have closed a freeze request · twice (search) · Off: record only');
+  });
+
+  it('counts skipped proposals', () => {
+    const line = (count: number) => whatTheyDid(report(), audit([group({ actor: 'slo-agent', action_label: 'Skipped proposing an SLO', action_types: ['skip_slo_proposal'], count })]), [], true);
+    expect(plain(line(1).find(l => l.key.includes('Skipped'))!.parts)).toMatch(/^Skipped proposing an SLO/);
+    expect(plain(line(3).find(l => l.key.includes('Skipped'))!.parts)).toMatch(/^Skipped proposing 3 SLOs/);
+  });
+
+  it('says "Raised no …" for an agent with none, and "Paused now" when it is not running (Q13)', () => {
+    const a = audit([], { agents: [{ actor: 'slo-agent', actor_label: 'SLO agent', running: false }] });
+    expect(lines(report({ summary: { ...report().summary, proposals: { made: 0, accepted: 0, waiting: 0, snoozed: 0, dismissed: 0 } } }), a, []))
+      .toEqual(['SLO agent (paused): Raised no burn alerts', 'AgentTel: Saw 1 new service (fastapi-qa), and inventory went quiet on 24 Oct']);
+  });
+
+  it('words a past range as of now', () => {
+    const a = audit([group({ action_label: 'Proposed an SLO', action_types: ['propose_slo'], count: 7 })]);
+    expect(lines(report(), a, [], false)[0]).toBe('SLO agent: Proposed 7 SLOs · 4 accepted since; 3 still waiting');
+  });
+
+  it('writes a record-only agent’s actions as "would have", never as actions taken', () => {
+    const a = audit([group({ actor: 'error-budget-agent', actor_label: 'Error Budget agent', action_label: 'Would have recorded a freeze',
+      action_types: ['enforce_deploy_freeze'], count: 0, outcomes: { executed: 0, failed: 0, denied: 0, skipped: 2 },
+      subjects: [{ service: 'search', operation: null }], subjects_total: 1 })]);
+    expect(lines(report(), a, [])).toContain('Error Budget agent: Would have recorded 2 freezes (search) · Off: record only');
+  });
+
+  it('uses the participle for an irregular verb, and leaves the real action’s sentence alone', () => {
+    const override = { actor: 'error-budget-agent', actor_label: 'Error Budget agent', action_types: ['override_deployment_freeze'],
+      subjects: [{ service: 'accounts', operation: null }], subjects_total: 1 };
+    const skipped = audit([group({ ...override, action_label: 'Would have overridden a freeze', count: 0,
+      outcomes: { executed: 0, failed: 0, denied: 0, skipped: 1 } })]);
+    expect(lines(report(), skipped, [])).toContain('Error Budget agent: Would have overridden 1 freeze (accounts) · Off: record only');
+    const real = audit([group({ ...override, action_label: 'Overrode a freeze', count: 1,
+      outcomes: { executed: 1, failed: 0, denied: 0 } })]);
+    expect(lines(report(), real, [])).toContain('Error Budget agent: Overrode 1 freeze (accounts)');
+  });
+
+  it('keeps a record-only proposal group as "would have", beside the proposals really made', () => {
+    const a = audit([group({ action_label: 'Would have proposed an SLO', action_types: ['propose_slo'], count: 0,
+      outcomes: { executed: 0, failed: 0, denied: 0, skipped: 2 } })]);
+    const said = lines(report(), a, []).filter(l => l.startsWith('SLO agent'));
+    expect(said.filter(l => l.includes('Would have proposed')).length).toBe(1);
+    expect(said.filter(l => l.startsWith('SLO agent: Proposed')).length).toBe(1);
+  });
+
+  it('caps the deploys line at the endpoint’s limit', () => {
+    const many = Array.from({ length: 500 }, (_, i) => ({ ...DEPLOYS[0]!, id: `d${i}` }));
+    expect(lines(report(), audit([]), many).find(l => l.startsWith('AgentTel'))).toContain('500+ deploys');
+  });
+
+  it('leaves out routine groups', () => {
+    const a = audit([group({ action_label: 'Wrote the SLO report', action_types: ['generate_slo_report'], routine: true, count: 194 })]);
+    expect(lines(report(), a).join('\n')).not.toContain('report');
+  });
+});
+
+describe('exports', () => {
+  it('links to the instants the report covered, so a forwarded link shows the same week', () => {
+    expect(reportLink('http://agenttel.local', report())).toBe('http://agenttel.local/report?from=2026-10-20T14%3A29%3A00Z&to=2026-10-27T14%3A29%3A00Z');
+  });
+
+  it('escapes names in Markdown, so a service name can’t break the table or add a link', () => {
+    expect(mdEscape('a|b [x](http://evil) *y*')).toBe('a\\|b \\[x\\]\\(http://evil\\) \\*y\\*');
+    const r = report({ slos: [reportSlo({ service: 'pay|ments', operation: 'GET /[id]' })], services: [reportService({ name: 'pay|ments' })] });
+    const md = reportMarkdown(r, needsYou(r), [], 'http://x/report?from=a&to=b');
+    expect(md).toContain('pay\\|ments · GET /\\[id\\]');
+    expect(md).toContain('# Reliability report: 20 Oct – 27 Oct 2026');
+    expect(md).toContain('## Needs you (as of now)');
+  });
+
+  it('keeps a spreadsheet from running a cell as a formula', () => {
+    expect(csvSafe('=HYPERLINK("x")')).toBe('\'=HYPERLINK("x")');
+    expect(csvSafe('-cmd')).toBe("'-cmd");
+    expect(csvSafe(-0.5)).toBe(-0.5);
+    expect(csvSafe(null)).toBe('');
+    const rows = csvRows(report({ slos: [reportSlo({ service: '@evil' })] }));
+    expect(rows[0]![0]).toBe("'@evil");
+  });
+
+  it('names the CSV by the range’s UTC days', () => {
+    expect(csvFilename(report())).toBe('slo-results-2026-10-20-to-2026-10-27');
+  });
+});
+
+describe('review: the gaps', () => {
+  const lines = (a: ReturnType<typeof audit>, deploysFailed = false) =>
+    whatTheyDid(report(), a, [], true, 500, deploysFailed).map(l => `${l.who}: ${plain(l.parts)}`);
+
+  it('writes requests alone as what was asked, never as an action taken', () => {
+    const asked = (approvals: { asked: number; approved: number; rejected: number; waiting_now: number; closed: number }) => audit([group({
+      actor: 'error-budget-agent', actor_label: 'Error Budget agent', action_label: 'Recorded a freeze', action_types: ['enforce_deploy_freeze'],
+      count: 0, outcomes: { executed: 0, failed: 0, denied: 0 }, approvals, subjects: [{ service: 'search', operation: null }], subjects_total: 1,
+    })]);
+    expect(lines(asked({ asked: 1, approved: 0, rejected: 1, waiting_now: 0, closed: 0 }))).toContain('Error Budget agent: Asked you once to record a freeze (search) · 1 rejected');
+    expect(lines(asked({ asked: 2, approved: 0, rejected: 0, waiting_now: 2, closed: 0 }))).toContain('Error Budget agent: Asked you twice to record a freeze (search) · 2 waiting for you');
+    expect(lines(asked({ asked: 1, approved: 0, rejected: 0, waiting_now: 0, closed: 1 }))).toContain('Error Budget agent: Asked you once to record a freeze (search) · 1 closed');
+    expect(lines(asked({ asked: 3, approved: 1, rejected: 0, waiting_now: 1, closed: 1 }))).toContain('Error Budget agent: Asked you 3 times to record a freeze (search) · 1 approved, 1 waiting for you, 1 closed');
+    expect(lines(asked({ asked: 1, approved: 0, rejected: 1, waiting_now: 0, closed: 0 })).join('\n')).not.toMatch(/Recorded/);
+  });
+
+  it('counts a closed request beside an action taken', () => {
+    const a = audit([group({
+      actor: 'error-budget-agent', actor_label: 'Error Budget agent', action_label: 'Recorded a freeze', action_types: ['enforce_deploy_freeze'], count: 1,
+      approvals: { asked: 2, approved: 1, rejected: 0, waiting_now: 0, closed: 1 }, subjects: [{ service: 'search', operation: null }], subjects_total: 1,
+    })]);
+    expect(lines(a).join('\n')).toContain('(search) · asked you twice: 1 approved, 1 closed');
+  });
+
+  it('says deploys couldn’t load rather than leaving them out', () => {
+    expect(lines(audit([]), true).find(l => l.startsWith('AgentTel'))).toMatch(/Deploys couldn’t load\.$/);
+  });
+
+  it('has no "1 min of data" for a range wholly before the store’s history', () => {
+    const before = report({ covered_from: '2026-10-27T14:29:00Z' });
+    expect(coverageText(before, '2026-10-28T09:00:00Z')?.text).toBe('No data in this range: the first arrived 28 Oct');
+    expect(coverageText(before)?.text).toBe('No data in this range');
+  });
+
+  it('pins a link to whole UTC days as dates, and to other instants as they are', () => {
+    expect(reportLink('http://x', { from: '2026-10-19T00:00:00Z', to: '2026-10-26T00:00:00Z' })).toBe('http://x/report?from=2026-10-19&to=2026-10-26');
+  });
+
+  it('reads one measured SLO in the singular, and counts with formatCount', () => {
+    const one = report({ slos: [SEARCH_Q], summary: { ...report().summary, slos: 1, met: 0, missed: 1, not_counted: [] } });
+    expect(plain(verdict(one))).toBe('The one measured SLO missed its target: search · GET /q missed 99% < 300 ms (97.80%).');
+  });
+});

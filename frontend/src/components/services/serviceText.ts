@@ -5,7 +5,7 @@ import { statusOf } from '../slo/sloColumns'
 import { needsOperation, sloTitle } from '../slo/sloText'
 
 /**
- * The words on the service page (mock 5): one sentence that answers "is it OK, and if
+ * The words on the service page: one sentence that answers "is it OK, and if
  * not, where", from the service summary and its SLOs as the API serves them.
  */
 

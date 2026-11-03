@@ -53,7 +53,7 @@ const KIND_LABEL: Record<NonNullable<TopologyNode['kind']>, string> = {
 }
 
 /**
- * A service's page (mock 5): is it OK, and if not, where and since when. Its status
+ * A service's page: is it OK, and if not, where and since when. Its status
  * comes from its SLOs, then the numbers over the top bar's range, then the evidence.
  */
 export function ServiceDetail() {

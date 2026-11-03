@@ -132,7 +132,7 @@ const SPAN_COLUMNS = [
   span.accessor('operation', { header: 'Operation', meta: { primary: true } }),
   span.accessor('service', { header: 'Service' }),
   span.accessor('durationMs', { header: 'Duration', meta: { align: 'right' }, cell: ({ getValue }) => formatMs(getValue()) }),
-  // Green, amber and red mean SLO state only (DS1): a failed span says so in words
+  // Green, amber and red mean SLO state only: a failed span says so in words
   span.accessor('error', {
     header: 'Status',
     cell: ({ getValue }) =>

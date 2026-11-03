@@ -17,7 +17,7 @@ const NAME_MAX = 18
 
 const KIND: Record<string, string> = { database: 'Database', messaging: 'Queue', external: 'External API' }
 
-/** A service's ring: its status from SLOs; no SLO and unknown stay neutral (DS1). */
+/** A service's ring: its status from SLOs; no SLO and unknown stay neutral. */
 const RING: Record<string, { stroke: string; width: number; dash?: string; text: string }> = {
   healthy: { stroke: 'var(--ok)', width: 3, text: 'var(--ok-text)' },
   at_risk: { stroke: 'var(--warn)', width: 3, text: 'var(--warn-text)' },
@@ -86,7 +86,7 @@ export interface ServiceMapProps {
 }
 
 /**
- * Services as a map (mock 5, DS3): callers before callees, shape for kind, ring for
+ * Services as a map: callers before callees, shape for kind, ring for
  * status, names under the nodes. Edges come from traces (#223, #246): solid when
  * seen, dashed when only declared. Click or Enter on a node for its panel.
  */
@@ -509,7 +509,7 @@ function Legend({ stale, children }: { stale: boolean; children?: ReactNode }) {
   )
 }
 
-/** Nothing to connect: say why in the user's terms, and still list the services (D15). */
+/** Nothing to connect: say why in the user's terms, and still list the services. */
 function NoEdges({
   nodes,
   onOpen,

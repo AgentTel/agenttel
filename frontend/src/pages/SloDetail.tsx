@@ -56,10 +56,10 @@ import {
   type TimeChartDeploy,
 } from '@/ui'
 
-/** The levels drawn on the burn chart (mock 3): the sustainable rate and the two fastest alerts. */
+/** The levels drawn on the burn chart: the sustainable rate and the two fastest alerts. */
 const BURN_LINES = [1, 6, 14.4]
 
-/** Why "Under 300 ms" isn't exact (M3d). */
+/** Why "Under 300 ms" isn't exact. */
 const PRECISION = 'Requests within about 2% of the threshold can count as under it, because latency is stored in histogram buckets, so the slow count can run a little low.'
 
 const DOT: Record<SloStatusCode, string> = {
@@ -74,8 +74,8 @@ const DOT: Record<SloStatusCode, string> = {
 const TONE: Partial<Record<SloStatusCode, 'ok' | 'warn' | 'bad'>> = { healthy: 'ok', at_risk: 'warn', breached: 'bad' }
 
 /**
- * The SLO page (mock 3): the one detail view of an SLO (D1). The answer row first,
- * then the status bar and charts over the top bar's range (D2), which opens at the
+ * The SLO page: the one detail view of an SLO. The answer row first,
+ * then the status bar and charts over the top bar's range, which opens at the
  * SLO's own window, or the last 24 hours while it warms up.
  */
 export function SloDetail() {
@@ -432,7 +432,7 @@ function Muted({ children }: { children: string }) {
 
 function StatusSection({ slo, warm, range }: { slo: SloInfo; warm: boolean; range: TimeRangeValue }) {
   const history = useSloStatusHistoryInRange(slo.id, { from: range.from, to: range.to })
-  // No zones while warming up (DS6): every measured slice is drawn as warming up, firing or not
+  // No zones while warming up: every measured slice is drawn as warming up, firing or not
   const segments: StatusBarSegment[] = useMemo(
     () =>
       (history.data?.segments ?? []).map(s => ({
@@ -590,7 +590,7 @@ function ChartsSection({
   )
 }
 
-/** The budget as of each step: always the SLO's own window, whatever the top bar says (spec §3.2). */
+/** The budget as of each step: always the SLO's own window, whatever the top bar says. */
 function BurnDownCard({ slo, budget, warm }: { slo: SloInfo; budget: Budget | null; warm: boolean }) {
   const query = useSloBudgetHistory(slo.id)
   const now = new Date()

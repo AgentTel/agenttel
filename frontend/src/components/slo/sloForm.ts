@@ -38,7 +38,7 @@ function parsePercent(text: string, like: string, empty: string, range: { min: n
   return { value: Math.round(n * 1000) / 100_000, error: '' }
 }
 
-/** An availability target as a fraction. The dialog once showed 97.89% and took 0.9789 (audit C7). */
+/** An availability target as a fraction. The dialog once showed 97.89% and took 0.9789. */
 export function parseAvailabilityTarget(raw: string, rules: SloRules | undefined): Parsed {
   return parsePercent(raw, '99.9', 'Enter a target, like 99.9.', rules?.availability_target)
 }

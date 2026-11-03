@@ -26,7 +26,7 @@ const STATUS: Record<AgentCardProps['status'], { label: string; dot: string }> =
   learning: { label: 'Learning', dot: 'bg-accent' },
   idle: { label: 'Idle', dot: 'bg-text-3' },
   stopped: { label: 'Stopped', dot: 'bg-text-3' },
-  // Neutral, with the words: red means SLO state only (DS1)
+  // Neutral, with the words: red means SLO state only
   error: { label: 'Stopped on an error', dot: 'bg-text-3' },
 }
 
@@ -38,7 +38,7 @@ const EDGE: Record<NonNullable<AgentCardProps['cardState']>, string> = {
 }
 
 /**
- * An agent on Home (mock 1, A3/A18): what it's doing or will do in a sentence, its
+ * An agent on Home: what it's doing or will do in a sentence, its
  * latest action, and a link to its page. No zeros, no empty sparkline: a card with
  * nothing to show yet says what it will do once data arrives.
  */
