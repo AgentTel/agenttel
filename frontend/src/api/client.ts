@@ -1681,7 +1681,7 @@ export interface ErrorBudgetServiceStatus {
   max_burn_rate: number | null
   zone: 'green' | 'yellow' | 'orange' | 'red'
   is_frozen: boolean
-  /** Null when it isn't frozen. False: only a person lifts it (this agent didn't record it, or an SLO of the service was removed). */
+  /** Null when it isn't frozen. False: only a person lifts it (this agent didn't record it, an SLO of the service was removed, or what one counts changed since it froze). */
   freeze_lifts_by_itself?: boolean | null
   /** The shortest history of the service's SLOs: its budget covers this time to now. */
   covered_from?: string | null
@@ -1692,7 +1692,7 @@ export interface ActiveFreeze {
   reason: string
   started_at: string | null
   started_by: string
-  /** False: this agent didn't record it, an SLO of the service was removed, or none are left, so only a person lifts it. */
+  /** False: this agent didn't record it, an SLO of the service was removed, none are left, or what one counts changed since it froze, so only a person lifts it. */
   lifts_by_itself: boolean
   /** False: no row in `service_budgets`, so nothing there to lift it from. */
   has_budget: boolean

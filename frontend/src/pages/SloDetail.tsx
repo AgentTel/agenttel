@@ -264,7 +264,7 @@ function SloPage({
               {statusDetail(slo, status, budget, new Date())}
             </p>
             <p className="mt-1 max-w-[62ch] text-[13px] text-text-2">
-              {/* An operation that stopped serving was called, by what it calls out to: its why line says so (mock 3f) */}
+              {/* One that stopped serving still has spans on its charts, its calls out: it served none, rather than nothing called it. Its why line names the calls (mock 3f) */}
               {stoppedServing(budget?.status_reason)
                 ? `${slo.operation_name || slo.service_name} on ${slo.service_name} served no requests in the SLO window, so there is nothing to measure and nothing alerts. `
                 : `Nothing called ${slo.operation_name || slo.service_name} on ${slo.service_name} in the SLO window, so there is nothing to measure and nothing alerts. `}
