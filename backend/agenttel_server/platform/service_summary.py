@@ -160,7 +160,7 @@ async def services_traffic(
         return dict.fromkeys(names, QUIET), None
     keys = [OperationKey(name, None) for name in names]
     try:
-        window = await sli_window(tenant_id, keys, start, end, with_p50=True)
+        window = await sli_window(tenant_id, keys, start, end, with_p50=True, all_spans=True)  # a service's traffic, not an SLI
     except (TelemetryStoreUnavailableError, TelemetryQueryLimitError, TelemetryRequestError):
         if strict:
             raise

@@ -12,7 +12,9 @@ import pytest
 from agenttel_server.models.telemetry_store import OperationKey, SpanQuery, SpanRecord, TraceQuery
 from agenttel_server.platform.telemetry_store.base import TelemetryQueryLimitError
 from agenttel_server.platform.telemetry_store.postgres import (
+    _ENTRY_KEYS_SQL,
     LOOKUP_TIMEOUT_MS,
+    SLI_ENTRY_INDEX,
     SLI_INDEX,
     PostgresTelemetryStore,
 )
@@ -190,3 +192,53 @@ async def test_history_starts_inside_retention_even_before_the_old_spans_are_del
         )])
 
     assert await store.history_start(tenant) == fresh
+
+
+async def test_the_entry_lookup_uses_its_own_index(_pg_storage):
+    """Every SLI read asks this. Off idx_spans_sli it read every call out of a key with no entry span,
+    about a second per million. So: enough rows for the planner to choose, as analyzed, on the real
+    table with all its indexes, for both shapes of key. Rolled back, so no other test sees them."""
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    await store.ensure_sli_index()
+    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    async with _pg_storage.pool.acquire() as conn:
+        transaction = conn.transaction()
+        await transaction.start()
+        try:
+            await conn.execute(
+                """INSERT INTO spans (id, tenant_id, trace_id, parent_span_id, service_name, operation_name, span_kind,
+                                      status_code, start_time, end_time, duration_ms, recorded_at, is_error, sample_weight)
+                   SELECT $1 || g, $1, 'x', 'p', 'svc', CASE WHEN g % 10 = 0 THEN 'served' ELSE 'calls' END,
+                          CASE WHEN g % 10 = 0 THEN 'SERVER' ELSE 'CLIENT' END, 1, '2026-06-01', '2026-06-01', 5.0,
+                          '2026-06-01', false, 1.0
+                   FROM generate_series(1, 20000) g""",
+                tenant,
+            )
+            await conn.execute("ANALYZE spans")
+            plan = "\n".join(row[0] for row in await conn.fetch(
+                f"EXPLAIN {_ENTRY_KEYS_SQL}", tenant, ["svc"], ["calls"], ["svc"], "2026-01-01",
+            ))
+            found = await conn.fetch(_ENTRY_KEYS_SQL, tenant, ["svc", "svc"], ["served", "calls"], ["svc", "none"], "2026-01-01")
+        finally:
+            await transaction.rollback()
+    assert plan.count(SLI_ENTRY_INDEX) == 2, plan  # a named operation, and a whole service
+    assert "Seq Scan on spans" not in plan, plan
+    assert sorted((row["service_name"], row["operation_name"] or "") for row in found) == [("svc", ""), ("svc", "served")]
+
+
+async def test_a_read_answers_the_same_before_the_entry_index_is_built(_pg_storage):
+    """It builds in the background on upgrade, and that mustn't change a figure."""
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    now = datetime.now(timezone.utc)
+    end = now - timedelta(hours=1)
+    key = OperationKey("svc", "op")
+    await store.write_spans(tenant, [
+        SpanRecord(trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], parent_span_id="p", service_name="svc",
+                   operation_name="op", start_time=end, end_time=end, duration_ms=5.0, span_kind=kind, sample_weight=weight)
+        for kind, weight in (("SERVER", 3.0), ("CLIENT", 5.0))
+    ])
+    async with _pg_storage.pool.acquire() as conn:
+        await conn.execute(f"DROP INDEX IF EXISTS {SLI_ENTRY_INDEX}")
+
+    assert (await store.sli_window(tenant, [key], now - timedelta(days=1), now))[key].total == 3.0

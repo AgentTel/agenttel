@@ -117,9 +117,8 @@ def slo_statement_short(slo_type: SloType, target: float, objective: float) -> s
 
 
 def slo_unmeasurable_reason(slo_type: SloType, operation_name: str | None) -> str | None:
-    """Why this SLO can't be measured, as a status reason. Rollups sum every span kind, so a share
-    of a whole service's spans isn't a share of its requests, in either direction; a row saved
-    before a new one was refused reads as needing an operation rather than as a wrong number."""
+    """Why this SLO can't be measured, as a status reason: a latency SLO is on an operation, and a
+    row saved on a whole service, from before a new one was refused, reads as needing one."""
     if slo_type == SloType.AVAILABILITY:
         return None
     if slo_type == SloType.LATENCY:

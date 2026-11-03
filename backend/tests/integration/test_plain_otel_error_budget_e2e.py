@@ -26,7 +26,15 @@ from opentelemetry.sdk.resources import Resource
 from opentelemetry.sdk.trace import TracerProvider
 from opentelemetry.sdk.trace.export import SimpleSpanProcessor
 from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
-from opentelemetry.trace import SpanKind, Status, StatusCode
+from opentelemetry.trace import (
+    NonRecordingSpan,
+    SpanContext,
+    SpanKind,
+    Status,
+    StatusCode,
+    TraceFlags,
+    set_span_in_context,
+)
 
 from agenttel_server.agents.coordinator import coordinator
 from agenttel_server.agents.error_budget import agent as agent_module
@@ -59,17 +67,22 @@ def _ago(**delta: float) -> datetime:
 async def _send(
     client: AsyncClient, at: datetime, *, good: int = 0, errors: int = 0, http_500: int = 0, slow: int = 0,
     kind: SpanKind = SpanKind.SERVER, service: str = SERVICE, operation: str = OPERATION, version: str | None = None,
+    in_a_request: bool = False,
 ) -> None:
-    """These spans, all ending at ``at``, as the default exporter sends them."""
+    """These spans, all ending at ``at``, as the default exporter sends them. ``in_a_request``: each
+    has a parent, as a call made while serving one has; without it they're root spans."""
     exporter = InMemorySpanExporter()
     provider = TracerProvider(resource=Resource.create({"service.name": service, **({"service.version": version} if version else {})}))
     provider.add_span_processor(SimpleSpanProcessor(exporter))
     tracer = provider.get_tracer("e2e")
     end = int(at.timestamp() * 1e9)
+    parent = set_span_in_context(NonRecordingSpan(SpanContext(
+        trace_id=0x1234, span_id=0x5678, is_remote=False, trace_flags=TraceFlags(TraceFlags.SAMPLED),
+    ))) if in_a_request else None
 
     def span(http_status: int | None = 200, millis: int = FAST_MS, status: StatusCode | None = None) -> None:
         attributes = {"http.request.method": operation.split()[0], **({"http.response.status_code": http_status} if http_status else {})}
-        started = tracer.start_span(operation, kind=kind, start_time=end - millis * 1_000_000, attributes=attributes)
+        started = tracer.start_span(operation, context=parent, kind=kind, start_time=end - millis * 1_000_000, attributes=attributes)
         if status is not None:
             started.set_status(Status(status))
         started.end(end_time=end)
@@ -303,10 +316,23 @@ async def test_a_client_span_is_no_entry_operation_and_spends_no_one_elses_budge
     assert (left.total, left.bad, left.budget_remaining) == (100.0, 0.0, 1.0)
 
 
-@pytest.mark.xfail(strict=True, reason="SLI reads count every span of an operation, whatever its kind: no store filters on it")
 async def test_failed_calls_out_spend_nothing_of_a_server_operations_budget(client: AsyncClient, cycle):
-    """Calling out isn't serving: 20 failed CLIENT spans of the same name as the operation spent
-    its whole budget, at 100 good requests with 5 bad allowed."""
+    """Calling out isn't serving: 20 failed CLIENT spans of the same name as the operation used to
+    spend its whole budget, at 100 good requests with 5 bad allowed."""
+    await _past_warm_up()
+    await _send(client, _ago(days=3), good=100)
+    await _send(client, _ago(minutes=1), http_500=20, kind=SpanKind.CLIENT, in_a_request=True)
+    slo = await save_slo(SloType.AVAILABILITY, 0.95, SERVICE, OPERATION)
+
+    await cycle()
+
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.total, left.bad, left.budget_remaining) == (100.0, 0.0, 1.0)
+
+
+async def test_a_parentless_call_out_still_spends_a_server_operations_budget(client: AsyncClient, cycle):
+    """A known consequence of root spans being entry spans: the same 20 failed calls with no parent,
+    made outside any request, count as what the operation served. 20 of 120 bad is over the 6 allowed."""
     await _past_warm_up()
     await _send(client, _ago(days=3), good=100)
     await _send(client, _ago(minutes=1), http_500=20, kind=SpanKind.CLIENT)
@@ -315,4 +341,30 @@ async def test_failed_calls_out_spend_nothing_of_a_server_operations_budget(clie
     await cycle()
 
     left = await storage.get_slo_budget(slo.id)
-    assert (left.total, left.bad, left.budget_remaining) == (100.0, 0.0, 1.0)
+    assert (left.total, left.bad, left.budget_remaining) == (120.0, 20.0, 0.0)
+
+
+async def test_a_persons_slo_on_a_service_with_only_calls_out_stays_measured(client: AsyncClient, cycle):
+    """Nothing here is served, so its calls are what there is to count: 60 of 400 bad at 95%."""
+    await _past_warm_up()
+    await _send(client, _ago(days=3), good=340, kind=SpanKind.CLIENT, in_a_request=True)
+    await _send(client, _ago(minutes=1), http_500=60, kind=SpanKind.CLIENT, in_a_request=True)
+    slo = await save_slo(SloType.AVAILABILITY, 0.95, SERVICE, OPERATION)
+
+    await cycle()
+
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.total, left.bad, left.budget_remaining) == (400.0, 60.0, 0.0)
+
+
+async def test_a_service_wide_slo_counts_what_the_service_served(client: AsyncClient, cycle):
+    await _past_warm_up()
+    await _send(client, _ago(days=3), good=100)
+    await _send(client, _ago(minutes=1), http_500=20, kind=SpanKind.CLIENT, in_a_request=True, operation="GET inventory")
+    await _send(client, _ago(minutes=1), good=30, kind=SpanKind.INTERNAL, in_a_request=True, operation="GET compute")
+    slo = await save_slo(SloType.AVAILABILITY, 0.95, SERVICE, None)
+
+    await cycle()
+
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.total, left.bad) == (100.0, 0.0)

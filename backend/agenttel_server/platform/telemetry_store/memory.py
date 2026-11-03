@@ -11,6 +11,7 @@ from __future__ import annotations
 from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 
+from agenttel_server.models.service import is_entry_span
 from agenttel_server.models.telemetry_store import (
     LogQuery,
     LogRecord,
@@ -60,9 +61,11 @@ from agenttel_server.platform.telemetry_store.series import (
     assemble_series,
     assemble_window,
     ceil_to,
+    entry_cutoff,
     first_by_key,
     floor_to,
     join_inside,
+    keys_with_entries,
     last_by_key,
     plan_inside,
     plan_series,
@@ -146,15 +149,25 @@ class MemoryTelemetryStore(TelemetryStore):
         with_p50: bool = False,
         with_latency: bool = False,
         with_p99: bool = True,
+        all_spans: bool = False,
     ) -> dict[OperationKey, SliSeries]:
         self._check()
         check_keys(keys)
         plan = plan_series(start, end, step, now=self._now())
-        return self._series(tenant_id, keys, plan, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99)
+        return self._series(
+            tenant_id, keys, plan, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99, all_spans=all_spans,
+        )
+
+    def _entry_keys(self, tenant_id: str, keys: Sequence[OperationKey]) -> set[OperationKey]:
+        cutoff = entry_cutoff(self._now(), self._horizon)
+        return keys_with_entries(keys, (
+            (span.service_name, span.operation_name) for span in self._spans.get(tenant_id, [])
+            if to_utc(span.end_time) >= cutoff and is_entry_span(span.span_kind, span.parent_span_id)
+        ))
 
     def _series(
         self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, *,
-        with_p50: bool = False, with_latency: bool = False, with_p99: bool = True,
+        with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
     ) -> dict[OperationKey, SliSeries]:
         services = {k.service_name for k in keys}
         # A bucket retention cut through reads as empty on every store, whatever it still holds.
@@ -167,12 +180,15 @@ class MemoryTelemetryStore(TelemetryStore):
             if bucket is None or (held is not None and floor_to(span.end_time, plan.resolution) < held):
                 continue
             cell = cells.setdefault((span.service_name, span.operation_name, bucket), SliCell())
-            cell.total += span.sample_weight
-            if span.is_error:
-                cell.errors += span.sample_weight
-            if with_p50 or with_latency or with_p99:
-                histogram.add(cell.latency, span.duration_ms, span.sample_weight)
-        return assemble_series(plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99)
+            cell.add(
+                span.sample_weight, span.sample_weight if span.is_error else 0.0,
+                histogram.bucket_index(span.duration_ms) if with_p50 or with_latency or with_p99 else None,
+                entry=is_entry_span(span.span_kind, span.parent_span_id),
+            )
+        return assemble_series(
+            plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
+            entry_keys=() if all_spans else self._entry_keys(tenant_id, keys),
+        )
 
     async def sli_window(
         self,
@@ -184,6 +200,7 @@ class MemoryTelemetryStore(TelemetryStore):
         with_p50: bool = False,
         with_latency: bool = False,
         with_p99: bool = True,
+        all_spans: bool = False,
     ) -> dict[OperationKey, SliBucket]:
         self._check()
         check_keys(keys)
@@ -194,11 +211,14 @@ class MemoryTelemetryStore(TelemetryStore):
             if span.service_name not in services or not plan.contains(span.end_time):
                 continue
             cell = cells.setdefault((span.service_name, span.operation_name), SliCell())
-            cell.total += span.sample_weight
-            if span.is_error:
-                cell.errors += span.sample_weight
-            histogram.add(cell.latency, span.duration_ms, span.sample_weight)
-        return assemble_window(plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99)
+            cell.add(
+                span.sample_weight, span.sample_weight if span.is_error else 0.0, histogram.bucket_index(span.duration_ms),
+                entry=is_entry_span(span.span_kind, span.parent_span_id),
+            )
+        return assemble_window(
+            plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
+            entry_keys=() if all_spans else self._entry_keys(tenant_id, keys),
+        )
 
     async def sli_retention_horizon(self) -> datetime | None:
         self._check()
@@ -227,12 +247,14 @@ class MemoryTelemetryStore(TelemetryStore):
         if self._horizon is not None:
             start = max(start, self._horizon)
         firsts: dict[tuple[str, str], datetime] = {}
+        others: dict[tuple[str, str], datetime] = {}
         for span in self._spans.get(tenant_id, []):
             when = to_utc(span.end_time)
             if start <= when < end:
                 pair = (span.service_name, span.operation_name)
-                firsts[pair] = min(firsts.get(pair, when), floor_to(when, MINUTE))
-        return first_by_key(keys, firsts)
+                part = firsts if is_entry_span(span.span_kind, span.parent_span_id) else others
+                part[pair] = min(part.get(pair, when), floor_to(when, MINUTE))
+        return first_by_key(keys, firsts, others, self._entry_keys(tenant_id, keys))
 
     async def sli_last_bucket(
         self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, step: timedelta,
@@ -242,13 +264,15 @@ class MemoryTelemetryStore(TelemetryStore):
         plan = plan_series(start, end, step, now=self._now())
         held = ceil_to(self._horizon, plan.resolution) if self._horizon is not None else None
         lasts: dict[tuple[str, str], datetime] = {}
+        others: dict[tuple[str, str], datetime] = {}
         for span in self._spans.get(tenant_id, []):
             bucket = plan.bucket_of(span.end_time)
             if bucket is None or span.sample_weight <= 0 or (held is not None and floor_to(span.end_time, plan.resolution) < held):
                 continue
             pair = (span.service_name, span.operation_name)
-            lasts[pair] = max(lasts.get(pair, bucket), bucket)
-        return last_by_key(keys, lasts)
+            part = lasts if is_entry_span(span.span_kind, span.parent_span_id) else others
+            part[pair] = max(part.get(pair, bucket), bucket)
+        return last_by_key(keys, lasts, others, self._entry_keys(tenant_id, keys))
 
     async def history_start(self, tenant_id: str) -> datetime | None:
         self._check()

@@ -149,7 +149,7 @@ async def _series_splitting(
 
 async def sli_window(
     tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
-    *, with_p50: bool = False, with_latency: bool = False,
+    *, with_p50: bool = False, with_latency: bool = False, all_spans: bool = False,
 ) -> dict[OperationKey, SliBucket]:
     """One bucket per key over [start, end), in as few calls as the store allows.
 
@@ -159,7 +159,7 @@ async def sli_window(
     result: dict[OperationKey, SliBucket] = {}
     for chunk in _chunks(keys):
         result.update(await telemetry_store.sli_window(
-            tenant_id, chunk, start, end, with_p50=with_p50, with_latency=with_latency,
+            tenant_id, chunk, start, end, with_p50=with_p50, with_latency=with_latency, all_spans=all_spans,
         ))
     return result
 

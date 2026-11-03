@@ -11,6 +11,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 # (UNSPECIFIED, or an operation discovered before kinds were recorded) can be.
 NON_ENTRY_SPAN_KINDS = frozenset({"INTERNAL", "CLIENT", "PRODUCER"})
 
+
+def is_entry_span(span_kind: str, parent_span_id: str | None) -> bool:
+    """Whether a span is one a service served, which is what an SLI counts: a root span of any
+    kind (nothing called it from inside a trace, as a scheduled job's INTERNAL root), or a SERVER,
+    CONSUMER or unknown kind. The stores' SQL says the same (``tests/telemetry_store``)."""
+    return not parent_span_id or span_kind not in NON_ENTRY_SPAN_KINDS
+
 # The SDK's tiers the platform has no targets for. They'd fall through to standard's.
 _TIER_ALIASES = {"internal": "background", "experimental": "background"}
 
