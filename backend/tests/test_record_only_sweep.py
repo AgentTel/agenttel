@@ -106,6 +106,8 @@ ERROR_BUDGET_ACTIONS: dict[str, dict] = {
         "sli_sets": {"slo-1": "served"}, "recorded_sli_sets": None,
     },
     "close_freeze_request": {"service": "checkout", "approval_id": "a-1", "closed_reason": "budget recovered", "budget_remaining": 0.6},
+    # Its own request to lift a freeze, still waiting when the budget is red again (#353)
+    "close_lift_request": {"service": "checkout", "approval_id": "a-2", "closed_reason": "budget low again", "budget_remaining": 0.0},
     "override_deployment_freeze": {"service": "checkout"},
     "budget_warning": {
         "service": "checkout", "zone": "orange", "severity": "high", "budget_remaining": 0.2,
@@ -149,8 +151,9 @@ AGENTS = {
 # record-only it needs an entry in record_only_repeats.
 CHANGES_WHAT_IT_SEES: dict[str, set[str]] = {
     "slo-agent": {"propose_slo", "recheck_slo_proposals"},  # a proposal saved; re-checked today
-    "error-budget-agent": {  # frozen; lifted; asked once a freeze; closed
+    "error-budget-agent": {  # frozen; lifted; asked once a freeze; closed; closed
         "enforce_deployment_freeze", "lift_deployment_freeze", "lift_deploy_freeze", "close_freeze_request",
+        "close_lift_request",
     },
     "custom-sweep": set(),
 }

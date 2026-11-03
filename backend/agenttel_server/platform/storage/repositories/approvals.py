@@ -159,6 +159,26 @@ class ApprovalRepository:
         await db.commit()
         return [self._row_to_approval(r) for r in rows]
 
+    async def expire_lift_requests(
+        self, db: Any, tenant_id: str, services: Sequence[str], reason: str, at: datetime,
+    ) -> list[ApprovalRequest]:
+        """Close the Error Budget agent's requests to lift a freeze on these services, waiting on a
+        person: those naming the freeze they're about (freeze_id), which rest on a budget that read
+        recovered. Status expired, with ``reason``. One a person asked for through a tool names no
+        freeze, rests on their reason, and stays. Returns them."""
+        if not services:
+            return []
+        async with db.execute(
+            """UPDATE approvals SET status = 'expired', closed_reason = ?, resolved_by = ?, resolved_at = ?
+               WHERE tenant_id = ? AND status = 'pending' AND action_type = 'lift_deploy_freeze'
+                 AND params->>'service' = ANY(?::text[]) AND params->>'freeze_id' IS NOT NULL
+               RETURNING *""",
+            (reason, AGENT_DECIDER, at.isoformat(), tenant_id, list(services)),
+        ) as cur:
+            rows = await cur.fetchall()
+        await db.commit()
+        return [self._row_to_approval(r) for r in rows]
+
     async def expire_for_removed_slo(
         self, db: Any, tenant_id: str, slo: RemovedSlo, at: datetime,
     ) -> list[ApprovalRequest]:

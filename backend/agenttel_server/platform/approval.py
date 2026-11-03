@@ -216,6 +216,8 @@ approval_workflow = ApprovalWorkflow()
 # Why a pending freeze request closed: its figures no longer hold.
 FREEZE_CLOSED_BUDGET_RECOVERED = "budget recovered"
 FREEZE_CLOSED_SLO_CHANGED = "SLO changed"
+# Why the Error Budget agent's own request to lift a freeze closed: its budget is red again (#353).
+LIFT_CLOSED_BUDGET_LOW = "budget low again"
 
 
 async def close_freeze_requests(
@@ -225,13 +227,34 @@ async def close_freeze_requests(
     asked stays as it is), and tell open approval screens. A late approve gets the same refusal as any
     other closed request. ``person``: who did it, when a person's edit closed it."""
     closed = await storage.expire_freeze_requests(list(services), reason, datetime.now(timezone.utc))
+    await _record_closed(
+        closed, reason, action_type="close_freeze_request", words="Closed the freeze request on {service}: {reason}", person=person,
+    )
+    return closed
+
+
+async def close_lift_requests(services: Iterable[str], reason: str) -> list[ApprovalRequest]:
+    """Close the Error Budget agent's own requests to lift a freeze on these services, still waiting on a
+    person (they name the freeze they're about), as ``close_freeze_requests`` closes freeze requests. One a
+    person asked for through a tool rests on their reason, and stays."""
+    closed = await storage.expire_lift_requests(list(services), reason, datetime.now(timezone.utc))
+    await _record_closed(
+        closed, reason, action_type="close_lift_request", words="Closed the request to lift the freeze on {service}: {reason}",
+    )
+    return closed
+
+
+async def _record_closed(
+    closed: Iterable[ApprovalRequest], reason: str, *, action_type: str, words: str, person: str | None = None,
+) -> None:
+    """A row for each request closed, as its agent's, and word to open approval screens."""
     for approval in closed:
         service = str(approval.params.get("service", ""))
         try:
             await audit_logger.log_action(
                 agent_id=approval.agent_id,
-                action_type="close_freeze_request",
-                description=f"Closed the freeze request on {service}: {reason}",
+                action_type=action_type,
+                description=words.format(service=service, reason=reason),
                 input_data={"service": service, "approval_id": approval.id},
                 output_data={"approval_id": approval.id, "closed_reason": reason},
                 status="executed",
@@ -252,4 +275,3 @@ async def close_freeze_requests(
             )
         except Exception:
             logger.warning("Failed to announce approval %s closed", approval.id, exc_info=True)
-    return closed

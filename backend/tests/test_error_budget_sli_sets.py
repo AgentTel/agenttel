@@ -28,13 +28,14 @@ from agenttel_server.models.approval import ApprovalDecision, ApprovalRequest
 from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
 from agenttel_server.models.telemetry_store import SliSet
-from agenttel_server.platform.approval import approval_workflow
+from agenttel_server.platform.approval import ApprovalAlreadyResolvedError, approval_workflow
 from tests.test_freeze_request_closing import (
     SERVICE,
     _agent,
     _cycle,
     _freeze_request,
     _no_llm,
+    _requests,
     _slo,
 )
 
@@ -344,3 +345,52 @@ async def test_a_lift_asked_for_through_a_tool_doesnt_make_it_ask_again(agent, a
         await _cycle(agent)
 
     assert sorted((a.id, a.status.value) for a in await _asks()) == sorted([(ask.id, answer), (tool.id, "pending")])
+
+
+async def test_a_waiting_ask_closes_once_the_budget_is_red_again(agent):
+    """Asked at 90% left; the budget then reads 0%. The ask's figure no longer holds and approving it would
+    lift a freeze on a spent budget, so it closes, as a freeze request does once its budget recovers. Under
+    the lift line but over the red one it waits, so a budget hovering at the line isn't asked about again
+    and again. Recovered again, it's asked anew, with the new figure."""
+    slo = await _slo()
+    await _left(slo, 0.9, SliSet.SERVED)
+    freeze, _ = await storage.start_deploy_freeze(SERVICE, reason="r", started_by=AGENT, sli_sets={slo.id: "all"})
+    await _cycle(agent)
+    [ask] = await _asks()
+
+    await _left(slo, 0.12, SliSet.SERVED)
+    await _cycle(agent)
+    assert (await storage.get_approval(ask.id)).status.value == "pending"
+
+    await _left(slo, 0.0, SliSet.SERVED)
+    await _cycle(agent)
+
+    closed = await storage.get_approval(ask.id)
+    assert (closed.status.value, closed.closed_reason) == ("expired", "budget low again")
+    with pytest.raises(ApprovalAlreadyResolvedError):
+        await approval_workflow.resolve(ask.id, ApprovalDecision(approved=True, decided_by="u-lead"))
+    assert (await storage.get_active_deploy_freeze(SERVICE)).id == freeze.id
+    [row] = (await storage.query_audit_entries(AuditQuery(action_types=("close_lift_request",)), limit=20)).entries
+    assert (row.status, row.description) == ("executed", f"Closed the request to lift the freeze on {SERVICE}: budget low again")
+    for _ in range(2):
+        await _cycle(agent)
+    assert [a.id for a in await _asks()] == [ask.id]  # red: no new ask, and the freeze holds
+    assert [r.status.value for r in await _requests()] == []
+
+    await _left(slo, 0.8, SliSet.SERVED)
+    await _cycle(agent)
+    [again] = [a for a in await _asks() if a.status.value == "pending"]
+    assert (again.params["freeze_id"], again.reasoning.split(",")[0]) == (freeze.id, "Its budget reads 80.0% left")
+
+
+async def test_a_lift_a_person_asked_for_stays_when_the_budget_is_red_again(agent):
+    """One asked for through the tool rests on the person's reason, not on a budget: it stays."""
+    slo = await _slo()
+    await _left(slo, 0.0, SliSet.SERVED)
+    await storage.start_deploy_freeze(SERVICE, reason="r", started_by=AGENT, sli_sets={slo.id: "served"})
+    tool = _tool_request()
+    await storage.save_approval(tool)
+
+    await _cycle(agent)
+
+    assert (await storage.get_approval(tool.id)).status.value == "pending"
