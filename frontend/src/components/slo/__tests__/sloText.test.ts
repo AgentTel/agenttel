@@ -145,6 +145,18 @@ describe('SLO words', () => {
     expect(noDataText(latency)).toBeUndefined()
   })
 
+  it("says an operation that stopped serving isn't counted, not that nothing called it", () => {
+    // Its calls out go on, and its charts show them: "no requests" would read as an idle operation
+    const stopped = budget({ status: 'no_data', status_reason: 'stopped_serving', sli: null })
+    const row: SloInfo = { ...checkout, budget_status: 'no_data', budget_status_reason: 'stopped_serving' }
+    expect(statusDetail(checkout, 'no_data', stopped, NOW)).toBe("Served nothing in 30 days · calls out aren't counted")
+    expect(statusSentence(checkout, 'no_data', stopped, NOW)).toBe(
+      "No data: POST /checkout served no requests in the last 30 days. It served before that, so its calls out aren't counted, " +
+        'and there is nothing to measure and nothing can alert.',
+    )
+    expect(noDataText(row)).toBe("served nothing · calls out aren't counted")
+  })
+
   it('says there is no rate when the last hour had no requests, not that nothing is burning', () => {
     expect(runsOutText('healthy', budget({ burn_rate: null, exhaustion_hours: null }))).toBe('Nothing counted in the last hour')
     expect(runsOutText('breached', budget({ burn_rate: null, budget_remaining: 0 }))).toBe('Runs out: already spent')

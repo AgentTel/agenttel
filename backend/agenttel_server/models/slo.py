@@ -267,7 +267,7 @@ class SloBudget(BaseModel):
     warming_up_until: datetime | None = None
     # One status for every screen (platform/slo/status.py): healthy, at_risk, breached, stale,
     # warming_up or no_data, with why (within_target, alert_firing, low_budget, budget_spent,
-    # low_traffic, warming_up, no_requests, needs_operation, not_measured). status_since is when it last changed:
+    # low_traffic, warming_up, no_requests, stopped_serving, needs_operation, not_measured). status_since is when it last changed:
     # the saved row keeps it while the status holds. None until measured.
     status: str | None = None
     status_reason: str | None = None

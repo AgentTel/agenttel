@@ -82,6 +82,10 @@ from 1 ms (1.3 ms), to 0.01 ms below (0.33 ms); percentages with 2 decimals \
 - throughput_rpm < 50 → cite the RPM value; statistical uncertainty caps \
 confidence ≤ 0.7. Latency target = baseline × 1.3-1.5 (e.g., 5ms → ~7ms), \
 NOT the tier benchmark.
+- baseline_error_rate is the normal error rate of what an SLO on the operation \
+counts: the requests it serves. error_rate and all_spans_baseline_error_rate are \
+of every span under its name, calls out included: compare those two with each \
+other, and base an availability target on baseline_error_rate.
 - If current metrics differ significantly from the baseline values:
   - Anchor target on baseline values, not current.
   - Flag current state as anomalous.

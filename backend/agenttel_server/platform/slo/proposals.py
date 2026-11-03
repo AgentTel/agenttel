@@ -2,6 +2,7 @@
 
     hourly SLI readings (reads.baseline_histories, hours with requests, oldest first)
         ├─▶ history_start ──▶ data_hours ──▶ provisional under 24 h (the SLO agent)
+        ├─▶ sli_normal_error_rate ▶ an availability proposal's normal: the SLI's, as its budget counts
         └─▶ met_pct(target)   share of those hours the target would have held in
     one bucket over the baseline, with its histogram (reads.baseline_windows)
         ├─▶ observed_share(target)   the share of requests a latency target would have kept
@@ -68,6 +69,24 @@ def history_start(
     if first_seen is not None:
         start = max(start, _utc(first_seen))
     return start
+
+
+def sli_normal_error_rate(
+    readings: Iterable[Mapping[str, object]], now: datetime, *, days: float, min_hours: int,
+) -> float | None:
+    """The median hourly error rate over the last ``days`` of SLI readings, as the server takes its
+    own baselines (sketch_aggregator): what an availability SLO on the operation would count, where
+    every span under its name can read better or worse (#353). None under ``min_hours`` hours."""
+    since = now - timedelta(days=days)
+    rates = []
+    for reading in readings:
+        try:
+            if _utc(datetime.fromisoformat(str(reading["timestamp"]))) < since:
+                continue
+            rates.append(float(reading["error_rate"]))  # type: ignore[arg-type]
+        except (KeyError, TypeError, ValueError):
+            continue
+    return float(median(rates)) if len(rates) >= min_hours else None
 
 
 def data_hours(start: datetime | None, now: datetime) -> float:

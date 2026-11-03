@@ -10,6 +10,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from agenttel_server.models.telemetry_store import OperationKey, SpanQuery, SpanRecord, TraceQuery
+from agenttel_server.platform.telemetry_store import postgres
 from agenttel_server.platform.telemetry_store.base import TelemetryQueryLimitError
 from agenttel_server.platform.telemetry_store.postgres import (
     _ENTRY_KEYS_SQL,
@@ -242,3 +243,74 @@ async def test_a_read_answers_the_same_before_the_entry_index_is_built(_pg_stora
         await conn.execute(f"DROP INDEX IF EXISTS {SLI_ENTRY_INDEX}")
 
     assert (await store.sli_window(tenant, [key], now - timedelta(days=1), now))[key].total == 3.0
+
+
+async def _entry_index_valid(pg) -> bool | None:
+    async with pg.pool.acquire() as conn:
+        return await conn.fetchval(
+            "SELECT i.indisvalid FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = $1",
+            SLI_ENTRY_INDEX,
+        )
+
+
+async def test_a_failed_index_build_is_tried_again_without_a_restart(_pg_storage, monkeypatch):
+    """A build that fails, as one cut off by a Postgres restart does, left the index invalid until the
+    backend next started: every SLI read ran without it meanwhile. It's tried again, after a wait."""
+    monkeypatch.setattr(postgres, "SLI_INDEX_RETRY_SECONDS", (0.01,), raising=False)
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    async with _pg_storage.pool.acquire() as conn:
+        await conn.execute(f"DROP INDEX IF EXISTS {SLI_ENTRY_INDEX}")
+    tries = 0
+    build = store.ensure_sli_index
+
+    async def failing_once() -> bool:
+        nonlocal tries
+        tries += 1
+        if tries == 1:
+            raise OSError("the server closed the connection during index validation")
+        return await build()
+
+    store.ensure_sli_index = failing_once
+    await asyncio.wait_for(store._ensure_sli_index_logged(), timeout=30)
+
+    assert tries == 2
+    assert await _entry_index_valid(_pg_storage) is True
+
+
+async def test_a_process_that_finds_another_building_looks_again(_pg_storage, monkeypatch):
+    """Another process holding the build lock may fail too, or stop: this one checks again, and builds
+    what's still missing once the lock is free."""
+    monkeypatch.setattr(postgres, "SLI_INDEX_RETRY_SECONDS", (0.05,), raising=False)
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    async with _pg_storage.pool.acquire() as conn:
+        await conn.execute(f"DROP INDEX IF EXISTS {SLI_ENTRY_INDEX}")
+    async with _pg_storage.pool.acquire() as other:
+        assert await other.fetchval("SELECT pg_try_advisory_lock($1)", postgres.SLI_INDEX_LOCK_KEY)
+        building = asyncio.create_task(store._ensure_sli_index_logged())
+        await asyncio.sleep(0.3)
+        assert not building.done()  # still waiting its turn
+        await other.execute("SELECT pg_advisory_unlock($1)", postgres.SLI_INDEX_LOCK_KEY)
+        await asyncio.wait_for(building, timeout=30)
+
+    assert await _entry_index_valid(_pg_storage) is True
+
+
+async def test_the_entry_lookup_stops_at_the_lookup_time_limit(_pg_storage, monkeypatch):
+    """Without its index the lookup reads every call out of a key with none: 50 s for a million in
+    review. It stops at the lookup limit, and the read reads as too costly, so the agents keep the
+    budgets they last saved rather than wait on it."""
+    monkeypatch.setattr(postgres, "LOOKUP_TIMEOUT_MS", 50)
+    monkeypatch.setattr(
+        postgres, "_ENTRY_KEYS_SQL", f"SELECT q.* FROM ({postgres._ENTRY_KEYS_SQL}) AS q, (SELECT pg_sleep(5)) AS slow",
+    )
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    now = datetime.now(timezone.utc)
+    key = OperationKey("svc", "op")
+
+    started = time.perf_counter()
+    with pytest.raises(TelemetryQueryLimitError):
+        await store.sli_window(f"test_{uuid.uuid4().hex[:8]}", [key], now - timedelta(days=1), now)
+    assert time.perf_counter() - started < 3
+
+    async with _pg_storage.pool.acquire() as conn:
+        assert await conn.fetchval("SHOW statement_timeout") == "0"

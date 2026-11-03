@@ -112,6 +112,7 @@ from agenttel_server.platform.slo.proposals import (
     observed_share,
     raise_cap,
     risk_of,
+    sli_normal_error_rate,
     slow_mode,
     span_words,
     threshold_floor,
@@ -119,6 +120,10 @@ from agenttel_server.platform.slo.proposals import (
 )
 from agenttel_server.platform.slo.reads import BASELINE_DAYS, baseline_histories, baseline_windows
 from agenttel_server.platform.slo.windows import allowed_bad, burn_or_none, format_burn
+from agenttel_server.platform.telemetry.sketch_aggregator import (
+    BASELINE_MIN_HOURS,
+    BASELINE_WINDOW_DAYS,
+)
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
     TelemetryStoreUnavailableError,
@@ -280,6 +285,23 @@ def _entry_hours(entry: dict[str, object], now: datetime) -> float:
         return data_hours(datetime.fromisoformat(str(start)), now) if start else 0.0
     except ValueError:
         return 0.0
+
+
+def _with_sli_normal(entry: dict[str, object], history: list[dict], now: datetime) -> None:
+    """An availability proposal is measured on the SLI, its backtest and budget counting what the
+    operation serves (#353), so its normal is the SLI's too: ``baseline_error_rate`` from the hourly
+    readings, as the server takes a baseline. The server's own baseline is of every span under the
+    name, as the current ``error_rate`` is: kept as ``all_spans_baseline_error_rate``, only to compare
+    the two. Without a day of readings the server's figure goes; an SDK's own baseline stays.
+
+    Not latency: its known baseline is the check on the hourly readings themselves (``normal_p99``:
+    a slowdown lasting most of them mustn't read as normal), so it can't come from them."""
+    entry["all_spans_baseline_error_rate"] = _optional_float(entry.get("baseline_error_rate"))
+    normal = sli_normal_error_rate(history, now, days=BASELINE_WINDOW_DAYS, min_hours=BASELINE_MIN_HOURS)
+    if normal is not None:
+        entry["baseline_error_rate"] = normal
+    elif entry.get("computed_baseline_error_rate") is not None:
+        entry["baseline_error_rate"] = None
 
 
 def _normal_availability(entry: dict[str, object]) -> float | None:
@@ -494,6 +516,7 @@ class SloAgent(BaseAgent):
                 # A time, not hours: observations stay the same from run to run
                 # (their fingerprint lets the agent skip the LLM when nothing changed).
                 obs_entry["history_start"] = history_start(history, first_seen.get(svc_name), now).isoformat()
+                _with_sli_normal(obs_entry, history, now)
             if len(history) >= 10:
                 percentiles = compute_percentile_baselines(history)
                 if percentiles:
@@ -929,6 +952,11 @@ class SloAgent(BaseAgent):
             normal_error_rate = (
                 baseline_error_rate if baseline_error_rate is not None else error_rate
             )
+            # The current error rate is of every span: it's compared with a baseline of every span.
+            compared_with = (
+                _optional_float(entry["all_spans_baseline_error_rate"])
+                if "all_spans_baseline_error_rate" in entry else normal_error_rate
+            )
             if normal_error_rate < 0.1:
                 avail_target, normal_avail = heuristic_availability_target(
                     error_rate, baseline_error_rate, error_stddev, tier
@@ -943,7 +971,7 @@ class SloAgent(BaseAgent):
                 degraded_note = (
                     f" Current error rate {format_pct(error_rate)} is above normal; the "
                     f"target is based on normal behaviour, not the current incident."
-                    if error_rate > normal_error_rate * 1.5 and error_rate - normal_error_rate > 0.001
+                    if compared_with is not None and error_rate > compared_with * 1.5 and error_rate - compared_with > 0.001
                     else ""
                 )
                 shaping = (

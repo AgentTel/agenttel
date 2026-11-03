@@ -61,9 +61,13 @@ def _ago(**kwargs) -> datetime:
     return datetime.now(timezone.utc) - timedelta(**kwargs)
 
 
-async def _steady(store) -> None:
+async def _steady(store, error_rate: float = 0.0) -> None:
+    """Three days of 1,000 requests an hour. ``error_rate``: of them, failed. A proposal's normal error
+    rate is its SLI's, so a test's baseline is in its traffic, not only in the metrics (#353)."""
     for h in range(1, 72):
-        await write_traffic(store, SERVICE, OPERATION, requests=1000, latency_ms=100.0, at=_ago(hours=h, minutes=1))
+        await write_traffic(
+            store, SERVICE, OPERATION, requests=1000, errors=1000 * error_rate, latency_ms=100.0, at=_ago(hours=h, minutes=1),
+        )
 
 
 async def _pending_types() -> set[str]:
@@ -273,7 +277,7 @@ async def test_errors_at_10_percent_as_normal_arent_asked_about_for_availability
     await storage.record_metrics(SERVICE, OPERATION, {
         "error_rate": 0.2, "baseline_error_rate": 0.2, "latency_p99_ms": 100.0, "baseline_latency_p99_ms": 100.0, "throughput_rpm": 600.0,
     })
-    await _steady(memory_telemetry_store)
+    await _steady(memory_telemetry_store, error_rate=0.2)
     await storage.save_slo(_slo(SloType.LATENCY, 300.0))
 
     await _cycles(heuristic_slo_agent, 3)
@@ -375,7 +379,7 @@ async def test_a_long_baseline_doesnt_reach_audit_rows_or_tools(heuristic_slo_ag
     await storage.record_metrics(SERVICE, OPERATION, {
         "error_rate": 1 / 3000, "baseline_error_rate": 1 / 3000, "latency_p99_ms": 100.0, "baseline_latency_p99_ms": 100.0, "throughput_rpm": 600.0,
     })
-    await _steady(memory_telemetry_store)
+    await _steady(memory_telemetry_store, error_rate=1 / 3000)
 
     await heuristic_slo_agent.run_cycle()
 
@@ -432,7 +436,7 @@ async def test_a_cards_figure_and_chip_come_from_what_was_measured_not_the_llm(s
     await storage.record_metrics(SERVICE, OPERATION, {
         "error_rate": 0.00005, "baseline_error_rate": 0.00005, "latency_p99_ms": 100.0, "baseline_latency_p99_ms": 100.0, "throughput_rpm": 600.0,
     })
-    await _steady(memory_telemetry_store)
+    await _steady(memory_telemetry_store, error_rate=0.00005)
 
     analysis = await heuristic_slo_agent.reason(await heuristic_slo_agent.observe())
 
