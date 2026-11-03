@@ -10,6 +10,8 @@ import {
   previewSpan,
   previewStatement,
   previewStatementShort,
+  roundHalfEven,
+  shareSpan,
   thresholdHint,
 } from '../sloForm'
 
@@ -111,6 +113,51 @@ describe('previewSpan', () => {
     expect(previewSpan({ covered_from: store, warming_up_until: inHours(23.75) }, 30, NOW)).toBe('less than 1 h')
     expect(previewSpan({ covered_from: store, warming_up_until: null }, 30, NOW)).toBe('the last 11 days')
     expect(previewSpan({ covered_from: null }, 30, NOW)).toBe('the last 30 days')
+  })
+})
+
+describe('shareSpan', () => {
+  const READ = '2026-11-03T12:00:00Z'
+  const before = (h: number) => new Date(Date.parse(READ) - h * 3_600_000).toISOString()
+
+  // Each answer is span_words's (platform/slo/proposals.py), run on the same spans
+  it.each([
+    [336, 'the last 14 days'],
+    [9.4 * 24, 'the last 9 days'],
+    // Half to even, as Python rounds: 9.5 days is 10, and so is 10.5
+    [9.5 * 24, 'the last 10 days'],
+    [10.5 * 24, 'the last 10 days'],
+    [48, 'the last 2 days'],
+    [47.9, 'the last 48 hours'],
+    [47.4, 'the last 47 hours'],
+    [30, 'the last 30 hours'],
+    [24.5, 'the last 24 hours'],
+    [25.5, 'the last 26 hours'],
+    [24, 'the last 24 hours'],
+    // Under a day only the hours it has, and never under 1
+    [23.9, 'the last 23 hours'],
+    [2, 'the last 2 hours'],
+    [1.99, 'the last 1 hour'],
+    [1, 'the last 1 hour'],
+    [0.5, 'the last 1 hour'],
+    [0, 'the last 1 hour'],
+  ])('reads %f hours as %s', (hours, words) => {
+    expect(shareSpan(before(hours), READ, 14)).toBe(words)
+  })
+
+  it('counts to when the share was read, not to now', () => {
+    expect(shareSpan(before(9 * 24), READ, 14)).toBe('the last 9 days')
+  })
+
+  it('names the days asked for without a start', () => {
+    expect(shareSpan(null, READ, 14)).toBe('the last 14 days')
+    expect(shareSpan('not a time', READ, 14)).toBe('the last 14 days')
+  })
+})
+
+describe('roundHalfEven', () => {
+  it('rounds a half to the even side, as Python does', () => {
+    expect([0.5, 1.5, 2.5, 9.5, 10.5, 10.4, 10.6].map(roundHalfEven)).toEqual([0, 2, 2, 10, 10, 10, 11])
   })
 })
 

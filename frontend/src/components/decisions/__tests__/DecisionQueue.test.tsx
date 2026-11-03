@@ -206,6 +206,53 @@ describe('DecisionQueue: what it shows', () => {
     expect(qa).not.toHaveTextContent(/(Availability|Latency) budget left/)
   })
 
+  it('reads an availability card on its real requests: the share over the span its reason names, and the share rule (mock 3d)', async () => {
+    const [availability] = PROPOSALS
+    // Read at the re-check, 29 Oct 06:00: 9.4 days of requests, which the reason calls 9
+    const young = {
+      ...availability!,
+      proposed_target: 0.99,
+      objective: 0.99,
+      observed_baseline: 0.999,
+      observed_share: 0.994000000000001,
+      observed_share_from: '2026-10-19T20:24:00Z',
+      observed_share_days: 14,
+      observed_budget_left: 0.4,
+      risk: 'tight' as const,
+      reasoning: '99% leaves 40% of the budget over the last 9 days.',
+    }
+    setup({ proposals: [young] })
+    renderQueue()
+    const pay = await screen.findByRole('article', { name: PAY })
+    expect(pay).toHaveTextContent('99% of requests succeed (99.40% over the last 9 days)')
+    expect(pay).not.toHaveTextContent('measured 99.90%')
+    expect(within(pay).getByText('Tight').closest('[title]')).toHaveAttribute('title', expect.stringContaining('on recent traffic'))
+    await user().click(within(pay).getByRole('button', { name: 'Evidence' }))
+    expect(pay).toHaveTextContent(/Availability budget left\s*40% over the last 9 days/)
+    expect(pay).toHaveTextContent('99% leaves 40% of the budget over the last 9 days.')
+    expect(pay).toHaveTextContent(/Risk words\s*Roomy: at least half the error budget left on recent traffic/)
+  })
+
+  it('reads a share a person re-read by editing the target to that edit, and keeps (measured X) without one', async () => {
+    const [availability] = PROPOSALS
+    setup({
+      proposals: [
+        {
+          ...availability!,
+          observed_share: 0.9995,
+          observed_share_from: '2026-10-19T20:24:00Z',
+          observed_share_days: 14,
+          target_edited: true,
+          updated_at: '2026-10-30T06:00:00Z',
+        },
+        { ...availability!, id: 'qa-a', service_name: 'fastapi-qa', operation_name: 'POST /api/checkout', observed_share: null },
+      ],
+    })
+    renderQueue()
+    expect(await screen.findByRole('article', { name: PAY })).toHaveTextContent('99.9% of requests succeed (99.95% over the last 10 days)')
+    expect(card(QA)).toHaveTextContent('99.9% of requests succeed (measured 99.98%)')
+  })
+
   it('keeps the evidence one click away', async () => {
     setup()
     renderQueue()
