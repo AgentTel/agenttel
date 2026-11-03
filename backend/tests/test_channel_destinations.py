@@ -1295,7 +1295,7 @@ async def test_the_mail_connection_goes_to_the_checked_address(mail_server, answ
 
 # -- verify_ssl off is a new destination for a kept secret -------------------
 
-EMAIL = {"smtp_host": "mail.example.com", "username": "ops@example.com", "password": "Pw_Zq8vR2mXp9KwN4tLmQ"}
+EMAIL = {"smtp_host": "mail.example.com", "username": "ops@example.com", "password": "fakeUe7Ib3Oa8Yf1RtLmQ"}
 
 
 @pytest.mark.parametrize("off", [False, "false", "FALSE"])

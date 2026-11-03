@@ -22,7 +22,7 @@ from agenttel_server.platform.audit_labels import ACTION_LABELS
 from agenttel_server.platform.channel_secrets import changed_config_keys
 
 CHANNEL_APIS = ("/api/notifications/channels",)
-SECRET = "sk_live_NOTREALNOTREAL9a1b2"
+SECRET = "sk_live_fake_NOTREALxxxa1b2"
 PATH_SECRET = "T0FAKE000B0FAKE000xyz"
 URL = f"https://hooks.example.com/services/{PATH_SECRET}"
 CONFIG = {"url": URL, "headers": {"Authorization": f"Bearer {SECRET}"}}
