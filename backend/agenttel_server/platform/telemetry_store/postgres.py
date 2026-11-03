@@ -258,6 +258,21 @@ async def _check_the_client(conn: Any) -> bool:
     return True
 
 
+async def _drop_leftovers(conn: Any, index: str) -> None:
+    """Drop the invalid copies an interrupted ``REINDEX INDEX CONCURRENTLY`` left of ``index``
+    (``<index>_ccnew``, ``_ccnew1``, ...). The next rebuild makes a new one and leaves them, and a copy
+    cut off once it was ready goes on being updated by every write to spans. Each with ``DROP INDEX
+    CONCURRENTLY``, outside any transaction, as it must be: it doesn't block writes either."""
+    leftovers = await conn.fetch(
+        "SELECT c.relname FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid "
+        "WHERE i.indrelid = 'spans'::regclass AND NOT i.indisvalid AND c.relname ~ ('^' || $1 || '_ccnew[0-9]*$')",
+        index,
+    )
+    for row in leftovers:
+        logger.info("Dropping %s, left invalid by an interrupted rebuild of %s", row["relname"], index)
+        await conn.execute(f'DROP INDEX CONCURRENTLY IF EXISTS "{row["relname"]}"')
+
+
 class PostgresTelemetryStore(TelemetryStore):
     """Telemetry in the platform's Postgres, through its asyncpg pool."""
 
@@ -357,7 +372,8 @@ class PostgresTelemetryStore(TelemetryStore):
         deciding span can take its lookup past LOOKUP_TIMEOUT_MS, and that read fails as too costly.
 
         A build stops if this process dies (``BUILD_CLIENT_CHECK``), leaving an invalid index that
-        the next try rebuilds, rather than hold spans' lock behind the next start.
+        the next try rebuilds, rather than hold spans' lock behind the next start. What an
+        interrupted rebuild left beside an index is dropped first (``_drop_leftovers``).
         """
         async with self._conn() as conn:
             if not await conn.fetchval("SELECT pg_try_advisory_lock($1)", SLI_INDEX_LOCK_KEY):
@@ -366,6 +382,7 @@ class PostgresTelemetryStore(TelemetryStore):
             try:
                 checking = await _check_the_client(conn)
                 for index, definition in _SLI_INDEXES.items():
+                    await _drop_leftovers(conn, index)
                     valid = await conn.fetchval(
                         "SELECT i.indisvalid FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid "
                         "WHERE c.relname = $1",

@@ -411,3 +411,40 @@ async def test_a_build_leaves_its_connection_as_it_was(_pg_storage):
     finally:
         await conn.close()
 
+
+async def test_a_rebuild_drops_what_an_interrupted_rebuild_left(_pg_storage):
+    """A REINDEX CONCURRENTLY cut off (a Postgres restart, the backend killed) leaves an invalid copy,
+    <index>_ccnew. The next rebuild made another and left it there for good, and one cut off once it
+    was ready went on being updated by every write. It's dropped, concurrently, before rebuilding, and
+    only an invalid one of that name."""
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    now = datetime.now(timezone.utc)
+    await store.write_spans(tenant, [
+        SpanRecord(trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], service_name="svc", operation_name="op",
+                   start_time=now, end_time=now, duration_ms=5.0, span_kind="SERVER")
+        for _ in range(2)
+    ])
+    leftover, valid = f"{SLI_ENTRY_INDEX}_ccnew", f"{SLI_ENTRY_INDEX}_ccnew1"
+    async with _pg_storage.pool.acquire() as conn:
+        await conn.execute(f"DROP INDEX IF EXISTS {SLI_ENTRY_INDEX}")
+        # A build that fails leaves its index invalid, as a cut-off REINDEX leaves its copy: this one
+        # divides by zero on the spans just written.
+        with contextlib.suppress(Exception):
+            await conn.execute(f"CREATE INDEX CONCURRENTLY {leftover} ON spans ((1 / (duration_ms - 5.0)))")
+        assert await conn.fetchval(
+            "SELECT i.indisvalid FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = $1", leftover,
+        ) is False
+        await conn.execute(f"CREATE INDEX {valid} ON spans (tenant_id) WHERE false")  # valid: not a leftover
+    try:
+        assert await store.ensure_sli_index() is True
+
+        async with _pg_storage.pool.acquire() as conn:
+            names = {row["relname"] for row in await conn.fetch(
+                "SELECT relname FROM pg_class WHERE starts_with(relname, $1)", SLI_ENTRY_INDEX,
+            )}
+        assert names == {SLI_ENTRY_INDEX, valid}
+        assert await _entry_index_valid(_pg_storage) is True
+    finally:
+        async with _pg_storage.pool.acquire() as conn:
+            await conn.execute(f"DROP INDEX IF EXISTS {leftover}, {valid}")
