@@ -1,0 +1,266 @@
+"""A freeze lifted, or a freeze request closed, on a change in what an SLO counts goes to a person (#353).
+
+End to end on plain OTel spans through OTLP ingest and both agents, on every store.
+
+    red, frozen (or asking), each SLO's set recorded ─▶ the set changes ─▶ budget reads healthy
+        └─▶ no lift by itself: a lift_deploy_freeze request, with why ─▶ approved: lifted
+                                                                     └─▶ rejected: held, not asked again
+        └─▶ a waiting freeze request stays waiting
+    the set unchanged ─▶ lift by itself, close a waiting request, as before
+
+Only a SERVER, CONSUMER or unknown-kind span decides that a key has entry spans. One health probe on
+a worker that serves nothing turns its service-wide SLO from every span to the probe and its INTERNAL
+roots for the whole lookback: it read 51 requests and none bad, and the Error Budget agent lifted its
+freeze while its steps and calls kept failing. Figures at 95%: left = 1 - bad / (requests x 0.05).
+"""
+
+from __future__ import annotations
+
+import pytest
+from httpx import AsyncClient
+from opentelemetry.trace import SpanKind
+
+from agenttel_server.data.storage import storage
+from agenttel_server.models.approval import ApprovalRequest
+from agenttel_server.models.slo import SloDefinition, SloType
+from agenttel_server.models.telemetry_store import SliSet
+from agenttel_server.platform.telemetry_store import telemetry_store
+from agenttel_server.platform.telemetry_store.memory import MemoryTelemetryStore
+from agenttel_server.platform.telemetry_store.postgres import PostgresTelemetryStore
+from tests.integration.test_plain_otel_error_budget_e2e import (  # noqa: F401 - its fixtures, read below
+    AGENT,
+    SERVICE,
+    _ago,
+    _clean_streaming_state,
+    _past_warm_up,
+    _rows,
+    _send,
+    budget_agent,
+    cycle,
+)
+from tests.sli_traffic import save_slo
+from tests.test_freeze_request_closing import _requests
+
+TITLE = f"Lift the deployment freeze on {SERVICE}?"
+
+
+@pytest.fixture(params=["memory", "postgres", "clickhouse"])
+def on(request):
+    """Each store behind the proxy ingest, the derive pass and both agents go through, for this test."""
+    if request.param == "memory":
+        store = MemoryTelemetryStore()
+    elif request.param == "postgres":
+        store = PostgresTelemetryStore(request.getfixturevalue("_pg_storage"), build_index=False)
+    else:
+        store = request.getfixturevalue("clickhouse_store")
+    previous = telemetry_store.backend
+    telemetry_store.set_backend(store)
+    yield store
+    telemetry_store.set_backend(previous)
+
+
+@pytest.fixture
+def run(request):
+    """One worker pass between batches of spans: derive, then the SLO agent's cycle and the Error Budget
+    agent's, with no LLM, the Error Budget agent registered so an approval runs through it."""
+    return request.getfixturevalue("cycle")
+
+
+async def _lift_requests(status: str | None = None) -> list[ApprovalRequest]:
+    found = await storage.list_approvals(status=status) if status else await storage.list_approvals()
+    return [a for a in found if a.action_type == "lift_deploy_freeze"]
+
+
+async def _worker(client: AsyncClient, at) -> None:
+    """A worker that serves nothing: 50 INTERNAL roots 'job', 30 INTERNAL steps in them (3 failed) and
+    20 CLIENT calls in them (10 failed). Its service-wide SLO counts every span: 100, 13 bad."""
+    await _send(client, at, good=50, kind=SpanKind.INTERNAL, operation="job")
+    await _send(client, at, good=27, errors=3, kind=SpanKind.INTERNAL, operation="step", in_a_request=True)
+    await _send(client, at, good=10, errors=10, kind=SpanKind.CLIENT, operation="call", in_a_request=True)
+
+
+async def _red_worker(client: AsyncClient, run) -> tuple[SloDefinition, ApprovalRequest]:
+    """100 spans, 13 bad, 5 allowed: 0% left, and a freeze request recording that it counted every span."""
+    await _past_warm_up()
+    await _worker(client, _ago(hours=30))
+    slo = await save_slo(SloType.AVAILABILITY, 0.95, SERVICE, None)
+    for _ in range(3):
+        await run()
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.total, left.bad, left.budget_remaining) == (100.0, 13.0, 0.0)
+    [request] = await _requests("pending")
+    return slo, request
+
+
+async def _frozen_worker(client: AsyncClient, run) -> SloDefinition:
+    slo, request = await _red_worker(client, run)
+    decided = await client.post(f"/api/approvals/{request.id}", json={"approved": True})
+    assert decided.json()["data"]["execution_status"] == "executed", decided.text
+    assert (await storage.get_active_deploy_freeze(SERVICE)).started_by == AGENT
+    return slo
+
+
+async def _one_probe_and_more_failures(client: AsyncClient) -> None:
+    """One good SERVER span, a health probe, a day ago, and 13 more failures in the steps and calls."""
+    await _send(client, _ago(hours=25), good=1, kind=SpanKind.SERVER, operation="GET /health")
+    await _send(client, _ago(minutes=5), errors=3, kind=SpanKind.INTERNAL, operation="step", in_a_request=True)
+    await _send(client, _ago(minutes=5), errors=10, kind=SpanKind.CLIENT, operation="call", in_a_request=True)
+
+
+async def _asked_to_lift(slo: SloDefinition, run) -> ApprovalRequest:
+    """The probe makes the SLO count only the probe and the job's roots: 51, none bad, 100% left. The
+    freeze holds, and a person is asked to lift it, with why."""
+    for _ in range(3):
+        await run()
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.total, left.bad, left.budget_remaining) == (51.0, 0.0, 1.0)
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+    assert await _rows("lift_deployment_freeze") == []
+    assert left.sli_set == SliSet.SERVED
+    [ask] = await _lift_requests("pending")
+    assert (ask.agent_id, ask.description, ask.reasoning) == (
+        AGENT, TITLE,
+        f"Its budget reads 100.0% left, but since the freeze its SLOs count only the requests {SERVICE} serves, "
+        "so the 100.0% may leave out the failures that froze it.",
+    )
+    assert (ask.params["sli_sets"], ask.params["recorded_sli_sets"]) == ({slo.id: "served"}, {slo.id: "all"})
+    assert ask.approver_role == "operator"
+    return ask
+
+
+async def test_a_freeze_and_its_request_record_what_each_slo_counted(on, client: AsyncClient, run):
+    slo, request = await _red_worker(client, run)
+    assert (await storage.get_slo_budget(slo.id)).sli_set == SliSet.ALL
+    assert request.params["sli_sets"] == {slo.id: "all"}
+
+    decided = await client.post(f"/api/approvals/{request.id}", json={"approved": True})
+
+    assert decided.json()["data"]["execution_status"] == "executed", decided.text
+    assert (await storage.get_active_deploy_freeze(SERVICE)).sli_sets == {slo.id: "all"}
+
+
+async def test_a_health_probe_on_a_red_workers_freeze_asks_a_person_to_lift_it(on, client: AsyncClient, run):
+    slo = await _frozen_worker(client, run)
+    await _one_probe_and_more_failures(client)
+
+    ask = await _asked_to_lift(slo, run)
+
+    for _ in range(3):  # asked once: it waits for the person
+        await run()
+    assert [a.id for a in await _lift_requests()] == [ask.id]
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+
+
+async def test_approving_the_ask_lifts_the_freeze_and_it_isnt_asked_again(on, client: AsyncClient, run):
+    slo = await _frozen_worker(client, run)
+    await _one_probe_and_more_failures(client)
+    ask = await _asked_to_lift(slo, run)
+
+    decided = await client.post(f"/api/approvals/{ask.id}", json={"approved": True})
+
+    assert decided.json()["data"]["execution_status"] == "executed", decided.text
+    assert await storage.get_active_deploy_freeze(SERVICE) is None
+    [lifted] = [r for r in await _rows("lift_deploy_freeze") if r.status == "executed"]  # the run's own row
+    assert lifted.input_data["freeze_id"] == ask.params["freeze_id"]
+    for _ in range(2):
+        await run()
+    assert [a.id for a in await _lift_requests()] == [ask.id]
+
+
+async def test_rejecting_the_ask_keeps_the_freeze_and_it_isnt_asked_again(on, client: AsyncClient, run):
+    slo = await _frozen_worker(client, run)
+    await _one_probe_and_more_failures(client)
+    ask = await _asked_to_lift(slo, run)
+
+    decided = await client.post(f"/api/approvals/{ask.id}", json={"approved": False})
+    assert decided.status_code == 200, decided.text
+    for _ in range(3):
+        await run()
+
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+    assert [(a.id, a.status.value) for a in await _lift_requests()] == [(ask.id, "rejected")]
+    assert await _rows("lift_deployment_freeze") == []
+
+
+async def test_the_same_worker_with_what_it_counts_unchanged_lifts_by_itself(on, client: AsyncClient, run):
+    """No probe: 400 more good job runs, so it still counts every span. 500 spans, 13 bad, 25 allowed:
+    1 - 13/25 = 0.48 left, over the lift line, and the agent lifts its own freeze, as before."""
+    await _frozen_worker(client, run)
+    await _send(client, _ago(minutes=5), good=400, kind=SpanKind.INTERNAL, operation="job")
+
+    await run()
+
+    assert await storage.get_active_deploy_freeze(SERVICE) is None
+    [lifted] = await _rows("lift_deployment_freeze")
+    assert (lifted.status, lifted.input_data["budget_remaining"]) == ("executed", pytest.approx(0.48))
+    assert await _lift_requests() == []
+
+
+async def test_a_waiting_request_on_a_worker_whose_set_changed_stays_waiting(on, client: AsyncClient, run):
+    """Red and asking; then the probe: 51 and none bad read recovered, but the request stays for the person."""
+    slo, request = await _red_worker(client, run)
+    await _send(client, _ago(hours=25), good=1, kind=SpanKind.SERVER, operation="GET /health")
+
+    for _ in range(3):
+        await run()
+
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.total, left.bad, left.budget_remaining) == (51.0, 0.0, 1.0)
+    assert [r.id for r in await _requests("pending")] == [request.id]
+    assert await _rows("close_freeze_request") == []
+
+
+async def test_a_waiting_request_on_a_worker_counting_the_same_closes_as_before(on, client: AsyncClient, run):
+    """Red and asking; then 400 good job runs: 0.48 left, the same set, and the request closes."""
+    _, request = await _red_worker(client, run)
+    await _send(client, _ago(minutes=5), good=400, kind=SpanKind.INTERNAL, operation="job")
+
+    await run()
+
+    assert await _requests("pending") == []
+    [closed] = await _requests("expired")
+    assert (closed.id, closed.closed_reason) == (request.id, "budget recovered")
+
+
+async def test_a_freeze_from_before_the_rule_on_a_service_that_serves_asks_a_person(on, client: AsyncClient, run):
+    """The upgrade: a freeze the agent raised before the rule (no record, so every span), on an operation
+    whose 20 failed calls out under its name made it red. Now it counts what it serves: 100, none bad."""
+    await _past_warm_up()
+    await _send(client, _ago(days=2), good=100)
+    await _send(client, _ago(hours=2), http_500=20, kind=SpanKind.CLIENT, in_a_request=True)
+    slo = await save_slo(SloType.AVAILABILITY, 0.95, SERVICE, "POST /pay")
+    await storage.start_deploy_freeze(SERVICE, reason="Enforce deployment freeze", started_by=AGENT)
+
+    for _ in range(3):
+        await run()
+
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.total, left.bad, left.budget_remaining) == (100.0, 0.0, 1.0)
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+    assert await _rows("lift_deployment_freeze") == []
+    assert left.sli_set == SliSet.SERVED
+    [ask] = await _lift_requests("pending")
+    assert ask.reasoning.startswith(f"Its budget reads 100.0% left, but since the freeze its SLOs count only the requests {SERVICE} serves")
+    assert ask.params["recorded_sli_sets"] is None
+
+
+async def test_a_freeze_raised_while_it_served_asks_a_person_once_it_counts_every_span_again(on, client: AsyncClient, run):
+    """The other way: frozen while its SLO counted what it served, and now nothing it serves is in the
+    lookback, so its good calls count: 400, none bad. The words say how long the store looked."""
+    await _past_warm_up()
+    await _send(client, _ago(days=2), good=400, kind=SpanKind.CLIENT, in_a_request=True)
+    slo = await save_slo(SloType.AVAILABILITY, 0.95, SERVICE, "POST /pay")
+    await storage.start_deploy_freeze(SERVICE, reason="Enforce deployment freeze", started_by=AGENT, sli_sets={slo.id: "served"})
+
+    for _ in range(3):
+        await run()
+
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.total, left.bad, left.budget_remaining, left.sli_set, left.entry_lookback_days) == (400.0, 0.0, 1.0, SliSet.ALL, 90)
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+    [ask] = await _lift_requests("pending")
+    assert (ask.description, ask.reasoning) == (
+        TITLE,
+        f"Its budget reads 100.0% left, but {SERVICE} hasn't served a request in 90 days, so its SLOs count every "
+        "span again, and its successful calls may hide the failures that froze it.",
+    )

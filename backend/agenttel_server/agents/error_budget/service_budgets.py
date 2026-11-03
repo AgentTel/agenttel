@@ -18,6 +18,11 @@ set a zone, a warning or a freeze. So is a low budget spent by too few bad reque
 
 A freeze stays when an SLO of its service is removed: the budget can read healthy the moment the
 SLO that held it low is gone, which isn't a recovery (held_freezes).
+
+What each SLO's SLI counts (#353) can change under a freeze: one SERVER, CONSUMER or unknown-kind span
+turns a key to count only what it serves, and its last one leaving the lookback turns it back to every
+span. Either can read as a recovery that isn't one, so a freeze records the sets it was measured on
+(``counted_sets``, DeployFreeze.sli_sets) and a lift on a change (``set_change``) goes to a person.
 """
 
 from __future__ import annotations
@@ -29,6 +34,7 @@ from datetime import datetime, timedelta
 from agenttel_server.data.storage import storage
 from agenttel_server.models.deployment import DeployFreeze
 from agenttel_server.models.slo import RemovedSlo, SloBudget, SloDefinition
+from agenttel_server.models.telemetry_store import SliSet
 from agenttel_server.platform.slo.reads import budget_series, burn_series
 from agenttel_server.platform.telemetry_store.series import HOUR, floor_to, to_utc
 
@@ -171,21 +177,79 @@ async def held_freezes() -> set[str]:
 async def active_freezes() -> list[dict[str, object]]:
     """Every active freeze, as the freeze status and the insights serve it, whether or not its
     service has a budget. ``lifts_by_itself`` False: only a person lifts it, because it's held
-    (held_freezes) or its service has no budget that can recover."""
+    (held_freezes), its service has no budget that can recover, or what its SLOs count has changed
+    since it was raised (``set_change``), so a lift goes to a person."""
     freezes = await storage.list_active_deploy_freezes()
     if not freezes:
         return []
     held = _held(freezes, await storage.list_removed_slos())
+    slos, budgets = await storage.list_slos(), await storage.get_all_slo_budgets()
     # What lifts one is a budget recovering, so it takes a budget that can set a zone.
-    with_budget = set(summarize(await storage.list_slos(), await storage.get_all_slo_budgets()))
+    with_budget = set(summarize(slos, budgets))
+    counted = counted_sets(slos, budgets)
     return [
         {
             "service": f.service_name, "reason": f.reason,
             "started_at": f.started_at.isoformat(), "started_by": f.started_by,
-            "lifts_by_itself": f.service_name not in held and f.service_name in with_budget,
+            "lifts_by_itself": (
+                f.service_name not in held and f.service_name in with_budget
+                and set_change(f.sli_sets, counted.get(f.service_name, {})) is None
+            ),
         }
         for f in freezes
     ]
+
+
+def counted_sets(
+    slos: Iterable[SloDefinition], budgets: Mapping[str, SloBudget],
+) -> dict[str, dict[str, dict[str, object]]]:
+    """Per service, which set each of its measured SLOs counts, as its budget says, with how many days
+    back the store looked to decide it: {service: {slo_id: {"set": "served" | "all", "lookback_days": n}}}.
+    A budget saved before #353's rule counted every span. An SLO with no budget isn't measured, so it's
+    in none: a freeze or request records this for its service (``set_change``)."""
+    counted: dict[str, dict[str, dict[str, object]]] = {}
+    for slo in slos:
+        budget = budgets.get(slo.id)
+        if budget is not None:
+            counted.setdefault(slo.service_name, {})[slo.id] = {
+                "set": budget.counted_set.value, "lookback_days": budget.entry_lookback_days,
+            }
+    return counted
+
+
+def recorded_sets(counted: Mapping[str, Mapping[str, object]]) -> dict[str, str]:
+    """What a freeze or its request records of a service's ``counted_sets``: each SLO's set."""
+    return {slo_id: str(entry["set"]) for slo_id, entry in counted.items()}
+
+
+@dataclass(frozen=True)
+class SetChange:
+    """How what a service's SLOs count has moved since a freeze or request was measured."""
+
+    # Some SLO now counts only what the service serves, where it counted every span then.
+    to_served: bool
+    # Of those counting every span again: how many days back the store looked for a request they
+    # served, None when no budget says.
+    lookback_days: int | None
+
+
+def set_change(recorded: Mapping[str, object] | None, counted: Mapping[str, Mapping[str, object]]) -> SetChange | None:
+    """None while every SLO of a service counts the set ``recorded`` when its freeze or request was
+    measured (DeployFreeze.sli_sets, a request's ``sli_sets``). No record: measured before #353's rule,
+    over every span. An SLO the record doesn't name was created since, so nothing it counted changed."""
+    to_served = False
+    to_all: list[int | None] = []
+    for slo_id, now in counted.items():
+        was = SliSet.ALL.value if recorded is None else recorded.get(slo_id)
+        if was is None or now["set"] == was:
+            continue
+        if now["set"] == SliSet.SERVED.value:
+            to_served = True
+        else:
+            to_all.append(now.get("lookback_days"))  # type: ignore[arg-type]
+    if not to_served and not to_all:
+        return None
+    return SetChange(to_served=to_served, lookback_days=max((d for d in to_all if d is not None), default=None))
 
 
 BURN_HISTORY_STEP = timedelta(minutes=5)
