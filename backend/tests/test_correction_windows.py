@@ -1,4 +1,7 @@
-"""Correction windows: creating one, the input checks (SLO-UC-09, #108), and removing one.
+"""Correction windows: creating one, the input checks (SLO-UC-09, #108), listing them, and removing one.
+
+    GET /api/slos/{id}/correction-windows
+        └─▶ those ending within the SLO's window, or 30 days if that's shorter, or within ``period``
 
     DELETE /api/slos/{id}/correction-windows/{window_id}
         └─▶ the row deleted for good and an audit row saved, in one transaction
@@ -17,7 +20,7 @@ import pytest
 from agenttel_server.auth.models import Role
 from agenttel_server.data.storage import storage
 from agenttel_server.models.audit import AuditEntry, AuditQuery
-from agenttel_server.models.slo import SloDefinition, SloType
+from agenttel_server.models.slo import CorrectionWindow, SloDefinition, SloType
 from agenttel_server.platform.audit_labels import action_label
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
 from agenttel_server.platform.slo.measure import measure_slos
@@ -334,3 +337,92 @@ async def test_nothing_is_kept_of_a_removed_correction(client, store):
     await _window_over(client, slo.id, outage)  # no overlap with anything now
     assert await firing() == []
     assert await last_budget() == pytest.approx(0.8, abs=0.01)
+
+
+# --- which ones are listed -------------------------------------------------------------------------
+
+
+async def _old_correction(slo_id: str, *, ended_days_ago: float) -> str:
+    """Saved directly: POST takes none older than 90 days, and this needn't measure anything."""
+    now = datetime.now(timezone.utc)
+    window = CorrectionWindow(
+        id=str(uuid.uuid4()), slo_id=slo_id, reason="planned", created_by="ops",
+        start=now - timedelta(days=ended_days_ago + 1), end=now - timedelta(days=ended_days_ago),
+    )
+    await storage.create_correction_window(window)
+    return window.id
+
+
+async def _saved_slo(window_days: int) -> SloDefinition:
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name=f"checkout-{window_days}", service_name="checkout",
+        slo_type=SloType.AVAILABILITY, target=0.999, window_days=window_days,
+    )
+    await storage.save_slo(slo)
+    return slo
+
+
+async def _listed(client, slo_id: str, **params) -> list[str]:
+    resp = await client.get(f"/api/slos/{slo_id}/correction-windows", params=params)
+    assert resp.status_code == 200, resp.text
+    return [window["id"] for window in resp.json()["data"]]
+
+
+async def test_with_no_period_a_correction_the_slo_still_counts_is_listed(client):
+    """A 90-day SLO, a correction that ended 40 days ago: inside its budget, and a screen on the
+    plain list has to be able to remove it."""
+    slo = await _saved_slo(90)
+    window = await _old_correction(slo.id, ended_days_ago=40)
+    gone = await _old_correction(slo.id, ended_days_ago=95)
+
+    assert await _listed(client, slo.id) == [window]
+    assert await _listed(client, slo.id, period="90d") == [window]
+    assert await _listed(client, slo.id, period="30d") == []  # a period asked for is what's read
+    assert gone not in await _listed(client, slo.id)
+    assert (await client.delete(f"/api/slos/{slo.id}/correction-windows/{window}")).status_code == 200
+
+
+async def test_what_the_plain_list_now_shows_does_count_on_a_long_slo(client, memory_telemetry_store):
+    """Why it has to show it. 200,000 requests in 90 days allow 200 bad at 99.9%. 50 failed 40 days ago:
+    75% left. A correction over them: 100,000 requests, none bad."""
+    await seed_operation()
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name="checkout-90", service_name=SERVICE, operation_name=OPERATION,
+        slo_type=SloType.AVAILABILITY, target=0.999, window_days=90,
+    )
+    await storage.save_slo(slo)
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=100_000, errors=50, at=_ago(days=40, hours=12))
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=100_000, at=_ago(minutes=2))
+    assert (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget.budget_remaining == pytest.approx(0.75, abs=1e-6)
+
+    window = await _old_correction(slo.id, ended_days_ago=40)
+
+    assert (await measure_slos(get_tenant_id(), [slo]))[slo.id].budget.budget_remaining == pytest.approx(1.0, abs=1e-6)
+    assert await _listed(client, slo.id) == [window]
+
+
+@pytest.mark.parametrize("window_days", [7, 28, 30])
+async def test_a_shorter_slos_plain_list_doesnt_lose_what_it_showed(client, window_days):
+    """The SLO page's note reads the plain list, for a chart range longer than a 7-day SLO's window."""
+    slo = await _saved_slo(window_days)
+    shown = await _old_correction(slo.id, ended_days_ago=25)
+    older = await _old_correction(slo.id, ended_days_ago=35)
+
+    assert await _listed(client, slo.id) == [shown]
+    assert older in await _listed(client, slo.id, period="90d")
+
+
+@pytest.mark.parametrize("window_days", [0, 1000])
+async def test_a_saved_row_with_a_window_that_cant_be_read_lists_30_days(client, window_days):
+    slo = await _saved_slo(window_days)
+    shown = await _old_correction(slo.id, ended_days_ago=25)
+    await _old_correction(slo.id, ended_days_ago=35)
+
+    assert await _listed(client, slo.id) == [shown]
+
+
+async def test_a_period_it_doesnt_know_is_refused_as_status_history_refuses_it(client, slo):
+    resp = await client.get(f"/api/slos/{slo.id}/correction-windows", params={"period": "xx"})
+    assert resp.status_code == 400
+    assert "Invalid period: xx" in resp.text
+    assert (await client.get(f"/api/slos/{slo.id}/status-history", params={"period": "xx"})).status_code == 400

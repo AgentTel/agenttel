@@ -1042,6 +1042,11 @@ VALID_PERIODS = {"7d": 7, "28d": 28, "30d": 30, "90d": 90}
 DEFAULT_PERIOD = "30d"
 
 
+def _check_period(period: str | None) -> None:
+    if period is not None and period not in VALID_PERIODS:
+        raise HTTPException(status_code=400, detail=f"Invalid period: {period}. Valid: {list(VALID_PERIODS.keys())}")
+
+
 @router.get(
     "/{slo_id}/status-history",
     summary="Get SLO status history",
@@ -1065,8 +1070,7 @@ async def get_status_history(
     to: str | None = Query(None, description="End (exclusive): ISO 8601, now or now-<n><m|h|d>. Default now."),
     window: str | None = Query(None, description="Shorthand for from=now-<window>&to=now."),
 ) -> dict:
-    if period is not None and period not in VALID_PERIODS:
-        raise HTTPException(status_code=400, detail=f"Invalid period: {period}. Valid: {list(VALID_PERIODS.keys())}")
+    _check_period(period)
 
     now = datetime.now(timezone.utc)
     ranged = from_ is not None or to is not None or window is not None
@@ -1312,19 +1316,22 @@ async def remove_correction_window(
 @router.get(
     "/{slo_id}/correction-windows",
     summary="List correction windows",
-    description="List correction windows for an SLO.",
+    description="The SLO's correction windows that ended inside `period`, oldest first. With no period, "
+    "inside the SLO's own window, or 30 days if that's shorter: every one that still counts in its budget, "
+    "so every one that can still be removed by a screen reading this list. A bad period is a 400.",
 )
 async def list_correction_windows(
     slo_id: str,
-    period: str = "30d",
+    period: str | None = Query(None, description="7d, 28d, 30d or 90d. Default: the SLO's window, or 30 days if that's shorter."),
 ) -> dict:
+    _check_period(period)
     slo = await storage.get_slo(slo_id)
     if slo is None:
         raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
 
-    days = VALID_PERIODS.get(period, 30)
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    windows = await storage.list_correction_windows(slo_id, ending_after=cutoff)
+    shortest = timedelta(days=VALID_PERIODS[DEFAULT_PERIOD])
+    back = timedelta(days=VALID_PERIODS[period]) if period else max(slo_window(slo) or shortest, shortest)
+    windows = await storage.list_correction_windows(slo_id, ending_after=datetime.now(timezone.utc) - back)
     return {"data": [w.model_dump() for w in windows], "error": None}
 
 
