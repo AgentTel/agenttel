@@ -7,6 +7,9 @@ parallel queries on every feed load.  Data is categorized into:
   - handledForYou: recent auto-executed agent actions (last 24h)
   - snapshot: average service health score and grade, service health summary
   - coverageGaps: services/operations without SLO coverage
+
+A card's link is a path in the UI. An incident's is /incidents/<id>, which only an
+installed extension serves: a UI follows a link only to a page it has.
 """
 
 from __future__ import annotations
