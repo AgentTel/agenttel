@@ -68,21 +68,6 @@ export function createMockService(overrides = {}) {
   }
 }
 
-// Mock incident data factory
-export function createMockIncident(overrides = {}) {
-  return {
-    id: 'inc-001',
-    title: 'Anomaly on payment-service',
-    service: 'payment-service',
-    severity: 'critical',
-    status: 'active',
-    detected_at: new Date().toISOString(),
-    description: 'Error rate spike detected',
-    anomalies: [],
-    ...overrides,
-  }
-}
-
 // Mock SLO data factory
 export function createMockSlo(overrides = {}) {
   return {

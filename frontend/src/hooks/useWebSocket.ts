@@ -1,13 +1,16 @@
 import { useEffect, useRef, useState, useCallback } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
+import { extensions } from '@extensions'
 import { sendToSignIn } from '../api/client'
 
 const TOKEN_KEY = 'agenttel_token'
 
-/** The keys events invalidate: what a socket that was away may have missed. Only the ones on screen refetch. */
-const LIVE_QUERIES = [
+/**
+ * The keys events invalidate, core's and the registry's (`extensions.liveQueries`): what a
+ * socket that was away may have missed. Only the ones on screen refetch.
+ */
+const CORE_LIVE_QUERIES = [
   ['agents'],
-  ['incidents'],
   ['slos'],
   ['proposals'],
   ['agent-insights'],
@@ -16,6 +19,11 @@ const LIVE_QUERIES = [
   ['audit'],
   ['notifications', 'inbox'],
 ]
+
+function liveQueries(): readonly (readonly unknown[])[] {
+  const keys = [...CORE_LIVE_QUERIES, ...extensions.liveQueries.map(q => q.queryKey)]
+  return keys.filter((key, i) => keys.findIndex(k => JSON.stringify(k) === JSON.stringify(key)) === i)
+}
 
 export interface WsEvent {
   type: string
@@ -73,7 +81,7 @@ export function useWebSocket() {
         console.log('[ws] connected')
         if (missedEvents.current) {
           missedEvents.current = false
-          for (const queryKey of LIVE_QUERIES) qc.invalidateQueries({ queryKey })
+          for (const queryKey of liveQueries()) qc.invalidateQueries({ queryKey })
           window.dispatchEvent(new CustomEvent('agenttel:ws', { detail: { type: 'ws_reconnected' } }))
         }
       }
@@ -88,9 +96,6 @@ export function useWebSocket() {
           const eventType = parsed.type
           if (eventType.startsWith('agent')) {
             qc.invalidateQueries({ queryKey: ['agents'] })
-          }
-          if (eventType.startsWith('incident') || eventType === 'anomaly_detected') {
-            qc.invalidateQueries({ queryKey: ['incidents'] })
           }
           if (eventType.startsWith('slo') || eventType === 'budget_alert') {
             qc.invalidateQueries({ queryKey: ['slos'] })
@@ -107,6 +112,10 @@ export function useWebSocket() {
           }
           if (eventType.startsWith('audit') || eventType === 'action_executed') {
             qc.invalidateQueries({ queryKey: ['audit'] })
+          }
+
+          for (const live of extensions.liveQueries) {
+            if (live.refreshOn(eventType)) qc.invalidateQueries({ queryKey: live.queryKey })
           }
 
           // LLM killswitch events — dispatch custom DOM event so
