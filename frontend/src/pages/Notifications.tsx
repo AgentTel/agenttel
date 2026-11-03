@@ -217,7 +217,8 @@ export function Notifications() {
                   <span className="inline-flex items-center rounded-md font-medium px-2 py-0.5 text-xs border bg-surface-50 text-surface-600 border-surface-200 dark:bg-surface-800 dark:text-surface-400 dark:border-surface-700 capitalize">
                     {n.severity}
                   </span>
-                  {n.link && (
+                  {/* Offered only where a click opens a page, the same check as handleNotificationClick. */}
+                  {servesPath(n.link) && (
                     <span className="text-xs text-primary-600 dark:text-primary-400 hover:underline">
                       View details
                     </span>

@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { render, screen, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
@@ -44,6 +44,16 @@ describe('the Notifications page links only to pages this build has', () => {
     expect(screen.getByText('Errors on POST /pay')).toBeInTheDocument()
     expect(markNotificationRead).toHaveBeenCalledWith('n1')
     expect(screen.getByTestId('url').textContent).toBe('/notifications')
+  })
+
+  it('offers View details only on one whose page this build has', async () => {
+    renderPage()
+
+    const elsewhere = (await screen.findByText('Checkout is failing')).closest('button') as HTMLElement
+    const core = screen.getByText('Checkout SLO is burning').closest('button') as HTMLElement
+
+    expect(within(elsewhere).queryByText('View details')).not.toBeInTheDocument()
+    expect(within(core).getByText('View details')).toBeInTheDocument()
   })
 
   it("opens one whose page is core's", async () => {
