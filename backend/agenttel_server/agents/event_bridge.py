@@ -15,7 +15,7 @@ from __future__ import annotations
 import logging
 
 from agenttel_server.agents.coordinator import coordinator
-from agenttel_server.models.events import AgentEvent, EventType
+from agenttel_server.models.events import AgentEvent, all_event_types
 from agenttel_server.platform.bus import create_bus
 from agenttel_server.platform.bus.base import MessageBus
 
@@ -39,13 +39,13 @@ class EventBridge:
         if self._bus is None:
             self._bus = create_bus()
 
-        for event_type in EventType:
+        for event_type in all_event_types():
             coordinator.subscribe(_BRIDGE_AGENT_ID, event_type, self._forward_event)
 
         self._running = True
         logger.info(
             "EventBridge: started — forwarding %d event types to platform bus",
-            len(EventType),
+            len(all_event_types()),
         )
 
     async def stop(self) -> None:
@@ -53,7 +53,7 @@ class EventBridge:
         if not self._running:
             return
 
-        for event_type in EventType:
+        for event_type in all_event_types():
             coordinator.unsubscribe(_BRIDGE_AGENT_ID, event_type)
 
         self._running = False

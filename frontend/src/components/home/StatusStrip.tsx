@@ -38,7 +38,7 @@ export interface StatusStripProps {
 }
 
 /**
- * One line that tells the truth about this install (mock 1, A2): waiting for
+ * One line that tells the truth about this install: waiting for
  * data, receiving it, then services, SLOs, what waits for you and the warm-up;
  * once set up, a "Setup complete" line for a week.
  */

@@ -4,7 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { AccessError, type AgentInfo } from '../../api/client';
 import { WriteAccessProvider, type WriteAccessInput } from '../../ui/WriteAccess';
 
-// Settings → Agent policies (mock 6, M6b 4): "Ask me first", "Act on its own" and
+// Settings → Agent policies: "Ask me first", "Act on its own" and
 // "Off: record only", Ask me first by default; a change saves at once with Undo, a failed save goes back.
 
 const { listAgents, patchAgentConfig, toastDone, toastFailed, toastRefused } = vi.hoisted(() => ({

@@ -1,4 +1,4 @@
-"""Server-computed values first, SDK values second (M2b), and what that changes downstream."""
+"""Server-computed values first, SDK values second, and what that changes downstream."""
 
 from __future__ import annotations
 

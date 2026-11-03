@@ -1,7 +1,7 @@
 """Reading SLO windows and burn series from the telemetry store.
 
 The SLO and Error Budget agents, and the SLO API, read the SLI series only
-through these helpers (runtime spec §5.3). They batch every SLO of a tenant
+through these helpers. They batch every SLO of a tenant
 into as few store calls as it allows (≤ 1,000 keys each), and return plain
 counts for ``windows.py`` to turn into burn rates and budgets. An SLO's counts come from
 ``definition.sli_counts`` and nowhere else; a read asks the store for histograms when the

@@ -1,5 +1,5 @@
 /**
- * The LLM form's rules (mock 6, Rohit's decision of 31 Oct), against the server's:
+ * The LLM form's rules, against the server's:
  * a saved key never moves without being typed again.
  *
  *   Anthropic, OpenAI, Gemini ──▶ a key only

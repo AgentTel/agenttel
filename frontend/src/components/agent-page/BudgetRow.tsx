@@ -22,7 +22,7 @@ function warmingHours(slo: SloInfo) {
 }
 
 /**
- * One budget row for both agents and the SLO page (B10, R1): the budget cell,
+ * One budget row for both agents and the SLO page: the budget cell,
  * the burn with its window, and the status word the API serves.
  */
 export function BudgetRow({ name, sub, slo, muted }: { name: ReactNode; sub: ReactNode; slo: SloInfo; muted?: boolean }) {

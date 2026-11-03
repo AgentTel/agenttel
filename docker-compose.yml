@@ -1,0 +1,402 @@
+services:
+  secrets-init:
+    # One-shot, before the stores: settles their passwords, generating any that .env doesn't
+    # set and the install doesn't already have. Script: deploy/secrets/init.sh. Redis's image
+    # because the stack already pulls it and a shell is all this needs.
+    image: redis:7-alpine
+    entrypoint: ["sh", "/usr/local/bin/init-secrets.sh"]
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-}
+      REDIS_PASSWORD: ${REDIS_PASSWORD:-}
+      CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:-}
+    volumes:
+      - ./deploy/secrets/init.sh:/usr/local/bin/init-secrets.sh:ro
+      - postgres-secret:/secrets/postgres
+      - redis-secret:/secrets/redis
+      - clickhouse-secret:/secrets/clickhouse
+      # Only to see whether each store already has data.
+      - pgdata:/stores/postgres:ro
+      - redisdata:/stores/redis:ro
+      - chdata:/stores/clickhouse:ro
+
+  postgres:
+    stop_grace_period: 30s  # a clean checkpoint, not recovery at the next start
+    # Alpine Postgres 16 plus pgvector, without TimescaleDB (#118): telemetry lives in
+    # ClickHouse. A volume created by the old TimescaleDB image needs
+    # scripts/drop-timescaledb.sh run once first.
+    build: deploy/postgres
+    image: agenttel-postgres:16.13-pgvector0.8.1
+    ports:
+      - "127.0.0.1:5433:5432"
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+        restart: true  # picks up a password changed in .env
+    environment:
+      POSTGRES_USER: agenttel
+      POSTGRES_PASSWORD_FILE: /run/secrets/postgres/password
+      POSTGRES_DB: agenttel
+    command: ["postgres", "-c", "max_connections=200"]
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - postgres-secret:/run/secrets/postgres:ro
+      # Run init SQL once on fresh data volumes — installs the
+      # destructive-op-block trigger (deploy/postgres-init/10-block-destructive-ddl.sql).
+      # Skipped on test databases (name contains 'test').
+      - ./deploy/postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U agenttel"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
+    restart: unless-stopped
+
+  postgres-backup:
+    # pg_dump backups of the main postgres service, verified before they are
+    # kept: ./backups/agenttel-YYYYMMDD-HHMMSS.sql.gz, 7-day retention.
+    # Script: deploy/backup/backup.sh. Checked hourly; a backup is taken when
+    # the newest good one is older than BACKUP_MAX_AGE_HOURS, so a night the
+    # machine slept through is caught up when it wakes.
+    image: postgres:16-alpine
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: agenttel
+      PGPASSWORD_FILE: /run/secrets/postgres/password
+      PGDATABASE: agenttel
+      BACKUP_DIR: /backups
+      RETENTION_DAYS: "7"
+      BACKUP_MAX_AGE_HOURS: "24"
+      # When to check whether a backup is due (minute 17 of every hour, UTC).
+      BACKUP_CHECK_CRON: "17 * * * *"
+    volumes:
+      - ./deploy/backup/backup.sh:/usr/local/bin/backup.sh:ro
+      - ./backups:/backups
+      - postgres-secret:/run/secrets/postgres:ro
+    # Run cron in the foreground; on container start, back up if one is due.
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        set -e
+        echo "$$BACKUP_CHECK_CRON /usr/local/bin/backup.sh --if-due >> /var/log/backup.log 2>&1" > /etc/crontabs/root
+        echo "Backup check scheduled: $$BACKUP_CHECK_CRON (backs up when the newest is older than $${BACKUP_MAX_AGE_HOURS}h)"
+        /usr/local/bin/backup.sh --if-due || echo "Startup backup failed; cron will retry within the hour"
+        touch /var/log/backup.log
+        crond -f -L /var/log/backup.log
+    restart: unless-stopped
+
+  redis:
+    stop_grace_period: 15s  # it saves its data on the way out
+    image: redis:7-alpine
+    ports:
+      - "127.0.0.1:6380:6379"
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+        restart: true
+    # Through the image's entrypoint, which drops to the redis user once the password is read.
+    # No password on file (started without secrets-init) means no start: --requirepass "" is no auth.
+    command:
+      - sh
+      - -c
+      - pw="$$(cat /run/secrets/redis/password)" && [ -n "$$pw" ] && exec docker-entrypoint.sh redis-server --maxmemory 256mb --maxmemory-policy allkeys-lru --requirepass "$$pw"
+    volumes:
+      - redisdata:/data
+      - redis-secret:/run/secrets/redis:ro
+    healthcheck:
+      # redis-cli exits 0 on an auth error too, so look for the answer.
+      test: ["CMD-SHELL", "REDISCLI_AUTH=\"$$(cat /run/secrets/redis/password)\" redis-cli ping | grep -q PONG"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+    restart: unless-stopped
+
+  clickhouse:
+    stop_grace_period: 60s  # finishes inserts and merges rather than being killed mid-write
+    # Telemetry: spans, logs, metric points, SLI rollups.
+    # Postgres keeps everything else. No host port.
+    image: clickhouse/clickhouse-server:26.8.32.14
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+        restart: true
+    # No password on file (started without secrets-init) means no start: the image would
+    # otherwise make the admin user with an empty password.
+    entrypoint: ["sh", "-c", "[ -s /run/secrets/clickhouse/password ] && exec /entrypoint.sh"]
+    environment:
+      CLICKHOUSE_USER: agenttel_admin
+      CLICKHOUSE_PASSWORD_FILE: /run/secrets/clickhouse/password
+      CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT: "1"
+    volumes:
+      - chdata:/var/lib/clickhouse
+      - clickhouse-secret:/run/secrets/clickhouse:ro
+      # Low-memory config for one machine (1.5 GiB server limit, small pools, no system logs).
+      - ./deploy/clickhouse/config.d/low-memory.xml:/etc/clickhouse-server/config.d/low-memory.xml:ro
+      - ./deploy/clickhouse/users.d/default-profile.xml:/etc/clickhouse-server/users.d/default-profile.xml:ro
+    ulimits:
+      nofile:
+        soft: 262144
+        hard: 262144
+    healthcheck:
+      # Through the environment: on the command line it shows in the process list at every check.
+      test: ["CMD-SHELL", "CLICKHOUSE_PASSWORD=\"$$(cat /run/secrets/clickhouse/password)\" clickhouse-client --user agenttel_admin -q 'SELECT 1'"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 10s
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 2G
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  backend:
+    stop_grace_period: 20s  # the drain, then 10 s for sends to end and say what became of them
+    build:
+      context: backend
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:8000:8000"
+    extra_hosts:
+      # Lets LLM_BASE_URL reach a model server on this machine (Ollama) on Linux too.
+      - "host.docker.internal:host-gateway"
+    # The group that can read the password files (deploy/secrets/init.sh).
+    group_add: ["7100"]
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+        restart: true
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    environment:
+      # The UI API and the one worker (agents, migrations, background passes).
+      # Telemetry comes in through the ingest service below.
+      - AGENTTEL_ROLE=api,worker
+      - DATABASE_URL=postgresql://agenttel@postgres:5432/agenttel
+      - DATABASE_PASSWORD_FILE=/run/secrets/postgres/password
+      - STORAGE_BACKEND=postgres
+      - REDIS_URL=redis://redis:6379/0
+      - REDIS_PASSWORD_FILE=/run/secrets/redis/password
+      - TELEMETRY_STORE=${TELEMETRY_STORE:-clickhouse}
+      - CLICKHOUSE_URL=http://clickhouse:8123
+      - CLICKHOUSE_ADMIN_PASSWORD_FILE=/run/secrets/clickhouse/password
+      - LLM_PROVIDER=${LLM_PROVIDER:-anthropic}
+      - LLM_API_KEY=${LLM_API_KEY:-}
+      - LLM_MODEL=${LLM_MODEL:-}
+      # OpenAI-compatible server, e.g. Ollama on this machine: http://host.docker.internal:11434/v1
+      - LLM_BASE_URL=${LLM_BASE_URL:-}
+      # A gateway that speaks the Anthropic API. Only the anthropic provider reads it.
+      - LLM_ANTHROPIC_BASE_URL=${LLM_ANTHROPIC_BASE_URL:-}
+      - LLM_REASONING_EFFORT=${LLM_REASONING_EFFORT:-}
+      - AUTH_ENABLED=${AUTH_ENABLED:-true}
+      # Unset: generated on first start and kept in the database.
+      - JWT_SECRET_KEY=${JWT_SECRET_KEY:-}
+      # Unset: the first admin gets a generated password, printed once in the backend log.
+      - DEFAULT_ADMIN_PASSWORD=${DEFAULT_ADMIN_PASSWORD:-}
+      # Off: admins add teammates in Settings → Team. On only for multi-tenant hosting.
+      - SIGNUP_ENABLED=${SIGNUP_ENABLED:-false}
+      # A public, read-only demo: every change refused, visitors signed in as a viewer.
+      - READ_ONLY_DEMO=${READ_ONLY_DEMO:-false}
+      # Hosts and CIDRs notification channels may send to though they are private.
+      - NOTIFY_ALLOWED_PRIVATE_DESTINATIONS=${NOTIFY_ALLOWED_PRIVATE_DESTINATIONS:-}
+      # The install's mail server, for email channels with none of their own.
+      - SMTP_HOST=${SMTP_HOST:-}
+      - SMTP_PORT=${SMTP_PORT:-587}
+      - SMTP_USER=${SMTP_USER:-}
+      - SMTP_PASSWORD=${SMTP_PASSWORD:-}
+      - SMTP_USE_TLS=${SMTP_USE_TLS:-true}
+      - SMTP_FROM=${SMTP_FROM:-}
+      - QUICKSTART_URL=${QUICKSTART_URL:-}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+      - AGENT_DEFAULT_POLICY=${AGENT_DEFAULT_POLICY:-require-approval}
+      # The MCP endpoints and external servers: off until an install turns them on.
+      - MCP_ENABLED=${MCP_ENABLED:-false}
+      # Hosts and CIDRs a tenant's external MCP server may be at though they are private.
+      - MCP_ALLOWED_PRIVATE_DESTINATIONS=${MCP_ALLOWED_PRIVATE_DESTINATIONS:-}
+      # The operator's own servers: an absolute path on this machine, mounted below at the same path.
+      - MCP_SERVERS_CONFIG_PATH=${MCP_SERVERS_CONFIG_PATH:-}
+      - LLM_TIMEOUT_SECONDS=${LLM_TIMEOUT_SECONDS:-120}
+      - LLM_CIRCUIT_BREAKER_RESET_SECONDS=${LLM_CIRCUIT_BREAKER_RESET_SECONDS:-300}
+      - UVICORN_WORKERS=${UVICORN_WORKERS:-1}
+      # An ingest key for the demo traffic generator (agenttel-data volume).
+      - QUICKSTART_INGEST_KEY_FILE=/app/data/quickstart-ingest-key
+      # GET /metrics adds up the uvicorn workers' Prometheus samples kept here.
+      - PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus
+    tmpfs:
+      - /tmp/prometheus
+    volumes:
+      # Agent memory, custom agents and the quickstart ingest key.
+      - agenttel-data:/app/data
+      - postgres-secret:/run/secrets/postgres:ro
+      - redis-secret:/run/secrets/redis:ro
+      - clickhouse-secret:/run/secrets/clickhouse:ro
+      # Unset, this mounts an empty file nothing reads, as compose can't leave a volume out.
+      - ${MCP_SERVERS_CONFIG_PATH:-/dev/null}:${MCP_SERVERS_CONFIG_PATH:-/etc/agenttel/no_mcp_servers.json}:ro
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 1G
+        reservations:
+          cpus: "0.5"
+          memory: 256M
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  ingest:
+    stop_grace_period: 20s  # the drain, then the writes still in flight
+    # OTLP/HTTP and span ingest on 4318, the OpenTelemetry default: point exporters here.
+    # Same image as the backend, in the ingest role: it writes telemetry only, so it
+    # scales out (replicas or INGEST_WORKERS) without running agents twice.
+    build:
+      context: backend
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:4318:4318"
+    # The group that can read the password files. No ClickHouse admin password here: the
+    # ingest user's comes from Postgres.
+    group_add: ["7100"]
+    depends_on:
+      secrets-init:
+        condition: service_completed_successfully
+        restart: true
+      # The worker in the backend applies the schemas and creates the ClickHouse users first.
+      backend:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      clickhouse:
+        condition: service_healthy
+    environment:
+      - AGENTTEL_ROLE=ingest
+      - PORT=4318
+      - UVICORN_WORKERS=${INGEST_WORKERS:-2}
+      - INGEST_MAX_INFLIGHT=${INGEST_MAX_INFLIGHT:-8}
+      - DATABASE_URL=postgresql://agenttel@postgres:5432/agenttel
+      - DATABASE_PASSWORD_FILE=/run/secrets/postgres/password
+      - STORAGE_BACKEND=postgres
+      - REDIS_URL=redis://redis:6379/0
+      - REDIS_PASSWORD_FILE=/run/secrets/redis/password
+      - TELEMETRY_STORE=${TELEMETRY_STORE:-clickhouse}
+      - CLICKHOUSE_URL=http://clickhouse:8123
+      - AUTH_ENABLED=${AUTH_ENABLED:-true}
+      - LOG_LEVEL=${LOG_LEVEL:-info}
+      # GET /metrics adds up the uvicorn workers' Prometheus samples kept here.
+      - PROMETHEUS_MULTIPROC_DIR=/tmp/prometheus
+    tmpfs:
+      - /tmp/prometheus
+    volumes:
+      - postgres-secret:/run/secrets/postgres:ro
+      - redis-secret:/run/secrets/redis:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 512M
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  traffic-generator:
+    # Demo traffic from three services, sent with the plain OpenTelemetry SDK.
+    # Only with the demo profile: docker compose --profile demo up -d
+    profiles: ["demo"]
+    build:
+      context: examples/traffic-generator
+    depends_on:
+      ingest:
+        condition: service_healthy
+    environment:
+      - OTEL_EXPORTER_OTLP_ENDPOINT=http://ingest:4318
+      - OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
+      - OTEL_EXPORTER_OTLP_COMPRESSION=gzip
+      - AGENTTEL_INGEST_KEY_FILE=/data/quickstart-ingest-key
+    volumes:
+      - agenttel-data:/data:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "0.25"
+          memory: 128M
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+  frontend:
+    build:
+      context: frontend
+      dockerfile: Dockerfile
+    ports:
+      - "127.0.0.1:3000:3000"
+    depends_on:
+      backend:
+        condition: service_healthy
+      ingest:
+        condition: service_healthy
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 256M
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options:
+        max-size: "5m"
+        max-file: "3"
+
+volumes:
+  pgdata:
+    driver: local
+  chdata:
+    driver: local
+  redisdata:
+    driver: local
+  agenttel-data:
+    driver: local
+  # One password each (deploy/secrets/init.sh), mounted only where it's needed.
+  postgres-secret:
+    driver: local
+  redis-secret:
+    driver: local
+  clickhouse-secret:
+    driver: local

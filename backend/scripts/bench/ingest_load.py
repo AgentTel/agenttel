@@ -1,4 +1,4 @@
-"""Steady OTLP load against an ingest endpoint, for the go/no-go ingest criterion (spec §10, #5).
+"""Steady OTLP load against an ingest endpoint, for measuring what ingest can take.
 
     python scripts/bench/ingest_load.py --url http://127.0.0.1:4318 --key at_... \\
         --rate 2000 --duration 600 --out report.json

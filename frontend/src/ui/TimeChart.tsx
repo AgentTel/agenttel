@@ -15,7 +15,7 @@ import { echarts } from '@/lib/echarts-setup'
 import { cn } from '@/lib/utils'
 
 export type TimeInput = number | string | Date
-/** Green, amber and red mean SLO state (DS1): give a series one only when its line is that state. */
+/** Green, amber and red mean SLO state: give a series one only when its line is that state. */
 export type ChartTone = 'accent' | 'ok' | 'warn' | 'bad' | 'text-3'
 export type ChartPoint = [time: TimeInput, value: number | null]
 

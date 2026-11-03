@@ -22,7 +22,7 @@ const FOCUS =
 const USUAL: PagePreset[] = PRESETS.map(p => ({ label: p.label, hint: p.shortcut, range: () => ({ from: p.from, to: 'now' }) }))
 
 /**
- * The one time control, in the top bar, for every page (decision D2). Presets, typed
+ * The one time control, in the top bar, for every page. Presets, typed
  * ranges (3h, 2d, Oct 20 - Oct 22), live or paused; the range lives in the URL. A page
  * can offer its own presets instead (the Report's "Last week").
  */

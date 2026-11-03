@@ -66,7 +66,7 @@ function Metric({ label, value, note }: { label: string; value: string; note: st
 }
 
 /**
- * Settings → LLM usage (mock 6): what the agents and chat spent this month, not the
+ * Settings → LLM usage: what the agents and chat spent this month, not the
  * all-time total. No calls is one sentence saying why, never a row of zero cards.
  */
 export function LlmUsage() {

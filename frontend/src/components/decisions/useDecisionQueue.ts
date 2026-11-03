@@ -82,7 +82,7 @@ function group(proposals: SloProposalInfo[], approvals: ApprovalInfo[], held: Re
   return [...asks, ...proposed]
 }
 
-/** How many decisions an item holds: proposals count one each, as Accept creates one SLO each (M2). */
+/** How many decisions an item holds: proposals count one each, as Accept creates one SLO each. */
 export function decisionCount(item: DecisionItem) {
   return item.kind === 'proposals' ? item.proposals.length : 1
 }

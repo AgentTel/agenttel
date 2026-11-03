@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
 from httpx import AsyncClient
 
@@ -18,10 +20,11 @@ async def test_openapi_json_returns_200(client: AsyncClient):
 
 
 @pytest.mark.asyncio
-async def test_api_version_is_1_0_0(client: AsyncClient):
-    """The API version in the OpenAPI spec should be 1.0.0."""
+async def test_api_version_is_the_package_version(client: AsyncClient):
+    """The API version in the OpenAPI spec is the package's, in pyproject.toml."""
     schema = (await client.get("/openapi.json")).json()
-    assert schema["info"]["version"] == "1.0.0"
+    pyproject = (Path(__file__).resolve().parents[1] / "pyproject.toml").read_text()
+    assert f'version = "{schema["info"]["version"]}"' in pyproject
 
 
 @pytest.mark.asyncio
@@ -77,7 +80,7 @@ async def test_expected_tags_exist(client: AsyncClient):
     schema = (await client.get("/openapi.json")).json()
     tag_names = {t["name"] for t in schema.get("tags", [])}
     expected_tags = {
-        "auth", "services", "slos", "incidents", "correlation",
+        "auth", "services", "slos",
         "agents", "approvals", "audit", "notifications", "metrics",
         "tasks", "chat", "health",
     }

@@ -14,8 +14,8 @@ const OBSERVE_ROWS = 8
 const ACTION_ROWS = 20
 
 /**
- * Home once set up (mock 1, design system navigation map): Decide (the one decision
- * queue, Q4), Observe (what's arriving and every SLO, worst first) and Action (a
+ * Home once set up: Decide (the one decision
+ * queue), Observe (what's arriving and every SLO, worst first) and Action (a
  * changelog of what agents and people did). The tab is kept in ?tab=.
  */
 export function HomeTabs({ v, slos }: { v: TelemetryVerification | undefined; slos: SloInfo[] }) {

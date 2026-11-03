@@ -3,8 +3,8 @@ import { DecisionHistory, DecisionQueue, QueueEmpty, useDecisionCount } from '..
 import { Tabs } from '@/ui/Tabs'
 
 /**
- * What the agents need from you (mock 2): the full page of the one queue that
- * Home's Decide tab shows (Q4). Approvals was renamed Decisions (DS4).
+ * What the agents need from you: the full page of the one queue that
+ * Home's Decide tab shows. Approvals was renamed Decisions.
  */
 export function Decisions() {
   const waiting = useDecisionCount()

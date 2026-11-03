@@ -4,7 +4,7 @@ import baseline from './raw-palette-baseline.json'
 /**
  * Screens use the design tokens (tokens.css: bg-surface, text-text-2, text-ok-text,
  * border-line, …), never a palette shade like text-red-600, so that green, amber and
- * red keep meaning SLO state (design system DS1). Screens from before the design
+ * red keep meaning SLO state. Screens from before the design
  * system are listed in raw-palette-baseline.json with their count. The baseline only
  * shrinks: no file may add raw colours, and a rebuilt screen lowers or deletes its entry.
  */

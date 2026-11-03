@@ -1,0 +1,202 @@
+"""What goes into the telemetry store and what comes back out.
+
+Shared by every ``TelemetryStore`` implementation (in-memory, Postgres,
+ClickHouse) and by the code that reads through it. The tenant is never part
+of these models: every store method takes it as an explicit argument.
+"""
+
+from __future__ import annotations
+
+from datetime import datetime, timedelta
+from enum import Enum
+from typing import Any, NamedTuple
+
+from pydantic import BaseModel, Field
+
+# An attribute value as it comes back from a store: strings and
+# bools as sent, numbers as int when integral else float, arrays and kvlists
+# as their JSON text.
+AttributeValue = str | bool | int | float
+
+
+class OperationKey(NamedTuple):
+    """One SLI series: an operation, or a whole service when ``operation_name`` is None."""
+
+    service_name: str
+    operation_name: str | None
+
+
+class SpanRecord(BaseModel):
+    """One span, after ingest has applied its rules (error, time, weight, attributes)."""
+
+    trace_id: str
+    span_id: str
+    parent_span_id: str = ""
+    service_name: str
+    operation_name: str
+    span_kind: str = "INTERNAL"
+    start_time: datetime
+    end_time: datetime  # the SLI time
+    duration_ms: float
+    status_code: int = 0  # OTel: 0 unset, 1 ok, 2 error
+    status_message: str = ""
+    is_error: bool = False
+    sample_weight: float = 1.0  # adjusted count from sampling
+    attributes: dict[str, Any] = Field(default_factory=dict)
+    resource_attributes: dict[str, str] = Field(default_factory=dict)
+    events: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class LogRecord(BaseModel):
+    """One log record."""
+
+    timestamp: datetime
+    service_name: str
+    severity_text: str = "INFO"
+    severity_number: int = 9  # OTel: 1 trace, 5 debug, 9 info, 13 warn, 17 error, 21 fatal
+    body: str = ""
+    trace_id: str = ""
+    span_id: str = ""
+    event_type: str = "log"
+    attributes: dict[str, Any] = Field(default_factory=dict)
+    resource_attributes: dict[str, str] = Field(default_factory=dict)
+
+
+class MetricPoint(BaseModel):
+    """One metric data point (OTLP metrics, or a server-computed value)."""
+
+    service_name: str
+    operation_name: str = ""
+    metric_name: str
+    timestamp: datetime
+    value: float
+
+
+class SliBucket(BaseModel):
+    """One time bucket of an SLI series."""
+
+    start: datetime  # UTC, aligned to the series step
+    total: float  # sum of span sampling weights (= span count when unsampled)
+    errors: float  # sum of the error spans' weights
+    latency_p99_ms: float | None  # None when total == 0
+    latency_p50_ms: float | None = None  # filled only when asked (charts)
+    latency: dict[int, float] | None = None  # histogram bucket -> weight; None means not asked for
+    # Weight of the spans the SLI's rule left out (#353): a key that counts only its entry spans, and
+    # its others in this bucket. 0 when every span counted, and in a read with all_spans.
+    uncounted: float = 0.0
+
+
+class SliSeries(BaseModel):
+    """A dense SLI series for one key: every bucket in the range, oldest first."""
+
+    key: OperationKey
+    step: timedelta  # the step actually used
+    resolution: timedelta  # what spans were floored to: a span counts when that is before the end
+    buckets: list[SliBucket]
+
+
+class TraceQuery(BaseModel):
+    """Find traces: recent ones, slow ones (``min_duration_ms``) or failed ones."""
+
+    service_name: str | None = None
+    start: datetime | None = None  # default: one hour before ``end``
+    end: datetime | None = None  # default: now
+    min_duration_ms: float | None = None
+    errors_only: bool = False
+    limit: int = 50
+
+
+class SpanOrder(str, Enum):
+    """Which spans a limited lookup keeps."""
+
+    NEWEST = "newest"
+    SLOWEST = "slowest"
+
+
+class SpanQuery(BaseModel):
+    """Find spans by what they did themselves, whatever the rest of their trace did."""
+
+    service_name: str | None = None
+    start: datetime | None = None  # default: one hour before ``end``
+    end: datetime | None = None  # default: now
+    min_duration_ms: float | None = None
+    errors_only: bool = False
+    order: SpanOrder = SpanOrder.NEWEST
+    limit: int = 50
+
+
+class TraceSummary(BaseModel):
+    """One trace in a list: its time span, size and outcome."""
+
+    trace_id: str
+    start_time: datetime
+    end_time: datetime
+    duration_ms: float
+    span_count: int
+    services: list[str]
+    has_error: bool
+    root_service: str = ""
+    root_operation: str = ""
+
+
+class LogQuery(BaseModel):
+    """Search logs in a time range."""
+
+    service_name: str | None = None
+    start: datetime | None = None  # default: one hour before ``end``
+    end: datetime | None = None  # default: now
+    min_severity_number: int | None = None
+    trace_id: str | None = None
+    text: str | None = None  # a word or phrase the body must contain
+    limit: int = 100
+
+
+class MetricBucket(BaseModel):
+    """One time bucket of a metric series."""
+
+    start: datetime
+    count: int
+    sum: float
+    min: float
+    max: float
+
+    @property
+    def avg(self) -> float:
+        return self.sum / self.count if self.count else 0.0
+
+
+class ServiceEdge(BaseModel):
+    """Calls from one service to another, or to a leaf that sends no spans (#188)."""
+
+    source: str  # the calling service
+    target: str  # the called service, or a leaf: peer.service, a database, a queue, a host
+    kind: str = "service"  # "service", or a leaf's "database", "messaging" or "external"
+    calls: float  # sum of the client spans' sampling weights
+    errors: float  # calls whose client or server span is an error
+    latency_p50_ms: float | None = None  # the client span's duration: what the caller waits
+    latency_p99_ms: float | None = None
+
+
+class OperationActivity(BaseModel):
+    """What one operation looked like recently, for the worker's derive pass."""
+
+    last_seen: datetime
+    span_count: float  # sum of sampling weights
+    latest: dict[str, AttributeValue] = Field(default_factory=dict)
+
+
+class RetentionSettings(BaseModel):
+    """How long each kind of telemetry is kept."""
+
+    raw_days: int = 7  # spans and metric points
+    log_days: int = 30
+    minute_rollup_days: int = 90
+    hourly_rollup_days: int = 395
+
+
+class StoreHealth(BaseModel):
+    """Whether a store can answer, for ``/api/health/detail``."""
+
+    ok: bool
+    backend: str
+    detail: str = ""

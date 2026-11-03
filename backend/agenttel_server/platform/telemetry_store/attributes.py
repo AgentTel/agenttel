@@ -1,4 +1,4 @@
-"""How attribute values come back from every store (spec §6.4).
+"""How attribute values come back from every store.
 
     str, bool ───────────────▶ as sent
     int, float ──────────────▶ int when integral (and exact), else float
@@ -56,7 +56,7 @@ TypedMaps = tuple[dict[str, str], dict[str, float], dict[str, bool]]
 
 
 def split_typed(attributes: Mapping[str, Any]) -> TypedMaps:
-    """Attributes as the typed maps ClickHouse stores (spec §6.4): strings, numbers, bools.
+    """Attributes as the typed maps ClickHouse stores: strings, numbers, bools.
 
     Values go through ``read_back`` first, so arrays and kvlists land in the
     string map as JSON text and bytes as base64, exactly as every store returns them.

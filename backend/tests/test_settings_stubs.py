@@ -1,4 +1,4 @@
-"""Settings endpoints with nothing behind them say so (UX pass, hidden for launch).
+"""Settings endpoints with nothing behind them say so.
 
 They used to answer 200 and echo the body back, so the UI said "saved" while
 nothing was stored.

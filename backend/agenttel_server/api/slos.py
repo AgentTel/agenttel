@@ -1035,7 +1035,7 @@ async def get_slo_budget_history(slo_id: str) -> dict:
     return {"data": history.model_dump(), "error": None}
 
 
-# ── T5: Status History Endpoint ──
+# ── Status History Endpoint ──
 
 
 VALID_PERIODS = {"7d": 7, "28d": 28, "30d": 30, "90d": 90}
@@ -1102,7 +1102,7 @@ async def get_status_history(
     return {"data": result.model_dump(), "error": None, "meta": {"timestamp": datetime.now(timezone.utc).isoformat()}}
 
 
-# ── T6: PATCH SLO Target Endpoint ──
+# ── PATCH SLO Target Endpoint ──
 
 
 @router.patch(
@@ -1206,7 +1206,7 @@ async def patch_slo_target(
     }
 
 
-# ── T7: Correction Window Endpoints ──
+# ── Correction Window Endpoints ──
 
 
 @router.post(
@@ -1335,7 +1335,7 @@ async def list_correction_windows(
     return {"data": [w.model_dump() for w in windows], "error": None}
 
 
-# ── T8: Composite SLO & Insights & Analyze Endpoints ──
+# ── Composite SLO & Insights & Analyze Endpoints ──
 
 
 class CompositeCreateBody(BaseModel):

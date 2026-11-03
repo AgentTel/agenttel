@@ -1,7 +1,7 @@
-"""Median-of-hourly baselines for the server-computed error rate and p99 (M2b).
+"""Median-of-hourly baselines for the server-computed error rate and p99.
 
 The hourly values come from the telemetry store's SLI series (spans), so the
-seeds below write spans. Two rules from the eng review (spec §13.1):
+seeds below write spans. Two rules:
 hours without traffic don't count, and a store outage skips only the
 baselines, never the live error-rate and p99 writes.
 """

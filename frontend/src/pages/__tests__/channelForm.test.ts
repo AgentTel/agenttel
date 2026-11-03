@@ -5,7 +5,7 @@ import {
   STILL_TRYING_LIMIT_MS, sendsTo, settledTests, slotOf, withDestination, withHeaderName,
 } from '../settings/channelForm';
 
-// The channel form against the server's secret rules (mock 6; the main session's channel rules).
+// The channel form against the server's secret rules.
 
 const WEBHOOK: NotificationChannel = {
   id: 'w1', channel_type: 'webhook', enabled: true, config: {},

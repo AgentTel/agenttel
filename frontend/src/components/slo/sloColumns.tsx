@@ -11,7 +11,7 @@ export function statusOf(slo: SloInfo): SloStatusCode {
 
 /**
  * The SLO table's columns, the same on the SLO list and a service's SLOs tab, so the
- * two can't disagree (audit C1).
+ * two can't disagree.
  */
 export function useSloColumns(): ColumnDef<SloInfo, unknown>[] {
   // The design system's SLO table (gallery: Tables): wide values in the left column of a phone card

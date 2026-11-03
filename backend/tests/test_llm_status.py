@@ -1,4 +1,4 @@
-"""The LLM status in Settings: on, rules only, or paused with a reason (UX audit E9, E10).
+"""The LLM status in Settings: on, rules only, or paused with a reason.
 
     provider error ──▶ classify_llm_error ──▶ (reason code, plain sentence)
                                                    │

@@ -4,7 +4,7 @@ import { useSlos } from './useSlos'
 import { useTelemetryVerification } from './useOnboarding'
 
 /**
- * Where a new install is (mock 1), from what the server sees:
+ * Where a new install is, from what the server sees:
  *
  *   waiting ──first span──▶ arriving ──proposals──▶ proposed ──first SLO──▶ warming ──a measured budget──▶ done
  *

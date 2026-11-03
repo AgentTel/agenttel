@@ -3,7 +3,7 @@ import { screen, within } from '@testing-library/react';
 import { render } from '../../test/utils';
 import type { LlmUsageByAgent, LlmUsageSummary } from '../../hooks/useLlmUsage';
 
-// Settings → LLM usage (mock 6): this month, not all time. No calls is one sentence,
+// Settings → LLM usage: this month, not all time. No calls is one sentence,
 // never a row of zero cards, and the hidden budget compares with this month's spend.
 
 const { usage, getLlmBudget, getLLMConfig } = vi.hoisted(() => ({
@@ -133,7 +133,7 @@ describe('Settings → LLM usage', () => {
   });
 
   it('compares the hidden monthly budget with this month, not all time', async () => {
-    vi.stubEnv('VITE_SHOW_HIDDEN', 'true'); // the budget is hidden for launch (#247)
+    vi.stubEnv('VITE_SHOW_HIDDEN', 'true'); // the budget is hidden (#247)
     getLlmBudget.mockResolvedValue({ monthly_budget_usd: 100, alert_threshold_pct: 80 });
     usage.summary = summary({ total_calls: 40, total_cost_usd: 500, month_to_date_calls: 40, month_to_date_cost_usd: 12.5 });
     render(<LlmUsage />);
@@ -142,7 +142,7 @@ describe('Settings → LLM usage', () => {
     expect(screen.queryByText('Cost Alert')).not.toBeInTheDocument(); // $500 all time would be 500%
   });
 
-  it('keeps the budget hidden for launch', () => {
+  it('keeps the budget hidden', () => {
     usage.summary = SOME;
     render(<LlmUsage />);
     expect(screen.queryByText('Current month')).not.toBeInTheDocument();

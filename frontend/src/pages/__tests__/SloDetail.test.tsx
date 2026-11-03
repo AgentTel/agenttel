@@ -7,7 +7,7 @@ import { api, ResponseError, type BurnWindow, type CorrectionWindowInfo, type Sl
 import { formatAt, formatAtSpan } from '@/lib/format'
 import { WriteAccessProvider } from '@/ui'
 
-// The SLO page (mock 3): the answer row from the API's status, the status bar and
+// The SLO page: the answer row from the API's status, the status bar and
 // charts over the top bar's range, and Modify target in the SLO's own unit.
 
 const NOW = Date.now()
@@ -269,7 +269,7 @@ describe('SLO page', () => {
     expect(within(answer).queryByText('Under target')).not.toBeInTheDocument()
     expect(within(answer).queryByText('Runs out: already spent')).not.toBeInTheDocument()
     expect(within(answer).getByText(/^Measured over the last 3 h · budget warnings start /)).toBeInTheDocument()
-    // No budget tone: the figure reads in plain text, as DS6 has no zones while warming up
+    // No budget tone: the figure reads in plain text, as there are no zones while warming up
     expect(within(answer).getByText('0%')).toHaveClass('text-text')
 
     const bar = screen.getByRole('group', { name: /^POST \/checkout availability status, / })

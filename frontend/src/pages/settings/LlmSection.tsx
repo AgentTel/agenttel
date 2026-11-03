@@ -31,7 +31,7 @@ const QUERY_KEY = ['settings', 'llm']
 const PAUSED_POLL_MS = 30_000
 
 /**
- * Settings → LLM (mock 6): the mode the agents are in, in plain words, and where the
+ * Settings → LLM: the mode the agents are in, in plain words, and where the
  * key goes. The whole install's setting, so only the platform admin changes it. A null
  * base_url doesn't say who's asking: the platform admin gets null too when the saved
  * URL can't be read, and this is the one form that can fix it.

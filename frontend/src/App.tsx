@@ -96,7 +96,7 @@ function AppRoutes() {
       <Route path="/signup" element={
         isAuthenticated ? <Navigate to="/" replace /> : <Signup />
       } />
-      {/* The setup wizard retired (Q3): Home's checklist and Connect your app do its job */}
+      {/* The setup wizard retired: Home's checklist and Connect your app do its job */}
       <Route path="/onboarding" element={<Navigate to="/" replace />} />
       <Route path="/*" element={
         isAuthenticated
@@ -142,9 +142,9 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
                       <Route path="/traces" element={<Traces />} />
                       <Route path="/traces/:traceId" element={<TraceDetail />} />
                       <Route path="/notifications" element={<Notifications />} />
-                      {/* Old places, kept for bookmarks: Approvals is Decisions (DS4), Topology is the
-                          Services map (DS3), Metrics is each service's page, and Settings has a URL
-                          per section (mock 6) */}
+                      {/* Old places, kept for bookmarks: Approvals is Decisions, Topology is the
+                          Services map, Metrics is each service's page, and Settings has a URL
+                          per section */}
                       <Route path="/approvals" element={<Navigate to="/decisions" replace />} />
                       <Route path="/topology" element={<Navigate to="/services?view=map" replace />} />
                       <Route path="/metrics" element={<Navigate to="/services" replace />} />

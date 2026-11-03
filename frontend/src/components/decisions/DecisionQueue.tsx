@@ -21,7 +21,7 @@ export interface DecisionQueueProps extends DecisionFilter {
 }
 
 /**
- * The one queue of what the agents need from a person (Q4): SLO proposals, one card
+ * The one queue of what the agents need from a person: SLO proposals, one card
  * per operation, and agents' requests to act. Home's Decide tab, the Decisions page,
  * an agent's Decisions tab and a service page all show it, filtered by `agentId` or
  * `service`. A decided card leaves at once, with Undo.
@@ -190,7 +190,7 @@ function QueueSkeleton() {
 }
 
 /**
- * Nothing waits: say so calmly, and what each agent is doing (B1), from the
+ * Nothing waits: say so calmly, and what each agent is doing, from the
  * agents' own last run.
  */
 export function QueueEmpty({ lastDecision }: { lastDecision?: ReactNode }) {

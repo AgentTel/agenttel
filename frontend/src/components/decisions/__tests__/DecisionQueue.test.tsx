@@ -206,7 +206,7 @@ describe('DecisionQueue: what it shows', () => {
     expect(qa).not.toHaveTextContent(/(Availability|Latency) budget left/)
   })
 
-  it('reads an availability card on its real requests: the share over the span its reason names, and the share rule (mock 3d)', async () => {
+  it('reads an availability card on its real requests: the share over the span its reason names, and the share rule', async () => {
     const [availability] = PROPOSALS
     // Read at the re-check, 29 Oct 06:00: 9.4 days of requests, which the reason calls 9
     const young = {

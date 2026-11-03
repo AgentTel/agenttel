@@ -325,7 +325,7 @@ function DeployVerdict({
 }
 
 /**
- * The freeze, honestly (B12): advice the agent asks you to record; it doesn't block a
+ * The freeze, honestly: advice the agent asks you to record; it doesn't block a
  * pipeline. Only the agent's own freeze request shows here. Anything else it asks, such
  * as an override, is in Decisions with its own words.
  */

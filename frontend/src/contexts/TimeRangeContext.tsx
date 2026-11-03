@@ -23,7 +23,7 @@ import {
 } from '@/lib/time-range'
 
 /**
- * The app-wide time range (decision D2): one control in the top bar for every page,
+ * The app-wide time range: one control in the top bar for every page,
  * kept in the URL (?from=now-1h&to=now) so a link shows the same view. The URL is the
  * only place it lives. A URL without a range shows the page's default and stays clean.
  */

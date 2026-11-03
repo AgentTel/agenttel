@@ -17,7 +17,7 @@ const ORDER: StatusWord[] = ['breached', 'at_risk', 'warming_up', 'healthy', 'no
 const NEEDS_YOU: StatusWord[] = ['breached', 'at_risk']
 
 /**
- * Services as a list or a map (DS3, mock 5): one page, one set of filters, one time
+ * Services as a list or a map: one page, one set of filters, one time
  * range and one status, from the service summary. The view, filters and the map's
  * selection are kept in the URL; the list leaves it clean.
  */
@@ -55,7 +55,7 @@ export function ServicesViews() {
       { replace: true },
     )
 
-  // Databases, queues and external APIs aren't filtered: they have no status (M5-2)
+  // Databases, queues and external APIs aren't filtered: they have no status
   const mapNodes = useMemo(
     () => (topology.data?.nodes ?? []).filter(n => (n.kind ?? 'service') !== 'service' || visible(nodeStatus(n))),
     [topology.data, visible],

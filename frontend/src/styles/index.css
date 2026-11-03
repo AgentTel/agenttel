@@ -52,7 +52,7 @@
   --color-code-bg: #1f2937;
   --color-code-text: #d1d5db;
 
-  /* Severity: the status colours (DS6) */
+  /* Severity: the status colours */
   --color-severity-ok: var(--ok);
   --color-severity-warning: var(--warn);
   --color-severity-critical: var(--bad);
@@ -92,7 +92,7 @@ body {
   color: var(--text);
 }
 
-/* Numbers that line up in columns (DS2) */
+/* Numbers that line up in columns */
 .num, td, th { font-variant-numeric: tabular-nums; }
 
 /* Sidebar content offset — reset to zero on mobile where sidebar is an overlay */
@@ -124,7 +124,7 @@ body {
   }
 }
 
-/* Printing ("Save as PDF" on the Report, mock 8): the page alone, without the app around it */
+/* Printing ("Save as PDF" on the Report): the page alone, without the app around it */
 @media print {
   body { background: #fff; }
   .sidebar-content { margin: 0 !important; }

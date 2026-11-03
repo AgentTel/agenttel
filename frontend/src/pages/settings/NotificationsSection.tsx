@@ -43,7 +43,7 @@ function refused(err: unknown, what: string) {
 }
 
 /**
- * Settings → Notifications (mock 6): where agents reach a person. Each channel can
+ * Settings → Notifications: where agents reach a person. Each channel can
  * be tested before the first real alert; secrets show only as masks, and the form
  * never sends a kept secret somewhere new. Adding email waits for SMTP on the server;
  * a channel with its own mail server still lists and tests.
@@ -115,7 +115,7 @@ export function NotificationsSection() {
     onError: err => refused(err, 'Couldn’t remove the channel'),
   })
 
-  // In-app is the bell, not a channel (mock 6)
+  // In-app is the bell, not a channel
   const list = (channels.data ?? []).filter(ch => ch.channel_type !== 'in_app')
   const col = createColumnHelper<NotificationChannel>()
   const columns = [

@@ -141,7 +141,7 @@ class AuditLogger:
     async def list_actions(self, agent_id: str | None = None, limit: int = 50) -> list[AuditEntry]:
         """The newest entries that stand for something that happened or was asked for:
         not the actions only recorded under record-only (outcome skipped). For readers
-        that count or list what agents did (insights, postmortems, toil)."""
+        that count or list what agents did (insights and reports)."""
         page = await self.page(
             AuditQuery(agent_id=agent_id, exclude_outcomes=(RECORDED_ONLY_OUTCOME,)), limit=limit,
         )
