@@ -11,6 +11,8 @@ export function mergeExtensions(...parts: Partial<Extensions>[]): Extensions {
     homeAgentCards: {},
     settingsTabs: [],
     searchGroups: [],
+    liveQueries: [],
+    chatSuggestions: [],
     chat: {},
     entityActions: {},
   }
@@ -21,6 +23,8 @@ export function mergeExtensions(...parts: Partial<Extensions>[]): Extensions {
     out.agentDetailTabs.push(...(part.agentDetailTabs ?? []))
     out.settingsTabs.push(...(part.settingsTabs ?? []))
     out.searchGroups.push(...(part.searchGroups ?? []))
+    out.liveQueries.push(...(part.liveQueries ?? []))
+    out.chatSuggestions.push(...(part.chatSuggestions ?? []))
     mergeRecord(out.agentPages, part.agentPages, 'agentPages')
     mergeRecord(out.homeAgentCards, part.homeAgentCards, 'homeAgentCards')
     mergeRecord(out.chat as Record<string, unknown>, part.chat as Record<string, unknown> | undefined, 'chat')
