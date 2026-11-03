@@ -93,6 +93,9 @@ DAY = timedelta(days=1)
 # No requests for this long: the SLO or service is quiet (quiet_since), and a range whose
 # last request is this long before `to` gets the no_requests_after note.
 QUIET = timedelta(hours=24)
+# An operation's last_seen can be wall-clock time from ingest, a few seconds after the span it saw
+# ended: one this late is still in the last hour its SLI counted, so it's that hour's last request.
+LAST_SEEN_SLACK = timedelta(seconds=10)
 # The audit rows that change an SLO's target or window: a person's edit and the SLO agent's.
 EDIT_ACTIONS = ("slo_target_edited", "adjust_slo_target")
 EDIT_PAGE = 1000
@@ -410,6 +413,16 @@ def _quiet_since(last_seen: datetime | None, now: datetime) -> datetime | None:
     return last_seen if last_seen is not None and last_seen <= now - QUIET else None
 
 
+def _last_request(last_seen: datetime | None, last_hour: datetime, end: datetime) -> datetime:
+    """The last request in the last hour an SLO's SLI counted before ``end``: its operation's
+    ``last_seen`` when that falls in the hour, or LAST_SEEN_SLACK past it (to the second, as it always
+    was), else the hour's start. An operation that stopped serving and still calls out has later
+    spans, which its SLI leaves out, so its last_seen is one of those (#353)."""
+    if last_seen is not None and last_hour <= last_seen < min(last_hour + HOUR + LAST_SEEN_SLACK, end):
+        return last_seen
+    return last_hour
+
+
 def _note(
     slo: SloDefinition,
     time_range: TimeRange,
@@ -437,13 +450,12 @@ def _note(
     # The SLO's last request is in the last hour its SLI counted (R2): an operation that stopped
     # serving and still calls out has later spans, which its SLI leaves out (#353).
     cutoff = end - QUIET
-    if last_seen is not None and last_hour is not None and last_hour <= last_seen < min(last_hour + HOUR, end):
-        # Its last span is in that hour: that's its last request, to the second.
-        if last_seen <= cutoff:
-            return ReportNote(code="no_requests_after", at=last_seen)
-    elif last_hour is not None and last_hour + HOUR <= cutoff:
-        # It sent again after `to`, or only spans its SLI leaves out: the start of that hour.
-        return ReportNote(code="no_requests_after", at=last_hour)
+    if last_hour is not None:
+        last = _last_request(last_seen, last_hour, end)
+        # Its last span is in that hour: its last request, to the second. Otherwise it sent again after
+        # `to`, or only spans its SLI leaves out: the start of that hour, once all of it is quiet.
+        if (last <= cutoff) if last == last_seen else (last_hour + HOUR <= cutoff):
+            return ReportNote(code="no_requests_after", at=last)
     created = to_utc(slo.created_at)
     if start <= created < end:
         return ReportNote(code="created_in_range", at=created)

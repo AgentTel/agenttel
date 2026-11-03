@@ -352,6 +352,36 @@ async def test_an_operation_that_stopped_serving_says_when_though_its_calls_go_o
     assert row["note"] == {"code": "no_requests_after", "at": _iso(to - 30 * HOUR)}
 
 
+def _span(service: str, end: datetime, kind: str, weight: float = 1.0) -> SpanRecord:
+    return SpanRecord(
+        trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], parent_span_id="p", service_name=service,
+        operation_name=OPERATION, span_kind=kind, start_time=end, end_time=end, duration_ms=10.0, sample_weight=weight,
+    )
+
+
+@pytest.mark.parametrize(("seen_after", "noted_at"), [
+    (timedelta(seconds=2), "last_seen"),  # ingest saw its last span 5 s after it ended, past the hour
+    (timedelta(seconds=40), "the hour"),  # past a few seconds' slack: a later span, its SLI left it out
+])
+async def test_no_requests_after_gives_last_seen_a_few_seconds_past_the_last_hour_counted(
+    seen_after, noted_at, client: AsyncClient, memory_telemetry_store,
+):
+    """A server operation's last request at 03:59:57 of its hour. Its last_seen, ingest's wall clock when
+    it first saw a span, can be a few seconds later, in the next hour: that's still its last request, to
+    the second, as it always was. Further on, it's a span its SLI didn't count, so the hour's start."""
+    to = floor_to(_now(), HOUR)
+    hour = to - 31 * HOUR
+    service = await _service()
+    last_seen = hour + HOUR + seen_after
+    await _operation(service, last_seen=last_seen)
+    slo = await _slo(service)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [_span(service, hour + HOUR - timedelta(seconds=3), "SERVER", 100.0)])
+
+    data = await _report(client, to - 3 * DAY, to)
+
+    assert _row(data, slo)["note"] == {"code": "no_requests_after", "at": _iso(last_seen if noted_at == "last_seen" else hour)}
+
+
 async def test_an_operation_that_sent_again_after_to_gets_its_last_hour_in_the_range(
     client: AsyncClient, memory_telemetry_store,
 ):
