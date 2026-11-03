@@ -3,6 +3,7 @@
 Aggregates are kept per (tenant_id, signal_type, day) with UPSERT
 increments so high-volume ingest does not create one row per event.
 Redis remains the real-time counter; this table is the durable
+record of per-tenant usage, for historical queries.
 """
 
 from __future__ import annotations

@@ -4,6 +4,8 @@ Revision ID: 008
 Revises: 007
 Create Date: 2026-04-15
 
+Durable backup for the volatile Redis per-tenant usage counters.
+Counters are aggregated per tenant per signal
 type (spans/metrics/logs) per calendar day.  Increments use UPSERT
 to keep write volume low relative to per-event rows.
 """
