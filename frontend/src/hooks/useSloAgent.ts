@@ -2,9 +2,10 @@
  * React Query hooks for SLO Agent V2 APIs (T14).
  */
 
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useMutation, useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
-import { api } from '../api/client'
+import { toastDone, toastFailed } from '@/ui/toast'
+import { api, ResponseError } from '../api/client'
 import type {
   CorrectionWindowCreateBody,
   CorrectionWindowInfo,
@@ -32,16 +33,56 @@ export function useSloCorrectionWindows(sloId: string | undefined) {
   })
 }
 
+/**
+ * What adding or removing a correction changes: the SLO's budget, its history and burn rows, its
+ * corrections, and every screen with a budget or a zone on it. The budget is measured before the
+ * answer, but can be an older one on a slow store: its `stale_since` says so, and the page reads it.
+ */
+function refreshAfterCorrection(queryClient: QueryClient, sloId: string) {
+  for (const queryKey of [
+    ['slo-budget', sloId],
+    ['slo-budget-history', sloId],
+    ['slo-correction-windows', sloId],
+    ['slo-status-history', sloId],
+    ['slos'],
+    ['slos-paginated'],
+    ['services'],
+    ['agent-insights'],
+    ['audit'],
+  ]) {
+    void queryClient.invalidateQueries({ queryKey })
+  }
+}
+
+/** Adds one. Its refusals (an overlap, the span, 90 days) are for the dialog to show, so no toast. */
 export function useCreateCorrectionWindow(sloId: string) {
   const queryClient = useQueryClient()
-  return useMutation({
-    mutationFn: (body: CorrectionWindowCreateBody) => api.createCorrectionWindow(sloId, body),
+  return useMutation<CorrectionWindowInfo, Error, CorrectionWindowCreateBody>({
+    mutationFn: body => api.createCorrectionWindow(sloId, body),
     onSuccess: () => {
-      toast.success('Correction window created')
-      queryClient.invalidateQueries({ queryKey: ['slo-correction-windows', sloId] })
-      queryClient.invalidateQueries({ queryKey: ['slo-status-history', sloId] })
+      toastDone('Correction added. Recorded in the audit log.')
+      refreshAfterCorrection(queryClient, sloId)
     },
-    onError: (err: Error) => toast.error(`Failed to create correction window: ${err.message}`),
+  })
+}
+
+/** Removes one. A 404 is one already gone, a second click's or someone else's: the page catches up. */
+export function useRemoveCorrectionWindow(sloId: string) {
+  const queryClient = useQueryClient()
+  return useMutation<CorrectionWindowInfo | null, Error, string>({
+    mutationFn: async windowId => {
+      try {
+        return await api.removeCorrectionWindow(sloId, windowId)
+      } catch (err) {
+        if (err instanceof ResponseError && err.status === 404) return null
+        throw err
+      }
+    },
+    onSuccess: removed => {
+      toastDone(removed ? 'Correction removed. Recorded in the audit log.' : 'That correction was already removed.')
+      refreshAfterCorrection(queryClient, sloId)
+    },
+    onError: (err: Error) => toastFailed("Couldn't remove the correction", err.message),
   })
 }
 

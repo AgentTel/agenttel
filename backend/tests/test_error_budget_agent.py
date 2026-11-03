@@ -24,6 +24,7 @@ from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.models.service import Operation, Service
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
+from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.telemetry_store import telemetry_store
 from tests.sli_traffic import write_history, write_traffic
 
@@ -580,6 +581,7 @@ async def test_act_freeze_auto_approved():
             "sustained_cycles": 2,
             "reasoning": "Budget critically low",
         },
+        tenant_id=get_tenant_id(),
     )
 
     result = await agent.act(action)
@@ -602,6 +604,7 @@ async def test_act_denied_action():
         action_type="delete_service",
         description="Delete order-service",
         params={"service": "order-service"},
+        tenant_id=get_tenant_id(),
     )
 
     result = await agent.act(action)
@@ -630,6 +633,7 @@ async def test_act_handler_exception_caught():
             "sustained_cycles": 2,
             "reasoning": "Test",
         },
+        tenant_id=get_tenant_id(),
     )
 
     with patch.object(
@@ -661,6 +665,7 @@ async def test_act_creates_audit_entry():
             "sustained_cycles": 2,
             "reasoning": "Audit test",
         },
+        tenant_id=get_tenant_id(),
     )
 
     await agent.act(action)
@@ -838,6 +843,7 @@ async def test_handler_execute_freeze():
             "sustained_cycles": 2,
             "reasoning": "Handler test",
         },
+        tenant_id=get_tenant_id(),
     )
 
     result = await execute_freeze("error-budget-agent", action)
@@ -866,6 +872,7 @@ async def test_handler_execute_lift_freeze():
             "burn_rate": 0.3,
             "reasoning": "Budget recovered",
         },
+        tenant_id=get_tenant_id(),
     )
 
     result = await execute_lift_freeze("error-budget-agent", action)
@@ -893,6 +900,7 @@ async def test_handler_execute_budget_report():
             ],
             "summary": "3 services, 2 green, 1 yellow",
         },
+        tenant_id=get_tenant_id(),
     )
 
     result = await execute_budget_report("error-budget-agent", action)

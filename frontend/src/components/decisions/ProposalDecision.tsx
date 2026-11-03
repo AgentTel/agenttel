@@ -7,7 +7,7 @@ import { DecisionCard } from '@/ui/DecisionCard'
 import { Pill, type PillTone } from '@/ui/Pill'
 import { StatusPill } from '@/ui/Pill'
 import { useWriteAccess } from '@/ui/WriteAccess'
-import { heldPhrase, parseObjective, useSloPreview, useSloRules } from '../slo/sloForm'
+import { parseObjective, shareSpan, useSloPreview, useSloRules } from '../slo/sloForm'
 import { alertName } from '../slo/sloText'
 import { opLabel, sloCount, useDecisionActions, type TargetChanges } from './useDecisionActions'
 import { useAgentNames, type ProposalItem } from './useDecisionQueue'
@@ -19,11 +19,11 @@ const RISK: Record<SloProposalRisk, { label: string; tone: PillTone }> = {
 }
 
 /**
- * The rule behind a proposal's risk word, as the backend's `proposal_risk` applies it: a latency
- * proposal with a share read from recent traffic goes by that, anything else by its hourly backtest.
+ * The rule behind a proposal's risk word, as the backend's `risk_of` applies it: a proposal with
+ * a share read from recent traffic goes by that, of either kind; one without, by its hourly backtest.
  */
-export function riskRule(p: Pick<SloProposalInfo, 'slo_type' | 'observed_share'>): string {
-  return p.slo_type === 'latency' && p.observed_share != null
+export function riskRule(p: Pick<SloProposalInfo, 'observed_share'>): string {
+  return p.observed_share != null
     ? 'Roomy: at least half the error budget left on recent traffic, with enough requests to judge. Tight: less than that. Risky: 10% or less, or under 24 h of data.'
     : 'Roomy: within target in 99% of past hours or more, with at least half the error budget left. Tight: within target in 95% of past hours or more. Risky: less, or 10% of the budget or less, or under 24 h of data.'
 }
@@ -49,25 +49,41 @@ function targetText(p: SloProposalInfo, value: number) {
   return isAvailability(p) ? formatTarget('availability', value) : formatThreshold(value)
 }
 
+/** When its share was read: a person's edit reads it again, as does each re-check. */
+function shareReadAt(p: SloProposalInfo): string {
+  const times = [p.created_at, p.rechecked_at, p.target_edited ? p.updated_at : null].filter((t): t is string => !!t)
+  return times.reduce((a, b) => (Date.parse(b) > Date.parse(a) ? b : a))
+}
+
+/** "the last 14 days", as the reason says it: what the share counted. */
+function shareSpanText(p: SloProposalInfo) {
+  return shareSpan(p.observed_share_from, shareReadAt(p), p.observed_share_days ?? 14)
+}
+
+/** " (99.40% over the last 14 days)": what it measures, over the span it names, never "now". */
+function shareText(p: SloProposalInfo): ReactNode {
+  if (p.observed_share == null) return null
+  return (
+    <span className="text-text-3">
+      {' '}
+      ({formatPercent(p.observed_share)} over {shareSpanText(p)})
+    </span>
+  )
+}
+
 function targetLine(p: SloProposalInfo): ReactNode {
   if (!isAvailability(p)) {
-    // What it measures, over the days it names: never "now"
     return (
       <>
         <b>{p.statement}</b>
-        {p.observed_share != null && (
-          <span className="text-text-3">
-            {' '}
-            ({formatPercent(p.observed_share)} over {heldPhrase(p.observed_share_from, p.observed_share_days ?? 14)})
-          </span>
-        )}
+        {shareText(p)}
       </>
     )
   }
   return (
     <>
       <b>{formatTarget('availability', p.proposed_target)}</b> of requests succeed
-      {p.observed_baseline > 0 && (
+      {p.observed_share != null ? shareText(p) : p.observed_baseline > 0 && (
         <span className="text-text-3" title={p.data_hours ? `Over the ${formatHours(p.data_hours)} of data behind it` : undefined}>
           {' '}
           (measured {formatPercent(p.observed_baseline)})
@@ -94,13 +110,16 @@ function typeName(p: SloProposalInfo) {
   return isAvailability(p) ? 'Availability' : 'Latency'
 }
 
-/** The API's own figure, as its reason says it, and what it's over: "20% over the last 14 days". */
+/**
+ * The API's own figure, as its reason says it, and what it's over: "20% over the last 14 days".
+ * Availability without a share yet has it at its baseline.
+ */
 function budgetLeftText(p: SloProposalInfo, left: number) {
   // Already whole: the round only takes off the float's tail (0.29 * 100)
   const pct = `${Math.round(left * 100)}%`
-  return isAvailability(p)
+  return p.observed_share == null && isAvailability(p)
     ? `${pct} at the measured ${formatPercent(p.observed_baseline)}`
-    : `${pct} over ${heldPhrase(p.observed_share_from, p.observed_share_days ?? 14)}`
+    : `${pct} over ${shareSpanText(p)}`
 }
 
 /** The proposal's age and freshness: "proposed 4 days ago · re-checked 2 hours ago". */

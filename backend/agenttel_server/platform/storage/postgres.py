@@ -1795,6 +1795,15 @@ class PostgresStorage(StorageBackend):
         async with self.db.transaction() as tx:
             return await self._correction_windows.create_if_free(tx, get_tenant_id(), window)
 
+    async def delete_correction_window(self, slo_id: str, window_id: str, audit: AuditEntry) -> CorrectionWindow | None:
+        tenant_id = get_tenant_id()
+        async with self.db.transaction() as tx:
+            window = await self._correction_windows.delete(tx, tenant_id, slo_id, window_id)
+            if window is None:
+                return None
+            await self._audit.save_audit_entry(tx, tenant_id, audit)
+        return window
+
     async def list_correction_windows(
         self, slo_id: str, ending_after: datetime | None = None,
     ) -> list[CorrectionWindow]:

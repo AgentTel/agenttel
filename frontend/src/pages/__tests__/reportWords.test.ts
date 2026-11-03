@@ -232,6 +232,18 @@ describe('what the agents did', () => {
     ]);
   });
 
+  it('counts corrections a person added and removed', () => {
+    const person = { actor_kind: 'person', actor: 'rohit', actor_label: 'rohit', subjects: [{ service: 'checkout', operation: 'POST /checkout' }], subjects_total: 1 } as const;
+    const a = audit([
+      group({ ...person, action_label: 'Added a correction window', action_types: ['correction_window_created'], count: 2 }),
+      group({ ...person, action_label: 'Removed a correction', action_types: ['correction_window_removed'], count: 1 }),
+    ]);
+    expect(lines(report(), a).filter(l => l.startsWith('People:'))).toEqual([
+      'People: Added 2 corrections (checkout · POST /checkout)',
+      'People: Removed 1 correction (checkout · POST /checkout)',
+    ]);
+  });
+
   it('says a freeze request closed as the API labels it, with no reason in a group', () => {
     const label = 'Closed a freeze request';
     const line = (count: number) => plain(whatTheyDid(report(), audit([group({ actor: 'error-budget-agent', action_label: label, action_types: ['close_freeze_request'], count })]), [], true).find(l => l.key.includes(label))!.parts);

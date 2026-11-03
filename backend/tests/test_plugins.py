@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 
 from agenttel_server import plugins
 from agenttel_server.agents.registry import AgentRegistry
+from agenttel_server.platform.retention import retention_policy
 from agenttel_server.plugins import PluginLoadError
 
 
@@ -23,6 +24,10 @@ class _FakeEntryPoint:
 
     def load(self) -> Callable:
         return self.register
+
+
+async def _no_schema(ddl: str) -> None:
+    pass
 
 
 def _require_token(x_token: str | None = Header(None)) -> None:
@@ -189,6 +194,45 @@ async def test_schema_failure_names_the_plugin(fresh):
 
     with pytest.raises(PluginLoadError, match="'bad-ddl'"):
         await plugins.run_plugin_startup(None, apply_schema)
+
+
+async def test_startup_hands_a_plugins_tenant_retention_to_the_pass(fresh):
+    async def limits(tenant_id, configured):
+        return configured
+
+    fresh.setattr(retention_policy, "_tenant_retention", None)
+    _install(fresh, _FakeEntryPoint("keeps", lambda ctx: ctx.set_tenant_retention(limits)))
+    plugins.load_plugins(FastAPI(), required=set())
+    fresh.setattr("agenttel_server.agents.registry.agent_registry", AgentRegistry())
+
+    await plugins.run_plugin_startup(None, _no_schema)
+
+    assert retention_policy._tenant_retention is limits
+
+
+async def test_with_no_plugin_setting_it_the_pass_uses_the_settings(fresh):
+    async def stale(tenant_id, configured):
+        return configured
+
+    fresh.setattr(retention_policy, "_tenant_retention", stale)
+    plugins.load_plugins(FastAPI(), required=set())
+    fresh.setattr("agenttel_server.agents.registry.agent_registry", AgentRegistry())
+
+    await plugins.run_plugin_startup(None, _no_schema)
+
+    assert retention_policy._tenant_retention is None
+
+
+def test_two_plugins_cannot_both_set_tenant_retention(fresh):
+    async def limits(tenant_id, configured):
+        return configured
+
+    def register(ctx):
+        ctx.set_tenant_retention(limits)
+
+    _install(fresh, _FakeEntryPoint("first", register), _FakeEntryPoint("second", register))
+    with pytest.raises(PluginLoadError, match="second.*already set by plugin 'first'"):
+        plugins.load_plugins(FastAPI(), required=set())
 
 
 @pytest.mark.skipif(

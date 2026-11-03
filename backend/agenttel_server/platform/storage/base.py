@@ -847,4 +847,9 @@ class StorageBackend(abc.ABC):
         saved. False, with nothing saved, when it overlaps."""
 
     @abc.abstractmethod
+    async def delete_correction_window(self, slo_id: str, window_id: str, audit: AuditEntry) -> CorrectionWindow | None:
+        """Delete this SLO's window for good and save ``audit``, the only record of it after this,
+        in one transaction. Returns the window; None, with nothing saved, when it isn't there."""
+
+    @abc.abstractmethod
     async def correction_window_overlaps(self, slo_id: str, start: datetime, end: datetime) -> bool: ...

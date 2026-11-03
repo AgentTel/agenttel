@@ -33,6 +33,7 @@ from agenttel_server.models.capabilities import (
     ToolCallContext,
     ToolFailedError,
 )
+from agenttel_server.platform.context import get_tenant_id
 
 logger = logging.getLogger(__name__)
 
@@ -84,8 +85,6 @@ def has_action_handler(action_type: str) -> bool:
 
 async def run_action(action: AgentAction) -> AgentAction:
     """Run an approved gate action through its handler, in the current tenant."""
-    from agenttel_server.platform.context import get_tenant_id
-
     context = ToolCallContext(tenant_id=get_tenant_id(), caller_agent_id=action.agent_id)
     result = await _execute_action(
         action.id, action.action_type, action.agent_id, action.params, context,
@@ -136,6 +135,7 @@ async def execute_or_propose(
         action_type=action_type,
         description=description,
         params=params,
+        tenant_id=get_tenant_id(),
     )
 
     try:

@@ -25,6 +25,7 @@ from agenttel_server.models.agent import AgentAction
 from agenttel_server.platform.context import (
     DEFAULT_TENANT_ID,
     clear_tenant_id,
+    get_tenant_id,
     set_tenant_id,
 )
 
@@ -72,6 +73,7 @@ class _StubAgent(BaseAgent):
                 action_type=a.action_type,
                 description=a.description,
                 status=a.status,
+                tenant_id=get_tenant_id(),
             )
             for a in self.cycle_result
         ]
@@ -89,6 +91,7 @@ def _action(action_id: str, *, status: str = "executed") -> AgentAction:
         action_type="test_action",
         description=f"Action {action_id}",
         status=status,
+        tenant_id=get_tenant_id(),
     )
 
 

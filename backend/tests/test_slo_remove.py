@@ -45,7 +45,7 @@ from agenttel_server.models.slo import (
 )
 from agenttel_server.platform import report as report_module
 from agenttel_server.platform.approval import approval_workflow
-from agenttel_server.platform.context import set_tenant_id
+from agenttel_server.platform.context import get_tenant_id, set_tenant_id
 from agenttel_server.platform.report import REMOVAL_READS_AT_ONCE, _slo_order
 from agenttel_server.platform.telemetry_store.series import floor_to
 from tests.sli_traffic import write_traffic
@@ -451,6 +451,7 @@ async def test_a_proposal_decided_just_before_stops_with_a_sentence(client):
             "service": service, "operation": "POST /pay", "slo_type": "availability", "target": 0.99,
             "baseline": 0.995, "headroom_pct": 0.5,
         },
+        tenant_id=get_tenant_id(),
     ))
 
     assert done.status == "failed"
@@ -624,6 +625,7 @@ async def test_an_action_on_it_refuses_with_a_sentence(client, isolated_test_ten
     done = await agent.execute(AgentAction(
         id=str(uuid.uuid4()), agent_id=agent.id, action_type="recommend_target_adjustment",
         description="Tighten it", params={"slo_id": slo.id, "old_target": 0.999, "new_target": 0.9995},
+                                  tenant_id=get_tenant_id(),
     ))
     assert done.status == "failed"
     assert done.result == "SLO checkout availability was removed, so this wasn't done"
@@ -733,6 +735,7 @@ async def _approved_then_removed(client, agent, service: str, low: SloDefinition
     return await agent.execute(AgentAction(
         id=approved.action_id, agent_id=agent.id, action_type=approved.action_type,
         description=approved.description, params=approved.params, status="approved",
+                                                                  tenant_id=get_tenant_id(),
     ))
 
 
@@ -777,6 +780,7 @@ async def test_a_freeze_asked_after_a_removal_runs(client):
     done = await agent.execute(AgentAction(
         id=request.action_id, agent_id=agent.id, action_type=request.action_type,
         description=request.description, params=request.params, status="approved",
+                                                                tenant_id=get_tenant_id(),
     ))
 
     assert done.status == "executed"
@@ -798,6 +802,7 @@ async def test_an_alert_about_several_goes_on_without_the_removed_one(client):
     action = AgentAction(
         id=str(uuid.uuid4()), agent_id="slo-agent", action_type="burn_rate_alert", description="Burning",
         params={"slo_id": gone.id, "slos": [{"slo_id": gone.id}, {"slo_id": live.id}]},
+        tenant_id=get_tenant_id(),
     )
     assert await refuse_if_slo_removed("slo-agent", action) is None
     assert action.params == {"slo_id": live.id, "slos": [{"slo_id": live.id}]}

@@ -24,6 +24,7 @@ import pytest
 
 from agenttel_server.agents.base import BaseAgent
 from agenttel_server.models.agent import AgentAction, AgentStatus
+from agenttel_server.platform.context import get_tenant_id
 
 pytestmark = pytest.mark.asyncio
 
@@ -58,6 +59,7 @@ class _StubAgent(BaseAgent):
                 action_type="test_action",
                 description=f"act #{i}",
                 status="proposed",
+                tenant_id=get_tenant_id(),
             )
             for i in range(self._action_count)
         ]

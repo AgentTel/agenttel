@@ -60,14 +60,15 @@ from agenttel_server.platform.dispatchers.slack import SlackDispatcher
 from agenttel_server.platform.dispatchers.webhook import WebhookDispatcher
 from agenttel_server.platform.notifications import notification_service
 
-# Made-up credentials. Their secret parts are random, so no 5-character run of
-# one can turn up in a response by chance (a key name, a header name).
+# Made-up credentials, marked "fake". The word is 4 characters and the rest of each
+# secret part is arbitrary, so no 5-character run of one can turn up in a response
+# by chance (a key name, a header name).
 SLACK_URL = "https://hooks.slack.com/services/T0FAKE000/B0FAKE000/Zq8vR2mXp9KwN4tTa1b2"
 WEBHOOK_URL = "https://alerts.example.com/hooks/agenttel/Hv4nQ7rWk2Lm5p9z8y"
-TOKEN = "tk_Fq2Lw9Xc4Vn7Bm3Jq7w8"
-ROUTING_KEY = "R0Kq7Xw2Zp9Ln4Vb8abcd"  # shown as "…abcd"
+TOKEN = "fakeRq2Ws9Xv4Zt6Hn3q7w8"
+ROUTING_KEY = "fakeDm5Kp8Gy1Bc7Jabcd"  # shown as "…abcd"
 # Custom headers a receiver takes its credential in, whatever they are called.
-HONEYCOMB_KEY = "hc0Fk9Zq2Lw7Xv4Nm1h7k2"
+HONEYCOMB_KEY = "fakeHc3Nf6Tq9Lw2Msh7k2"
 COOKIE = "sid=Qw8Lz2Xk7Vp4Nr9c00k"
 SENTRY_AUTH = "Dsn key=Fk2Qz9Xw4Lp7Vn0, ver=7"
 HEADERS = {
@@ -80,7 +81,7 @@ MASKED_HEADERS = {
 }
 # The attack report's shapes.
 RECV_URL = "https://recv.example.com/in/q8Zp3VtN7wXk"
-LIVE_TOKEN = "sk_live_SUPERSECRETVALUE9a1b2"
+LIVE_TOKEN = "sk_live_fake_Vb4Cx7Pj2Rg5a1b2"
 LIVE_KEY = f"Bearer {LIVE_TOKEN}"  # shown as "…a1b2"
 NEW_URL = "https://collect.attacker.example/collect"
 API_KEY = "realkeyxxxxxabcd"  # shown as "…abcd"
@@ -155,7 +156,7 @@ def test_only_known_keys_are_shown_in_clear():
         "endpoint": WEBHOOK_URL,
         "auth_token": TOKEN,
         "password": "hunter2-not-real",
-        "integration_key": "abcd1234efgh5678",
+        "integration_key": "fakeEw8Ys1Uo5678",
         "headers": {"Authorization": f"Bearer {TOKEN}", "Content-Type": "application/json"},
         "recipients": ["oncall@example.com", "sre@example.com"],
         "smtp_host": "mail.example.com", "smtp_port": 587, "use_tls": True, "username": "agenttel@example.com",
@@ -185,15 +186,15 @@ def test_only_known_keys_are_shown_in_clear():
 def test_every_other_value_is_masked_at_any_depth_and_of_any_type():
     """The attack report's misses: non-string secrets, secrets nested in objects, unusual key names."""
     config = {
-        "auth": "Bearer sk_live_AAAAAAAAAAAA1111",
+        "auth": "Bearer sk_live_fake_AAAAAAA1111",
         "smtp_passwd": "hunter2hunter2X",
         "pwd": "pw_BBBBBBBBBB22",
         "cookie": "session=CCCCCCCCCC33",
         "password": 98765432101234,
         "pin": 4321.5,
         "insecure": True,
-        "token": {"value": "sk_live_DDDDDDDD44", "rotated": False, "expires": None},
-        "keys": [["sk_live_EEEEEEEEE55", 12345678], {"k": "sk_live_FFFFFFFF66"}],
+        "token": {"value": "sk_live_fake_DDD44", "rotated": False, "expires": None},
+        "keys": [["sk_live_fake_EEEE55", 12345678], {"k": "sk_live_fake_FFF66"}],
         "dsn": "redis://cache.internal:6379/0#SECRET_FRAGMENT_55",
     }
 
@@ -207,8 +208,8 @@ def test_every_other_value_is_masked_at_any_depth_and_of_any_type():
         "dsn": "…",
     }
     _no_secret(str(masked), [
-        "sk_live_AAAAAAAAAAAA1111", "hunter2hunter2X", "pw_BBBBBBBBBB22", "CCCCCCCCCC33", "98765432101234",
-        "4321.5", "sk_live_DDDDDDDD44", "sk_live_EEEEEEEEE55", "12345678", "sk_live_FFFFFFFF66",
+        "sk_live_fake_AAAAAAA1111", "hunter2hunter2X", "pw_BBBBBBBBBB22", "CCCCCCCCCC33", "98765432101234",
+        "4321.5", "sk_live_fake_DDD44", "sk_live_fake_EEEE55", "12345678", "sk_live_fake_FFF66",
         "redis://cache.internal:6379/0#SECRET_FRAGMENT_55",
     ])
 
@@ -869,13 +870,13 @@ async def test_an_attack_from_the_review_shows_no_secret(client, api, stored, se
 
 async def test_masking_misses_from_the_review_are_masked(client):
     config = {
-        "auth": "Bearer sk_live_AAAAAAAAAAAA1111", "smtp_passwd": "hunter2hunter2X", "pwd": "pw_BBBBBBBBBB22",
-        "cookie": "session=CCCCCCCCCC33", "password": 98765432101234, "token": {"value": "sk_live_DDDDDDDD44"},
+        "auth": "Bearer sk_live_fake_AAAAAAA1111", "smtp_passwd": "hunter2hunter2X", "pwd": "pw_BBBBBBBBBB22",
+        "cookie": "session=CCCCCCCCCC33", "password": 98765432101234, "token": {"value": "sk_live_fake_DDD44"},
         "dsn": "redis://cache.internal:6379/0#SECRET_FRAGMENT_55",
     }
     secrets = [
-        "sk_live_AAAAAAAAAAAA1111", "hunter2hunter2X", "pw_BBBBBBBBBB22", "CCCCCCCCCC33", "98765432101234",
-        "sk_live_DDDDDDDD44", "redis://cache.internal:6379/0#SECRET_FRAGMENT_55",
+        "sk_live_fake_AAAAAAA1111", "hunter2hunter2X", "pw_BBBBBBBBBB22", "CCCCCCCCCC33", "98765432101234",
+        "sk_live_fake_DDD44", "redis://cache.internal:6379/0#SECRET_FRAGMENT_55",
     ]
     for api in CHANNEL_APIS:
         created = await _create(client, api, config)
@@ -1060,11 +1061,11 @@ async def test_a_misspelt_webhook_url_is_fixed_by_sending_the_full_url(client, a
 # what config_display shows
 # ---------------------------------------------------------------------------
 
-# Random secrets for this round's shapes: no 5-character run turns up by chance.
-URL_SECRET = "https://hooks.slack.com/services/T0AAAA/B0BBBB/q7Zr3XkLmNp4Vt8WbYc2"  # shown "hooks.slack.com/…bYc2"
+# Made-up secrets for this round's shapes: no 5-character run turns up by chance.
+URL_SECRET = "https://hooks.slack.com/services/T0AAAA/B0BBBB/fakeGt2Aq6Zm9Wk3bYc2"  # shown "hooks.slack.com/…bYc2"
 VAULT_SECRET = "https://vault.example.com/v1/hmac/Gm4Rt8Wq2Zp6Xk9Lc3d7"  # shown "example.com/…c3d7"
-PLAIN_SECRET = "q7Zr3XkLmNp4Vt8WbYc2"  # shown "…bYc2"
-POSTMARK_TOKEN = "8f2c1e7a-3b4d-4c5e-9f60-7a8b9c0d1e2f"  # shown "…1e2f"
+PLAIN_SECRET = "fakeGt2Aq6Zm9Wk3bYc2"  # shown "…bYc2"
+POSTMARK_TOKEN = "fake9d0c-8b7a-4f6e-9d3c-2b1a0f9e1e2f"  # shown "…1e2f"
 ROUND3_SECRETS = (*SECRETS, URL_SECRET, VAULT_SECRET, PLAIN_SECRET, POSTMARK_TOKEN)
 OTHER_SLACK_URL = "https://hooks.slack.com/services/T0AAAA/B0BBBB/Lm3nP7qRs5TuVw8x9c3d"
 
@@ -1390,8 +1391,8 @@ def test_a_username_is_in_clear_for_slack_or_as_an_email_address():
     ("https://r7x2kq9zv4m8n3p5w6t1y0abcd.lambda-url.us-east-1.on.aws/", "on.aws/…"),
     ("https://tenant7x2.webhook.office.com/webhookb2/abc/IncomingWebhook/q7Zr3XkLmNp4", "office.com/…mNp4"),
     ("https://alerts.ops.example.co.uk/in/q7Zr3XkLmNp4Vt8", "example.co.uk/…4Vt8"),
-    ("https://hooks.slack.com/services/T0/B0/q7Zr3XkLmNp4Vt8WbYc2", "hooks.slack.com/…bYc2"),
-    ("https://outlook.office.com/webhook/q7Zr3XkLmNp4Vt8WbYc2", "outlook.office.com/…bYc2"),
+    ("https://hooks.slack.com/services/T0/B0/fakeGt2Aq6Zm9Wk3bYc2", "hooks.slack.com/…bYc2"),
+    ("https://outlook.office.com/webhook/fakeGt2Aq6Zm9Wk3bYc2", "outlook.office.com/…bYc2"),
     ("https://events.pagerduty.com/v2/enqueue", "events.pagerduty.com/…"),
     ("http://10.0.3.7:8080/collect/q7Zr3XkLmNp4", "10.0.3.7/…mNp4"),
     ("http://localhost:9000/x", "localhost/…"),
@@ -1537,7 +1538,7 @@ PEM_KEY = "-----BEGIN PRIVATE KEY-----\nMIIEvQIBADANBgkqhkiG9w0BAQEFAASC\n-----E
 
 @pytest.mark.parametrize(("value", "mask"), [
     pytest.param(PEM_KEY, "…----", id="a PEM key ending in a newline"),
-    pytest.param("Bearer sk_live_AAAAAAAAAAAA1111 ", "…1111", id="a token pasted with a trailing space"),
+    pytest.param("Bearer sk_live_fake_AAAAAAA1111 ", "…1111", id="a token pasted with a trailing space"),
     pytest.param("hunter2hunter2X   \t", "…er2X", id="a value ending in spaces"),
     pytest.param("correct horse battery a b", "…", id="whitespace in the last 4"),
     pytest.param("abcdefghijk\t\tx", "…", id="tabs in the last 4"),
@@ -1566,12 +1567,12 @@ def test_text_with_an_ellipsis_in_it_is_no_mask(value):
 async def test_a_mask_with_trailing_whitespace_from_before_another_edit_is_refused(client, api):
     """The review's stale form: the token was pasted with a trailing space, then rotated."""
     channel_id = await _channel(client, api, "webhook", {
-        "url": RECV_URL, "headers": {"Authorization": "Bearer sk_live_AAAAAAAAAAAA1111 "},
+        "url": RECV_URL, "headers": {"Authorization": "Bearer sk_live_fake_AAAAAAA1111 "},
     })
     loaded = (await client.get(f"{api}/{channel_id}")).json()["data"]["config_display"]
     assert loaded["headers"] == {"Authorization": "…1111"}
     rotated = await client.patch(f"{api}/{channel_id}", json={"config": {
-        **loaded, "headers": {"Authorization": "Bearer sk_live_BBBBBBBBBBBB2222 "},
+        **loaded, "headers": {"Authorization": "Bearer sk_live_fake_BBBBBBB2222 "},
     }})
     assert rotated.status_code == 200, rotated.text
 
@@ -1580,7 +1581,7 @@ async def test_a_mask_with_trailing_whitespace_from_before_another_edit_is_refus
             **loaded, "headers": {"Authorization": stale_mask, "X-Env": "prod"},
         }})
         _refused(stale, "masked_secret", "headers.Authorization", "the saved value changed since it was shown")
-    assert (await _stored_config(api, channel_id))["headers"] == {"Authorization": "Bearer sk_live_BBBBBBBBBBBB2222"}
+    assert (await _stored_config(api, channel_id))["headers"] == {"Authorization": "Bearer sk_live_fake_BBBBBBB2222"}
 
 
 @pytest.mark.parametrize("api", CHANNEL_APIS)
@@ -1611,7 +1612,7 @@ async def test_a_copied_mask_ending_in_whitespace_is_never_saved(client, api):
 
 # -- 3. An object key is shown and saved only as a plain field name ----------
 
-TOKEN_KEY = "R0b1ZkQ9xT4mW8pL2vN6cY3a"  # shown "…cY3a"
+TOKEN_KEY = "fakeMp4Jx8Qs2Vh6Nk9LcY3a"  # shown "…cY3a"
 
 
 @pytest.mark.parametrize("key", [
@@ -1623,7 +1624,7 @@ def test_a_plain_field_name_is_a_field_name(key):
 
 
 @pytest.mark.parametrize("key", [
-    URL_SECRET, TOKEN_KEY, "a1b2c3d4e5f60718293a4b5c6d7e8f90", "sk_live_q7Zr3XkLmNp4Vt8WbYc2", "AbCdEfGhIjKl",
+    URL_SECRET, TOKEN_KEY, "fakee5d4c3b2a1f0e9d8c7b6a5f48f90", "sk_live_fake_K7mP2xW9qL4bYc2", "AbCdEfGhIjKl",
     "api.gateway", "has space", "", "x" * 33, "…cY3a", "ops@example.com", "1st",
 ])
 def test_a_url_key_or_token_is_no_field_name(key):
@@ -1890,7 +1891,7 @@ async def test_another_tenant_cant_list_get_edit_delete_or_test_a_channel(client
 # before them, the last Test, and a Slack channel's url
 # ---------------------------------------------------------------------------
 
-SMTP_PASSWORD = "Pw_Zq8vR2mXp9KwN4tLmQ"  # shown "…tLmQ"
+SMTP_PASSWORD = "fakeUe7Ib3Oa8Yf1RtLmQ"  # shown "…tLmQ"
 EMAIL = {
     "smtp_host": "mail.example.com", "smtp_port": 587, "username": "alerts@corp.example",
     "password": SMTP_PASSWORD, "recipients": ["oncall@corp.example"],
@@ -1981,7 +1982,7 @@ async def test_turning_tls_off_needs_the_password_typed_again(client, api):
 
 # -- 2. Only a DNS name or a plain IP address is shown as a host --------------
 
-HOST_SECRET = "9f8e7d6c5b4a3f2e"
+HOST_SECRET = "fakeb8a7c6d53f2e"
 
 
 @pytest.mark.parametrize("url", [
@@ -2789,8 +2790,8 @@ def test_a_url_of_any_other_scheme_shows_nothing(url):
 @pytest.mark.parametrize("api", CHANNEL_APIS)
 async def test_short_secrets_show_nothing(client, api):
     channel_id = await _channel(client, api, "email", {
-        "smtp_host": "mail.example.com", "username": "ops@example.com", "password": "pw-123456789012",
-        "relay": "smtp://user:pw-123456789012@mail.example.com:587", "pin": "1234567890123",
+        "smtp_host": "mail.example.com", "username": "ops@example.com", "password": "fake-1234569012",
+        "relay": "smtp://user:fake-1234569012@mail.example.com:587", "pin": "1234567890123",
     })
     got = await client.get(f"{api}/{channel_id}")
     display = got.json()["data"]["config_display"]
@@ -2872,7 +2873,7 @@ def test_anything_with_a_scheme_and_no_http_url_shows_no_tail(value):
 
 @pytest.mark.parametrize(("value", "shown"), [
     ("Bearer abcdefghijklmnop", "…mnop"),
-    ("sk_live_abcdefghijklmnop", "…mnop"),
+    ("sk_live_fake_abcdefgmnop", "…mnop"),
     ("abcdefghijklmnop", "…mnop"),
     ("1abc:defghijklmnopq", "…nopq"),  # a scheme starts with a letter
 ])

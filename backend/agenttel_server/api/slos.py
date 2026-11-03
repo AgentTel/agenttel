@@ -68,6 +68,7 @@ from agenttel_server.platform.slo.proposals import (
 )
 from agenttel_server.platform.slo.reads import (
     BASELINE_DAYS,
+    baseline_counts,
     baseline_histories,
     baseline_windows,
     covered_from,
@@ -862,7 +863,8 @@ async def _reassess(proposal: SloProposal) -> None:
     now = datetime.now(timezone.utc)
     try:
         history = (await baseline_histories(get_tenant_id(), [key], now)).get(key, [])
-        window = (await baseline_windows(get_tenant_id(), [key], now)).get(key)
+        read = baseline_counts if proposal.slo_type == SloType.AVAILABILITY else baseline_windows
+        window = (await read(get_tenant_id(), [key], now)).get(key)
     except TelemetryStoreUnavailableError:
         logger.warning("Telemetry store unavailable: proposal %s not backtested", proposal.id)
         history, window = [], None
@@ -1040,6 +1042,11 @@ VALID_PERIODS = {"7d": 7, "28d": 28, "30d": 30, "90d": 90}
 DEFAULT_PERIOD = "30d"
 
 
+def _check_period(period: str | None) -> None:
+    if period is not None and period not in VALID_PERIODS:
+        raise HTTPException(status_code=400, detail=f"Invalid period: {period}. Valid: {list(VALID_PERIODS.keys())}")
+
+
 @router.get(
     "/{slo_id}/status-history",
     summary="Get SLO status history",
@@ -1063,8 +1070,7 @@ async def get_status_history(
     to: str | None = Query(None, description="End (exclusive): ISO 8601, now or now-<n><m|h|d>. Default now."),
     window: str | None = Query(None, description="Shorthand for from=now-<window>&to=now."),
 ) -> dict:
-    if period is not None and period not in VALID_PERIODS:
-        raise HTTPException(status_code=400, detail=f"Invalid period: {period}. Valid: {list(VALID_PERIODS.keys())}")
+    _check_period(period)
 
     now = datetime.now(timezone.utc)
     ranged = from_ is not None or to is not None or window is not None
@@ -1223,17 +1229,17 @@ async def create_correction_window(
 
     # Validation
     if body.end <= body.start:
-        raise HTTPException(status_code=422, detail="end must be after start")
+        raise HTTPException(status_code=422, detail="The end must be after the start.")
 
     duration = (body.end - body.start).total_seconds()
     if duration < 60:
-        raise HTTPException(status_code=422, detail="Duration must be at least 1 minute")
+        raise HTTPException(status_code=422, detail="A correction must be at least 1 minute long.")
     if duration > 7 * 24 * 3600:
-        raise HTTPException(status_code=422, detail="Duration must be at most 7 days")
+        raise HTTPException(status_code=422, detail="A correction can be at most 7 days long.")
 
     now = datetime.now(timezone.utc)
     if body.start < now - timedelta(days=90):
-        raise HTTPException(status_code=422, detail="start cannot be more than 90 days in the past")
+        raise HTTPException(status_code=422, detail="A correction can't start more than 90 days ago.")
 
     window = CorrectionWindow(
         id=str(ULID()),
@@ -1245,7 +1251,7 @@ async def create_correction_window(
     )
     # Checked and saved under one lock, so a double click can't save it twice.
     if not await storage.create_correction_window_if_free(window):
-        raise HTTPException(status_code=422, detail="Overlaps with existing correction window")
+        raise HTTPException(status_code=422, detail="This overlaps a correction already on this SLO.")
 
     # Recalculate budget with the new correction window excluded
     await _measure_and_save(slo)
@@ -1265,22 +1271,67 @@ async def create_correction_window(
     return {"data": window.model_dump(), "error": None}
 
 
-@router.get(
-    "/{slo_id}/correction-windows",
-    summary="List correction windows",
-    description="List correction windows for an SLO.",
+@router.delete(
+    "/{slo_id}/correction-windows/{window_id}",
+    summary="Remove correction window",
+    description="Delete a correction window for good: that time goes back in the SLO's budget, burn "
+    "rates and alerts, and the budget is measured again, so the service can turn red and the Error "
+    "Budget agent can ask for a freeze. The audit log keeps the window's start, end and reason. "
+    "404 for an unknown window, another SLO's or another tenant's. Operator or admin.",
 )
-async def list_correction_windows(
+async def remove_correction_window(
     slo_id: str,
-    period: str = "30d",
+    window_id: str,
+    user: UserResponse = Depends(require_operator),
 ) -> dict:
     slo = await storage.get_slo(slo_id)
     if slo is None:
         raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
 
-    days = VALID_PERIODS.get(period, 30)
-    cutoff = datetime.now(timezone.utc) - timedelta(days=days)
-    windows = await storage.list_correction_windows(slo_id, ending_after=cutoff)
+    window = next((w for w in await storage.list_correction_windows(slo_id) if w.id == window_id), None)
+    if window is None:
+        raise HTTPException(status_code=404, detail=f"Correction window {window_id} not found")
+    audit = audit_logger.entry(
+        agent_id="user",
+        action_type="correction_window_removed",
+        description=f"Removed the correction window for SLO {slo.name}: {window.reason}",
+        input_data={
+            "slo_id": slo_id, "window_id": window_id, "start": window.start.isoformat(), "end": window.end.isoformat(),
+            "reason": window.reason, "created_by": window.created_by,
+        },
+        status="executed",
+        person=user.username,
+        service=slo.service_name,
+        operation=slo.operation_name,
+    )
+    if await storage.delete_correction_window(slo_id, window_id, audit) is None:  # another request removed it first
+        raise HTTPException(status_code=404, detail=f"Correction window {window_id} not found")
+
+    # That time counts again
+    await _measure_and_save(slo)
+
+    return {"data": window.model_dump(), "error": None}
+
+
+@router.get(
+    "/{slo_id}/correction-windows",
+    summary="List correction windows",
+    description="The SLO's correction windows that ended inside `period`, oldest first. With no period, "
+    "inside the SLO's own window, or 30 days if that's shorter: every one that still counts in its budget, "
+    "so every one that can still be removed by a screen reading this list. A bad period is a 400.",
+)
+async def list_correction_windows(
+    slo_id: str,
+    period: str | None = Query(None, description="7d, 28d, 30d or 90d. Default: the SLO's window, or 30 days if that's shorter."),
+) -> dict:
+    _check_period(period)
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+
+    shortest = timedelta(days=VALID_PERIODS[DEFAULT_PERIOD])
+    back = timedelta(days=VALID_PERIODS[period]) if period else max(slo_window(slo) or shortest, shortest)
+    windows = await storage.list_correction_windows(slo_id, ending_after=datetime.now(timezone.utc) - back)
     return {"data": [w.model_dump() for w in windows], "error": None}
 
 

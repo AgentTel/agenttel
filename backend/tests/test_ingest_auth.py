@@ -131,7 +131,7 @@ async def test_invalid_key_rejected(client: AsyncClient):
         resp = await client.post(
             "/v1/metrics",
             json={"resourceMetrics": []},
-            headers={"X-AgentTel-API-Key": "at_invalid_key_12345"},
+            headers={"X-AgentTel-API-Key": "at_fake_invalid_12345"},
         )
         assert resp.status_code == 401
 
