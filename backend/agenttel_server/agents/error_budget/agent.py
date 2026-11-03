@@ -59,7 +59,7 @@ from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.approval import ApprovalStatus
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.models.events import AgentEvent, EventType
-from agenttel_server.models.telemetry_store import OperationKey
+from agenttel_server.models.telemetry_store import OperationKey, SliSet
 from agenttel_server.platform.actions import has_action_handler
 from agenttel_server.platform.approval import FREEZE_CLOSED_BUDGET_RECOVERED, close_freeze_requests
 from agenttel_server.platform.context import get_tenant_id, in_dry_run
@@ -83,18 +83,34 @@ BUDGET_MAX_AGE = timedelta(minutes=5)
 
 # A lift that rests on a change in what the service's SLOs count goes to a person (#353): its title,
 # and why, when they now count only what it serves, or every span again. {left} as the lift's own
-# description has it.
+# description has it. The SLOs that changed are named by what they're on, unless every SLO of the
+# service now counts only what it serves.
 LIFT_ASK_TITLE = "Lift the deployment freeze on {service}?"
 LIFT_ASK_SERVED = (
     "Its budget reads {left}% left, but since the freeze its SLOs count only the requests {service} serves, "
     "so the {left}% may leave out the failures that froze it."
 )
+LIFT_ASK_SERVED_SOME = (
+    "Its budget reads {left}% left, but since the freeze its SLOs for {subjects} count only the requests it "
+    "serves, so the {left}% may leave out the failures that froze it."
+)
+# {what}: the service, for an SLO on the whole service, else "POST /legacy on checkout".
 LIFT_ASK_EVERY_SPAN = (
-    "Its budget reads {left}% left, but {service} hasn't served a request in {lookback} days, so its SLOs "
+    "Its budget reads {left}% left, but {what} hasn't served a request in {lookback} days, so its SLOs "
     "count every span again, and its successful calls may hide the failures that froze it."
 )
+LIFT_ASK_EVERY_SPAN_SEVERAL = (
+    "Its budget reads {left}% left, but {what} haven't served a request in {lookback} days, so their SLOs "
+    "count every span again, and their successful calls may hide the failures that froze it."
+)
+WHOLE_SERVICE = "the whole service"
 # An approved lift whose freeze ended while it waited, or was replaced by another: nothing is lifted.
 LIFT_ASK_FREEZE_ENDED = "{service} isn't under the freeze this asked to lift any more: nothing was lifted"
+
+
+def _and(items: list[str]) -> str:
+    """"a", "a and b", "a, b and c"."""
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
 
 
 def _json_safe(forecast: dict[str, object]) -> dict[str, object]:
@@ -1007,7 +1023,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 params=params,
                 tenant_id=get_tenant_id(),
             )
-        why = self._lift_ask_words(svc, left, change)
+        why = self._lift_ask_words(svc, left, change, counted)
         if why is None or await self._lift_already_asked(svc, freeze.id):
             return None
         return AgentAction(
@@ -1023,15 +1039,25 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         )
 
     @staticmethod
-    def _lift_ask_words(svc: str, left: float, change: SetChange) -> str | None:
-        """Why a lift goes to a person: the SLOs now count only what it serves, or every span again over
-        the lookback the store used. None until a budget says that lookback (one saved before the rule)."""
+    def _lift_ask_words(
+        svc: str, left: float, change: SetChange, counted: Mapping[str, Mapping[str, object]],
+    ) -> str | None:
+        """Why a lift goes to a person: SLOs now count only what it serves, or every span again over the
+        lookback the store used, named by what they're on. None until a budget says that lookback (one
+        saved before the rule)."""
         if change.to_served:
-            return LIFT_ASK_SERVED.format(left=f"{left:.1f}", service=svc)
+            if all(entry["set"] == SliSet.SERVED.value for entry in counted.values() if entry.get("set_matters", True)):
+                return LIFT_ASK_SERVED.format(left=f"{left:.1f}", service=svc)
+            subjects = _and([operation or WHOLE_SERVICE for operation in change.to_served])
+            return LIFT_ASK_SERVED_SOME.format(left=f"{left:.1f}", subjects=subjects)
         if change.lookback_days is None:
             logger.info("Not lifting %s's freeze yet: what its SLOs count changed, and no budget says over how long", svc)
             return None
-        return LIFT_ASK_EVERY_SPAN.format(left=f"{left:.1f}", service=svc, lookback=change.lookback_days)
+        # The whole service not serving means none of its operations does.
+        operations = [] if None in change.to_all else [str(op) for op in change.to_all]
+        words = LIFT_ASK_EVERY_SPAN_SEVERAL if len(operations) > 1 else LIFT_ASK_EVERY_SPAN
+        what = f"{_and(operations)} on {svc}" if operations else svc
+        return words.format(left=f"{left:.1f}", what=what, lookback=change.lookback_days)
 
     async def _lift_already_asked(self, svc: str, freeze_id: str) -> bool:
         """A person was asked to lift this freeze: waiting, approved or rejected, their answer stands for

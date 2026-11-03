@@ -261,6 +261,101 @@ async def test_a_freeze_raised_while_it_served_asks_a_person_once_it_counts_ever
     [ask] = await _lift_requests("pending")
     assert (ask.description, ask.reasoning) == (
         TITLE,
-        f"Its budget reads 100.0% left, but {SERVICE} hasn't served a request in 90 days, so its SLOs count every "
-        "span again, and its successful calls may hide the failures that froze it.",
+        f"Its budget reads 100.0% left, but POST /pay on {SERVICE} hasn't served a request in 90 days, so its SLOs "
+        "count every span again, and its successful calls may hide the failures that froze it.",
+    )
+
+
+async def _red_on_pay_with_a_quiet_route(client: AsyncClient, run) -> tuple[SloDefinition, SloDefinition]:
+    """POST /pay red on 20 failed requests of 120, 0% left; a person's SLO on GET /v2/items, which
+    nothing has called yet, so it reads No data and sets no zone."""
+    await _past_warm_up()
+    await _send(client, _ago(hours=30), good=100, http_500=20)
+    pay = await save_slo(SloType.AVAILABILITY, 0.95, SERVICE, "POST /pay")
+    items = await save_slo(SloType.AVAILABILITY, 0.95, SERVICE, "GET /v2/items")
+    for _ in range(3):
+        await run()
+    assert (await storage.get_slo_budget(items.id)).has_data is False
+    return pay, items
+
+
+async def _items_starts_serving_and_pay_recovers(client: AsyncClient, run) -> None:
+    """50 good GET /v2/items requests, its first, and 2,000 good POST /pay ones: 2,120 and 20 bad, 81.1% left."""
+    await _send(client, _ago(minutes=5), good=50, operation="GET /v2/items")
+    await _send(client, _ago(minutes=5), good=2000)
+    for _ in range(3):
+        await run()
+
+
+async def test_an_slo_with_no_data_when_it_froze_that_starts_serving_leaves_the_lift_to_the_agent(on, client: AsyncClient, run):
+    """GET /v2/items set no zone when it froze, and starting to serve only adds a budget to the least one
+    left: nothing the freeze rested on changed, so it lifts by itself, as on main (rev353-g's g1)."""
+    pay, items = await _red_on_pay_with_a_quiet_route(client, run)
+    [request] = await _requests("pending")
+    assert request.params["sli_sets"] == {pay.id: "served"}
+    decided = await client.post(f"/api/approvals/{request.id}", json={"approved": True})
+    assert decided.json()["data"]["execution_status"] == "executed", decided.text
+
+    await _items_starts_serving_and_pay_recovers(client, run)
+
+    assert (await storage.get_slo_budget(items.id)).sli_set == SliSet.SERVED
+    assert await storage.get_active_deploy_freeze(SERVICE) is None
+    [lifted] = await _rows("lift_deployment_freeze")
+    assert (lifted.status, lifted.input_data["budget_remaining"]) == ("executed", pytest.approx(0.8113, abs=1e-4))
+    assert await _lift_requests() == []
+
+
+async def test_a_waiting_request_closes_when_an_slo_with_no_data_starts_serving(on, client: AsyncClient, run):
+    """The same, with the freeze request still waiting: it closes on the recovery (rev353-g's g1r)."""
+    await _red_on_pay_with_a_quiet_route(client, run)
+    [request] = await _requests("pending")
+
+    await _items_starts_serving_and_pay_recovers(client, run)
+
+    [closed] = await _requests("expired")
+    assert (closed.id, closed.closed_reason) == (request.id, "budget recovered")
+
+
+async def _frozen_while_legacy_served(client: AsyncClient, run) -> tuple[SloDefinition, SloDefinition]:
+    """POST /pay serves 2,000 good requests; a freeze recorded as raised while POST /legacy served too,
+    its last request since past the lookback."""
+    await _past_warm_up()
+    await _send(client, _ago(hours=30), good=2000)
+    pay = await save_slo(SloType.AVAILABILITY, 0.95, SERVICE, "POST /pay")
+    legacy = await save_slo(SloType.AVAILABILITY, 0.95, SERVICE, "POST /legacy")
+    await storage.start_deploy_freeze(
+        SERVICE, reason="Enforce deployment freeze", started_by=AGENT, sli_sets={pay.id: "served", legacy.id: "served"},
+    )
+    return pay, legacy
+
+
+async def test_a_retired_route_reading_no_data_leaves_the_lift_to_the_agent(on, client: AsyncClient, run):
+    """POST /legacy has no spans now: No data whatever it counts, so its set is nothing the lift rests on
+    (rev353-g's g2)."""
+    _, legacy = await _frozen_while_legacy_served(client, run)
+
+    for _ in range(3):
+        await run()
+
+    assert (await storage.get_slo_budget(legacy.id)).has_data is False
+    assert await storage.get_active_deploy_freeze(SERVICE) is None
+    assert await _lift_requests() == []
+
+
+async def test_a_retired_route_still_calling_out_asks_and_names_it(on, client: AsyncClient, run):
+    """POST /legacy's 400 good calls out under its name count now: the ask names it, not the whole
+    service, which serves on (rev353-g's g2b)."""
+    _, legacy = await _frozen_while_legacy_served(client, run)
+    await _send(client, _ago(hours=30), good=400, kind=SpanKind.CLIENT, operation="POST /legacy")
+
+    for _ in range(3):
+        await run()
+
+    left = await storage.get_slo_budget(legacy.id)
+    assert (left.total, left.bad, left.sli_set) == (400.0, 0.0, SliSet.ALL)
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+    [ask] = await _lift_requests("pending")
+    assert ask.reasoning == (
+        f"Its budget reads 100.0% left, but POST /legacy on {SERVICE} hasn't served a request in 90 days, so its "
+        "SLOs count every span again, and its successful calls may hide the failures that froze it."
     )

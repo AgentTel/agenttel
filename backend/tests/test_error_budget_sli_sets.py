@@ -10,15 +10,23 @@ The end-to-end cases, through OTLP ingest on every store, are tests/telemetry_st
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 
 from agenttel_server.agents.error_budget import agent as agent_module
-from agenttel_server.agents.error_budget.service_budgets import active_freezes, set_change
+from agenttel_server.agents.error_budget.service_budgets import (
+    SetChange,
+    active_freezes,
+    counted_sets,
+    recorded_sets,
+    set_change,
+)
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.data.storage import storage
 from agenttel_server.models.approval import ApprovalDecision
 from agenttel_server.models.audit import AuditQuery
-from agenttel_server.models.slo import SloBudget, SloDefinition
+from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
 from agenttel_server.models.telemetry_store import SliSet
 from agenttel_server.platform.approval import approval_workflow
 from tests.test_freeze_request_closing import (
@@ -163,9 +171,147 @@ async def test_a_waiting_request_asked_on_what_its_slo_counted_then_stays_on_a_c
 
 
 def test_a_change_either_way():
-    counted = {"a": {"set": "served", "lookback_days": 90}, "b": {"set": "all", "lookback_days": 90}}
+    counted = {
+        "a": {"set": "served", "lookback_days": 90, "operation": "POST /pay", "set_matters": True},
+        "b": {"set": "all", "lookback_days": 90, "operation": None, "set_matters": True},
+    }
     assert set_change({"a": "served", "b": "all"}, counted) is None
-    assert set_change(None, counted).to_served is True  # no record: every span
+    assert set_change(None, counted) == SetChange(to_served=("POST /pay",))  # no record: every span
     assert set_change({"a": "served", "b": "served"}, counted) == set_change({"b": "served"}, counted)
-    assert (set_change({"b": "served"}, counted).to_served, set_change({"b": "served"}, counted).lookback_days) == (False, 90)
+    assert set_change({"b": "served"}, counted) == SetChange(to_all=(None,), lookback_days=90)
     assert set_change({"c": "served"}, counted) is None  # an SLO it named is gone; the others weren't named
+
+
+def test_a_set_that_decides_nothing_an_slo_reads_now_changes_nothing():
+    """POST /legacy has no spans in its window at all: it reads no data whichever set it counts, so its
+    set can't be what made the service read recovered. POST /pay reads none only because it counts what
+    it serves, and its calls out in the window aren't that: its set took it off the zone."""
+    counted = {
+        "legacy": {"set": "all", "lookback_days": 90, "operation": "POST /legacy", "set_matters": False},
+        "pay": {"set": "served", "lookback_days": 90, "operation": "POST /pay", "set_matters": True},
+    }
+    assert set_change({"legacy": "served"}, counted) is None
+    assert set_change({"legacy": "served", "pay": "all"}, counted) == SetChange(to_served=("POST /pay",))
+
+
+def _budget(slo: SloDefinition, **fields) -> SloBudget:
+    return SloBudget(**{
+        "slo_id": slo.id, "budget_remaining": 0.0, "burn_rate": 2.0, "bad": 13.0, "total": 100.0, "allowed_bad": 5.0,
+        "sli_set": SliSet.ALL, "entry_lookback_days": 90, **fields,
+    })
+
+
+async def test_a_freeze_records_only_the_slos_that_set_the_zone():
+    """What it records is what could have held it: an SLO with no data, still warming up, or low on too
+    few bad requests sets no zone, and one that starts counting later only adds a budget to the least."""
+    red, quiet, warming, few = [await _op_slo(op) for op in ("POST /pay", "GET /v2/items", "GET /new", "GET /rare")]
+    budgets = {
+        red.id: _budget(red),
+        quiet.id: _budget(quiet, has_data=False, budget_remaining=1.0, bad=None, total=None, status_reason="no_requests"),
+        warming.id: _budget(warming, warming_up=True),
+        few.id: _budget(few, bad=2.0, low_traffic=True),
+    }
+
+    counted = counted_sets([red, quiet, warming, few], budgets)
+
+    assert recorded_sets(counted[SERVICE]) == {red.id: "all"}
+    assert {slo_id: entry["operation"] for slo_id, entry in counted[SERVICE].items()} == {
+        red.id: "POST /pay", quiet.id: "GET /v2/items", warming.id: "GET /new", few.id: "GET /rare",
+    }
+
+
+async def _op_slo(operation: str | None) -> SloDefinition:
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name=f"{operation} availability", service_name=SERVICE, operation_name=operation,
+        slo_type=SloType.AVAILABILITY, target=0.999,
+    )
+    await storage.save_slo(slo)
+    return slo
+
+
+async def test_an_slo_its_set_took_off_the_zone_still_asks(agent):
+    """Frozen while POST /pay counted every span, red on failed calls out under its name; one SERVER span
+    since, before its window, and it counts what it serves, none of it in the window: No data,
+    stopped_serving, out of the zone. The service reads healthy on GET /status alone, and on main POST
+    /pay's calls would still hold it red."""
+    pay, status = await _op_slo("POST /pay"), await _op_slo("GET /status")
+    await storage.save_slo_budget(SloBudget(
+        slo_id=pay.id, budget_remaining=1.0, has_data=False, status="no_data", status_reason="stopped_serving",
+        sli_set=SliSet.SERVED, entry_lookback_days=90,
+    ))
+    await _left(status, 0.9, SliSet.SERVED)
+    freeze, _ = await storage.start_deploy_freeze(SERVICE, reason="r", started_by=AGENT, sli_sets={pay.id: "all", status.id: "served"})
+
+    await _cycle(agent)
+
+    assert (await storage.get_active_deploy_freeze(SERVICE)).id == freeze.id
+    [ask] = await _asks()
+    assert ask.reasoning == (
+        f"Its budget reads 90.0% left, but since the freeze its SLOs count only the requests {SERVICE} serves, "
+        "so the 90.0% may leave out the failures that froze it."
+    )
+
+
+async def test_an_slo_reading_no_data_on_either_set_lifts_by_itself(agent):
+    """POST /legacy served when it froze and has no spans in its window now: it reads no data whatever
+    it counts, so the change to every span is nothing the lift rests on (rev353-g's g2)."""
+    pay, legacy = await _op_slo("POST /pay"), await _op_slo("POST /legacy")
+    await _left(pay, 0.9, SliSet.SERVED)
+    await storage.save_slo_budget(SloBudget(
+        slo_id=legacy.id, budget_remaining=1.0, has_data=False, status="no_data", status_reason="no_requests",
+        sli_set=SliSet.ALL, entry_lookback_days=90,
+    ))
+    await storage.start_deploy_freeze(SERVICE, reason="r", started_by=AGENT, sli_sets={pay.id: "served", legacy.id: "served"})
+
+    await _cycle(agent)
+
+    assert await storage.get_active_deploy_freeze(SERVICE) is None
+    assert (len(await _lifted_rows()), await _asks()) == (1, [])
+
+
+async def test_the_words_name_the_operation_counting_every_span_again(agent):
+    """POST /legacy served when it froze, and its last request left the lookback; POST /pay serves on."""
+    pay, legacy = await _op_slo("POST /pay"), await _op_slo("POST /legacy")
+    await _left(pay, 0.95, SliSet.SERVED)
+    await _left(legacy, 0.9, SliSet.ALL, lookback=90)
+    await storage.start_deploy_freeze(SERVICE, reason="r", started_by=AGENT, sli_sets={pay.id: "served", legacy.id: "served"})
+
+    await _cycle(agent)
+
+    [ask] = await _asks()
+    assert ask.reasoning == (
+        f"Its budget reads 90.0% left, but POST /legacy on {SERVICE} hasn't served a request in 90 days, so its "
+        "SLOs count every span again, and its successful calls may hide the failures that froze it."
+    )
+
+
+async def test_the_words_for_several_operations_counting_every_span_again(agent):
+    first, second = await _op_slo("POST /b"), await _op_slo("POST /a")
+    await _left(first, 0.95, SliSet.ALL, lookback=7)
+    await _left(second, 0.9, SliSet.ALL, lookback=7)
+    await storage.start_deploy_freeze(SERVICE, reason="r", started_by=AGENT, sli_sets={first.id: "served", second.id: "served"})
+
+    await _cycle(agent)
+
+    [ask] = await _asks()
+    assert ask.reasoning == (
+        f"Its budget reads 90.0% left, but POST /a and POST /b on {SERVICE} haven't served a request in 7 days, so "
+        "their SLOs count every span again, and their successful calls may hide the failures that froze it."
+    )
+
+
+async def test_the_words_name_what_counts_only_what_it_serves_when_another_slo_doesnt(agent):
+    """A worker's service-wide SLO now counts what it serves, after a probe; its SLO on the job still
+    counts every span, so "its SLOs count only the requests it serves" wouldn't be true (rev353-g's g4)."""
+    whole, job = await _op_slo(None), await _op_slo("job")
+    await _left(whole, 0.9, SliSet.SERVED)
+    await _left(job, 0.95, SliSet.ALL)
+    await storage.start_deploy_freeze(SERVICE, reason="r", started_by=AGENT, sli_sets={whole.id: "all", job.id: "all"})
+
+    await _cycle(agent)
+
+    [ask] = await _asks()
+    assert ask.reasoning == (
+        "Its budget reads 90.0% left, but since the freeze its SLOs for the whole service count only the requests "
+        "it serves, so the 90.0% may leave out the failures that froze it."
+    )
