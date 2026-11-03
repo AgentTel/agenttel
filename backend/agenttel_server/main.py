@@ -498,7 +498,7 @@ async def health_ready() -> dict:
 async def metrics() -> Response:
     """Prometheus metrics for this process (platform/prometheus.py).
 
-    Not routed by Caddy or nginx; compose binds the port to loopback.
+    Not routed by a reverse proxy; compose binds the port to loopback.
     """
     content, media_type = prometheus.render()
     return Response(content=content, media_type=media_type)
