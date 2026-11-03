@@ -138,7 +138,7 @@ export function ConnectApp() {
             <Para>
               Keys aren&apos;t shown in the live demo.{' '}
               <a href={quickstartUrl} target="_blank" rel="noreferrer" className="font-medium text-accent-text hover:underline">
-                Run AgentTel yourself in 5 minutes →
+                Run AgentTel yourself in a few minutes →
               </a>
             </Para>
           ),
