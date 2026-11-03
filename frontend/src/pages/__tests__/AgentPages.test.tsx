@@ -73,6 +73,10 @@ function slo(over: Partial<SloInfo>): SloInfo {
 
 const SLOS = [slo({}), slo({ id: 'slo-2', operation_name: 'GET /never', target: 0.99, budget_status: 'no_data', budget_remaining: null, burn_rate: null, budget_exhaustion_hours: null })]
 
+// The explainer when a freeze doesn't lift by itself: every reason the agent leaves one to a person.
+const HELD_EXPLAINED =
+  "It lifts by itself once the budget is back above 15%, if this agent recorded it, none of the service's SLOs was removed and what they count hasn't changed since it froze. You can lift it sooner."
+
 function budget(over: Partial<ErrorBudgetServiceStatus>): ErrorBudgetServiceStatus {
   return { service: 'checkout', slo_count: 2, min_budget_remaining: 76.14, avg_budget_remaining: 76.14, max_burn_rate: 0.197, zone: 'green', is_frozen: false, ...over }
 }
@@ -496,11 +500,22 @@ describe('Error Budget agent page: the verdict, exactly', () => {
     expect(rows).toHaveTextContent('Frozen')
     expect(rows).toHaveTextContent('by alice. This one stays until someone lifts it.')
     expect(screen.queryByText('No freezes recorded.')).not.toBeInTheDocument()
-    expect(screen.getByText(/^It lifts by itself once the budget is back above/)).toHaveTextContent(
-      "It lifts by itself once the budget is back above 15%, if this agent recorded it and none of the service's SLOs was removed. You can lift it sooner.",
-    )
+    expect(screen.getByText(/^It lifts by itself once the budget is back above/)).toHaveTextContent(HELD_EXPLAINED)
     await userEvent.click(within(rows).getByRole('button', { name: 'Lift freeze' }))
     await waitFor(() => expect(calls.unfreeze).toHaveBeenCalledWith('payments'))
+  })
+
+  it("says when the agent's own freeze doesn't lift by itself: what its SLOs count changed since it froze", async () => {
+    setup({
+      eb: ebInsights({
+        service_budgets: [budget({ is_frozen: true, zone: 'green', min_budget_remaining: 100, freeze_lifts_by_itself: false })],
+        active_freezes: [
+          { service: 'checkout', reason: 'budget spent', started_at: NOW, started_by: 'error-budget-agent', lifts_by_itself: false, has_budget: true },
+        ],
+      }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    expect(await screen.findByText(/^It lifts by itself once the budget is back above/)).toHaveTextContent(HELD_EXPLAINED)
   })
 
   it('says a latency budget in the same terms as availability', async () => {
