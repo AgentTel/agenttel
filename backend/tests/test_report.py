@@ -32,7 +32,7 @@ from agenttel_server.models.slo import (
     SloProposal,
     SloType,
 )
-from agenttel_server.models.telemetry_store import RetentionSettings
+from agenttel_server.models.telemetry_store import RetentionSettings, SpanRecord
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.report import build_report
 from agenttel_server.platform.slo.measure import measure_slos
@@ -323,6 +323,33 @@ async def test_partial_data_says_when_the_operation_stopped(client: AsyncClient,
 
     # The operation's last request: not the service's, and not the end of an hour.
     assert _row(data, slo)["note"] == {"code": "no_requests_after", "at": _iso(stopped)}
+
+
+async def test_an_operation_that_stopped_serving_says_when_though_its_calls_go_on(client: AsyncClient, memory_telemetry_store):
+    """It served until 30 hours before `to`, and its calls out under its name went on until 2 hours
+    before it, so the operation's last span is in the range and recent. Its SLO counts only what it
+    served (#353), and so does the note: the start of the last hour it served, where it said nothing."""
+    to = floor_to(_now(), HOUR)
+    service = await _service()
+    served, called = to - 30 * HOUR + 17 * MINUTE, to - 2 * HOUR + 5 * MINUTE
+    await _operation(service, last_seen=called)
+    slo = await _slo(service)
+
+    def span(end: datetime, kind: str, weight: float) -> SpanRecord:
+        return SpanRecord(
+            trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], parent_span_id="p", service_name=service,
+            operation_name=OPERATION, span_kind=kind, start_time=end, end_time=end, duration_ms=10.0, sample_weight=weight,
+        )
+
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        span(served, "SERVER", 100.0), span(to - 20 * HOUR, "CLIENT", 50.0), span(called, "CLIENT", 50.0),
+    ])
+
+    data = await _report(client, to - 3 * DAY, to)
+
+    row = _row(data, slo)
+    assert (row["requests"], row["result"]) == (100, "met")
+    assert row["note"] == {"code": "no_requests_after", "at": _iso(to - 30 * HOUR)}
 
 
 async def test_an_operation_that_sent_again_after_to_gets_its_last_hour_in_the_range(

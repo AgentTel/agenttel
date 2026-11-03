@@ -8,7 +8,7 @@
     telemetry store (batched, ≤ 1,000 keys a call):
         R1 sli_window(SLO keys, from, to) ──▶ requests, bad requests, the range p99
            (+ one read per correction window inside the range)
-        R2 sli_last_bucket(from, to, 1 h) ─▶ the last hour with requests
+        R2 sli_last_bucket(from, to, 1 h) ─▶ the last hour with requests its SLI counts
         R3 slo_series(day of from, to, 1 d) ▶ days[]
         R4 read_slos(SLOs, now=to) ─────────▶ the window budget's counts at `to`
                                                (budget_used_in_range)
@@ -434,12 +434,15 @@ def _note(
         return changed
     if first_seen is not None and start <= first_seen < end:
         return ReportNote(code="first_span", at=first_seen)
+    # The SLO's last request is in the last hour its SLI counted (R2): an operation that stopped
+    # serving and still calls out has later spans, which its SLI leaves out (#353).
     cutoff = end - QUIET
-    if last_seen is not None and start <= last_seen < end:
+    if last_seen is not None and last_hour is not None and last_hour <= last_seen < min(last_hour + HOUR, end):
+        # Its last span is in that hour: that's its last request, to the second.
         if last_seen <= cutoff:
             return ReportNote(code="no_requests_after", at=last_seen)
     elif last_hour is not None and last_hour + HOUR <= cutoff:
-        # It sent again after `to`: the start of its last hour with requests in the range.
+        # It sent again after `to`, or only spans its SLI leaves out: the start of that hour.
         return ReportNote(code="no_requests_after", at=last_hour)
     created = to_utc(slo.created_at)
     if start <= created < end:
