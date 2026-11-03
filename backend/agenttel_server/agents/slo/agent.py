@@ -126,6 +126,7 @@ from agenttel_server.platform.slo.reads import (
     baseline_counts,
     baseline_histories,
     baseline_windows,
+    sli_window,
 )
 from agenttel_server.platform.slo.windows import allowed_bad, burn_or_none, format_burn
 from agenttel_server.platform.telemetry.sketch_aggregator import (
@@ -194,13 +195,21 @@ async def _held_subjects(
     } | removed
 
 
+def _current(entry: Mapping[str, object], field: str) -> float | None:
+    """Where an operation is now, for a proposal with no normal to start from: its SLI so far
+    (``sli_error_rate``, ``sli_latency_p99_ms``: ``SloAgent._with_sli_so_far``), else every span's
+    current value (``error_rate``, ``latency_p99_ms``), as when the store couldn't answer."""
+    so_far = _optional_float(entry.get(f"sli_{field}"))
+    return so_far if so_far is not None else _optional_float(entry.get(field))
+
+
 def _can_propose(entry: Mapping[str, object], slo_type: SloType) -> bool:
     """Whether an operation's numbers can support this type, as ``_heuristic_proposals`` reads them:
     with no p99, or errors at 10% or more as normal, asking won't get a proposal."""
     if slo_type == SloType.LATENCY:
-        return (_optional_float(entry.get("latency_p99_ms")) or 0.0) > 0
+        return (_current(entry, "latency_p99_ms") or 0.0) > 0
     normal = _optional_float(entry.get("baseline_error_rate"))
-    normal = normal if normal is not None else _optional_float(entry.get("error_rate")) or 0.0
+    normal = normal if normal is not None else _current(entry, "error_rate") or 0.0
     return normal < 0.1
 
 
@@ -338,10 +347,10 @@ def _hours_behind(slo_type: SloType, window: SliBucket | None, entry: dict[str, 
 
 
 def _normal_availability(entry: dict[str, object]) -> float | None:
-    """The operation's normal availability: its baseline when known."""
+    """The operation's normal availability: its baseline when known, else where it is now (``_current``)."""
     error_rate = _optional_float(entry.get("baseline_error_rate"))
     if error_rate is None:
-        error_rate = _optional_float(entry.get("error_rate"))
+        error_rate = _current(entry, "error_rate")
     return None if error_rate is None else 1.0 - error_rate
 
 
@@ -670,18 +679,22 @@ class SloAgent(BaseAgent):
         removed = {slo.subject for slo in await storage.list_removed_slos()}
         held = await _held_subjects(existing_slos, removed)
 
-        uncovered = [
-            # The LLM sees the flag; cap_provisional enforces it either way.
-            {**entry, "provisional": is_provisional(entry, _entry_hours(entry, now)), "missing_types": missing}
-            for entry in services_data
-            if (missing := [
-                t.value for t in PROPOSED_TYPES
-                if (entry["service"], entry["operation"], t.value) not in held and _can_propose(entry, t)
-            ])
+        candidates = await self._with_sli_so_far([
+            entry for entry in services_data
+            if any((entry["service"], entry["operation"], t.value) not in held for t in PROPOSED_TYPES)
             and float(entry.get("throughput_rpm", 0)) >= 1
             and ready_for_proposal(entry)  # enough spans, or a baseline (sample.py)
             # Only where requests come in: not INTERNAL work or calls out (#187)
             and entry.get("span_kind", "") not in NON_ENTRY_SPAN_KINDS
+        ], now)
+        uncovered = [
+            # The LLM sees the flag; cap_provisional enforces it either way.
+            {**entry, "provisional": is_provisional(entry, _entry_hours(entry, now)), "missing_types": missing}
+            for entry in candidates
+            if (missing := [
+                t.value for t in PROPOSED_TYPES
+                if (entry["service"], entry["operation"], t.value) not in held and _can_propose(entry, t)
+            ])
         ]
         provisional = {(e["service"], e["operation"]) for e in uncovered if e["provisional"]}
 
@@ -911,6 +924,38 @@ class SloAgent(BaseAgent):
             "risk": risk.value,
         }
 
+    async def _with_sli_so_far(self, entries: list[dict[str, object]], now: datetime) -> list[dict[str, object]]:
+        """The operations with no normal yet for a type, given where their SLI is so far: errors over
+        requests, and the p99, of what an SLO on them would count over the server's baseline week up
+        to now (``sli_error_rate``, ``sli_latency_p99_ms``). A proposal with no normal, in an
+        operation's first day, starts there (``_current``), not from every span's current values,
+        which count its calls out too (#353). That's also where its first minutes are, before a whole
+        hour of readings. One read, for these operations only. With the store not answering, or
+        nothing counted, an entry stays as it was."""
+        tenant_id = get_tenant_id()
+        wanted = {
+            OperationKey(str(entry["service"]), str(entry["operation"] or "") or None)
+            for entry in entries
+            if _optional_float(entry.get("baseline_error_rate")) is None
+            or _optional_float(entry.get("baseline_latency_p99_ms")) is None
+        }
+        if not wanted or tenant_id in self._no_history_tenants:
+            return entries  # with no readings there are no SLI normals either: the server's baselines stand
+        keys = sorted(wanted, key=lambda k: (k.service_name, k.operation_name or ""))
+        try:
+            found = await sli_window(tenant_id, keys, now - timedelta(days=BASELINE_WINDOW_DAYS), now)
+        except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
+            logger.warning("Telemetry store can't answer: proposals with no normal start from every span this run")
+            return entries
+        so_far = {
+            (key.service_name, key.operation_name or ""): {
+                "sli_error_rate": min(bucket.errors, bucket.total) / bucket.total,
+                **({"sli_latency_p99_ms": bucket.latency_p99_ms} if bucket.latency_p99_ms else {}),
+            }
+            for key, bucket in found.items() if bucket.total > 0
+        }
+        return [{**entry, **so_far.get((str(entry["service"]), str(entry["operation"] or "")), {})} for entry in entries]
+
     async def _baseline_windows(self, keys: Iterable[OperationKey]) -> dict[OperationKey, SliBucket] | None:
         """The baseline buckets latency proposals read, one read. None when the store couldn't
         answer, which isn't the same as a key with no histogram: a new latency proposal waits, and a
@@ -1015,8 +1060,9 @@ class SloAgent(BaseAgent):
         """
         proposals: list[dict[str, object]] = []
         for entry in operations:
-            error_rate = float(entry.get("error_rate", 0))
-            p99 = float(entry.get("latency_p99_ms", 0))
+            error_rate = float(entry.get("error_rate", 0) or 0)  # of every span: only beside its baseline
+            current_error_rate = _current(entry, "error_rate") or 0.0
+            p99 = _current(entry, "latency_p99_ms") or 0.0
             baseline_error_rate = _optional_float(entry.get("baseline_error_rate"))
             baseline_p99 = _optional_float(entry.get("baseline_latency_p99_ms"))
             tier = str(entry.get("tier", "standard"))
@@ -1034,7 +1080,7 @@ class SloAgent(BaseAgent):
                     latency_stddev = float(lat_stats.get("stddev", 0))
 
             normal_error_rate = (
-                baseline_error_rate if baseline_error_rate is not None else error_rate
+                baseline_error_rate if baseline_error_rate is not None else current_error_rate
             )
             # The current error rate is of every span: it's compared with a baseline of every span.
             compared_with = (
@@ -1043,7 +1089,7 @@ class SloAgent(BaseAgent):
             )
             if normal_error_rate < 0.1:
                 avail_target, normal_avail = heuristic_availability_target(
-                    error_rate, baseline_error_rate, error_stddev, tier
+                    current_error_rate, baseline_error_rate, error_stddev, tier
                 )
                 headroom_pct = round(
                     abs(avail_target - normal_avail) / avail_target * 100, 1
@@ -1280,6 +1326,11 @@ class SloAgent(BaseAgent):
             return []
 
         entries = {(str(e.get("service")), str(e.get("operation"))): e for e in services if isinstance(e, dict)}
+        # Today's target for one with no normal yet starts where its SLI is, as a new proposal's does.
+        for entry in await self._with_sli_so_far(
+            list({key: entries[key] for p in due if (key := (p.service_name, p.operation_name)) in entries}.values()), now,
+        ):
+            entries[(str(entry.get("service")), str(entry.get("operation")))] = entry
         histories = self._histories_by_tenant.get(tenant_id, {})
         fresh_targets = {
             p.id: [

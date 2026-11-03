@@ -14,18 +14,21 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
+from ulid import ULID
 
 from agenttel_server.agents.error_budget import ErrorBudgetAgent
 from agenttel_server.agents.error_budget.attribution import attribute_burn_to_operations
+from agenttel_server.agents.slo import agent as slo_agent_module
 from agenttel_server.data.storage import storage
 from agenttel_server.models.service import Operation, Service
-from agenttel_server.models.slo import SloBudget, SloType
+from agenttel_server.models.slo import SloBudget, SloProposal, SloType
 from agenttel_server.models.telemetry_store import SpanRecord
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.proposals import sli_normal_p99
 from agenttel_server.platform.telemetry.sketch_aggregator import SketchAggregator
 from tests.sli_traffic import OPERATION, SERVICE, save_slo, seed_operation
+from tests.test_slo_proposal_per_type import _says
 
 
 def _span(operation: str, end: datetime, weight: float, *, kind: str, error: bool = False, ms: float = 50.0) -> SpanRecord:
@@ -195,6 +198,113 @@ async def test_a_day_over_every_span_isnt_a_day_of_what_it_serves(heuristic_slo_
     assert few["proposals"] == []
     assert {p["type"] for p in enough["proposals"]} == {"availability", "latency"}
     assert all(p["provisional"] for p in enough["proposals"])
+    [latency] = [p for p in enough["proposals"] if p["type"] == "latency"]
+    assert latency["baseline"] == pytest.approx(50.0, rel=0.03)  # it started from 900 ms, and proposed 968
+    assert latency["target"] < 100.0
+
+
+async def test_a_first_day_latency_proposal_starts_from_what_the_slo_would_count(heuristic_slo_agent, memory_telemetry_store):
+    """10 hours: it serves 100 an hour at 50 ms, and 20 of its calls out an hour take 900 ms. Under a
+    day there's no normal, so a proposal starts from where its SLI is so far. It started from every
+    span's current p99, 900 ms, and proposed 968 ms on an operation answering in 50 ms."""
+    await seed_operation(history=False)
+    await _hourly(memory_telemetry_store, [("SERVER", 100.0, False, 50.0), ("CLIENT", 20.0, False, 900.0)], hours=10)
+
+    analysis = await _analysis(heuristic_slo_agent, {"computed_latency_p99_ms": 900.0, "computed_span_count": 60.0})
+
+    [proposal] = [p for p in analysis["proposals"] if p["type"] == "latency"]
+    assert proposal["provisional"] is True
+    assert proposal["baseline"] == pytest.approx(50.0, rel=0.03)
+    assert proposal["target"] < 100.0
+    assert "normal p99 of 50 ms" in proposal["reasoning"]
+
+
+async def test_a_first_hour_latency_proposal_starts_from_what_the_slo_would_count(heuristic_slo_agent, memory_telemetry_store):
+    """The same in its first minutes, where a new operation's first proposal is made: no whole hour of
+    readings yet, only what it served since it started."""
+    await seed_operation(history=False)
+    now = datetime.now(timezone.utc)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        _span(OPERATION, now - timedelta(seconds=30), 100.0, kind="SERVER", ms=50.0),
+        _span(OPERATION, now - timedelta(seconds=30), 20.0, kind="CLIENT", ms=900.0),
+    ])
+
+    analysis = await _analysis(
+        heuristic_slo_agent, {"computed_latency_p99_ms": 900.0, "computed_span_count": 60.0}, server_baselines=False,
+    )
+
+    [proposal] = [p for p in analysis["proposals"] if p["type"] == "latency"]
+    assert proposal["provisional"] is True
+    assert proposal["baseline"] == pytest.approx(50.0, rel=0.03)
+    assert proposal["target"] < 100.0
+
+
+async def test_a_first_day_availability_proposal_starts_from_what_the_slo_would_count(heuristic_slo_agent, memory_telemetry_store):
+    """10 hours: it serves 100 an hour and none fail; 5 of its calls out an hour fail. It started from
+    every span's current 4.76% and proposed 94.5%, which nothing short of 5.5% failures would spend."""
+    await seed_operation(history=False)
+    await _hourly(memory_telemetry_store, [("SERVER", 100.0, False), ("CLIENT", 5.0, True)], hours=10)
+
+    analysis = await _analysis(heuristic_slo_agent, {"computed_error_rate": 5 / 105, "computed_span_count": 60.0})
+
+    [proposal] = [p for p in analysis["proposals"] if p["type"] == "availability"]
+    assert proposal["provisional"] is True
+    assert proposal["baseline"] == 1.0
+    assert proposal["target"] >= 0.999
+    assert "normal error rate 0.00%" in proposal["reasoning"]
+
+
+async def test_a_first_day_operation_serving_everything_gets_an_availability_proposal(heuristic_slo_agent, memory_telemetry_store):
+    """20 of its calls out fail an hour against 100 served, for 10 hours: every span's 16.7% is past
+    the 10% at which nothing is proposed, so it got none."""
+    await seed_operation(history=False)
+    await _hourly(memory_telemetry_store, [("SERVER", 100.0, False), ("CLIENT", 20.0, True)], hours=10)
+
+    analysis = await _analysis(heuristic_slo_agent, {"computed_error_rate": 20 / 120, "computed_span_count": 60.0})
+
+    [proposal] = [p for p in analysis["proposals"] if p["type"] == "availability"]
+    assert proposal["baseline"] == 1.0
+
+
+async def test_an_llms_first_day_card_reads_what_the_slo_would_count(heuristic_slo_agent, memory_telemetry_store, monkeypatch):
+    """The LLM is given where the SLI is so far, and the card's figure comes from it, not from every
+    span's 95.2%."""
+    llm = _says({
+        "service": SERVICE, "operation": OPERATION, "type": "availability", "target": 0.999, "baseline": 0.95,
+        "headroom_pct": 1.0, "reasoning": "From the LLM",
+    })
+    monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *_a, **_k: llm)
+    await seed_operation(history=False)
+    await _hourly(memory_telemetry_store, [("SERVER", 100.0, False), ("CLIENT", 5.0, True)], hours=10)
+
+    analysis = await _analysis(heuristic_slo_agent, {"computed_error_rate": 5 / 105, "computed_span_count": 60.0})
+
+    [asked] = [e for e in llm.analyze.call_args_list[0].kwargs["data"]["operations"] if e["operation"] == OPERATION]
+    assert (asked["sli_error_rate"], asked["error_rate"]) == (0.0, pytest.approx(5 / 105))
+    [proposal] = [p for p in analysis["proposals"] if p["type"] == "availability"]
+    assert proposal["baseline"] == 1.0
+
+
+async def test_a_first_day_proposal_rechecked_starts_from_what_the_slo_would_count(heuristic_slo_agent, memory_telemetry_store):
+    """A card made with no figure is re-checked on the next run, from today's data: that's where the
+    SLI is so far too, not every span's 4.76%, which made it 94.5%."""
+    await seed_operation(history=False)
+    await _hourly(memory_telemetry_store, [("SERVER", 100.0, False), ("CLIENT", 5.0, True)], hours=10)
+    await storage.record_metrics(SERVICE, OPERATION, {"computed_error_rate": 5 / 105, "computed_span_count": 60.0})
+    proposal = SloProposal(
+        id=str(ULID()), agent_id="slo-agent", service_name=SERVICE, operation_name=OPERATION,
+        slo_type=SloType.AVAILABILITY, proposed_target=0.945, reasoning="From every span",
+        observed_baseline=1 - 5 / 105, headroom_pct=0.8, created_at=datetime.now(timezone.utc) - timedelta(hours=2),
+        provisional=True, data_hours=8.0,
+    )
+    await storage.save_slo_proposal(proposal)
+
+    await heuristic_slo_agent.run_cycle()
+
+    stored = await storage.get_slo_proposal(proposal.id)
+    assert stored.rechecked_at is not None
+    assert stored.observed_baseline == 1.0
+    assert stored.proposed_target >= 0.999
 
 
 def test_a_latency_normal_is_the_median_hourly_p99_over_the_servers_baseline_week():
