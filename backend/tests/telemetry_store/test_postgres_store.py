@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -314,3 +316,84 @@ async def test_the_entry_lookup_stops_at_the_lookup_time_limit(_pg_storage, monk
 
     async with _pg_storage.pool.acquire() as conn:
         assert await conn.fetchval("SHOW statement_timeout") == "0"
+
+
+async def _build_backend(conn) -> int | None:
+    """The backend running the entry index's build, if any."""
+    return await conn.fetchval(
+        "SELECT pid FROM pg_stat_activity WHERE query LIKE 'CREATE INDEX CONCURRENTLY%' AND query LIKE $1",
+        f"%{SLI_ENTRY_INDEX}%",
+    )
+
+
+async def test_a_build_whose_process_dies_stops_rather_than_hold_spans(_pg_storage):
+    """A backend killed while its build waits (SIGKILL, out of memory, a stop past its grace) left the
+    build running in Postgres, holding its lock on spans: the restarted backend's schema step queued
+    behind it, ingest's inserts behind that, and the API stayed down until the build ended. Postgres
+    now stops a build whose client is gone, leaving the index invalid for the retry to rebuild."""
+    import asyncpg
+
+    url = _pg_storage._database_url
+    async with _pg_storage.pool.acquire() as conn:
+        await conn.execute(f"DROP INDEX IF EXISTS {SLI_ENTRY_INDEX}")
+    older = await asyncpg.connect(url)  # a query older than the build, which it waits for
+    dying = await asyncpg.connect(url)  # the killed process's connection
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+
+    @asynccontextmanager
+    async def on_the_dying_connection():
+        yield dying
+
+    store._conn = on_the_dying_connection
+    pid = None
+    try:
+        snapshot = older.transaction(isolation="repeatable_read")
+        await snapshot.start()
+        await older.fetchval("SELECT 1")
+        building = asyncio.create_task(store.ensure_sli_index())
+        async with _pg_storage.pool.acquire() as conn:
+            for _ in range(200):
+                if pid := await _build_backend(conn):
+                    break
+                await asyncio.sleep(0.05)
+            assert pid, "the build never started"
+            await asyncio.sleep(0.5)
+            dying.terminate()  # the socket closes, with no goodbye: as a killed process's does
+            with contextlib.suppress(Exception):
+                await building
+            for _ in range(150):
+                if not await conn.fetchval("SELECT count(*) FROM pg_stat_activity WHERE pid = $1", pid):
+                    break
+                await asyncio.sleep(0.1)
+            still_running = await conn.fetchval("SELECT count(*) FROM pg_stat_activity WHERE pid = $1", pid)
+            if still_running:
+                await conn.execute("SELECT pg_terminate_backend($1)", pid)
+        assert not still_running, "the build kept running with its client gone"
+        assert await _entry_index_valid(_pg_storage) is False
+    finally:
+        await older.close()
+        if not dying.is_closed():
+            await dying.close()
+    await PostgresTelemetryStore(_pg_storage, build_index=False).ensure_sli_index()
+    assert await _entry_index_valid(_pg_storage) is True
+
+
+async def test_a_build_leaves_its_connection_as_it_was(_pg_storage):
+    """Its client check is for the build alone: a pooled connection goes back without it."""
+    import asyncpg
+
+    conn = await asyncpg.connect(_pg_storage._database_url)
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+
+    @asynccontextmanager
+    async def on_this_connection():
+        yield conn
+
+    store._conn = on_this_connection
+    try:
+        async with _pg_storage.pool.acquire() as other:
+            await other.execute(f"DROP INDEX IF EXISTS {SLI_ENTRY_INDEX}")
+        assert await store.ensure_sli_index() is True
+        assert await conn.fetchval("SHOW client_connection_check_interval") == "0"
+    finally:
+        await conn.close()
