@@ -1,0 +1,26 @@
+      # Run init SQL once on fresh data volumes — installs the
+      # destructive-op-block trigger (deploy/postgres-init/10-block-destructive-ddl.sql).
+      # Skipped on test databases (name contains 'test').
+      - ./deploy/postgres-init:/docker-entrypoint-initdb.d:ro
+  postgres-backup:
+    image: postgres:16-alpine
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      PGHOST: postgres
+      PGUSER: agenttel
+      PGDATABASE: agenttel
+      BACKUP_DIR: /backups
+      RETENTION_DAYS: "7"
+    volumes:
+      - ./deploy/backup/backup.sh:/usr/local/bin/backup.sh:ro
+      - ./backups:/backups
+    entrypoint: ["sh", "-c"]
+    command:
+      - |
+        set -e
+        touch /var/log/backup.log
+        crond -f -L /var/log/backup.log
+    restart: unless-stopped
+
