@@ -1,4 +1,4 @@
-"""Tests for CARDINALITY_WARNING event + audit wiring (issue #58 / T6)."""
+"""Tests for CARDINALITY_WARNING event + audit wiring."""
 
 from __future__ import annotations
 
@@ -15,7 +15,7 @@ from agenttel_server.platform.telemetry.sketches import PER_TENANT_SKETCH_CAP, S
 
 @pytest.mark.asyncio
 async def test_cap_exceeded_publishes_event_with_expected_payload() -> None:
-    """T6: an AgentEvent with EventType.CARDINALITY_WARNING fires on cap-exceed."""
+    """An AgentEvent with EventType.CARDINALITY_WARNING fires on cap-exceed."""
     store = SketchStore()
     published: list = []
 
@@ -54,7 +54,7 @@ async def test_cap_exceeded_publishes_event_with_expected_payload() -> None:
 
 @pytest.mark.asyncio
 async def test_cap_exceeded_writes_audit_entry(isolated_test_tenant) -> None:
-    """T6: audit_logger.log_action runs alongside the event publish.
+    """audit_logger.log_action runs alongside the event publish.
 
     Uses the real audit_logger so we exercise the storage write path.
     """

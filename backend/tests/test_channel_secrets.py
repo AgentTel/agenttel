@@ -1,4 +1,4 @@
-"""Notification channels never return a secret, and an edit never moves one (UX audit E16).
+"""Notification channels never return a secret, and an edit never moves one.
 
     stored config {webhook_url: https://hooks.slack.com/services/…/a1b2}
         ──▶ every response: config_display {webhook_url: "hooks.slack.com/…a1b2"}

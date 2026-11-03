@@ -1,4 +1,4 @@
-"""SLO proposals that stay honest (UX audit B6, C13, C18, B4).
+"""SLO proposals that stay honest.
 
     pending proposal, a day since its last check ──▶ re-checked against today's data:
         target, baseline, headroom, reasoning, data_hours, provisional, met_pct, risk,

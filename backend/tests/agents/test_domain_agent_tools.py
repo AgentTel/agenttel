@@ -1,4 +1,4 @@
-"""Verify all 25 domain agent tools are registered and produce valid SynthesisContribution.
+"""Verify the built-in agents' tools are registered and produce valid SynthesisContribution.
 
 Tests the create_tools() functions from each agent's tools.py module and
 validates that all output models produce correct SynthesisContribution via
