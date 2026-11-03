@@ -1,9 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { api, ResponseError, type BurnWindow, type CorrectionWindowInfo, type SloBudgetInfo, type SloInfo, type SloPreview, type SloRules, type SloSeries, type StatusHistoryResponse } from '@/api/client'
+import { formatAt, formatAtSpan } from '@/lib/format'
 import { WriteAccessProvider } from '@/ui'
 
 // The SLO page (mock 3): the answer row from the API's status, the status bar and
@@ -79,9 +80,15 @@ vi.mock('@/hooks/useSlos', () => ({
     ...burnDownQuery,
   }),
 }))
+const addCorrection = vi.fn()
+const removeCorrection = vi.fn()
+const resetAdd = vi.fn()
+let addError: Error | null
 vi.mock('@/hooks/useSloAgent', () => ({
   useEditSloTarget: () => ({ mutate, isPending: false }),
   useSloCorrectionWindows: () => ({ data: corrections }),
+  useCreateCorrectionWindow: () => ({ mutate: addCorrection, isPending: false, error: addError, reset: resetAdd }),
+  useRemoveCorrectionWindow: () => ({ mutate: removeCorrection, isPending: false }),
 }))
 let previewAnswer: SloPreview | null
 const previewAsked = vi.fn()
@@ -154,6 +161,9 @@ beforeEach(() => {
   previewAsked.mockClear()
   previewAnswer = null
   corrections = []
+  addCorrection.mockClear()
+  removeCorrection.mockClear()
+  addError = null
   seriesQuery = {}
   burnDownQuery = {}
   historyQuery = {}
@@ -410,16 +420,161 @@ describe('SLO page', () => {
       created_at: new Date(NOW).toISOString(),
     })
 
-    it('says a correction in view is out of the budget and still in the charts', () => {
+    /** "3 Nov, 02:00": a date and a clock, never "3 h ago". */
+    const at = (h: number) => formatAt(new Date(NOW - h * H).toISOString())
+
+    it('says a correction in view is out of the budget and still in the charts, by its times', () => {
       corrections = [window(5, 3)]
       renderPage()
-      expect(screen.getByText(/^The correction from .* is left out of the budget and burn-rate alerts\./)).toBeInTheDocument()
+      expect(
+        screen.getByText(`The correction from ${at(5)} to ${at(3)} is left out of the budget and burn-rate alerts.`, { exact: false }),
+      ).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: 'Remove correction' })).toBeInTheDocument()
     })
 
     it('says nothing about a correction outside the range', () => {
       corrections = [window(50, 48)]
       renderPage({ url: '/slos/slo-1?from=now-6h&to=now' })
       expect(screen.queryByText(/left out of the budget/)).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: 'Remove correction' })).not.toBeInTheDocument()
+    })
+
+    it('lists several, each with its reason and its own Remove', async () => {
+      corrections = [window(9, 8), { ...window(5, 3), reason: 'Planned database upgrade' }]
+      renderPage()
+      const note = screen.getByText(/^2 corrections in this range are left out of the budget/).parentElement!
+      const items = within(note).getAllByRole('listitem')
+      expect(items.map(i => i.textContent)).toEqual([
+        `${at(9)} to ${at(8)} · load test · Remove correction`,
+        `${at(5)} to ${at(3)} · Planned database upgrade · Remove correction`,
+      ])
+      await userEvent.click(within(items[1]!).getByRole('button', { name: 'Remove correction' }))
+      const dialog = await screen.findByRole('alertdialog', { name: 'Remove this correction?' })
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Remove correction' }))
+      expect(removeCorrection).toHaveBeenCalledWith('c5', expect.anything())
+    })
+
+    it('asks once before removing one, with Cancel first, saying what can follow', async () => {
+      corrections = [window(5, 3)]
+      renderPage()
+      const link = screen.getByRole('button', { name: 'Remove correction' })
+      await userEvent.click(link)
+      const dialog = await screen.findByRole('alertdialog', { name: 'Remove this correction?' })
+      expect(dialog).toHaveTextContent(
+        `${formatAtSpan(window(5, 3).start, window(5, 3).end)} goes back in the budget and burn-rate alerts. If that turns the service red, the Error Budget agent can ask to freeze deployments.`,
+      )
+      const cancel = within(dialog).getByRole('button', { name: 'Cancel' })
+      expect(cancel).toHaveFocus()
+      fireEvent.pointerDown(document.body)
+      expect(dialog).toBeInTheDocument()
+      await userEvent.click(cancel)
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+      await waitFor(() => expect(link).toHaveFocus())
+      expect(removeCorrection).not.toHaveBeenCalled()
+    })
+
+    it('removes it, closes when that went through, and puts focus on the menu once the link has gone', async () => {
+      corrections = [window(5, 3)]
+      renderPage()
+      await userEvent.click(screen.getByRole('button', { name: 'Remove correction' }))
+      const dialog = await screen.findByRole('alertdialog')
+      await userEvent.click(within(dialog).getByRole('button', { name: 'Remove correction' }))
+      expect(removeCorrection).toHaveBeenCalledWith('c5', expect.objectContaining({ onSuccess: expect.any(Function) }))
+      // The list reads without it on the next render, which the answer's close brings
+      corrections = []
+      act(() => removeCorrection.mock.calls[0]![1].onSuccess())
+      await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument())
+      await waitFor(() => expect(screen.getByRole('button', { name: 'More actions' })).toHaveFocus())
+    })
+
+    it('explains to a viewer instead of asking', async () => {
+      corrections = [window(5, 3)]
+      renderPage({ role: 'viewer' })
+      await userEvent.click(screen.getByRole('button', { name: 'Remove correction' }))
+      expect(await screen.findByRole('status')).toHaveTextContent("Remove correction isn't available.")
+      expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
+    })
+  })
+
+  describe('adding a correction', () => {
+    const openFromMenu = async () => {
+      await userEvent.click(screen.getByRole('button', { name: 'More actions' }))
+      await userEvent.click(await screen.findByRole('menuitem', { name: 'Add correction' }))
+      return screen.findByRole('dialog', { name: 'Add correction' })
+    }
+
+    it('sits in the menu between Open in the SLO agent and Remove SLO', async () => {
+      renderPage()
+      await userEvent.click(screen.getByRole('button', { name: 'More actions' }))
+      const items = await screen.findAllByRole('menuitem')
+      expect(items.map(i => i.textContent)).toEqual(['Copy SLO ID', 'Open in the SLO agent', 'Add correction', 'Remove SLO'])
+    })
+
+    it('says what it does for this SLO, and adds it with the times as UTC and the reason as written', async () => {
+      renderPage()
+      const dialog = await openFromMenu()
+      expect(dialog).toHaveTextContent(
+        'Leaves this time out of the budget and burn-rate alerts for POST /checkout availability. The status bar and charts still show what the service did.',
+      )
+      expect(dialog).toHaveTextContent('At most 7 days, starting no more than 90 days ago. Your name and the reason go in the audit log.')
+      await waitFor(() => expect(within(dialog).getByLabelText('Start')).toHaveFocus())
+      const add = within(dialog).getByRole('button', { name: 'Add correction' })
+      expect(add).toBeDisabled()
+      fireEvent.change(within(dialog).getByLabelText('Start'), { target: { value: '2026-11-03T02:00' } })
+      fireEvent.change(within(dialog).getByLabelText('End'), { target: { value: '2026-11-03T04:00' } })
+      await userEvent.type(within(dialog).getByLabelText('Reason'), '  Planned database upgrade ')
+      await userEvent.click(add)
+      expect(addCorrection).toHaveBeenCalledWith(
+        {
+          start: new Date('2026-11-03T02:00').toISOString(),
+          end: new Date('2026-11-03T04:00').toISOString(),
+          reason: 'Planned database upgrade',
+        },
+        expect.objectContaining({ onSuccess: expect.any(Function) }),
+      )
+      act(() => addCorrection.mock.calls[0]![1].onSuccess())
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      await waitFor(() => expect(screen.getByRole('button', { name: 'More actions' })).toHaveFocus())
+    })
+
+    it('asks for a reason of 3 characters', async () => {
+      renderPage()
+      const dialog = await openFromMenu()
+      fireEvent.change(within(dialog).getByLabelText('Start'), { target: { value: '2026-11-03T02:00' } })
+      fireEvent.change(within(dialog).getByLabelText('End'), { target: { value: '2026-11-03T04:00' } })
+      await userEvent.type(within(dialog).getByLabelText('Reason'), 'db')
+      expect(dialog).toHaveTextContent('Write at least 3 characters.')
+      expect(within(dialog).getByRole('button', { name: 'Add correction' })).toBeDisabled()
+    })
+
+    it.each([
+      'This overlaps a correction already on this SLO.',
+      'A correction can be at most 7 days long.',
+      "A correction can't start more than 90 days ago.",
+      'The end must be after the start.',
+    ])('shows the route refusing it in its own words: %s', async detail => {
+      addError = new ResponseError(422, detail)
+      renderPage()
+      const dialog = await openFromMenu()
+      expect(within(dialog).getByRole('alert')).toHaveTextContent(new RegExp(`^${detail.replace(/[.]/g, '\\.')}$`))
+    })
+
+    it('explains to a viewer instead of opening', async () => {
+      renderPage({ role: 'viewer' })
+      await userEvent.click(screen.getByRole('button', { name: 'More actions' }))
+      await userEvent.click(await screen.findByRole('menuitem', { name: 'Add correction' }))
+      expect(await screen.findByRole('status')).toHaveTextContent("Add correction isn't available.")
+      expect(screen.queryByRole('dialog', { name: 'Add correction' })).not.toBeInTheDocument()
+    })
+
+    it("explains that an SLO with no operation can't take one", async () => {
+      const wide: SloInfo = { ...latencySlo, operation_name: null, name: 'checkout latency', unmeasurable_reason: 'needs_operation' }
+      withBudget({ budget_remaining: 1, burn_rate: null, status: 'no_data', status_reason: 'needs_operation' }, wide)
+      renderPage()
+      await userEvent.click(screen.getByRole('button', { name: 'More actions' }))
+      await userEvent.click(await screen.findByRole('menuitem', { name: 'Add correction' }))
+      expect(await screen.findByRole('status')).toHaveTextContent("Add correction isn't available. This SLO needs an operation.")
+      expect(screen.queryByRole('dialog', { name: 'Add correction' })).not.toBeInTheDocument()
     })
   })
 
