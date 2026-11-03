@@ -259,13 +259,15 @@ async def _check_the_client(conn: Any) -> bool:
 
 
 async def _drop_leftovers(conn: Any, index: str) -> None:
-    """Drop the invalid copies an interrupted ``REINDEX INDEX CONCURRENTLY`` left of ``index``
-    (``<index>_ccnew``, ``_ccnew1``, ...). The next rebuild makes a new one and leaves them, and a copy
-    cut off once it was ready goes on being updated by every write to spans. Each with ``DROP INDEX
-    CONCURRENTLY``, outside any transaction, as it must be: it doesn't block writes either."""
+    """Drop the invalid copies an interrupted ``REINDEX INDEX CONCURRENTLY`` left of ``index``: the new
+    one cut off before its swap (``<index>_ccnew``, ``_ccnew1``, ...), and the old one cut off after it,
+    while it waited for readers of spans before marking it dead (``<index>_ccold``, ``_ccold1``, ...),
+    with ``index`` itself valid by then. The next rebuild makes a new copy and leaves them, and a copy
+    still ready goes on being updated by every write to spans. Each with ``DROP INDEX CONCURRENTLY``,
+    outside any transaction, as it must be: it doesn't block writes either."""
     leftovers = await conn.fetch(
         "SELECT c.relname FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid "
-        "WHERE i.indrelid = 'spans'::regclass AND NOT i.indisvalid AND c.relname ~ ('^' || $1 || '_ccnew[0-9]*$')",
+        "WHERE i.indrelid = 'spans'::regclass AND NOT i.indisvalid AND c.relname ~ ('^' || $1 || '_cc(new|old)[0-9]*$')",
         index,
     )
     for row in leftovers:
