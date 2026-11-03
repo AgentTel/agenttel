@@ -8,7 +8,6 @@ import { AgentCard } from '../components/home/AgentCard'
 import { HomeTabs } from '../components/home/HomeTabs'
 import { SetupPanel } from '../components/home/SetupPanel'
 import { StatusStrip } from '../components/home/StatusStrip'
-import { useIncidentList } from '../extensions/data'
 import { useAgents } from '../hooks/useAgents'
 import { useFirstRun } from '../hooks/useFirstRun'
 import { useHealthScores } from '../hooks/useMetrics'
@@ -32,7 +31,6 @@ export function AgentHome() {
   const { verify, slos, stage, warmingUntil } = useFirstRun()
   const agents = useAgents()
   const services = useServices()
-  const incidents = useIncidentList(undefined, { refetchInterval: 30_000 })
   const healthScores = useHealthScores()
 
   const v = verify.data
@@ -103,7 +101,6 @@ export function AgentHome() {
                   agents={agentList}
                   services={services.data ?? []}
                   slos={sloList}
-                  incidents={incidents.data ?? []}
                   healthScores={healthScores.data ?? []}
                 />
               ) : (

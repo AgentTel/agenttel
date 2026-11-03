@@ -10,7 +10,7 @@ export function mergeExtensions(...parts: Partial<Extensions>[]): Extensions {
     agentDetailTabs: [],
     homeAgentCards: {},
     settingsTabs: [],
-    data: {},
+    searchGroups: [],
     chat: {},
     entityActions: {},
   }
@@ -20,9 +20,9 @@ export function mergeExtensions(...parts: Partial<Extensions>[]): Extensions {
     out.agentMeta.push(...(part.agentMeta ?? []))
     out.agentDetailTabs.push(...(part.agentDetailTabs ?? []))
     out.settingsTabs.push(...(part.settingsTabs ?? []))
+    out.searchGroups.push(...(part.searchGroups ?? []))
     mergeRecord(out.agentPages, part.agentPages, 'agentPages')
     mergeRecord(out.homeAgentCards, part.homeAgentCards, 'homeAgentCards')
-    mergeRecord(out.data as Record<string, unknown>, part.data as Record<string, unknown> | undefined, 'data')
     mergeRecord(out.chat as Record<string, unknown>, part.chat as Record<string, unknown> | undefined, 'chat')
     mergeRecord(out.entityActions, part.entityActions, 'entityActions')
     if (part.landing) {
@@ -34,6 +34,7 @@ export function mergeExtensions(...parts: Partial<Extensions>[]): Extensions {
   assertUnique(out.agentDetailTabs.map(t => t.id), 'agentDetailTabs')
   assertUnique(out.settingsTabs.map(t => t.id), 'settingsTabs')
   assertUnique(out.routes.map(r => r.path), 'routes')
+  assertUnique(out.searchGroups.map(g => g.id), 'searchGroups')
   out.agentMeta.sort((a, b) => a.order - b.order)
   return out
 }
