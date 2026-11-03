@@ -9,7 +9,8 @@ packages expose theirs through the ``agenttel.plugins`` entry point group.
       └─ load_plugins(app, auth_deps)
            ├─ BUILTIN_PLUGINS, in order        ┐
            ├─ entry points, sorted by name     ┴─ register(ctx): add_agent / add_router /
-           │                                      add_schema / add_viewer_tools
+           │                                      add_schema / add_viewer_tools /
+           │                                      add_viewer_writes
            │     register() raises  → PluginLoadError naming the plugin (startup stops)
            └─ required check: settings.required_plugins not loaded → PluginLoadError
 
@@ -26,7 +27,7 @@ from __future__ import annotations
 
 import importlib
 import logging
-from collections.abc import Awaitable, Callable, Iterable, Sequence
+from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from importlib.metadata import PackageNotFoundError, entry_points
 from importlib.metadata import version as dist_version
@@ -100,6 +101,15 @@ class PluginContext:
         """
         _state.viewer_tools.update((agent_id, name) for name in tool_names)
 
+    def add_viewer_writes(self, routes: Mapping[str, str]) -> None:
+        """Name the plugin's write routes a viewer may call: "METHOD /path" -> why.
+
+        Every other write route must refuse a viewer, and the role sweep in the core's
+        tests holds each plugin's routes to that too. Name one only when it changes
+        nothing shared, like a query sent as a POST body.
+        """
+        _state.viewer_writes.update(routes)
+
     def add_schema(self, ddl: str) -> None:
         """Add tables. Applied after the core schema at every startup, so it must be idempotent."""
         _state.schemas.append((self.name, ddl))
@@ -113,6 +123,7 @@ class _PluginState:
         self.agent_factories: list[tuple[str, AgentFactory]] = []
         self.schemas: list[tuple[str, str]] = []
         self.viewer_tools: set[tuple[str, str]] = set()
+        self.viewer_writes: dict[str, str] = {}
         self.done = False
 
 
@@ -212,6 +223,11 @@ async def run_plugin_startup(runtime: AgentRuntime | None, apply_schema: SchemaA
 def viewer_tools() -> frozenset[tuple[str, str]]:
     """The (agent_id, tool_name) pairs a viewer may call over MCP (``add_viewer_tools``)."""
     return frozenset(_state.viewer_tools)
+
+
+def viewer_writes() -> dict[str, str]:
+    """The plugins' write routes a viewer may call, "METHOD /path" -> why (``add_viewer_writes``)."""
+    return dict(_state.viewer_writes)
 
 
 def loaded_plugins() -> list[LoadedPlugin]:

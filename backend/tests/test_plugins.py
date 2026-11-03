@@ -81,6 +81,17 @@ def test_plugin_can_opt_out_of_auth(fresh):
     assert TestClient(app).get("/open").status_code == 200
 
 
+def test_a_plugin_names_the_writes_a_viewer_may_call(fresh):
+    """The role sweep (test_write_route_roles.py) takes these as the plugins' exceptions."""
+    def register(ctx):
+        ctx.add_viewer_writes({"POST /api/demo-plugin/search": "a query in a body; stores nothing"})
+
+    assert plugins.viewer_writes() == {}
+    _install(fresh, _FakeEntryPoint("demo", register))
+    plugins.load_plugins(FastAPI(), required=set())
+    assert plugins.viewer_writes() == {"POST /api/demo-plugin/search": "a query in a body; stores nothing"}
+
+
 def test_failing_plugin_stops_startup_and_names_it(fresh):
     def register(ctx):
         raise ImportError("missing dependency")
