@@ -335,6 +335,49 @@ async def test_an_operation_that_stopped_serving_gets_no_proposal_and_says_why(h
     assert await storage.list_slo_proposals("pending") == []
 
 
+async def test_an_operation_that_stopped_serving_gets_no_proposal_where_the_sdk_states_its_baselines(
+    heuristic_slo_agent, memory_telemetry_store,
+):
+    """The same operation, with no server baselines and the AgentTel SDK stating both, 0.1% and 60 ms: it
+    has a normal for each type, so nothing read where its SLI was, and it was proposed for, 99.89% and
+    65 ms, as if it served. Whether it stopped serving is read for every operation proposed for."""
+    await seed_operation(history=False)
+    await _hourly(memory_telemetry_store, [("SERVER", 100.0, False, 50.0)], hours=144, first=192)
+    await _hourly(memory_telemetry_store, [("CLIENT", 95.0, False, 900.0), ("CLIENT", 5.0, True, 900.0)], hours=190)
+
+    analysis = await _analysis(
+        heuristic_slo_agent,
+        {"latency_p99_ms": 900.0, "error_rate": 0.05, "baseline_error_rate": 0.001, "baseline_latency_p99_ms": 60.0,
+         "computed_span_count": 600.0},
+        server_baselines=False,
+    )
+
+    assert analysis["proposals"] == []
+    assert analysis["skipped_proposals"] == [{
+        "service": SERVICE, "operation": OPERATION, "target": None, "slo_type": None,
+        "reason": "it served no requests in the last 7 days, so there is nothing to base a target on.",
+    }]
+
+
+async def test_an_operation_serving_with_the_sdks_baselines_proposes_from_them_as_before(
+    heuristic_slo_agent, memory_telemetry_store,
+):
+    """Read now for whether it stopped serving, an operation with normals that serves proposes as it did:
+    from the SDK's 0.1%, and no latency target, the cap of twice its 60 ms leaving nothing of 400 ms."""
+    await seed_operation(history=False)
+    await _hourly(memory_telemetry_store, [("SERVER", 98.0, False, 400.0), ("SERVER", 2.0, True, 400.0)], hours=10)
+
+    analysis = await _analysis(
+        heuristic_slo_agent,
+        {"latency_p99_ms": 900.0, "error_rate": 0.05, "baseline_error_rate": 0.001, "baseline_latency_p99_ms": 60.0,
+         "computed_span_count": 600.0},
+        server_baselines=False,
+    )
+
+    assert [(p["type"], p["baseline"], p["target"]) for p in analysis["proposals"]] == [("availability", 0.999, 0.9989)]
+    assert [(s["slo_type"], s["target"]) for s in analysis["skipped_proposals"]] == [("latency", 120.0)]  # the cap: 2 x 60 ms
+
+
 def test_a_baseline_week_is_the_hours_the_server_reads():
     """The hour holding now − 7 days, whole, through the hour going on: the server's series starts at
     its step. The SLI's week left out both, so its median could fall on another hour."""

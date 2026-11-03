@@ -282,6 +282,19 @@ def _stopped_serving_entry(entry: Mapping[str, object], missing: list[str]) -> d
     }
 
 
+def _with_so_far(entry: dict[str, object], so_far: Mapping[str, object]) -> dict[str, object]:
+    """An entry with what ``SloAgent._with_sli_so_far`` read of it: stopped serving, whatever its normals;
+    where its SLI is so far only while it has no normal for a type, as a normal is where a proposal
+    starts from otherwise."""
+    if so_far.get("stopped_serving"):
+        return {**entry, "stopped_serving": True}
+    has_normals = (
+        _optional_float(entry.get("baseline_error_rate")) is not None
+        and _optional_float(entry.get("baseline_latency_p99_ms")) is not None
+    )
+    return entry if has_normals else {**entry, **so_far}
+
+
 def _short_statement(slo: SloDefinition, target: float) -> str:
     """What the SLO would promise at this target: "99% under 400 ms", "99.5%"."""
     return slo_statement_short(slo.slo_type, target, slo_objective(slo.slo_type, target, slo.latency_objective))
@@ -945,25 +958,23 @@ class SloAgent(BaseAgent):
         }
 
     async def _with_sli_so_far(self, entries: list[dict[str, object]], now: datetime) -> list[dict[str, object]]:
-        """The operations with no normal yet for a type, given where their SLI is so far: errors over
-        requests, and the p99, of what an SLO on them would count over the server's baseline week up
-        to now (``sli_error_rate``, ``sli_latency_p99_ms``). A proposal with no normal, in an
-        operation's first day, starts there (``_current``), not from every span's current values,
-        which count its calls out too (#353). That's also where its first minutes are, before a whole
-        hour of readings. One read, for these operations only. With the store not answering, or
-        nothing counted, an entry stays as it was. One whose SLI counts what it serves (it had a
-        deciding span in the lookback) and counted nothing over the week stopped serving
-        (``stopped_serving``): no proposal rests on what's left, its calls out or inner work."""
+        """Each operation given whether it stopped serving, and those with no normal yet for a type where
+        their SLI is so far: errors over requests, and the p99, of what an SLO on them would count over
+        the server's baseline week up to now (``sli_error_rate``, ``sli_latency_p99_ms``). A proposal
+        with no normal, in an operation's first day, starts there (``_current``), not from every span's
+        current values, which count its calls out too (#353). That's also where its first minutes are,
+        before a whole hour of readings. One whose SLI counts what it serves (it had a deciding span in
+        the lookback) and counted nothing over the week stopped serving (``stopped_serving``): no
+        proposal rests on what's left, its calls out or inner work, whatever normals it has, as a
+        baseline the AgentTel SDK states is no reading of what it serves. One read, of every operation
+        here. With the store not answering, or nothing counted, an entry stays as it was."""
         tenant_id = get_tenant_id()
-        wanted = {
-            OperationKey(str(entry["service"]), str(entry["operation"] or "") or None)
-            for entry in entries
-            if _optional_float(entry.get("baseline_error_rate")) is None
-            or _optional_float(entry.get("baseline_latency_p99_ms")) is None
-        }
-        if not wanted or tenant_id in self._no_history_tenants:
+        keys = sorted(
+            {OperationKey(str(entry["service"]), str(entry["operation"] or "") or None) for entry in entries},
+            key=lambda k: (k.service_name, k.operation_name or ""),
+        )
+        if not keys or tenant_id in self._no_history_tenants:
             return entries  # with no readings there are no SLI normals either: the server's baselines stand
-        keys = sorted(wanted, key=lambda k: (k.service_name, k.operation_name or ""))
         try:
             found = await sli_window(tenant_id, keys, now - timedelta(days=BASELINE_WINDOW_DAYS), now)
         except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
@@ -976,7 +987,7 @@ class SloAgent(BaseAgent):
             } if bucket.total > 0 else {"stopped_serving": True}
             for key, bucket in found.items() if bucket.total > 0 or bucket.sli_set == SliSet.SERVED
         }
-        return [{**entry, **so_far.get((str(entry["service"]), str(entry["operation"] or "")), {})} for entry in entries]
+        return [_with_so_far(entry, so_far.get((str(entry["service"]), str(entry["operation"] or "")), {})) for entry in entries]
 
     async def _baseline_windows(self, keys: Iterable[OperationKey]) -> dict[OperationKey, SliBucket] | None:
         """The baseline buckets latency proposals read, one read. None when the store couldn't
