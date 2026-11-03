@@ -37,6 +37,7 @@ from agenttel_server.platform.slo.proposals import (
     enough_to_judge,
     observed_share,
     risk_of,
+    strip_floor_note,
 )
 from agenttel_server.platform.telemetry_store import TelemetryStoreUnavailableError, telemetry_store
 from agenttel_server.platform.telemetry_store.histogram import bucket_index
@@ -883,3 +884,14 @@ def test_with_no_share_the_hours_stay_observes():
         {"history_start": (NOW - timedelta(hours=30)).isoformat()}, {}, {KEY: _window(0, 0, NOW - timedelta(hours=5))}, NOW,
     )
     assert judged["data_hours"] == 30.0
+
+
+@pytest.mark.parametrize(("requests", "note", "risk"), [
+    (499.0, "99% leaves 100% of the budget over the last 14 days, but 499 requests are too few to judge a budget by.", ProposalRisk.TIGHT),
+    (500.0, "99% leaves 100% of the budget over the last 14 days.", ProposalRisk.ROOMY),
+])
+def test_too_few_requests_says_why_the_chip_is_tight(requests, note, risk):
+    window = _window(requests, 0)
+    assert availability_note(0.99, 0.999, window, NOW) == note
+    assert risk_of(SloType.AVAILABILITY, 0.99, 0.999, 1.0, 100.0, 336.0, enough_requests=enough_to_judge(window, 0.99)) == risk
+    assert strip_floor_note(f"Based on it. {note}") == "Based on it."
