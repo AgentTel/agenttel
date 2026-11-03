@@ -14,7 +14,7 @@ export type WriteLevel = 'operator' | 'admin'
 export interface WriteAccess {
   /** Whether an action at this level does anything for this person, and if not, why. */
   check: (level?: WriteLevel) => { allowed: true } | { allowed: false; reason: ReadOnlyReason }
-  /** "Run it yourself in 5 minutes": the server's quickstart link, or the README's. */
+  /** "Run it yourself in a few minutes": the server's quickstart link, or the README's. */
   quickstartUrl: string
 }
 

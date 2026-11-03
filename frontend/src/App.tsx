@@ -174,7 +174,7 @@ function DemoBanner({ quickstartUrl }: { quickstartUrl: string }) {
     <Banner tone="info" title="Live demo." className="mb-4">
       Read-only, with sample traffic and no LLM key; the data resets every night.{' '}
       <a href={quickstartUrl} target="_blank" rel="noreferrer" className="font-medium text-accent-text hover:underline">
-        Run it yourself in 5 minutes →
+        Run it yourself in a few minutes →
       </a>
     </Banner>
   )

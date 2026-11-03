@@ -24,7 +24,6 @@ export const HIDDEN_FEATURES = {
   ssoSignIn: { issue: 232, what: 'Sign-in page, Sign in with SSO and Remember me' },
   displayPreferences: { issue: 233, what: 'Settings, General: Date Format and Timezone' },
   tenantCard: { issue: 234, what: 'Settings, General: Tenant card' },
-  incidentSlots: { issue: 237, what: 'Incident slots in a build with no incident source' },
   llmBudget: { issue: 247, what: 'LLM usage, monthly budget and its cost alert' },
 } as const satisfies Record<string, HiddenFeature>
 

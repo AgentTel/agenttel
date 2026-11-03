@@ -47,7 +47,7 @@ describe('Button write', () => {
     expect(onClick).not.toHaveBeenCalled()
     const note = screen.getByRole('status')
     expect(note).toHaveTextContent("Accept SLO isn't available. This is a read-only demo.")
-    expect(screen.getByRole('link', { name: /Run it yourself in 5 minutes/ })).toHaveAttribute('href', expect.stringContaining('quickstart'))
+    expect(screen.getByRole('link', { name: /Run it yourself in a few minutes/ })).toHaveAttribute('href', expect.stringContaining('quickstart'))
     expect(button).toHaveFocus()
   })
 
