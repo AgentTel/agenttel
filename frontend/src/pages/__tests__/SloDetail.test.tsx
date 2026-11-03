@@ -517,6 +517,7 @@ describe('SLO page', () => {
         'Leaves this time out of the budget and burn-rate alerts for POST /checkout availability. The status bar and charts still show what the service did.',
       )
       expect(dialog).toHaveTextContent('At most 7 days, starting no more than 90 days ago. Your name and the reason go in the audit log.')
+      await waitFor(() => expect(within(dialog).getByLabelText('Start')).toHaveFocus())
       const add = within(dialog).getByRole('button', { name: 'Add correction' })
       expect(add).toBeDisabled()
       fireEvent.change(within(dialog).getByLabelText('Start'), { target: { value: '2026-11-03T02:00' } })

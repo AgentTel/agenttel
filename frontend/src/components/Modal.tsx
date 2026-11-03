@@ -11,6 +11,8 @@ export interface ModalProps {
   width?: 'sm' | 'md' | 'lg' | 'xl' | '2xl'
   /** Where focus goes on close, for a modal opened from a menu item, which is gone by then. */
   returnFocus?: RefObject<HTMLElement>
+  /** Where focus goes on open, when it isn't the first button: the close button, for a form. */
+  initialFocus?: RefObject<HTMLElement>
 }
 
 const widthClasses = {
@@ -21,12 +23,20 @@ const widthClasses = {
   '2xl': 'max-w-2xl',
 }
 
-export function Modal({ open, onClose, title, description, children, width = 'md', returnFocus }: ModalProps) {
+export function Modal({ open, onClose, title, description, children, width = 'md', returnFocus, initialFocus }: ModalProps) {
   return (
     <Dialog.Root open={open} onOpenChange={v => { if (!v) onClose() }}>
       <Dialog.Portal>
         <Dialog.Overlay className="fixed inset-0 bg-black/40 z-[200] data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out" />
         <Dialog.Content
+          onOpenAutoFocus={
+            initialFocus
+              ? e => {
+                  e.preventDefault()
+                  initialFocus.current?.focus()
+                }
+              : undefined
+          }
           onCloseAutoFocus={
             returnFocus
               ? e => {

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type RefObject } from 'react'
+import { forwardRef, useEffect, useId, useRef, useState, type RefObject } from 'react'
 import * as Dialog from '@radix-ui/react-dialog'
 import type { CorrectionWindowInfo, SloInfo } from '@/api/client'
 import { Modal } from '@/components/Modal'
@@ -32,6 +32,8 @@ export function AddCorrectionDialog({
 }) {
   const create = useCreateCorrectionWindow(slo.id)
   const ids = useId()
+  // The first thing to fill in has focus, not the dialog's close button
+  const startField = useRef<HTMLInputElement>(null)
   const [start, setStart] = useState('')
   const [end, setEnd] = useState('')
   const [reason, setReason] = useState('')
@@ -65,14 +67,14 @@ export function AddCorrectionDialog({
   const hint = `${ids}-hint`
   const err = `${ids}-error`
   return (
-    <Modal open={open} onClose={close} title="Add correction" returnFocus={returnFocus}>
+    <Modal open={open} onClose={close} title="Add correction" returnFocus={returnFocus} initialFocus={startField}>
       <div className="space-y-3 text-[13px]">
         <Dialog.Description className="text-text-2">
           Leaves this time out of the budget and burn-rate alerts for <b className="font-semibold text-text">{sloTitle(slo)}</b>. The status bar
           and charts still show what the service did.
         </Dialog.Description>
         <div className="grid grid-cols-1 gap-x-2.5 gap-y-3 min-[480px]:grid-cols-2">
-          <TimeField id={`${ids}-start`} label="Start" value={start} onChange={setStart} describedBy={err} />
+          <TimeField ref={startField} id={`${ids}-start`} label="Start" value={start} onChange={setStart} describedBy={err} />
           <TimeField id={`${ids}-end`} label="End" value={end} onChange={setEnd} describedBy={err} />
         </div>
         <div>
@@ -119,25 +121,17 @@ function capitalised(text: string): string {
   return text.charAt(0).toUpperCase() + text.slice(1)
 }
 
-function TimeField({
-  id,
-  label,
-  value,
-  onChange,
-  describedBy,
-}: {
-  id: string
-  label: string
-  value: string
-  onChange: (value: string) => void
-  describedBy: string
-}) {
+const TimeField = forwardRef<
+  HTMLInputElement,
+  { id: string; label: string; value: string; onChange: (value: string) => void; describedBy: string }
+>(function TimeField({ id, label, value, onChange, describedBy }, ref) {
   return (
     <div className="min-w-0">
       <label htmlFor={id} className="mb-1 block font-medium text-text">
         {label}
       </label>
       <input
+        ref={ref}
         id={id}
         type="datetime-local"
         value={value}
@@ -147,7 +141,7 @@ function TimeField({
       />
     </div>
   )
-}
+})
 
 /**
  * Asks once before a correction is removed: that time goes back in the budget, which can turn the
