@@ -22,10 +22,14 @@ from agenttel_server.agents.slo import agent as slo_agent_module
 from agenttel_server.data.storage import storage
 from agenttel_server.models.service import Operation, Service
 from agenttel_server.models.slo import SloBudget, SloProposal, SloType
-from agenttel_server.models.telemetry_store import SpanRecord
+from agenttel_server.models.telemetry_store import SliBucket, SpanRecord
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.measure import measure_slos
-from agenttel_server.platform.slo.proposals import sli_normal_p99
+from agenttel_server.platform.telemetry.baselines import (
+    baseline_window,
+    hourly_baselines,
+    in_baseline_week,
+)
 from agenttel_server.platform.telemetry.sketch_aggregator import SketchAggregator
 from tests.sli_traffic import OPERATION, SERVICE, save_slo, seed_operation
 from tests.test_slo_proposal_per_type import _says
@@ -307,18 +311,79 @@ async def test_a_first_day_proposal_rechecked_starts_from_what_the_slo_would_cou
     assert stored.proposed_target >= 0.999
 
 
-def test_a_latency_normal_is_the_median_hourly_p99_over_the_servers_baseline_week():
-    """As the server takes its own: the last 7 days, 24 hours with a p99 at least."""
-    now = datetime(2026, 11, 1, 12, tzinfo=timezone.utc)
+def test_a_baseline_week_is_the_hours_the_server_reads():
+    """The hour holding now − 7 days, whole, through the hour going on: the server's series starts at
+    its step. The SLI's week left out both, so its median could fall on another hour."""
+    now = datetime(2026, 11, 1, 12, 40, tzinfo=timezone.utc)
+    hour = timedelta(hours=1)
+    first, last = datetime(2026, 10, 25, 12, tzinfo=timezone.utc), datetime(2026, 11, 1, 12, tzinfo=timezone.utc)
 
-    def hours(p99: float, count: int, days_ago: float) -> list[dict]:
-        return [{"timestamp": (now - timedelta(days=days_ago, hours=h)).isoformat(), "latency_p99_ms": p99} for h in range(count)]
+    assert baseline_window(now) == (now - timedelta(days=7), now)
+    assert [in_baseline_week(at, now) for at in (first - hour, first, last, last + hour)] == [False, True, True, False]
 
-    older = hours(900.0, 100, days_ago=8)
-    assert sli_normal_p99(older + hours(100.0, 23, days_ago=1), now, days=7, min_hours=24) is None
-    assert sli_normal_p99(older + hours(100.0, 24, days_ago=1), now, days=7, min_hours=24) == 100.0
-    assert sli_normal_p99(hours(0.0, 50, days_ago=1) + hours(100.0, 24, days_ago=1), now, days=7, min_hours=24) == 100.0
-    assert sli_normal_p99(hours(100.0, 13, days_ago=1) + hours(300.0, 12, days_ago=1), now, days=7, min_hours=24) == 100.0
+
+def test_a_baseline_is_the_median_of_the_hours_with_requests_once_a_day_has_them():
+    """As the sketch aggregator has always taken it: an even count takes the mean of the two middle hours."""
+    at = datetime(2026, 11, 1, tzinfo=timezone.utc)
+
+    def hours(count: int, *, total: float = 100.0, errors: float = 0.0, p99: float | None = 100.0) -> list[SliBucket]:
+        return [SliBucket(start=at, total=total, errors=errors, latency_p99_ms=p99) for _ in range(count)]
+
+    assert hourly_baselines(hours(23)) == {}
+    assert hourly_baselines(hours(24) + hours(50, total=0.0, p99=None)) == {"error_rate": 0.0, "latency_p99_ms": 100.0}
+    assert hourly_baselines(hours(12, errors=1.0) + hours(12, errors=3.0, p99=200.0)) == {
+        "error_rate": pytest.approx(0.02), "latency_p99_ms": 150.0,
+    }
+    assert hourly_baselines(hours(13, p99=None) + hours(23)) == {"error_rate": 0.0}  # 23 hours with a p99
+
+
+@pytest.mark.parametrize("placed", ["in review", "with the hour going on"])
+async def test_a_pure_server_operations_proposals_are_the_same_as_before(placed, heuristic_slo_agent, memory_telemetry_store, monkeypatch):
+    """Only SERVER spans, so the SLI counts every span: its normals must be the server's figures, and
+    every proposal figure what it was before #353, when they were. 8 days, 12 hours a day at a p99 of
+    about 100 ms and 1 failure in 1,000, and 12 at about 200 ms and 3 failures: an even split, where a
+    median of an even count of hours is the mean of the middle two, a value no hour had, so one hour
+    more or less moves it by half.
+
+    In review the spans ended 30 minutes into each hour before the one going on, and the server read
+    199.6 ms where the SLI's week, which left out the hour holding a week ago, read 149.7 ms (or the
+    other way round, in the second half of an hour). Here, with spans in the hour going on too, the
+    server reads 169 hours, 85 of the first kind: about 100 ms and 0.1%. The SLI's week left out its
+    first hour and the one going on: 167 hours, 84 of the second kind, about 200 ms and 0.3%."""
+    await seed_operation(history=False)
+    now = datetime.now(timezone.utc)
+    on_the_hour = now.replace(minute=0, second=0, microsecond=0)
+    if placed == "in review":
+        ends = [(h, now - timedelta(hours=h, minutes=30)) for h in range(1, 193)]
+    else:
+        ends = [(h, on_the_hour - timedelta(hours=h) + (now - on_the_hour) / 2) for h in range(192)]  # never after now
+    spans = []
+    for h, end in ends:
+        quiet = h % 24 < 12
+        spans += [
+            _span(OPERATION, end, 979.0 if quiet else 977.0, kind="SERVER", ms=80.0),
+            _span(OPERATION, end, 20.0, kind="SERVER", ms=100.0 if quiet else 200.0),
+            _span(OPERATION, end, 1.0 if quiet else 3.0, kind="SERVER", error=True, ms=80.0),
+        ]
+    await memory_telemetry_store.write_spans(get_tenant_id(), spans)
+    current = {"computed_latency_p99_ms": 150.0, "computed_error_rate": 0.002, "computed_span_count": 600.0}
+
+    now_analysis = await _analysis(heuristic_slo_agent, current)
+    server = await storage.get_metrics(SERVICE, OPERATION)
+    # Before #353 the server's baselines were a proposal's normals: nothing replaced them.
+    monkeypatch.setattr(slo_agent_module, "_with_sli_normals", lambda *_args: None)
+    heuristic_slo_agent._last_fingerprint_by_tenant.clear()
+    before = await heuristic_slo_agent.reason(await heuristic_slo_agent.observe())
+
+    by_type = {p["type"]: p for p in now_analysis["proposals"]}
+    assert set(by_type) == {"availability", "latency"}
+    assert by_type["latency"]["baseline"] == server["computed_baseline_latency_p99_ms"]
+    assert by_type["availability"]["baseline"] == pytest.approx(1 - server["computed_baseline_error_rate"])
+    if placed == "with the hour going on":
+        assert server["computed_baseline_latency_p99_ms"] == pytest.approx(100.0, rel=0.01)
+        assert server["computed_baseline_error_rate"] == pytest.approx(0.001)
+    assert now_analysis["proposals"] == before["proposals"]
+    assert now_analysis.get("skipped_proposals") == before.get("skipped_proposals")
 
 
 async def test_attribution_names_the_operation_whose_served_requests_failed(memory_telemetry_store):

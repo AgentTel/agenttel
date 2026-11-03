@@ -114,8 +114,6 @@ from agenttel_server.platform.slo.proposals import (
     observed_share,
     raise_cap,
     risk_of,
-    sli_normal_error_rate,
-    sli_normal_p99,
     slow_mode,
     span_words,
     threshold_floor,
@@ -125,14 +123,12 @@ from agenttel_server.platform.slo.reads import (
     BASELINE_DAYS,
     baseline_counts,
     baseline_histories,
+    baseline_normals,
     baseline_windows,
     sli_window,
 )
 from agenttel_server.platform.slo.windows import allowed_bad, burn_or_none, format_burn
-from agenttel_server.platform.telemetry.sketch_aggregator import (
-    BASELINE_MIN_HOURS,
-    BASELINE_WINDOW_DAYS,
-)
+from agenttel_server.platform.telemetry.baselines import BASELINE_WINDOW_DAYS
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
     TelemetryStoreUnavailableError,
@@ -304,12 +300,13 @@ def _entry_hours(entry: dict[str, object], now: datetime) -> float:
         return 0.0
 
 
-def _with_sli_normals(entry: dict[str, object], history: list[dict], now: datetime) -> None:
+def _with_sli_normals(entry: dict[str, object], normals: Mapping[str, float]) -> None:
     """A proposal is measured on the SLI, its backtest, share and budget counting what the operation
-    serves (#353), so its normals are the SLI's too, from the hourly readings over the window the
-    server takes its own baselines over: the last 7 days, a day of readings at least. The server's own
-    baselines are of every span under the name, as the current ``error_rate`` and ``latency_p99_ms``
-    are: kept as ``all_spans_baseline_*``, only to compare the two.
+    serves (#353), so its normals are the SLI's too: its baselines taken as the server takes its own,
+    over the same hours, the median of the hourly readings of the last 7 days, a day of them at least
+    (``reads.baseline_normals``). For an operation whose spans all count they're the server's figures.
+    The server's own baselines are of every span under the name, as the current ``error_rate`` and
+    ``latency_p99_ms`` are: kept as ``all_spans_baseline_*``, only to compare the two.
 
         baseline_error_rate      the SLI's normal; without a day of readings the server's figure goes,
                                  an SDK's own stays
@@ -322,7 +319,7 @@ def _with_sli_normals(entry: dict[str, object], history: list[dict], now: dateti
     It's counted as those readings are, so spans of another kind under the name can't stand in for
     it: slow calls out lifting it, or fast inner spans holding the cap down."""
     entry["all_spans_baseline_error_rate"] = _optional_float(entry.get("baseline_error_rate"))
-    normal = sli_normal_error_rate(history, now, days=BASELINE_WINDOW_DAYS, min_hours=BASELINE_MIN_HOURS)
+    normal = normals.get("error_rate")
     if normal is not None:
         entry["baseline_error_rate"] = normal
     elif entry.get("computed_baseline_error_rate") is not None:
@@ -332,7 +329,7 @@ def _with_sli_normals(entry: dict[str, object], history: list[dict], now: dateti
     entry["all_spans_baseline_latency_p99_ms"] = stated
     if entry.get("computed_baseline_latency_p99_ms") is not None:
         stated = None  # the server's, over every span: what replaces it is the SLI's own week
-    week = sli_normal_p99(history, now, days=BASELINE_WINDOW_DAYS, min_hours=BASELINE_MIN_HOURS)
+    week = normals.get("latency_p99_ms")
     known = [value for value in (week, stated) if value is not None and value > 0]
     entry["baseline_latency_p99_ms"] = min(known) if known else None
 
@@ -560,12 +557,12 @@ class SloAgent(BaseAgent):
         # the proposals' data hours and backtests.
         history_read = True
         try:
-            histories = await baseline_histories(
-                tenant_id, [OperationKey(e["service"], e["operation"] or None) for e in all_metrics], now,
-            )
+            keys = [OperationKey(e["service"], e["operation"] or None) for e in all_metrics]
+            histories = await baseline_histories(tenant_id, keys, now)
+            sli_normals = await baseline_normals(tenant_id, keys, now)  # from the same read
         except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
             logger.warning("Telemetry store unavailable: SLO baselines skipped this run")
-            histories, history_read = {}, False
+            histories, sli_normals, history_read = {}, {}, False
         self._histories_by_tenant[tenant_id] = histories
         if history_read:
             self._no_history_tenants.discard(tenant_id)
@@ -583,12 +580,13 @@ class SloAgent(BaseAgent):
                 **{k: v for k, v in entry.items()
                    if k not in ("service", "service_tier", "operation")},
             }
-            history = histories.get(OperationKey(svc_name, op_name or None), [])
+            key = OperationKey(svc_name, op_name or None)
+            history = histories.get(key, [])
             if history_read:
                 # A time, not hours: observations stay the same from run to run
                 # (their fingerprint lets the agent skip the LLM when nothing changed).
                 obs_entry["history_start"] = history_start(history, first_seen.get(svc_name), now).isoformat()
-                _with_sli_normals(obs_entry, history, now)
+                _with_sli_normals(obs_entry, sli_normals.get(key, {}))
             if len(history) >= 10:
                 percentiles = compute_percentile_baselines(history)
                 if percentiles:

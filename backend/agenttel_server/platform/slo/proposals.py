@@ -2,8 +2,6 @@
 
     hourly SLI readings (reads.baseline_histories, hours with requests, oldest first)
         ├─▶ history_start ──▶ data_hours ──▶ provisional under 24 h (the SLO agent)
-        ├─▶ sli_normal_error_rate, sli_normal_p99 ▶ a proposal's normal: the SLI's, as its budget counts,
-        │                                            over the server's 7-day baseline window
         └─▶ met_pct(target)   share of those hours the target would have held in
     one bucket over the baseline: a histogram for latency (reads.baseline_windows), counts with
     corrections removed for availability (reads.baseline_counts)
@@ -83,41 +81,6 @@ def history_start(
     if first_seen is not None:
         start = max(start, _utc(first_seen))
     return start
-
-
-def _sli_median(
-    readings: Iterable[Mapping[str, object]], field: str, now: datetime, *, days: float, min_hours: int,
-    positive: bool = False,
-) -> float | None:
-    """The median of one field of the hourly SLI readings over the last ``days``, as the server takes
-    its own baselines (sketch_aggregator), but of what an SLO on the operation would count, where
-    every span under its name can read better or worse (#353). None under ``min_hours`` hours."""
-    since = now - timedelta(days=days)
-    values = []
-    for reading in readings:
-        try:
-            if _utc(datetime.fromisoformat(str(reading["timestamp"]))) < since:
-                continue
-            value = float(reading[field])  # type: ignore[arg-type]
-        except (KeyError, TypeError, ValueError):
-            continue
-        if not positive or value > 0:
-            values.append(value)
-    return float(median(values)) if len(values) >= min_hours else None
-
-
-def sli_normal_error_rate(
-    readings: Iterable[Mapping[str, object]], now: datetime, *, days: float, min_hours: int,
-) -> float | None:
-    """An availability proposal's normal: the median hourly error rate of the SLI (``_sli_median``)."""
-    return _sli_median(readings, "error_rate", now, days=days, min_hours=min_hours)
-
-
-def sli_normal_p99(
-    readings: Iterable[Mapping[str, object]], now: datetime, *, days: float, min_hours: int,
-) -> float | None:
-    """A latency proposal's normal: the median hourly p99 of the SLI (``_sli_median``), of hours with one."""
-    return _sli_median(readings, "latency_p99_ms", now, days=days, min_hours=min_hours, positive=True)
 
 
 def data_hours(start: datetime | None, now: datetime) -> float:
