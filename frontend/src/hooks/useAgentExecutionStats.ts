@@ -5,7 +5,7 @@ import type { AgentExecutionStatsInfo } from '../api/client'
 /**
  * Fetch an agent's execution-success / liveness stats — "did act() return
  * without raising?". This is NOT decision quality; a sudden drop means the
- * agent code is broken. Renamed from useAgentAccuracy in #66.
+ * agent code is broken. Renamed from useAgentAccuracy.
  */
 export function useAgentExecutionStats(agentId: string | undefined) {
   return useQuery<AgentExecutionStatsInfo>({

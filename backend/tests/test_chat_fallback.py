@@ -1,4 +1,4 @@
-"""Chat without an LLM key answers from rules (#190)."""
+"""Chat without an LLM key answers from rules."""
 
 from __future__ import annotations
 

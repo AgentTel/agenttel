@@ -1,4 +1,4 @@
-"""End-to-end regression for issue #58: real latency must reach the SLO agent.
+"""End-to-end regression: real latency must reach the SLO agent.
 
 Simulates the bug scenario: 4-second sustained latency with an SDK that
 keeps reporting a stale 50ms baseline. The streaming pipeline surfaces the
@@ -80,7 +80,7 @@ async def _service_past_warming_up() -> None:
 
 
 def _spike_span(duration_ms: float, recorded_at: str) -> dict:
-    """Mimic the #58 bug: SDK keeps reporting a stale 50ms baseline while
+    """Mimic the bug: SDK keeps reporting a stale 50ms baseline while
     real spans are at duration_ms.
     """
     return {
@@ -97,7 +97,7 @@ def _spike_span(duration_ms: float, recorded_at: str) -> dict:
 
 @pytest.mark.asyncio
 async def test_sustained_latency_injection_fires_critical_alert(_redis_ready) -> None:
-    """Issue #58 regression: 4s sustained latency → critical burn_rate_alert."""
+    """Regression: 4s sustained latency → critical burn_rate_alert."""
     tenant_id = get_tenant_id()
     slo = _build_slo(tenant_id, "test-slo-p99-e2e")
     await storage.save_slo(slo)

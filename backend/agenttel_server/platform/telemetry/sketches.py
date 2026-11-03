@@ -1,6 +1,6 @@
 """In-memory DDSketch store for streaming p50/p95/p99 latency aggregation.
 
-Solves issue #58: SDK-reported `latency_p99_ms` stays stale relative to the
+Why: SDK-reported `latency_p99_ms` stays stale relative to the
 SDK's own baseline window, so a sudden 4-second latency spike doesn't surface
 in the metric the SLO Agent reads. This module is the local (per-instance)
 write side of the streaming pipeline — spans land here from the ingest hot
@@ -57,7 +57,7 @@ class SketchStore:
         self._last_warning_at: dict[str, float] = {}  # tenant_id -> monotonic epoch
         # Closed buckets taken out for a Redis write that hasn't finished yet.
         # Merges still see them, so a pass during the write doesn't miss the
-        # minute (#156).
+        # minute.
         self._flushing: dict[SketchKey, DDSketch] = {}
 
     def add(

@@ -1,4 +1,4 @@
-"""The SLO compliance report (issue #97, SLO-ISS-4).
+"""The SLO compliance report.
 
 - Tenant isolation: two tenants share a database. Each one's report (generated
   on demand, and as read back through the insights endpoint the Report tab uses)

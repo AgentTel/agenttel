@@ -71,7 +71,7 @@ async def seed_operation(service: str = SERVICE, operation: str = OPERATION, *, 
     """A discovered service and operation with a history, so the SLO agent's observe() has work.
 
     The service was first seen a month ago and the operation has days of traffic, so its
-    budgets are past warming up (#199). ``history=False`` leaves out the traffic, for a test
+    budgets are past warming up. ``history=False`` leaves out the traffic, for a test
     that counts the hours behind an operation's numbers itself.
     """
     from agenttel_server.platform.telemetry_store import telemetry_store

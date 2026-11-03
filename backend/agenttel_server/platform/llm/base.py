@@ -26,7 +26,7 @@ class LLMRefusalError(Exception):
 
 
 class LLMNotConfiguredError(LLMDisabledError):
-    """No LLM API key is set, so there is no model to call (#209).
+    """No LLM API key is set, so there is no model to call.
 
     Raised by ``get_provider()`` before any provider is built: no network
     call, no retries, and the killswitch is left alone (it is for keys that

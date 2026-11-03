@@ -1,7 +1,7 @@
-"""Regression tests for issue #71 — `adjust_slo_target` crash.
+"""Regression tests for the `adjust_slo_target` crash.
 
 The `adjust_slo_target` action calls
-`storage.update_slo(slo_id, {"target": new_target})`. Before #71 this
+`storage.update_slo(slo_id, {"target": new_target})`. Before the fix this
 method did not exist on the storage layer and the action raised
 AttributeError at runtime. This module covers:
 

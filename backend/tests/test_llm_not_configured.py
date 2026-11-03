@@ -1,4 +1,4 @@
-"""Running with no LLM key is a mode, not a failure (#209).
+"""Running with no LLM key is a mode, not a failure.
 
     no LLM_API_KEY ──▶ get_provider() raises LLMNotConfiguredError, builds nothing
                    ──▶ agents fall back to rules, logging at debug

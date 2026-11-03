@@ -261,8 +261,8 @@ class SloBudget(BaseModel):
     covered_from: datetime | None = None
     # True while the SLO has under 24 hours of history (from the latest of the store's start,
     # the service's first sighting and the SLO's own first request, never retention): the
-    # budget is measured and shown, but drives no zone changes, budget warnings or freezes
-    # (#199). Burn alerts don't wait for it: a row fires once its own long window is fully held.
+    # budget is measured and shown, but drives no zone changes, budget warnings or freezes.
+    # Burn alerts don't wait for it: a row fires once its own long window is fully held.
     warming_up: bool = False
     # When warming up ends (history start + 24 h), for "warnings start at 14:20 tomorrow".
     warming_up_until: datetime | None = None

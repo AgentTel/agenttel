@@ -1,4 +1,4 @@
-"""Correction windows: creating one, the input checks (SLO-UC-09, #108), listing them, and removing one.
+"""Correction windows: creating one, the input checks (SLO-UC-09), listing them, and removing one.
 
     GET /api/slos/{id}/correction-windows
         └─▶ those ending within the SLO's window, or 30 days if that's shorter, or within ``period``

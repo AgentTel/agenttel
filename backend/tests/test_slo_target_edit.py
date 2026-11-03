@@ -1,4 +1,4 @@
-"""Editing an SLO's target (PATCH /api/slos/{id}, #110).
+"""Editing an SLO's target (PATCH /api/slos/{id}).
 
 The body's target is a fraction for availability and milliseconds for
 latency; the endpoint checks the range for the SLO's type.

@@ -161,7 +161,7 @@ class AgentScheduler:
 
     @staticmethod
     async def _record_actions(agent: BaseAgent, actions: list[AgentAction]) -> None:
-        """Audit what a cycle did, once: agents that audit their own actions already have (#198)."""
+        """Audit what a cycle did, once: agents that audit their own actions already have."""
         await agent.audit_actions(actions)
 
     @property

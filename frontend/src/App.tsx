@@ -82,7 +82,7 @@ function AppRoutes() {
     return <PageLoader />
   }
 
-  // No sign-in at all, or a visitor to the public read-only demo (#242), who reads
+  // No sign-in at all, or a visitor to the public read-only demo, who reads
   // everything as a viewer: the app itself, without the account controls
   if (!authEnabled || (readOnlyDemo && !isAuthenticated)) {
     return <AuthenticatedLayout showLogout={false} />
@@ -168,7 +168,7 @@ function AuthenticatedLayout({ showLogout = true, username }: { showLogout?: boo
   )
 }
 
-/** The live demo says what it is on every page (#242), with the way to run it yourself. */
+/** The live demo says what it is on every page, with the way to run it yourself. */
 function DemoBanner({ quickstartUrl }: { quickstartUrl: string }) {
   return (
     <Banner tone="info" title="Live demo." className="mb-4">

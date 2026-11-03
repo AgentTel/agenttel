@@ -1,7 +1,7 @@
 """Cross-tenant isolation tests for in-memory agent state.
 
 Covers two surfaces that previously leaked across tenants on a singleton
-``BaseAgent`` instance (Issue #55):
+``BaseAgent`` instance:
 
 1. ``BaseAgent._recent_actions`` — global deque shared across tenants.
 2. ``AgentMemory._store`` — global key-value dict shared across tenants.
@@ -188,7 +188,7 @@ class TestRecentActionsTenantIsolation:
 
     async def test_execution_summary_scoped_per_tenant(self):
         """info.execution_summary computes overall execution-success % from
-        current tenant only. (Renamed from accuracy_summary in #66.)"""
+        current tenant only. (Renamed from accuracy_summary.)"""
         agent = _StubAgent()
 
         set_tenant_id("tenant-a")

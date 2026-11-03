@@ -1,4 +1,4 @@
-"""Deploys: what changed, for the agents to correlate burn with (#219).
+"""Deploys: what changed, for the agents to correlate burn with.
 
     POST /api/deployments {service, version, environment?, deployed_at?}
         ──▶ deployments table (source "api") ──▶ deploy.detected ──▶ the agents

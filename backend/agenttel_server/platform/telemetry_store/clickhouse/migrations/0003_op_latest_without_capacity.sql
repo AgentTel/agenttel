@@ -1,5 +1,5 @@
 -- 0003: op_latest stops keeping agenttel.capacity.*, which the derive pass no longer reads
--- and neither the SDK registry nor OTel defines (#172). MODIFY QUERY swaps the view's query in
+-- and neither the SDK registry nor OTel defines. MODIFY QUERY swaps the view's query in
 -- one step, so no span misses it, and reruns safely. Rows it already kept age out at the
 -- table's 7-day TTL; reads filter by base.DERIVE_PREFIXES until then.
 ALTER TABLE ${DATABASE}.op_latest_mv MODIFY QUERY

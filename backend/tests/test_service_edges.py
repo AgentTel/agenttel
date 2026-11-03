@@ -1,4 +1,4 @@
-"""Service edges from traces into the topology (#188): the derive pass and the API.
+"""Service edges from traces into the topology: the derive pass and the API.
 
 The store's rule (which spans make an edge) is in tests/telemetry_store/test_contract.py.
 """

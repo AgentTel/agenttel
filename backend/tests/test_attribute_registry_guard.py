@@ -1,4 +1,4 @@
-"""The platform reads only agenttel.* keys the SDK registry defines (#172).
+"""The platform reads only agenttel.* keys the SDK registry defines.
 
 Walks every string in the backend's source, f-strings included (their holes read as ``*``),
 so a key in a prompt or a prefix list counts as much as one in ``attrs.get()``. A new key
@@ -42,7 +42,7 @@ ALIASES: dict[str, str] = {
     "agenttel.genai.tokens_total": "gen_ai.usage.input_tokens",
     "agenttel.slo.availability_target": "agenttel.slo.target",
     "agenttel.slo.latency_target_ms": "agenttel.slo.target",
-    # No key replaces these two: the calls measured from traces do (#188).
+    # No key replaces these two: the calls measured from traces do.
     "agenttel.dependency.*.latency_ms": "",
     "agenttel.dependency.*.error_rate": "",
 }

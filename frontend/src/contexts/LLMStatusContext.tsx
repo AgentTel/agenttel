@@ -16,7 +16,7 @@ export interface LLMStatusContextValue extends LLMStatus {
   /**
    * What the top bar's mode chip shows: "rules" without an LLM, "paused" while it's
    * paused after errors, nothing while it's on. System state is this chip, never a
-   * toast (#206).
+   * toast.
    */
   mode: AgentMode | null
   refresh: () => void

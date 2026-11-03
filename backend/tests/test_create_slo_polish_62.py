@@ -1,4 +1,4 @@
-"""Regression tests for issue #62 — Create SLO modal polish.
+"""Regression tests for the Create SLO modal polish.
 
 Covers the two backend-visible parts:
 - (J) Agent-accept paths must use `slo_type.value` (lowercase string) when

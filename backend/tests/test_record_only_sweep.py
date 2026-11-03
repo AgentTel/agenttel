@@ -1,4 +1,4 @@
-"""Record-only sweep (#270): no action path runs under the record-only policy.
+"""Record-only sweep: no action path runs under the record-only policy.
 
 Every action type a core agent can produce, enumerated from the source (the
 ``AgentAction(action_type=...)`` it builds and the types its act()/execute() branch

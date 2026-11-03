@@ -1,4 +1,4 @@
-"""Multi-instance correctness for the SCAN+merge aggregator (issue #58)."""
+"""Multi-instance correctness for the SCAN+merge aggregator."""
 
 from __future__ import annotations
 

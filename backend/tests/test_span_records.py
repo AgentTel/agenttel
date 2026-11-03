@@ -287,7 +287,7 @@ def test_non_finite_numbers_in_event_attributes_stay_text():
 
 
 def test_agenttel_resource_attributes_apply_to_every_span_unless_it_sets_its_own():
-    """The SDKs put topology on the resource; discovery reads span attributes (#188)."""
+    """The SDKs put topology on the resource; discovery reads span attributes."""
     [record] = _build({
         "service_name": "a", "operation_name": "op",
         "attributes": {"agenttel.topology.team": "payments-oncall"},
@@ -307,7 +307,7 @@ def test_agenttel_resource_attributes_apply_to_every_span_unless_it_sets_its_own
     (None, "UNSPECIFIED"), ("", "UNSPECIFIED"), (0, "UNSPECIFIED"), ("weird", "UNSPECIFIED"), (9, "UNSPECIFIED"),
 ])
 def test_span_kinds_are_stored_by_their_otel_name(value, name):
-    """Discovery and the SLO agent compare names (#187); a span that doesn't say isn't INTERNAL."""
+    """Discovery and the SLO agent compare names; a span that doesn't say isn't INTERNAL."""
     assert span_kind(value) == name
     [record] = _build({"service_name": "a", "operation_name": "op", "span_kind": value}).records
     assert record.span_kind == name

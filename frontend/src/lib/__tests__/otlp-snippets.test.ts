@@ -12,7 +12,7 @@ import {
 const VALUES: SnippetValues = { endpoint: 'http://agenttel.internal:4318', key: 'at_fake5a90d24f', service: 'checkout' }
 const text = (lang: (typeof SNIPPET_LANGS)[number], values: SnippetValues = VALUES) => snippetText(snippetParts(lang, values))
 
-// #167: the Quick Start showed port 4320 and AgentTelSDK builder calls that don't exist.
+// The Quick Start once showed port 4320 and AgentTelSDK builder calls that don't exist.
 // Mock 7: this server's address, the key and the service name are filled in.
 describe('Connect your app snippets', () => {
   it("fill in this server's address, the key and the service name", () => {

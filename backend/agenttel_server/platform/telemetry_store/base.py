@@ -292,7 +292,7 @@ class TelemetryStore(ABC):
 
     @abstractmethod
     async def service_edges(self, tenant_id: str, start: datetime, end: datetime) -> list[ServiceEdge]:
-        """Calls between services over [start, end), from CLIENT and PRODUCER spans (#188).
+        """Calls between services over [start, end), from CLIENT and PRODUCER spans.
 
         The rule is in ``edges.py``: a client span whose child SERVER or CONSUMER span is in
         another service is a call to it; one with no such child, a call to the leaf its

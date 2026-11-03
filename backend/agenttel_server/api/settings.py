@@ -441,7 +441,7 @@ class BusinessValueConfig(BaseModel):
     response_model=BusinessValueResponse,
 )
 async def get_business_value() -> dict:
-    """Nothing stores these yet (#228), so say so rather than answer with empty settings."""
+    """Nothing stores these yet, so say so rather than answer with empty settings."""
     raise HTTPException(status_code=501, detail="Business value settings aren't stored yet")
 
 
@@ -453,7 +453,7 @@ async def get_business_value() -> dict:
     dependencies=[Depends(require_role(Role.ADMIN))],
 )
 async def update_business_value(body: BusinessValueConfig) -> dict:
-    """It echoed the body back and stored nothing, so the UI said "saved" (#228)."""
+    """It echoed the body back and stored nothing, so the UI said "saved"."""
     raise HTTPException(status_code=501, detail="Business value settings aren't stored yet")
 
 
@@ -478,7 +478,7 @@ class DisplayPreferences(BaseModel):
     response_model=PreferencesResponse,
 )
 async def get_preferences() -> dict:
-    """Nothing stores these yet (#233); the UI keeps theme in the browser."""
+    """Nothing stores these yet; the UI keeps theme in the browser."""
     raise HTTPException(status_code=501, detail="Display preferences aren't stored yet")
 
 
@@ -490,5 +490,5 @@ async def get_preferences() -> dict:
     dependencies=[Depends(require_role(Role.ADMIN))],
 )
 async def update_preferences(body: DisplayPreferences) -> dict:
-    """It echoed the body back and stored nothing (#233)."""
+    """It echoed the body back and stored nothing."""
     raise HTTPException(status_code=501, detail="Display preferences aren't stored yet")

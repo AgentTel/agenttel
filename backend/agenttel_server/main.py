@@ -200,7 +200,7 @@ async def lifespan(app: FastAPI) -> AsyncGenerator[None, None]:
         # The first-app key's kept copy goes 24 h after it was made, if no span came first.
         background.append(asyncio.create_task(reveal_sweep_loop()))
 
-    # Streaming pipeline (issue #58) — feeds computed_latency_p99_ms from
+    # Streaming pipeline — feeds computed_latency_p99_ms from
     # in-memory DDSketches and computed_error_rate from error counters, via Redis:
     # ingest processes flush their sketches, the worker aggregates them.
     if plan.sketch_flush:

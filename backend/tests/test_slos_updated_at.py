@@ -1,4 +1,4 @@
-"""Tests for the ``updated_at`` columns on ``slos`` and ``slo_proposals`` (#63).
+"""Tests for the ``updated_at`` columns on ``slos`` and ``slo_proposals``.
 
 Covers the acceptance criteria from the issue plus the architecture-relevant
 edge cases surfaced during deep analysis:
@@ -57,7 +57,7 @@ def _proposal(svc: str = "svc63") -> SloProposal:
         operation_name="GET /api/anything",
         slo_type=SloType.LATENCY,
         proposed_target=120.0,
-        reasoning="testing #63",
+        reasoning="testing updated_at",
         observed_baseline=80.0,
         headroom_pct=50.0,
     )
@@ -134,7 +134,7 @@ class TestSloProposalUpdatedAt:
         assert saved.updated_at.tzinfo is not None
 
     async def test_patch_proposal_advances_updated_at_only(self, client: AsyncClient):
-        """The exact acceptance scenario from issue #63."""
+        """The exact acceptance scenario."""
         prop = _proposal()
         await storage.save_service(_svc(prop.service_name))
         await storage.save_slo_proposal(prop)

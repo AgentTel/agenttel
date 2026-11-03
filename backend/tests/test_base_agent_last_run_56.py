@@ -1,4 +1,4 @@
-"""Regression tests for issue #56 — error-budget-agent stale last_run.
+"""Regression tests for a stale last_run on an idle error-budget-agent.
 
 `BaseAgent.run_cycle` previously skipped the `last_run` update on the
 no-observations early-return path. An idle agent (cycling normally, no

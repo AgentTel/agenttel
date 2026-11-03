@@ -384,7 +384,7 @@ async def test_history_does_not_start_before_retention(store):
     assert floor_to(fresh, HOUR) <= start <= fresh
 
 
-# --- service edges (#188) --------------------------------------------------------------
+# --- service edges --------------------------------------------------------------
 
 
 def _call(

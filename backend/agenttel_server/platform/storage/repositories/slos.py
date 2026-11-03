@@ -343,7 +343,7 @@ class SloRepository:
 
         Single query — replaces N+1 pattern of list_slos + per-SLO get_slo_budget.
         An SLO with no budget yet, or whose window had no requests, has null
-        budget columns and ``budget_has_data`` False ("No data", #143); it
+        budget columns and ``budget_has_data`` False ("No data"); it
         sorts after measured SLOs whichever way the budget column is sorted.
 
         Filters: service_name, slo_type, search (matches name OR service_name).
@@ -876,7 +876,7 @@ class SloRepository:
         LEFT JOINs operations -> services -> slos to show which operations
         have availability and/or latency SLOs. Operations that aren't entry
         points (INTERNAL work, calls out) aren't gaps, so they're left out
-        unless they already have an SLO (#187).
+        unless they already have an SLO.
         """
         non_entry = sorted(NON_ENTRY_SPAN_KINDS)
         placeholders = ", ".join("?" for _ in non_entry)

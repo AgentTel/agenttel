@@ -1,4 +1,4 @@
-"""Each agent action is audited once (#198).
+"""Each agent action is audited once.
 
     agent.run_cycle() ──▶ act()/execute() ──▶ audit entry (agents with audits_own_actions:
                                                 the SLO, Error Budget and custom agents)

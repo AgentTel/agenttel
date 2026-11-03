@@ -306,7 +306,7 @@ class CreateSloRequest(BaseModel):
     """Request body for POST /api/slos.
 
     `id` is intentionally absent — the server always assigns a ULID so all
-    SLO ids share one format with the agent-accept path. See issue #61.
+    SLO ids share one format with the agent-accept path.
     Other fields mirror SloDefinition; created_at/updated_at/created_by are
     server-managed. The target and window are checked in the route (else 422).
     """
@@ -341,8 +341,8 @@ class SloPreviewRequest(CreateSloRequest):
     "be empty (else 422); `operation_name` is stripped, and blank means the whole service, which "
     "a new latency SLO can't be (else 422); each is at most 512 characters (else 422). "
     "The server assigns a ULID; any client-supplied `id` is ignored so all "
-    "SLO ids share one format (#61). `created_by` is set to the authenticated "
-    "user (#62), not whatever the client sent. If measuring fails the budget starts as "
+    "SLO ids share one format. `created_by` is set to the authenticated "
+    "user, not whatever the client sent. If measuring fails the budget starts as "
     "\"No data\" and the SLO agent's next run measures it. Operator or admin.",
 )
 async def create_slo(

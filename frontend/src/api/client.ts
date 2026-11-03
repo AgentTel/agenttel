@@ -85,7 +85,7 @@ function getAuthHeaders(): Record<string, string> {
   return headers
 }
 
-/** A write the server refused because of who's asking (#242): the live demo, or a role that can't. */
+/** A write the server refused because of who's asking: the live demo, or a role that can't. */
 export class AccessError extends Error {
   constructor(
     readonly code: 'read_only_demo' | 'forbidden_role',
@@ -371,7 +371,7 @@ export const api = {
     const query = qs.toString()
     return requestPaginated<SloInfo[]>(`/slos${query ? `?${query}` : ''}`)
   },
-  // id is assigned server-side (ULID). Any client-supplied id is ignored — see issue #61.
+  // id is assigned server-side (ULID). Any client-supplied id is ignored.
   createSlo: (body: { name: string; service_name: string; operation_name: string; slo_type: string; target: number; objective?: number; window_days: number }) =>
     request<SloInfo>('/slos', { method: 'POST', body: JSON.stringify(body) }),
   /** What an unsaved definition would measure now: saves nothing, and viewers may call it. 422 out of range, 404 unknown `slo_id`, 503 the store can't answer. */
@@ -610,7 +610,7 @@ export const api = {
     request<DigestSendResult>('/digest/send', { method: 'POST', body: JSON.stringify({ recipients }), ...LONG_REQUEST, timeoutMs: DIGEST_WAIT_MS }),
   previewDigest: () => request<DigestPreview>('/digest/preview'),
 
-  // ─── Deploys (#219): posted by pipelines or noticed at ingest ───
+  // ─── Deploys: posted by pipelines or noticed at ingest ───
   listDeployments: (params?: ListDeploymentsParams) => {
     const sp = new URLSearchParams()
     if (params?.service) sp.set('service', params.service)
@@ -778,7 +778,7 @@ export interface LogEntry {
 
 // Execution-success / liveness stats. "Success" means act() returned
 // without raising — not decision quality. Renamed from AgentAccuracyInfo
-// in #66 so the UI label stops mis-marketing this as accuracy.
+// so the UI label stops mis-marketing this as accuracy.
 export interface ActionTypeExecutionStatsInfo {
   action_type: string
   success_rate: number
@@ -824,7 +824,7 @@ export interface AgentInfo {
   last_run: string | null
   last_heartbeat: string | null
   actions_today: number
-  // execution_summary: liveness signal (did act() return), not decision quality. See #66.
+  // execution_summary: liveness signal (did act() return), not decision quality.
   execution_summary: { overall: number | null; sample_size_sufficient: boolean } | null
   recent_actions: AgentAction[]
 }
@@ -908,7 +908,7 @@ export interface DependencyInfo {
   error_rate: number
   /** False: only ever measured from traces; it leaves the topology a day after its last call. */
   declared?: boolean
-  /** Measured from traces (#188): calls over the last window_seconds, as of measured_at. Null until a trace shows the edge. */
+  /** Measured from traces: calls over the last window_seconds, as of measured_at. Null until a trace shows the edge. */
   kind?: 'service' | 'database' | 'messaging' | 'external' | null
   calls?: number | null
   errors?: number | null

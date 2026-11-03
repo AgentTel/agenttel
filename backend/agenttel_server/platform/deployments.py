@@ -1,4 +1,4 @@
-"""Deploys: reported through the API, or noticed at ingest (#219).
+"""Deploys: reported through the API, or noticed at ingest.
 
     POST /api/deployments ─────────────────────────────▶ record_deployment()     source "api"
         (a version ingest noticed within ATTACH_WINDOW, no other version deployed between:

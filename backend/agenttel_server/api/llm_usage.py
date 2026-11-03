@@ -115,14 +115,14 @@ async def get_daily_cost(
 
 @router.get("/usage/budget", response_model=LlmBudgetResponse)
 async def get_llm_budget():
-    """Nothing stores a budget yet (#247). It answered a budget of 0 beside the
+    """Nothing stores a budget yet. It answered a budget of 0 beside the
     all-time spend labelled as this month's, so say so instead."""
     raise HTTPException(status_code=501, detail="LLM budgets aren't stored yet")
 
 
 @router.post("/usage/budget", response_model=LlmBudgetResponse, dependencies=[Depends(require_role(Role.ADMIN))])
 async def set_llm_budget(body: dict):
-    """It echoed the body back and stored nothing, so the UI said "saved" (#247)."""
+    """It echoed the body back and stored nothing, so the UI said "saved"."""
     raise HTTPException(status_code=501, detail="LLM budgets aren't stored yet")
 
 

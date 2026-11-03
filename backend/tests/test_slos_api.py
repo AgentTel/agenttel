@@ -1,4 +1,4 @@
-"""Tests for the paginated, batched ``GET /api/slos`` endpoint (issue #69).
+"""Tests for the paginated, batched ``GET /api/slos`` endpoint.
 
 Covers what the rewrite needs to get right:
 - LEFT JOIN to slo_budgets — response carries burn_rate / budget_remaining
@@ -87,7 +87,7 @@ class TestSloListBatched:
         assert with_budget["budget_remaining"] == 0.1
 
     async def test_default_sort_is_burn_rate_desc(self, client: AsyncClient):
-        """Without ?sort_by, hottest SLOs land on page 1 — the core bug #69 fixes."""
+        """Without ?sort_by, hottest SLOs land on page 1 — the core bug this fixes."""
         slos = await _seed(3)
         await _set_budget(slos[0].id, burn_rate=2.0)
         await _set_budget(slos[1].id, burn_rate=14.4)  # hottest

@@ -94,7 +94,7 @@ async def _route_agenttel_event(body_text: str, service_name: str, attrs: dict, 
 
 
 # Where a deploy log names its version and environment: the registry's and OTel's
-# names first, then the old agenttel.deploy.* ones (accepted for one release, #172),
+# names first, then the old agenttel.deploy.* ones (accepted for one release),
 # then plain ones. The resource's service.version is the fallback.
 _DEPLOY_VERSION_KEYS = ("agenttel.deployment.version", "agenttel.deploy.version", "deploy.version", "version")
 _DEPLOY_ENVIRONMENT_KEYS = (*ENVIRONMENT_KEYS, "agenttel.deploy.environment", "deploy.environment", "environment")

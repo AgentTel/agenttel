@@ -7,7 +7,7 @@ tokens and cost, and one that failed after its retries with none, so the
 success rate can drop below 100%. A call refused at once by the paused LLM
 never reached a provider and is not a row.
 
-The budget routes answer 501 until a budget is stored (#247, test_settings_stubs.py).
+The budget routes answer 501 until a budget is stored (test_settings_stubs.py).
 """
 
 from __future__ import annotations

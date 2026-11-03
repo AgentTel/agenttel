@@ -1,4 +1,4 @@
-"""Unit tests for SketchStore (issue #58 streaming p99 — Phase 1)."""
+"""Unit tests for SketchStore, the local side of the streaming p99 pipeline."""
 
 from __future__ import annotations
 

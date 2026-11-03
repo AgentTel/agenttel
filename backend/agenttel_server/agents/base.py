@@ -80,7 +80,7 @@ class BaseAgent(ABC):
     display_order: ClassVar[int] = 100
     # True when act()/execute() write the audit entry for every action they return
     # (executed, denied, pending, failed). The scheduler then doesn't write a second
-    # one (#198); for other agents it writes the only one. (An action only recorded under
+    # one; for other agents it writes the only one. (An action only recorded under
     # record-only always gets its one row from record_only().)
     audits_own_actions: ClassVar[bool] = False
     # Under record-only: action types the real agent wouldn't decide again for the same
@@ -393,7 +393,7 @@ class BaseAgent(ABC):
         # Execution-success counts actions whose act() returned without raising
         # ("executed") and those queued for approval ("approved"). This is a
         # LIVENESS signal — a sudden drop indicates the agent code is broken,
-        # NOT that decisions got worse. See issue #66.
+        # NOT that decisions got worse.
         successful = sum(1 for a in actions if a.status in ("executed", "approved"))
         execution_summary = {
             "overall": round(successful / sample_size * 100, 1) if sample_size > 0 else None,
@@ -466,7 +466,7 @@ class BaseAgent(ABC):
                 # Advance last_run on the idle-cycle path so an agent that ticks
                 # but sees no work doesn't look identical to a broken/uncalled one.
                 # Exception paths still leave last_run stale (the "agent broken"
-                # signal). See issue #56.
+                # signal).
                 self.last_run = datetime.now(timezone.utc)
                 self._consecutive_failures = 0
                 self._emit_log("info", "No observations, cycle complete", action_type="complete")
@@ -646,7 +646,7 @@ class BaseAgent(ABC):
         return executed
 
     async def audit_actions(self, actions: list[AgentAction]) -> None:
-        """A cycle's actions' audit rows, once: agents that audit their own already have (#198)."""
+        """A cycle's actions' audit rows, once: agents that audit their own already have."""
         if self.audits_own_actions:
             return
         from agenttel_server.platform.audit import audit_logger

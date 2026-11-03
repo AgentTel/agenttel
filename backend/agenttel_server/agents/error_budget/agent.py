@@ -120,7 +120,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
     budget is low, and provides data for reliability-vs-velocity tradeoffs."""
 
     display_order = 40
-    audits_own_actions = True  # act() and every execute path log (#198)
+    audits_own_actions = True  # act() and every execute path log
     # Under record-only no freeze is recorded or lifted, so these would be decided again
     # every run: their "would have" is written once per episode instead (BaseAgent). An
     # episode ends when the service stops needing the freeze, or the lift.
@@ -227,7 +227,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 no_data.append(slo.id)  # nothing served: no zone, no freeze
                 continue
             if budget.warming_up:
-                warming_up.append(slo.id)  # under 24 h of history: no zone, warning or freeze (#199)
+                warming_up.append(slo.id)  # under 24 h of history: no zone, warning or freeze
                 continue
             if not budget.drives_zones:
                 continue  # too few bad requests behind it: no zone, warning or freeze

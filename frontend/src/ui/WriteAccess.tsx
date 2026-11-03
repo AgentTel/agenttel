@@ -1,7 +1,7 @@
 import { createContext, useContext, useMemo, type ReactNode } from 'react'
 
 /**
- * Who can change things (design system, read-only; #242). One rule for anyone who
+ * Who can change things (design system, read-only). One rule for anyone who
  * can't: actions stay visible and clickable, and a click explains instead of acting.
  * The public live demo and a viewer on an ordinary install differ only in the words.
  * Reading stays open: evidence, charts, tabs and the time control all work.

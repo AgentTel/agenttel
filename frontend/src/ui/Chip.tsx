@@ -9,7 +9,7 @@ export interface ChipProps extends ButtonHTMLAttributes<HTMLButtonElement> {
   children: ReactNode
 }
 
-/** A quiet, persistent state in the top bar: system state is a chip, not a toast (#206). */
+/** A quiet, persistent state in the top bar: system state is a chip, not a toast. */
 export const Chip = forwardRef<HTMLButtonElement, ChipProps>(function Chip(
   { tone = 'neutral', dot = true, type = 'button', className, children, ...rest },
   ref,

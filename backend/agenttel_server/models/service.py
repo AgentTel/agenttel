@@ -45,7 +45,7 @@ class Operation(BaseModel):
 
     @property
     def is_entry(self) -> bool:
-        """Whether requests come into the service here, so it can have an SLO (#187)."""
+        """Whether requests come into the service here, so it can have an SLO."""
         return self.span_kind not in NON_ENTRY_SPAN_KINDS
 
 
@@ -60,7 +60,7 @@ class Dependency(BaseModel):
     # The SDK or discovery declared this edge. False: only ever measured from traces,
     # so it leaves the topology a day after its last call (api/topology.py).
     declared: bool = True
-    # Measured from traces by the worker's derive pass (#188): calls over the last
+    # Measured from traces by the worker's derive pass: calls over the last
     # window_seconds, as of measured_at. None until a trace showed this edge.
     kind: str | None = None  # "service", or a leaf's "database", "messaging" or "external"
     calls: float | None = None

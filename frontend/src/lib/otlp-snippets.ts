@@ -1,4 +1,4 @@
-// The setup snippets Connect your app hands out (#167): plain OpenTelemetry
+// The setup snippets Connect your app hands out: plain OpenTelemetry
 // pointed at AgentTel's ingest service, as in docs/guides/plain-opentelemetry.md. Every
 // SDK and auto-instrumentation reads the same OTEL_EXPORTER_OTLP_* variables, so each
 // snippet is the standard setup for its language, not an AgentTel-specific API. This

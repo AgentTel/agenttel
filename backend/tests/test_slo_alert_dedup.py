@@ -1,4 +1,4 @@
-"""A burn alert fires once per long window, across restarts too (#107).
+"""A burn alert fires once per long window, across restarts too.
 
 The dedup key (alert_fired_<slo>_<severity>) is agent memory, which lives in
 Postgres since runtime PR b1a; before, a restart forgot it and the same alert
