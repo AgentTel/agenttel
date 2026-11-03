@@ -512,7 +512,7 @@ async def llm_settings_restored(monkeypatch):
 async def test_saving_a_key_that_fails_reports_a_plain_message(client, llm_settings_restored, monkeypatch):
     monkeypatch.setattr(llm_base, "_create_provider", _provider_factory(_ProviderError(status_code=401)))
 
-    resp = await client.put("/api/settings/llm", json={"api_key": "test-placeholder-key-2"})
+    resp = await client.put("/api/settings/llm", json={"api_key": "fake-placeholder-key-2"})
     data = resp.json()["data"]
 
     assert data["reenable_error"] == "The provider rejected the API key"

@@ -13,6 +13,7 @@ from agenttel_server.auth.dependencies import require_operator
 from agenttel_server.auth.models import UserResponse
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.data.storage import storage
+from agenttel_server.platform.context import get_tenant_id
 
 router = APIRouter(prefix="/api/error-budget", tags=["error-budget"])
 _operator = [Depends(require_operator)]
@@ -90,6 +91,7 @@ async def override_freeze(service: str) -> dict:
         action_type="override_deployment_freeze",
         description=f"Override freeze for {service}",
         params={"service": service},
+        tenant_id=get_tenant_id(),
     )
     result = await agent.act_for_person(action)
     return {"data": {"service": service, "approval_status": result.status, "action_id": action.id}, "error": None}
@@ -124,7 +126,6 @@ async def what_if_scenario(body: WhatIfRequest) -> dict:
     """What happens to the service's tightest availability budget if its error rate changes."""
     from agenttel_server.agents.error_budget.forecasting import compute_what_if_scenario
     from agenttel_server.agents.error_budget.service_budgets import default_zone
-    from agenttel_server.platform.context import get_tenant_id
     from agenttel_server.platform.slo.reads import supposing
     from agenttel_server.platform.telemetry_store import (
         TelemetryQueryLimitError,
@@ -183,7 +184,6 @@ async def service_forecast(service: str) -> dict:
     confidence bands from the last day's 5-minute burn."""
     from agenttel_server.agents.error_budget.forecasting import forecast_exhaustion_with_confidence
     from agenttel_server.agents.error_budget.service_budgets import service_burn_history
-    from agenttel_server.platform.context import get_tenant_id
     from agenttel_server.platform.slo.reads import supposing
     from agenttel_server.platform.telemetry_store import (
         TelemetryQueryLimitError,

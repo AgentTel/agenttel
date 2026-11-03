@@ -97,6 +97,7 @@ async def _loop_answer(agent: ErrorBudgetAgent, action_type: str, service: str) 
     action = await agent.act(AgentAction(
         id=str(uuid.uuid4()), agent_id=agent.id, action_type=action_type, description=f"{action_type} on {service}",
         params={"service": service, "zone": "red", "budget_remaining": 0.03, "burn_rate": 5.0},
+        tenant_id=get_tenant_id(),
     ))
     return {"executed": "ran", "pending_approval": "asked", "skipped": "recorded"}[action.status]
 

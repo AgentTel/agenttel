@@ -43,7 +43,7 @@ beforeEach(() => {
 describe('Settings → Team', () => {
   it('adds a teammate and shows their password once', async () => {
     listTeam.mockResolvedValue([member('me', 'admin', { role: 'admin' })])
-    addTeammate.mockResolvedValue({ user: member('u2', 'sam'), password: 'Gen3rated-Passw0rd-x' })
+    addTeammate.mockResolvedValue({ user: member('u2', 'sam'), password: 'fake-Passw0rd-Temp-x' })
     const user = userEvent.setup()
     render(<TeamSettings />)
 
@@ -54,7 +54,7 @@ describe('Settings → Team', () => {
     await user.click(screen.getByRole('button', { name: 'Add teammate' }))
 
     await waitFor(() => expect(addTeammate).toHaveBeenCalledWith({ username: 'sam', email: 'sam@t.test', role: 'operator' }))
-    expect(await screen.findByText('Gen3rated-Passw0rd-x')).toBeInTheDocument()
+    expect(await screen.findByText('fake-Passw0rd-Temp-x')).toBeInTheDocument()
     expect(screen.getByText(/be shown again/)).toBeInTheDocument()
   })
 
