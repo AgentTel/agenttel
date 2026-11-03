@@ -3,7 +3,7 @@ import { toastDone, toastFailed } from '@/ui/toast'
 /**
  * Copy text to the clipboard; true if it worked. The Clipboard API exists only
  * in a secure context (https or localhost), and most self-hosted installs run on
- * plain http (audit E8), so it falls back to a hidden textarea and
+ * plain http, so it falls back to a hidden textarea and
  * execCommand('copy'). Never throws.
  */
 export async function copyText(text: string): Promise<boolean> {
