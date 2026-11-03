@@ -142,7 +142,7 @@ const ReadOnlyButton = forwardRef<HTMLButtonElement, ReadOnlyButtonProps>(functi
             <>
               {' '}
               <a href={quickstartUrl} target="_blank" rel="noreferrer" className="font-medium text-accent-text hover:underline">
-                Run it yourself in 5 minutes →
+                Run it yourself in a few minutes →
               </a>
             </>
           )}

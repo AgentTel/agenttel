@@ -19,7 +19,7 @@ export interface AuthContextValue {
   signupEnabled: boolean  // public sign-up (off on self-hosted installs)
   /** The public read-only demo (#242): every write is refused, and actions explain why. */
   readOnlyDemo: boolean
-  /** Where "Run it yourself in 5 minutes" goes; null for the default. */
+  /** Where "Run it yourself in a few minutes" goes; null for the default. */
   quickstartUrl: string | null
   /** The install has yet to see a span (and isn't a read-only demo); false when the server can't tell. */
   firstRun: boolean

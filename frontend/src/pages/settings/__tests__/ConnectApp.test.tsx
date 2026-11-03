@@ -293,7 +293,7 @@ describe('Connect your app: who can see keys', () => {
     auth.value = { authEnabled: true, user: { role: 'viewer' }, readOnlyDemo: true, quickstartUrl: 'https://example.com/quick-start' }
     renderConnect()
     expect(await screen.findByText(/Keys aren't shown in the live demo/)).toBeInTheDocument()
-    expect(screen.getByRole('link', { name: 'Run AgentTel yourself in 5 minutes →' })).toHaveAttribute('href', 'https://example.com/quick-start')
+    expect(screen.getByRole('link', { name: 'Run AgentTel yourself in a few minutes →' })).toHaveAttribute('href', 'https://example.com/quick-start')
     expect(snippet()).toHaveTextContent('YOUR_INGEST_KEY')
     expect(api.createFirstAppKey).not.toHaveBeenCalled()
   })
