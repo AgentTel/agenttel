@@ -94,7 +94,7 @@ from agenttel_server.models.slo import (
     slo_statement_short,
     slo_subject,
 )
-from agenttel_server.models.telemetry_store import OperationKey, SliBucket
+from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSet
 from agenttel_server.platform.actions import has_action_handler
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.service_summary import record_service_statuses
@@ -262,9 +262,23 @@ def _skip_entry(proposal: Mapping[str, object]) -> dict[str, object]:
         "service": proposal.get("service", ""),
         "operation": proposal.get("operation", ""),
         "target": proposal.get("target"),
+        "slo_type": SloType.LATENCY.value,
         "reason": (
             f"{proposal.get('at_cap', '')} It'll be looked at again as those requests leave the last 14 days."
         ),
+    }
+
+
+def _stopped_serving_entry(entry: Mapping[str, object], missing: list[str]) -> dict[str, object]:
+    """What's recorded of an operation that stopped serving and gets no proposal (#353): its SLI counts
+    what it serves and counted nothing over the baseline week, so the only figures there are are of its
+    calls out or inner work. Of one type when only that one is missing, else of an SLO."""
+    return {
+        "service": entry.get("service", ""),
+        "operation": entry.get("operation", ""),
+        "target": None,
+        "slo_type": missing[0] if len(missing) == 1 else None,
+        "reason": f"it served no requests in the last {BASELINE_WINDOW_DAYS} days, so there is nothing to base a target on.",
     }
 
 
@@ -685,6 +699,13 @@ class SloAgent(BaseAgent):
             # Only where requests come in: not INTERNAL work or calls out (#187)
             and entry.get("span_kind", "") not in NON_ENTRY_SPAN_KINDS
         ], now)
+        # One that stopped serving gets none, and says why where a person will see it: what's left to
+        # propose from is its calls out or inner work, which its SLO wouldn't count (#353).
+        stopped = [
+            _stopped_serving_entry(entry, missing) for entry in candidates if entry.get("stopped_serving")
+            and (missing := [t.value for t in PROPOSED_TYPES if (entry["service"], entry["operation"], t.value) not in held])
+        ]
+        candidates = [entry for entry in candidates if not entry.get("stopped_serving")]
         uncovered = [
             # The LLM sees the flag; cap_provisional enforces it either way.
             {**entry, "provisional": is_provisional(entry, _entry_hours(entry, now)), "missing_types": missing}
@@ -801,6 +822,7 @@ class SloAgent(BaseAgent):
             # already pending keeps it, with what it says.
             skipped = [_skip_entry(p) for p in proposals if p.get("skip")]
             proposals = [p for p in proposals if not p.get("skip")]
+        skipped = [*stopped, *skipped]
 
         # Capability 2: Analyze baseline shifts (last 7 days against the 7 before)
         histories = self._histories_by_tenant.get(get_tenant_id(), {})
@@ -929,7 +951,9 @@ class SloAgent(BaseAgent):
         operation's first day, starts there (``_current``), not from every span's current values,
         which count its calls out too (#353). That's also where its first minutes are, before a whole
         hour of readings. One read, for these operations only. With the store not answering, or
-        nothing counted, an entry stays as it was."""
+        nothing counted, an entry stays as it was. One whose SLI counts what it serves (it had a
+        deciding span in the lookback) and counted nothing over the week stopped serving
+        (``stopped_serving``): no proposal rests on what's left, its calls out or inner work."""
         tenant_id = get_tenant_id()
         wanted = {
             OperationKey(str(entry["service"]), str(entry["operation"] or "") or None)
@@ -949,8 +973,8 @@ class SloAgent(BaseAgent):
             (key.service_name, key.operation_name or ""): {
                 "sli_error_rate": min(bucket.errors, bucket.total) / bucket.total,
                 **({"sli_latency_p99_ms": bucket.latency_p99_ms} if bucket.latency_p99_ms else {}),
-            }
-            for key, bucket in found.items() if bucket.total > 0
+            } if bucket.total > 0 else {"stopped_serving": True}
+            for key, bucket in found.items() if bucket.total > 0 or bucket.sli_set == SliSet.SERVED
         }
         return [{**entry, **so_far.get((str(entry["service"]), str(entry["operation"] or "")), {})} for entry in entries]
 
@@ -1058,6 +1082,8 @@ class SloAgent(BaseAgent):
         """
         proposals: list[dict[str, object]] = []
         for entry in operations:
+            if entry.get("stopped_serving"):
+                continue  # what's left is its calls out or inner work (_with_sli_so_far): nothing to propose
             error_rate = float(entry.get("error_rate", 0) or 0)  # of every span: only beside its baseline
             current_error_rate = _current(entry, "error_rate") or 0.0
             p99 = _current(entry, "latency_p99_ms") or 0.0
@@ -1288,13 +1314,15 @@ class SloAgent(BaseAgent):
             last = self.cadence_stamp(stamp)
             if last and now - datetime.fromisoformat(str(last)) < repeat:
                 continue
-            logger.info("Not proposing a latency SLO for %s on %s: %s", entry["operation"], entry["service"], entry["reason"])
+            # Of one type, or of an SLO at all (one that stopped serving gets neither)
+            kind = f"{entry.get('slo_type')} " if entry.get("slo_type") else ""
+            logger.info("Not proposing a %sSLO for %s on %s: %s", kind, entry["operation"], entry["service"], entry["reason"])
             action = AgentAction(
                 id=str(ULID()),
                 agent_id=self.id,
                 action_type="skip_slo_proposal",
-                description=f"No latency SLO proposed for {entry['operation']} on {entry['service']}: {entry['reason']}",
-                params={**entry, "slo_type": "latency"},
+                description=f"No {kind}SLO proposed for {entry['operation']} on {entry['service']}: {entry['reason']}",
+                params=dict(entry),
                 tenant_id=get_tenant_id(),
             )
             actions.append(action)

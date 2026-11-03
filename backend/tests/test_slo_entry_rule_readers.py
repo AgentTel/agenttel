@@ -311,6 +311,30 @@ async def test_a_first_day_proposal_rechecked_starts_from_what_the_slo_would_cou
     assert stored.proposed_target >= 0.999
 
 
+async def test_an_operation_that_stopped_serving_gets_no_proposal_and_says_why(heuristic_slo_agent, memory_telemetry_store):
+    """It served at 50 ms from 14 to 8 days ago; since then only calls out under its name, 100 an hour at
+    900 ms, 5 failed. Its SLO would count nothing over the week, so there is nothing it serves to propose
+    from. Every span's current values stood in: 94.5% and 968 ms, "based on normal p99 of 900 ms", not
+    provisional."""
+    await seed_operation(history=False)
+    await _hourly(memory_telemetry_store, [("SERVER", 100.0, False, 50.0)], hours=144, first=192)
+    await _hourly(memory_telemetry_store, [("CLIENT", 95.0, False, 900.0), ("CLIENT", 5.0, True, 900.0)], hours=190)
+
+    analysis = await _analysis(
+        heuristic_slo_agent, {"computed_latency_p99_ms": 900.0, "computed_error_rate": 0.05, "computed_span_count": 600.0},
+    )
+
+    assert analysis["proposals"] == []
+    reason = "it served no requests in the last 7 days, so there is nothing to base a target on."
+    assert analysis["skipped_proposals"] == [
+        {"service": SERVICE, "operation": OPERATION, "target": None, "slo_type": None, "reason": reason},
+    ]
+    actions = await heuristic_slo_agent.decide(analysis)
+    [skip] = [a for a in actions if a.action_type == "skip_slo_proposal"]
+    assert skip.description == f"No SLO proposed for {OPERATION} on {SERVICE}: {reason}"
+    assert await storage.list_slo_proposals("pending") == []
+
+
 def test_a_baseline_week_is_the_hours_the_server_reads():
     """The hour holding now − 7 days, whole, through the hour going on: the server's series starts at
     its step. The SLI's week left out both, so its median could fall on another hour."""
