@@ -249,6 +249,26 @@ describe('SLO page', () => {
     expect(screen.queryByText('No requests in 30 days')).not.toBeInTheDocument()
   })
 
+  it('says it served no requests in its SLI and burn cells too, not that it had none', () => {
+    // Mock 3f: its outgoing calls go on in the window and the last hour, and its charts show them
+    withBudget({ budget_remaining: 1, burn_rate: null, sli: null, status: 'no_data', status_reason: 'stopped_serving' })
+    renderPage()
+    const answer = screen.getByRole('region', { name: 'Answer' })
+    expect(within(answer).getByText('No requests served')).toBeInTheDocument()
+    expect(within(answer).getByText('No requests served in the last hour')).toBeInTheDocument()
+    expect(within(answer).queryByText('No requests')).not.toBeInTheDocument()
+    expect(within(answer).queryByText('No requests in the last hour')).not.toBeInTheDocument()
+  })
+
+  it('keeps "No requests" in those cells when nothing called it', () => {
+    withBudget({ budget_remaining: 1, burn_rate: null, sli: null, status: 'no_data', status_reason: 'no_requests' })
+    renderPage()
+    const answer = screen.getByRole('region', { name: 'Answer' })
+    expect(within(answer).getByText('No requests')).toBeInTheDocument()
+    expect(within(answer).getByText('No requests in the last hour')).toBeInTheDocument()
+    expect(within(answer).queryByText(/served/)).not.toBeInTheDocument()
+  })
+
   it('opens at the 24 hours while warming up, and says when budget warnings start', () => {
     withBudget({
       budget_remaining: 0.96,

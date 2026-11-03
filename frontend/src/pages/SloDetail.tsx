@@ -20,6 +20,7 @@ import {
   sloTitle,
   statusDetail,
   statusSentence,
+  stoppedServing,
   thresholdText,
   warmupHours,
   type Budget,
@@ -382,16 +383,18 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
 
   let cells
   if (status === 'no_data' || !budget) {
+    // An operation that stopped serving still calls out, and its charts show it: it served none (mock 3f)
+    const none = stoppedServing(budget?.status_reason) ? 'No requests served' : 'No requests'
     cells = (
       <>
         <Metric label="Status" value={<StatusPill status={status} />} detail={statusDetail(slo, status, budget, now)} />
         <Metric
           label={sliLabel}
-          value={<Muted>{needsOperation(slo) ? 'Not measured' : 'No requests'}</Muted>}
+          value={<Muted>{needsOperation(slo) ? 'Not measured' : none}</Muted>}
           detail={`${latency ? 'Objective' : 'Target'} ${target}`}
         />
         <Metric label="Budget left" value={<Muted>Not measured</Muted>} detail={needsOperation(slo) ? 'Needs an operation' : `Over the full ${window}`} />
-        <Metric label="Burn, last 1 h" value={<Muted>No data</Muted>} detail={needsOperation(slo) ? 'Needs an operation' : 'No requests in the last hour'} />
+        <Metric label="Burn, last 1 h" value={<Muted>No data</Muted>} detail={needsOperation(slo) ? 'Needs an operation' : `${none} in the last hour`} />
       </>
     )
   } else {

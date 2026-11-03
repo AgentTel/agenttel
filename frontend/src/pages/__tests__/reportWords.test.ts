@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
-  coverageText, listOf, needsYou, noteText, plain, resultOverRange, resultValue, rowNote, serviceSlos, sloKind, sloName,
-  spanLabel, tally, verdict, whatTheyDid,
+  coverageText, listOf, needsYou, noteText, plain, resultOverRange, resultValue, rowNoDataText, rowNote, serviceSlos, sloKind,
+  sloName, spanLabel, tally, verdict, whatTheyDid,
 } from '../report/words';
 import { CSV_HEADERS, csvFilename, csvRows, csvSafe, mdEscape, reportLink, reportMarkdown } from '../report/exports';
 import type { ReportResponse } from '@/api/client';
@@ -173,6 +173,38 @@ describe('a saved service-wide latency SLO', () => {
     // A quiet SLO that is measured keeps its 0
     const quiet = csvRows(report({ slos: [{ ...WIDE, status_reason: 'no_requests' }] }))[0]!;
     expect(quiet[CSV_HEADERS.indexOf('requests')]).toBe(0);
+  });
+});
+
+describe('an SLO whose operation stopped serving', () => {
+  // Mock 3f: its outgoing calls go on, and its charts show them, so "no requests" would read as an idle operation
+  const STOPPED = reportSlo({
+    slo_id: 'stopped', result: 'no_data', requests: 0, bad: 0, sli: null, budget_used_in_range: null, budget_left_now: null,
+    status_now: 'no_data', status_reason: 'stopped_serving', note: { code: 'no_requests_since', at: null },
+  });
+
+  it('says it served no requests, in its note and its budget cell, as the SLO list does', () => {
+    expect(rowNote(STOPPED)).toBe('no requests served in this range');
+    // Its last span before the range is one of its calls, not a request it served
+    expect(rowNote({ ...STOPPED, note: { code: 'no_requests_since', at: '2026-10-19T08:00:00Z' } })).toBe('no requests served in this range');
+    expect(rowNoDataText(STOPPED)).toBe('no requests served in the window');
+    // Its other notes keep their words
+    expect(rowNote({ ...STOPPED, note: { code: 'first_span_after_range', at: '2026-11-01T00:00:00Z' } })).toMatch(/^first span 1 Nov/);
+  });
+
+  it('says it in the Markdown and the CSV too', () => {
+    const r = report({ slos: [STOPPED] });
+    expect(reportMarkdown(r, needsYou(r), [], 'https://x.test/report')).toContain('no requests served in this range');
+    expect(csvRows(r)[0]![CSV_HEADERS.indexOf('note')]).toBe('no requests served in this range');
+  });
+
+  it('keeps the words of a row nothing called, and of one that needs an operation', () => {
+    const quiet = { ...STOPPED, status_reason: 'no_requests' as const };
+    expect(rowNote(quiet)).toBe('no requests in this range');
+    expect(rowNote({ ...quiet, note: { code: 'no_requests_since', at: '2026-10-19T08:00:00Z' } })).toMatch(/^no requests since 19 Oct/);
+    expect(rowNoDataText(quiet)).toBeUndefined();
+    expect(rowNoDataText({ ...STOPPED, status_reason: 'needs_operation' })).toBe('needs an operation');
+    expect(rowNoDataText({ ...quiet, unmeasurable_reason: 'needs_operation' })).toBe('needs an operation');
   });
 });
 

@@ -2,7 +2,7 @@ import type { ServiceInfo, SloInfo } from '@/api/client'
 import { formatBudgetLeft, formatHours, formatMs, formatPercent, formatRate, formatWhen } from '@/lib/format'
 import { STATUS_LABEL, STATUS_RANK } from '@/ui'
 import { statusOf } from '../slo/sloColumns'
-import { needsOperation, sloTitle } from '../slo/sloText'
+import { needsOperation, sloTitle, stoppedServing } from '../slo/sloText'
 
 /**
  * The words on the service page: one sentence that answers "is it OK, and if
@@ -106,15 +106,23 @@ export function serviceVerdict(
       }
       {
         const onTarget = slos.filter(s => statusOf(s) === 'healthy').length
-        const quiet = slos.length - onTarget
-        if (!quiet) return `All ${slos.length} of its SLOs are on target. Over ${window} ${traffic}.`
+        const quiet = slos.filter(s => statusOf(s) !== 'healthy')
+        if (!quiet.length) return `All ${slos.length} of its SLOs are on target. Over ${window} ${traffic}.`
         return (
           `${onTarget} of its ${slos.length} SLOs ${onTarget === 1 ? 'is' : 'are'} on target; ` +
-          `${quiet} saw no requests in ${quiet === 1 ? 'its window' : 'their windows'}. Over ${window} ${traffic}.`
+          `${quiet.length} saw ${noRequests(quiet)} in ${quiet.length === 1 ? 'its window' : 'their windows'}. Over ${window} ${traffic}.`
         )
       }
     case 'no_data':
       if (needsOperation(worst)) return `${title} needs an operation, so it isn't measured. Over ${window} ${traffic}.`
-      return `Its SLOs saw no requests in their windows, so they can't alert. Over ${window} ${traffic}.`
+      return `Its SLOs saw ${noRequests(slos)} in their windows, so they can't alert. Over ${window} ${traffic}.`
   }
+}
+
+/**
+ * "no requests served" when an operation among them stopped serving, as the SLO list says of it: its
+ * outgoing calls go on, and this page's traffic counts them (mock 3f). Also true of one nothing called.
+ */
+function noRequests(slos: SloInfo[]): string {
+  return slos.some(s => stoppedServing(s.budget_status_reason)) ? 'no requests served' : 'no requests'
 }
