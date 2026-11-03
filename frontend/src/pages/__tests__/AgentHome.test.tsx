@@ -9,7 +9,7 @@ import { furthest, setupStage } from '@/hooks/useFirstRun'
 const now = Date.now()
 const ago = (ms: number) => new Date(now - ms).toISOString()
 const later = (ms: number) => new Date(now + ms).toISOString()
-const RAW = 'at_7c1e5a90d24f6b8e13c7a2f9d04e6b51c8a3f7e2d9e0b52d'
+const RAW = 'at_fake5a90d24f6b8e13c7a2f9d04e6b51c8a3f7e2d9e0b52d'
 const ENDPOINT = 'http://agenttel.internal:4318'
 
 const WAITING: TelemetryVerification = {

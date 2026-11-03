@@ -22,6 +22,7 @@ from agenttel_server.models.agent import AgentAction, AgentConfig
 from agenttel_server.models.approval import ADMIN_APPROVED_ACTIONS, ApprovalDecision, ApprovalStatus
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.platform.approval import ApprovalAlreadyResolvedError, approval_workflow
+from agenttel_server.platform.context import get_tenant_id
 
 
 class _CountingAgent(BaseAgent):
@@ -259,6 +260,7 @@ async def test_error_budget_freeze_needing_approval_happens_once_approved(client
     proposed = await agent.act(AgentAction(
         id=str(uuid.uuid4()), agent_id=agent.id, action_type="enforce_deployment_freeze",
         description="Freeze checkout: budget exhausted", params={"service": "checkout", "zone": "red"},
+                                                         tenant_id=get_tenant_id(),
     ))
     assert proposed.status == "pending_approval"
     assert await storage.get_active_deploy_freeze("checkout") is None

@@ -8,7 +8,7 @@ import { WriteAccessProvider } from '@/ui'
 
 const now = Date.now()
 const ago = (ms: number) => new Date(now - ms).toISOString()
-const RAW_FIRST = 'at_7c1e5a90d24f6b8e13c7a2f9d04e6b51c8a3f7e2d9e0b52d'
+const RAW_FIRST = 'at_fake5a90d24f6b8e13c7a2f9d04e6b51c8a3f7e2d9e0b52d'
 const ENDPOINT = 'http://agenttel.internal:4318'
 
 // Bodies as GET /api/onboarding/verify-telemetry serves them
@@ -200,7 +200,7 @@ describe('Connect your app: once data flows', () => {
   })
 
   it('opens the steps again for another app, with a key made for it', async () => {
-    api.createIngestionKey.mockResolvedValue({ key: { ...KEYS[0], id: 'k-new', name: 'payments' }, raw_key: 'at_new0123456789' })
+    api.createIngestionKey.mockResolvedValue({ key: { ...KEYS[0], id: 'k-new', name: 'payments' }, raw_key: 'at_new_fake_6789' })
     renderConnect()
     fireEvent.click(await screen.findByRole('button', { name: 'Connect another app' }))
     expect(screen.getByText('Create a key for this app')).toBeInTheDocument()
@@ -211,8 +211,8 @@ describe('Connect your app: once data flows', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Create key' }))
     expect(await screen.findByText('Key created: payments')).toBeInTheDocument()
     expect(api.createIngestionKey).toHaveBeenCalledWith({ name: 'payments', client_name: '', environment: '' })
-    expect(screen.getByLabelText('key for payments')).toHaveTextContent('at_new0123456789')
-    expect(snippet()).toHaveTextContent('X-AgentTel-API-Key=at_new0123456789')
+    expect(screen.getByLabelText('key for payments')).toHaveTextContent('at_new_fake_6789')
+    expect(snippet()).toHaveTextContent('X-AgentTel-API-Key=at_new_fake_6789')
   })
 })
 

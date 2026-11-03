@@ -23,21 +23,24 @@ SLOs in it need them (``needs_latency``).
                                                     forecast walks forward (windows.WindowWalk)
     baseline_histories(tenant, keys, now)       ──▶ 14 days of hourly readings
     baseline_windows(tenant, keys, now)         ──▶ one bucket per key over those 14 days, with
-                                                    its histogram: what a proposal's share reads
+                                                    its histogram: what a latency proposal's share reads
+    baseline_counts(tenant, keys, now)          ──▶ the same without histograms, with what the
+                                                    corrections of the key's SLOs cover removed:
+                                                    what an availability proposal's share reads
 """
 
 from __future__ import annotations
 
 import logging
 from bisect import bisect_left
-from collections.abc import AsyncIterator, Callable, Iterable, Sequence
+from collections.abc import AsyncIterator, Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
 from itertools import accumulate, dropwhile
 
 from agenttel_server.models.slo import CorrectionWindow, SloDefinition
 from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSeries
-from agenttel_server.platform.slo.definition import needs_latency, sli_counts
+from agenttel_server.platform.slo.definition import availability_on, needs_latency, sli_counts
 from agenttel_server.platform.slo.windows import (
     Counts,
     WindowWalk,
@@ -149,9 +152,10 @@ async def _series_splitting(
 
 async def sli_window(
     tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
-    *, with_p50: bool = False, with_latency: bool = False,
+    *, with_p50: bool = False, with_latency: bool = False, with_p99: bool = True,
 ) -> dict[OperationKey, SliBucket]:
-    """One bucket per key over [start, end), in as few calls as the store allows.
+    """One bucket per key over [start, end), in as few calls as the store allows. ``with_p99`` False,
+    with no other latency asked for, reads no histograms.
 
     Raises ``TelemetryStoreUnavailableError`` when the store can't answer:
     callers skip the run rather than treat it as zero traffic.
@@ -159,7 +163,7 @@ async def sli_window(
     result: dict[OperationKey, SliBucket] = {}
     for chunk in _chunks(keys):
         result.update(await telemetry_store.sli_window(
-            tenant_id, chunk, start, end, with_p50=with_p50, with_latency=with_latency,
+            tenant_id, chunk, start, end, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
         ))
     return result
 
@@ -639,6 +643,54 @@ async def baseline_windows(
     proposal's threshold would have kept. Its ``start`` says what was really counted: the key's own
     first request, or when the store's holdings begin, if either is later than 14 days ago."""
     found = await sli_window(tenant_id, keys, now - timedelta(days=BASELINE_DAYS), now, with_latency=True)
+    return await _from_first_requests(tenant_id, found, now)
+
+
+async def baseline_counts(
+    tenant_id: str, keys: Sequence[OperationKey], now: datetime,
+) -> dict[OperationKey, SliBucket]:
+    """One bucket per operation over the same 14 days, no histogram, its ``start`` as in
+    ``baseline_windows``: the share an availability proposal would have. What corrections on the
+    operation's own SLOs cover is removed, of whatever kind: planned work is planned work. A proposal
+    has no corrections of its own, and SLOs on its whole service or on other operations don't count.
+
+    One query for the corrections, and one read per correction that overlaps (usually none).
+    """
+    start = now - timedelta(days=BASELINE_DAYS)
+    found = await sli_window(tenant_id, keys, start, now, with_p99=False)
+    corrections = await _corrections_by_key(set(found), start)
+    counted: dict[OperationKey, SliBucket] = {}
+    for key, bucket in found.items():
+        counted[key] = bucket
+        if key in corrections:
+            # Read as one SLO's, so ones that overlap on two SLOs subtract once.
+            slo = availability_on(key.service_name, key.operation_name)
+            own = [correction.model_copy(update={"slo_id": slo.id}) for correction in corrections[key]]
+            counts, _ = await without_corrections(tenant_id, slo, bucket, own, start, now)
+            counted[key] = bucket.model_copy(update={"total": counts.total, "errors": counts.bad})
+    return await _from_first_requests(tenant_id, counted, now)
+
+
+async def _corrections_by_key(keys: Collection[OperationKey], ending_after: datetime) -> dict[OperationKey, list[CorrectionWindow]]:
+    """The correction windows of the live SLOs on these keys, ending after a time."""
+    from agenttel_server.platform.storage import storage
+
+    corrections = await storage.list_correction_windows_ending_after(ending_after)
+    if not corrections:
+        return {}
+    key_of = {slo.id: slo_key(slo) for slo in await storage.list_slos()}
+    by_key: dict[OperationKey, list[CorrectionWindow]] = {}
+    for correction in corrections:
+        key = key_of.get(correction.slo_id)
+        if key in keys:
+            by_key.setdefault(key, []).append(correction)  # type: ignore[arg-type]
+    return by_key
+
+
+async def _from_first_requests(
+    tenant_id: str, found: Mapping[OperationKey, SliBucket], now: datetime,
+) -> dict[OperationKey, SliBucket]:
+    """Each bucket starting at its key's own first request, when that's later than the read's start."""
     firsts = await _first_requests(tenant_id, list(found), now)
     return {
         key: bucket.model_copy(update={"start": first}) if (first := firsts.get(key)) and first > bucket.start else bucket

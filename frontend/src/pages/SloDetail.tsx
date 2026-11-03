@@ -2,9 +2,10 @@ import { useMemo, useRef, useState, type ReactNode, type RefObject } from 'react
 import { Link, useParams } from 'react-router-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { MoreHorizontal } from 'lucide-react'
-import { ResponseError, type SloInfo, type SloStatusCode } from '@/api/client'
+import { ResponseError, type CorrectionWindowInfo, type SloInfo, type SloStatusCode } from '@/api/client'
 import { useSetPageLabel } from '@/components/layout/PageTitleContext'
 import { BurnTable } from '@/components/slo/BurnTable'
+import { AddCorrectionDialog, RemoveCorrectionDialog } from '@/components/slo/CorrectionDialogs'
 import { CreateSloDialog } from '@/components/slo/CreateSloDialog'
 import { ModifyTargetDialog } from '@/components/slo/ModifyTargetDialog'
 import { RemoveSloDialog } from '@/components/slo/RemoveSloDialog'
@@ -29,6 +30,7 @@ import { useSloCorrectionWindows } from '@/hooks/useSloAgent'
 import { useSloBudget, useSloBudgetHistory, useSloSeries, useSloStatusHistoryInRange } from '@/hooks/useSlos'
 import { copyWithToast } from '@/lib/clipboard'
 import {
+  formatAt,
   formatBudgetLeft,
   formatBurn,
   formatCount,
@@ -185,6 +187,7 @@ function SloPage({
 }) {
   const [modifying, setModifying] = useState(false)
   const [removing, setRemoving] = useState(false)
+  const [correcting, setCorrecting] = useState(false)
   const menuButton = useRef<HTMLButtonElement>(null)
   const cardButton = useRef<HTMLButtonElement>(null)
   const [opener, setOpener] = useState<RefObject<HTMLElement>>(menuButton)
@@ -215,6 +218,7 @@ function SloPage({
           <MoreMenu
             slo={slo}
             trigger={menuButton}
+            onAddCorrection={() => setCorrecting(true)}
             onRemove={() => {
               setOpener(menuButton)
               setRemoving(true)
@@ -284,7 +288,7 @@ function SloPage({
             <b className="font-semibold text-text">{range.label}</b>
             <span>· the burn-down always shows the {slo.window_days}-day window</span>
           </p>
-          <CorrectionsNote slo={slo} range={range} />
+          <CorrectionsNote slo={slo} range={range} fallbackFocus={menuButton} />
 
           <StatusSection slo={slo} warm={!!budget?.warming_up} range={range} />
           <ChartsSection slo={slo} budget={budget} range={range} />
@@ -293,13 +297,24 @@ function SloPage({
       )}
 
       <ModifyTargetDialog open={modifying} onClose={() => setModifying(false)} slo={slo} />
+      {!unmeasurable && <AddCorrectionDialog open={correcting} onClose={() => setCorrecting(false)} slo={slo} returnFocus={menuButton} />}
       {unmeasurable && <CreateSloDialog open={creating} onClose={() => setCreating(false)} />}
       <RemoveSloDialog open={removing} onClose={() => setRemoving(false)} slo={slo} frozen={frozen} returnFocus={opener} />
     </div>
   )
 }
 
-function MoreMenu({ slo, trigger, onRemove }: { slo: SloInfo; trigger: RefObject<HTMLButtonElement>; onRemove: () => void }) {
+function MoreMenu({
+  slo,
+  trigger,
+  onAddCorrection,
+  onRemove,
+}: {
+  slo: SloInfo
+  trigger: RefObject<HTMLButtonElement>
+  onAddCorrection: () => void
+  onRemove: () => void
+}) {
   return (
     <DropdownMenu.Root>
       <DropdownMenu.Trigger asChild>
@@ -320,8 +335,18 @@ function MoreMenu({ slo, trigger, onRemove }: { slo: SloInfo; trigger: RefObject
           <DropdownMenu.Item asChild className="block cursor-pointer rounded-md px-2.5 py-[7px] outline-none data-[highlighted]:bg-surface-2">
             <Link to="/agents/slo-agent?tab=active">Open in the SLO agent</Link>
           </DropdownMenu.Item>
+          {/* A person who can't stays in the menu, and the click explains; so does an SLO that isn't measured */}
+          <DropdownMenu.Item asChild onSelect={onAddCorrection}>
+            <Button
+              write
+              bare
+              refuse={needsOperation(slo) ? 'needs_operation' : undefined}
+              className="block w-full cursor-pointer rounded-md px-2.5 py-[7px] text-left outline-none data-[highlighted]:bg-surface-2"
+            >
+              Add correction
+            </Button>
+          </DropdownMenu.Item>
           <DropdownMenu.Separator className="my-1 h-px bg-line" />
-          {/* A person who can't stays in the menu, and the click explains */}
           <DropdownMenu.Item asChild onSelect={onRemove}>
             <Button write bare className="block w-full cursor-pointer rounded-md px-2.5 py-[7px] text-left text-bad-text outline-none data-[highlighted]:bg-surface-2">
               Remove SLO
@@ -696,20 +721,58 @@ function BurnSection({ slo, budget, now }: { slo: SloInfo; budget: Budget | null
 
 /**
  * Corrections come out of the budget and burn rates, and stay in the status bar and charts,
- * which show what the service did. They can disagree over the same outage, so say why.
+ * which show what the service did. They can disagree over the same outage, so say why. Each
+ * can be removed from here (mock 3d), after one question.
  */
-function CorrectionsNote({ slo, range }: { slo: SloInfo; range: TimeRangeValue }) {
+function CorrectionsNote({ slo, range, fallbackFocus }: { slo: SloInfo; range: TimeRangeValue; fallbackFocus: RefObject<HTMLElement> }) {
   const { data } = useSloCorrectionWindows(slo.id)
+  const [removing, setRemoving] = useState<CorrectionWindowInfo | null>(null)
+  const opener = useRef<HTMLButtonElement | null>(null)
   const from = range.start.getTime()
   const to = range.end.getTime()
   const inView = (data ?? []).filter(c => Date.parse(c.end) > from && Date.parse(c.start) < to)
-  if (!inView.length) return null
+  const ask = (c: CorrectionWindowInfo, link: HTMLButtonElement) => {
+    opener.current = link
+    setRemoving(c)
+  }
+  const dialog = (
+    <RemoveCorrectionDialog
+      correction={removing}
+      onClose={() => setRemoving(null)}
+      slo={slo}
+      // The link goes with its correction
+      returnFocus={() => (opener.current?.isConnected ? opener.current : fallbackFocus.current)}
+    />
+  )
+  if (!inView.length) return dialog
   const first = inView[0]
-  const what = inView.length === 1 && first ? `The correction from ${formatWhen(first.start)} to ${formatWhen(first.end)} is` : `${inView.length} corrections in this range are`
+  const one = inView.length === 1 && first
+  const what = one ? `The correction from ${formatAt(first.start)} to ${formatAt(first.end)} is` : `${inView.length} corrections in this range are`
   return (
-    <p className="text-[13px] text-text-2">
-      {what} left out of the budget and burn-rate alerts. The status bar and charts{sloKind(slo) === 'latency' ? ', p99 included,' : ''} still show
-      what the service did.
-    </p>
+    <div className="text-[13px] text-text-2">
+      <p>
+        {what} left out of the budget and burn-rate alerts. The status bar and charts{sloKind(slo) === 'latency' ? ', p99 included,' : ''} still show
+        what the service did.{one && <> <RemoveLink correction={first} onAsk={ask} /></>}
+      </p>
+      {!one && (
+        <ul className="mt-1 grid list-none gap-0.5 p-0">
+          {inView.map(c => (
+            <li key={c.id} className="break-words">
+              {formatAt(c.start)} to {formatAt(c.end)} · {c.reason} · <RemoveLink correction={c} onAsk={ask} />
+            </li>
+          ))}
+        </ul>
+      )}
+      {dialog}
+    </div>
+  )
+}
+
+/** A viewer sees it too, and a click explains. */
+function RemoveLink({ correction, onAsk }: { correction: CorrectionWindowInfo; onAsk: (c: CorrectionWindowInfo, link: HTMLButtonElement) => void }) {
+  return (
+    <Button write bare onClick={e => onAsk(correction, e.currentTarget)} className="font-medium text-accent-text hover:underline">
+      Remove correction
+    </Button>
   )
 }

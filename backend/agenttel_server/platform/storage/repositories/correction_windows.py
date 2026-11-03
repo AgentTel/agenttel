@@ -18,7 +18,7 @@ def _window(row: Any) -> CorrectionWindow:
 
 
 class CorrectionWindowRepository:
-    """Create and list an SLO's correction windows, per tenant."""
+    """Create, list and delete an SLO's correction windows, per tenant."""
 
     async def create(self, db: Any, tenant_id: str, window: CorrectionWindow) -> None:
         await db.execute(
@@ -43,6 +43,15 @@ class CorrectionWindowRepository:
             return False
         await self.create(tx, tenant_id, window)
         return True
+
+    async def delete(self, db: Any, tenant_id: str, slo_id: str, window_id: str) -> CorrectionWindow | None:
+        """Delete this SLO's window for good and return it; None when there's no such window here."""
+        async with db.execute(
+            f"DELETE FROM slo_correction_windows WHERE tenant_id = ? AND slo_id = ? AND id = ? RETURNING {_COLUMNS}",
+            (tenant_id, slo_id, window_id),
+        ) as cur:
+            row = await cur.fetchone()
+        return None if row is None else _window(row)
 
     async def list(
         self, db: Any, tenant_id: str, slo_id: str, ending_after: datetime | None = None,

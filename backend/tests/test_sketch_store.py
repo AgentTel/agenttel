@@ -12,6 +12,7 @@ from ddsketch.pb.proto import DDSketchProto
 
 from agenttel_server.models.events import EventType
 from agenttel_server.platform.telemetry import sketches as sketches_mod
+from agenttel_server.platform.telemetry.ingest_events import ingest_events
 from agenttel_server.platform.telemetry.sketches import (
     PER_TENANT_SKETCH_CAP,
     SketchStore,
@@ -39,7 +40,6 @@ def test_sketch_p99_accuracy_within_1pct() -> None:
 @pytest.mark.asyncio
 async def test_cardinality_cap_enforced_and_warning_emitted() -> None:
     """10,001 unique keys: only the first 10,000 are accepted; one warning fires."""
-    from agenttel_server.agents import coordinator as coord_mod
     from agenttel_server.core import audit as audit_mod
 
     store = SketchStore()
@@ -52,9 +52,9 @@ async def test_cardinality_cap_enforced_and_warning_emitted() -> None:
     async def fake_log_action(**kwargs):
         return None
 
-    original_publish = coord_mod.coordinator.publish_event
+    original_publish = ingest_events._sink
     original_log = audit_mod.audit_logger.log_action
-    coord_mod.coordinator.publish_event = fake_publish
+    ingest_events.deliver_locally(fake_publish)
     audit_mod.audit_logger.log_action = fake_log_action
     try:
         accepted = 0
@@ -66,7 +66,7 @@ async def test_cardinality_cap_enforced_and_warning_emitted() -> None:
         for _ in range(5):
             await asyncio.sleep(0)
     finally:
-        coord_mod.coordinator.publish_event = original_publish
+        ingest_events.deliver_locally(original_publish)
         audit_mod.audit_logger.log_action = original_log
 
     assert accepted == PER_TENANT_SKETCH_CAP
@@ -78,7 +78,6 @@ async def test_cardinality_cap_enforced_and_warning_emitted() -> None:
 @pytest.mark.asyncio
 async def test_warning_dedup_within_5min_window() -> None:
     """Second cap-exceeded inside the 5-min window emits no new warning."""
-    from agenttel_server.agents import coordinator as coord_mod
     from agenttel_server.core import audit as audit_mod
 
     store = SketchStore()
@@ -95,9 +94,9 @@ async def test_warning_dedup_within_5min_window() -> None:
     for i in range(PER_TENANT_SKETCH_CAP):
         store.add("tenant-a", "svc", f"op-{i}", bucket=1, value=1.0)
 
-    original_publish = coord_mod.coordinator.publish_event
+    original_publish = ingest_events._sink
     original_log = audit_mod.audit_logger.log_action
-    coord_mod.coordinator.publish_event = fake_publish
+    ingest_events.deliver_locally(fake_publish)
     audit_mod.audit_logger.log_action = fake_log_action
     try:
         store.add("tenant-a", "svc", "overflow-1", bucket=1, value=1.0)
@@ -122,7 +121,7 @@ async def test_warning_dedup_within_5min_window() -> None:
         finally:
             sketches_mod.time.monotonic = original_monotonic
     finally:
-        coord_mod.coordinator.publish_event = original_publish
+        ingest_events.deliver_locally(original_publish)
         audit_mod.audit_logger.log_action = original_log
 
 
@@ -203,7 +202,6 @@ def test_cardinality_warning_event_type_value() -> None:
 @pytest.mark.asyncio
 async def test_maybe_warn_publishes_agent_event_with_correct_payload() -> None:
     """Verify _maybe_warn schedules a publish with the right AgentEvent shape."""
-    from agenttel_server.agents import coordinator as coord_mod
 
     store = SketchStore()
     # Pre-fill to cap
@@ -216,15 +214,15 @@ async def test_maybe_warn_publishes_agent_event_with_correct_payload() -> None:
         captured.append(event)
         return 0
 
-    original = coord_mod.coordinator.publish_event
-    coord_mod.coordinator.publish_event = fake_publish
+    original = ingest_events._sink
+    ingest_events.deliver_locally(fake_publish)
     try:
         store.add("tenant-z", "svc", "overflow", bucket=1, value=1.0)
         # Allow the scheduled task(s) to run.
         await asyncio.sleep(0)
         await asyncio.sleep(0)
     finally:
-        coord_mod.coordinator.publish_event = original
+        ingest_events.deliver_locally(original)
 
     cardinality_events = [
         e for e in captured if e.event_type == EventType.CARDINALITY_WARNING

@@ -36,6 +36,12 @@
     <max_thread_pool_size>2000</max_thread_pool_size>
     <max_concurrent_queries>50</max_concurrent_queries>
 
+    <!-- Nothing leaves the machine on its own: the image sends crash reports to crash.clickhouse.com by default. -->
+    <send_crash_reports>
+        <enabled>false</enabled>
+        <send_logical_errors>false</send_logical_errors>
+    </send_crash_reports>
+
     <!-- System log tables off (an operator can turn query_log back on) -->
     <query_log remove="1"/>
     <query_thread_log remove="1"/>

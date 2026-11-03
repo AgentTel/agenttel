@@ -17,7 +17,7 @@ from agenttel_server.auth.models import Role
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.notification import NotificationChannel
-from agenttel_server.platform.context import set_tenant_id
+from agenttel_server.platform.context import get_tenant_id, set_tenant_id
 from agenttel_server.platform.dispatchers.base import DeliveryOutcome
 from agenttel_server.platform.notifications import inbox_severity, notification_service
 
@@ -104,6 +104,7 @@ async def test_an_slo_burn_alert_reaches_the_inbox_with_a_link(client):
         id=str(uuid.uuid4()), agent_id="slo-agent", action_type="burn_rate_alert", description="d",
         params={"slo_id": "slo-9", "slo_name": "checkout", "severity": "medium", "burn_rate": 2.0,
                 "budget_remaining": 0.4},
+        tenant_id=get_tenant_id(),
     )
     from agenttel_server.agents.memory import memory_for
 

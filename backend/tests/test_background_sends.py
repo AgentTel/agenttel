@@ -76,6 +76,7 @@ def _alert() -> AgentAction:
     return AgentAction(
         id="action", agent_id="custom-mail", action_type="alert", description="errors are up",
         params={"severity": "high", "rule_name": "errors"},
+        tenant_id=get_tenant_id(),
     )
 
 
@@ -183,6 +184,7 @@ async def test_the_slo_agents_slack_alert_doesnt_wait_for_slack(monkeypatch, iso
     action = AgentAction(
         id="burn", agent_id="slo-agent", action_type="burn_rate_alert", description="burning",
         params={"severity": "critical", "slo_name": "pay", "burn_rate": 14.4, "budget_remaining": 0.5},
+        tenant_id=get_tenant_id(),
     )
 
     done = await asyncio.wait_for(execute_burn_rate_alert("slo-agent", SimpleNamespace(), action), _AT_ONCE)

@@ -718,6 +718,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                             "trend": trend_direction,
                             "policy": policy,
                         },
+                        tenant_id=get_tenant_id(),
                     ))
                     await self.memory.set(freeze_key, 0)
             else:
@@ -745,6 +746,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                         "reasoning": reasoning,
                         "policy": policy,
                     },
+                    tenant_id=get_tenant_id(),
                 ))
             else:
                 await self.end_would_have("lift_deployment_freeze", {"service": svc})
@@ -785,6 +787,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                             "trend": trend_direction,
                             "policy": policy,
                         },
+                        tenant_id=get_tenant_id(),
                     ))
                     # Under record-only a stamp of its own: a warning only recorded wasn't sent.
                     await self.stamp_decided(
@@ -830,6 +833,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                         "to_service": to_svc,
                         "reasoning": realloc_reasoning,
                     },
+                    tenant_id=get_tenant_id(),
                 ))
                 await self.stamp_decided(actions[-1], self.cadence_key(stamp))
 
@@ -862,6 +866,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                     "assessments": assessments,
                     "summary": overall_summary,
                 },
+                tenant_id=get_tenant_id(),
             ))
 
         return actions
@@ -920,6 +925,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                     ),
                     "deploy_correlation": corr,
                 },
+                tenant_id=get_tenant_id(),
             ))
             await self.stamp_decided(actions[-1], self.cadence_key(stamp))
         return actions
@@ -965,6 +971,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                         "service": service, "approval_id": request.id, "closed_reason": FREEZE_CLOSED_BUDGET_RECOVERED,
                         "budget_remaining": recovered[service].get("budget_remaining"),
                     },
+                    tenant_id=get_tenant_id(),
                 ))
         return actions
 

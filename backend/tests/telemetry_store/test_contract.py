@@ -34,7 +34,7 @@ from agenttel_server.models.telemetry_store import (
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.charts import budget_history
 from agenttel_server.platform.slo.measure import measure_slos
-from agenttel_server.platform.slo.reads import hourly_counts
+from agenttel_server.platform.slo.reads import baseline_counts, hourly_counts
 from agenttel_server.platform.telemetry_store import histogram, telemetry_store
 from agenttel_server.platform.telemetry_store.base import (
     MAX_KEYS_PER_CALL,
@@ -1175,6 +1175,32 @@ async def test_on_clickhouse_a_counts_only_read_selects_no_histograms(store, mon
     await store.sli_series(tenant, [key], now - timedelta(days=1), now, HOUR)
     await store.sli_window(tenant, [key], now - timedelta(days=1), now)
     assert all("latency_buckets" in sql for sql in sent)  # the check can tell
+
+
+@pytest.mark.parametrize("store", ["clickhouse"], indirect=True)
+async def test_on_clickhouse_an_availability_proposals_counts_select_no_histograms(store, monkeypatch):
+    """14 days of histograms, for a p99 nobody reads, cost about four times the counts."""
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    key = OperationKey("svc", "op")
+    await store.write_spans(tenant, [_span("svc", "op", now - timedelta(hours=2), error=True), _span("svc", "op", now - timedelta(hours=2))])
+    sent: list[str] = []
+    real = store._query
+
+    async def query(sql, *args, **kwargs):
+        sent.append(sql)
+        return await real(sql, *args, **kwargs)
+
+    monkeypatch.setattr(store, "_query", query)
+    original = telemetry_store.backend
+    telemetry_store.set_backend(store)
+    try:
+        window = (await baseline_counts(tenant, [key], now))[key]
+    finally:
+        telemetry_store.set_backend(original)
+
+    assert (window.total, window.errors) == (2.0, 1.0)
+    assert sent
+    assert not [sql for sql in sent if "latency_buckets" in sql or "sumMap" in sql]
 
 
 async def test_last_bucket_is_what_a_series_has_as_its_last_with_requests(store):

@@ -9,14 +9,16 @@ packages expose theirs through the ``agenttel.plugins`` entry point group.
       └─ load_plugins(app, auth_deps)
            ├─ BUILTIN_PLUGINS, in order        ┐
            ├─ entry points, sorted by name     ┴─ register(ctx): add_agent / add_router /
-           │                                      add_schema / add_viewer_tools
+           │                                      add_schema / add_viewer_tools /
+           │                                      set_tenant_retention
            │     register() raises  → PluginLoadError naming the plugin (startup stops)
            └─ required check: settings.required_plugins not loaded → PluginLoadError
 
     lifespan, after the core storage is initialized
       └─ run_plugin_startup(runtime, apply_schema)
            ├─ apply each plugin's DDL (idempotent, after the core schema)
-           └─ build_agents(agent_registry, runtime)   one agent per add_agent, in load order
+           ├─ build_agents(agent_registry, runtime)   one agent per add_agent, in load order
+           └─ hand the retention pass a plugin's per-tenant limits, if one set them
 
 The core never imports an installed plugin package; it only finds it through
 its entry point.
@@ -38,6 +40,7 @@ if TYPE_CHECKING:
     from agenttel_server.agents.base import BaseAgent
     from agenttel_server.agents.registry import AgentRegistry
     from agenttel_server.agents.runtime import AgentRuntime
+    from agenttel_server.platform.retention import TenantRetention
 
 logger = logging.getLogger(__name__)
 
@@ -104,7 +107,15 @@ class PluginContext:
         """Add tables. Applied after the core schema at every startup, so it must be idempotent."""
         _state.schemas.append((self.name, ddl))
 
+    def set_tenant_retention(self, resolver: TenantRetention) -> None:
+        """Set how long a tenant's control-plane rows are kept. Only one plugin may.
 
+        Without it, every tenant follows the install's settings. Telemetry retention
+        isn't touched: it always follows the settings.
+        """
+        if _state.tenant_retention is not None:
+            raise ValueError(f"tenant retention is already set by plugin '{_state.tenant_retention[0]}'")
+        _state.tenant_retention = (self.name, resolver)
 
 
 class _PluginState:
@@ -113,6 +124,7 @@ class _PluginState:
         self.agent_factories: list[tuple[str, AgentFactory]] = []
         self.schemas: list[tuple[str, str]] = []
         self.viewer_tools: set[tuple[str, str]] = set()
+        self.tenant_retention: tuple[str, TenantRetention] | None = None
         self.done = False
 
 
@@ -200,13 +212,15 @@ async def apply_plugin_schemas(apply_schema: SchemaApplier) -> None:
 
 
 async def run_plugin_startup(runtime: AgentRuntime | None, apply_schema: SchemaApplier) -> None:
-    """Apply plugin tables, then build every plugin's agent into the global registry."""
+    """Apply plugin tables, build every plugin's agent, hand over a plugin's retention limits."""
     await apply_plugin_schemas(apply_schema)
 
     from agenttel_server.agents.registry import agent_registry
+    from agenttel_server.platform.retention import retention_policy
 
     count = build_agents(agent_registry, runtime)
     logger.info("Built %d agent(s) from %d plugin(s)", count, len(_state.loaded))
+    retention_policy.set_tenant_retention(_state.tenant_retention[1] if _state.tenant_retention else None)
 
 
 def viewer_tools() -> frozenset[tuple[str, str]]:

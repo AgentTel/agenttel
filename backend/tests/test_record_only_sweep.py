@@ -482,7 +482,7 @@ async def test_deciding_it_run_after_run_records_it_once(spies, monkeypatch, age
 
     async def decide(analysis):  # what the real agent decides once, every run
         return [AgentAction(id=str(ULID()), agent_id=agent_id, action_type=action_type,
-                            description=f"Sweep {action_type}", params=table[action_type])]
+                            description=f"Sweep {action_type}", params=table[action_type], tenant_id=get_tenant_id())]
 
     monkeypatch.setattr(agent, "observe", observe)
     monkeypatch.setattr(agent, "reason", reason)
@@ -627,7 +627,7 @@ async def test_record_only_runs_nothing(spies, monkeypatch, agent_id, action_typ
     _spy_execute(agent, spies, monkeypatch)
     params = table[action_type]
     action = AgentAction(id=f"a-{action_type}", agent_id=agent_id, action_type=action_type,
-                         description=f"Sweep {action_type}", params=params)
+                         description=f"Sweep {action_type}", params=params, tenant_id=get_tenant_id())
     memory = getattr(agent, "memory", None)
     if memory is not None:
         await memory.ensure_loaded()
@@ -672,7 +672,7 @@ async def test_routine_reports_still_run_under_record_only(spies, monkeypatch, a
     agent, table = _record_only_agent(agent_id)
     _spy_execute(agent, spies, monkeypatch)
     action = AgentAction(id=f"a-{action_type}", agent_id=agent_id, action_type=action_type,
-                         description=f"Sweep {action_type}", params=table[action_type])
+                         description=f"Sweep {action_type}", params=table[action_type], tenant_id=get_tenant_id())
 
     result = await agent.act(action)
 
@@ -710,7 +710,7 @@ async def test_the_spies_see_an_agent_that_acts(spies, monkeypatch, agent_id, ac
     agent.config = AgentConfig(policy="auto-approve")
     _spy_execute(agent, spies, monkeypatch)
     action = AgentAction(id=f"a-{action_type}", agent_id=agent_id, action_type=action_type,
-                         description=f"Sweep {action_type}", params=table[action_type])
+                         description=f"Sweep {action_type}", params=table[action_type], tenant_id=get_tenant_id())
 
     await agent.act(action)
 

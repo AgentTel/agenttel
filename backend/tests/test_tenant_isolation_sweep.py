@@ -69,8 +69,9 @@ async def _seed_tenant_a(tenant: str, mark: str) -> dict[str, str]:
         slo_type=SloType.LATENCY, proposed_target=250.0, reasoning=f"{mark} proposal",
         observed_baseline=120.0, headroom_pct=20.0,
     ))
+    window_id = str(uuid.uuid4())
     await storage.create_correction_window(CorrectionWindow(
-        id=str(uuid.uuid4()), slo_id=slo.id, start=now - timedelta(hours=2), end=now - timedelta(hours=1),
+        id=window_id, slo_id=slo.id, start=now - timedelta(hours=2), end=now - timedelta(hours=1),
         reason=f"{mark} maintenance", created_by="ops",
     ))
     await storage.save_approval(ApprovalRequest(
@@ -122,7 +123,7 @@ async def _seed_tenant_a(tenant: str, mark: str) -> dict[str, str]:
         "slo_id": slo.id, "service": service, "service_name": service, "source": service, "target": service,
         "operation_name": operation, "incident_id": incident.id, "channel_id": channel.id,
         "rule_id": rule_id, "key_id": key_id, "agent_id": "slo-agent", "tenant_id": tenant,
-        "task_id": task.id,
+        "task_id": task.id, "window_id": window_id,
     }
 
 
@@ -196,6 +197,7 @@ async def test_no_get_route_shows_another_tenants_data(client, isolated_test_ten
     ("PATCH", "/api/slos/{slo_id}", {"target": 0.99, "reason": "cross-tenant edit"}),
     ("DELETE", "/api/slos/{slo_id}", None),
     ("POST", "/api/slos/{slo_id}/correction-windows", None),
+    ("DELETE", "/api/slos/{slo_id}/correction-windows/{window_id}", None),
     ("POST", "/api/error-budget/services/{service}/unfreeze", {}),
 ])
 async def test_writes_cant_reach_another_tenants_data(client, isolated_test_tenant, method, path, body):

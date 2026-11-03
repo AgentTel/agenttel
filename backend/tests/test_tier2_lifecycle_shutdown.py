@@ -21,6 +21,7 @@ from agenttel_server.agents.memory import AgentMemory
 from agenttel_server.agents.registry import AgentRegistry
 from agenttel_server.agents.scheduler import AgentScheduler
 from agenttel_server.models.agent import AgentAction, AgentConfig, AgentStatus
+from agenttel_server.platform.context import get_tenant_id
 
 pytestmark = pytest.mark.asyncio
 
@@ -748,6 +749,7 @@ class TestAgentErrorHandling:
                 agent_id="stub-agent",
                 action_type="test_action",
                 description="Test action",
+                tenant_id=get_tenant_id(),
             )
         ]
 

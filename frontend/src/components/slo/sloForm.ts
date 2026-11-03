@@ -106,6 +106,29 @@ export function heldPhrase(from: string | null | undefined, windowDays: number, 
 }
 
 /**
+ * What a proposal's share counted, in its reason's words (`span_words` in platform/slo/proposals.py):
+ * "the last 14 days", "the last 30 hours", "the last 1 hour". To when it was read, not to now, so
+ * the figure and the sentence say the same span.
+ */
+export function shareSpan(from: string | null | undefined, readAt: string | null | undefined, days: number): string {
+  const start = from ? Date.parse(from) : NaN
+  const end = readAt ? Date.parse(readAt) : Date.now()
+  if (!Number.isFinite(start) || !Number.isFinite(end)) return `the last ${days} days`
+  // Seconds, then hours, as Python works it out
+  const hours = Math.max(0, (end - start) / 1000 / 3600)
+  if (hours >= 48) return `the last ${roundHalfEven(hours / 24)} days`
+  // Under a day only the hours it has: 23.9 isn't "the last 24 hours"
+  const whole = Math.max(1, hours >= 24 ? roundHalfEven(hours) : Math.floor(hours))
+  return `the last ${whole} hour${whole === 1 ? '' : 's'}`
+}
+
+/** Python's round(): a half goes to the even side, so 9.5 days is 10 and 10.5 is 10. */
+export function roundHalfEven(x: number): number {
+  const r = Math.round(x)
+  return Math.abs(x % 1) === 0.5 && r % 2 !== 0 ? r - 1 : r
+}
+
+/**
  * What a preview's figures are over: its hours while warming up, else what's held of the window.
  */
 export function previewSpan(preview: Pick<SloPreview, 'covered_from' | 'warming_up_until'>, windowDays: number, now: Date = new Date()): string {
