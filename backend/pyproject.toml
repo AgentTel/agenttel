@@ -1,0 +1,16 @@
+    "python-jose[cryptography]>=3.3.0",
+    "bcrypt>=4.0.0",
+    "pytest-timeout>=2.3.0",
+    "pyyaml>=6.0.0",
+
+[tool.setuptools.packages.find]
+include = ["agenttel_server*"]
+
+[tool.ruff]
+# Deselect opt-in test groups by default. Override with `-m eval` or `-m golden`
+# to run them explicitly (e.g. nightly CI, pre-release).
+addopts = "-m 'not eval and not golden'"
+markers = [
+    "eval: agent evaluation tests that make real LLM calls (run with '-m eval')",
+    "golden: regression tests against human-labeled production snapshots (run with '-m golden')",
+]
