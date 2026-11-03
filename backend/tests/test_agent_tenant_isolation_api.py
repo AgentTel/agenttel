@@ -1,5 +1,6 @@
 """End-to-end API tests for cross-tenant isolation on agent endpoints.
 
+The acceptance criteria:
 
   An admin authed as tenant A receives zero foreign-tenant identifiers
   across GET /api/agents, GET /api/agents/{id}, and
@@ -18,6 +19,14 @@ from unittest.mock import MagicMock
 import pytest
 from httpx import ASGITransport, AsyncClient
 
+from agenttel_server.agents.base import BaseAgent
+from agenttel_server.agents.memory import AgentMemory
+from agenttel_server.agents.registry import agent_registry
+from agenttel_server.auth.dependencies import get_current_user
+from agenttel_server.auth.models import Role, UserResponse
+from agenttel_server.main import app
+from agenttel_server.models.agent import AgentAction
+from agenttel_server.platform.context import get_tenant_id, set_tenant_id
 
 pytestmark = pytest.mark.asyncio
 
@@ -82,6 +91,7 @@ def _seed_action(agent: _StubAgent, tenant_id: str, action_id: str, **kw) -> Non
         description=kw.get("description", f"Action {action_id} for {tenant_id}"),
         params=kw.get("params", {"service": f"svc-{tenant_id}"}),
         status=kw.get("status", "executed"),
+        tenant_id=get_tenant_id(),
     )
     agent._append_action(a)
 
@@ -198,6 +208,7 @@ class TestAgentEndpointsTenantIsolation:
 
         app.dependency_overrides[get_current_user] = _user_factory("tenant-b", "admin-b")
         try:
+            r = await http_client.get(f"/api/agents/{stub_agent.id}/execution-stats")
             assert r.status_code == 200
             d = r.json()["data"]
             assert d["total_actions"] == 0
@@ -217,6 +228,7 @@ class TestAgentEndpointsTenantIsolation:
 
         app.dependency_overrides[get_current_user] = _user_factory("tenant-a", "admin-a")
         try:
+            r = await http_client.get(f"/api/agents/{stub_agent.id}/execution-stats")
             assert r.status_code == 200
             d = r.json()["data"]
             assert d["total_actions"] == 2
@@ -227,6 +239,7 @@ class TestAgentEndpointsTenantIsolation:
 
         app.dependency_overrides[get_current_user] = _user_factory("tenant-b", "admin-b")
         try:
+            r = await http_client.get(f"/api/agents/{stub_agent.id}/execution-stats")
             assert r.status_code == 200
             d = r.json()["data"]
             assert d["total_actions"] == 1
@@ -267,6 +280,7 @@ class TestAgentEndpointsTenantIsolation:
         """
         _seed_action(
             stub_agent, "tenant-a", "a-1",
+            params={"service": "storefront-web"},
         )
         _seed_action(
             stub_agent, "tenant-b", "b-1",
@@ -283,6 +297,7 @@ class TestAgentEndpointsTenantIsolation:
             agents = r.json()["data"]
             stub = next(a for a in agents if a["id"] == stub_agent.id)
             services = {a["params"].get("service") for a in stub["recent_actions"]}
+            assert "storefront-web" in services
             assert "merchant-portal" not in services
             assert "ledger-service" not in services
         finally:
