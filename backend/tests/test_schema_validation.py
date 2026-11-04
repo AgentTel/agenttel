@@ -3,14 +3,17 @@
 Covers:
 1. Each agent's reason() with mock LLM returning VALID JSON matching schema
 2. Each agent's reason() with MALFORMED JSON -> heuristic fallback (no exception)
-3. SLO agent handling bare list vs dict format
+3. SLO agent handling bare list vs dict format, and an answer with no proposals in it
 """
 
 from __future__ import annotations
 
 import json
+import logging
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
+
+import pytest
 
 from agenttel_server.agents.error_budget.agent import ErrorBudgetAgent
 from agenttel_server.agents.slo.agent import SloAgent
@@ -248,8 +251,8 @@ async def test_error_budget_reason_malformed_json_falls_back():
 # ---------------------------------------------------------------------------
 
 
-async def test_slo_reason_bare_list_format():
-    """SLO Agent handles LLM returning a bare JSON array (not wrapped in dict)."""
+async def test_slo_reason_bare_list_format(caplog):
+    """SLO Agent handles LLM returning a bare JSON array (not wrapped in dict): the prompt asks for one."""
     await _seed_service()
     agent = SloAgent()
     obs = await agent.observe()
@@ -272,9 +275,11 @@ async def test_slo_reason_bare_list_format():
     mock_llm.analyze = AsyncMock(return_value=_make_llm_response(bare_list))
 
     with patch("agenttel_server.agents.slo.agent.get_provider_for_scope", return_value=mock_llm):
+        caplog.set_level(logging.WARNING, logger="agenttel_server.agents.llm_helpers")
         analysis = await agent.reason(obs)
 
-    # The agent wraps the bare list into {"proposals": [...]} and re-validates
+    # parse_and_validate reads the array as the proposals, at the first try: nothing says it failed
+    assert not [r for r in caplog.records if r.name == "agenttel_server.agents.llm_helpers"]
     assert "proposals" in analysis
     proposals = analysis["proposals"]
     assert len(proposals) == 1
@@ -317,3 +322,34 @@ async def test_slo_reason_dict_format():
     assert proposals[0]["type"] == "availability"
     assert proposals[0]["target"] == 0.9995
     assert proposals[0]["confidence"] == 0.92
+
+
+_NOT_READ = "Only where the schema doesn't read it."
+_ONE_PROPOSAL = {
+    "service": "payment-service", "operation": "POST /api/payments", "type": "availability", "target": 0.999,
+    "baseline": 0.998, "headroom_pct": 10.0, "reasoning": _NOT_READ, "confidence": 0.9,
+}
+
+
+@pytest.mark.parametrize("answer", [
+    {"result": [_ONE_PROPOSAL]},
+    _ONE_PROPOSAL,
+], ids=["object under another key", "one proposal, not in a list"])
+async def test_slo_reason_answer_without_proposals_falls_back_to_heuristics(answer, caplog):
+    """Neither has proposals where the schema reads them. Each once read as the model proposing nothing;
+    now it fails validation, says so, and the heuristics propose."""
+    await _seed_service()
+    agent = SloAgent()
+    obs = await agent.observe()
+
+    mock_llm = AsyncMock()
+    mock_llm.analyze = AsyncMock(return_value=_make_llm_response(answer))
+
+    with patch("agenttel_server.agents.slo.agent.get_provider_for_scope", return_value=mock_llm):
+        caplog.set_level(logging.WARNING, logger="agenttel_server.agents.llm_helpers")
+        analysis = await agent.reason(obs)
+
+    assert "validation failed for SloReasonResponse" in caplog.text
+    proposals = analysis["proposals"]
+    assert proposals, "the heuristics propose"
+    assert not [p for p in proposals if p.get("reasoning") == _NOT_READ]
