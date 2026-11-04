@@ -237,23 +237,23 @@ describe('Audit log', () => {
 });
 
 describe('Audit log: what each row says happened', () => {
-  /** [What, Outcome] for each row, in the table's order. */
+  /** [Who, What, Outcome] for each row, in the table's order. */
   async function cells(rows: AuditEntryInfo[]) {
     listAuditPage.mockResolvedValue(page(rows, rows.length));
     renderAt();
     const table = await screen.findByRole('table', { name: 'Audit log' });
     return within(table).getAllByRole('row').slice(1).map(r => {
       const tds = within(r).getAllByRole('cell');
-      return [tds[2]!.textContent, tds[4]!.textContent];
+      return [tds[1]!.textContent, tds[2]!.textContent, tds[4]!.textContent];
     });
   }
 
   it('reads one ask to lift a freeze three ways: asked, approved and tried, rejected', async () => {
     expect(await cells(ONE_ASK_THREE_WAYS)).toEqual([
-      ['Rejected a request to lift a freeze', 'Rejected by priya'],
-      ['Approved a request to lift a freeze', 'Done'],
-      ['Tried to lift a freeze', 'Nothing lifted: the freeze on checkout had already ended.'],
-      ['Asked to lift a freeze', 'Waiting for approval'],
+      ['priya', 'Rejected a request to lift a freeze', 'Rejected by priya'],
+      ['priya', 'Approved a request to lift a freeze', 'Done'],
+      ['Error Budget agent', 'Tried to lift a freeze', 'Nothing lifted: the freeze on checkout had already ended.'],
+      ['Error Budget agent', 'Asked to lift a freeze', 'Waiting for approval'],
     ]);
     // What came of it stands out by weight; the person's Done and Rejected don't
     expect(screen.getByText('Nothing lifted: the freeze on checkout had already ended.')).toHaveClass('font-medium', 'text-text');
@@ -263,17 +263,17 @@ describe('Audit log: what each row says happened', () => {
 
   it('reads an approved lift that lifted as done, twice', async () => {
     expect(await cells(LIFTED)).toEqual([
-      ['Approved a request to lift a freeze', 'Done'],
-      ['Lifted a freeze', 'Done'],
+      ['priya', 'Approved a request to lift a freeze', 'Done'],
+      ['Error Budget agent', 'Lifted a freeze', 'Done'],
     ]);
   });
 
   it('reads a run that errored, an approval with no run row, record-only and an unlabelled action', async () => {
     expect(await cells(OTHER_ENDINGS)).toEqual([
-      ['Tried to lift a freeze', 'The action failed'],
-      ['Approved a request to create an SLO', "stopped-agent isn't running, so the action wasn't carried out"],
-      ['Would have lifted a freeze', 'Recorded only'],
-      ['Tried to: scale service', 'Service not found'],
+      ['Error Budget agent', 'Tried to lift a freeze', 'The action failed'],
+      ['priya', 'Approved a request to create an SLO', "stopped-agent isn't running, so the action wasn't carried out"],
+      ['Error Budget agent', 'Would have lifted a freeze', 'Recorded only'],
+      ['Quiet agent', 'Tried to: scale service', 'Service not found'],
     ]);
   });
 });

@@ -4,8 +4,8 @@
     person approves ──► resolve: pending → approved in one UPDATE (only one wins)
                           └─► the owning agent's executor runs the action once
                               └─► execution_status / execution_result on the request
-                          └─► a decision row; run_logged says whether the run wrote its own
-    person rejects  ──► resolve: pending → rejected; nothing runs
+                          └─► a decision row, the person's; run_logged says whether the run wrote its own
+    person rejects  ──► resolve: pending → rejected; nothing runs; a decision row, the person's
 
 Agents register their executor (``register_executor``), with their name, when they're
 added to the agent registry, so the platform runs approvals, and says who asks, without
@@ -156,6 +156,7 @@ class ApprovalWorkflow:
             # (the activity counts read it as the run: audit_facts.stands_in_for_run).
             output["run_logged"] = run_logged
         output.update(execution_status=request.execution_status, execution_result=request.execution_result)
+        # The person's row (they decided), filed under the agent that asked, so its Activity has it
         await audit_logger.log_action(
             agent_id=request.agent_id,
             action_type=request.action_type,
@@ -163,6 +164,7 @@ class ApprovalWorkflow:
             input_data=request.params,
             output_data=output,
             status=request.status.value,
+            person=decision.decided_by,
             approved_by=decision.decided_by if decision.approved else None,
             outcome_detail=None if decision.approved else f"Rejected by {decision.decided_by}",
         )

@@ -169,6 +169,7 @@ class AuditRepository:
     ) -> list[AuditActivityCount]:
         """Rows in [start, end) that stand for an action carried out, refused or only recorded,
         grouped by actor, action type, outcome, service and operation (audit_facts.counts_as_action).
+        A person's approval that stands in for its run counts as the run: the agent's.
 
         One grouped query over the rows with facts (idx_audit_tenant_time), and one read of
         the rows still missing them (before the start-up backfill reaches them), whose facts
@@ -176,14 +177,20 @@ class AuditRepository:
         """
         lo, hi = _stored_time(start), _stored_time(end)
         async with db.execute(
-            f"""SELECT actor_kind, actor, action_type, outcome, service, operation, COUNT(*) AS n
-                FROM audit_entries
-                WHERE tenant_id = ? AND timestamp >= ? AND timestamp < ?
-                  AND actor_kind IS NOT NULL
-                  AND outcome IN ('executed', 'failed', 'denied', 'skipped')
-                  AND NOT ({_DECISION} AND NOT {_STANDS_IN_FOR_RUN})
-                GROUP BY actor_kind, actor, action_type, outcome, service, operation""",
-            (tenant_id, lo, hi, NOT_RUNNING_SUFFIX),
+            f"""SELECT CASE WHEN decision AND run THEN 'agent' ELSE actor_kind END AS actor_kind,
+                       CASE WHEN decision AND run THEN agent_id ELSE actor END AS actor,
+                       action_type, outcome, service, operation, COUNT(*) AS n
+                FROM (
+                    SELECT agent_id, actor_kind, actor, action_type, outcome, service, operation,
+                           {_DECISION} AS decision, {_STANDS_IN_FOR_RUN} AS run
+                    FROM audit_entries
+                    WHERE tenant_id = ? AND timestamp >= ? AND timestamp < ?
+                      AND actor_kind IS NOT NULL
+                      AND outcome IN ('executed', 'failed', 'denied', 'skipped')
+                ) AS counted
+                WHERE NOT (decision AND NOT run)
+                GROUP BY 1, 2, action_type, outcome, service, operation""",
+            (NOT_RUNNING_SUFFIX, tenant_id, lo, hi),
         ) as cur:
             rows = await cur.fetchall()
         counts: dict[tuple, int] = {

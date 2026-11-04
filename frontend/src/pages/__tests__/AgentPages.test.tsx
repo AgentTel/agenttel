@@ -275,9 +275,10 @@ describe('agent pages: the shell', () => {
           id: 'a1', agent_id: 'error-budget-agent', action_type: 'lift_deploy_freeze', action_label: 'Lifted a freeze', service: 'checkout',
           operation: null, description: 'Lift deploy freeze on checkout: please', input_data: { service: 'checkout' },
         }),
-        // The decision's own row: approved, and the run's row says what was done.
+        // The decision's own row, the person's: approved, and the run's row says what was done.
         entry({
-          id: 'a2', agent_id: 'error-budget-agent', action_type: 'lift_deploy_freeze', action_label: 'Approved a request to lift a freeze', service: 'checkout',
+          id: 'a2', agent_id: 'error-budget-agent', actor_kind: 'person', actor: 'sam', actor_label: 'sam',
+          action_type: 'lift_deploy_freeze', action_label: 'Approved a request to lift a freeze', service: 'checkout',
           operation: null, status: 'approved', outcome: 'executed', approved_by: 'sam', description: 'Approved by sam: Lift the deployment freeze on checkout?',
           input_data: { service: 'checkout', freeze_id: 'f1' }, output_data: { approval_id: 'p1', run_logged: true },
         }),
@@ -290,20 +291,24 @@ describe('agent pages: the shell', () => {
     expect(day).not.toHaveTextContent('approved by sam.')
   })
 
-  /** Each row's lines: the label, then what's under it. */
+  /** Each row's lines: who acted, the label, then what's under it. */
   async function activityLines(audit: AuditEntryInfo[]) {
     setup({ audit })
     renderAt('/agents/error-budget-agent?tab=activity', <ErrorBudgetAgentDetail />)
     const day = await screen.findByRole('region', { name: /^Today · / })
-    return within(day).getAllByRole('listitem').map(li => [...li.querySelectorAll('p')].map(p => p.textContent))
+    return within(day).getAllByRole('listitem').map(li => {
+      // The line above the label: an avatar (hidden from readers), then the name
+      const who = [...li.querySelector('[aria-hidden="true"]')!.parentElement!.childNodes].filter(n => n.nodeType === Node.TEXT_NODE)
+      return [who.map(n => n.textContent).join(''), ...[...li.querySelectorAll('p')].map(p => p.textContent)]
+    })
   }
 
   it('says a lift that lifted nothing was tried, and why, without "Failed:" or red', async () => {
     expect(await activityLines(ONE_ASK_THREE_WAYS)).toEqual([
-      ['Rejected a request to lift a freeze', 'checkout'],
-      ['Approved a request to lift a freeze', 'checkout'],
-      ['Tried to lift a freeze', 'checkout', 'Nothing lifted: the freeze on checkout had already ended.'],
-      ['Asked to lift a freeze', 'checkout'],
+      ['priya', 'Rejected a request to lift a freeze', 'checkout'],
+      ['priya', 'Approved a request to lift a freeze', 'checkout'],
+      ['Error Budget agent', 'Tried to lift a freeze', 'checkout', 'Nothing lifted: the freeze on checkout had already ended.'],
+      ['Error Budget agent', 'Asked to lift a freeze', 'checkout'],
     ])
     const why = screen.getByText('Nothing lifted: the freeze on checkout had already ended.')
     expect(why).toHaveClass('font-medium', 'text-text')
@@ -313,17 +318,17 @@ describe('agent pages: the shell', () => {
 
   it('keeps its own sentence for a lift a person approved, under the approval', async () => {
     expect(await activityLines(LIFTED)).toEqual([
-      ['Approved a request to lift a freeze', 'checkout'],
-      ['Lifted the deployment freeze on checkout: approved by priya.', 'checkout'],
+      ['priya', 'Approved a request to lift a freeze', 'checkout'],
+      ['Error Budget agent', 'Lifted the deployment freeze on checkout: approved by priya.', 'checkout'],
     ])
   })
 
   it('reads a run that errored, an approval with no run row, record-only and an unlabelled action', async () => {
     expect(await activityLines(OTHER_ENDINGS)).toEqual([
-      ['Tried to lift a freeze', 'checkout', 'The action failed'],
-      ['Approved a request to create an SLO', 'checkout', "stopped-agent isn't running, so the action wasn't carried out"],
-      ['Would have lifted a freeze', 'checkout'],
-      ['Tried to: scale service', 'Service not found'],
+      ['Error Budget agent', 'Tried to lift a freeze', 'checkout', 'The action failed'],
+      ['priya', 'Approved a request to create an SLO', 'checkout', "stopped-agent isn't running, so the action wasn't carried out"],
+      ['Error Budget agent', 'Would have lifted a freeze', 'checkout'],
+      ['Quiet agent', 'Tried to: scale service', 'Service not found'],
     ])
   })
 

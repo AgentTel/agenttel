@@ -183,7 +183,8 @@ def reads_done(agent_id: str, status: str, output_data: Mapping[str, object]) ->
 def counts_as_action(agent_id: str, status: str, output_data: Mapping[str, object]) -> bool:
     """Whether an audit row stands for an action carried out, refused or only recorded (the
     activity counts): not a request waiting for approval, and not a decision unless it
-    stands in for its run. storage.audit_activity applies the same rule in SQL."""
+    stands in for its run. storage.audit_activity applies the same rule in SQL, and counts a
+    decision that stands in for its run as the agent's, not the person's who decided."""
     if outcome_of(status, output_data) == "pending":
         return False
     return not is_decision(status, output_data) or stands_in_for_run(agent_id, status, output_data)
