@@ -281,8 +281,8 @@ async def test_the_words_name_the_operation_counting_every_span_again(agent):
 
     [ask] = await _asks()
     assert ask.reasoning == (
-        f"Its budget reads 90.0% left, but POST /legacy on {SERVICE} hasn't served a request in 90 days, so its "
-        "SLOs count every span again, and its successful calls may hide the failures that froze it."
+        "Its budget reads 90.0% left, but POST /legacy hasn't served a request in 90 days, so its SLOs count every "
+        f"span again, and its successful calls may hide the failures that froze {SERVICE}."
     )
 
 
@@ -296,9 +296,48 @@ async def test_the_words_for_several_operations_counting_every_span_again(agent)
 
     [ask] = await _asks()
     assert ask.reasoning == (
-        f"Its budget reads 90.0% left, but POST /a and POST /b on {SERVICE} haven't served a request in 7 days, so "
-        "their SLOs count every span again, and their successful calls may hide the failures that froze it."
+        "Its budget reads 90.0% left, but POST /a and POST /b haven't served a request in 7 days, so their SLOs "
+        f"count every span again, and their successful calls may hide the failures that froze {SERVICE}."
     )
+
+
+@pytest.mark.parametrize("names,named", [
+    (["POST /c", "POST /a", "POST /b"], "POST /a, POST /b and POST /c"),
+    (["POST /e", "POST /d", "POST /c", "POST /b", "POST /a"], "POST /a, POST /b, POST /c and 2 more"),
+])
+async def test_the_words_name_up_to_three_operations(agent, names, named):
+    """Three by name; four or more name the first three and count the rest."""
+    for name in names:
+        await _left(await _op_slo(name), 0.9, SliSet.ALL, lookback=90)
+    await storage.start_deploy_freeze(
+        SERVICE, reason="r", started_by=AGENT, sli_sets={slo.id: "served" for slo in await storage.list_slos()},
+    )
+
+    await _cycle(agent)
+
+    [ask] = await _asks()
+    assert ask.reasoning == (
+        f"Its budget reads 90.0% left, but {named} haven't served a request in 90 days, so their SLOs count every "
+        f"span again, and their successful calls may hide the failures that froze {SERVICE}."
+    )
+
+
+@pytest.mark.parametrize("operation,said", [
+    (None, f"{SERVICE} hasn't served a request in 1 day, so its SLOs count every span again, and its successful calls "
+           "may hide the failures that froze it."),
+    ("POST /legacy", "POST /legacy hasn't served a request in 1 day, so its SLOs count every span again, and its "
+                     f"successful calls may hide the failures that froze {SERVICE}."),
+])
+async def test_a_lookback_of_one_day_says_1_day(agent, operation, said):
+    """A store that keeps a day: "in 1 day", for the whole service and for an operation."""
+    slo = await _op_slo(operation)
+    await _left(slo, 0.9, SliSet.ALL, lookback=1)
+    await storage.start_deploy_freeze(SERVICE, reason="r", started_by=AGENT, sli_sets={slo.id: "served"})
+
+    await _cycle(agent)
+
+    [ask] = await _asks()
+    assert ask.reasoning == f"Its budget reads 90.0% left, but {said}"
 
 
 async def test_the_words_name_what_counts_only_what_it_serves_when_another_slo_doesnt(agent):
@@ -314,7 +353,7 @@ async def test_the_words_name_what_counts_only_what_it_serves_when_another_slo_d
     [ask] = await _asks()
     assert ask.reasoning == (
         "Its budget reads 90.0% left, but since the freeze its SLOs for the whole service count only the requests "
-        "it serves, so the 90.0% may leave out the failures that froze it."
+        f"it serves, so the 90.0% may leave out the failures that froze {SERVICE}."
     )
 
 

@@ -263,8 +263,8 @@ async def test_a_freeze_raised_while_it_served_asks_a_person_once_it_counts_ever
     [ask] = await _lift_requests("pending")
     assert (ask.description, ask.reasoning) == (
         TITLE,
-        f"Its budget reads 100.0% left, but POST /pay on {SERVICE} hasn't served a request in 90 days, so its SLOs "
-        "count every span again, and its successful calls may hide the failures that froze it.",
+        "Its budget reads 100.0% left, but POST /pay hasn't served a request in 90 days, so its SLOs count every "
+        f"span again, and its successful calls may hide the failures that froze {SERVICE}.",
     )
 
 
@@ -358,8 +358,8 @@ async def test_a_retired_route_still_calling_out_asks_and_names_it(on, client: A
     assert await storage.get_active_deploy_freeze(SERVICE) is not None
     [ask] = await _lift_requests("pending")
     assert ask.reasoning == (
-        f"Its budget reads 100.0% left, but POST /legacy on {SERVICE} hasn't served a request in 90 days, so its "
-        "SLOs count every span again, and its successful calls may hide the failures that froze it."
+        "Its budget reads 100.0% left, but POST /legacy hasn't served a request in 90 days, so its SLOs count every "
+        f"span again, and its successful calls may hide the failures that froze {SERVICE}."
     )
 
 

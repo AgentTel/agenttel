@@ -86,10 +86,10 @@ NEEDS_OPERATION_REASON = "This SLO covers a whole service, so it sets no budget.
 # A saved budget older than this is measured again before it drives a zone or freeze.
 BUDGET_MAX_AGE = timedelta(minutes=5)
 
-# A lift that rests on a change in what the service's SLOs count goes to a person (#353): its title,
-# and why, when they now count only what it serves, or every span again. {left} as the lift's own
-# description has it. The SLOs that changed are named by what they're on, unless every SLO of the
-# service now counts only what it serves.
+# A lift that rests on a change in what the service's SLOs count goes to a person: its title, and why,
+# when they now count only what it serves, or every span again. {left} as the lift's own description
+# has it. The SLOs that changed are named by what they're on, unless every SLO of the service now counts
+# only what it serves. Once a sentence names an operation, it ends with the service's name, not "it".
 LIFT_ASK_TITLE = "Lift the deployment freeze on {service}?"
 LIFT_ASK_SERVED = (
     "Its budget reads {left}% left, but since the freeze its SLOs count only the requests {service} serves, "
@@ -97,16 +97,21 @@ LIFT_ASK_SERVED = (
 )
 LIFT_ASK_SERVED_SOME = (
     "Its budget reads {left}% left, but since the freeze its SLOs for {subjects} count only the requests it "
-    "serves, so the {left}% may leave out the failures that froze it."
+    "serves, so the {left}% may leave out the failures that froze {service}."
 )
-# {what}: the service, for an SLO on the whole service, else "POST /legacy on checkout".
-LIFT_ASK_EVERY_SPAN = (
-    "Its budget reads {left}% left, but {what} hasn't served a request in {lookback} days, so its SLOs "
+# {lookback}: "90 days", "1 day". An SLO on the whole service: the service hasn't served.
+LIFT_ASK_EVERY_SPAN_SERVICE = (
+    "Its budget reads {left}% left, but {service} hasn't served a request in {lookback}, so its SLOs "
     "count every span again, and its successful calls may hide the failures that froze it."
 )
+LIFT_ASK_EVERY_SPAN = (
+    "Its budget reads {left}% left, but {operation} hasn't served a request in {lookback}, so its SLOs "
+    "count every span again, and its successful calls may hide the failures that froze {service}."
+)
+# {operations}: up to three names, then "and 2 more" (_up_to_three).
 LIFT_ASK_EVERY_SPAN_SEVERAL = (
-    "Its budget reads {left}% left, but {what} haven't served a request in {lookback} days, so their SLOs "
-    "count every span again, and their successful calls may hide the failures that froze it."
+    "Its budget reads {left}% left, but {operations} haven't served a request in {lookback}, so their SLOs "
+    "count every span again, and their successful calls may hide the failures that froze {service}."
 )
 WHOLE_SERVICE = "the whole service"
 # An approved lift whose freeze ended while it waited, or was replaced by another: nothing is lifted.
@@ -116,6 +121,16 @@ LIFT_ASK_FREEZE_ENDED = "{service} isn't under the freeze this asked to lift any
 def _and(items: list[str]) -> str:
     """"a", "a and b", "a, b and c"."""
     return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+def _up_to_three(items: list[str]) -> str:
+    """``_and`` of up to three; four or more name three and count the rest: "a, b, c and 2 more"."""
+    return _and(items) if len(items) <= 3 else f"{', '.join(items[:3])} and {len(items) - 3} more"
+
+
+def _days(n: int) -> str:
+    """"1 day", "90 days"."""
+    return f"{n} day" if n == 1 else f"{n} days"
 
 
 def _json_safe(forecast: dict[str, object]) -> dict[str, object]:
@@ -1054,19 +1069,25 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         """Why a lift goes to a person: SLOs now count only what it serves, or every span again over the
         lookback the store used, named by what they're on. None until a budget says that lookback (one
         saved before the rule)."""
+        figure = f"{left:.1f}"
         if change.to_served:
             if all(entry["set"] == SliSet.SERVED.value for entry in counted.values() if entry.get("set_matters", True)):
-                return LIFT_ASK_SERVED.format(left=f"{left:.1f}", service=svc)
+                return LIFT_ASK_SERVED.format(left=figure, service=svc)
             subjects = _and([operation or WHOLE_SERVICE for operation in change.to_served])
-            return LIFT_ASK_SERVED_SOME.format(left=f"{left:.1f}", subjects=subjects)
+            return LIFT_ASK_SERVED_SOME.format(left=figure, subjects=subjects, service=svc)
         if change.lookback_days is None:
             logger.info("Not lifting %s's freeze yet: what its SLOs count changed, and no budget says over how long", svc)
             return None
+        lookback = _days(change.lookback_days)
         # The whole service not serving means none of its operations does.
-        operations = [] if None in change.to_all else [str(op) for op in change.to_all]
-        words = LIFT_ASK_EVERY_SPAN_SEVERAL if len(operations) > 1 else LIFT_ASK_EVERY_SPAN
-        what = f"{_and(operations)} on {svc}" if operations else svc
-        return words.format(left=f"{left:.1f}", what=what, lookback=change.lookback_days)
+        if None in change.to_all:
+            return LIFT_ASK_EVERY_SPAN_SERVICE.format(left=figure, service=svc, lookback=lookback)
+        operations = [str(op) for op in change.to_all]
+        if len(operations) == 1:
+            return LIFT_ASK_EVERY_SPAN.format(left=figure, operation=operations[0], lookback=lookback, service=svc)
+        return LIFT_ASK_EVERY_SPAN_SEVERAL.format(
+            left=figure, operations=_up_to_three(operations), lookback=lookback, service=svc,
+        )
 
     async def _lift_already_asked(self, freeze_id: str) -> bool:
         """A person was asked to lift this freeze: waiting, approved or rejected, their answer stands for
