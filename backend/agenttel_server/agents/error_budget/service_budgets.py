@@ -23,7 +23,9 @@ What each SLO's SLI counts (#353) can change under a freeze: one SERVER, CONSUME
 turns a key to count only what it serves, and its last one leaving the lookback turns it back to every
 span. Either can read as a recovery that isn't one, so a freeze records the sets of the SLOs that set
 its zone when it was measured (``counted_sets``, ``recorded_sets``, DeployFreeze.sli_sets) and a lift on
-a change in one of those, where the set decides what it reads now (``set_change``), goes to a person.
+a change in one of those, where the set decides what it reads now (``set_change``), goes to a person. So
+does a lift once one of those stopped serving: it reads no data and leaves the zone, while the calls out
+under its name, which every span would count, go on.
 """
 
 from __future__ import annotations
@@ -218,6 +220,9 @@ def counted_sets(
         set_matters    its set decides what it reads: it has data, or reads none only because its rule
                        leaves out the spans in its window (``stopped_serving``). One with no spans in its
                        window reads no data on either set, so a change of set is nothing a lift rests on
+        stopped_serving  it reads no data because its rule leaves out the spans in its window: its
+                       operation served nothing there while its calls out or inner work went on, so it
+                       sets no zone now, though those spans would hold it red over every span
 
     An SLO with no budget isn't measured, so it's in none."""
     counted: dict[str, dict[str, dict[str, object]]] = {}
@@ -228,6 +233,7 @@ def counted_sets(
                 "set": budget.counted_set.value, "lookback_days": budget.entry_lookback_days,
                 "operation": slo.operation_name or None, "sets_zone": budget.drives_zones,
                 "set_matters": budget.has_data or budget.status_reason == "stopped_serving",
+                "stopped_serving": not budget.has_data and budget.status_reason == "stopped_serving",
             }
     return counted
 
@@ -244,6 +250,9 @@ class SetChange:
     """How what a service's SLOs count has moved since a freeze or request was measured: the operations
     whose SLOs moved each way (None: an SLO on the whole service), in name order."""
 
+    # Reading no data now because they stopped serving (``stopped_serving``), whatever set they count:
+    # what failed when it froze isn't counted any more, so the service can read recovered on the rest.
+    stopped: tuple[str | None, ...] = ()
     # Now counting only what they serve, where they counted every span then.
     to_served: tuple[str | None, ...] = ()
     # Counting every span again.
@@ -258,24 +267,32 @@ def set_change(recorded: Mapping[str, object] | None, counted: Mapping[str, Mapp
     was measured (DeployFreeze.sli_sets, a request's ``sli_sets``). No record: measured before #353's
     rule, over every span, every SLO. An SLO the record doesn't name was created since, or set no zone
     then (``recorded_sets``); one whose set decides nothing it reads now (``set_matters``) can't be what
-    reads recovered. Neither counts as a change."""
+    reads recovered. Neither counts as a change. One it names that stopped serving does, whatever set it
+    counts: it reads no data, so it's out of the zone, while its calls out go on, which every span would
+    count, as before the rule. One with no spans in its window at all reads no data either way."""
+    stopped: set[str | None] = set()
     served: set[str | None] = set()
     every: set[str | None] = set()
     lookbacks: list[int | None] = []
     for slo_id, now in counted.items():
         was = SliSet.ALL.value if recorded is None else recorded.get(slo_id)
-        if was is None or now["set"] == was or not now.get("set_matters", True):
+        if was is None:
             continue
         operation = now.get("operation")
+        if now.get("stopped_serving"):
+            stopped.add(operation)  # type: ignore[arg-type]
+            continue
+        if now["set"] == was or not now.get("set_matters", True):
+            continue
         if now["set"] == SliSet.SERVED.value:
             served.add(operation)  # type: ignore[arg-type]
         else:
             every.add(operation)  # type: ignore[arg-type]
             lookbacks.append(now.get("lookback_days"))  # type: ignore[arg-type]
-    if not served and not every:
+    if not stopped and not served and not every:
         return None
     return SetChange(
-        to_served=_in_name_order(served), to_all=_in_name_order(every),
+        stopped=_in_name_order(stopped), to_served=_in_name_order(served), to_all=_in_name_order(every),
         lookback_days=max((d for d in lookbacks if d is not None), default=None),
     )
 

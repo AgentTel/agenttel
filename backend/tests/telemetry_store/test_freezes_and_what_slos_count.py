@@ -16,6 +16,8 @@ freeze while its steps and calls kept failing. Figures at 95%: left = 1 - bad / 
 
 from __future__ import annotations
 
+import uuid
+
 import pytest
 from httpx import AsyncClient
 from opentelemetry.trace import SpanKind
@@ -361,6 +363,64 @@ async def test_a_retired_route_still_calling_out_asks_and_names_it(on, client: A
         "Its budget reads 100.0% left, but POST /legacy hasn't served a request in 90 days, so its SLOs count every "
         f"span again, and its successful calls may hide the failures that froze {SERVICE}."
     )
+
+
+async def _frozen_while_pay_served(client: AsyncClient, *, calls_out: bool) -> tuple[SloDefinition, SloDefinition]:
+    """POST /pay served 100 requests 30 hours ago, 20 of them failed, outside its 1-day window; GET /status
+    served 500 good ones. A freeze recorded as raised while both served. With ``calls_out``, 40 failed
+    calls out under POST /pay's name 5 minutes ago: over every span, as on main, it reads 40 and 40 bad."""
+    await _past_warm_up()
+    await _send(client, _ago(hours=30), good=100, errors=20)
+    if calls_out:
+        await _send(client, _ago(minutes=5), errors=40, kind=SpanKind.CLIENT)
+    await _send(client, _ago(hours=30), good=500, operation="GET /status")
+    pay = SloDefinition(
+        id=str(uuid.uuid4()), name="POST /pay availability", service_name=SERVICE, operation_name="POST /pay",
+        slo_type=SloType.AVAILABILITY, target=0.95, window_days=1,
+    )
+    await storage.save_slo(pay)
+    status = await save_slo(SloType.AVAILABILITY, 0.95, SERVICE, "GET /status")
+    await storage.start_deploy_freeze(
+        SERVICE, reason="Enforce deployment freeze", started_by=AGENT, sli_sets={pay.id: "served", status.id: "served"},
+    )
+    return pay, status
+
+
+async def test_a_red_operation_that_stops_serving_while_its_calls_go_on_asks_a_person(on, client: AsyncClient, run):
+    """POST /pay's SLO counts what it serves, none of it in its window: No data, stopped_serving, out of the
+    zone, and the service reads healthy on GET /status alone. Its failed calls go on, which main counts, so
+    there the freeze holds; here the lift goes to a person, saying why."""
+    pay, status = await _frozen_while_pay_served(client, calls_out=True)
+
+    for _ in range(3):
+        await run()
+
+    left = await storage.get_slo_budget(pay.id)
+    assert (left.has_data, left.status_reason, left.sli_set) == (False, "stopped_serving", SliSet.SERVED)
+    assert (await storage.get_slo_budget(status.id)).budget_remaining == 1.0
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+    assert await _rows("lift_deployment_freeze") == []
+    [ask] = await _lift_requests("pending")
+    assert (ask.description, ask.reasoning) == (
+        TITLE,
+        "Its budget reads 100.0% left, but POST /pay served no requests in its SLO's window, so the failures that "
+        f"froze {SERVICE} aren't counted any more.",
+    )
+
+
+async def test_a_red_operation_with_no_spans_in_its_window_drops_out_as_before(on, client: AsyncClient, run):
+    """No calls out either: POST /pay has no spans in its window, so it reads No data (no_requests) over every
+    span too, and the freeze lifts by itself on GET /status, as on main."""
+    pay, _ = await _frozen_while_pay_served(client, calls_out=False)
+
+    for _ in range(3):
+        await run()
+
+    assert (await storage.get_slo_budget(pay.id)).status_reason == "no_requests"
+    assert await storage.get_active_deploy_freeze(SERVICE) is None
+    [lifted] = await _rows("lift_deployment_freeze")
+    assert (lifted.status, lifted.input_data["budget_remaining"]) == ("executed", 1.0)
+    assert await _lift_requests() == []
 
 
 async def _a_person_asks_through_the_chat_tool(tenant_id: str) -> None:

@@ -113,6 +113,11 @@ LIFT_ASK_EVERY_SPAN_SEVERAL = (
     "Its budget reads {left}% left, but {operations} haven't served a request in {lookback}, so their SLOs "
     "count every span again, and their successful calls may hide the failures that froze {service}."
 )
+# An SLO that set the zone when it froze reads no data now: its operation stopped serving.
+LIFT_ASK_STOPPED = (
+    "Its budget reads {left}% left, but {operation} served no requests in its SLO's window, so the failures "
+    "that froze {service} aren't counted any more."
+)
 WHOLE_SERVICE = "the whole service"
 # An approved lift whose freeze ended while it waited, or was replaced by another: nothing is lifted.
 LIFT_ASK_FREEZE_ENDED = "{service} isn't under the freeze this asked to lift any more: nothing was lifted"
@@ -1032,9 +1037,10 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         counts the set it counted when the freeze was measured (DeployFreeze.sli_sets; none recorded:
         every span, from before #353's rule). Otherwise the recovery may be only that change: one span
         of a deciding kind takes a red worker's SLO off its failures for the whole lookback, and the
-        last one leaving it lets good calls out water them down. So it asks a person, as a lift asked
-        for through a tool does, once a freeze: a person's answer stands for that freeze. None when
-        it has asked already, or can't yet say why."""
+        last one leaving it lets good calls out water them down. An SLO that set the zone and stopped
+        serving reads no data, so the rest can read recovered while its calls out go on failing. So it
+        asks a person, as a lift asked for through a tool does, once a freeze: a person's answer stands
+        for that freeze. None when it has asked already, or can't yet say why."""
         freeze = await storage.get_active_deploy_freeze(svc)
         change = set_change(freeze.sli_sets if freeze is not None else None, counted)
         left = float(params["budget_remaining"]) * 100  # type: ignore[arg-type]
@@ -1066,10 +1072,14 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
     def _lift_ask_words(
         svc: str, left: float, change: SetChange, counted: Mapping[str, Mapping[str, object]],
     ) -> str | None:
-        """Why a lift goes to a person: SLOs now count only what it serves, or every span again over the
-        lookback the store used, named by what they're on. None until a budget says that lookback (one
-        saved before the rule)."""
+        """Why a lift goes to a person: an SLO that set the zone stopped serving, SLOs now count only what it
+        serves, or every span again over the lookback the store used, named by what they're on. None until
+        a budget says that lookback (one saved before the rule)."""
         figure = f"{left:.1f}"
+        if change.stopped:
+            # What failed isn't counted at all: that says more than any change of set beside it.
+            stopped = svc if None in change.stopped else _up_to_three([str(op) for op in change.stopped])
+            return LIFT_ASK_STOPPED.format(left=figure, operation=stopped, service=svc)
         if change.to_served:
             if all(entry["set"] == SliSet.SERVED.value for entry in counted.values() if entry.get("set_matters", True)):
                 return LIFT_ASK_SERVED.format(left=figure, service=svc)

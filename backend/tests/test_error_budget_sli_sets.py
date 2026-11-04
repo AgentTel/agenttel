@@ -183,16 +183,27 @@ def test_a_change_either_way():
     assert set_change({"c": "served"}, counted) is None  # an SLO it named is gone; the others weren't named
 
 
+def test_an_slo_that_stopped_serving_is_a_change_whatever_set_it_counts():
+    counted = {
+        "pay": {"set": "served", "lookback_days": 90, "operation": "POST /pay", "set_matters": True, "stopped_serving": True},
+        "status": {"set": "served", "lookback_days": 90, "operation": "GET /status", "set_matters": True, "stopped_serving": False},
+    }
+    assert set_change({"pay": "served", "status": "served"}, counted) == SetChange(stopped=("POST /pay",))
+    assert set_change({"pay": "all"}, counted) == SetChange(stopped=("POST /pay",))
+    assert set_change(None, counted) == SetChange(stopped=("POST /pay",), to_served=("GET /status",))
+    assert set_change({"status": "served"}, counted) is None  # it set no zone when it froze
+
+
 def test_a_set_that_decides_nothing_an_slo_reads_now_changes_nothing():
     """POST /legacy has no spans in its window at all: it reads no data whichever set it counts, so its
     set can't be what made the service read recovered. POST /pay reads none only because it counts what
     it serves, and its calls out in the window aren't that: its set took it off the zone."""
     counted = {
         "legacy": {"set": "all", "lookback_days": 90, "operation": "POST /legacy", "set_matters": False},
-        "pay": {"set": "served", "lookback_days": 90, "operation": "POST /pay", "set_matters": True},
+        "pay": {"set": "served", "lookback_days": 90, "operation": "POST /pay", "set_matters": True, "stopped_serving": True},
     }
     assert set_change({"legacy": "served"}, counted) is None
-    assert set_change({"legacy": "served", "pay": "all"}, counted) == SetChange(to_served=("POST /pay",))
+    assert set_change({"legacy": "served", "pay": "all"}, counted) == SetChange(stopped=("POST /pay",))
 
 
 def _budget(slo: SloDefinition, **fields) -> SloBudget:
@@ -248,9 +259,67 @@ async def test_an_slo_its_set_took_off_the_zone_still_asks(agent):
     assert (await storage.get_active_deploy_freeze(SERVICE)).id == freeze.id
     [ask] = await _asks()
     assert ask.reasoning == (
-        f"Its budget reads 90.0% left, but since the freeze its SLOs count only the requests {SERVICE} serves, "
-        "so the 90.0% may leave out the failures that froze it."
+        "Its budget reads 90.0% left, but POST /pay served no requests in its SLO's window, so the failures that "
+        f"froze {SERVICE} aren't counted any more."
     )
+
+
+async def _stopped(slo: SloDefinition) -> None:
+    """Its operation served nothing in its window while its calls out went on: No data, stopped_serving."""
+    await storage.save_slo_budget(SloBudget(
+        slo_id=slo.id, budget_remaining=1.0, has_data=False, status="no_data", status_reason="stopped_serving",
+        sli_set=SliSet.SERVED, entry_lookback_days=90,
+    ))
+
+
+@pytest.mark.parametrize("operation,named", [("POST /pay", "POST /pay"), (None, SERVICE)])
+async def test_an_slo_that_set_the_zone_and_stopped_serving_asks_whatever_it_counts(agent, operation, named):
+    """Frozen while POST /pay served, red; it stopped serving and its calls out go on. It counts what it
+    serves, as recorded, so nothing changed set: it reads no data and leaves the zone, and the service
+    reads 90% on GET /status alone, where every span, as on main, would still count its failed calls."""
+    pay, status = await _op_slo(operation), await _op_slo("GET /status")
+    await _stopped(pay)
+    await _left(status, 0.9, SliSet.SERVED)
+    freeze, _ = await storage.start_deploy_freeze(
+        SERVICE, reason="r", started_by=AGENT, sli_sets={pay.id: "served", status.id: "served"},
+    )
+
+    await _cycle(agent)
+
+    assert (await storage.get_active_deploy_freeze(SERVICE)).id == freeze.id
+    assert await _lifted_rows() == []
+    [ask] = await _asks()
+    assert (ask.description, ask.reasoning) == (
+        f"Lift the deployment freeze on {SERVICE}?",
+        f"Its budget reads 90.0% left, but {named} served no requests in its SLO's window, so the failures that "
+        f"froze {SERVICE} aren't counted any more.",
+    )
+    [listed] = await active_freezes()
+    assert listed["lifts_by_itself"] is False
+
+
+async def test_an_slo_that_stopped_serving_and_set_no_zone_then_changes_nothing(agent):
+    """Not recorded: it set no zone when the freeze was measured, so it can't have held it."""
+    pay, status = await _op_slo("POST /pay"), await _op_slo("GET /status")
+    await _stopped(pay)
+    await _left(status, 0.9, SliSet.SERVED)
+    await storage.start_deploy_freeze(SERVICE, reason="r", started_by=AGENT, sli_sets={status.id: "served"})
+
+    await _cycle(agent)
+
+    assert await storage.get_active_deploy_freeze(SERVICE) is None
+    assert await _asks() == []
+
+
+async def test_a_waiting_request_stays_when_an_slo_it_recorded_stopped_serving(agent):
+    pay, status = await _op_slo("POST /pay"), await _op_slo("GET /status")
+    await _stopped(pay)
+    await _left(status, 0.9, SliSet.SERVED)
+    request = await _freeze_request(sli_sets={pay.id: "served", status.id: "served"})
+
+    await _cycle(agent)
+
+    assert (await storage.get_approval(request)).status.value == "pending"
 
 
 async def test_an_slo_reading_no_data_on_either_set_lifts_by_itself(agent):
