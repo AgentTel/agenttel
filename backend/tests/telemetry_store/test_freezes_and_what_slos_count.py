@@ -165,7 +165,10 @@ async def test_approving_the_ask_lifts_the_freeze_and_it_isnt_asked_again(on, cl
     assert decided.json()["data"]["execution_status"] == "executed", decided.text
     assert await storage.get_active_deploy_freeze(SERVICE) is None
     [lifted] = [r for r in await _rows("lift_deploy_freeze") if r.status == "executed"]  # the run's own row
+    [decision] = [r for r in await _rows("lift_deploy_freeze") if r.status == "approved"]
     assert lifted.input_data["freeze_id"] == ask.params["freeze_id"]
+    assert decision.approved_by
+    assert lifted.description == f"Lifted the deployment freeze on {SERVICE}: approved by {decision.approved_by}."
     for _ in range(2):
         await run()
     assert [a.id for a in await _lift_requests()] == [ask.id]

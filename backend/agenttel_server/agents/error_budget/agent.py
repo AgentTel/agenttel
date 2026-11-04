@@ -59,6 +59,7 @@ from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.approval import ApprovalStatus
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.models.events import AgentEvent, EventType
+from agenttel_server.models.slo import SloBudget, SloDefinition
 from agenttel_server.models.telemetry_store import OperationKey, SliSet
 from agenttel_server.platform.actions import has_action_handler
 from agenttel_server.platform.approval import (
@@ -119,8 +120,12 @@ LIFT_ASK_STOPPED = (
     "that froze {service} aren't counted any more."
 )
 WHOLE_SERVICE = "the whole service"
-# An approved lift whose freeze ended while it waited, or was replaced by another: nothing is lifted.
-LIFT_ASK_FREEZE_ENDED = "{service} isn't under the freeze this asked to lift any more: nothing was lifted"
+# An ask approved: the lift's own row says who approved it, the name the decision's "Approved by" row has.
+LIFT_ASK_APPROVED = "Lifted the deployment freeze on {service}: approved by {approver}."
+# Approved, and nothing lifted: the freeze it asked about ended or was replaced while it waited, or the
+# budget, read again then, is back under the lift line ({line}: "15%", the agent's lift threshold).
+LIFT_ASK_FREEZE_ENDED = "Nothing lifted: the freeze on {service} had already ended."
+LIFT_ASK_BUDGET_LOW = "Nothing lifted: {service}'s budget fell back under {line}."
 
 
 def _and(items: list[str]) -> str:
@@ -136,6 +141,11 @@ def _up_to_three(items: list[str]) -> str:
 def _days(n: int) -> str:
     """"1 day", "90 days"."""
     return f"{n} day" if n == 1 else f"{n} days"
+
+
+def _percent(fraction: float) -> str:
+    """A threshold as the agent's page shows it: 0.15 as "15%", 0.125 as "12.5%"."""
+    return f"{fraction * 100:g}%"
 
 
 def _json_safe(forecast: dict[str, object]) -> dict[str, object]:
@@ -284,25 +294,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         budget_entries: list[dict[str, object]] = []
         by_service: dict[str, list[dict[str, object]]] = {}
 
-        # Budgets the SLO agent saved on its last run. Any it hasn't measured,
-        # or measured too long ago (it may be stopped for this tenant), are
-        # measured here from the telemetry store the same way (platform/slo).
-        all_budgets = await storage.get_all_slo_budgets()
-        fresh_after = datetime.now(timezone.utc) - BUDGET_MAX_AGE
-        unmeasured = [
-            slo for slo in all_slos
-            if (b := all_budgets.get(slo.id)) is None
-            or b.computed_at.replace(tzinfo=b.computed_at.tzinfo or timezone.utc) < fresh_after
-        ]
-        if unmeasured:
-            try:
-                statuses = await measure_slos(get_tenant_id(), unmeasured)
-            except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
-                logger.warning("Telemetry store can't answer: %d SLO budgets not measured", len(unmeasured))
-                statuses = {}
-            for slo_id, status in statuses.items():
-                await storage.save_slo_budget(status.budget)
-                all_budgets[slo_id] = status.budget
+        all_budgets = await self._current_budgets(all_slos)
 
         no_data: list[str] = []
         warming_up: list[str] = []
@@ -405,6 +397,29 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             "deploy_events": deploy_events,
             "event_incidents": event_incidents,
         }
+
+    @staticmethod
+    async def _current_budgets(slos: list[SloDefinition]) -> dict[str, SloBudget]:
+        """The budgets the SLO agent saved on its last run. Any it hasn't measured, or measured too long
+        ago (it may be stopped for this tenant), are measured here from the telemetry store the same way
+        (platform/slo), and saved. Where the store can't answer, what was saved stands."""
+        budgets = await storage.get_all_slo_budgets()
+        fresh_after = datetime.now(timezone.utc) - BUDGET_MAX_AGE
+        unmeasured = [
+            slo for slo in slos
+            if (b := budgets.get(slo.id)) is None
+            or b.computed_at.replace(tzinfo=b.computed_at.tzinfo or timezone.utc) < fresh_after
+        ]
+        if unmeasured:
+            try:
+                statuses = await measure_slos(get_tenant_id(), unmeasured)
+            except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
+                logger.warning("Telemetry store can't answer: %d SLO budgets not measured", len(unmeasured))
+                statuses = {}
+            for slo_id, status in statuses.items():
+                await storage.save_slo_budget(status.budget)
+                budgets[slo_id] = status.budget
+        return budgets
 
     def _classify_zone(self, budget_remaining: float, service: object = None) -> str:
         """Map budget_remaining to a deployment zone.
@@ -1431,13 +1446,28 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
 
     async def _execute_asked_lift(self, action: AgentAction) -> AgentAction:
         """A lift this agent asked a person about (``_lift``), approved: the freeze it asked about, if
-        that's still the one on the service. One lifted meanwhile, or replaced by a new freeze, isn't
-        what was approved, so nothing is lifted."""
+        that's still the one on the service and its budget, read again now, is still over the lift line.
+        One lifted meanwhile, or replaced by a new freeze, isn't what was approved; and the figure the
+        person approved on may not hold any more, as when the budget went red again in the cycle before
+        the agent closed the ask. Either way nothing is lifted, and the result says why. A service with no
+        budget that can set a zone now has nothing to say against the person's approval."""
         svc = str(action.params.get("service", ""))
         freeze = await storage.get_active_deploy_freeze(svc)
-        if freeze is not None and freeze.id == action.params.get("freeze_id"):
-            return await execute_lift_freeze(self.id, action)
-        sentence = LIFT_ASK_FREEZE_ENDED.format(service=svc)
+        if freeze is None or freeze.id != action.params.get("freeze_id"):
+            return await self._lift_refused(action, LIFT_ASK_FREEZE_ENDED.format(service=svc))
+        line = self._freeze_lift_threshold()
+        slos = await storage.list_slos(service_name=svc)
+        now = summarize(slos, await self._current_budgets(slos)).get(svc)
+        if now is not None and now.min_budget_remaining <= line:
+            return await self._lift_refused(action, LIFT_ASK_BUDGET_LOW.format(service=svc, line=_percent(line)))
+        if now is not None:  # the lift's notification gives the budget it lifted on
+            action.params = {**action.params, "budget_remaining": now.min_budget_remaining}
+        if action.approved_by:
+            action.description = LIFT_ASK_APPROVED.format(service=svc, approver=action.approved_by)
+        return await execute_lift_freeze(self.id, action)
+
+    async def _lift_refused(self, action: AgentAction, sentence: str) -> AgentAction:
+        """An approved lift that lifts nothing: the result and its row say why."""
         action.status = "failed"
         action.executed_at = datetime.now(timezone.utc)
         action.result = sentence

@@ -143,9 +143,69 @@ async def test_an_approved_ask_lifts_only_the_freeze_it_asked_about(agent):
     decided = await approval_workflow.resolve(ask.id, ApprovalDecision(approved=True, decided_by="u-lead"))
 
     assert (decided.execution_status, decided.execution_result) == (
-        "failed", f"{SERVICE} isn't under the freeze this asked to lift any more: nothing was lifted",
+        "failed", f"Nothing lifted: the freeze on {SERVICE} had already ended.",
     )
     assert (await storage.get_active_deploy_freeze(SERVICE)).id == newer.id
+
+
+async def _asked_at_90(agent) -> tuple[SloDefinition, str, ApprovalRequest]:
+    slo = await _slo()
+    await _left(slo, 0.9, SliSet.SERVED)
+    freeze, _ = await storage.start_deploy_freeze(SERVICE, reason="r", started_by=AGENT, sli_sets={slo.id: "all"})
+    await _cycle(agent)
+    [ask] = await _asks()
+    return slo, freeze.id, ask
+
+
+async def _decision_and_lift_rows() -> tuple[object, list]:
+    rows = (await storage.query_audit_entries(AuditQuery(action_types=("lift_deploy_freeze",)), limit=20)).entries
+    [decision] = [r for r in rows if r.status == "approved"]
+    return decision, [r for r in rows if r.status in ("executed", "failed")]
+
+
+async def test_an_approved_ask_says_who_approved_it_in_the_lifts_row(agent):
+    """The lift's own row, in the audit log and Activity, names the person the decision's "Approved by"
+    row names; the notification gives the budget it lifted on."""
+    slo, freeze_id, ask = await _asked_at_90(agent)
+    await _left(slo, 0.8, SliSet.SERVED)
+
+    decided = await approval_workflow.resolve(ask.id, ApprovalDecision(approved=True, decided_by="u-lead"))
+
+    assert (decided.execution_status, decided.execution_result) == ("executed", f"Deployment freeze lifted on {SERVICE}")
+    assert await storage.get_active_deploy_freeze(SERVICE) is None
+    decision, [lifted] = await _decision_and_lift_rows()
+    assert (decision.approved_by, decision.outcome_detail) == ("u-lead", "Approved by u-lead")
+    assert (lifted.status, lifted.description) == ("executed", f"Lifted the deployment freeze on {SERVICE}: approved by u-lead.")
+    assert (lifted.input_data["freeze_id"], lifted.input_data["budget_remaining"]) == (freeze_id, 0.8)
+
+
+@pytest.mark.parametrize("remaining", [0.12, 0.15, 0.0])
+async def test_an_approved_ask_lifts_nothing_once_the_budget_is_back_under_the_lift_line(agent, remaining):
+    """Asked at 90% left. Read again when the person approves: at or under the lift line, 15%, nothing
+    lifts, whether it waits there (12%), sits on the line, or went red in the cycle before the agent
+    closed the ask (0%)."""
+    slo, freeze_id, ask = await _asked_at_90(agent)
+    await _left(slo, remaining, SliSet.SERVED)
+
+    decided = await approval_workflow.resolve(ask.id, ApprovalDecision(approved=True, decided_by="u-lead"))
+
+    assert (decided.execution_status, decided.execution_result) == (
+        "failed", f"Nothing lifted: {SERVICE}'s budget fell back under 15%.",
+    )
+    assert (await storage.get_active_deploy_freeze(SERVICE)).id == freeze_id
+    _, [refused] = await _decision_and_lift_rows()
+    assert (refused.status, refused.outcome_detail) == ("failed", f"Nothing lifted: {SERVICE}'s budget fell back under 15%.")
+
+
+async def test_the_lift_line_an_approved_ask_reads_is_the_agents_own(agent):
+    """The line is the agent's lift threshold, not a figure of its own: at 20%, 18% left lifts nothing."""
+    agent.config.params["freeze_lift_threshold"] = 0.2
+    slo, _, ask = await _asked_at_90(agent)
+    await _left(slo, 0.18, SliSet.SERVED)
+
+    decided = await approval_workflow.resolve(ask.id, ApprovalDecision(approved=True, decided_by="u-lead"))
+
+    assert decided.execution_result == f"Nothing lifted: {SERVICE}'s budget fell back under 20%."
 
 
 async def test_the_freeze_status_says_one_on_a_change_doesnt_lift_by_itself(agent):

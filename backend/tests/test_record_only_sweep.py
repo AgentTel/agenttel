@@ -373,7 +373,7 @@ NON_ACT_CALLS = {
     # Once per tenant, real freezes from before the table existed moved into it: they happened.
     ("error_budget/agent.py", "_move_memory_freezes_to_table", "storage.start_deploy_freeze"),
     # The agent's own status: the budgets it measured, sent to nobody.
-    ("error_budget/agent.py", "observe", "storage.save_slo_budget"),
+    ("error_budget/agent.py", "_current_budgets", "storage.save_slo_budget"),
     ("slo/agent.py", "observe", "storage.save_slo_budget"),
     ("slo/agent.py", "_mark_unmeasured", "storage.mark_slo_budgets_stale"),
 }

@@ -182,6 +182,7 @@ class ApprovalWorkflow:
             params=request.params,
             status="approved",
             tenant_id=get_tenant_id(),
+            approved_by=request.resolved_by,
         )
         if executor is None:
             outcome, result = "failed", f"{request.agent_id}{NOT_RUNNING_SUFFIX}"
