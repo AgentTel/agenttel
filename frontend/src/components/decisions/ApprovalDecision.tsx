@@ -12,6 +12,12 @@ function actionName(actionType: string) {
   return words.charAt(0).toUpperCase() + words.slice(1)
 }
 
+/**
+ * Params kept for the agent's own bookkeeping, not for the person deciding: what a freeze recorded of
+ * what each SLO counted, and which freeze a lift is about. The "Why" row says what they mean.
+ */
+const NOT_SHOWN = new Set(['sli_sets', 'recorded_sli_sets', 'freeze_id'])
+
 function paramValue(value: unknown): string {
   if (value == null) return '—'
   if (typeof value === 'object') return JSON.stringify(value)
@@ -42,6 +48,7 @@ export function ApprovalDecision({ item, onDecided, onRestored }: { item: Approv
     evidence.push({ term: 'Why', detail: <AgentMarkdown className="[&_p]:text-[12.5px] [&_p]:text-text-2">{approval.reasoning}</AgentMarkdown> })
   }
   for (const [key, value] of Object.entries(approval.params ?? {})) {
+    if (NOT_SHOWN.has(key)) continue
     evidence.push({ term: key, detail: <span className="break-all font-mono text-xs">{paramValue(value)}</span> })
   }
 

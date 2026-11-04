@@ -453,6 +453,23 @@ describe('DecisionQueue: deciding', () => {
     ])
   })
 
+  it("hides what a freeze recorded of its SLOs, and which freeze a lift is about, and shows the other params", async () => {
+    const ask: ApprovalInfo = {
+      ...APPROVAL, id: 'ap-lift', action_type: 'lift_deploy_freeze', description: 'Lift the deployment freeze on checkout?',
+      params: {
+        service: 'checkout', budget_remaining: 0.9, freeze_id: 'f-1',
+        sli_sets: { 'slo-1': 'served' }, recorded_sli_sets: { 'slo-1': 'all' },
+      },
+    }
+    setup({ proposals: [], approvals: [ask] })
+    renderQueue()
+    const card = await screen.findByRole('article', { name: 'Lift the deployment freeze on checkout?' })
+    await user().click(within(card).getByRole('button', { name: 'Evidence' }))
+    expect(card).toHaveTextContent('budget_remaining')
+    expect(card).toHaveTextContent('0.9')
+    for (const hidden of ['sli_sets', 'recorded_sli_sets', 'freeze_id', 'f-1', 'slo-1']) expect(card).not.toHaveTextContent(hidden)
+  })
+
   it("says so when an approved action didn't run", async () => {
     const calls = setup({ proposals: [], approvals: [APPROVAL] })
     calls.resolve.mockResolvedValue({ ...APPROVAL, status: 'approved', execution_status: 'failed', execution_result: 'No pipeline configured' })
