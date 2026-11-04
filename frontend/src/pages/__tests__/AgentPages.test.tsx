@@ -23,7 +23,7 @@ import { UNDO_MS } from '../../components/decisions/held'
 import { AgentDetail } from '../AgentDetail'
 import { ErrorBudgetAgentDetail } from '../ErrorBudgetAgentDetail'
 import { SloAgentDetail } from '../SloAgentDetail'
-import { LIFTED, ONE_ASK_THREE_WAYS, OTHER_ENDINGS } from './auditRows'
+import { LIFTED, ONE_ASK_THREE_WAYS, OTHER_ENDINGS, POLICY_REFUSED } from './auditRows'
 
 const NOW = new Date().toISOString()
 
@@ -330,6 +330,17 @@ describe('agent pages: the shell', () => {
       ['Error Budget agent', 'Would have lifted a freeze', 'checkout'],
       ['Quiet agent', 'Tried to: scale service', 'Service not found'],
     ])
+  })
+
+  it('says why a row policy refused was only tried, at the weight the audit log gives it', async () => {
+    expect(await activityLines(POLICY_REFUSED)).toEqual([
+      ['SLO agent', 'Tried to: delete service', 'checkout', 'Denied by policy'],
+      ['Error Budget agent', 'Tried to lift a freeze', 'checkout', 'Denied by policy'],
+    ])
+    for (const why of screen.getAllByText('Denied by policy')) {
+      expect(why).toHaveClass('text-text-3')
+      expect(why).not.toHaveClass('font-medium')
+    }
   })
 
   it('reads a record-only close of a request to lift as what would have happened', async () => {

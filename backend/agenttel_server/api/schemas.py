@@ -583,7 +583,7 @@ class AuditEntryResponse(BaseModel):
         ...,
         description="What happened, as a plain verb: the action when done; \"Asked to …\" while it waits on "
         "a person; \"Approved a request to …\" or \"Rejected a request to …\" on a person's decision; "
-        "\"Tried to …\" when it failed or ran and did nothing (outcome_detail says why); "
+        "\"Tried to …\" when it failed, ran and did nothing, or policy refused it (outcome_detail says why); "
         "\"Would have …\" when only recorded",
         examples=["Lifted a freeze", "Tried to lift a freeze", "Would have proposed an SLO"],
     )

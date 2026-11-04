@@ -1352,7 +1352,8 @@ export interface AuditEntryInfo {
   /**
    * What happened, as a plain verb: "Lifted a freeze" when done; "Asked to lift a freeze" while it waits
    * on a person; "Approved a request to …" or "Rejected a request to …" on a person's decision; "Tried to
-   * lift a freeze" when it failed or ran and did nothing (outcome_detail says why); "Would have …" when skipped.
+   * lift a freeze" when it failed, ran and did nothing, or policy refused it (outcome_detail says why);
+   * "Would have …" when skipped.
    */
   action_label?: string
   outcome?: AuditOutcome
@@ -1368,6 +1369,20 @@ export interface AuditEntryInfo {
   params?: Record<string, unknown>
   result?: Record<string, unknown> | string
   duration_ms?: number | null
+}
+
+/** A person's approval or rejection of a request (the backend's audit_facts.is_decision): its label says it all. */
+export function isDecision(entry: AuditEntryInfo): boolean {
+  const status = entry.status.trim().toLowerCase()
+  return (status === 'approved' || status === 'rejected') && Boolean(entry.output_data?.approval_id)
+}
+
+/**
+ * Whether a row's outcome_detail says why it wasn't carried out: it failed (a run, or an approval whose
+ * run failed) or policy refused it. A person's rejection says so in its label.
+ */
+export function showsWhy(entry: AuditEntryInfo): boolean {
+  return entry.outcome === 'failed' || (entry.outcome === 'denied' && !isDecision(entry))
 }
 
 /**

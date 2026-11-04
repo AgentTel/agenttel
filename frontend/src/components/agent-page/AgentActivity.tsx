@@ -1,7 +1,7 @@
 import { useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useInfiniteQuery } from '@tanstack/react-query'
-import { api, auditLabel, type AuditEntryInfo } from '../../api/client'
+import { api, auditLabel, showsWhy, type AuditEntryInfo } from '../../api/client'
 import { formatChartTime, formatDayHeading } from '../../lib/format'
 import { Banner } from '@/ui/Banner'
 import { Button } from '@/ui/Button'
@@ -151,8 +151,10 @@ function ActivityRow({ entry }: { entry: AuditEntryInfo }) {
         {entry.action_label && (entry.service || entry.operation) && (
           <p className="m-0 break-words text-xs text-text-2">{[entry.service, entry.operation].filter(Boolean).join(' · ')}</p>
         )}
-        {/* Why it was only tried, at the audit log's weight for a notable outcome: red is for SLO state */}
-        {entry.outcome === 'failed' && entry.outcome_detail && <p className="m-0 text-xs font-medium text-text">{entry.outcome_detail}</p>}
+        {/* Why it wasn't carried out, at the audit log's Outcome weight: a failure stands out, a policy's refusal doesn't; red is for SLO state */}
+        {showsWhy(entry) && entry.outcome_detail && (
+          <p className={`m-0 text-xs ${entry.outcome === 'failed' ? 'font-medium text-text' : 'text-text-3'}`}>{entry.outcome_detail}</p>
+        )}
       </div>
       {link && (
         <Link to={link.to} className="col-start-2 text-[13px] text-accent-text hover:underline sm:col-start-3 sm:self-start">
