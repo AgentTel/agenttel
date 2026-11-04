@@ -9,7 +9,8 @@ submit decision comes as the object its prompt asks for, or as a bare array, whi
 Whatever the shape, the agent proposes what the scenario expects: /logout's availability and latency,
 and /login's latency, which /login's availability SLO doesn't cover. Never a second availability SLO
 for /login, though the scripted model offers one. An answer that parses is the model's; one that
-doesn't leaves the heuristics, which propose the same.
+doesn't leaves the heuristics, which propose the same, and the eval's guard fails that case: it
+measured the rules, not the model.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ from agenttel_server.config import settings
 from agenttel_server.platform.llm import base as llm_base
 from agenttel_server.platform.llm.base import LLMProvider, LLMResponse
 from agenttel_server.platform.llm.resilience import ResilientLLMProvider
-from tests.evals.conftest import load_scenarios
+from tests.evals.conftest import LlmWatch, load_scenarios
 from tests.evals.grading import grade_structure
 
 SCENARIO = next(s for s in load_scenarios("slo_proposals.yaml") if s["id"] == "sibling_operation_with_existing_slo")
@@ -98,14 +99,16 @@ def scripted_model(monkeypatch) -> ScriptedModel:
 
 
 @pytest.fixture(autouse=True)
-def fail_if_llm_failed(scripted_model, fail_if_llm_failed):
-    """The eval's own guard, on the scripted model: it needs a provider before it starts."""
-    yield
+def fail_if_llm_failed(scripted_model):
+    """The eval's own guard, on the scripted model: it needs a provider before it starts. The test
+    checks it, so that a case can expect it to fail."""
+    with LlmWatch() as watch:
+        yield watch
 
 
 @pytest.mark.parametrize("shape", list(SHAPES))
 async def test_the_sibling_scenario_gets_what_it_expects_whatever_shape_the_model_answers_in(
-    shape, scripted_model, seed_scenario, setup_storage, caplog,
+    shape, scripted_model, fail_if_llm_failed, seed_scenario, setup_storage, caplog,
 ):
     scripted_model.shapes = SHAPES[shape]
     proposals_read, decision_read = SHAPES[shape][0] in _READ, SHAPES[shape][1] == "object"
@@ -125,5 +128,8 @@ async def test_the_sibling_scenario_gets_what_it_expects_whatever_shape_the_mode
         assert not any(from_model), "an answer the schema doesn't read leaves the heuristics"
     if proposals_read and decision_read:
         assert unparsed == [], "an answer in a shape its prompt asks for is read without a failure"
+        fail_if_llm_failed.check()
     else:
         assert unparsed, "an answer the schema doesn't read says so"
+        with pytest.raises(pytest.fail.Exception, match="answer didn't parse"):
+            fail_if_llm_failed.check()
