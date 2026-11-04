@@ -335,6 +335,28 @@ async def test_an_operation_that_stopped_serving_gets_no_proposal_and_says_why(h
     assert await storage.list_slo_proposals("pending") == []
 
 
+@pytest.mark.parametrize("days,stopped", [(6, True), (9, False)])
+async def test_the_days_an_operation_that_stopped_serving_is_read_over_are_the_days_it_says(
+    heuristic_slo_agent, memory_telemetry_store, monkeypatch, days, stopped,
+):
+    """The week is BASELINE_WINDOW_DAYS, read and said: over 6 days it served nothing, and says "6 days";
+    over 9 its last requests, 8 days ago, are in what's read, so it didn't stop serving."""
+    monkeypatch.setattr(slo_agent_module, "BASELINE_WINDOW_DAYS", days)
+    await seed_operation(history=False)
+    await _hourly(memory_telemetry_store, [("SERVER", 100.0, False, 50.0)], hours=144, first=192)
+    await _hourly(memory_telemetry_store, [("CLIENT", 95.0, False, 900.0), ("CLIENT", 5.0, True, 900.0)], hours=190)
+
+    analysis = await _analysis(
+        heuristic_slo_agent, {"computed_latency_p99_ms": 900.0, "computed_error_rate": 0.05, "computed_span_count": 600.0},
+    )
+
+    reasons = [skip["reason"] for skip in analysis["skipped_proposals"]]
+    if stopped:
+        assert reasons == [f"it served no requests in the last {days} days, so there is nothing to base a target on."]
+    else:
+        assert not any("served no requests" in reason for reason in reasons)
+
+
 async def test_an_operation_that_stopped_serving_gets_no_proposal_where_the_sdk_states_its_baselines(
     heuristic_slo_agent, memory_telemetry_store,
 ):
