@@ -317,6 +317,29 @@ async def test_decide_produces_proposal_actions():
     assert action.params["target"] == 0.999
 
 
+async def test_decide_submits_each_proposal_once_when_an_index_is_negative():
+    """A negative index fails the decision's schema, so the agent submits every proposal, as for any
+    decision it can't read: never the last one twice."""
+    agent = SloAgent()
+    analysis = {
+        "proposals": [
+            {"service": "payment-service", "operation": "POST /api/payments", "type": slo_type, "target": target,
+             "confidence": 0.9}
+            for slo_type, target in (("availability", 0.999), ("latency", 250.0))
+        ],
+        "budgets": [],
+    }
+    mock_llm = AsyncMock()
+    mock_llm.analyze = AsyncMock(return_value=_make_llm_response(
+        {"submit_proposals": [-1, 1], "skip_proposals": [], "budget_alerts": []},
+    ))
+
+    with patch("agenttel_server.agents.slo.agent.get_provider_for_scope", return_value=mock_llm):
+        actions = await agent.decide(analysis)
+
+    assert sorted(a.params["slo_type"] for a in actions if a.action_type == "propose_slo") == ["availability", "latency"]
+
+
 async def test_decide_returns_empty_for_no_proposals():
     agent = SloAgent()
     actions = await agent.decide({"proposals": [], "budgets": []})

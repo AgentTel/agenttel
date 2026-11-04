@@ -7,7 +7,8 @@
 #
 # Note on expected outcomes:
 #   - Structural assertions are deterministic and should pass on any capable
-#     model.
+#     model. ``proposals_for`` names exactly which (service, operation,
+#     slo_type)s get a proposal, one each (grading.grade_structure).
 #   - Qualitative criteria probe reasoning depth; they require the model to
 #     articulate specific SRE concepts (statistical uncertainty, anchoring,
 #     asymmetric confidence calibration, etc.) in its reasoning text.
@@ -114,19 +115,23 @@ scenarios:
   # ------------------------------------------------------------------
   # 4. Sibling operation with an existing SLO on the same service.
   #
-  # Tests LLM consistency reasoning: one operation is already covered
-  # by an SLO; a sibling operation on the same service has fresh
-  # telemetry. The pre-filter in reason() excludes the covered op, so
-  # the LLM only sees the sibling. The agent should propose an SLO for
-  # the sibling and use the existing SLO as a consistency anchor
-  # (similar target range for the same service tier).
+  # Tests LLM consistency reasoning: one operation already has an
+  # availability SLO; a sibling operation on the same service has fresh
+  # telemetry. Coverage is per operation and type, so reason() leaves out
+  # /login's availability only: the LLM sees /logout for both types and
+  # /login for latency, which its SLO doesn't cover. The agent should
+  # propose those three, never a second availability SLO for /login, and
+  # use the existing SLO as a consistency anchor (similar target range
+  # for the same service tier).
   # ------------------------------------------------------------------
   - id: sibling_operation_with_existing_slo
     description: >
       auth-service has an existing availability SLO on POST /api/login.
       A sibling operation POST /api/logout has fresh telemetry. Agent
-      should propose an SLO for /logout only, using the existing /login
-      SLO as a consistency reference.
+      should propose availability and latency SLOs for /logout and a
+      latency SLO for /login, which has none, and no availability SLO
+      for /login, using the existing /login SLO as a consistency
+      reference.
     seed:
       services:
         - name: auth-service
@@ -155,8 +160,10 @@ scenarios:
           target: 0.999
     expected:
       proposes_slo: true
-      min_proposals: 2
-      max_proposals: 2
+      proposals_for:
+        - { service: auth-service, operation: "POST /api/logout", slo_type: availability }
+        - { service: auth-service, operation: "POST /api/logout", slo_type: latency }
+        - { service: auth-service, operation: "POST /api/login", slo_type: latency }
       availability_target: { min: 99.0, max: 99.99 }
     grading:
       qualitative:
