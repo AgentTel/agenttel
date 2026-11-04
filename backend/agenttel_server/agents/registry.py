@@ -19,8 +19,8 @@ class AgentRegistry:
 
     def register(self, agent: BaseAgent) -> None:
         self._agents[agent.id] = agent
-        # Approved actions for this agent run through it (platform/approval.py).
-        register_executor(agent.id, agent.execute)
+        # Approved actions for this agent run through it, and its requests' notice names it (platform/approval.py).
+        register_executor(agent.id, agent.execute, name=agent.name)
         logger.info("Registered agent: %s (%s)", agent.name, agent.id)
 
     def get(self, agent_id: str) -> BaseAgent | None:

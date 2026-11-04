@@ -7,8 +7,12 @@
                           └─► a decision row; run_logged says whether the run wrote its own
     person rejects  ──► resolve: pending → rejected; nothing runs
 
-Agents register their executor (``register_executor``) when they're added to
-the agent registry, so the platform runs approvals without knowing any agent.
+Agents register their executor (``register_executor``), with their name, when they're
+added to the agent registry, so the platform runs approvals, and says who asks, without
+knowing any agent.
+
+    the notice to approvers ──▶ title: the request's own description, as its card in Decisions has it
+                                body: "The Error Budget agent is asking for your approval. Risk: high."
 """
 
 from __future__ import annotations
@@ -25,6 +29,7 @@ from agenttel_server.models.approval import ApprovalDecision, ApprovalRequest, A
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.platform.audit import audit_logger
 from agenttel_server.platform.audit_facts import NOT_RUNNING_SUFFIX
+from agenttel_server.platform.audit_labels import label_for_actor
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.notifications import inbox_severity, notification_service
 from agenttel_server.ws.events import event_bus
@@ -35,21 +40,27 @@ logger = logging.getLogger(__name__)
 ActionExecutor = Callable[[AgentAction], Awaitable[AgentAction]]
 
 _EXECUTORS: dict[str, ActionExecutor] = {}
+_NAMES: dict[str, str] = {}
 
 
-def register_executor(agent_id: str, executor: ActionExecutor) -> None:
-    """Register what runs ``agent_id``'s approved actions. Re-registering replaces it."""
+def register_executor(agent_id: str, executor: ActionExecutor, *, name: str | None = None) -> None:
+    """Register what runs ``agent_id``'s approved actions, and the agent's name ("Error Budget Agent")
+    for the notice its requests send. Re-registering replaces both."""
     _EXECUTORS[agent_id] = executor
+    if name:
+        _NAMES[agent_id] = name
+    else:
+        _NAMES.pop(agent_id, None)
 
 
 def unregister_executor(agent_id: str) -> None:
     _EXECUTORS.pop(agent_id, None)
+    _NAMES.pop(agent_id, None)
 
 
-def _as_sentence(text: str) -> str:
-    """A description as a sentence in the notification: a full stop after it, unless it already ends
-    in one, or in "?" or "!" (the Error Budget agent's ask to lift a freeze is a question)."""
-    return text if text.rstrip().endswith((".", "?", "!")) else f"{text}."
+def _asking(agent_id: str, risk_level: str) -> str:
+    """Who asks, by the name the audit log gives the agent, and the risk."""
+    return f"The {label_for_actor('agent', agent_id, _NAMES)} is asking for your approval. Risk: {risk_level}."
 
 
 class ApprovalAlreadyResolvedError(Exception):
@@ -104,15 +115,12 @@ class ApprovalWorkflow:
                 agent_id=agent_id,
             )
 
-            # Notify about the new approval request
+            # Tell the approvers, in the request's own words, as its card in Decisions has them
             await notification_service.send(
                 channel_type="in_app",
                 recipient="approvers",
-                subject=f"Approval needed: {action_type} [{risk_level}]",
-                body=(
-                    f"Agent {agent_id} requests approval for '{action_type}': "
-                    f"{_as_sentence(description)} Risk level: {risk_level}."
-                ),
+                subject=description,
+                body=_asking(agent_id, risk_level),
                 event_type="approval",
                 severity=inbox_severity(risk_level),
                 link="/approvals",
