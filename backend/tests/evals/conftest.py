@@ -12,6 +12,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from ulid import ULID
 
 from agenttel_server.data.storage import storage
 from agenttel_server.models.service import Operation, Service
@@ -98,10 +99,12 @@ def seed_scenario():
                     latency_ms=traffic["latency_ms"], errors=traffic.get("errors", 0.0), at=now - timedelta(hours=hour, minutes=1),
                 )
 
-        # Seed existing SLOs (for "already covered" scenarios)
+        # Seed existing SLOs (for "already covered" scenarios). Each gets its own id: ids are unique
+        # across tenants, and saving one another tenant holds changes nothing, so a scenario seeded
+        # twice in one database (each test is its own tenant) would lose its SLO the second time.
         for slo_def in seed_data.get("existing_slos", []):
             slo = SloDefinition(
-                id=f"eval-slo-{slo_def['service_name']}-{slo_def['operation_name']}",
+                id=str(ULID()),
                 name=f"{slo_def['service_name']}-{slo_def['slo_type']}",
                 service_name=slo_def["service_name"],
                 operation_name=slo_def["operation_name"],
