@@ -204,8 +204,9 @@ async def active_freezes() -> list[dict[str, object]]:
     """Every active freeze, as the freeze status and the insights serve it, whether or not its
     service has a budget. ``lifts_by_itself`` False: the agent doesn't lift it on its own, because it's
     held (held_freezes), its service has no budget that can recover, or what its SLOs count has changed
-    since it was raised (``set_change``). ``asks_before_lifting`` True: the last of those, so once the
-    budget recovers the agent asks a person in Decisions; otherwise only a person lifts it."""
+    since it was raised (``set_change``). ``asks_before_lifting`` True: the last of those while the agent
+    would still ask a person in Decisions, or its ask waits there; not once a person's answer stands for
+    the freeze (``ask_stands``), as a rejection does. Otherwise only a person lifts it."""
     freezes = await storage.list_active_deploy_freezes()
     if not freezes:
         return []
@@ -217,11 +218,15 @@ async def active_freezes() -> list[dict[str, object]]:
     listed: list[dict[str, object]] = []
     for f in freezes:
         agents = f.service_name not in held and f.service_name in with_budget
-        asks = agents and set_change(f.sli_sets, counted.get(f.service_name, {})) is not None
+        changed = agents and set_change(f.sli_sets, counted.get(f.service_name, {})) is not None
+        asks = changed
+        if changed:  # unless a person's answer stands for it: a waiting ask is still the agent asking
+            latest = await latest_lift_ask(f.id)
+            asks = not ask_stands(latest) or (latest is not None and latest.status == ApprovalStatus.PENDING)
         listed.append({
             "service": f.service_name, "reason": f.reason,
             "started_at": f.started_at.isoformat(), "started_by": f.started_by,
-            "lifts_by_itself": agents and not asks, "asks_before_lifting": asks,
+            "lifts_by_itself": agents and not changed, "asks_before_lifting": asks,
         })
     return listed
 

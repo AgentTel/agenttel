@@ -235,6 +235,22 @@ async def test_an_approval_refused_under_the_lift_line_asks_again_once_the_budge
     assert len(await _asks()) == 2
 
 
+async def test_the_freeze_status_says_the_agent_asks_only_while_it_would(agent):
+    """Waiting in Decisions, it asks before lifting. Rejected, it won't ask again while that freeze holds,
+    so only a person lifts it: the page says that, not that the agent asks."""
+    slo, _, ask = await _asked_at_90(agent)
+    [listed] = await active_freezes()
+    assert (listed["lifts_by_itself"], listed["asks_before_lifting"]) == (False, True)
+
+    await approval_workflow.resolve(ask.id, ApprovalDecision(approved=False, decided_by="u-lead"))
+    for _ in range(2):
+        await _cycle(agent)
+
+    assert [a.id for a in await _asks()] == [ask.id]
+    [listed] = await active_freezes()
+    assert (listed["lifts_by_itself"], listed["asks_before_lifting"]) == (False, False)
+
+
 async def test_the_freeze_status_says_one_on_a_change_doesnt_lift_by_itself(agent):
     slo = await _slo()
     await _left(slo, 0.9, SliSet.SERVED)

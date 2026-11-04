@@ -203,6 +203,8 @@ async def test_rejecting_the_ask_keeps_the_freeze_and_it_isnt_asked_again(on, cl
     assert await storage.get_active_deploy_freeze(SERVICE) is not None
     assert [(a.id, a.status.value) for a in await _lift_requests()] == [(ask.id, "rejected")]
     assert await _rows("lift_deployment_freeze") == []
+    # It won't ask again, so the page says only a person lifts it, not that the agent asks.
+    assert await _freeze_status(client) == [(SERVICE, False, False)]
 
 
 async def test_an_approval_refused_under_the_lift_line_asks_again_once_the_budget_recovers(on, client: AsyncClient, run):
