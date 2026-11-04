@@ -118,18 +118,27 @@ export function serviceVerdict(
   }
 }
 
-/** An operation among them stopped serving: its outgoing calls go on, and this page's traffic counts them (mock 3f). */
+/** An operation among them stopped serving: its outgoing calls go on, and this page's traffic counts them. */
 function anyStoppedServing(slos: SloInfo[]): boolean {
   return slos.some(s => stoppedServing(s.budget_status_reason))
+}
+
+/** "1 saw no requests in its window": the words for SLOs that measured nothing, nothing served or not. */
+function sawNone(n: number): string {
+  return `${n} saw no requests in ${n === 1 ? 'its window' : 'their windows'}`
 }
 
 /**
  * "1 is on an operation that served no requests in its window" when an operation among them stopped
  * serving, as the SLO list says of it; that's also true of one nothing called. Else "1 saw no requests".
+ * A whole-service latency SLO, which needs an operation and isn't measured, is on no operation: it
+ * keeps "saw no requests", after the others.
  */
 function noRequests(slos: SloInfo[]): string {
-  const one = slos.length === 1
-  return anyStoppedServing(slos)
-    ? `${slos.length} ${one ? 'is on an operation' : 'are on operations'} that served no requests in ${one ? 'its window' : 'their windows'}`
-    : `${slos.length} saw no requests in ${one ? 'its window' : 'their windows'}`
+  const onOperations = slos.filter(s => !needsOperation(s))
+  if (!anyStoppedServing(onOperations)) return sawNone(slos.length)
+  const one = onOperations.length === 1
+  const served = `${onOperations.length} ${one ? 'is on an operation' : 'are on operations'} that served no requests in ${one ? 'its window' : 'their windows'}`
+  const unmeasured = slos.length - onOperations.length
+  return unmeasured ? `${served}; ${sawNone(unmeasured)}` : served
 }

@@ -193,6 +193,8 @@ function SloPage({
   const cardButton = useRef<HTMLButtonElement>(null)
   const [opener, setOpener] = useState<RefObject<HTMLElement>>(menuButton)
   const [creating, setCreating] = useState(false)
+  // What the No data card says it's on: "POST /checkout on checkout", or the service once for a whole service
+  const subject = slo.operation_name ? `${slo.operation_name} on ${slo.service_name}` : slo.service_name
   // A saved service-wide latency SLO: the API refuses a new target, and the card says what to do instead
   const unmeasurable = needsOperation(slo)
   const createdBy = !slo.created_by ? null : slo.created_by === 'slo-agent' ? 'the SLO agent' : slo.created_by
@@ -264,10 +266,10 @@ function SloPage({
               {statusDetail(slo, status, budget, new Date())}
             </p>
             <p className="mt-1 max-w-[62ch] text-[13px] text-text-2">
-              {/* One that stopped serving still has spans on its charts, its calls out: it served none, rather than nothing called it. Its why line names the calls (mock 3f) */}
+              {/* One that stopped serving still has spans on its charts, its calls out: it served none, rather than nothing called it. Its why line names the calls */}
               {stoppedServing(budget?.status_reason)
-                ? `${slo.operation_name || slo.service_name} on ${slo.service_name} served no requests in the SLO window, so there is nothing to measure and nothing alerts. `
-                : `Nothing called ${slo.operation_name || slo.service_name} on ${slo.service_name} in the SLO window, so there is nothing to measure and nothing alerts. `}
+                ? `${subject} served no requests in the SLO window, so there is nothing to measure and nothing alerts. `
+                : `Nothing called ${subject} in the SLO window, so there is nothing to measure and nothing alerts. `}
               If the route was renamed, remove this SLO: the SLO agent proposes one for the new route once it sees traffic.
             </p>
           </div>
