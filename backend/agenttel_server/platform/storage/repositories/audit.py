@@ -35,6 +35,13 @@ _DECISION = (
     "(lower(trim(status)) IN ('approved', 'rejected')"
     " AND COALESCE(output_data::jsonb ->> 'approval_id', '') <> '')"
 )
+# audit_labels.who_acted, in SQL: a person's approval stored as the agent's, before a decision row was
+# the person's own, reads its approver as who acted, so the actor filter finds it under people.
+_APPROVAL_STORED_AS_AGENTS = f"(actor_kind = 'agent' AND approved_by IS NOT NULL AND {_DECISION})"
+_ACTOR_KIND = {
+    "person": f"(actor_kind = 'person' OR {_APPROVAL_STORED_AS_AGENTS})",
+    "agent": f"(actor_kind = 'agent' AND NOT {_APPROVAL_STORED_AS_AGENTS})",
+}
 _STANDS_IN_FOR_RUN = (
     "(lower(trim(status)) = 'approved' AND ("
     "(output_data::jsonb ->> 'run_logged') = 'false'"
@@ -276,11 +283,12 @@ class AuditRepository:
             ("action_type", query.action_type),
             ("outcome", query.outcome),
             ("service", query.service),
-            ("actor_kind", query.actor_kind),
         ):
             if value:
                 where.append(f"{column} = ?")
                 params.append(value)
+        if query.actor_kind:
+            where.append(_ACTOR_KIND[query.actor_kind])
         if query.action_types:
             where.append("action_type = ANY(?::text[])")
             params.append(list(query.action_types))

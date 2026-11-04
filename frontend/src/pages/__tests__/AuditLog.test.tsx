@@ -15,7 +15,7 @@ vi.mock('../../api/client', async (importOriginal) => {
 });
 
 import { AuditLog } from '../AuditLog';
-import { LIFTED, ONE_ASK_THREE_WAYS, OTHER_ENDINGS, POLICY_REFUSED } from './auditRows';
+import { LIFTED, ONE_ASK_THREE_WAYS, OTHER_ENDINGS, POLICY_REFUSED, STORED_AS_THE_AGENTS } from './auditRows';
 
 function entry(over: Partial<AuditEntryInfo>): AuditEntryInfo {
   return {
@@ -283,5 +283,12 @@ describe('Audit log: what each row says happened', () => {
       ['Error Budget agent', 'Tried to lift a freeze', 'Denied by policy'],
     ]);
     for (const why of screen.getAllByText('Denied by policy')) expect(why).toHaveClass('text-text-3');
+  });
+
+  it('names the approver of a decision stored as the agent\'s; a rejection stored then stays the agent\'s', async () => {
+    expect(await cells(STORED_AS_THE_AGENTS)).toEqual([
+      ['Error Budget agent', 'Rejected a request to lift a freeze', 'Rejected by priya'],
+      ['priya', 'Approved a request to lift a freeze', 'Approved by priya'],
+    ]);
   });
 });
