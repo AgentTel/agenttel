@@ -235,6 +235,36 @@ describe('agent pages: the shell', () => {
     expect(day).toHaveTextContent(`Closed the freeze request: ${reason}`)
   })
 
+  it.each(['budget fell to 10% or less', 'freeze already ended'])('words a closed request to lift a freeze from its reason: %s', async reason => {
+    setup({
+      audit: [
+        entry({
+          action_type: 'close_lift_request', action_label: 'Closed a request to lift a freeze', service: 'checkout',
+          input_data: { service: 'checkout', approval_id: 'a1' }, output_data: { approval_id: 'a1', closed_reason: reason },
+        }),
+      ],
+    })
+    renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
+    const day = await screen.findByRole('region', { name: /^Today · / })
+    expect(day).toHaveTextContent(`Closed the request to lift the freeze on checkout: ${reason}`)
+    expect(day).not.toHaveTextContent('Closed a request to lift a freeze')
+  })
+
+  it('reads a record-only close of a request to lift as what would have happened', async () => {
+    setup({
+      audit: [
+        entry({
+          action_type: 'close_lift_request', status: 'skipped', outcome: 'skipped', action_label: 'Would have closed a request to lift a freeze',
+          service: 'checkout', input_data: { service: 'checkout', closed_reason: 'freeze already ended' }, output_data: { action_id: 'a1', result: null },
+        }),
+      ],
+    })
+    renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
+    const day = await screen.findByRole('region', { name: /^Today · / })
+    expect(day).toHaveTextContent('Would have closed a request to lift a freeze')
+    expect(day).not.toHaveTextContent('Closed the request to lift')
+  })
+
   it('reads a record-only freeze close as what would have happened', async () => {
     setup({ audit: [entry({ action_type: 'close_freeze_request', status: 'skipped', outcome: 'skipped', action_label: 'Would have closed a freeze request', input_data: { service: 'checkout', closed_reason: 'budget recovered' }, output_data: { action_id: 'a1', result: null } })] })
     renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
