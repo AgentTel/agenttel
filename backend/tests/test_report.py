@@ -384,8 +384,9 @@ async def test_no_requests_after_gives_last_seen_a_few_seconds_past_the_last_hou
 
 async def test_status_now_says_when_an_operation_that_stopped_serving_last_served(client: AsyncClient, memory_telemetry_store):
     """It served 30 hours ago and its calls out go on: from a day after, its row says it served nothing
-    since then, from the last hour its SLI counted, not since its last call. One serving now, and one
-    gone quiet altogether, say nothing new."""
+    since the end of the last hour its SLI counted, not since its last call, nor since the start of that
+    hour, when its last request may have come later in it. One serving now, and one gone quiet
+    altogether, say nothing new."""
     now = _now()
     service = await _service()
     await _operation(service, last_seen=now - 10 * MINUTE)
@@ -405,7 +406,7 @@ async def test_status_now_says_when_an_operation_that_stopped_serving_last_serve
     data = await _report(client, now - 3 * DAY, now)
 
     row = _row(data, slo)
-    assert (row["stopped_serving"], row["last_served"], row["quiet_since"]) == (True, _iso(floor_to(now - 30 * HOUR, HOUR)), None)
+    assert (row["stopped_serving"], row["last_served"], row["quiet_since"]) == (True, _iso(floor_to(now - 30 * HOUR, HOUR) + HOUR), None)
     assert (_row(data, serving_slo)["stopped_serving"], _row(data, serving_slo)["last_served"]) == (False, None)
     quiet_row = _row(data, quiet_slo)
     assert (quiet_row["stopped_serving"], _time(quiet_row["quiet_since"])) == (False, now - 30 * HOUR)

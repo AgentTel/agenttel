@@ -15,7 +15,7 @@
         R5 summaries_over(services, strict) ▶ services[] and covered_from
         R6 sli_last_bucket(lookback, now, 1 h) ▶ for SLOs counting what their operation serves (R4)
                                                and not shown serving in the last day by R2: the
-                                               last hour served, for stopped_serving now
+                                               last hour served, whose end is last_served
     At most REPORTS_AT_ONCE build at a time, as a long Report's reads are a real share of a small
     process's memory, and clients repeating them shouldn't stop the API. The rest wait their turn, up
     to REPORT_SLOT_WAIT, and then read as the store being unavailable: with a hung store each turn
@@ -456,16 +456,18 @@ def _stopped_serving(
     served_hour: datetime | None | object, last_seen: datetime | None, now: datetime,
 ) -> tuple[bool, datetime | None]:
     """Whether the SLO's operation stopped serving a day or more ago while its other spans went on, and
-    the last request it served (R6), None when the store found no hour of it. Spans after that hour are
-    what says it stopped serving rather than went quiet, which quiet_since says."""
+    the end of the last hour it served (R6), None when the store found no hour of it. The hour is what
+    the store reads whole: its last request may be anywhere in it, so the end is the one time nothing
+    served comes after. Spans after that hour are what says it stopped serving rather than went quiet,
+    which quiet_since says."""
     if not isinstance(served_hour, datetime):
         # Not read (served in the last day, or counting every span), or read and found no whole hour of
         # it: what it served is at the edge of what the store holds, so no date, while its other spans go on.
         return (served_hour is None and last_seen is not None and last_seen > now - QUIET), None
-    last = _last_request(last_seen, served_hour, now)
-    if last > now - QUIET or last_seen is None or last_seen < served_hour + HOUR + LAST_SEEN_SLACK:
+    end = served_hour + HOUR
+    if end > now - QUIET or last_seen is None or last_seen < end + LAST_SEEN_SLACK:
         return False, None
-    return True, last
+    return True, end
 
 
 def _note(

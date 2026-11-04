@@ -2237,9 +2237,9 @@ export interface ReportSlo {
   warming_up_until: string | null
   /** Now: the last request, when it was 24 h or more ago. */
   quiet_since: string | null
-  /** Now: its operation served nothing for 24 h or more while its other spans went on (#353). */
+  /** Now: its operation served nothing for 24 h or more while its other spans went on. */
   stopped_serving?: boolean
-  /** With stopped_serving: the last request it served; null when the store can't say. */
+  /** With stopped_serving: the end of the last hour it served, the store's hours being read whole; null when the store can't say. */
   last_served?: string | null
   /** Aligned with ReportResponse.days. */
   days: ReportDay[]

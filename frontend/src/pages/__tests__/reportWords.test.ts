@@ -202,6 +202,10 @@ describe('an SLO whose operation stopped serving', () => {
     expect(statusNowNote({ stopped_serving: true, last_served: '2026-10-24T18:00:00Z', quiet_since: null })).toBe(
       'no requests served since 24 Oct, 18:00',
     );
+    // In UTC, as the Report's other times, wherever it's read: the end of the hour 23:00 to 00:00 UTC
+    expect(statusNowNote({ stopped_serving: true, last_served: '2026-10-25T00:00:00Z', quiet_since: null })).toBe(
+      'no requests served since 25 Oct, 00:00',
+    );
     // Its calls out stopped a day ago too: still the last request it served, not its last call
     expect(statusNowNote({ stopped_serving: true, last_served: '2026-10-24T18:00:00Z', quiet_since: '2026-10-26T09:12:00Z' })).toBe(
       'no requests served since 24 Oct, 18:00',
