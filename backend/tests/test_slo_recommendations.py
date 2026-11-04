@@ -107,7 +107,7 @@ async def test_a_steady_two_weeks_recommends_nothing(heuristic_slo_agent, memory
 
 
 async def test_the_insights_tab_lists_the_recommendation(heuristic_slo_agent, memory_telemetry_store, client):
-    """#117: the tab's endpoint was shadowed by /{agent_id}/insights and got the wrong data."""
+    """The tab's endpoint was once shadowed by /{agent_id}/insights and got the wrong data."""
     agent = heuristic_slo_agent
     await seed_operation()
     slo = await save_slo(SloType.AVAILABILITY, 0.99)
