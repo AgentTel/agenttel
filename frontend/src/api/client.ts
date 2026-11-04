@@ -1349,7 +1349,12 @@ export interface AuditEntryInfo {
   actor?: string
   /** The agent's display name ("SLO agent", "Error Budget agent"), or the person's username. */
   actor_label?: string
-  /** The action as a plain verb, e.g. "Raised a burn-rate alert"; "Would have …" when skipped. */
+  /**
+   * What happened, as a plain verb: "Lifted a freeze" when done; "Asked to lift a freeze" while it waits
+   * on a person; "Approved a request to …" or "Rejected a request to …" on a person's decision; "Tried to
+   * lift a freeze" when it failed, ran and did nothing, or policy refused it (outcome_detail says why);
+   * "Would have …" when skipped.
+   */
   action_label?: string
   outcome?: AuditOutcome
   /** More on the outcome, e.g. "Waiting for approval", "Rejected by sam". */
@@ -1366,10 +1371,25 @@ export interface AuditEntryInfo {
   duration_ms?: number | null
 }
 
+/** A person's approval or rejection of a request (the backend's audit_facts.is_decision): its label says it all. */
+export function isDecision(entry: AuditEntryInfo): boolean {
+  const status = entry.status.trim().toLowerCase()
+  return (status === 'approved' || status === 'rejected') && Boolean(entry.output_data?.approval_id)
+}
+
+/**
+ * Whether a row's outcome_detail says why it wasn't carried out: it failed (a run, or an approval whose
+ * run failed) or policy refused it. A person's rejection says so in its label.
+ */
+export function showsWhy(entry: AuditEntryInfo): boolean {
+  return entry.outcome === 'failed' || (entry.outcome === 'denied' && !isDecision(entry))
+}
+
 /**
  * "Closed the freeze request: budget recovered", or "Closed the request to lift the freeze on checkout:
  * freeze already ended": a request really closed has the reason in its row's output_data. Else the API's
- * label: a record-only row names one in input_data, and closed nothing. A lift the Error Budget agent
+ * label, which says whether it was done, asked, decided, tried or only recorded: a record-only row names
+ * one in input_data, and closed nothing. A lift the Error Budget agent
  * asked about, run once a person approved it, names them: "Lifted the deployment freeze on checkout:
  * approved by sam." The decision's own row (status approved) and a lift run through the chat tool, which
  * names no approver, keep the label.

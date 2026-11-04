@@ -4,6 +4,7 @@ import { useQuery } from '@tanstack/react-query'
 import type { ColumnDef } from '@tanstack/react-table'
 import {
   api,
+  isDecision,
   type OperationInfo,
   type ServiceDetail as ServiceDetailInfo,
   type SloInfo,
@@ -341,8 +342,13 @@ function OverviewTab({
                 </time>
                 <span className="min-w-0 flex-1 text-text-2">
                   <b className="font-medium text-text">{entry.actor_label ?? entry.agent_id}</b> ·{' '}
-                  {entry.action_label ? `${entry.action_label}: ` : ''}
-                  {entry.description}
+                  {/* A person's decision says it all in its label; its description only says it again */}
+                  {entry.action_label && isDecision(entry) ? entry.action_label : (
+                    <>
+                      {entry.action_label ? `${entry.action_label}: ` : ''}
+                      {entry.description}
+                    </>
+                  )}
                 </span>
               </li>
             ))}

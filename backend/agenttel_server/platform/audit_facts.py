@@ -3,7 +3,9 @@
     log_action(...) ──▶ audit_facts(...) ──▶ actor_kind, actor        agent | person, and who
                                              service, operation       from the action's params
                                              outcome, outcome_detail  executed | denied | pending | failed
-                                                                      | skipped (only recorded: record-only)
+                                                                      | skipped (only recorded: record-only);
+                                                                      a person's approval reads executed, unless
+                                                                      it stands in for a run that failed
                                              approved_by              the person who approved it
 
 Written with every entry. Rows from before these columns existed get the same
@@ -107,7 +109,9 @@ def audit_facts(
         approved_by = decision["person"].strip()
 
     outcome = outcome_of(status, output_data)
-    if outcome_detail is None:
+    if reads_done(agent_id, status, output_data):
+        outcome, outcome_detail = "executed", None
+    elif outcome_detail is None:
         outcome_detail = _detail(status, outcome, output_data, approved_by, decision)
 
     return AuditFacts(
@@ -165,10 +169,21 @@ def stands_in_for_run(agent_id: str, status: str, output_data: Mapping[str, obje
     return output_data.get("execution_result") == f"{agent_id}{NOT_RUNNING_SUFFIX}"
 
 
+def reads_done(agent_id: str, status: str, output_data: Mapping[str, object]) -> bool:
+    """A person's approval reads Done: who acted names them, and the label says they approved.
+    Where the run wrote a row of its own, that row says what came of it, so Done however the run
+    went; where the approval stands in for its run, Done only when the run was carried out (one
+    that failed keeps the run's failure)."""
+    if not is_decision(status, output_data) or status.strip().lower() != "approved":
+        return False
+    return not stands_in_for_run(agent_id, status, output_data) or outcome_of(status, output_data) == "executed"
+
+
 def counts_as_action(agent_id: str, status: str, output_data: Mapping[str, object]) -> bool:
     """Whether an audit row stands for an action carried out, refused or only recorded (the
     activity counts): not a request waiting for approval, and not a decision unless it
-    stands in for its run. storage.audit_activity applies the same rule in SQL."""
+    stands in for its run. storage.audit_activity applies the same rule in SQL, and counts a
+    decision that stands in for its run as the agent's, not the person's who decided."""
     if outcome_of(status, output_data) == "pending":
         return False
     return not is_decision(status, output_data) or stands_in_for_run(agent_id, status, output_data)

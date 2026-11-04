@@ -580,8 +580,12 @@ class AuditEntryResponse(BaseModel):
     )
     action_type: str = Field(..., description="Action type", examples=["propose_slo", "burn_rate_alert"])
     action_label: str = Field(
-        ..., description="The action as a plain verb; \"Would have …\" when only recorded",
-        examples=["Proposed an SLO", "Would have proposed an SLO"],
+        ...,
+        description="What happened, as a plain verb: the action when done; \"Asked to …\" while it waits on "
+        "a person; \"Approved a request to …\" or \"Rejected a request to …\" on a person's decision; "
+        "\"Tried to …\" when it failed, ran and did nothing, or policy refused it (outcome_detail says why); "
+        "\"Would have …\" when only recorded",
+        examples=["Lifted a freeze", "Tried to lift a freeze", "Would have proposed an SLO"],
     )
     outcome: AuditOutcome = Field(
         ..., description="How it ended: executed, denied, pending, failed, or skipped (only recorded: record-only)",

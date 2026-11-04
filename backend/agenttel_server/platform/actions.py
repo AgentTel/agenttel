@@ -15,7 +15,7 @@ Agents own their actions: each one registers a handler per action type with
 An action that raises says a fixed sentence: the exception's text can hold a connection string
 or the schema's names, so it stays in the log. A tool turns a failed action into an error with
 ``action_message``, so ``executed: true`` always means it worked. An action a person asked for
-through a tool (``context.person``) is recorded as theirs.
+through a tool (``context.person``) is recorded as theirs, and its notice to approvers names them.
 """
 
 from __future__ import annotations
@@ -205,6 +205,7 @@ async def execute_or_propose(
             reasoning=f"{context.person} asked for this: {description}" if context.person else f"{agent_id} proposes: {description}",
             risk_level=risk_level,
             params={**params, "service": service} if service else params,
+            person=context.person or None,
         )
 
         return {

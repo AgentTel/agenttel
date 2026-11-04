@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import type { AgentInfo, AuditEntryInfo, SloInfo, SloProposalInfo, TelemetryVerification } from '@/api/client'
 import { WriteAccessProvider } from '@/ui'
+import { ONE_ASK_THREE_WAYS, STORED_AS_THE_AGENTS } from './auditRows'
 import { furthest, setupStage } from '@/hooks/useFirstRun'
 
 const now = Date.now()
@@ -390,6 +391,25 @@ describe('Home once set up', () => {
     expect(await screen.findByText('Nothing has happened yet')).toBeInTheDocument()
   })
 
+  it("gives a person's decision by its label alone in the changelog; other rows keep what's under them", async () => {
+    api.listAuditPage.mockResolvedValue(page([...ONE_ASK_THREE_WAYS, ...STORED_AS_THE_AGENTS]))
+    renderHome('/?tab=action')
+    const list = await screen.findByRole('list', { name: 'Recent actions' })
+    expect(within(list).getAllByRole('listitem').map(li => [...li.querySelectorAll('p')].map(p => p.textContent))).toEqual([
+      ['priya: Rejected a request to lift a freeze · checkout'],
+      ['priya: Approved a request to lift a freeze · checkout'],
+      [
+        'Error Budget agent: Tried to lift a freeze · checkout',
+        'Lift the deployment freeze on checkout?',
+        'Nothing lifted: the freeze on checkout had already ended.',
+      ],
+      ['Error Budget agent: Asked to lift a freeze · checkout', 'Lift the deployment freeze on checkout?', 'Waiting for approval'],
+      // Stored before a decision row was the person's: a rejection stays the agent's
+      ['Error Budget agent: Rejected a request to lift a freeze · checkout'],
+      ['priya: Approved a request to lift a freeze · checkout'],
+    ])
+  })
+
   it.each([
     ['its reason', { budget_status_reason: 'needs_operation' as const }],
     ['its definition, before the first measure', { unmeasurable_reason: 'needs_operation' as const, budget_status_reason: 'no_requests' as const }],
@@ -441,6 +461,27 @@ describe('Home once set up', () => {
     expect(await screen.findByText('No budgets yet.')).toBeInTheDocument()
     expect(screen.queryByText(/Tracking/)).not.toBeInTheDocument()
     expect(screen.getAllByText('needs an operation').length).toBeGreaterThan(0)
+  })
+
+  it("gives an agent's own newest action on its card, not a person's decision filed under it", async () => {
+    const approval: AuditEntryInfo = {
+      id: 'd1', agent_id: 'error-budget-agent', actor_kind: 'person', actor: 'priya', actor_label: 'priya',
+      action_type: 'lift_deploy_freeze', action_label: 'Approved a request to lift a freeze', status: 'approved', outcome: 'executed',
+      description: 'Approved by priya: Lift the deployment freeze on checkout?', timestamp: ago(60_000), service: 'checkout', approved_by: 'priya',
+    }
+    const lift: AuditEntryInfo = {
+      id: 'l1', agent_id: 'error-budget-agent', actor_kind: 'agent', actor: 'error-budget-agent', actor_label: 'Error Budget agent',
+      action_type: 'lift_deploy_freeze', action_label: 'Lifted a freeze', status: 'executed', outcome: 'executed',
+      description: 'Lifted the deployment freeze on checkout: approved by priya.', timestamp: ago(61_000), service: 'checkout', approved_by: 'priya',
+    }
+    // As GET /api/audit filters them: by agent, by who acted, newest first
+    api.listAuditPage.mockImplementation(async ({ agent, actor, limit }: { agent?: string; actor?: string; limit?: number }) =>
+      page([approval, lift].filter(e => (!agent || e.agent_id === agent) && (!actor || e.actor_kind === actor)).slice(0, limit)),
+    )
+    renderHome()
+    const ebCard = await card('Error Budget Agent')
+    expect(await within(ebCard).findByText('Lifted a freeze · checkout')).toBeInTheDocument()
+    expect(within(ebCard).queryByText(/Approved a request/)).not.toBeInTheDocument()
   })
 
   it('lists budgets with the status the API gives them, under h2 card headings', async () => {

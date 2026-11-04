@@ -256,7 +256,10 @@ async def _a_waiting_proposal() -> dict:
 async def _its_params(agent_id: str, action_type: str) -> dict:
     if action_type == "recheck_slo_proposals":
         return await _a_waiting_proposal()
-    return dict(AGENTS[agent_id][1][action_type])
+    params = dict(AGENTS[agent_id][1][action_type])
+    if action_type == "lift_deployment_freeze":  # a freeze to lift: with none, the lift does nothing
+        await storage.start_deploy_freeze(str(params["service"]), reason="r", started_by=agent_id)
+    return params
 
 
 def _event_cant_go_out(monkeypatch, agent):

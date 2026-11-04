@@ -9,11 +9,14 @@ export function useAudit(agentId?: string, options?: { refetchInterval?: number 
   })
 }
 
-/** An agent's newest action worth reading (routine reports left out), for its card on Home. */
+/**
+ * An agent's newest action worth reading (routine reports left out), for its card on Home: its own,
+ * not a person's filed under it (an approval it asked for, a freeze set by hand).
+ */
 export function useLatestAgentAction(agentId: string) {
   const query = useQuery({
     queryKey: ['audit', 'latest', agentId],
-    queryFn: () => api.listAuditPage({ agent: agentId, limit: 1 }),
+    queryFn: () => api.listAuditPage({ agent: agentId, actor: 'agent', limit: 1 }),
     refetchInterval: 60_000,
   })
   return query.data?.data[0] ?? null

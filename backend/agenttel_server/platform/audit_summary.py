@@ -3,7 +3,8 @@
     storage.audit_activity(from, to) ──────▶ actions carried out, refused or only recorded: by
                                               actor, type, outcome and subject (pending rows and
                                               approval decisions left out, unless a decision is the
-                                              only record of its run: audit_facts.counts_as_action)
+                                              only record of its run: audit_facts.counts_as_action;
+                                              then it counts as the run, the agent's, not the person's)
     storage.count_approvals_by_action(...) ─▶ requests created in the range, by status now
             │
             ▼
