@@ -122,6 +122,16 @@ LIFT_ASK_STOPPED = (
     "Its budget reads {left}% left, but {operation} served no requests in its SLO's window, so the failures "
     "that froze {service} aren't counted any more."
 )
+# {operations}: up to three names, then "and 2 more" (_up_to_three).
+LIFT_ASK_STOPPED_SEVERAL = (
+    "Its budget reads {left}% left, but {operations} served no requests in their SLOs' windows, so the "
+    "failures that froze {service} aren't counted any more."
+)
+# An SLO on the whole service.
+LIFT_ASK_STOPPED_SERVICE = (
+    "Its budget reads {left}% left, but {service} served no requests in its SLO's window, so the failures "
+    "that froze it aren't counted any more."
+)
 WHOLE_SERVICE = "the whole service"
 # An ask approved: the lift's own row says who approved it, the name the decision's "Approved by" row has.
 LIFT_ASK_APPROVED = "Lifted the deployment freeze on {service}: approved by {approver}."
@@ -1101,8 +1111,12 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         figure = f"{left:.1f}"
         if change.stopped:
             # What failed isn't counted at all: that says more than any change of set beside it.
-            stopped = svc if None in change.stopped else _up_to_three([str(op) for op in change.stopped])
-            return LIFT_ASK_STOPPED.format(left=figure, operation=stopped, service=svc)
+            if None in change.stopped:
+                return LIFT_ASK_STOPPED_SERVICE.format(left=figure, service=svc)
+            stopped = [str(op) for op in change.stopped]
+            if len(stopped) == 1:
+                return LIFT_ASK_STOPPED.format(left=figure, operation=stopped[0], service=svc)
+            return LIFT_ASK_STOPPED_SEVERAL.format(left=figure, operations=_up_to_three(stopped), service=svc)
         if change.to_served:
             if all(entry["set"] == SliSet.SERVED.value for entry in counted.values() if entry.get("set_matters", True)):
                 return LIFT_ASK_SERVED.format(left=figure, service=svc)

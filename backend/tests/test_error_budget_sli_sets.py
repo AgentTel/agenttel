@@ -407,11 +407,16 @@ async def _stopped(slo: SloDefinition) -> None:
     ))
 
 
-@pytest.mark.parametrize("operation,named", [("POST /pay", "POST /pay"), (None, SERVICE)])
-async def test_an_slo_that_set_the_zone_and_stopped_serving_asks_whatever_it_counts(agent, operation, named):
+@pytest.mark.parametrize("operation,said", [
+    ("POST /pay", f"POST /pay served no requests in its SLO's window, so the failures that froze {SERVICE} aren't "
+                  "counted any more."),
+    (None, f"{SERVICE} served no requests in its SLO's window, so the failures that froze it aren't counted any more."),
+])
+async def test_an_slo_that_set_the_zone_and_stopped_serving_asks_whatever_it_counts(agent, operation, said):
     """Frozen while POST /pay served, red; it stopped serving and its calls out go on. It counts what it
     serves, as recorded, so nothing changed set: it reads no data and leaves the zone, and the service
-    reads 90% on GET /status alone, where every span, as on main, would still count its failed calls."""
+    reads 90% on GET /status alone, where every span, as on main, would still count its failed calls.
+    An SLO on the whole service names the service once and ends "froze it"."""
     pay, status = await _op_slo(operation), await _op_slo("GET /status")
     await _stopped(pay)
     await _left(status, 0.9, SliSet.SERVED)
@@ -425,12 +430,36 @@ async def test_an_slo_that_set_the_zone_and_stopped_serving_asks_whatever_it_cou
     assert await _lifted_rows() == []
     [ask] = await _asks()
     assert (ask.description, ask.reasoning) == (
-        f"Lift the deployment freeze on {SERVICE}?",
-        f"Its budget reads 90.0% left, but {named} served no requests in its SLO's window, so the failures that "
-        f"froze {SERVICE} aren't counted any more.",
+        f"Lift the deployment freeze on {SERVICE}?", f"Its budget reads 90.0% left, but {said}",
     )
     [listed] = await active_freezes()
     assert listed["lifts_by_itself"] is False
+
+
+@pytest.mark.parametrize("names,named", [
+    (["POST /b", "POST /a"], "POST /a and POST /b"),
+    (["POST /c", "POST /a", "POST /b"], "POST /a, POST /b and POST /c"),
+    (["POST /e", "POST /d", "POST /c", "POST /b", "POST /a"], "POST /a, POST /b, POST /c and 2 more"),
+])
+async def test_the_words_for_several_operations_that_stopped_serving(agent, names, named):
+    """Several SLOs that set the zone stopped serving: their SLOs' windows, three named at most, as the
+    words for every span name them."""
+    stopped = [await _op_slo(name) for name in names]
+    for slo in stopped:
+        await _stopped(slo)
+    status = await _op_slo("GET /status")
+    await _left(status, 0.9, SliSet.SERVED)
+    await storage.start_deploy_freeze(
+        SERVICE, reason="r", started_by=AGENT, sli_sets={slo.id: "served" for slo in [*stopped, status]},
+    )
+
+    await _cycle(agent)
+
+    [ask] = await _asks()
+    assert ask.reasoning == (
+        f"Its budget reads 90.0% left, but {named} served no requests in their SLOs' windows, so the failures "
+        f"that froze {SERVICE} aren't counted any more."
+    )
 
 
 async def test_an_slo_that_stopped_serving_and_set_no_zone_then_changes_nothing(agent):
