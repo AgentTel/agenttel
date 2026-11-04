@@ -126,7 +126,8 @@ WHOLE_SERVICE = "the whole service"
 # An ask approved: the lift's own row says who approved it, the name the decision's "Approved by" row has.
 LIFT_ASK_APPROVED = "Lifted the deployment freeze on {service}: approved by {approver}."
 # Approved, and nothing lifted: the freeze it asked about ended or was replaced while it waited, or the
-# budget, read again then, is back under the lift line ({line}: "15%", the agent's lift threshold).
+# budget, read again then, is back under the line the agent lifts over ({line}: "15%", the agent's lift
+# threshold, or the service's own red line where that's higher).
 LIFT_ASK_FREEZE_ENDED = "Nothing lifted: the freeze on {service} had already ended."
 LIFT_ASK_BUDGET_LOW = "Nothing lifted: {service}'s budget fell back under {line}."
 
@@ -1465,7 +1466,8 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
 
     async def _execute_asked_lift(self, action: AgentAction) -> AgentAction:
         """A lift this agent asked a person about (``_lift``), approved: the freeze it asked about, if
-        that's still the one on the service and its budget, read again now, is still over the lift line.
+        that's still the one on the service and its budget, read again now, is still over the line the
+        agent itself lifts over: its lift threshold, or the service's own red line where that's higher.
         One lifted meanwhile, or replaced by a new freeze, isn't what was approved; and the figure the
         person approved on may not hold any more, as when the budget went red again in the cycle before
         the agent closed the ask. Either way nothing is lifted, and the result says why; the request, run
@@ -1475,7 +1477,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         freeze = await storage.get_active_deploy_freeze(svc)
         if freeze is None or freeze.id != action.params.get("freeze_id"):
             return await self._lift_refused(action, LIFT_ASK_FREEZE_ENDED.format(service=svc))
-        line = self._freeze_lift_threshold()
+        line = max(self._freeze_lift_threshold(), self._zone_thresholds(svc)[2])
         slos = await storage.list_slos(service_name=svc)
         now = summarize(slos, await self._current_budgets(slos)).get(svc)
         if now is not None and now.min_budget_remaining <= line:

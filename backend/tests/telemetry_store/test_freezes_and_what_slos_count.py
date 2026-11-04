@@ -281,6 +281,39 @@ async def test_an_approval_landing_as_the_budget_turns_red_lifts_nothing_and_ask
     assert again.reasoning.split(",")[0] == "Its budget reads 90.3% left"
 
 
+async def test_an_approval_on_a_budget_red_by_the_services_own_line_lifts_nothing(
+    on, client: AsyncClient, run, heuristic_slo_agent, isolated_test_tenant,
+):
+    """The service's own red line, 30% (set through the API), is over the lift line, 15%. Asked at 100%
+    left; 429 good and 20 failed job runs take it to 500 and 20, 25 allowed, 20% left: red by its own
+    line, where the agent doesn't lift. The SLO agent saves that and the person approves before the Error
+    Budget agent's next cycle: nothing lifts, and the agent asks for no new freeze."""
+    slo = await _frozen_worker(client, run)
+    await _one_probe_and_more_failures(client)
+    ask = await _asked_to_lift(slo, run)
+    put = await client.put(
+        f"/api/error-budget/services/{SERVICE}/thresholds", json={"green": 0.6, "yellow": 0.45, "orange": 0.3},
+    )
+    assert put.status_code == 200, put.text
+    await _send(client, _ago(minutes=4), good=429, errors=20, kind=SpanKind.INTERNAL, operation="job")
+    await derive_pass.derive_tenant(isolated_test_tenant)
+    heuristic_slo_agent._last_fingerprint_by_tenant.clear()
+    await heuristic_slo_agent.run_cycle()
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.total, left.bad, round(left.budget_remaining, 4)) == (500.0, 20.0, 0.2)
+
+    decided = (await client.post(f"/api/approvals/{ask.id}", json={"approved": True})).json()["data"]
+
+    assert (decided["execution_status"], decided["execution_result"]) == (
+        "failed", f"Nothing lifted: {SERVICE}'s budget fell back under 30%.",
+    )
+    for _ in range(3):
+        await run()
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+    assert [r.status.value for r in await _requests()] == ["approved"]  # the freeze's own, from before
+    assert await _rows("lift_deployment_freeze") == []
+
+
 async def test_the_same_worker_with_what_it_counts_unchanged_lifts_by_itself(on, client: AsyncClient, run):
     """No probe: 400 more good job runs, so it still counts every span. 500 spans, 13 bad, 25 allowed:
     1 - 13/25 = 0.48 left, over the lift line, and the agent lifts its own freeze, as before."""

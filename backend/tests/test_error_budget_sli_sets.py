@@ -235,6 +235,26 @@ async def test_an_approval_refused_under_the_lift_line_asks_again_once_the_budge
     assert len(await _asks()) == 2
 
 
+@pytest.mark.parametrize("remaining,lifted", [(0.2, False), (0.3, False), (0.35, True)])
+async def test_an_approved_ask_lifts_nothing_on_a_budget_red_by_the_services_own_line(agent, remaining, lifted):
+    """The service's own red line, 30%, is over the lift line, 15%: read again on approval, a budget at or
+    under it is red, where the agent doesn't lift, and nothing lifts. Over it, the ask's freeze lifts."""
+    await agent.memory.set(f"zone_thresholds_{SERVICE}", {"green": 0.6, "yellow": 0.45, "orange": 0.3})
+    slo, freeze_id, ask = await _asked_at_90(agent)
+    await _left(slo, remaining, SliSet.SERVED)
+
+    decided = await approval_workflow.resolve(ask.id, ApprovalDecision(approved=True, decided_by="u-lead"))
+
+    if lifted:
+        assert decided.execution_status == "executed"
+        assert await storage.get_active_deploy_freeze(SERVICE) is None
+    else:
+        assert (decided.execution_status, decided.execution_result) == (
+            "failed", f"Nothing lifted: {SERVICE}'s budget fell back under 30%.",
+        )
+        assert (await storage.get_active_deploy_freeze(SERVICE)).id == freeze_id
+
+
 async def test_the_freeze_status_says_the_agent_asks_only_while_it_would(agent):
     """Waiting in Decisions, it asks before lifting. Rejected, it won't ask again while that freeze holds,
     so only a person lifts it: the page says that, not that the agent asks."""
