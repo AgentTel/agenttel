@@ -46,6 +46,12 @@ def unregister_executor(agent_id: str) -> None:
     _EXECUTORS.pop(agent_id, None)
 
 
+def _as_sentence(text: str) -> str:
+    """A description as a sentence in the notification: a full stop after it, unless it already ends
+    in one, or in "?" or "!" (the Error Budget agent's ask to lift a freeze is a question)."""
+    return text if text.rstrip().endswith((".", "?", "!")) else f"{text}."
+
+
 class ApprovalAlreadyResolvedError(Exception):
     """The request was already approved, rejected or expired."""
 
@@ -105,7 +111,7 @@ class ApprovalWorkflow:
                 subject=f"Approval needed: {action_type} [{risk_level}]",
                 body=(
                     f"Agent {agent_id} requests approval for '{action_type}': "
-                    f"{description}. Risk level: {risk_level}."
+                    f"{_as_sentence(description)} Risk level: {risk_level}."
                 ),
                 event_type="approval",
                 severity=inbox_severity(risk_level),
