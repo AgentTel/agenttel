@@ -35,6 +35,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from agenttel_server.data.storage import storage
+from agenttel_server.models.approval import ApprovalRequest, ApprovalStatus
 from agenttel_server.models.deployment import DeployFreeze
 from agenttel_server.models.slo import RemovedSlo, SloBudget, SloDefinition
 from agenttel_server.models.telemetry_store import SliSet
@@ -178,6 +179,25 @@ async def held_freezes() -> set[str]:
     it, or an SLO of theirs was removed while it held. Its own, started after the removal, isn't held."""
     freezes = await storage.list_active_deploy_freezes()
     return _held(freezes, await storage.list_removed_slos()) if freezes else set()
+
+
+AGENT_ID = "error-budget-agent"
+
+
+def ask_stands(request: ApprovalRequest | None) -> bool:
+    """Whether the agent's newest ask to lift a freeze stands for that freeze, so it doesn't ask again:
+    waiting, rejected, or approved and run. Not one closed (expired), nor one approved that lifted nothing
+    (its run failed, as when the budget, read again, was back under the line): once the budget is back
+    over the lift line it's asked anew, with the new figure."""
+    return request is not None and request.status != ApprovalStatus.EXPIRED and not (
+        request.status == ApprovalStatus.APPROVED and request.execution_status == "failed"
+    )
+
+
+async def latest_lift_ask(freeze_id: str) -> ApprovalRequest | None:
+    """The agent's newest ask to lift this freeze. Only its own asks name a freeze: a lift a person asks
+    for through a tool, under the same agent and action type, names none."""
+    return await storage.get_latest_approval_for_freeze(AGENT_ID, "lift_deploy_freeze", freeze_id)
 
 
 async def active_freezes() -> list[dict[str, object]]:

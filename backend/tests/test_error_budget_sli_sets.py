@@ -208,6 +208,33 @@ async def test_the_lift_line_an_approved_ask_reads_is_the_agents_own(agent):
     assert decided.execution_result == f"Nothing lifted: {SERVICE}'s budget fell back under 20%."
 
 
+@pytest.mark.parametrize("remaining", [0.12, 0.15, 0.0])
+async def test_an_approval_refused_under_the_lift_line_asks_again_once_the_budget_recovers(agent, remaining):
+    """An approved ask that lifted nothing doesn't stand for the freeze, as a closed one doesn't: while the
+    budget is low the agent asks nothing, and the freeze status says it asks before lifting; once the
+    budget is back over the lift line it asks again, with the new figure, once."""
+    slo, freeze_id, ask = await _asked_at_90(agent)
+    await _left(slo, remaining, SliSet.SERVED)
+    decided = await approval_workflow.resolve(ask.id, ApprovalDecision(approved=True, decided_by="u-lead"))
+    assert (decided.status.value, decided.execution_status) == ("approved", "failed")
+
+    for _ in range(2):
+        await _cycle(agent)
+    assert [a.id for a in await _asks()] == [ask.id]
+    [listed] = await active_freezes()
+    assert (listed["lifts_by_itself"], listed["asks_before_lifting"]) == (False, True)
+
+    await _left(slo, 0.8, SliSet.SERVED)
+    await _cycle(agent)
+
+    assert (await storage.get_active_deploy_freeze(SERVICE)).id == freeze_id
+    assert await _lifted_rows() == []
+    [again] = [a for a in await _asks() if a.status.value == "pending"]
+    assert (again.params["freeze_id"], again.reasoning.split(",")[0]) == (freeze_id, "Its budget reads 80.0% left")
+    await _cycle(agent)
+    assert len(await _asks()) == 2
+
+
 async def test_the_freeze_status_says_one_on_a_change_doesnt_lift_by_itself(agent):
     slo = await _slo()
     await _left(slo, 0.9, SliSet.SERVED)

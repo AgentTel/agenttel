@@ -38,8 +38,10 @@ from agenttel_server.agents.error_budget.policy import get_deployment_policy
 from agenttel_server.agents.error_budget.prompts import BUDGET_ANALYSIS_PROMPT, ERROR_BUDGET_SYSTEM
 from agenttel_server.agents.error_budget.service_budgets import (
     SetChange,
+    ask_stands,
     counted_sets,
     held_freezes,
+    latest_lift_ask,
     recorded_sets,
     service_burn_history,
     set_change,
@@ -1120,12 +1122,13 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         )
 
     async def _lift_already_asked(self, freeze_id: str) -> bool:
-        """A person was asked to lift this freeze: waiting, approved or rejected, their answer stands for
-        it, as a rejected freeze request stands for a while (``_freeze_already_requested``). Only this
-        agent's own requests name a freeze: one a person made through a tool, under the same agent and
-        type, is theirs, and doesn't stand for it. One closed (``_lift_requests_to_close``) doesn't."""
-        latest = await storage.get_latest_approval_for_freeze(self.id, "lift_deploy_freeze", freeze_id)
-        return latest is not None and latest.status != ApprovalStatus.EXPIRED
+        """A person was asked to lift this freeze: waiting, rejected, or approved and run, their answer
+        stands for it, as a rejected freeze request stands for a while (``_freeze_already_requested``).
+        Only this agent's own requests name a freeze: one a person made through a tool, under the same
+        agent and type, is theirs, and doesn't stand for it. One closed (``_lift_requests_to_close``)
+        doesn't, nor one approved that lifted nothing (``_execute_asked_lift``): recovered again, it's
+        asked anew (``ask_stands``)."""
+        return ask_stands(await latest_lift_ask(freeze_id))
 
     async def _lift_requests_to_close(self, zones: Mapping[str, object]) -> list[AgentAction]:
         """This agent's requests to lift a freeze (``_lift``), still waiting, that no longer hold. The
@@ -1465,8 +1468,9 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         that's still the one on the service and its budget, read again now, is still over the lift line.
         One lifted meanwhile, or replaced by a new freeze, isn't what was approved; and the figure the
         person approved on may not hold any more, as when the budget went red again in the cycle before
-        the agent closed the ask. Either way nothing is lifted, and the result says why. A service with no
-        budget that can set a zone now has nothing to say against the person's approval."""
+        the agent closed the ask. Either way nothing is lifted, and the result says why; the request, run
+        and failed, doesn't stand for the freeze (``ask_stands``). A service with no budget that can set a
+        zone now has nothing to say against the person's approval."""
         svc = str(action.params.get("service", ""))
         freeze = await storage.get_active_deploy_freeze(svc)
         if freeze is None or freeze.id != action.params.get("freeze_id"):

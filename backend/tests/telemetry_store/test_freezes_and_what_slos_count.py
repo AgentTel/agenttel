@@ -28,6 +28,7 @@ from agenttel_server.models.approval import ApprovalRequest
 from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.models.telemetry_store import SliSet
+from agenttel_server.platform.telemetry.derive import derive_pass
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.memory import MemoryTelemetryStore
 from agenttel_server.platform.telemetry_store.postgres import PostgresTelemetryStore
@@ -179,6 +180,16 @@ async def test_approving_the_ask_lifts_the_freeze_and_it_isnt_asked_again(on, cl
     assert [a.id for a in await _lift_requests()] == [ask.id]
 
 
+async def _freeze_status(client: AsyncClient) -> list[tuple[str, bool, bool]]:
+    """(service, lifts_by_itself, asks_before_lifting) of each active freeze, from the freeze status, checked
+    against the agent's insights, which serve the same."""
+    status = (await client.get("/api/agents/error-budget-agent/freeze-status")).json()["data"]["active_freezes"]
+    insights = (await client.get("/api/agents/error-budget-agent/insights")).json()["data"]["active_freezes"]
+    flags = [(f["service"], f["lifts_by_itself"], f["asks_before_lifting"]) for f in status]
+    assert [(f["service"], f["lifts_by_itself"], f["asks_before_lifting"]) for f in insights] == flags
+    return flags
+
+
 async def test_rejecting_the_ask_keeps_the_freeze_and_it_isnt_asked_again(on, client: AsyncClient, run):
     slo = await _frozen_worker(client, run)
     await _one_probe_and_more_failures(client)
@@ -192,6 +203,80 @@ async def test_rejecting_the_ask_keeps_the_freeze_and_it_isnt_asked_again(on, cl
     assert await storage.get_active_deploy_freeze(SERVICE) is not None
     assert [(a.id, a.status.value) for a in await _lift_requests()] == [(ask.id, "rejected")]
     assert await _rows("lift_deployment_freeze") == []
+
+
+async def test_an_approval_refused_under_the_lift_line_asks_again_once_the_budget_recovers(on, client: AsyncClient, run):
+    """Asked at 100% left. 427 good and 22 failed job runs, INTERNAL roots counted beside the probe: 500
+    and 22, 25 allowed, 12% left, between the red line and the lift line, so the ask waits. Approved there,
+    the budget read again is under the lift line and nothing lifts. That answer doesn't stand for the
+    freeze: 2,000 good job runs later, 2,500 and 22, 125 allowed, 82.4% left, the agent asks again, with
+    the new figure, once."""
+    slo = await _frozen_worker(client, run)
+    await _one_probe_and_more_failures(client)
+    ask = await _asked_to_lift(slo, run)
+    await _send(client, _ago(minutes=4), good=427, errors=22, kind=SpanKind.INTERNAL, operation="job")
+    for _ in range(2):
+        await run()
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.total, left.bad, round(left.budget_remaining, 4)) == (500.0, 22.0, 0.12)
+    assert (await storage.get_approval(ask.id)).status.value == "pending"
+
+    decided = (await client.post(f"/api/approvals/{ask.id}", json={"approved": True})).json()["data"]
+
+    assert (decided["execution_status"], decided["execution_result"]) == (
+        "failed", f"Nothing lifted: {SERVICE}'s budget fell back under 15%.",
+    )
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+    assert await _freeze_status(client) == [(SERVICE, False, True)]
+    await _send(client, _ago(minutes=3), good=2000, kind=SpanKind.INTERNAL, operation="job")
+    for _ in range(2):
+        await run()
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.total, left.bad, round(left.budget_remaining, 4)) == (2500.0, 22.0, 0.824)
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+    assert await _rows("lift_deployment_freeze") == []
+    [again] = await _lift_requests("pending")
+    assert (again.params["freeze_id"], again.reasoning) == (
+        ask.params["freeze_id"],
+        f"Its budget reads 82.4% left, but since the freeze its SLOs count only the requests {SERVICE} serves, "
+        "so the 82.4% may leave out the failures that froze it.",
+    )
+    await run()
+    assert sorted((a.id, a.status.value) for a in await _lift_requests()) == sorted([(ask.id, "approved"), (again.id, "pending")])
+
+
+async def test_an_approval_landing_as_the_budget_turns_red_lifts_nothing_and_asks_again_once_recovered(
+    on, client: AsyncClient, run, heuristic_slo_agent, isolated_test_tenant,
+):
+    """Asked at 100% left; 10 failed job runs take it to 61 and 10, 0% left. The SLO agent saves that, and
+    the person approves before the Error Budget agent's next cycle would have closed the ask: nothing
+    lifts. While it's red the agent asks nothing; 2,000 good job runs later, 2,061 and 10, 103.05 allowed,
+    90.3% left, it asks again."""
+    slo = await _frozen_worker(client, run)
+    await _one_probe_and_more_failures(client)
+    ask = await _asked_to_lift(slo, run)
+    await _send(client, _ago(minutes=4), errors=10, kind=SpanKind.INTERNAL, operation="job")
+    await derive_pass.derive_tenant(isolated_test_tenant)
+    heuristic_slo_agent._last_fingerprint_by_tenant.clear()
+    await heuristic_slo_agent.run_cycle()
+    left = await storage.get_slo_budget(slo.id)
+    assert (left.total, left.bad, left.budget_remaining) == (61.0, 10.0, 0.0)
+
+    decided = (await client.post(f"/api/approvals/{ask.id}", json={"approved": True})).json()["data"]
+
+    assert (decided["execution_status"], decided["execution_result"]) == (
+        "failed", f"Nothing lifted: {SERVICE}'s budget fell back under 15%.",
+    )
+    for _ in range(2):
+        await run()
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+    assert [(a.id, a.status.value) for a in await _lift_requests()] == [(ask.id, "approved")]
+    await _send(client, _ago(minutes=3), good=2000, kind=SpanKind.INTERNAL, operation="job")
+    for _ in range(2):
+        await run()
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+    [again] = await _lift_requests("pending")
+    assert again.reasoning.split(",")[0] == "Its budget reads 90.3% left"
 
 
 async def test_the_same_worker_with_what_it_counts_unchanged_lifts_by_itself(on, client: AsyncClient, run):
