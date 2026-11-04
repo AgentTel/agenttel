@@ -153,6 +153,11 @@ async def test_a_health_probe_on_a_red_workers_freeze_asks_a_person_to_lift_it(o
         await run()
     assert [a.id for a in await _lift_requests()] == [ask.id]
     assert await storage.get_active_deploy_freeze(SERVICE) is not None
+    # The freeze status and the agent's page say it asks before lifting, rather than that it can't.
+    status = (await client.get("/api/agents/error-budget-agent/freeze-status")).json()["data"]
+    insights = (await client.get("/api/agents/error-budget-agent/insights")).json()["data"]
+    for listed in (status["active_freezes"], insights["active_freezes"]):
+        assert [(f["service"], f["lifts_by_itself"], f["asks_before_lifting"]) for f in listed] == [(SERVICE, False, True)]
 
 
 async def test_approving_the_ask_lifts_the_freeze_and_it_isnt_asked_again(on, client: AsyncClient, run):

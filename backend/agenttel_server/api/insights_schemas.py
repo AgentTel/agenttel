@@ -152,6 +152,7 @@ class ActiveFreezeEntry(_Base):
     started_at: str | None = None
     started_by: str = ""
     lifts_by_itself: bool = True  # False: someone else started it, an SLO was removed, none are left, or what one counts changed
+    asks_before_lifting: bool = False  # True: what its SLOs count changed, so the agent asks a person before lifting it
     has_budget: bool = True  # False: no row in service_budgets, so nothing there to lift it from
 
 

@@ -73,9 +73,11 @@ function slo(over: Partial<SloInfo>): SloInfo {
 
 const SLOS = [slo({}), slo({ id: 'slo-2', operation_name: 'GET /never', target: 0.99, budget_status: 'no_data', budget_remaining: null, burn_rate: null, budget_exhaustion_hours: null })]
 
-// The explainer when a freeze doesn't lift by itself: every reason the agent leaves one to a person.
+// The explainer when a freeze doesn't lift by itself: when the agent leaves one to a person, and when it asks first.
 const HELD_EXPLAINED =
-  "It lifts by itself once the budget is back above 15%, if this agent recorded it, none of the service's SLOs was removed and what they count hasn't changed since it froze. You can lift it sooner."
+  "It lifts by itself once the budget is back above 15%, if this agent recorded it and none of the service's SLOs was removed. You can lift it sooner."
+const ASKS_EXPLAINED =
+  "It lifts by itself once the budget is back above 15%, if this agent recorded it and none of the service's SLOs was removed. If what those SLOs count has changed since it froze, the agent asks in Decisions before lifting it. You can lift it sooner."
 
 function budget(over: Partial<ErrorBudgetServiceStatus>): ErrorBudgetServiceStatus {
   return { service: 'checkout', slo_count: 2, min_budget_remaining: 76.14, avg_budget_remaining: 76.14, max_burn_rate: 0.197, zone: 'green', is_frozen: false, ...over }
@@ -505,17 +507,42 @@ describe('Error Budget agent page: the verdict, exactly', () => {
     await waitFor(() => expect(calls.unfreeze).toHaveBeenCalledWith('payments'))
   })
 
-  it("says when the agent's own freeze doesn't lift by itself: what its SLOs count changed since it froze", async () => {
+  it("says the agent asks before lifting its own freeze when what its SLOs count changed since it froze", async () => {
     setup({
       eb: ebInsights({
         service_budgets: [budget({ is_frozen: true, zone: 'green', min_budget_remaining: 100, freeze_lifts_by_itself: false })],
         active_freezes: [
-          { service: 'checkout', reason: 'budget spent', started_at: NOW, started_by: 'error-budget-agent', lifts_by_itself: false, has_budget: true },
+          {
+            service: 'checkout', reason: 'budget spent', started_at: NOW, started_by: 'error-budget-agent',
+            lifts_by_itself: false, asks_before_lifting: true, has_budget: true,
+          },
         ],
       }),
     })
     renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
-    expect(await screen.findByText(/^It lifts by itself once the budget is back above/)).toHaveTextContent(HELD_EXPLAINED)
+    const verdict = await answer()
+    await waitFor(() =>
+      expect(verdict).toHaveTextContent('The agent asks in Decisions before lifting this one: what its SLOs count has changed since it froze.'),
+    )
+    expect(verdict).not.toHaveTextContent('This one stays until someone lifts it.')
+    expect(screen.getByText(/^It lifts by itself once the budget is back above/)).toHaveTextContent(ASKS_EXPLAINED)
+  })
+
+  it("keeps the words for a freeze the agent can't lift beside one it asks about", async () => {
+    setup({
+      eb: ebInsights({
+        service_budgets: [budget({ is_frozen: true, zone: 'green', min_budget_remaining: 90, freeze_lifts_by_itself: false })],
+        active_freezes: [
+          { service: 'checkout', reason: 'release train', started_at: NOW, started_by: 'alice', lifts_by_itself: false, asks_before_lifting: false, has_budget: true },
+          { service: 'payments', reason: 'budget spent', started_at: NOW, started_by: 'error-budget-agent', lifts_by_itself: false, asks_before_lifting: true, has_budget: false },
+        ],
+      }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    await waitFor(() => expect(verdict).toHaveTextContent('This one stays until someone lifts it.'))
+    expect(verdict).not.toHaveTextContent('The agent asks in Decisions')
+    expect(screen.getByText(/^It lifts by itself once the budget is back above/)).toHaveTextContent(ASKS_EXPLAINED)
   })
 
   it('says a latency budget in the same terms as availability', async () => {

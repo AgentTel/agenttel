@@ -182,9 +182,10 @@ async def held_freezes() -> set[str]:
 
 async def active_freezes() -> list[dict[str, object]]:
     """Every active freeze, as the freeze status and the insights serve it, whether or not its
-    service has a budget. ``lifts_by_itself`` False: only a person lifts it, because it's held
-    (held_freezes), its service has no budget that can recover, or what its SLOs count has changed
-    since it was raised (``set_change``), so a lift goes to a person."""
+    service has a budget. ``lifts_by_itself`` False: the agent doesn't lift it on its own, because it's
+    held (held_freezes), its service has no budget that can recover, or what its SLOs count has changed
+    since it was raised (``set_change``). ``asks_before_lifting`` True: the last of those, so once the
+    budget recovers the agent asks a person in Decisions; otherwise only a person lifts it."""
     freezes = await storage.list_active_deploy_freezes()
     if not freezes:
         return []
@@ -193,17 +194,16 @@ async def active_freezes() -> list[dict[str, object]]:
     # What lifts one is a budget recovering, so it takes a budget that can set a zone.
     with_budget = set(summarize(slos, budgets))
     counted = counted_sets(slos, budgets)
-    return [
-        {
+    listed: list[dict[str, object]] = []
+    for f in freezes:
+        agents = f.service_name not in held and f.service_name in with_budget
+        asks = agents and set_change(f.sli_sets, counted.get(f.service_name, {})) is not None
+        listed.append({
             "service": f.service_name, "reason": f.reason,
             "started_at": f.started_at.isoformat(), "started_by": f.started_by,
-            "lifts_by_itself": (
-                f.service_name not in held and f.service_name in with_budget
-                and set_change(f.sli_sets, counted.get(f.service_name, {})) is None
-            ),
-        }
-        for f in freezes
-    ]
+            "lifts_by_itself": agents and not asks, "asks_before_lifting": asks,
+        })
+    return listed
 
 
 def counted_sets(

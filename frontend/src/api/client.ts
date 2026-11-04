@@ -1692,8 +1692,10 @@ export interface ActiveFreeze {
   reason: string
   started_at: string | null
   started_by: string
-  /** False: this agent didn't record it, an SLO of the service was removed, none are left, or what one counts changed since it froze, so only a person lifts it. */
+  /** False: the agent doesn't lift it on its own: it didn't record it, an SLO of the service was removed, none are left, or what one counts changed since it froze. */
   lifts_by_itself: boolean
+  /** True: the last of those. Once the budget recovers, the agent asks a person in Decisions before lifting it; otherwise only a person lifts it. */
+  asks_before_lifting?: boolean
   /** False: no row in `service_budgets`, so nothing there to lift it from. */
   has_budget: boolean
 }

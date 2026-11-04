@@ -213,11 +213,22 @@ async def test_the_freeze_status_says_one_on_a_change_doesnt_lift_by_itself(agen
     await _left(slo, 0.9, SliSet.SERVED)
     await storage.start_deploy_freeze(SERVICE, reason="r", started_by=AGENT, sli_sets={slo.id: "all"})
     [listed] = await active_freezes()
-    assert listed["lifts_by_itself"] is False
+    assert (listed["lifts_by_itself"], listed["asks_before_lifting"]) == (False, True)
 
     await _left(slo, 0.9, SliSet.ALL)
     [listed] = await active_freezes()
-    assert listed["lifts_by_itself"] is True
+    assert (listed["lifts_by_itself"], listed["asks_before_lifting"]) == (True, False)
+
+
+async def test_a_freeze_the_agent_cant_lift_doesnt_say_it_asks(agent):
+    """Started by a person: only a person lifts it, whatever its SLOs count, so the agent asks nothing."""
+    slo = await _slo()
+    await _left(slo, 0.9, SliSet.SERVED)
+    await storage.start_deploy_freeze(SERVICE, reason="release train", started_by="u-ops", sli_sets={slo.id: "all"})
+
+    [listed] = await active_freezes()
+
+    assert (listed["lifts_by_itself"], listed["asks_before_lifting"]) == (False, False)
 
 
 async def test_a_waiting_request_asked_on_what_its_slo_counted_then_stays_on_a_change(agent):
