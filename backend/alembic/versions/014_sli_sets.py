@@ -1,4 +1,4 @@
-"""Which set an SLO's SLI counted, on its budget and on a freeze resting on it (#353)
+"""Which set an SLO's SLI counted, on its budget and on a freeze resting on it
 
 Revision ID: 014
 Revises: 013

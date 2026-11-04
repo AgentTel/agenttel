@@ -1,4 +1,4 @@
-"""The Error Budget agent on a change in what an SLO counts (#353), from saved budgets.
+"""The Error Budget agent on a change in what an SLO counts, from saved budgets.
 
     a freeze records each SLO's set ──▶ a budget now counts another ──▶ the lift asks a person, once a
     freeze, with why: count only what it serves, or every span again over the store's own lookback
@@ -395,7 +395,7 @@ async def test_a_waiting_request_stays_when_an_slo_it_recorded_stopped_serving(a
 
 async def test_an_slo_reading_no_data_on_either_set_lifts_by_itself(agent):
     """POST /legacy served when it froze and has no spans in its window now: it reads no data whatever
-    it counts, so the change to every span is nothing the lift rests on (rev353-g's g2)."""
+    it counts, so the change to every span is nothing the lift rests on."""
     pay, legacy = await _op_slo("POST /pay"), await _op_slo("POST /legacy")
     await _left(pay, 0.9, SliSet.SERVED)
     await storage.save_slo_budget(SloBudget(
@@ -482,7 +482,7 @@ async def test_a_lookback_of_one_day_says_1_day(agent, operation, said):
 
 async def test_the_words_name_what_counts_only_what_it_serves_when_another_slo_doesnt(agent):
     """A worker's service-wide SLO now counts what it serves, after a probe; its SLO on the job still
-    counts every span, so "its SLOs count only the requests it serves" wouldn't be true (rev353-g's g4)."""
+    counts every span, so "its SLOs count only the requests it serves" wouldn't be true."""
     whole, job = await _op_slo(None), await _op_slo("job")
     await _left(whole, 0.9, SliSet.SERVED)
     await _left(job, 0.95, SliSet.ALL)
@@ -509,7 +509,7 @@ def _tool_request(**params) -> ApprovalRequest:
 @pytest.mark.parametrize("answer", ["rejected", "pending"])
 async def test_a_lift_asked_for_through_a_tool_doesnt_make_it_ask_again(agent, answer):
     """Asked once a freeze, whatever the newest lift request on the service: a person's, through the
-    tool, after the agent's (rev353-g's g5 and g5c)."""
+    tool, after the agent's."""
     slo = await _slo()
     await _left(slo, 0.9, SliSet.SERVED)
     await storage.start_deploy_freeze(SERVICE, reason="r", started_by=AGENT, sli_sets={slo.id: "all"})

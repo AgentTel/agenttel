@@ -1471,7 +1471,7 @@ async def test_with_no_percentile_asked_for_the_counts_are_the_same_and_no_p99_c
     assert window.latency_p99_ms is None and whole.latency_p99_ms is not None
 
 
-# --- what an SLI counts (#353) ------------------------------------------------------------
+# --- what an SLI counts ------------------------------------------------------------
 #
 # A key with a deciding span (a SERVER, CONSUMER or unknown kind, with a parent or without) counts its
 # entry spans: those, and its INTERNAL roots (a scheduled job's run). A key with none counts all its
@@ -1620,7 +1620,7 @@ ENTRY_TABLE = {
         lambda at: [_child("svc", OP, at, 100.0, kind="SERVER"), _root("svc", "GET inventory", at, 20.0, kind="CLIENT", error=True)],
         None, 100.0, 0.0, 1.0,  # read 120 and 20, 0% left
     ),
-    # Services that serve nothing count everything, as before #353.
+    # Services that serve nothing count everything, as before the entry-span rule.
     "a worker that serves nothing counts all its spans service-wide": (
         lambda at: [
             _root("svc", "poll", at, 50.0, kind="INTERNAL"),
@@ -2142,7 +2142,7 @@ async def test_an_operation_whose_requests_a_correction_covers_hasnt_stopped_ser
     assert (budget.has_data, budget.status, budget.status_reason) == (False, "no_data", "no_requests")
 
 
-# Which set a read counted, and over what lookback the store decided it (#353): what a budget, and a
+# Which set a read counted, and over what lookback the store decided it: what a budget, and a
 # freeze resting on it, record, and what a lift on a change from it says to the person it goes to.
 
 

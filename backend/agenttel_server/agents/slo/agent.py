@@ -270,7 +270,7 @@ def _skip_entry(proposal: Mapping[str, object]) -> dict[str, object]:
 
 
 def _stopped_serving_entry(entry: Mapping[str, object], missing: list[str]) -> dict[str, object]:
-    """What's recorded of an operation that stopped serving and gets no proposal (#353): its SLI counts
+    """What's recorded of an operation that stopped serving and gets no proposal: its SLI counts
     what it serves and counted nothing over the baseline week, so the only figures there are are of its
     calls out or inner work. Of one type when only that one is missing, else of an SLO."""
     return {
@@ -329,7 +329,7 @@ def _entry_hours(entry: dict[str, object], now: datetime) -> float:
 
 def _with_sli_normals(entry: dict[str, object], normals: Mapping[str, float]) -> None:
     """A proposal is measured on the SLI, its backtest, share and budget counting what the operation
-    serves (#353), so its normals are the SLI's too: its baselines taken as the server takes its own,
+    serves, so its normals are the SLI's too: its baselines taken as the server takes its own,
     over the same hours, the median of the hourly readings of the last 7 days, a day of them at least
     (``reads.baseline_normals``). For an operation whose spans all count they're the server's figures.
     The server's own baselines are of every span under the name, as the current ``error_rate`` and
@@ -713,7 +713,7 @@ class SloAgent(BaseAgent):
             and entry.get("span_kind", "") not in NON_ENTRY_SPAN_KINDS
         ], now)
         # One that stopped serving gets none, and says why where a person will see it: what's left to
-        # propose from is its calls out or inner work, which its SLO wouldn't count (#353).
+        # propose from is its calls out or inner work, which its SLO wouldn't count.
         stopped = [
             _stopped_serving_entry(entry, missing) for entry in candidates if entry.get("stopped_serving")
             and (missing := [t.value for t in PROPOSED_TYPES if (entry["service"], entry["operation"], t.value) not in held])
@@ -962,7 +962,7 @@ class SloAgent(BaseAgent):
         their SLI is so far: errors over requests, and the p99, of what an SLO on them would count over
         the server's baseline week up to now (``sli_error_rate``, ``sli_latency_p99_ms``). A proposal
         with no normal, in an operation's first day, starts there (``_current``), not from every span's
-        current values, which count its calls out too (#353). That's also where its first minutes are,
+        current values, which count its calls out too. That's also where its first minutes are,
         before a whole hour of readings. One whose SLI counts what it serves (it had a deciding span in
         the lookback) and counted nothing over the week stopped serving (``stopped_serving``): no
         proposal rests on what's left, its calls out or inner work, whatever normals it has, as a

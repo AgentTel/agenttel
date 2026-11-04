@@ -182,7 +182,7 @@ ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS exhaustion_hours DOUBLE PRECISI
 ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS p99_at TEXT;
 ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS low_traffic BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS stale_since TEXT;
--- Which set the SLI counted (#353): 'served' or 'all', NULL before the rule (every span), how many
+-- Which set the SLI counted: 'served' or 'all', NULL before the rule (every span), how many
 -- days back the store looked to decide it, and whether the last hour served none while other spans went on.
 ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS sli_set TEXT;
 ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS entry_lookback_days INTEGER;
@@ -688,7 +688,7 @@ CREATE TABLE IF NOT EXISTS deploy_freezes (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_deploy_freezes_active
     ON deploy_freezes (tenant_id, service_name) WHERE lifted_at IS NULL;
--- Which set each SLO of the service counted when the Error Budget agent raised it (#353), as JSON
+-- Which set each SLO of the service counted when the Error Budget agent raised it, as JSON
 -- {slo_id: 'served' | 'all'}. NULL: raised before that rule, or by a person, measured over every span.
 ALTER TABLE deploy_freezes ADD COLUMN IF NOT EXISTS sli_sets TEXT;
 CREATE INDEX IF NOT EXISTS idx_deploy_freezes_tenant ON deploy_freezes (tenant_id, started_at DESC);

@@ -797,7 +797,7 @@ class StorageBackend(abc.ABC):
         self, service: str, reason: str, started_by: str, *, sli_sets: dict[str, str] | None = None,
     ) -> tuple[DeployFreeze, bool]:
         """Freeze a service; returns (the active freeze, whether this call started it). ``sli_sets``: which
-        set each of its SLOs counted when the Error Budget agent measured it red (#353), None without one."""
+        set each of its SLOs counted when the Error Budget agent measured it red, None without one."""
 
     @abc.abstractmethod
     async def lift_deploy_freeze(self, service: str, lifted_by: str) -> DeployFreeze | None: ...

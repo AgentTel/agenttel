@@ -388,7 +388,7 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
 
   let cells
   if (status === 'no_data' || !budget) {
-    // An operation that stopped serving still calls out, and its charts show it: it served none (mock 3f)
+    // An operation that stopped serving still calls out, and its charts show it: it served none
     const none = stoppedServing(budget?.status_reason) ? 'No requests served' : 'No requests'
     cells = (
       <>

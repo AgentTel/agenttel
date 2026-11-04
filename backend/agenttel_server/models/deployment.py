@@ -55,7 +55,7 @@ class DeployFreeze(BaseModel):
     started_by: str  # "error-budget-agent" for a budget's freeze, else whoever asked for it
     lifted_at: datetime | None = None
     lifted_by: str | None = None
-    # Which set each SLO of the service counted (slo_id -> "served" | "all", #353) when the Error Budget
+    # Which set each SLO of the service counted (slo_id -> "served" | "all") when the Error Budget
     # agent measured the budget it froze on. None: raised before that rule, or by a person, so measured
     # over every span. A lift resting on a change from this goes to a person.
     sli_sets: dict[str, str] | None = None

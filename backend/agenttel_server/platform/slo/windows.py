@@ -114,7 +114,7 @@ def format_burn(rate: float) -> str:
 def burn_words(rate: float | None, digits: int | None = None, *, served_none: bool = False) -> str:
     """A burn rate for a sentence: a quiet hour is said in words, never "0.0x" or "Nonex".
     ``served_none``: an SLO's hour that served nothing while spans its rule leaves out went on
-    (SloBudget.served_none_last_hour, #353), said as served none."""
+    (SloBudget.served_none_last_hour), said as served none."""
     if rate is None:
         return "no requests served in the last hour" if served_none else "no requests in the last hour"
     return format_burn(rate) if digits is None else f"{rate:.{digits}f}×"

@@ -153,7 +153,7 @@ async def test_viewers_cannot_add_correction_windows(client, slo, as_role):
 
 
 async def test_a_freeze_keeps_what_its_slos_counted():
-    """Which set each SLO counted when the Error Budget agent froze on its budget (#353); none by hand."""
+    """Which set each SLO counted when the Error Budget agent froze on its budget; none by hand."""
     freeze, started = await storage.start_deploy_freeze("checkout", reason="r", started_by="error-budget-agent", sli_sets={"s1": "served"})
     assert started and freeze.sli_sets == {"s1": "served"}
     assert (await storage.get_active_deploy_freeze("checkout")).sli_sets == {"s1": "served"}

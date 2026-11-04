@@ -368,7 +368,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
 
         # What attribution ranks: each operation's bad requests as its SLI counts them, over the hour its
         # SLOs' burn rates are of. The error rate of every span under a name would rank an operation whose
-        # failures are calls out, which spend nothing of its budget, over one really failing (#353).
+        # failures are calls out, which spend nothing of its budget, over one really failing.
         operation_metrics = await _operations_counted(sorted({
             OperationKey(str(be.get("service", "")), str(be.get("operation")))
             for be in budget_entries
@@ -388,7 +388,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             "no_data_slos": no_data,
             "warming_up_slos": warming_up,
             # Which set each SLO's SLI counts, by service: a freeze or request records it, and a lift or
-            # a request closing on a change from it goes to a person (#353).
+            # a request closing on a change from it goes to a person.
             "sli_sets": counted_sets(all_slos, all_budgets),
             "service_summaries": service_summaries,
             "burn_history": burn_history,
@@ -827,7 +827,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                             "forecast": svc_forecast,
                             "trend": trend_direction,
                             "policy": policy,
-                            # What each SLO's SLI counted: a lift or close on a change goes to a person (#353)
+                            # What each SLO's SLI counted: a lift or close on a change goes to a person
                             "sli_sets": recorded_sets(counted.get(svc, {})),
                         },
                         tenant_id=get_tenant_id(),
@@ -1055,7 +1055,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
     ) -> AgentAction | None:
         """The lift of ``svc``'s freeze on a recovered budget. By itself, as ever, while each of its SLOs
         counts the set it counted when the freeze was measured (DeployFreeze.sli_sets; none recorded:
-        every span, from before #353's rule). Otherwise the recovery may be only that change: one span
+        every span, from before the entry-span rule). Otherwise the recovery may be only that change: one span
         of a deciding kind takes a red worker's SLO off its failures for the whole lookback, and the
         last one leaving it lets good calls out water them down. An SLO that set the zone and stopped
         serving reads no data, so the rest can read recovered while its calls out go on failing. So it
@@ -1171,7 +1171,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         """Requests for a freeze, still waiting, on a budget that has recovered: past the margin
         lifting a freeze uses too, so one hovering around the red line isn't asked about again and
         again. One a person asked for with a reason of its own isn't resting on a budget, and stays.
-        So does one on a service whose SLOs now count another set than when it asked (#353): the
+        So does one on a service whose SLOs now count another set than when it asked: the
         recovery may be only that, so it stays for the person (``set_change``)."""
         lift_threshold = self._freeze_lift_threshold()
         recovered = {

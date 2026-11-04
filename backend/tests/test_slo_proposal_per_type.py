@@ -63,7 +63,7 @@ def _ago(**kwargs) -> datetime:
 
 async def _steady(store, error_rate: float = 0.0) -> None:
     """Three days of 1,000 requests an hour. ``error_rate``: of them, failed. A proposal's normal error
-    rate is its SLI's, so a test's baseline is in its traffic, not only in the metrics (#353)."""
+    rate is its SLI's, so a test's baseline is in its traffic, not only in the metrics."""
     for h in range(1, 72):
         await write_traffic(
             store, SERVICE, OPERATION, requests=1000, errors=1000 * error_rate, latency_ms=100.0, at=_ago(hours=h, minutes=1),

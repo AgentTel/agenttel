@@ -25,7 +25,7 @@ async def execute_freeze(
     # The loop's own request rests on a budget. One asked for through the tool is whoever asked's.
     on_budget = "budget_remaining" in action.params
     started_by = agent_id if on_budget else str(action.params.get("requested_by") or "freeze tool")
-    # What the budget it rests on counted (#353): a request from before that rule recorded nothing.
+    # What the budget it rests on counted: a request from before that rule recorded nothing.
     recorded = action.params.get("sli_sets")
     freeze, started = await storage.start_deploy_freeze(
         svc, reason=action.description, started_by=started_by,

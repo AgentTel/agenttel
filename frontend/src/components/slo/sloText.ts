@@ -36,7 +36,7 @@ export function needsOperation(slo: Pick<SloInfo, 'unmeasurable_reason' | 'budge
 
 /**
  * An operation that served nothing in the window, though it served before it: its outgoing calls aren't
- * counted while that's so, and its charts still show them, so it isn't "no requests" (mock 3f). Every
+ * counted while that's so, and its charts still show them, so it isn't "no requests". Every
  * screen that says "no requests" of an SLO asks this first.
  */
 export function stoppedServing(reason: SloStatusReason | null | undefined): boolean {

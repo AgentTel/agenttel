@@ -296,7 +296,7 @@ class SloBudget(BaseModel):
     # Set while the last measurement failed, from when: these are older figures, as of
     # computed_at, and a status that was healthy or warming_up reads stale meanwhile.
     stale_since: datetime | None = None
-    # Which set its SLI counted (#353): what the key serves, as it had a deciding span in the last
+    # Which set its SLI counted: what the key serves, as it had a deciding span in the last
     # entry_lookback_days days, or every span. None on a budget saved before that rule, which counted
     # every span (``counted_set``). A freeze the Error Budget agent raises records it (DeployFreeze.sli_sets).
     sli_set: SliSet | None = None
@@ -307,7 +307,7 @@ class SloBudget(BaseModel):
 
     @property
     def counted_set(self) -> SliSet:
-        """The set this budget counted: a budget saved before #353's rule counted every span."""
+        """The set this budget counted: a budget saved before the entry-span rule counted every span."""
         return self.sli_set or SliSet.ALL
 
     @property

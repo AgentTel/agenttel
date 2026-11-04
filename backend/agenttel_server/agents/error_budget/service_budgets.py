@@ -19,7 +19,7 @@ set a zone, a warning or a freeze. So is a low budget spent by too few bad reque
 A freeze stays when an SLO of its service is removed: the budget can read healthy the moment the
 SLO that held it low is gone, which isn't a recovery (held_freezes).
 
-What each SLO's SLI counts (#353) can change under a freeze: one SERVER, CONSUMER or unknown-kind span
+What each SLO's SLI counts can change under a freeze: one SERVER, CONSUMER or unknown-kind span
 turns a key to count only what it serves, and its last one leaving the lookback turns it back to every
 span. Either can read as a recovery that isn't one, so a freeze records the sets of the SLOs that set
 its zone when it was measured (``counted_sets``, ``recorded_sets``, DeployFreeze.sli_sets) and a lift on
@@ -71,7 +71,7 @@ class ServiceBudget:
     forecast_hours: float | None = None  # the SLO's own exhaustion_hours, while forecast_firing
     forecast_window_days: int = 30
     forecast_firing: bool = False
-    # The forecast SLO served nothing in the last hour while spans its rule leaves out went on (#353).
+    # The forecast SLO served nothing in the last hour while spans its rule leaves out went on.
     forecast_served_none: bool = False
 
 
@@ -212,7 +212,7 @@ def counted_sets(
     """Per service, which set each of its measured SLOs counts, as its budget says, and what that set
     can do to the service's zone: {service: {slo_id: {...}}} with
 
-        set            "served" or "all"; a budget saved before #353's rule counted every span
+        set            "served" or "all"; a budget saved before the entry-span rule counted every span
         lookback_days  how many days back the store looked to decide it
         operation      what the SLO is on; None, the whole service
         sets_zone      the budget can set the zone (SloBudget.drives_zones): only such an SLO can
@@ -240,7 +240,7 @@ def counted_sets(
 
 def recorded_sets(counted: Mapping[str, Mapping[str, object]]) -> dict[str, str]:
     """What a freeze or its request records of a service's ``counted_sets``: the set of each SLO that set
-    its zone. One with no data, still warming up or on too few bad requests (#199) can't have held it,
+    its zone. One with no data, still warming up or on too few bad requests can't have held it,
     and when it does count, its budget only joins the least one left: it can't be what reads recovered."""
     return {slo_id: str(entry["set"]) for slo_id, entry in counted.items() if entry.get("sets_zone", True)}
 
@@ -264,8 +264,8 @@ class SetChange:
 
 def set_change(recorded: Mapping[str, object] | None, counted: Mapping[str, Mapping[str, object]]) -> SetChange | None:
     """None while every SLO a lift could rest on counts the set ``recorded`` when its freeze or request
-    was measured (DeployFreeze.sli_sets, a request's ``sli_sets``). No record: measured before #353's
-    rule, over every span, every SLO. An SLO the record doesn't name was created since, or set no zone
+    was measured (DeployFreeze.sli_sets, a request's ``sli_sets``). No record: measured before the
+    entry-span rule, over every span, every SLO. An SLO the record doesn't name was created since, or set no zone
     then (``recorded_sets``); one whose set decides nothing it reads now (``set_matters``) can't be what
     reads recovered. Neither counts as a change. One it names that stopped serving does, whatever set it
     counts: it reads no data, so it's out of the zone, while its calls out go on, which every span would

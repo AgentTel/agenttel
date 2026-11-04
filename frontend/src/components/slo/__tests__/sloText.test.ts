@@ -146,7 +146,7 @@ describe('SLO words', () => {
   })
 
   it('says an operation that stopped serving served no requests, not that nothing called it', () => {
-    // Its outgoing calls go on, and its charts show them: "no requests" would read as an idle operation (mock 3f)
+    // Its outgoing calls go on, and its charts show them: "no requests" would read as an idle operation
     const stopped = budget({ status: 'no_data', status_reason: 'stopped_serving', sli: null })
     const row: SloInfo = { ...checkout, budget_status: 'no_data', budget_status_reason: 'stopped_serving' }
     expect(statusDetail(checkout, 'no_data', stopped, NOW)).toBe('No requests served in 30 days')

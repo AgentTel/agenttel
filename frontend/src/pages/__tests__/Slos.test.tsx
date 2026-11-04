@@ -120,7 +120,7 @@ describe('SLO list', () => {
   })
 
   it('says an operation that stopped serving served no requests, under No data', () => {
-    // Mock 3f: its outgoing calls go on, so "no requests in the window" would be wrong beside its charts
+    // Its outgoing calls go on, so "no requests in the window" would be wrong beside its charts
     const stopped = row({ id: 'stopped', operation_name: 'POST /refund', budget_status: 'no_data', budget_remaining: null, budget_has_data: false, budget_status_reason: 'stopped_serving' })
     slosResult = { ...slosResult, data: [stopped, ...SLOS] }
     renderList()

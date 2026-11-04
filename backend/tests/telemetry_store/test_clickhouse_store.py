@@ -471,7 +471,7 @@ async def test_a_failed_connect_closes_what_it_opened(_clickhouse, _pg_storage, 
     await store.close()
 
 
-# --- the rollups' entry class, and rows from before it (#353) -----------------------------
+# --- the rollups' entry class, and rows from before it -----------------------------
 
 
 def test_the_migration_says_what_models_service_says():

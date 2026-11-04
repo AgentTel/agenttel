@@ -233,7 +233,7 @@ def test_read_back_keeps_types_the_way_every_store_returns_them():
     assert read_back_all({"keep": 1, "drop": None}) == {"keep": 1}
 
 
-# --- which keys count only their entry spans (#353) ------------------------------------------
+# --- which keys count only their entry spans ------------------------------------------
 
 
 def test_what_a_key_counts_is_decided_from_now_and_within_what_retention_holds():

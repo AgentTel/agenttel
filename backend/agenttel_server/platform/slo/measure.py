@@ -90,7 +90,7 @@ def window_budget(slo: SloDefinition, reading: SloReading) -> SloBudget:
     objective = slo.objective
     window = reading.slo_window
     remaining = budget_remaining(window, objective)
-    # What its SLI counted, which a freeze resting on this budget records (#353).
+    # What its SLI counted, which a freeze resting on this budget records.
     counted = {
         "sli_set": reading.sli_set, "entry_lookback_days": reading.entry_lookback_days,
         "served_none_last_hour": reading.served_none_last_hour,
@@ -397,8 +397,8 @@ def status_reason(status: str, budget: SloBudget, alerts: list[dict], *, stopped
     """Why an SLO has its status, for the answer row's sentence. No data with nothing counted in the
     window, before correction windows were removed, and spans its rule left out of it is an operation
     that stopped serving (``SloReading.stopped_serving``): it had deciding spans in the lookback and
-    none in the window, and it still calls out. Its charts show those calls, so it isn't "no requests"
-    (#353). One whose requests a correction covers served, so it's no_requests, as before."""
+    none in the window, and it still calls out. Its charts show those calls, so it isn't "no requests".
+    One whose requests a correction covers served, so it's no_requests, as before."""
     return {
         "no_data": "stopped_serving" if stopped_serving else "no_requests",
         "warming_up": "warming_up",

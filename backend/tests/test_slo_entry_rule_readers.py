@@ -1,4 +1,4 @@
-"""What the SLO and Error Budget agents read beside an SLI counts what the SLI counts (#353).
+"""What the SLO and Error Budget agents read beside an SLI counts what the SLI counts.
 
     a proposal's normals ──▶ the operation's hourly SLI over the server's baseline week, where its
         backtest, share and budget are (the all-spans baselines stay only beside the all-spans current
@@ -407,7 +407,7 @@ def test_a_baseline_is_the_median_of_the_hours_with_requests_once_a_day_has_them
 @pytest.mark.parametrize("placed", ["in review", "with the hour going on"])
 async def test_a_pure_server_operations_proposals_are_the_same_as_before(placed, heuristic_slo_agent, memory_telemetry_store, monkeypatch):
     """Only SERVER spans, so the SLI counts every span: its normals must be the server's figures, and
-    every proposal figure what it was before #353, when they were. 8 days, 12 hours a day at a p99 of
+    every proposal figure what it was before the entry-span rule, when they were. 8 days, 12 hours a day at a p99 of
     about 100 ms and 1 failure in 1,000, and 12 at about 200 ms and 3 failures: an even split, where a
     median of an even count of hours is the mean of the middle two, a value no hour had, so one hour
     more or less moves it by half.
@@ -437,7 +437,7 @@ async def test_a_pure_server_operations_proposals_are_the_same_as_before(placed,
 
     now_analysis = await _analysis(heuristic_slo_agent, current)
     server = await storage.get_metrics(SERVICE, OPERATION)
-    # Before #353 the server's baselines were a proposal's normals: nothing replaced them.
+    # Before the entry-span rule the server's baselines were a proposal's normals: nothing replaced them.
     monkeypatch.setattr(slo_agent_module, "_with_sli_normals", lambda *_args: None)
     heuristic_slo_agent._last_fingerprint_by_tenant.clear()
     before = await heuristic_slo_agent.reason(await heuristic_slo_agent.observe())

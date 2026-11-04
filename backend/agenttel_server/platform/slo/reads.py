@@ -425,13 +425,13 @@ class SloReading:
     # how much of its windows have anything to do with it.
     first_request: datetime | None = None
     # The SLO window counted nothing, before correction windows were removed, and its rule left spans
-    # out of it (#353): an operation that served in the lookback (a deciding span) but not in this
+    # out of it: an operation that served in the lookback (a deciding span) but not in this
     # window, whose calls out or inner work go on here. One whose requests a correction covers served.
     stopped_serving: bool = False
     # The same of the last hour: it served nothing in it while spans its rule leaves out went on. Its
     # burn rate is None, and what says so says it served none.
     served_none_last_hour: bool = False
-    # Which set its SLI counts (#353): what the key serves, as it had a deciding span in the lookback,
+    # Which set its SLI counts: what the key serves, as it had a deciding span in the lookback,
     # or every span. The same lookup that decides what the read counts says so, with how many days
     # back it looked (``SliBucket.sli_set``, ``entry_lookback_days``).
     sli_set: SliSet = SliSet.ALL

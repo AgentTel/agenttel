@@ -177,7 +177,7 @@ describe('a saved service-wide latency SLO', () => {
 });
 
 describe('an SLO whose operation stopped serving', () => {
-  // Mock 3f: its outgoing calls go on, and its charts show them, so "no requests" would read as an idle operation
+  // Its outgoing calls go on, and its charts show them, so "no requests" would read as an idle operation
   const STOPPED = reportSlo({
     slo_id: 'stopped', result: 'no_data', requests: 0, bad: 0, sli: null, budget_used_in_range: null, budget_left_now: null,
     status_now: 'no_data', status_reason: 'stopped_serving', note: { code: 'no_requests_since', at: null },

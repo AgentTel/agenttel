@@ -232,7 +232,7 @@ describe('SLO page', () => {
   })
 
   it('says an operation that stopped serving served no requests, and that its outgoing calls are not counted', () => {
-    // Mock 3f: the charts still show its outgoing calls, so "nothing called it" would read wrong beside them
+    // The charts still show its outgoing calls, so "nothing called it" would read wrong beside them
     withBudget({ budget_remaining: 1, burn_rate: null, sli: null, status: 'no_data', status_reason: 'stopped_serving' })
     renderPage()
     const answer = screen.getByRole('region', { name: 'Answer' })
@@ -287,7 +287,7 @@ describe('SLO page', () => {
   })
 
   it('says it served no requests in its SLI and burn cells too, not that it had none', () => {
-    // Mock 3f: its outgoing calls go on in the window and the last hour, and its charts show them
+    // Its outgoing calls go on in the window and the last hour, and its charts show them
     withBudget({ budget_remaining: 1, burn_rate: null, sli: null, status: 'no_data', status_reason: 'stopped_serving' })
     renderPage()
     const answer = screen.getByRole('region', { name: 'Answer' })

@@ -16,7 +16,7 @@ A span belongs to the series when its time, floored to the resolution, is in
 Flooring to the resolution first is what lets a store answer from minute or
 hourly rollups and still agree exactly with a store that reads raw spans.
 
-What an SLI counts (#353), the same on every read of a key:
+What an SLI counts, the same on every read of a key:
 
     the key has a deciding span since entry_cutoff ──▶ only its entry spans count
     it has none ───────────────────────────────────▶ all its spans count (a person's SLO on a call

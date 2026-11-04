@@ -1,4 +1,4 @@
-"""What says there's no burn rate says "served" of an SLO whose last hour served none while its calls went on (#353).
+"""What says there's no burn rate says "served" of an SLO whose last hour served none while its calls went on.
 
     measure ─▶ SloBudget.served_none_last_hour ─▶ the Error Budget forecast, "No requests served in the
                                                    last hour, so there is no rate to project"

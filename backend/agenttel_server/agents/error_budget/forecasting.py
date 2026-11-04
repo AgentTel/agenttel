@@ -41,7 +41,7 @@ def forecast_exhaustion(
         slo_name: The SLO this is about, named in the summary.
         runs_out: Hours left at a burn, None if it doesn't get there.
         served_none: With no burn rate, the SLO served nothing in the last hour while spans its
-            rule leaves out went on (SloBudget.served_none_last_hour, #353), so it says "served".
+            rule leaves out went on (SloBudget.served_none_last_hour), so it says "served".
 
     Returns:
         A dict with ``days_until_exhaustion``, ``hours_until_exhaustion``,

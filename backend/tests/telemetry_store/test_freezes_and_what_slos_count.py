@@ -1,4 +1,4 @@
-"""A freeze lifted, or a freeze request closed, on a change in what an SLO counts goes to a person (#353).
+"""A freeze lifted, or a freeze request closed, on a change in what an SLO counts goes to a person.
 
 End to end on plain OTel spans through OTLP ingest and both agents, on every store.
 
@@ -301,7 +301,7 @@ async def _items_starts_serving_and_pay_recovers(client: AsyncClient, run) -> No
 
 async def test_an_slo_with_no_data_when_it_froze_that_starts_serving_leaves_the_lift_to_the_agent(on, client: AsyncClient, run):
     """GET /v2/items set no zone when it froze, and starting to serve only adds a budget to the least one
-    left: nothing the freeze rested on changed, so it lifts by itself, as on main (rev353-g's g1)."""
+    left: nothing the freeze rested on changed, so it lifts by itself, as on main."""
     pay, items = await _red_on_pay_with_a_quiet_route(client, run)
     [request] = await _requests("pending")
     assert request.params["sli_sets"] == {pay.id: "served"}
@@ -318,7 +318,7 @@ async def test_an_slo_with_no_data_when_it_froze_that_starts_serving_leaves_the_
 
 
 async def test_a_waiting_request_closes_when_an_slo_with_no_data_starts_serving(on, client: AsyncClient, run):
-    """The same, with the freeze request still waiting: it closes on the recovery (rev353-g's g1r)."""
+    """The same, with the freeze request still waiting: it closes on the recovery."""
     await _red_on_pay_with_a_quiet_route(client, run)
     [request] = await _requests("pending")
 
@@ -342,8 +342,7 @@ async def _frozen_while_legacy_served(client: AsyncClient, run) -> tuple[SloDefi
 
 
 async def test_a_retired_route_reading_no_data_leaves_the_lift_to_the_agent(on, client: AsyncClient, run):
-    """POST /legacy has no spans now: No data whatever it counts, so its set is nothing the lift rests on
-    (rev353-g's g2)."""
+    """POST /legacy has no spans now: No data whatever it counts, so its set is nothing the lift rests on."""
     _, legacy = await _frozen_while_legacy_served(client, run)
 
     for _ in range(3):
@@ -356,7 +355,7 @@ async def test_a_retired_route_reading_no_data_leaves_the_lift_to_the_agent(on, 
 
 async def test_a_retired_route_still_calling_out_asks_and_names_it(on, client: AsyncClient, run):
     """POST /legacy's 400 good calls out under its name count now: the ask names it, not the whole
-    service, which serves on (rev353-g's g2b)."""
+    service, which serves on."""
     _, legacy = await _frozen_while_legacy_served(client, run)
     await _send(client, _ago(hours=30), good=400, kind=SpanKind.CLIENT, operation="POST /legacy")
 
@@ -443,7 +442,7 @@ async def test_a_lift_asked_for_through_the_chat_tool_after_a_rejected_ask_asks_
     on, client: AsyncClient, run, isolated_test_tenant, tool_answer,
 ):
     """The agent's ask rejected, then a person's own through the chat tool, answered or not: the agent
-    has asked about this freeze, and doesn't again (rev353-g's g5)."""
+    has asked about this freeze, and doesn't again."""
     slo = await _frozen_worker(client, run)
     await _one_probe_and_more_failures(client)
     ask = await _asked_to_lift(slo, run)
@@ -465,7 +464,7 @@ async def test_a_lift_asked_for_through_the_chat_tool_after_a_rejected_ask_asks_
 async def test_a_lift_asked_for_through_the_chat_tool_while_the_ask_waits_asks_nothing_more(
     on, client: AsyncClient, run, isolated_test_tenant,
 ):
-    """(rev353-g's g5c)."""
+    """The agent's ask still waiting when a person asks through the chat tool: no second ask."""
     slo = await _frozen_worker(client, run)
     await _one_probe_and_more_failures(client)
     ask = await _asked_to_lift(slo, run)

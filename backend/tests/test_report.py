@@ -328,7 +328,7 @@ async def test_partial_data_says_when_the_operation_stopped(client: AsyncClient,
 async def test_an_operation_that_stopped_serving_says_when_though_its_calls_go_on(client: AsyncClient, memory_telemetry_store):
     """It served until 30 hours before `to`, and its calls out under its name went on until 2 hours
     before it, so the operation's last span is in the range and recent. Its SLO counts only what it
-    served (#353), and so does the note: the start of the last hour it served, where it said nothing."""
+    served, and so does the note: the start of the last hour it served, where it said nothing."""
     to = floor_to(_now(), HOUR)
     service = await _service()
     served, called = to - 30 * HOUR + 17 * MINUTE, to - 2 * HOUR + 5 * MINUTE

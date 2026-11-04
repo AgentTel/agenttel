@@ -68,7 +68,7 @@ describe('service verdict', () => {
   })
 
   it('says an SLO whose operation stopped serving is on an operation that served no requests', () => {
-    // Mock 3f: its outgoing calls go on, and the service's traffic here counts them
+    // Its outgoing calls go on, and the service's traffic here counts them
     const stopped = slo({ id: 's', operation_name: 'POST /refund', budget_status: 'no_data', budget_remaining: null, budget_status_reason: 'stopped_serving' })
     const idle = slo({ id: 'i', operation_name: 'GET /never', budget_status: 'no_data', budget_remaining: null, budget_status_reason: 'no_requests' })
     expect(serviceVerdict(service({ status: 'no_data' }), [stopped], 0, 'Last 1 hour', NOW)).toMatch(

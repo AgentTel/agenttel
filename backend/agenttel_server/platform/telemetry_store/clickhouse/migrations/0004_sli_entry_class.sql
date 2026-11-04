@@ -1,5 +1,5 @@
 -- 0004: the SLI rollups say which spans an operation served, so an SLI can count what a service
--- serves (#353). A key (an operation, or a service read whole) with a deciding span counts its entry
+-- serves. A key (an operation, or a service read whole) with a deciding span counts its entry
 -- spans; a key with none counts all its spans.
 --
 --   spans ──┬─▶ sli_minute, sli_hour   per entry_class too: 0 from before this file, 1 deciding,

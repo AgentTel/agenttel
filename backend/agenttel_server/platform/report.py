@@ -446,7 +446,7 @@ def _last_request(last_seen: datetime | None, last_hour: datetime, end: datetime
     """The last request in the last hour an SLO's SLI counted before ``end``: its operation's
     ``last_seen`` when that falls in the hour, or LAST_SEEN_SLACK past it (to the second, as it always
     was), else the hour's start. An operation that stopped serving and still calls out has later
-    spans, which its SLI leaves out, so its last_seen is one of those (#353)."""
+    spans, which its SLI leaves out, so its last_seen is one of those."""
     if last_seen is not None and last_hour <= last_seen < min(last_hour + HOUR + LAST_SEEN_SLACK, end):
         return last_seen
     return last_hour
@@ -495,7 +495,7 @@ def _note(
     if first_seen is not None and start <= first_seen < end:
         return ReportNote(code="first_span", at=first_seen)
     # The SLO's last request is in the last hour its SLI counted (R2): an operation that stopped
-    # serving and still calls out has later spans, which its SLI leaves out (#353).
+    # serving and still calls out has later spans, which its SLI leaves out.
     cutoff = end - QUIET
     if last_hour is not None:
         last = _last_request(last_seen, last_hour, end)
