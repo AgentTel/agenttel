@@ -127,7 +127,7 @@ async def test_observe_includes_budget_for_existing_slo(memory_telemetry_store):
 
 
 async def test_observe_leaves_out_slos_with_no_traffic(memory_telemetry_store):
-    """#143: a silent service has no budget to report; it is saved as no data
+    """A silent service has no budget to report; it is saved as no data
     and never alerts."""
     await _seed_service()
     slo = SloDefinition(

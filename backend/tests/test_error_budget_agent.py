@@ -808,7 +808,7 @@ async def test_a_stale_saved_budget_is_measured_again():
 
 
 async def test_slos_with_no_traffic_get_no_zone():
-    """#143: an SLO on a silent operation is "No data", not a green zone."""
+    """An SLO on a silent operation is "No data", not a green zone."""
     svc = Service(name="quiet-service", tier="standard",
                   first_seen=datetime.now(timezone.utc), last_seen=datetime.now(timezone.utc))
     await storage.save_service(svc)

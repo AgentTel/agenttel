@@ -1491,7 +1491,7 @@ def _root(service: str, operation: str, end: datetime, weight: float = 1.0, *, k
 
 OP = "POST /pay"
 ENTRY_TABLE = {
-    # Issue 353's table.
+    # What each case's spans count, and whether they decide that the key has entry spans.
     "failed calls out under a server operation's name": (
         lambda at: [_child("svc", OP, at, 100.0, kind="SERVER"), _child("svc", OP, at, 20.0, kind="CLIENT", error=True)],
         OP, 100.0, 0.0, 1.0,
