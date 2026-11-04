@@ -443,6 +443,27 @@ describe('Home once set up', () => {
     expect(screen.getAllByText('needs an operation').length).toBeGreaterThan(0)
   })
 
+  it("gives an agent's own newest action on its card, not a person's decision filed under it", async () => {
+    const approval: AuditEntryInfo = {
+      id: 'd1', agent_id: 'error-budget-agent', actor_kind: 'person', actor: 'priya', actor_label: 'priya',
+      action_type: 'lift_deploy_freeze', action_label: 'Approved a request to lift a freeze', status: 'approved', outcome: 'executed',
+      description: 'Approved by priya: Lift the deployment freeze on checkout?', timestamp: ago(60_000), service: 'checkout', approved_by: 'priya',
+    }
+    const lift: AuditEntryInfo = {
+      id: 'l1', agent_id: 'error-budget-agent', actor_kind: 'agent', actor: 'error-budget-agent', actor_label: 'Error Budget agent',
+      action_type: 'lift_deploy_freeze', action_label: 'Lifted a freeze', status: 'executed', outcome: 'executed',
+      description: 'Lifted the deployment freeze on checkout: approved by priya.', timestamp: ago(61_000), service: 'checkout', approved_by: 'priya',
+    }
+    // As GET /api/audit filters them: by agent, by who acted, newest first
+    api.listAuditPage.mockImplementation(async ({ agent, actor, limit }: { agent?: string; actor?: string; limit?: number }) =>
+      page([approval, lift].filter(e => (!agent || e.agent_id === agent) && (!actor || e.actor_kind === actor)).slice(0, limit)),
+    )
+    renderHome()
+    const ebCard = await card('Error Budget Agent')
+    expect(await within(ebCard).findByText('Lifted a freeze · checkout')).toBeInTheDocument()
+    expect(within(ebCard).queryByText(/Approved a request/)).not.toBeInTheDocument()
+  })
+
   it('lists budgets with the status the API gives them, under h2 card headings', async () => {
     renderHome()
     const ebCard = await card('Error Budget Agent')
