@@ -3,8 +3,9 @@
 Provides utilities for:
 
 - ``parse_and_validate`` — synchronous JSON parse + Pydantic validation with
-  markdown code-fence stripping.  Returns a validated model instance or a
-  caller-supplied fallback.
+  markdown code-fence stripping, reading a top-level array as the field a
+  schema names for one (``array_field``).  Returns a validated model instance
+  or a caller-supplied fallback.
 - ``compact_operations`` / ``compact_metrics`` — compact TSV serialization
   for structured data, reducing token usage by ~50% vs JSON.
 """
@@ -112,6 +113,14 @@ def compact_metrics(metrics: list[dict], columns: list[str] | None = None) -> st
     return "\n".join(rows)
 
 
+def _array_field(schema: type[BaseModel]) -> str | None:
+    """The field a top-level JSON array is read as, for a schema that names one in its ``array_field``
+    ClassVar: one whose prompt asks for an array. Any other schema wants the object its prompt asks for,
+    so an array fails it."""
+    field = getattr(schema, "array_field", None)
+    return field if isinstance(field, str) else None
+
+
 def parse_and_validate(
     raw_content: str,
     schema: type[T],
@@ -123,8 +132,10 @@ def parse_and_validate(
     1. Strip leading/trailing whitespace.
     2. Remove markdown code fences (````` ```json ... ``` `````) if present.
     3. ``json.loads()`` the result.
-    4. Validate the parsed dict with ``schema.model_validate()``.
-    5. On *any* failure (parse or validation), return *fallback* (default ``None``).
+    4. A top-level array is the value of the field the schema names in ``array_field``, if it
+       names one; its other fields take their defaults. For any other schema it fails step 5.
+    5. Validate the result with ``schema.model_validate()``.
+    6. On *any* failure (parse or validation), return *fallback* (default ``None``).
 
     Parameters
     ----------
@@ -146,6 +157,9 @@ def parse_and_validate(
     except json.JSONDecodeError as exc:
         logger.warning("LLM response JSON parse failed: %s", exc)
         return fallback
+
+    if isinstance(data, list) and (field := _array_field(schema)) is not None:
+        data = {field: data}
 
     try:
         return schema.model_validate(data)

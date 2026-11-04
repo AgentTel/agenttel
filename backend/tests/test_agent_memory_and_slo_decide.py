@@ -122,6 +122,19 @@ async def test_slo_decide_proposals_extracted():
     assert "latency" in types
 
 
+async def test_slo_decide_proposals_skips_an_index_outside_the_list():
+    """A negative index would count from the end: with -1 and 1, the last proposal twice."""
+    agent = SloAgent()
+    proposals = [
+        {"service": "payment-service", "operation": "POST /api/payments", "type": "availability", "target": 0.999},
+        {"service": "payment-service", "operation": "POST /api/payments", "type": "latency", "target": 250.0},
+    ]
+
+    actions = agent._decide_proposals(proposals, {-1, 1, 2})
+
+    assert [a.params["slo_type"] for a in actions] == ["latency"]
+
+
 async def test_slo_decide_burn_alerts_extracted():
     """_decide_burn_rate_alerts sub-method generates alerts for high burn rates."""
     agent = SloAgent()

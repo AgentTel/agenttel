@@ -10,7 +10,7 @@ from ulid import ULID
 
 from agenttel_server.agents.base import WOULD_HAVE_PREFIX, BaseAgent
 from agenttel_server.agents.coordinator import AgentMessage, coordinator
-from agenttel_server.agents.llm_helpers import parse_and_validate, strip_code_fences
+from agenttel_server.agents.llm_helpers import parse_and_validate
 from agenttel_server.agents.memory import AgentMemory
 from agenttel_server.agents.parallel import gather_operation_metrics
 from agenttel_server.agents.report_cadence import mark_reported, report_due
@@ -686,21 +686,13 @@ class SloAgent(BaseAgent):
                     data=llm_data,
                     question=SLO_BUDGET_ANALYSIS_PROMPT,
                 )
-                # LLM may return bare list or dict with proposals key
-                content = response.content
-                validated = parse_and_validate(content, SloReasonResponse)
-                if validated:
+                # The prompt asks for an array, which SloReasonResponse reads as its proposals.
+                validated = parse_and_validate(response.content, SloReasonResponse)
+                if validated is not None:
                     proposals = self._within_the_cap(_only_what_was_asked(validated.proposals, first_look), first_look)
                     await self._note_unanswered(first_look, proposals, now)
                 else:
-                    # Try bare list: strip fences, wrap in dict, re-validate
-                    wrapped = '{"proposals": ' + strip_code_fences(content) + '}'
-                    validated = parse_and_validate(wrapped, SloReasonResponse)
-                    if validated:
-                        proposals = self._within_the_cap(_only_what_was_asked(validated.proposals, first_look), first_look)
-                        await self._note_unanswered(first_look, proposals, now)
-                    else:
-                        proposals = self._heuristic_proposals(first_look)
+                    proposals = self._heuristic_proposals(first_look)
             except Exception as e:
                 log_llm_fallback(logger, "LLM analysis failed, falling back to heuristics", e)
                 proposals = self._heuristic_proposals(first_look)
@@ -1137,7 +1129,7 @@ class SloAgent(BaseAgent):
         """Create actions for LLM-approved SLO proposals."""
         actions: list[AgentAction] = []
         for idx in sorted(submit_indexes):
-            if idx >= len(proposals):
+            if not 0 <= idx < len(proposals):  # a negative one would count from the end: a proposal twice
                 continue
             p = proposals[idx]
             try:
