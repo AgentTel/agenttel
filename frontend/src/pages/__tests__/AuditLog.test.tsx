@@ -15,6 +15,7 @@ vi.mock('../../api/client', async (importOriginal) => {
 });
 
 import { AuditLog } from '../AuditLog';
+import { LIFTED, ONE_ASK_THREE_WAYS, OTHER_ENDINGS } from './auditRows';
 
 function entry(over: Partial<AuditEntryInfo>): AuditEntryInfo {
   return {
@@ -232,5 +233,47 @@ describe('Audit log', () => {
     expect(screen.getByText(/In the range 20 Oct – 27 Oct 2026 \(UTC\)/)).toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'Show all entries' }));
     expect(search()).toBe('?routine=1');
+  });
+});
+
+describe('Audit log: what each row says happened', () => {
+  /** [What, Outcome] for each row, in the table's order. */
+  async function cells(rows: AuditEntryInfo[]) {
+    listAuditPage.mockResolvedValue(page(rows, rows.length));
+    renderAt();
+    const table = await screen.findByRole('table', { name: 'Audit log' });
+    return within(table).getAllByRole('row').slice(1).map(r => {
+      const tds = within(r).getAllByRole('cell');
+      return [tds[2]!.textContent, tds[4]!.textContent];
+    });
+  }
+
+  it('reads one ask to lift a freeze three ways: asked, approved and tried, rejected', async () => {
+    expect(await cells(ONE_ASK_THREE_WAYS)).toEqual([
+      ['Rejected a request to lift a freeze', 'Rejected by priya'],
+      ['Approved a request to lift a freeze', 'Done'],
+      ['Tried to lift a freeze', 'Nothing lifted: the freeze on checkout had already ended.'],
+      ['Asked to lift a freeze', 'Waiting for approval'],
+    ]);
+    // What came of it stands out by weight; the person's Done and Rejected don't
+    expect(screen.getByText('Nothing lifted: the freeze on checkout had already ended.')).toHaveClass('font-medium', 'text-text');
+    expect(screen.getByText('Done')).toHaveClass('text-text-3');
+    expect(screen.getByText('Rejected by priya')).toHaveClass('text-text-3');
+  });
+
+  it('reads an approved lift that lifted as done, twice', async () => {
+    expect(await cells(LIFTED)).toEqual([
+      ['Approved a request to lift a freeze', 'Done'],
+      ['Lifted a freeze', 'Done'],
+    ]);
+  });
+
+  it('reads a run that errored, an approval with no run row, record-only and an unlabelled action', async () => {
+    expect(await cells(OTHER_ENDINGS)).toEqual([
+      ['Tried to lift a freeze', 'The action failed'],
+      ['Approved a request to create an SLO', "stopped-agent isn't running, so the action wasn't carried out"],
+      ['Would have lifted a freeze', 'Recorded only'],
+      ['Tried to: scale service', 'Service not found'],
+    ]);
   });
 });

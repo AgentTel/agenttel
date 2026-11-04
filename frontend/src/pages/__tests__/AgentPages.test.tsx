@@ -23,6 +23,7 @@ import { UNDO_MS } from '../../components/decisions/held'
 import { AgentDetail } from '../AgentDetail'
 import { ErrorBudgetAgentDetail } from '../ErrorBudgetAgentDetail'
 import { SloAgentDetail } from '../SloAgentDetail'
+import { LIFTED, ONE_ASK_THREE_WAYS, OTHER_ENDINGS } from './auditRows'
 
 const NOW = new Date().toISOString()
 
@@ -276,16 +277,54 @@ describe('agent pages: the shell', () => {
         }),
         // The decision's own row: approved, and the run's row says what was done.
         entry({
-          id: 'a2', agent_id: 'error-budget-agent', action_type: 'lift_deploy_freeze', action_label: 'Lifted a freeze', service: 'checkout',
+          id: 'a2', agent_id: 'error-budget-agent', action_type: 'lift_deploy_freeze', action_label: 'Approved a request to lift a freeze', service: 'checkout',
           operation: null, status: 'approved', outcome: 'executed', approved_by: 'sam', description: 'Approved by sam: Lift the deployment freeze on checkout?',
-          input_data: { service: 'checkout', freeze_id: 'f1' }, output_data: { approval_id: 'p1' },
+          input_data: { service: 'checkout', freeze_id: 'f1' }, output_data: { approval_id: 'p1', run_logged: true },
         }),
       ],
     })
     renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
     const day = await screen.findByRole('region', { name: /^Today · / })
-    expect(within(day).getAllByText('Lifted a freeze')).toHaveLength(2)
+    expect(within(day).getAllByText('Lifted a freeze')).toHaveLength(1)
+    expect(within(day).getByText('Approved a request to lift a freeze')).toBeInTheDocument()
     expect(day).not.toHaveTextContent('approved by sam.')
+  })
+
+  /** Each row's lines: the label, then what's under it. */
+  async function activityLines(audit: AuditEntryInfo[]) {
+    setup({ audit })
+    renderAt('/agents/error-budget-agent?tab=activity', <ErrorBudgetAgentDetail />)
+    const day = await screen.findByRole('region', { name: /^Today · / })
+    return within(day).getAllByRole('listitem').map(li => [...li.querySelectorAll('p')].map(p => p.textContent))
+  }
+
+  it('says a lift that lifted nothing was tried, and why, without "Failed:" or red', async () => {
+    expect(await activityLines(ONE_ASK_THREE_WAYS)).toEqual([
+      ['Rejected a request to lift a freeze', 'checkout'],
+      ['Approved a request to lift a freeze', 'checkout'],
+      ['Tried to lift a freeze', 'checkout', 'Nothing lifted: the freeze on checkout had already ended.'],
+      ['Asked to lift a freeze', 'checkout'],
+    ])
+    const why = screen.getByText('Nothing lifted: the freeze on checkout had already ended.')
+    expect(why).toHaveClass('font-medium', 'text-text')
+    expect(why.className).not.toMatch(/bad|warn|ok-/)
+    expect(screen.queryByText(/^Failed: /)).not.toBeInTheDocument()
+  })
+
+  it('keeps its own sentence for a lift a person approved, under the approval', async () => {
+    expect(await activityLines(LIFTED)).toEqual([
+      ['Approved a request to lift a freeze', 'checkout'],
+      ['Lifted the deployment freeze on checkout: approved by priya.', 'checkout'],
+    ])
+  })
+
+  it('reads a run that errored, an approval with no run row, record-only and an unlabelled action', async () => {
+    expect(await activityLines(OTHER_ENDINGS)).toEqual([
+      ['Tried to lift a freeze', 'checkout', 'The action failed'],
+      ['Approved a request to create an SLO', 'checkout', "stopped-agent isn't running, so the action wasn't carried out"],
+      ['Would have lifted a freeze', 'checkout'],
+      ['Tried to: scale service', 'Service not found'],
+    ])
   })
 
   it('reads a record-only close of a request to lift as what would have happened', async () => {
