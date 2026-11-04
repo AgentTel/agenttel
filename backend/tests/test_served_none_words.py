@@ -11,12 +11,17 @@ an operation that stopped serving in the hours before its window empties, while 
 from __future__ import annotations
 
 from agenttel_server.agents.error_budget import agent as agent_module
+from agenttel_server.agents.error_budget import tools as eb_tools
 from agenttel_server.agents.error_budget.forecasting import forecast_exhaustion, service_forecast
 from agenttel_server.agents.error_budget.service_budgets import summarize
 from agenttel_server.agents.error_budget.tools import ErrorBudgetEntry, ErrorBudgetStatusOutput
+from agenttel_server.agents.slo import tools as slo_tools
 from agenttel_server.agents.slo.tools import SLOBudgetItem, SLOBudgetStatusOutput
+from agenttel_server.api.chat import _gather_context
 from agenttel_server.data.storage import storage
+from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
+from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.windows import burn_words
 from tests.test_freeze_request_closing import SERVICE, _agent, _no_llm, _slo
 
@@ -80,3 +85,42 @@ def test_the_agents_tools_say_it_of_such_an_slo():
         ErrorBudgetEntry(slo_name="q", budget_remaining=0.4, burn_rate=None, zone="yellow", served_none_last_hour=True),
     ])
     assert "no requests served in the last hour" in eb_tool.to_synthesis().evidence[0]
+
+
+async def _served_none(slo: SloDefinition) -> None:
+    """40% left, and its last hour served none while its calls went on: no burn rate."""
+    await storage.save_slo_budget(SloBudget(
+        slo_id=slo.id, budget_remaining=0.4, burn_rate=None, bad=60.0, total=100_000.0, allowed_bad=100.0,
+        served_none_last_hour=True,
+    ))
+
+
+async def test_the_slo_agents_budget_tool_says_it_from_the_saved_budget(heuristic_slo_agent):
+    """Through the tool handler, the SLO agent's own budget_status answer and the evidence it builds: the
+    flag has to come from the saved budget, not from a test's own output."""
+    slo = await _slo()
+    await _served_none(slo)
+
+    out = await slo_tools._tool_get_budget_status(slo_tools.SLOBudgetStatusInput(service=SERVICE), ToolCallContext(tenant_id=get_tenant_id()))
+
+    assert f"SLO: {slo.name} -- 40% remaining, no requests served in the last hour" in out.to_synthesis().evidence
+
+
+async def test_the_error_budget_agents_budget_tool_says_it_from_the_saved_budget(monkeypatch, memory_telemetry_store):
+    monkeypatch.setattr(agent_module, "get_provider_for_scope", _no_llm)
+    _agent()  # its handler answers the tool
+    slo = await _slo()
+    await _served_none(slo)
+
+    out = await eb_tools._tool_get_budget_status(eb_tools.ErrorBudgetStatusInput(service=SERVICE), ToolCallContext(tenant_id=get_tenant_id()))
+
+    assert f"Error budget for {slo.name}: needs attention, 40% remaining, no requests served in the last hour" in out.to_synthesis().evidence
+
+
+async def test_the_chats_slo_context_says_it_from_the_saved_budget():
+    slo = await _slo()
+    await _served_none(slo)
+
+    context, _, _ = await _gather_context("how is the slo budget?")
+
+    assert f"{slo.name}: {slo.statement}, budget=40.0%, burn=no requests served in the last hour" in context
