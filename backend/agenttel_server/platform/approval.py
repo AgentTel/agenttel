@@ -12,7 +12,8 @@ added to the agent registry, so the platform runs approvals, and says who asks, 
 knowing any agent.
 
     the notice to approvers ──▶ title: the request's own description, as its card in Decisions has it
-                                body: "The Error Budget agent is asking for your approval. Risk: high."
+                                body: "The Error Budget agent is asking for your approval. Risk: high.",
+                                or, for a person's own request, "priya is asking for your approval. Risk: medium."
 """
 
 from __future__ import annotations
@@ -58,8 +59,11 @@ def unregister_executor(agent_id: str) -> None:
     _NAMES.pop(agent_id, None)
 
 
-def _asking(agent_id: str, risk_level: str) -> str:
-    """Who asks, by the name the audit log gives the agent, and the risk."""
+def _asking(agent_id: str, risk_level: str, person: str | None) -> str:
+    """Who asks, by the name the audit log's Who column gives them, and the risk: the person who made
+    the request ("priya is asking …"), else the agent ("The Error Budget agent is asking …")."""
+    if person:
+        return f"{label_for_actor('person', person, _NAMES)} is asking for your approval. Risk: {risk_level}."
     return f"The {label_for_actor('agent', agent_id, _NAMES)} is asking for your approval. Risk: {risk_level}."
 
 
@@ -83,7 +87,11 @@ class ApprovalWorkflow:
         reasoning: str,
         risk_level: str = "medium",
         params: dict[str, object] | None = None,
+        *,
+        person: str | None = None,
     ) -> ApprovalRequest:
+        """Save a request for a person to decide on, and tell the approvers. ``person``: who asked, when
+        a person made the request (through a tool), rather than the agent; the notice names them."""
         request = ApprovalRequest(
             id=str(ULID()),
             agent_id=agent_id,
@@ -120,7 +128,7 @@ class ApprovalWorkflow:
                 channel_type="in_app",
                 recipient="approvers",
                 subject=description,
-                body=_asking(agent_id, risk_level),
+                body=_asking(agent_id, risk_level, person),
                 event_type="approval",
                 severity=inbox_severity(risk_level),
                 link="/approvals",
