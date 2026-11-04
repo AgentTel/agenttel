@@ -139,7 +139,7 @@ LIFT_ASK_APPROVED = "Lifted the deployment freeze on {service}: approved by {app
 # budget, read again then, is back under the line the agent lifts over ({line}: "15%", the agent's lift
 # threshold, or the service's own red line where that's higher).
 LIFT_ASK_FREEZE_ENDED = "Nothing lifted: the freeze on {service} had already ended."
-LIFT_ASK_BUDGET_LOW = "Nothing lifted: {service}'s budget fell back under {line}."
+LIFT_ASK_BUDGET_LOW = "Nothing lifted: {service}'s budget fell back to {line} or less."
 
 
 def _and(items: list[str]) -> str:

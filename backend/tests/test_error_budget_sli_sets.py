@@ -191,11 +191,11 @@ async def test_an_approved_ask_lifts_nothing_once_the_budget_is_back_under_the_l
     decided = await approval_workflow.resolve(ask.id, ApprovalDecision(approved=True, decided_by="u-lead"))
 
     assert (decided.execution_status, decided.execution_result) == (
-        "failed", f"Nothing lifted: {SERVICE}'s budget fell back under 15%.",
+        "failed", f"Nothing lifted: {SERVICE}'s budget fell back to 15% or less.",
     )
     assert (await storage.get_active_deploy_freeze(SERVICE)).id == freeze_id
     _, [refused] = await _decision_and_lift_rows()
-    assert (refused.status, refused.outcome_detail) == ("failed", f"Nothing lifted: {SERVICE}'s budget fell back under 15%.")
+    assert (refused.status, refused.outcome_detail) == ("failed", f"Nothing lifted: {SERVICE}'s budget fell back to 15% or less.")
 
 
 async def test_the_lift_line_an_approved_ask_reads_is_the_agents_own(agent):
@@ -206,7 +206,7 @@ async def test_the_lift_line_an_approved_ask_reads_is_the_agents_own(agent):
 
     decided = await approval_workflow.resolve(ask.id, ApprovalDecision(approved=True, decided_by="u-lead"))
 
-    assert decided.execution_result == f"Nothing lifted: {SERVICE}'s budget fell back under 20%."
+    assert decided.execution_result == f"Nothing lifted: {SERVICE}'s budget fell back to 20% or less."
 
 
 @pytest.mark.parametrize("remaining", [0.12, 0.15, 0.0])
@@ -251,7 +251,7 @@ async def test_an_approved_ask_lifts_nothing_on_a_budget_red_by_the_services_own
         assert await storage.get_active_deploy_freeze(SERVICE) is None
     else:
         assert (decided.execution_status, decided.execution_result) == (
-            "failed", f"Nothing lifted: {SERVICE}'s budget fell back under 30%.",
+            "failed", f"Nothing lifted: {SERVICE}'s budget fell back to 30% or less.",
         )
         assert (await storage.get_active_deploy_freeze(SERVICE)).id == freeze_id
 

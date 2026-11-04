@@ -230,7 +230,7 @@ async def test_an_approval_refused_under_the_lift_line_asks_again_once_the_budge
     decided = (await client.post(f"/api/approvals/{ask.id}", json={"approved": True})).json()["data"]
 
     assert (decided["execution_status"], decided["execution_result"]) == (
-        "failed", f"Nothing lifted: {SERVICE}'s budget fell back under 15%.",
+        "failed", f"Nothing lifted: {SERVICE}'s budget fell back to 15% or less.",
     )
     assert await storage.get_active_deploy_freeze(SERVICE) is not None
     assert await _freeze_status(client) == [(SERVICE, False, True)]
@@ -271,7 +271,7 @@ async def test_an_approval_landing_as_the_budget_turns_red_lifts_nothing_and_ask
     decided = (await client.post(f"/api/approvals/{ask.id}", json={"approved": True})).json()["data"]
 
     assert (decided["execution_status"], decided["execution_result"]) == (
-        "failed", f"Nothing lifted: {SERVICE}'s budget fell back under 15%.",
+        "failed", f"Nothing lifted: {SERVICE}'s budget fell back to 15% or less.",
     )
     for _ in range(2):
         await run()
@@ -309,7 +309,7 @@ async def test_an_approval_on_a_budget_red_by_the_services_own_line_lifts_nothin
     decided = (await client.post(f"/api/approvals/{ask.id}", json={"approved": True})).json()["data"]
 
     assert (decided["execution_status"], decided["execution_result"]) == (
-        "failed", f"Nothing lifted: {SERVICE}'s budget fell back under 30%.",
+        "failed", f"Nothing lifted: {SERVICE}'s budget fell back to 30% or less.",
     )
     for _ in range(3):
         await run()
