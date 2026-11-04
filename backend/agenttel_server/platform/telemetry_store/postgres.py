@@ -27,10 +27,12 @@ import logging
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
+from itertools import count
 from typing import Any
 
 from ulid import ULID
 
+from agenttel_server.models.service import ENTRY_ROOT_SPAN_KIND, NON_ENTRY_SPAN_KINDS
 from agenttel_server.models.telemetry_store import (
     LogQuery,
     LogRecord,
@@ -78,13 +80,17 @@ from agenttel_server.platform.telemetry_store.histogram import (
     ZERO_THRESHOLD_MS,
 )
 from agenttel_server.platform.telemetry_store.series import (
+    ALL_SPANS,
+    DAY,
     MINUTE,
     CellKey,
+    EntryRule,
     SeriesPlan,
     SliCell,
     assemble_series,
     assemble_window,
     ceil_to,
+    entry_cutoff,
     first_by_key,
     floor_to,
     join_inside,
@@ -101,10 +107,18 @@ from agenttel_server.platform.telemetry_store.traces import summarize_trace
 logger = logging.getLogger(__name__)
 
 SLI_INDEX = "idx_spans_sli"
-# Held while one process builds the SLI index, so others skip it.
+SLI_ENTRY_INDEX = "idx_spans_sli_entry"
+# Held while one process builds the SLI indexes, so others skip it.
 SLI_INDEX_LOCK_KEY = 7264803
+# Waits between tries at the SLI indexes, the last repeating until they're built: a build that
+# failed, or another process's that stopped, is tried again without a restart.
+SLI_INDEX_RETRY_SECONDS = (30.0, 60.0, 120.0, 300.0, 900.0)
 # As the ClickHouse reader's default, and under the browser's 15 s give-up.
 LOOKUP_TIMEOUT_MS = 10_000
+# How often Postgres checks that an index build's client is still there. A build outlives a backend
+# killed while it waits, holding its lock on spans: the next start's schema step queues behind it,
+# and ingest's inserts behind that. Postgres 14 or later, on Linux; elsewhere builds go without it.
+BUILD_CLIENT_CHECK = "2s"
 _TEXT_MARGIN = timedelta(minutes=1)
 RETENTION_BATCH_ROWS = 10_000
 # SQLSTATE classes that mean the server can't answer right now, not that the query is wrong:
@@ -124,18 +138,60 @@ _BUCKET_SQL = (
     f"ELSE (ceil(log(2.0, duration_ms::numeric) * {BUCKETS_PER_DOUBLING}))::int - 1 END"
 )
 
+# models.service in SQL. A deciding span (is_deciding_span) is a SERVER, CONSUMER or unknown kind, with
+# a parent or without: only these say that a key has entry spans. An entry span (is_entry_span) is one
+# of those or an INTERNAL root, as a scheduled job's run: what a key with deciding spans counts. A
+# CLIENT or PRODUCER span never is, parentless or not, and neither is an INTERNAL child.
+_NON_ENTRY_KINDS_SQL = ", ".join(f"'{kind}'" for kind in sorted(NON_ENTRY_SPAN_KINDS))
+_IS_DECIDING_SQL = f"COALESCE(span_kind, '') NOT IN ({_NON_ENTRY_KINDS_SQL})"
+_IS_ENTRY_SQL = (
+    f"({_IS_DECIDING_SQL} OR (span_kind = '{ENTRY_ROOT_SPAN_KIND}' AND COALESCE(parent_span_id, '') = ''))"
+)
+
+_SLI_INDEX_COLUMNS = "ON spans (tenant_id, service_name, operation_name, recorded_at)"
+# The second holds only deciding spans, so asking whether a key has one is a single probe, on every
+# SLI read, even for a key with a million calls out, or inner work, and none. Its condition must stay
+# _IS_DECIDING_SQL word for word, as the lookup has it, or the planner can't use it.
+_SLI_INDEXES = {
+    SLI_INDEX: _SLI_INDEX_COLUMNS,
+    SLI_ENTRY_INDEX: f"{_SLI_INDEX_COLUMNS} WHERE {_IS_DECIDING_SQL}",
+}
+
 # Spans of some services in a time range, with the time floored to the
-# resolution ($5, seconds), the weight and the error flag. $1 tenant,
-# $2 services, $3/$4 the text range (with margin).
-_SLI_SPANS_CTE = """WITH s AS (
+# resolution ($5, seconds), the weight, the error flag and whether it's an entry
+# span. $1 tenant, $2 services, $3/$4 the text range (with margin).
+_SLI_SPANS_CTE = f"""WITH s AS (
     SELECT service_name, operation_name, duration_ms,
            floor(extract(epoch FROM recorded_at::timestamptz)::float8 / $5::float8) * $5::float8 AS t,
            COALESCE(sample_weight, 1)::float8 AS w,
-           COALESCE(is_error, status_code = 2) AS err
+           COALESCE(is_error, status_code = 2) AS err,
+           {_IS_ENTRY_SQL} AS entry
     FROM spans
     WHERE tenant_id = $1 AND service_name = ANY($2::text[])
       AND recorded_at >= $3 AND recorded_at < $4
 )"""
+
+# Which keys have a deciding span: one row per key, named operations then whole services. Each asks
+# for the first in the entry index's own order, not EXISTS. The planner can't estimate _IS_DECIDING_SQL
+# and takes most rows to match, so under EXISTS it can choose a scan of the table that it expects to
+# stop at once, and that reads all of it for a key with none.
+_ENTRY_KEYS_SQL = f"""
+    SELECT k.service AS service_name, k.operation AS operation_name
+    FROM unnest($2::text[], $3::text[]) AS k(service, operation)
+    CROSS JOIN LATERAL (
+        SELECT 1 FROM spans
+        WHERE tenant_id = $1 AND service_name = k.service AND operation_name = k.operation
+          AND recorded_at >= $5 AND {_IS_DECIDING_SQL}
+        ORDER BY recorded_at LIMIT 1
+    ) AS found
+    UNION ALL
+    SELECT k.service, NULL
+    FROM unnest($4::text[]) AS k(service)
+    CROSS JOIN LATERAL (
+        SELECT 1 FROM spans
+        WHERE tenant_id = $1 AND service_name = k.service AND recorded_at >= $5 AND {_IS_DECIDING_SQL}
+        ORDER BY operation_name, recorded_at LIMIT 1
+    ) AS found"""
 
 _SPAN_COLUMNS = """id, trace_id, parent_span_id, service_name, operation_name, span_kind,
     status_code, start_time, end_time, duration_ms, attributes, events, recorded_at,
@@ -189,6 +245,37 @@ def _span_from_row(row: Any) -> SpanRecord:
         resource_attributes={k: str(v) for k, v in resource.items()},
         events=_loads(row["events"], []),
     )
+
+
+async def _check_the_client(conn: Any) -> bool:
+    """Have Postgres check, while this connection's statements run, that its client is still there,
+    and stop them when it isn't (``BUILD_CLIENT_CHECK``). False where it can't: before Postgres 14,
+    or on a platform without the check."""
+    import asyncpg
+
+    try:
+        await conn.execute(f"SET client_connection_check_interval = '{BUILD_CLIENT_CHECK}'")
+    except asyncpg.exceptions.PostgresError as exc:
+        logger.info("Postgres can't stop an index build whose client is gone (%s): it builds without that", exc)
+        return False
+    return True
+
+
+async def _drop_leftovers(conn: Any, index: str) -> None:
+    """Drop the invalid copies an interrupted ``REINDEX INDEX CONCURRENTLY`` left of ``index``: the new
+    one cut off before its swap (``<index>_ccnew``, ``_ccnew1``, ...), and the old one cut off after it,
+    while it waited for readers of spans before marking it dead (``<index>_ccold``, ``_ccold1``, ...),
+    with ``index`` itself valid by then. The next rebuild makes a new copy and leaves them, and a copy
+    still ready goes on being updated by every write to spans. Each with ``DROP INDEX CONCURRENTLY``,
+    outside any transaction, as it must be: it doesn't block writes either."""
+    leftovers = await conn.fetch(
+        "SELECT c.relname FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid "
+        "WHERE i.indrelid = 'spans'::regclass AND NOT i.indisvalid AND c.relname ~ ('^' || $1 || '_cc(new|old)[0-9]*$')",
+        index,
+    )
+    for row in leftovers:
+        logger.info("Dropping %s, left invalid by an interrupted rebuild of %s", row["relname"], index)
+        await conn.execute(f'DROP INDEX CONCURRENTLY IF EXISTS "{row["relname"]}"')
 
 
 class PostgresTelemetryStore(TelemetryStore):
@@ -268,38 +355,54 @@ class PostgresTelemetryStore(TelemetryStore):
     # -- the SLI index ---------------------------------------------------------------
 
     async def _ensure_sli_index_logged(self) -> None:
-        try:
-            await self.ensure_sli_index()
-        except asyncio.CancelledError:
-            raise
-        except Exception:
-            logger.warning("Building the spans SLI index failed; will retry on next start", exc_info=True)
+        """Until the SLI indexes are built and valid: a failed build, or one another process holds,
+        is looked at again after a wait (SLI_INDEX_RETRY_SECONDS), never left for the next start."""
+        for attempt in count():
+            try:
+                if await self.ensure_sli_index():
+                    return
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                logger.warning("Building the spans SLI indexes failed; trying again shortly", exc_info=True)
+            await asyncio.sleep(SLI_INDEX_RETRY_SECONDS[min(attempt, len(SLI_INDEX_RETRY_SECONDS) - 1)])
 
-    async def ensure_sli_index(self) -> None:
-        """Create the SLI index without blocking writes; rebuild it if a past build failed.
+    async def ensure_sli_index(self) -> bool:
+        """Create the SLI indexes without blocking writes; rebuild one if a past build failed.
+        True once both are valid, False when another process holds the build.
 
         Runs outside the schema lock and any transaction (CONCURRENTLY needs
-        that). One process builds it at a time; others skip.
+        that). One process builds them at a time; others skip. Until the entry index is
+        built, reads give the same answers, more slowly: a key with many calls out and no
+        deciding span can take its lookup past LOOKUP_TIMEOUT_MS, and that read fails as too costly.
+
+        A build stops if this process dies (``BUILD_CLIENT_CHECK``), leaving an invalid index that
+        the next try rebuilds, rather than hold spans' lock behind the next start. What an
+        interrupted rebuild left beside an index is dropped first (``_drop_leftovers``).
         """
         async with self._conn() as conn:
             if not await conn.fetchval("SELECT pg_try_advisory_lock($1)", SLI_INDEX_LOCK_KEY):
-                return
+                return False
+            checking = False
             try:
-                valid = await conn.fetchval(
-                    "SELECT i.indisvalid FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid "
-                    "WHERE c.relname = $1",
-                    SLI_INDEX,
-                )
-                if valid is None:
-                    logger.info("Building %s on spans in the background", SLI_INDEX)
-                    await conn.execute(
-                        f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {SLI_INDEX} "
-                        "ON spans (tenant_id, service_name, operation_name, recorded_at)",
+                checking = await _check_the_client(conn)
+                for index, definition in _SLI_INDEXES.items():
+                    await _drop_leftovers(conn, index)
+                    valid = await conn.fetchval(
+                        "SELECT i.indisvalid FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid "
+                        "WHERE c.relname = $1",
+                        index,
                     )
-                elif not valid:
-                    logger.info("Rebuilding %s, left invalid by an earlier build", SLI_INDEX)
-                    await conn.execute(f"REINDEX INDEX CONCURRENTLY {SLI_INDEX}")
+                    if valid is None:
+                        logger.info("Building %s on spans in the background", index)
+                        await conn.execute(f"CREATE INDEX CONCURRENTLY IF NOT EXISTS {index} {definition}")
+                    elif not valid:
+                        logger.info("Rebuilding %s, left invalid by an earlier build", index)
+                        await conn.execute(f"REINDEX INDEX CONCURRENTLY {index}")
+                return True
             finally:
+                if checking:
+                    await conn.execute("RESET client_connection_check_interval")
                 await conn.execute("SELECT pg_advisory_unlock($1)", SLI_INDEX_LOCK_KEY)
 
     # -- writes --------------------------------------------------------------------
@@ -396,16 +499,40 @@ class PostgresTelemetryStore(TelemetryStore):
         with_p50: bool = False,
         with_latency: bool = False,
         with_p99: bool = True,
+        all_spans: bool = False,
     ) -> dict[OperationKey, SliSeries]:
         check_keys(keys)
         plan = plan_series(start, end, step)
         if not keys:
             return {}
-        return await self._series(tenant_id, keys, plan, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99)
+        return await self._series(
+            tenant_id, keys, plan, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99, all_spans=all_spans,
+        )
+
+    async def _entry_rule(self, conn: Any, tenant_id: str, keys: Sequence[OperationKey]) -> EntryRule:
+        """The keys that count only their entry spans, those with a deciding span (series.py). Under the
+        lookup limit: off its own index, while that's being built, a key with many calls out and no
+        deciding span reads all of them."""
+        named = [key for key in keys if key.operation_name is not None]
+        now = datetime.now(timezone.utc)
+        cutoff = entry_cutoff(now, self._horizon())
+        async with conn.transaction():
+            await conn.execute(f"SET LOCAL statement_timeout = {LOOKUP_TIMEOUT_MS}")
+            rows = await conn.fetch(
+                _ENTRY_KEYS_SQL,
+                tenant_id,
+                [key.service_name for key in named],
+                [key.operation_name for key in named],
+                sorted({key.service_name for key in keys if key.operation_name is None}),
+                _iso(cutoff),
+            )
+        # The lookup answers for exactly these keys: a service read whole comes back under its own row.
+        found = {OperationKey(row["service_name"], row["operation_name"]) for row in rows}
+        return EntryRule(frozenset(found), round((now - cutoff) / DAY))
 
     async def _series(
         self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, *,
-        with_p50: bool = False, with_latency: bool = False, with_p99: bool = True,
+        with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
     ) -> dict[OperationKey, SliSeries]:
         resolution = plan.resolution.total_seconds()
         step_seconds = plan.step.total_seconds()
@@ -419,12 +546,13 @@ class PostgresTelemetryStore(TelemetryStore):
                     SELECT service_name, operation_name,
                            floor(t / $6::float8) * $6::float8 AS bucket,
                            {_BUCKET_SQL} AS h,
+                           entry,
                            sum(w) AS total,
                            COALESCE(sum(w) FILTER (WHERE err), 0) AS errors
                     FROM s
                     WHERE t >= $7::float8 AND t < $8::float8
                       AND (service_name = ANY($9::text[]) OR operation_name = ANY($10::text[]))
-                    GROUP BY 1, 2, 3, 4""",
+                    GROUP BY 1, 2, 3, 4, 5""",
                 tenant_id,
                 services,
                 _iso(plan.start - _TEXT_MARGIN),
@@ -436,18 +564,20 @@ class PostgresTelemetryStore(TelemetryStore):
                 whole_services,
                 operations,
             )
+            rule = ALL_SPANS if all_spans else await self._entry_rule(conn, tenant_id, keys)
         cells: dict[CellKey, SliCell] = {}
         for row in rows:
             bucket = datetime.fromtimestamp(float(row["bucket"]), tz=timezone.utc)
             cell = cells.setdefault(
                 (row["service_name"], row["operation_name"], bucket), SliCell(),
             )
-            cell.total += float(row["total"])
-            cell.errors += float(row["errors"])
-            if with_p50 or with_latency or with_p99:
-                index = int(row["h"])
-                cell.latency[index] = cell.latency.get(index, 0.0) + float(row["total"])
-        return assemble_series(plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99)
+            cell.add(
+                float(row["total"]), float(row["errors"]),
+                int(row["h"]) if with_p50 or with_latency or with_p99 else None, entry=row["entry"],
+            )
+        return assemble_series(
+            plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99, rule=rule,
+        )
 
     async def sli_window(
         self,
@@ -459,6 +589,7 @@ class PostgresTelemetryStore(TelemetryStore):
         with_p50: bool = False,
         with_latency: bool = False,
         with_p99: bool = True,
+        all_spans: bool = False,
     ) -> dict[OperationKey, SliBucket]:
         check_keys(keys)
         plan = plan_window(start, end, horizon=self._horizon())
@@ -468,12 +599,12 @@ class PostgresTelemetryStore(TelemetryStore):
         async with self._conn() as conn:
             rows = await conn.fetch(
                 f"""{_SLI_SPANS_CTE}
-                    SELECT service_name, operation_name, {_BUCKET_SQL} AS h,
+                    SELECT service_name, operation_name, {_BUCKET_SQL} AS h, entry,
                            sum(w) AS total, COALESCE(sum(w) FILTER (WHERE err), 0) AS errors
                     FROM s
                     WHERE t >= $6::float8 AND t < $7::float8
                       AND (service_name = ANY($8::text[]) OR operation_name = ANY($9::text[]))
-                    GROUP BY 1, 2, 3""",
+                    GROUP BY 1, 2, 3, 4""",
                 tenant_id,
                 services,
                 _iso(plan.start - _TEXT_MARGIN),
@@ -484,14 +615,14 @@ class PostgresTelemetryStore(TelemetryStore):
                 whole_services,
                 operations,
             )
+            rule = ALL_SPANS if all_spans else await self._entry_rule(conn, tenant_id, keys)
         cells: dict[tuple[str, str], SliCell] = {}
         for row in rows:
             cell = cells.setdefault((row["service_name"], row["operation_name"]), SliCell())
-            cell.total += float(row["total"])
-            cell.errors += float(row["errors"])
-            index = int(row["h"])
-            cell.latency[index] = cell.latency.get(index, 0.0) + float(row["total"])
-        return assemble_window(plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99)
+            cell.add(float(row["total"]), float(row["errors"]), int(row["h"]), entry=row["entry"])
+        return assemble_window(
+            plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99, rule=rule,
+        )
 
     async def sli_retention_horizon(self) -> datetime | None:
         return self._horizon()
@@ -525,18 +656,23 @@ class PostgresTelemetryStore(TelemetryStore):
         services, whole_services, operations = split_keys(keys)
         async with self._conn() as conn:
             rows = await conn.fetch(
-                """SELECT service_name, operation_name, min(recorded_at) AS first_at
+                f"""SELECT service_name, operation_name, {_IS_ENTRY_SQL} AS entry, min(recorded_at) AS first_at
                    FROM spans
                    WHERE tenant_id = $1 AND service_name = ANY($2::text[])
                      AND recorded_at >= $3 AND recorded_at < $4
                      AND (service_name = ANY($5::text[]) OR operation_name = ANY($6::text[]))
-                   GROUP BY 1, 2""",
+                   GROUP BY 1, 2, 3""",
                 tenant_id, services, _iso(start), _iso(end), whole_services, operations,
             )
-        return first_by_key(keys, {
-            (row["service_name"], row["operation_name"]): floor_to(parse_time(row["first_at"]), MINUTE)
-            for row in rows
-        })
+            entry_keys = (await self._entry_rule(conn, tenant_id, keys)).keys
+        firsts = {
+            part: {
+                (row["service_name"], row["operation_name"]): floor_to(parse_time(row["first_at"]), MINUTE)
+                for row in rows if row["entry"] is part
+            }
+            for part in (True, False)
+        }
+        return first_by_key(keys, firsts[True], firsts[False], entry_keys)
 
     async def sli_last_bucket(
         self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, step: timedelta,
@@ -551,11 +687,11 @@ class PostgresTelemetryStore(TelemetryStore):
         async with self._conn() as conn:
             rows = await conn.fetch(
                 f"""{_SLI_SPANS_CTE}
-                    SELECT service_name, operation_name, max(t) AS last_t
+                    SELECT service_name, operation_name, entry, max(t) AS last_t
                     FROM s
                     WHERE t >= $6::float8 AND t < $7::float8 AND w > 0
                       AND (service_name = ANY($8::text[]) OR operation_name = ANY($9::text[]))
-                    GROUP BY 1, 2""",
+                    GROUP BY 1, 2, 3""",
                 tenant_id,
                 services,
                 _iso(plan.start - _TEXT_MARGIN),
@@ -566,12 +702,17 @@ class PostgresTelemetryStore(TelemetryStore):
                 whole_services,
                 operations,
             )
-        return last_by_key(keys, {
-            (row["service_name"], row["operation_name"]): floor_to(
-                datetime.fromtimestamp(float(row["last_t"]), tz=timezone.utc), plan.step,
-            )
-            for row in rows
-        })
+            entry_keys = (await self._entry_rule(conn, tenant_id, keys)).keys
+        lasts = {
+            part: {
+                (row["service_name"], row["operation_name"]): floor_to(
+                    datetime.fromtimestamp(float(row["last_t"]), tz=timezone.utc), plan.step,
+                )
+                for row in rows if row["entry"] is part
+            }
+            for part in (True, False)
+        }
+        return last_by_key(keys, lasts[True], lasts[False], entry_keys)
 
     async def history_start(self, tenant_id: str) -> datetime | None:
         """The oldest span by ``recorded_at``: one row off idx_spans_time, whose columns depend on

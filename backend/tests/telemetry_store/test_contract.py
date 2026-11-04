@@ -18,7 +18,13 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from agenttel_server.data.storage import storage
-from agenttel_server.models.service import Service
+from agenttel_server.models.service import (
+    ENTRY_ROOT_SPAN_KIND,
+    NON_ENTRY_SPAN_KINDS,
+    Service,
+    is_deciding_span,
+    is_entry_span,
+)
 from agenttel_server.models.slo import CorrectionWindow, SloDefinition, SloType
 from agenttel_server.models.telemetry_store import (
     LogQuery,
@@ -26,15 +32,28 @@ from agenttel_server.models.telemetry_store import (
     MetricPoint,
     OperationKey,
     RetentionSettings,
+    SliSet,
     SpanOrder,
     SpanQuery,
     SpanRecord,
     TraceQuery,
 )
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.metrics import metrics_aggregator
+from agenttel_server.platform.service_summary import services_traffic
 from agenttel_server.platform.slo.charts import budget_history
 from agenttel_server.platform.slo.measure import measure_slos
-from agenttel_server.platform.slo.reads import baseline_counts, hourly_counts
+from agenttel_server.platform.slo.reads import (
+    baseline_counts,
+    baseline_histories,
+    baseline_windows,
+    budget_series,
+    burn_series,
+    hourly_counts,
+    read_slos,
+    sli_points,
+)
+from agenttel_server.platform.slo.windows import Counts, budget_remaining
 from agenttel_server.platform.telemetry_store import histogram, telemetry_store
 from agenttel_server.platform.telemetry_store.base import (
     MAX_KEYS_PER_CALL,
@@ -1168,13 +1187,13 @@ async def test_on_clickhouse_a_counts_only_read_selects_no_histograms(store, mon
     for start in (now - timedelta(days=1), now - timedelta(days=30)):  # minutes and hours
         await store.sli_series(tenant, [key], start, now, HOUR, with_p99=False)
         await store.sli_window(tenant, [key], start, now, with_p99=False)
-    assert len(sent) == 4
+    assert len([sql for sql in sent if "sli_entry_ops" not in sql]) == 4
     assert not [sql for sql in sent if "latency_buckets" in sql]
 
     sent.clear()
     await store.sli_series(tenant, [key], now - timedelta(days=1), now, HOUR)
     await store.sli_window(tenant, [key], now - timedelta(days=1), now)
-    assert all("latency_buckets" in sql for sql in sent)  # the check can tell
+    assert all("latency_buckets" in sql for sql in sent if "sli_entry_ops" not in sql)  # the check can tell
 
 
 @pytest.mark.parametrize("store", ["clickhouse"], indirect=True)
@@ -1359,7 +1378,7 @@ async def test_an_operation_key_reads_only_its_operation(_clickhouse_for_test, m
     store, tenant = _clickhouse_for_test, _tenant()
     base = floor_to(datetime.now(timezone.utc) - timedelta(hours=2), HOUR)
     await store.write_spans(tenant, [
-        _span("svc", f"op{i}", base + timedelta(minutes=m, seconds=20)) for i in range(12) for m in range(60)
+        _span("svc", f"op{i}", base + timedelta(minutes=m, seconds=20), kind="SERVER") for i in range(12) for m in range(60)
     ])
     rows = _rows_read(monkeypatch, store)
     key = OperationKey("svc", "op3")
@@ -1369,14 +1388,14 @@ async def test_an_operation_key_reads_only_its_operation(_clickhouse_for_test, m
 
     assert len(found[key]) == 60 and sum(b.total for b in found[key]) == 60.0
     assert sum(b.total for b in series[key].buckets) == 60.0
-    assert rows == [60, 60]
+    assert rows == [60, 1, 60, 1]  # each read, and which of its keys have entry spans
 
 
 async def test_a_whole_service_key_is_one_row_per_bucket(_clickhouse_for_test, monkeypatch):
     store, tenant = _clickhouse_for_test, _tenant()
     base = floor_to(datetime.now(timezone.utc) - timedelta(hours=2), HOUR)
     await store.write_spans(tenant, [
-        _span("svc", f"op{i}", base + timedelta(minutes=m, seconds=20)) for i in range(12) for m in range(60)
+        _span("svc", f"op{i}", base + timedelta(minutes=m, seconds=20), kind="SERVER") for i in range(12) for m in range(60)
     ])
     rows = _rows_read(monkeypatch, store)
     key = OperationKey("svc", None)
@@ -1384,7 +1403,7 @@ async def test_a_whole_service_key_is_one_row_per_bucket(_clickhouse_for_test, m
     series = await store.sli_series(tenant, [key], base, base + HOUR, MINUTE)
 
     assert sum(b.total for b in series[key].buckets) == 720.0
-    assert rows == [60]
+    assert rows == [60, 1]  # the read, and whether the service has entry spans
 
 
 async def test_a_cut_short_point_counts_the_same_on_every_store(measured_on):
@@ -1450,3 +1469,746 @@ async def test_with_no_percentile_asked_for_the_counts_are_the_same_and_no_p99_c
     window = (await store.sli_window(tenant, [key], base, end, with_p99=False))[key]
     assert (window.total, window.errors) == (whole.total, whole.errors) == (10.0, 1.0)
     assert window.latency_p99_ms is None and whole.latency_p99_ms is not None
+
+
+# --- what an SLI counts ------------------------------------------------------------
+#
+# A key with a deciding span (a SERVER, CONSUMER or unknown kind, with a parent or without) counts its
+# entry spans: those, and its INTERNAL roots (a scheduled job's run). A key with none counts all its
+# spans. Only a kind decides, never a missing parent: a CLIENT or PRODUCER span is a call out, and an
+# INTERNAL span with no parent may be lost context. Every figure below is worked by hand at a 95%
+# target: budget left = 1 - (bad / total) / 0.05, never under 0.
+
+
+def _child(service: str, operation: str, end: datetime, weight: float = 1.0, *, kind: str, error: bool = False, ms: float = 100.0) -> SpanRecord:
+    """A span with a parent, so its kind alone says whether it's an entry span."""
+    return _span(service, operation, end, ms, error=error, weight=weight, kind=kind, parent="a-parent")
+
+
+def _root(service: str, operation: str, end: datetime, weight: float = 1.0, *, kind: str, error: bool = False) -> SpanRecord:
+    return _span(service, operation, end, error=error, weight=weight, kind=kind)
+
+
+OP = "POST /pay"
+ENTRY_TABLE = {
+    # Issue 353's table.
+    "failed calls out under a server operation's name": (
+        lambda at: [_child("svc", OP, at, 100.0, kind="SERVER"), _child("svc", OP, at, 20.0, kind="CLIENT", error=True)],
+        OP, 100.0, 0.0, 1.0,
+    ),
+    "a service with only calls out, a person's SLO on them": (
+        lambda at: [_child("svc", OP, at, 340.0, kind="CLIENT"), _child("svc", OP, at, 60.0, kind="CLIENT", error=True)],
+        OP, 400.0, 60.0, 0.0,  # 15% bad is 3 budgets
+    ),
+    "a service-wide SLO, other spans under other names": (
+        lambda at: [
+            _child("svc", OP, at, 100.0, kind="SERVER"),
+            _child("svc", "GET inventory", at, 20.0, kind="CLIENT", error=True),
+            _child("svc", "compute", at, 30.0, kind="INTERNAL"),
+        ],
+        None, 100.0, 0.0, 1.0,
+    ),
+    "a service-wide SLO, other spans under the same name": (
+        lambda at: [
+            _child("svc", OP, at, 100.0, kind="SERVER"),
+            _child("svc", OP, at, 20.0, kind="CLIENT", error=True),
+            _child("svc", OP, at, 30.0, kind="INTERNAL"),
+        ],
+        None, 100.0, 0.0, 1.0,
+    ),
+    "a service-wide SLO on a service with only calls out": (
+        lambda at: [_child("svc", "GET a", at, 90.0, kind="CLIENT"), _child("svc", "GET b", at, 10.0, kind="PRODUCER", error=True)],
+        None, 100.0, 10.0, 0.0,  # 10% bad is 2 budgets
+    ),
+    # A budget can read worse too: inner spans no longer water down real failures.
+    "a service-wide SLO whose failures were diluted by inner work": (
+        lambda at: [
+            _child("svc", OP, at, 990.0, kind="SERVER"),
+            _child("svc", OP, at, 10.0, kind="SERVER", error=True),
+            _child("svc", "compute", at, 9000.0, kind="INTERNAL"),
+        ],
+        None, 1000.0, 10.0, 0.8,  # 1% bad is a fifth of the budget; over all 10,000 spans it read 98% left
+    ),
+    "an operation whose failures were diluted by inner spans of its name": (
+        lambda at: [
+            _child("svc", OP, at, 95.0, kind="SERVER"),
+            _child("svc", OP, at, 5.0, kind="SERVER", error=True),
+            _child("svc", OP, at, 100.0, kind="INTERNAL"),
+        ],
+        OP, 100.0, 5.0, 0.0,  # 5% bad is the whole budget; over all 200 spans it read 50% left
+    ),
+    # What else counts as an entry span.
+    "CONSUMER spans are entry spans": (
+        lambda at: [_child("svc", OP, at, 50.0, kind="CONSUMER"), _child("svc", OP, at, 10.0, kind="PRODUCER", error=True)],
+        OP, 50.0, 0.0, 1.0,
+    ),
+    "an unknown kind is an entry span": (
+        lambda at: [_child("svc", OP, at, 50.0, kind="UNSPECIFIED"), _child("svc", OP, at, 10.0, kind="CLIENT", error=True)],
+        OP, 50.0, 0.0, 1.0,
+    ),
+    "no kind at all is an entry span": (
+        lambda at: [_child("svc", OP, at, 50.0, kind=""), _child("svc", OP, at, 10.0, kind="INTERNAL", error=True)],
+        OP, 50.0, 0.0, 1.0,
+    ),
+    "failures of an entry span count": (
+        lambda at: [_child("svc", OP, at, 99.0, kind="SERVER"), _child("svc", OP, at, 1.0, kind="SERVER", error=True)],
+        OP, 100.0, 1.0, 0.8,  # 1% bad is a fifth of the budget
+    ),
+    # Root spans: a missing parent never decides. A scheduled job's own operation has no deciding
+    # span, so it counts all its spans, as an operation that serves nothing always has.
+    "a scheduled job's own operation counts its runs": (
+        lambda at: [
+            _root("svc", "nightly", at, 98.0, kind="INTERNAL"),
+            _root("svc", "nightly", at, 2.0, kind="INTERNAL", error=True),
+            _child("svc", "nightly step", at, 10.0, kind="INTERNAL", error=True),
+        ],
+        "nightly", 100.0, 2.0, 0.6,  # 2% bad is 2/5 of the budget; its steps have their own name
+    ),
+    "a scheduled job's own operation counts all its spans, as it has no deciding span": (
+        lambda at: [
+            _root("svc", "nightly", at, 98.0, kind="INTERNAL"),
+            _root("svc", "nightly", at, 2.0, kind="INTERNAL", error=True),
+            _child("svc", "nightly", at, 10.0, kind="INTERNAL", error=True),
+        ],
+        "nightly", 110.0, 12.0, 0.0,  # 11% bad; read 100 and 2, 60% left, when its roots decided
+    ),
+    "an INTERNAL root counts beside what an operation serves": (
+        lambda at: [
+            _child("svc", OP, at, 95.0, kind="SERVER"),
+            _root("svc", OP, at, 5.0, kind="INTERNAL", error=True),
+            _child("svc", OP, at, 50.0, kind="INTERNAL", error=True),
+        ],
+        OP, 100.0, 5.0, 0.0,  # 5% bad is the whole budget; the failed work inside requests isn't counted
+    ),
+    # Review's cases: one stray parentless INTERNAL span under the name of work done inside requests.
+    "one parentless inner span doesn't take a person's SLO off its inner work": (
+        lambda at: [
+            _child("svc", "validate", at, 340.0, kind="INTERNAL"),
+            _child("svc", "validate", at, 60.0, kind="INTERNAL", error=True),
+            _root("svc", "validate", at, 1.0, kind="INTERNAL"),
+        ],
+        "validate", 401.0, 60.0, 0.0,  # 15% bad is 3 budgets; read 1 and 0, 100% left, when it decided
+    ),
+    "a few failed parentless inner spans don't take it off its healthy inner work": (
+        lambda at: [
+            _child("svc", "validate", at, 1000.0, kind="INTERNAL"),
+            _root("svc", "validate", at, 6.0, kind="INTERNAL", error=True),
+        ],
+        "validate", 1006.0, 6.0, 1 - (6.0 / 1006.0) / 0.05,  # 88% left; read 6 and 6, 0% left
+    ),
+    "parentless calls out under a server operation's name spend nothing of its budget": (
+        lambda at: [_child("svc", OP, at, 100.0, kind="SERVER"), _root("svc", OP, at, 20.0, kind="CLIENT", error=True)],
+        OP, 100.0, 0.0, 1.0,  # read 120 and 20, 0% left, when a CLIENT root was an entry span
+    ),
+    "parentless messages sent under a consumer's name spend nothing of its budget": (
+        lambda at: [_child("svc", OP, at, 50.0, kind="CONSUMER"), _root("svc", OP, at, 10.0, kind="PRODUCER", error=True)],
+        OP, 50.0, 0.0, 1.0,
+    ),
+    "CLIENT roots are counted with CLIENT children of their name, both calls out": (
+        lambda at: [_root("svc", "GET inventory", at, 10.0, kind="CLIENT"), _child("svc", "GET inventory", at, 5.0, kind="CLIENT", error=True)],
+        "GET inventory", 15.0, 5.0, 0.0,  # a third bad; read 10 and 0, 100% left, when the roots decided
+    ),
+    "a call-out key's one parentless call doesn't take it off its calls": (
+        lambda at: [
+            _child("svc", "GET inventory", at, 340.0, kind="CLIENT"),
+            _child("svc", "GET inventory", at, 60.0, kind="CLIENT", error=True),
+            _root("svc", "GET inventory", at, 1.0, kind="CLIENT"),
+        ],
+        "GET inventory", 401.0, 60.0, 0.0,  # 15% bad is 3 budgets; read 1 and 0, 100% left
+    ),
+    "a service-wide SLO with parentless calls out under other names": (
+        lambda at: [_child("svc", OP, at, 100.0, kind="SERVER"), _root("svc", "GET inventory", at, 20.0, kind="CLIENT", error=True)],
+        None, 100.0, 0.0, 1.0,  # read 120 and 20, 0% left
+    ),
+    # Services that serve nothing count everything, as before the entry-span rule.
+    "a worker that serves nothing counts all its spans service-wide": (
+        lambda at: [
+            _root("svc", "poll", at, 50.0, kind="INTERNAL"),
+            _child("svc", "process", at, 27.0, kind="INTERNAL"),
+            _child("svc", "process", at, 3.0, kind="INTERNAL", error=True),
+            _child("svc", "POST /sink", at, 10.0, kind="CLIENT"),
+            _child("svc", "POST /sink", at, 10.0, kind="CLIENT", error=True),
+        ],
+        None, 100.0, 13.0, 0.0,  # 13% bad; read 50 and 0, 100% left, when its roots decided
+    ),
+    "a frontend on the AgentTel web SDK counts its fetch failures service-wide": (
+        # Page loads, navigations and interactions are INTERNAL roots; fetches are CLIENT spans, under
+        # an interaction or not (agenttel-web's span-factory.ts).
+        lambda at: [
+            _root("svc", "page_load /checkout", at, 100.0, kind="INTERNAL"),
+            _root("svc", "click #pay", at, 50.0, kind="INTERNAL"),
+            _child("svc", "fetch POST /api/pay", at, 190.0, kind="CLIENT"),
+            _child("svc", "fetch POST /api/pay", at, 10.0, kind="CLIENT", error=True),
+            _root("svc", "fetch GET /api/cart", at, 190.0, kind="CLIENT"),
+            _root("svc", "fetch GET /api/cart", at, 10.0, kind="CLIENT", error=True),
+        ],
+        None, 550.0, 20.0, 1 - (20.0 / 550.0) / 0.05,  # 27% left; read 150 and 0, 100% left, page loads only
+    ),
+}
+
+
+@pytest.mark.parametrize("case", ENTRY_TABLE)
+async def test_an_sli_counts_entry_spans_if_it_has_any(store, case):
+    write, operation, total, bad, left = ENTRY_TABLE[case]
+    tenant, base, key = _tenant(), _base(), OperationKey("svc", operation)
+    await store.write_spans(tenant, write(base + timedelta(minutes=5)))
+
+    window = (await store.sli_window(tenant, [key], base, base + HOUR))[key]
+    series = (await store.sli_series(tenant, [key], base, base + HOUR, HOUR))[key]
+
+    assert (window.total, window.errors) == (total, bad)
+    assert (series.buckets[0].total, series.buckets[0].errors) == (total, bad)
+    assert budget_remaining(Counts(window.total, window.errors), 0.95) == pytest.approx(left)
+
+
+# Every kind, with a parent ("p") and without: whether a key with deciding spans counts it, and
+# whether it decides. Only the kind decides; the parent only tells an INTERNAL root (a job's run) from
+# work inside a request.
+SPAN_KINDS = [
+    ("SERVER", "p", True, True), ("CONSUMER", "p", True, True), ("UNSPECIFIED", "p", True, True),
+    ("", "p", True, True), ("SOMETHING", "p", True, True),
+    ("CLIENT", "p", False, False), ("PRODUCER", "p", False, False), ("INTERNAL", "p", False, False),
+    ("SERVER", "", True, True), ("CONSUMER", "", True, True), ("UNSPECIFIED", "", True, True),
+    ("", "", True, True), ("SOMETHING", "", True, True),
+    ("CLIENT", "", False, False), ("PRODUCER", "", False, False), ("INTERNAL", "", True, False),
+]
+
+
+@pytest.mark.parametrize(("kind", "parent", "entry", "decides"), SPAN_KINDS)
+async def test_each_store_tells_an_entry_span_the_same_way(store, kind, parent, entry, decides):
+    """Each next to a SERVER span of its name, weighing 10: it's counted only if it's an entry span too."""
+    tenant, base, key = _tenant(), _base(), OperationKey("svc", OP)
+    await store.write_spans(tenant, [
+        _child("svc", OP, base, 1.0, kind="SERVER"),
+        _span("svc", OP, base, weight=10.0, kind=kind, parent=parent),
+    ])
+
+    assert is_entry_span(kind, parent) is entry
+    assert (await store.sli_window(tenant, [key], base, base + HOUR))[key].total == (11.0 if entry else 1.0)
+
+
+@pytest.mark.parametrize(("kind", "parent", "entry", "decides"), SPAN_KINDS)
+async def test_each_store_lets_only_a_deciding_span_decide(store, kind, parent, entry, decides):
+    """Each alone under its name, weighing 10, beside a failed CLIENT call weighing 1, both an hour old:
+    only a deciding span makes its key count only its entry spans, in every window. The same for the
+    service read whole."""
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    key, whole = OperationKey("svc", OP), OperationKey("svc", None)
+    await store.write_spans(tenant, [
+        _span("svc", OP, now - timedelta(hours=1), weight=10.0, kind=kind, parent=parent),
+        _child("svc", OP, now - timedelta(minutes=2), 1.0, kind="CLIENT", error=True),
+    ])
+
+    recent = await store.sli_window(tenant, [key, whole], now - timedelta(minutes=5), now)
+    day = await store.sli_window(tenant, [key, whole], now - timedelta(days=1), now)
+
+    assert is_deciding_span(kind) is decides
+    for read in (key, whole):
+        assert (recent[read].total, day[read].total) == ((0.0, 10.0) if decides else (1.0, 11.0))
+
+
+def test_entry_kinds_are_still_what_they_were():
+    assert {"INTERNAL", "CLIENT", "PRODUCER"} == NON_ENTRY_SPAN_KINDS
+    assert ENTRY_ROOT_SPAN_KIND == "INTERNAL"
+
+
+async def test_weights_of_entry_spans_are_summed_exactly(store):
+    """Sampled spans: nothing is left over from taking the others away."""
+    tenant, base, key = _tenant(), _base(), OperationKey("svc", OP)
+    await store.write_spans(tenant, [
+        _child("svc", OP, base, 3.3, kind="SERVER"),
+        _child("svc", OP, base, 0.1, kind="CLIENT", error=True),
+        _child("svc", "calls only", base, 0.7, kind="CLIENT"),
+    ])
+
+    assert (await store.sli_window(tenant, [key], base, base + HOUR))[key].total == 3.3
+    quiet = (await store.sli_window(tenant, [key], base + HOUR, base + 2 * HOUR))[key]
+    assert (quiet.total, quiet.latency_p99_ms) == (0.0, None)  # no data, not a tiny leftover
+
+
+async def test_one_call_counts_each_key_by_its_own_rule(store):
+    """In one read: an operation with only calls out counts them, and its service leaves them out."""
+    tenant, base = _tenant(), _base()
+    calls, served, whole = OperationKey("svc", "GET inventory"), OperationKey("svc", OP), OperationKey("svc", None)
+    await store.write_spans(tenant, [
+        _child("svc", OP, base, 100.0, kind="SERVER"),
+        _child("svc", OP, base, 5.0, kind="CLIENT", error=True),
+        _child("svc", "GET inventory", base, 20.0, kind="CLIENT", error=True),
+    ])
+
+    for keys in ([calls, served, whole], [whole], [calls], [served]):
+        read = await store.sli_window(tenant, keys, base, base + HOUR)
+        series = await store.sli_series(tenant, keys, base, base + HOUR, HOUR)
+        expected = {calls: (20.0, 20.0), served: (100.0, 0.0), whole: (100.0, 0.0)}
+        for key in keys:
+            assert (read[key].total, read[key].errors) == expected[key]
+            assert (series[key].buckets[0].total, series[key].buckets[0].errors) == expected[key]
+
+
+async def test_all_spans_counts_every_span_for_a_reader_that_is_no_sli(store):
+    tenant, base = _tenant(), _base()
+    served, whole = OperationKey("svc", OP), OperationKey("svc", None)
+    await store.write_spans(tenant, [
+        _child("svc", OP, base, 100.0, kind="SERVER"),
+        _child("svc", OP, base, 20.0, kind="CLIENT", error=True),
+        _child("svc", "compute", base, 30.0, kind="INTERNAL"),
+    ])
+
+    read = await store.sli_window(tenant, [served, whole], base, base + HOUR, all_spans=True)
+    series = await store.sli_series(tenant, [served, whole], base, base + HOUR, HOUR, all_spans=True)
+
+    assert (read[served].total, read[served].errors) == (120.0, 20.0)
+    assert (read[whole].total, read[whole].errors) == (150.0, 20.0)
+    assert (series[served].buckets[0].total, series[whole].buckets[0].total) == (120.0, 150.0)
+
+
+# Latency reads histograms, availability reads counts: both follow the rule.
+
+
+async def test_latency_histograms_and_percentiles_count_what_the_rule_counts(store):
+    tenant, base = _tenant(), _base()
+    served, calls = OperationKey("svc", OP), OperationKey("svc", "GET inventory")
+    fast, slow = histogram.bucket_index(50.0), histogram.bucket_index(900.0)
+    await store.write_spans(tenant, [
+        _child("svc", OP, base, 100.0, kind="SERVER", ms=50.0),
+        _child("svc", OP, base, 20.0, kind="CLIENT", ms=900.0),
+        _child("svc", "GET inventory", base, 80.0, kind="CLIENT", ms=50.0),
+        _child("svc", "GET inventory", base, 20.0, kind="CLIENT", ms=900.0),
+    ])
+    keys = [served, calls]
+
+    window = await store.sli_window(tenant, keys, base, base + HOUR, with_latency=True, with_p50=True)
+    series = await store.sli_series(tenant, keys, base, base + HOUR, HOUR, with_latency=True, with_p50=True)
+    inside = await store.sli_inside(tenant, keys, base, base + MINUTE, with_latency=True)
+
+    for found in (window[served], series[served].buckets[0], inside[served][0]):
+        assert found.latency == {fast: 100.0}
+    assert window[served].latency_p99_ms == histogram.bucket_value(fast)
+    assert series[served].buckets[0].latency_p99_ms == histogram.bucket_value(fast)
+    for found in (window[calls], series[calls].buckets[0], inside[calls][0]):
+        assert found.latency == {fast: 80.0, slow: 20.0}
+    assert window[calls].latency_p99_ms == histogram.bucket_value(slow)
+
+
+# Windows agree: which spans count doesn't depend on the range being read.
+
+
+async def test_a_short_window_holding_only_calls_out_counts_none_of_them(store):
+    tenant, now, key = _tenant(), datetime.now(timezone.utc), OperationKey("svc", OP)
+    await store.write_spans(tenant, [
+        _child("svc", OP, now - timedelta(days=3), 100.0, kind="SERVER"),
+        _child("svc", OP, now - timedelta(minutes=2), 20.0, kind="CLIENT", error=True),
+    ])
+
+    for window in (timedelta(minutes=5), timedelta(hours=1), timedelta(days=1)):
+        short = (await store.sli_window(tenant, [key], now - window, now))[key]
+        assert (short.total, short.errors) == (0.0, 0.0)
+        steps = (await store.sli_series(tenant, [key], now - window, now, window))[key]
+        assert sum(b.total for b in steps.buckets) == 0.0
+    long = (await store.sli_window(tenant, [key], now - timedelta(days=30), now))[key]
+    assert (long.total, long.errors) == (100.0, 0.0)
+    # The other readers of a key's series agree too.
+    assert (await store.sli_inside(tenant, [key], now - timedelta(minutes=5), now))[key] == []
+    assert (await store.sli_last_bucket(tenant, [key], now - timedelta(hours=1), now, MINUTE))[key] is None
+    assert (await store.sli_first_request(tenant, [key], now - timedelta(hours=1), now))[key] is None
+
+
+async def test_a_key_with_only_calls_out_counts_them_in_every_window(store):
+    tenant, now, key = _tenant(), datetime.now(timezone.utc), OperationKey("svc", "GET inventory")
+    called = floor_to(now - timedelta(minutes=2), MINUTE)
+    await store.write_spans(tenant, [
+        _child("svc", "GET inventory", now - timedelta(days=3), 80.0, kind="CLIENT"),
+        _child("svc", "GET inventory", called, 20.0, kind="CLIENT", error=True),
+    ])
+
+    assert (await store.sli_window(tenant, [key], now - timedelta(minutes=5), now))[key].errors == 20.0
+    assert (await store.sli_window(tenant, [key], now - timedelta(days=30), now))[key].total == 100.0
+    assert [b.start for b in (await store.sli_inside(tenant, [key], called, called + MINUTE))[key]] == [called]
+    assert (await store.sli_last_bucket(tenant, [key], now - timedelta(hours=1), now, MINUTE))[key] == called
+    assert (await store.sli_first_request(tenant, [key], now - timedelta(hours=1), now))[key] == called
+
+
+async def test_first_and_last_requests_are_of_what_a_key_counts(store):
+    tenant, now, key = _tenant(), datetime.now(timezone.utc), OperationKey("svc", OP)
+    served = floor_to(now - timedelta(hours=26), MINUTE)
+    await store.write_spans(tenant, [
+        _child("svc", OP, now - timedelta(hours=50), 5.0, kind="CLIENT"),
+        _child("svc", OP, served, 10.0, kind="SERVER"),
+        _child("svc", OP, now - timedelta(minutes=3), 5.0, kind="CLIENT"),
+    ])
+    whole = OperationKey("svc", None)
+
+    firsts = await store.sli_first_request(tenant, [key, whole], now - timedelta(days=3), now)
+    lasts = await store.sli_last_bucket(tenant, [key, whole], now - timedelta(days=3), now, MINUTE)
+
+    assert firsts == {key: served, whole: served}
+    assert lasts == {key: served, whole: served}
+
+
+async def test_an_old_entry_span_stops_deciding_after_the_lookback(store):
+    """A person's SLO on an operation that stopped serving 100 days ago and calls out now: its calls
+    count. Its 91 days ago server spans don't read as no data for months."""
+    tenant, now, key = _tenant(), datetime.now(timezone.utc), OperationKey("svc", OP)
+    await store.write_spans(tenant, [
+        _child("svc", OP, now - timedelta(days=100), 100.0, kind="SERVER"),
+        _child("svc", OP, now - timedelta(hours=2), 20.0, kind="CLIENT", error=True),
+    ])
+
+    read = (await store.sli_window(tenant, [key], now - timedelta(days=1), now))[key]
+
+    assert (read.total, read.errors) == (20.0, 20.0)
+
+
+async def test_an_old_parentless_call_decides_nothing(measured_on):
+    """A call made outside any request 45 days ago, and 60 of 400 calls failed since, all under one
+    name. When a CLIENT root was an entry span, the 30-day budget counted none of them: no data, with
+    its calls failing, for up to 90 days. Now it counts them: 15% bad is 3 budgets at 95%."""
+    tenant, now, service = get_tenant_id(), datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"
+    await measured_on.write_spans(tenant, [
+        _root(service, OP, now - timedelta(days=45), 1.0, kind="CLIENT"),
+        _child(service, OP, now - timedelta(hours=26), 340.0, kind="CLIENT"),
+        _child(service, OP, now - timedelta(hours=26), 60.0, kind="CLIENT", error=True),
+    ])
+    slo = _availability(service, OP)
+    await storage.save_slo(slo)
+
+    budget = (await measure_slos(tenant, [slo], now))[slo.id].budget
+
+    assert (budget.has_data, budget.total, budget.bad, budget.budget_remaining) == (True, 400.0, 60.0, 0.0)
+
+
+async def test_an_old_parentless_inner_span_decides_nothing(measured_on):
+    """A person's SLO on work done inside requests: 60 of 400 inner spans failed a day ago, and one
+    with no parent (lost context, a background thread) 45 days back. When an INTERNAL root decided, the
+    30-day budget counted none of them: no data, stopped_serving, with its failures in the window, for
+    up to 90 days. Now it counts them: 15% bad is 3 budgets at 95%."""
+    tenant, now, service = get_tenant_id(), datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"
+    await measured_on.write_spans(tenant, [
+        _root(service, "validate", now - timedelta(days=45), 1.0, kind="INTERNAL"),
+        _child(service, "validate", now - timedelta(hours=26), 340.0, kind="INTERNAL"),
+        _child(service, "validate", now - timedelta(hours=26), 60.0, kind="INTERNAL", error=True),
+    ])
+    slo = _availability(service, "validate")
+    await storage.save_slo(slo)
+
+    budget = (await measure_slos(tenant, [slo], now))[slo.id].budget
+
+    assert (budget.has_data, budget.total, budget.bad, budget.budget_remaining) == (True, 400.0, 60.0, 0.0)
+    assert budget.status_reason == "budget_spent"
+
+
+async def test_a_serving_service_with_a_scheduled_job(store):
+    """It serves POST /pay, runs a nightly job whose steps have their own name, calls out, and once
+    started work inside a request's validation with no parent. Service-wide it counts what it serves and
+    the job's runs (110, 1 failed), as each operation's own rule says: the job's own operation its runs,
+    POST /pay what it serves, and the validation all its spans, the stray one too. When an INTERNAL root
+    decided, the validation counted only that one span: 1 and 0, with 40 of 400 failing."""
+    tenant, base = _tenant(), _base()
+    at = base + timedelta(minutes=5)
+    await store.write_spans(tenant, [
+        _child("svc", OP, at, 100.0, kind="SERVER"),
+        _root("svc", "nightly", at, 9.0, kind="INTERNAL"),
+        _root("svc", "nightly", at, 1.0, kind="INTERNAL", error=True),
+        _child("svc", "nightly step", at, 36.0, kind="INTERNAL"),
+        _child("svc", "nightly step", at, 4.0, kind="INTERNAL", error=True),
+        _child("svc", "GET inventory", at, 20.0, kind="CLIENT", error=True),
+        _child("svc", "validate", at, 360.0, kind="INTERNAL"),
+        _child("svc", "validate", at, 40.0, kind="INTERNAL", error=True),
+        _root("svc", "validate", at, 1.0, kind="INTERNAL"),
+    ])
+    keys = [OperationKey("svc", name) for name in (None, OP, "nightly", "nightly step", "validate")]
+
+    read = await store.sli_window(tenant, keys, base, base + HOUR)
+
+    assert {key.operation_name: (read[key].total, read[key].errors) for key in keys} == {
+        None: (111.0, 1.0),  # POST /pay, and the INTERNAL roots: the job's 10 and the stray one
+        OP: (100.0, 0.0),
+        "nightly": (10.0, 1.0),
+        "nightly step": (40.0, 4.0),
+        "validate": (401.0, 40.0),
+    }
+    whole = read[keys[0]]
+    assert budget_remaining(Counts(whole.total, whole.errors), 0.95) == pytest.approx(1 - (1.0 / 111.0) / 0.05)
+
+
+async def test_an_entry_span_past_retention_decides_nothing(store):
+    """What a store no longer holds can't leave a key reading as no data."""
+    tenant, now, key = _tenant(), datetime.now(timezone.utc), OperationKey("svc", OP)
+    await store.write_spans(tenant, [
+        _child("svc", OP, now - timedelta(days=5), 100.0, kind="SERVER"),
+        _child("svc", OP, now - timedelta(hours=2), 20.0, kind="CLIENT", error=True),
+    ])
+    await store.apply_retention(RetentionSettings(raw_days=3, minute_rollup_days=3, hourly_rollup_days=3))
+
+    read = (await store.sli_window(tenant, [key], now - timedelta(days=1), now))[key]
+
+    assert (read.total, read.errors) == (20.0, 20.0)
+
+
+async def test_deleting_a_tenant_forgets_its_entry_spans(store):
+    tenant, now, key = _tenant(), datetime.now(timezone.utc), OperationKey("svc", OP)
+    await store.write_spans(tenant, [_child("svc", OP, now - timedelta(hours=2), 100.0, kind="SERVER")])
+    await store.delete_tenant(tenant)
+    await store.write_spans(tenant, [_child("svc", OP, now - timedelta(hours=1), 20.0, kind="CLIENT", error=True)])
+
+    read = (await store.sli_window(tenant, [key], now - timedelta(days=1), now))[key]
+
+    assert (read.total, read.errors) == (20.0, 20.0)
+
+
+async def test_a_resent_batch_of_both_classes_counts_once(store):
+    tenant, base, key = _tenant(), _base(), OperationKey("svc", OP)
+    spans = [_child("svc", OP, base, 100.0, kind="SERVER"), _child("svc", OP, base, 20.0, kind="CLIENT", error=True)]
+    await store.write_spans(tenant, spans, dedup_token="a-batch")
+    await store.write_spans(tenant, spans, dedup_token="a-batch")
+
+    both = (await store.sli_window(tenant, [key], base, base + HOUR, all_spans=True))[key]
+    served = (await store.sli_window(tenant, [key], base, base + HOUR))[key]
+
+    assert (both.total, both.errors) == (120.0, 20.0)
+    assert (served.total, served.errors) == (100.0, 0.0)
+
+
+# Every reader of the SLI series, through the helpers the agents and the SLO API use.
+
+
+def _availability(service: str, operation: str | None) -> SloDefinition:
+    return SloDefinition(
+        id=str(uuid.uuid4()), name="n", service_name=service, operation_name=operation,
+        slo_type=SloType.AVAILABILITY, target=0.95,
+    )
+
+
+async def test_every_sli_reader_counts_only_what_the_operation_served(measured_on):
+    """200 served and none failed, with 20 failed calls out of its name in the last 2 minutes: nothing
+    is spent anywhere. On the old code the budget read 0%, and the 5-minute burn 20 budgets."""
+    tenant, now, service = get_tenant_id(), datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"
+    key = OperationKey(service, OP)
+    await measured_on.write_spans(tenant, [
+        _child(service, OP, now - timedelta(days=3), 100.0, kind="SERVER"),
+        _child(service, OP, now - timedelta(minutes=30), 100.0, kind="SERVER"),
+        _child(service, OP, now - timedelta(minutes=2), 20.0, kind="CLIENT", error=True),
+    ])
+    slo = _availability(service, OP)
+    await storage.save_slo(slo)
+    five, hour = timedelta(minutes=5), timedelta(hours=1)
+
+    reading = (await read_slos(tenant, [slo], now, [five, hour]))[slo.id]
+    assert (reading.slo_window.total, reading.slo_window.bad) == (200.0, 0.0)
+    assert (reading.current.total, reading.current.bad) == (100.0, 0.0)
+    assert (reading.by_window[five].total, reading.by_window[five].bad) == (0.0, 0.0)
+    assert (reading.by_window[hour].total, reading.by_window[hour].bad) == (100.0, 0.0)
+
+    budget = (await measure_slos(tenant, [slo], now))[slo.id].budget
+    assert (budget.total, budget.bad, budget.budget_remaining) == (200.0, 0.0, 1.0)
+    assert (await budget_history(tenant, slo, now)).points[-1].budget_remaining == 1.0
+
+    burns = (await burn_series(tenant, [slo], now - timedelta(days=4), now, HOUR))[slo.id]
+    assert len(burns) == 2 and sum(p["bad"] for p in burns) == 0.0
+    budgets = (await budget_series(tenant, [slo], now))[slo.id]
+    assert budgets and all(p["budget_remaining"] == 1.0 and p["burn_rate"] == 0.0 for p in budgets)
+    hours = (await hourly_counts(tenant, [slo], now))[slo.id]  # what a forecast walks
+    assert (sum(c.total for c in hours), sum(c.bad for c in hours)) == (200.0, 0.0)
+    points, _, _ = await sli_points(tenant, slo, now - timedelta(days=4), now, HOUR, now)  # the status history
+    assert (sum(p["total"] for p in points), sum(p["bad"] for p in points)) == (200.0, 0.0)
+
+    share = (await baseline_windows(tenant, [key], now))[key]  # a proposal's 14-day share
+    assert (share.total, share.errors) == (200.0, 0.0)
+    history = (await baseline_histories(tenant, [key], now))[key]
+    assert history and all(row["error_rate"] == 0.0 for row in history)
+
+
+async def test_a_latency_slo_counts_only_what_the_operation_served(measured_on):
+    """100 served fast, 20 calls out slow: nothing over the threshold, where the old code read 20 of 120."""
+    tenant, now, service = get_tenant_id(), datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"
+    await measured_on.write_spans(tenant, [
+        _child(service, OP, now - timedelta(days=2), 100.0, kind="SERVER", ms=50.0),
+        _child(service, OP, now - timedelta(days=2), 20.0, kind="CLIENT", ms=900.0),
+    ])
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name="n", service_name=service, operation_name=OP,
+        slo_type=SloType.LATENCY, target=300.0, objective=0.99,
+    )
+    await storage.save_slo(slo)
+
+    budget = (await measure_slos(tenant, [slo], now))[slo.id].budget
+
+    assert (budget.total, budget.bad, budget.budget_remaining) == (100.0, 0.0, 1.0)
+
+
+async def test_a_persons_slo_on_a_call_out_operation_stays_measured(measured_on):
+    """What the coverage map keeps (test_coverage_counts_only_entry_operations_or_ones_with_an_slo)
+    still has a budget: 80 good and 20 failed calls, 20% bad is 4 budgets."""
+    tenant, now, service = get_tenant_id(), datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"
+    await measured_on.write_spans(tenant, [
+        _child(service, "GET inventory", now - timedelta(days=2), 80.0, kind="CLIENT"),
+        _child(service, "GET inventory", now - timedelta(minutes=2), 20.0, kind="CLIENT", error=True),
+    ])
+    slo = _availability(service, "GET inventory")
+    await storage.save_slo(slo)
+    five = timedelta(minutes=5)
+
+    reading = (await read_slos(tenant, [slo], now, [five]))[slo.id]
+    budget = (await measure_slos(tenant, [slo], now))[slo.id].budget
+
+    assert (reading.by_window[five].total, reading.by_window[five].bad) == (20.0, 20.0)
+    assert (budget.total, budget.bad, budget.budget_remaining) == (100.0, 20.0, 0.0)
+
+
+async def test_a_service_wide_slo_counts_its_entry_spans(measured_on):
+    tenant, now, service = get_tenant_id(), datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"
+    await measured_on.write_spans(tenant, [
+        _child(service, OP, now - timedelta(days=2), 100.0, kind="SERVER"),
+        _child(service, "GET inventory", now - timedelta(minutes=2), 20.0, kind="CLIENT", error=True),
+        _child(service, "compute", now - timedelta(minutes=2), 30.0, kind="INTERNAL"),
+    ])
+    slo = _availability(service, None)
+    await storage.save_slo(slo)
+
+    budget = (await measure_slos(tenant, [slo], now))[slo.id].budget
+
+    assert (budget.total, budget.bad, budget.budget_remaining) == (100.0, 0.0, 1.0)
+
+
+async def test_readers_that_are_no_slis_stay_as_they_are(measured_on):
+    """A service's traffic and its charts show what its spans did: 150 spans, 20 failed."""
+    tenant, now, service = get_tenant_id(), datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"
+    at = now - timedelta(minutes=30)
+    await measured_on.write_spans(tenant, [
+        _child(service, OP, at, 100.0, kind="SERVER"),
+        _child(service, OP, at, 20.0, kind="CLIENT", error=True),
+        _child(service, "compute", at, 30.0, kind="INTERNAL"),
+    ])
+
+    numbers, covered = await services_traffic(tenant, [service], now - timedelta(hours=1), now)
+    rates = await metrics_aggregator.query_timeseries(service, OP, "error_rate", now - timedelta(hours=1), now)
+
+    assert numbers[service].requests_per_second == pytest.approx(150.0 / (now - covered).total_seconds())
+    assert numbers[service].error_rate == pytest.approx(20.0 / 150.0)
+    assert [p["value"] for p in rates if p["value"]] == [pytest.approx(20.0 / 120.0)]
+
+
+async def test_an_operation_that_stopped_serving_says_its_calls_arent_counted(measured_on):
+    """It last served 40 days ago, inside the lookback, and its calls out go on and fail. Nothing it
+    served is in the 30-day window, so there's no budget, and that isn't "no requests": the operation's
+    charts show 400 calls. The window says how many the rule left out, and the reason says why."""
+    tenant, now, service = get_tenant_id(), datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"
+    key, quiet = OperationKey(service, OP), OperationKey(service, "nothing at all")
+    await measured_on.write_spans(tenant, [
+        _child(service, OP, now - timedelta(days=40), 100.0, kind="SERVER"),
+        _child(service, OP, now - timedelta(hours=26), 340.0, kind="CLIENT"),
+        _child(service, OP, now - timedelta(hours=26), 60.0, kind="CLIENT", error=True),
+    ])
+    stopped, idle = _availability(service, OP), _availability(service, "nothing at all")
+    for slo in (stopped, idle):
+        await storage.save_slo(slo)
+
+    measured = await measure_slos(tenant, [stopped, idle], now)
+    window = await measured_on.sli_window(tenant, [key, quiet], now - timedelta(days=30), now)
+    series = await measured_on.sli_series(tenant, [key], now - timedelta(days=30), now, timedelta(days=1))
+    both = (await measured_on.sli_window(tenant, [key], now - timedelta(days=30), now, all_spans=True))[key]
+
+    budget = measured[stopped.id].budget
+    assert (budget.has_data, budget.status, budget.status_reason) == (False, "no_data", "stopped_serving")
+    assert measured[idle.id].budget.status_reason == "no_requests"
+    assert (window[key].total, window[key].uncounted) == (0.0, 400.0)
+    assert sum(b.uncounted for b in series[key].buckets) == 400.0
+    assert (window[quiet].total, window[quiet].uncounted) == (0.0, 0.0)
+    assert (both.total, both.uncounted) == (400.0, 0.0)  # nothing is left out of a read of every span
+
+
+async def test_an_operation_whose_requests_a_correction_covers_hasnt_stopped_serving(measured_on):
+    """It served 100 requests 26 hours ago, all inside a correction window, and 50 calls out failed 10
+    hours ago. With the correction removed it counts nothing, so there's no budget, but it served in
+    the window: that's no_requests, as a window a correction covers whole reads, not stopped_serving
+    ("served no requests in the last 30 days")."""
+    tenant, now, service = get_tenant_id(), datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"
+    await measured_on.write_spans(tenant, [
+        _child(service, OP, now - timedelta(hours=26), 100.0, kind="SERVER"),
+        _child(service, OP, now - timedelta(hours=10), 50.0, kind="CLIENT", error=True),
+    ])
+    slo = _availability(service, OP)
+    await storage.save_slo(slo)
+    await storage.create_correction_window(CorrectionWindow(
+        id=str(uuid.uuid4()), slo_id=slo.id, start=now - timedelta(hours=27), end=now - timedelta(hours=25), reason="load test",
+    ))
+
+    budget = (await measure_slos(tenant, [slo], now))[slo.id].budget
+    window = (await measured_on.sli_window(tenant, [OperationKey(service, OP)], now - timedelta(days=30), now))[
+        OperationKey(service, OP)
+    ]
+
+    assert (window.total, window.uncounted) == (100.0, 50.0)  # before the correction is removed
+    assert (budget.has_data, budget.status, budget.status_reason) == (False, "no_data", "no_requests")
+
+
+# Which set a read counted, and over what lookback the store decided it: what a budget, and a
+# freeze resting on it, record, and what a lift on a change from it says to the person it goes to.
+
+
+async def test_a_read_says_which_set_it_counted_and_how_far_back_it_looked(store):
+    tenant, now, service = get_tenant_id(), datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"
+    await store.write_spans(tenant, [
+        _child(service, OP, now - timedelta(days=1), kind="SERVER"), _child(service, "GET inventory", now - timedelta(days=1), kind="CLIENT"),
+    ])
+    keys = [OperationKey(service, OP), OperationKey(service, "GET inventory"), OperationKey(service, None)]
+
+    window = await store.sli_window(tenant, keys, now - timedelta(days=2), now)
+    series = await store.sli_series(tenant, keys, now - timedelta(days=2), now, timedelta(hours=1))
+    every = await store.sli_window(tenant, keys, now - timedelta(days=2), now, all_spans=True)
+
+    assert [(window[k].sli_set, window[k].entry_lookback_days) for k in keys] == [
+        (SliSet.SERVED, 90), (SliSet.ALL, 90), (SliSet.SERVED, 90),
+    ]
+    assert {(b.sli_set, b.entry_lookback_days) for k in keys[::2] for b in series[k].buckets} == {(SliSet.SERVED, 90)}
+    assert {(b.sli_set, b.entry_lookback_days) for b in series[keys[1]].buckets} == {(SliSet.ALL, 90)}
+    assert {(b.sli_set, b.entry_lookback_days) for b in every.values()} == {(SliSet.ALL, None)}
+
+
+async def test_the_lookback_a_read_says_is_the_stores_own(store, _pg_storage):
+    """Postgres decides over its raw retention, ClickHouse over its hourly rollups', memory over what
+    retention left it: a span 10 days back decides nothing past a 7- or 8-day lookback."""
+    if isinstance(store, MemoryTelemetryStore):
+        await store.apply_retention(RetentionSettings(raw_days=7))
+        days = 7
+    elif isinstance(store, PostgresTelemetryStore):
+        store = PostgresTelemetryStore(_pg_storage, build_index=False, retention_days=7)
+        days = 7
+    else:
+        await store.apply_retention(RetentionSettings(hourly_rollup_days=8))
+        days = 8
+    tenant, now, service = get_tenant_id(), datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"
+    await store.write_spans(tenant, [
+        _child(service, OP, now - timedelta(days=10), kind="SERVER"), _child(service, OP, now - timedelta(days=1), kind="CLIENT"),
+    ])
+    key = OperationKey(service, OP)
+
+    found = (await store.sli_window(tenant, [key], now - timedelta(days=2), now))[key]
+
+    assert (found.sli_set, found.entry_lookback_days, found.total) == (SliSet.ALL, days, 1.0)
+
+
+async def test_a_budget_says_what_its_sli_counted_and_keeps_it(measured_on):
+    """It served 100 requests a day ago, and in the last hour only called out: the budget counts what it
+    served over a 90-day lookback, and says its last hour served none. Saved, it reads back the same."""
+    tenant, now, service = get_tenant_id(), datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"
+    await measured_on.write_spans(tenant, [
+        _child(service, OP, now - timedelta(hours=26), 100.0, kind="SERVER"),
+        _child(service, OP, now - timedelta(minutes=10), 5.0, kind="CLIENT", error=True),
+        _child(service, "GET inventory", now - timedelta(minutes=10), 5.0, kind="CLIENT"),
+    ])
+    served, calls = _availability(service, OP), _availability(service, "GET inventory")
+    for slo in (served, calls):
+        await storage.save_slo(slo)
+
+    measured = await measure_slos(tenant, [served, calls], now)
+    for status in measured.values():
+        await storage.save_slo_budget(status.budget)
+
+    budget, other = measured[served.id].budget, measured[calls.id].budget
+    assert (budget.total, budget.burn_rate, budget.sli_set, budget.entry_lookback_days, budget.served_none_last_hour) == (
+        100.0, None, SliSet.SERVED, 90, True,
+    )
+    assert (other.total, other.sli_set, other.entry_lookback_days, other.served_none_last_hour) == (5.0, SliSet.ALL, 90, False)
+    saved = await storage.get_slo_budget(served.id)
+    assert (saved.sli_set, saved.entry_lookback_days, saved.served_none_last_hour) == (SliSet.SERVED, 90, True)

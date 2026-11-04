@@ -32,7 +32,7 @@ from agenttel_server.models.slo import (
     SloProposal,
     SloType,
 )
-from agenttel_server.models.telemetry_store import RetentionSettings
+from agenttel_server.models.telemetry_store import RetentionSettings, SpanRecord
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.report import build_report
 from agenttel_server.platform.slo.measure import measure_slos
@@ -323,6 +323,113 @@ async def test_partial_data_says_when_the_operation_stopped(client: AsyncClient,
 
     # The operation's last request: not the service's, and not the end of an hour.
     assert _row(data, slo)["note"] == {"code": "no_requests_after", "at": _iso(stopped)}
+
+
+async def test_an_operation_that_stopped_serving_says_when_though_its_calls_go_on(client: AsyncClient, memory_telemetry_store):
+    """It served until 30 hours before `to`, and its calls out under its name went on until 2 hours
+    before it, so the operation's last span is in the range and recent. Its SLO counts only what it
+    served, and so does the note: the start of the last hour it served, where it said nothing."""
+    to = floor_to(_now(), HOUR)
+    service = await _service()
+    served, called = to - 30 * HOUR + 17 * MINUTE, to - 2 * HOUR + 5 * MINUTE
+    await _operation(service, last_seen=called)
+    slo = await _slo(service)
+
+    def span(end: datetime, kind: str, weight: float) -> SpanRecord:
+        return SpanRecord(
+            trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], parent_span_id="p", service_name=service,
+            operation_name=OPERATION, span_kind=kind, start_time=end, end_time=end, duration_ms=10.0, sample_weight=weight,
+        )
+
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        span(served, "SERVER", 100.0), span(to - 20 * HOUR, "CLIENT", 50.0), span(called, "CLIENT", 50.0),
+    ])
+
+    data = await _report(client, to - 3 * DAY, to)
+
+    row = _row(data, slo)
+    assert (row["requests"], row["result"]) == (100, "met")
+    assert row["note"] == {"code": "no_requests_after", "at": _iso(to - 30 * HOUR)}
+
+
+def _span(service: str, end: datetime, kind: str, weight: float = 1.0) -> SpanRecord:
+    return SpanRecord(
+        trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], parent_span_id="p", service_name=service,
+        operation_name=OPERATION, span_kind=kind, start_time=end, end_time=end, duration_ms=10.0, sample_weight=weight,
+    )
+
+
+@pytest.mark.parametrize(("seen_after", "noted_at"), [
+    (timedelta(seconds=2), "last_seen"),  # ingest saw its last span 5 s after it ended, past the hour
+    (timedelta(seconds=40), "the hour"),  # past a few seconds' slack: a later span, its SLI left it out
+])
+async def test_no_requests_after_gives_last_seen_a_few_seconds_past_the_last_hour_counted(
+    seen_after, noted_at, client: AsyncClient, memory_telemetry_store,
+):
+    """A server operation's last request at 03:59:57 of its hour. Its last_seen, ingest's wall clock when
+    it first saw a span, can be a few seconds later, in the next hour: that's still its last request, to
+    the second, as it always was. Further on, it's a span its SLI didn't count, so the hour's start."""
+    to = floor_to(_now(), HOUR)
+    hour = to - 31 * HOUR
+    service = await _service()
+    last_seen = hour + HOUR + seen_after
+    await _operation(service, last_seen=last_seen)
+    slo = await _slo(service)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [_span(service, hour + HOUR - timedelta(seconds=3), "SERVER", 100.0)])
+
+    data = await _report(client, to - 3 * DAY, to)
+
+    assert _row(data, slo)["note"] == {"code": "no_requests_after", "at": _iso(last_seen if noted_at == "last_seen" else hour)}
+
+
+async def test_status_now_says_when_an_operation_that_stopped_serving_last_served(client: AsyncClient, memory_telemetry_store):
+    """It served 30 hours ago and its calls out go on: from a day after, its row says it served nothing
+    since the end of the last hour its SLI counted, not since its last call, nor since the start of that
+    hour, when its last request may have come later in it. One serving now, and one gone quiet
+    altogether, say nothing new."""
+    now = _now()
+    service = await _service()
+    await _operation(service, last_seen=now - 10 * MINUTE)
+    slo = await _slo(service)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        _span(service, now - 30 * HOUR, "SERVER", 100.0), _span(service, now - 10 * MINUTE, "CLIENT", 50.0),
+    ])
+    serving, quiet = await _service(), await _service()
+    await _operation(serving, last_seen=now - 10 * MINUTE)
+    await _operation(quiet, last_seen=now - 30 * HOUR)
+    serving_slo, quiet_slo = await _slo(serving), await _slo(quiet)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        _span(serving, now - 30 * HOUR, "SERVER", 100.0), _span(serving, now - 10 * MINUTE, "SERVER", 10.0),
+        _span(quiet, now - 30 * HOUR, "SERVER", 100.0),
+    ])
+
+    data = await _report(client, now - 3 * DAY, now)
+
+    row = _row(data, slo)
+    assert (row["stopped_serving"], row["last_served"], row["quiet_since"]) == (True, _iso(floor_to(now - 30 * HOUR, HOUR) + HOUR), None)
+    assert (_row(data, serving_slo)["stopped_serving"], _row(data, serving_slo)["last_served"]) == (False, None)
+    quiet_row = _row(data, quiet_slo)
+    assert (quiet_row["stopped_serving"], _time(quiet_row["quiet_since"])) == (False, now - 30 * HOUR)
+
+
+async def test_status_now_says_it_served_none_without_a_date_when_the_store_cant_say_when(
+    client: AsyncClient, memory_telemetry_store,
+):
+    """What it served is in the part hour where what the store holds begins, 10 days back, read in whole
+    hours: it decides what the SLO counts, but no whole hour of it can be read, so there's no date to give."""
+    now = _now()
+    memory_telemetry_store._horizon = floor_to(now - 10 * DAY, HOUR) + 20 * MINUTE
+    service = await _service()
+    await _operation(service, last_seen=now - 10 * MINUTE)
+    slo = await _slo(service)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        _span(service, memory_telemetry_store._horizon + 5 * MINUTE, "SERVER", 100.0), _span(service, now - 10 * MINUTE, "CLIENT", 50.0),
+    ])
+
+    data = await _report(client, now - 3 * DAY, now)
+
+    row = _row(data, slo)
+    assert (row["stopped_serving"], row["last_served"]) == (True, None)
 
 
 async def test_an_operation_that_sent_again_after_to_gets_its_last_hour_in_the_range(

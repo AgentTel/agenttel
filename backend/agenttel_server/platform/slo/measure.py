@@ -19,7 +19,9 @@
                           volume (windows.WindowWalk). One read, batched, for firing SLOs only
         slo_status ─────▶ budget.status + status_reason + firing_alert: one word
                           for every screen (status.py); the saved row keeps
-                          status_since while the status holds
+                          status_since while the status holds. No data with nothing
+                          counted before corrections and spans its rule left out is
+                          stopped_serving, not no_requests
         burn_window_table ▶ budget.burn_windows: every row of the alert table, from
                           the same rows the alerts come from
 
@@ -88,8 +90,13 @@ def window_budget(slo: SloDefinition, reading: SloReading) -> SloBudget:
     objective = slo.objective
     window = reading.slo_window
     remaining = budget_remaining(window, objective)
+    # What its SLI counted, which a freeze resting on this budget records.
+    counted = {
+        "sli_set": reading.sli_set, "entry_lookback_days": reading.entry_lookback_days,
+        "served_none_last_hour": reading.served_none_last_hour,
+    }
     if remaining is None:
-        return SloBudget(slo_id=slo.id, budget_remaining=1.0, burn_rate=None, has_data=False)
+        return SloBudget(slo_id=slo.id, budget_remaining=1.0, burn_rate=None, has_data=False, **counted)
     current = burn_rate(reading.current, objective)
     minutes = budget_minutes_remaining(remaining, objective, slo.window_days) or 0.0
     bad = bad_ratio(window)
@@ -105,6 +112,7 @@ def window_budget(slo: SloDefinition, reading: SloReading) -> SloBudget:
         allowed_bad=round(allowed_bad(window.total, objective), 3),
         p99_ms=round(reading.current_p99, 2) if reading.current_p99 is not None else None,
         low_traffic=0.0 < window.bad < MIN_LONG_BAD and remaining < THIN_BUDGET,
+        **counted,
     )
 
 
@@ -376,7 +384,7 @@ def _measured(
     status = slo_status(budget, alerts)
     budget = budget.model_copy(update={
         "status": status,
-        "status_reason": slo.unmeasurable_reason or status_reason(status, budget, alerts),
+        "status_reason": slo.unmeasurable_reason or status_reason(status, budget, alerts, stopped_serving=reading.stopped_serving),
         "exhaustion_hours": 0.0 if budget.has_data and budget.budget_remaining <= 0 else None,  # and _with_forecasts
         "status_since": budget.computed_at,
         "firing_alert": alerts[0] if alerts else None,
@@ -385,10 +393,14 @@ def _measured(
     return SloStatus(budget=budget, alerts=alerts, corrections_removed=reading.corrections_removed)
 
 
-def status_reason(status: str, budget: SloBudget, alerts: list[dict]) -> str:
-    """Why an SLO has its status, for the answer row's sentence."""
+def status_reason(status: str, budget: SloBudget, alerts: list[dict], *, stopped_serving: bool = False) -> str:
+    """Why an SLO has its status, for the answer row's sentence. No data with nothing counted in the
+    window, before correction windows were removed, and spans its rule left out of it is an operation
+    that stopped serving (``SloReading.stopped_serving``): it had deciding spans in the lookback and
+    none in the window, and it still calls out. Its charts show those calls, so it isn't "no requests".
+    One whose requests a correction covers served, so it's no_requests, as before."""
     return {
-        "no_data": "no_requests",
+        "no_data": "stopped_serving" if stopped_serving else "no_requests",
         "warming_up": "warming_up",
         "breached": "budget_spent",
         "at_risk": "alert_firing" if alerts else "low_traffic" if budget.low_traffic else "low_budget",

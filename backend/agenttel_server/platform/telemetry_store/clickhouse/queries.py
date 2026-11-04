@@ -40,10 +40,19 @@ _KEY_FILTER = """service_name IN {services:Array(String)}
 _KEY_OPERATION = """if(has({whole_services:Array(String)}, service_name)
                   AND NOT has({operations:Array(String)}, operation_name), '', operation_name)"""
 
+# A key's entry spans apart from its others, as columns: still one row per bucket, so the reader's
+# limit on rows reads as it did. Entry spans are classes 1 (deciding) and 3 (INTERNAL roots). Class 0
+# is a row from before migration 0004, whose spans' kinds were never kept: it's read with the entry
+# spans (series.py says why).
+_ENTRY = "entry_class != 2"
+_OTHER = "entry_class = 2"
+_COUNTS = f"sumIf(total, {_ENTRY}), sumIf(errors, {_ENTRY}), sumIf(total, {_OTHER}), sumIf(errors, {_OTHER})"
+_HISTOGRAMS = f"sumMapIf(latency_buckets, {_ENTRY}), sumMapIf(latency_buckets, {_OTHER})"
+
 SLI_SERIES = {
     resolution: f"""
         SELECT service_name, {_KEY_OPERATION} AS key_operation, {_STEP_BUCKET} AS step_bucket,
-               sum(total), sum(errors), sumMap(latency_buckets)
+               {_COUNTS}, {_HISTOGRAMS}
         FROM {table}
         WHERE tenant_id = {{tenant_id:String}}
           AND {_KEY_FILTER}
@@ -57,7 +66,7 @@ SLI_SERIES = {
 SLI_SERIES_COUNTS = {
     resolution: f"""
         SELECT service_name, {_KEY_OPERATION} AS key_operation, {_STEP_BUCKET} AS step_bucket,
-               sum(total), sum(errors)
+               {_COUNTS}
         FROM {table}
         WHERE tenant_id = {{tenant_id:String}}
           AND {_KEY_FILTER}
@@ -68,7 +77,7 @@ SLI_SERIES_COUNTS = {
 
 SLI_WINDOW_COUNTS = {
     resolution: f"""
-        SELECT service_name, {_KEY_OPERATION} AS key_operation, sum(total), sum(errors)
+        SELECT service_name, {_KEY_OPERATION} AS key_operation, {_COUNTS}
         FROM {table}
         WHERE tenant_id = {{tenant_id:String}}
           AND {_KEY_FILTER}
@@ -79,7 +88,7 @@ SLI_WINDOW_COUNTS = {
 
 SLI_WINDOW = {
     resolution: f"""
-        SELECT service_name, {_KEY_OPERATION} AS key_operation, sum(total), sum(errors), sumMap(latency_buckets)
+        SELECT service_name, {_KEY_OPERATION} AS key_operation, {_COUNTS}, {_HISTOGRAMS}
         FROM {table}
         WHERE tenant_id = {{tenant_id:String}}
           AND {_KEY_FILTER}
@@ -90,7 +99,7 @@ SLI_WINDOW = {
 
 SLI_FIRST = {
     resolution: f"""
-        SELECT service_name, operation_name, min(bucket)
+        SELECT service_name, operation_name, minOrNullIf(bucket, {_ENTRY}), minOrNullIf(bucket, {_OTHER})
         FROM {table}
         WHERE tenant_id = {{tenant_id:String}}
           AND {_KEY_FILTER}
@@ -101,7 +110,7 @@ SLI_FIRST = {
 
 SLI_LAST = {
     resolution: f"""
-        SELECT service_name, operation_name, max(bucket)
+        SELECT service_name, operation_name, maxOrNullIf(bucket, {_ENTRY}), maxOrNullIf(bucket, {_OTHER})
         FROM {table}
         WHERE tenant_id = {{tenant_id:String}}
           AND {_KEY_FILTER}
@@ -110,6 +119,16 @@ SLI_LAST = {
         GROUP BY service_name, operation_name"""
     for resolution, table in _SLI_TABLES.items()
 }
+
+# Which operations have had a deciding span lately: what decides what a key counts, whatever range
+# is read. Only spans written since migration 0004 are in it. A service read whole is one row, as above.
+SLI_ENTRY_OPS = f"""
+    SELECT service_name, {_KEY_OPERATION} AS key_operation
+    FROM sli_entry_ops
+    WHERE tenant_id = {{tenant_id:String}}
+      AND {_KEY_FILTER}
+    GROUP BY service_name, key_operation
+    HAVING max(last_entry) >= {{since:DateTime64(6, 'UTC')}}"""
 
 # The hourly rollup keeps the longest history; a tenant with none gets NULL, not 1970.
 HISTORY_START = """
@@ -223,7 +242,7 @@ LATEST_METRIC_VALUES = """
 
 # delete_tenant: a lightweight delete per table (admin only).
 TENANT_TABLES = (
-    "spans", "logs", "metric_points", "sli_minute", "sli_hour", "op_latest", "metric_points_hour",
+    "spans", "logs", "metric_points", "sli_minute", "sli_hour", "sli_entry_ops", "op_latest", "metric_points_hour",
 )
 DELETE_TENANT = {
     table: f"DELETE FROM {table} WHERE tenant_id = {{tenant_id:String}}" for table in TENANT_TABLES
@@ -277,6 +296,7 @@ def all_templates() -> dict[str, str]:
     """Every template by name, for the static checks."""
     templates = {
         "HISTORY_START": HISTORY_START,
+        "SLI_ENTRY_OPS": SLI_ENTRY_OPS,
         "GET_TRACE": GET_TRACE,
         "FIND_TRACE_IDS": FIND_TRACE_IDS,
         "TRACE_SPANS": TRACE_SPANS,

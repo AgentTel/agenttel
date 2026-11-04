@@ -276,7 +276,7 @@ class SloResponse(BaseModel):
     budget_warming_up: bool = Field(False, description="True while the SLO has under 24 hours of history, counted from its own first request: the budget is shown but drives no zones, warnings or freezes. Burn alerts fire once a row's own long window is fully held")
     budget_warming_up_until: OptionalTimestamp = Field(None, description="When warming up ends: zones, warnings and freezes start then")
     budget_status: str = Field("no_data", description="One status for every screen: healthy, at_risk (a burn alert firing or under 20% left), breached (budget spent), stale (its last measurement failed), warming_up or no_data", examples=["healthy", "at_risk"])
-    budget_status_reason: str | None = Field(None, description="Why: within_target, alert_firing, low_budget, low_traffic, budget_spent, warming_up, no_requests, needs_operation or not_measured")
+    budget_status_reason: str | None = Field(None, description="Why: within_target, alert_firing, low_budget, low_traffic, budget_spent, warming_up, no_requests, stopped_serving, needs_operation or not_measured")
     budget_status_since: OptionalTimestamp = Field(None, description="When the status last changed")
     budget_stale_since: OptionalTimestamp = Field(None, description="Set while the last measurement failed, from when: the figures are as of budget_computed_at")
     budget_sli: float | None = Field(None, description="The share of good requests over the measured window: availability, or the share under the threshold; null when there's nothing to measure", examples=[0.9947])
@@ -302,7 +302,7 @@ class SloBudgetResponse(BaseModel):
     warming_up: bool = Field(False, description="True while the SLO has under 24 hours of history, counted from its own first request: the budget is shown but drives no zones, warnings or freezes. Burn alerts fire once a row's own long window is fully held")
     warming_up_until: OptionalTimestamp = Field(None, description="When warming up ends: zones, warnings and freezes start then")
     status: str | None = Field(None, description="healthy, at_risk (a burn alert firing or under 20% left), breached (budget spent), stale (its last measurement failed), warming_up or no_data", examples=["healthy"])
-    status_reason: str | None = Field(None, description="within_target, alert_firing, low_budget, low_traffic, budget_spent, warming_up, no_requests, needs_operation or not_measured")
+    status_reason: str | None = Field(None, description="within_target, alert_firing, low_budget, low_traffic, budget_spent, warming_up, no_requests, stopped_serving, needs_operation or not_measured")
     status_since: OptionalTimestamp = Field(None, description="When the status last changed")
     firing_alert: dict | None = Field(None, description="The most severe firing multiwindow burn alert: severity, long_window_hours, short_window_minutes, threshold, long_burn_rate, short_burn_rate")
     sli: float | None = Field(None, description="The share of good requests over the measured window: availability, or the share under the threshold")
@@ -313,6 +313,9 @@ class SloBudgetResponse(BaseModel):
     exhaustion_hours: float | None = Field(None, description="Hours until the budget runs out: 0 once spent, then only while a burn row is firing, at that row's rate; null otherwise")
     low_traffic: bool = Field(False, description="A low budget spent by too few bad requests to act on: reads at_risk, not breached, and drives no zone, warning or freeze")
     stale_since: OptionalTimestamp = Field(None, description="Set while the last measurement failed, from when: the figures are as of computed_at")
+    sli_set: str | None = Field(None, description="Which spans its SLI counted: served (what the operation serves, as it had a SERVER, CONSUMER or unknown-kind span in the last entry_lookback_days days) or all (every span); null on a budget from before that rule, which counted every span")
+    entry_lookback_days: int | None = Field(None, description="How far back the store looked for a request it served, to decide sli_set")
+    served_none_last_hour: bool = Field(False, description="With no burn rate: its last hour served none while its other spans went on")
 
 
 class SloWithBudgetResponse(BaseModel):

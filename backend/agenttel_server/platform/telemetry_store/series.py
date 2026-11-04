@@ -15,22 +15,41 @@ A span belongs to the series when its time, floored to the resolution, is in
 [start, end); it lands in the bucket whose range holds that floored time.
 Flooring to the resolution first is what lets a store answer from minute or
 hourly rollups and still agree exactly with a store that reads raw spans.
+
+What an SLI counts, the same on every read of a key:
+
+    the key has a deciding span since entry_cutoff ──▶ only its entry spans count
+    it has none ───────────────────────────────────▶ all its spans count (a person's SLO on a call
+                                                     out, a scheduled job's own operation, a worker
+                                                     or a web frontend that serves nothing)
+
+A deciding span is a SERVER, CONSUMER or unknown kind (models.service.is_deciding_span). An entry
+span is one of those or an INTERNAL root, as a scheduled job's run (is_entry_span): it counts beside
+what a key served, but never decides, since lost context or a background thread leaves a span with
+no parent too. Whether a key has a deciding span doesn't depend on the range being read, so a
+5-minute read holding only call-out spans can't count what the 30-day read leaves out. A key with
+``operation_name=None`` asks the same of its whole service. Spans whose kind a store can't tell
+(ClickHouse rollup rows from before migration 0004) count as entry spans, as an unknown kind does,
+and never decide.
 """
 
 from __future__ import annotations
 
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
-from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSeries
+from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSeries, SliSet
 from agenttel_server.platform.telemetry_store import histogram
 from agenttel_server.platform.telemetry_store.base import MAX_BUCKETS_PER_KEY, TelemetryRequestError
 
 MINUTE = timedelta(minutes=1)
 HOUR = timedelta(hours=1)
+DAY = timedelta(days=1)
 MINUTE_HORIZON = timedelta(days=7)
+# How far back a key's deciding spans are looked for: the longest window an SLO can be created with.
+ENTRY_LOOKBACK = timedelta(days=90)
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
@@ -82,6 +101,50 @@ class SeriesPlan:
         if floored < self.start or floored >= self.end:
             return None
         return floor_to(floored, self.step)
+
+
+def entry_cutoff(now: datetime, horizon: datetime | None = None) -> datetime:
+    """The oldest time a deciding span says what a key counts. Anchored on now, never on a read's
+    range, so every read agrees; never before what retention still holds."""
+    cutoff = to_utc(now) - ENTRY_LOOKBACK
+    return max(cutoff, to_utc(horizon)) if horizon is not None else cutoff
+
+
+def keys_with_entries(
+    keys: Sequence[OperationKey], entry_operations: Iterable[tuple[str, str]],
+) -> set[OperationKey]:
+    """The keys that count only their entry spans, from the (service, operation) pairs that have a
+    deciding span: ``operation_name=None`` when any operation of its service does."""
+    pairs = set(entry_operations)
+    services = {service for service, _ in pairs}
+    return {
+        key for key in keys
+        if (key.service_name in services if key.operation_name is None else (key.service_name, key.operation_name) in pairs)
+    }
+
+
+@dataclass(frozen=True)
+class EntryRule:
+    """What a store decided for a read's keys: those with a deciding span since ``entry_cutoff``, which
+    count only their entry spans (``SliSet.SERVED``), and how many days back it looked for one. Every
+    bucket of the read says so (``SliBucket.sli_set``, ``entry_lookback_days``), so a reader knows which
+    set it counted without asking again. ``ALL_SPANS`` is a read with all_spans: no SLI, nothing decided."""
+
+    keys: frozenset[OperationKey]
+    lookback_days: int | None
+
+    @classmethod
+    def decided(
+        cls, keys: Sequence[OperationKey], entry_operations: Iterable[tuple[str, str]], now: datetime, cutoff: datetime,
+    ) -> EntryRule:
+        """The rule for ``keys``, from the pairs with a deciding span since ``cutoff`` (``entry_cutoff(now, …)``)."""
+        return cls(frozenset(keys_with_entries(keys, entry_operations)), round((to_utc(now) - to_utc(cutoff)) / DAY))
+
+    def sli_set(self, key: OperationKey) -> SliSet:
+        return SliSet.SERVED if key in self.keys else SliSet.ALL
+
+
+ALL_SPANS = EntryRule(frozenset(), None)
 
 
 def plan_inside(start: datetime, end: datetime, *, minutes_from: datetime | None = None) -> list[SeriesPlan]:
@@ -140,11 +203,38 @@ def plan_series(
 
 @dataclass
 class SliCell:
-    """What a store collected for one (service, operation, bucket)."""
+    """What a store collected for one (service, operation, bucket): entry spans (deciding ones and
+    INTERNAL roots), and those whose kind it can't tell, apart from the others. Which of the two a key
+    counts depends on the key."""
 
     total: float = 0.0
     errors: float = 0.0
     latency: dict[int, float] = field(default_factory=dict)  # histogram bucket -> weight
+    other_total: float = 0.0
+    other_errors: float = 0.0
+    other_latency: dict[int, float] = field(default_factory=dict)
+
+    def add(self, weight: float, errors: float, latency_bucket: int | None, *, entry: bool) -> None:
+        """Add some spans to this cell: their weight, how much of it failed, and their histogram bucket."""
+        if entry:
+            self.total += weight
+            self.errors += errors
+        else:
+            self.other_total += weight
+            self.other_errors += errors
+        if latency_bucket is not None:
+            latency = self.latency if entry else self.other_latency
+            latency[latency_bucket] = latency.get(latency_bucket, 0.0) + weight
+
+
+def _counted(parts: Sequence[SliCell], only_entries: bool) -> tuple[float, float, dict[int, float], float]:
+    """The total, errors and histogram of some cells, as a key counts them, and the weight it left out."""
+    total = sum(p.total + (0.0 if only_entries else p.other_total) for p in parts)
+    errors = sum(p.errors + (0.0 if only_entries else p.other_errors) for p in parts)
+    latency = histogram.merge(
+        m for p in parts for m in ((p.latency,) if only_entries else (p.latency, p.other_latency))
+    )
+    return total, errors, latency, sum(p.other_total for p in parts) if only_entries else 0.0
 
 
 CellKey = tuple[str, str, datetime]  # (service, operation, bucket start)
@@ -158,10 +248,12 @@ def assemble_series(
     with_p50: bool = False,
     with_latency: bool = False,
     with_p99: bool = True,
+    rule: EntryRule = ALL_SPANS,
 ) -> dict[OperationKey, SliSeries]:
     """Dense series for every key from per-operation cells.
 
-    A key with ``operation_name=None`` sums every operation of its service.
+    A key with ``operation_name=None`` sums every operation of its service. A key in
+    ``rule.keys`` counts only its cells' entry parts.
     """
     by_service: dict[str, list[CellKey]] = {}
     for cell_key in cells:
@@ -175,13 +267,14 @@ def assemble_series(
                 per_bucket.setdefault(bucket, []).append(cells[(service, operation, bucket)])
         buckets = []
         for bucket_start in plan.bucket_starts():
-            parts = per_bucket.get(bucket_start, [])
-            total = sum(p.total for p in parts)
-            latency = histogram.merge(p.latency for p in parts)
+            total, errors, latency, uncounted = _counted(per_bucket.get(bucket_start, []), key in rule.keys)
             buckets.append(SliBucket(
                 start=bucket_start,
                 total=total,
-                errors=sum(p.errors for p in parts),
+                errors=errors,
+                uncounted=uncounted,
+                sli_set=rule.sli_set(key),
+                entry_lookback_days=rule.lookback_days,
                 latency_p99_ms=histogram.quantile(latency, 0.99) if with_p99 and total > 0 else None,
                 latency_p50_ms=(
                     histogram.quantile(latency, 0.5) if with_p50 and total > 0 else None
@@ -202,38 +295,33 @@ def join_inside(
     }
 
 
+def _times_of(
+    key: OperationKey, entries: Mapping[tuple[str, str], datetime], others: Mapping[tuple[str, str], datetime],
+    entry_keys: Collection[OperationKey],
+) -> Iterator[datetime]:
+    """The times a key counts, from each (service, operation)'s entry spans and, if it counts them, others."""
+    for times in (entries,) if key in entry_keys else (entries, others):
+        for (service, operation), when in times.items():
+            if service == key.service_name and (key.operation_name is None or operation == key.operation_name):
+                yield when
+
+
 def last_by_key(
     keys: Sequence[OperationKey], lasts: Mapping[tuple[str, str], datetime],
+    others: Mapping[tuple[str, str], datetime] | None = None, entry_keys: Collection[OperationKey] = (),
 ) -> dict[OperationKey, datetime | None]:
     """``sli_last_bucket``'s answer from each (service, operation)'s last bucket:
     ``operation_name=None`` takes its service's latest, a key with no requests None."""
-    return {
-        key: max(
-            (
-                last for (service, operation), last in lasts.items()
-                if service == key.service_name and (key.operation_name is None or operation == key.operation_name)
-            ),
-            default=None,
-        )
-        for key in keys
-    }
+    return {key: max(_times_of(key, lasts, others or {}, entry_keys), default=None) for key in keys}
 
 
 def first_by_key(
     keys: Sequence[OperationKey], firsts: Mapping[tuple[str, str], datetime],
+    others: Mapping[tuple[str, str], datetime] | None = None, entry_keys: Collection[OperationKey] = (),
 ) -> dict[OperationKey, datetime | None]:
     """``sli_first_request``'s answer from each (service, operation)'s first bucket:
     ``operation_name=None`` takes its service's earliest, a key with no requests None."""
-    return {
-        key: min(
-            (
-                first for (service, operation), first in firsts.items()
-                if service == key.service_name and (key.operation_name is None or operation == key.operation_name)
-            ),
-            default=None,
-        )
-        for key in keys
-    }
+    return {key: min(_times_of(key, firsts, others or {}, entry_keys), default=None) for key in keys}
 
 
 def split_keys(keys: Sequence[OperationKey]) -> tuple[list[str], list[str], list[str]]:
@@ -292,20 +380,24 @@ def assemble_window(
     with_p50: bool = False,
     with_latency: bool = False,
     with_p99: bool = True,
+    rule: EntryRule = ALL_SPANS,
 ) -> dict[OperationKey, SliBucket]:
-    """One bucket per key from per-operation cells; ``operation_name=None`` sums the service."""
+    """One bucket per key from per-operation cells; ``operation_name=None`` sums the service, and a
+    key in ``rule.keys`` counts only its cells' entry parts."""
     result: dict[OperationKey, SliBucket] = {}
     for key in keys:
         parts = [
             cell for (service, operation), cell in cells.items()
             if service == key.service_name and (key.operation_name is None or operation == key.operation_name)
         ]
-        total = sum(p.total for p in parts)
-        latency = histogram.merge(p.latency for p in parts)
+        total, errors, latency, uncounted = _counted(parts, key in rule.keys)
         result[key] = SliBucket(
             start=plan.start,
             total=total,
-            errors=sum(p.errors for p in parts),
+            errors=errors,
+            uncounted=uncounted,
+            sli_set=rule.sli_set(key),
+            entry_lookback_days=rule.lookback_days,
             latency_p99_ms=histogram.quantile(latency, 0.99) if with_p99 and total > 0 else None,
             latency_p50_ms=histogram.quantile(latency, 0.5) if with_p50 and total > 0 else None,
             latency=latency if with_latency else None,

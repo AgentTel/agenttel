@@ -37,8 +37,14 @@ from agenttel_server.agents.error_budget.learning import (
 from agenttel_server.agents.error_budget.policy import get_deployment_policy
 from agenttel_server.agents.error_budget.prompts import BUDGET_ANALYSIS_PROMPT, ERROR_BUDGET_SYSTEM
 from agenttel_server.agents.error_budget.service_budgets import (
+    SetChange,
+    ask_stands,
+    counted_sets,
     held_freezes,
+    latest_lift_ask,
+    recorded_sets,
     service_burn_history,
+    set_change,
     summarize,
 )
 from agenttel_server.agents.llm_helpers import parse_and_validate
@@ -55,12 +61,20 @@ from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.approval import ApprovalStatus
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
 from agenttel_server.models.events import AgentEvent, EventType
+from agenttel_server.models.slo import SloBudget, SloDefinition
+from agenttel_server.models.telemetry_store import OperationKey, SliSet
 from agenttel_server.platform.actions import has_action_handler
-from agenttel_server.platform.approval import FREEZE_CLOSED_BUDGET_RECOVERED, close_freeze_requests
+from agenttel_server.platform.approval import (
+    FREEZE_CLOSED_BUDGET_RECOVERED,
+    LIFT_CLOSED_BUDGET_LOW,
+    LIFT_CLOSED_FREEZE_ENDED,
+    close_freeze_requests,
+    close_lift_requests,
+)
 from agenttel_server.platform.context import get_tenant_id, in_dry_run
 from agenttel_server.platform.slo.measure import measure_slos
+from agenttel_server.platform.slo.reads import CURRENT, sli_window
 from agenttel_server.platform.slo.windows import burn_or_none, burn_words
-from agenttel_server.platform.telemetry.server_values import prefer_server
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
     TelemetryStoreUnavailableError,
@@ -75,6 +89,77 @@ NEEDS_OPERATION_REASON = "This SLO covers a whole service, so it sets no budget.
 
 # A saved budget older than this is measured again before it drives a zone or freeze.
 BUDGET_MAX_AGE = timedelta(minutes=5)
+
+# A lift that rests on a change in what the service's SLOs count goes to a person: its title, and why,
+# when they now count only what it serves, or every span again. {left} as the lift's own description
+# has it. The SLOs that changed are named by what they're on, unless every SLO of the service now counts
+# only what it serves. Once a sentence names an operation, it ends with the service's name, not "it".
+LIFT_ASK_TITLE = "Lift the deployment freeze on {service}?"
+LIFT_ASK_SERVED = (
+    "Its budget reads {left}% left, but since the freeze its SLOs count only the requests {service} serves, "
+    "so the {left}% may leave out the failures that froze it."
+)
+LIFT_ASK_SERVED_SOME = (
+    "Its budget reads {left}% left, but since the freeze its SLOs for {subjects} count only the requests it "
+    "serves, so the {left}% may leave out the failures that froze {service}."
+)
+# {lookback}: "90 days", "1 day". An SLO on the whole service: the service hasn't served.
+LIFT_ASK_EVERY_SPAN_SERVICE = (
+    "Its budget reads {left}% left, but {service} hasn't served a request in {lookback}, so its SLOs "
+    "count every span again, and its successful calls may hide the failures that froze it."
+)
+LIFT_ASK_EVERY_SPAN = (
+    "Its budget reads {left}% left, but {operation} hasn't served a request in {lookback}, so its SLOs "
+    "count every span again, and its successful calls may hide the failures that froze {service}."
+)
+# {operations}: up to three names, then "and 2 more" (_up_to_three).
+LIFT_ASK_EVERY_SPAN_SEVERAL = (
+    "Its budget reads {left}% left, but {operations} haven't served a request in {lookback}, so their SLOs "
+    "count every span again, and their successful calls may hide the failures that froze {service}."
+)
+# An SLO that set the zone when it froze reads no data now: its operation stopped serving.
+LIFT_ASK_STOPPED = (
+    "Its budget reads {left}% left, but {operation} served no requests in its SLO's window, so the failures "
+    "that froze {service} aren't counted any more."
+)
+# {operations}: up to three names, then "and 2 more" (_up_to_three).
+LIFT_ASK_STOPPED_SEVERAL = (
+    "Its budget reads {left}% left, but {operations} served no requests in their SLOs' windows, so the "
+    "failures that froze {service} aren't counted any more."
+)
+# An SLO on the whole service.
+LIFT_ASK_STOPPED_SERVICE = (
+    "Its budget reads {left}% left, but {service} served no requests in its SLO's window, so the failures "
+    "that froze it aren't counted any more."
+)
+WHOLE_SERVICE = "the whole service"
+# An ask approved: the lift's own row says who approved it, the name the decision's "Approved by" row has.
+LIFT_ASK_APPROVED = "Lifted the deployment freeze on {service}: approved by {approver}."
+# Approved, and nothing lifted: the freeze it asked about ended or was replaced while it waited, or the
+# budget, read again then, is back under the line the agent lifts over ({line}: "15%", the agent's lift
+# threshold, or the service's own red line where that's higher).
+LIFT_ASK_FREEZE_ENDED = "Nothing lifted: the freeze on {service} had already ended."
+LIFT_ASK_BUDGET_LOW = "Nothing lifted: {service}'s budget fell back to {line} or less."
+
+
+def _and(items: list[str]) -> str:
+    """"a", "a and b", "a, b and c"."""
+    return items[0] if len(items) == 1 else f"{', '.join(items[:-1])} and {items[-1]}"
+
+
+def _up_to_three(items: list[str]) -> str:
+    """``_and`` of up to three; four or more name three and count the rest: "a, b, c and 2 more"."""
+    return _and(items) if len(items) <= 3 else f"{', '.join(items[:3])} and {len(items) - 3} more"
+
+
+def _days(n: int) -> str:
+    """"1 day", "90 days"."""
+    return f"{n} day" if n == 1 else f"{n} days"
+
+
+def _percent(fraction: float) -> str:
+    """A threshold as the agent's page shows it: 0.15 as "15%", 0.125 as "12.5%"."""
+    return f"{fraction * 100:g}%"
 
 
 def _json_safe(forecast: dict[str, object]) -> dict[str, object]:
@@ -115,6 +200,30 @@ def _budgets_decide(heuristic: Mapping[str, object], answer: ErrorBudgetReasonRe
     return {**answer.model_dump(), "service_assessments": assessments, "overall_summary": answer.overall_summary or heuristic["overall_summary"]}
 
 
+async def _operations_counted(keys: list[OperationKey]) -> list[dict[str, object]]:
+    """Each operation's requests and bad requests over the last hour, by the SLI's rule (``bad`` is
+    what attribution weighs), with its error rate and throughput from them. Nothing when the store
+    can't answer: no attribution this run, rather than one from figures the budgets don't count."""
+    if not keys:
+        return []
+    now = datetime.now(timezone.utc)
+    try:
+        counted = await sli_window(get_tenant_id(), keys, now - CURRENT, now)
+    except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
+        logger.warning("Telemetry store can't answer: no burn attribution this run")
+        return []
+    return [
+        {
+            "service": key.service_name,
+            "operation": key.operation_name,
+            "error_rate": bucket.errors / bucket.total if bucket.total > 0 else 0.0,
+            "throughput_rpm": bucket.total / 60,
+            "bad": bucket.errors,
+        }
+        for key, bucket in counted.items()
+    ]
+
+
 class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
     """Enforces error budgets across teams, manages deployment policies when
     budget is low, and provides data for reliability-vs-velocity tradeoffs."""
@@ -127,7 +236,9 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
     record_only_repeats = {
         "enforce_deployment_freeze": ("service",),
         "lift_deployment_freeze": ("service",),
+        "lift_deploy_freeze": ("service",),  # a lift that goes to a person, on a change in what SLOs count
         "close_freeze_request": ("service", "approval_id"),
+        "close_lift_request": ("service", "approval_id"),
     }
 
     def __init__(self, runtime=None) -> None:
@@ -197,25 +308,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         budget_entries: list[dict[str, object]] = []
         by_service: dict[str, list[dict[str, object]]] = {}
 
-        # Budgets the SLO agent saved on its last run. Any it hasn't measured,
-        # or measured too long ago (it may be stopped for this tenant), are
-        # measured here from the telemetry store the same way (platform/slo).
-        all_budgets = await storage.get_all_slo_budgets()
-        fresh_after = datetime.now(timezone.utc) - BUDGET_MAX_AGE
-        unmeasured = [
-            slo for slo in all_slos
-            if (b := all_budgets.get(slo.id)) is None
-            or b.computed_at.replace(tzinfo=b.computed_at.tzinfo or timezone.utc) < fresh_after
-        ]
-        if unmeasured:
-            try:
-                statuses = await measure_slos(get_tenant_id(), unmeasured)
-            except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
-                logger.warning("Telemetry store can't answer: %d SLO budgets not measured", len(unmeasured))
-                statuses = {}
-            for slo_id, status in statuses.items():
-                await storage.save_slo_budget(status.budget)
-                all_budgets[slo_id] = status.budget
+        all_budgets = await self._current_budgets(all_slos)
 
         no_data: list[str] = []
         warming_up: list[str] = []
@@ -267,6 +360,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 "forecast_hours": sb.forecast_hours,
                 "forecast_window_days": sb.forecast_window_days,
                 "forecast_firing": sb.forecast_firing,
+                "forecast_served_none": sb.forecast_served_none,
                 "zone": self._classify_zone(sb.min_budget_remaining, service=svc_name),
                 "slos": by_service.get(svc_name, []),
             })
@@ -285,22 +379,14 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         frozen = await self._frozen_services()
         active_freezes = [str(s["service"]) for s in service_summaries if str(s["service"]) in frozen]
 
-        # Collect per-service operation metrics for attribution (batch fetch)
-        operation_metrics: list[dict[str, object]] = []
-        op_pairs = list({
-            (str(be.get("service", "")), str(be.get("operation", "")))
+        # What attribution ranks: each operation's bad requests as its SLI counts them, over the hour its
+        # SLOs' burn rates are of. The error rate of every span under a name would rank an operation whose
+        # failures are calls out, which spend nothing of its budget, over one really failing.
+        operation_metrics = await _operations_counted(sorted({
+            OperationKey(str(be.get("service", "")), str(be.get("operation")))
             for be in budget_entries
             if be.get("operation")
-        })
-        if op_pairs:
-            batch_op_metrics = await storage.get_metrics_batch(op_pairs)
-            for (svc_name, op_name), metrics in batch_op_metrics.items():
-                operation_metrics.append({
-                    "service": svc_name,
-                    "operation": op_name,
-                    "error_rate": prefer_server(metrics, "error_rate"),
-                    "throughput_rpm": float(metrics.get("throughput_rpm", 1.0) or 1.0),
-                })
+        }, key=lambda key: (key.service_name, key.operation_name or "")))
 
         # Collect deploy events and incidents from memory for correlation
         deploy_events = self.memory.get("deploy_events", [])
@@ -314,6 +400,9 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             "budgets": budget_entries,
             "no_data_slos": no_data,
             "warming_up_slos": warming_up,
+            # Which set each SLO's SLI counts, by service: a freeze or request records it, and a lift or
+            # a request closing on a change from it goes to a person.
+            "sli_sets": counted_sets(all_slos, all_budgets),
             "service_summaries": service_summaries,
             "burn_history": burn_history,
             "active_freezes": active_freezes,
@@ -323,12 +412,32 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             "event_incidents": event_incidents,
         }
 
-    def _classify_zone(self, budget_remaining: float, service: object = None) -> str:
-        """Map budget_remaining to a deployment zone.
+    @staticmethod
+    async def _current_budgets(slos: list[SloDefinition]) -> dict[str, SloBudget]:
+        """The budgets the SLO agent saved on its last run. Any it hasn't measured, or measured too long
+        ago (it may be stopped for this tenant), are measured here from the telemetry store the same way
+        (platform/slo), and saved. Where the store can't answer, what was saved stands."""
+        budgets = await storage.get_all_slo_budgets()
+        fresh_after = datetime.now(timezone.utc) - BUDGET_MAX_AGE
+        unmeasured = [
+            slo for slo in slos
+            if (b := budgets.get(slo.id)) is None
+            or b.computed_at.replace(tzinfo=b.computed_at.tzinfo or timezone.utc) < fresh_after
+        ]
+        if unmeasured:
+            try:
+                statuses = await measure_slos(get_tenant_id(), unmeasured)
+            except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
+                logger.warning("Telemetry store can't answer: %d SLO budgets not measured", len(unmeasured))
+                statuses = {}
+            for slo_id, status in statuses.items():
+                await storage.save_slo_budget(status.budget)
+                budgets[slo_id] = status.budget
+        return budgets
 
-        Checks per-service threshold overrides from agent memory before
-        falling back to global ``_param()`` values.
-        """
+    def _zone_thresholds(self, service: object = None) -> tuple[float, float, float]:
+        """The green, yellow and orange lines, from a service's overrides in agent memory, else the
+        agent's params. At or under the orange line a budget is red."""
         overrides = None
         if service:
             raw = self.memory.get(f"zone_thresholds_{service}")
@@ -343,7 +452,15 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             green = self._param("zone_green_threshold", 0.50)
             yellow = self._param("zone_yellow_threshold", 0.25)
             orange = self._param("zone_orange_threshold", 0.10)
+        return green, yellow, orange
 
+    def _classify_zone(self, budget_remaining: float, service: object = None) -> str:
+        """Map budget_remaining to a deployment zone.
+
+        Checks per-service threshold overrides from agent memory before
+        falling back to global ``_param()`` values.
+        """
+        green, yellow, orange = self._zone_thresholds(service)
         if budget_remaining > green:
             return "green"
         if budget_remaining > yellow:
@@ -503,6 +620,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             analysis = heuristic_result
 
         analysis["active_freezes"] = active_freezes
+        analysis["sli_sets"] = observations.get("sli_sets", {})
         # Zones from the budgets themselves, never from the LLM: decide() publishes changes.
         analysis["service_zones"] = {
             str(s["service"]): {
@@ -652,10 +770,15 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             deploy_correlations = []
 
         service_zones = analysis.get("service_zones", {})
+        counted = analysis.get("sli_sets", {})
+        if not isinstance(counted, dict):
+            counted = {}
         closing: list[AgentAction] = []
         if isinstance(service_zones, dict):
             await self._publish_zone_changes(service_zones)
-            closing = await self._freeze_requests_to_close(service_zones)
+            closing = await self._freeze_requests_to_close(service_zones, counted)
+        # An ask whose freeze ended closes whatever the budgets say.
+        closing += await self._lift_requests_to_close(service_zones if isinstance(service_zones, dict) else {})
 
         if not assessments:
             return [*closing, *await self._deploy_warnings(deploy_correlations, assessments, service_zones)]
@@ -717,6 +840,8 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                             "forecast": svc_forecast,
                             "trend": trend_direction,
                             "policy": policy,
+                            # What each SLO's SLI counted: a lift or close on a change goes to a person
+                            "sli_sets": recorded_sets(counted.get(svc, {})),
                         },
                         tenant_id=get_tenant_id(),
                     ))
@@ -729,27 +854,21 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                     await self.end_would_have("enforce_deployment_freeze", {"service": svc})
 
             # --- Lift deployment freeze (budget recovered above orange) ---
+            # By itself while its SLOs count what they counted when it froze; otherwise a person decides.
             if assessment.get("can_lift_freeze") and svc in active_freezes and svc not in held:
-                actions.append(AgentAction(
-                    id=str(ULID()),
-                    agent_id=self.id,
-                    action_type="lift_deployment_freeze",
-                    description=(
-                        f"Lift deployment freeze on {svc}: budget recovered to "
-                        f"{min_remaining * 100:.1f}% remaining"
-                    ),
-                    params={
-                        "service": svc,
-                        "zone": zone,
-                        "budget_remaining": min_remaining,
-                        "burn_rate": max_burn,
-                        "reasoning": reasoning,
-                        "policy": policy,
-                    },
-                    tenant_id=get_tenant_id(),
-                ))
+                lift = await self._lift(svc, counted.get(svc, {}), {
+                    "service": svc,
+                    "zone": zone,
+                    "budget_remaining": min_remaining,
+                    "burn_rate": max_burn,
+                    "reasoning": reasoning,
+                    "policy": policy,
+                })
+                if lift is not None:
+                    actions.append(lift)
             else:
                 await self.end_would_have("lift_deployment_freeze", {"service": svc})
+                await self.end_would_have("lift_deploy_freeze", {"service": svc})
 
             # --- Budget warning (yellow or orange zone) ---
             if zone in ("yellow", "orange"):
@@ -944,10 +1063,134 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         info = zones.get(service)
         return isinstance(info, dict) and info.get("zone") == "red"
 
-    async def _freeze_requests_to_close(self, zones: Mapping[str, object]) -> list[AgentAction]:
+    async def _lift(
+        self, svc: str, counted: Mapping[str, Mapping[str, object]], params: dict[str, object],
+    ) -> AgentAction | None:
+        """The lift of ``svc``'s freeze on a recovered budget. By itself, as ever, while each of its SLOs
+        counts the set it counted when the freeze was measured (DeployFreeze.sli_sets; none recorded:
+        every span, from before the entry-span rule). Otherwise the recovery may be only that change: one span
+        of a deciding kind takes a red worker's SLO off its failures for the whole lookback, and the
+        last one leaving it lets good calls out water them down. An SLO that set the zone and stopped
+        serving reads no data, so the rest can read recovered while its calls out go on failing. So it
+        asks a person, as a lift asked for through a tool does, once a freeze: a person's answer stands
+        for that freeze. None when it has asked already, or can't yet say why."""
+        freeze = await storage.get_active_deploy_freeze(svc)
+        change = set_change(freeze.sli_sets if freeze is not None else None, counted)
+        left = float(params["budget_remaining"]) * 100  # type: ignore[arg-type]
+        if freeze is None or change is None:
+            return AgentAction(
+                id=str(ULID()),
+                agent_id=self.id,
+                action_type="lift_deployment_freeze",
+                description=f"Lift deployment freeze on {svc}: budget recovered to {left:.1f}% remaining",
+                params=params,
+                tenant_id=get_tenant_id(),
+            )
+        why = self._lift_ask_words(svc, left, change, counted)
+        if why is None or await self._lift_already_asked(freeze.id):
+            return None
+        return AgentAction(
+            id=str(ULID()),
+            agent_id=self.id,
+            action_type="lift_deploy_freeze",  # always asks (platform/policy.py)
+            description=LIFT_ASK_TITLE.format(service=svc),
+            params={
+                **params, "reasoning": why, "freeze_id": freeze.id,
+                "sli_sets": recorded_sets(counted), "recorded_sli_sets": freeze.sli_sets,
+            },
+            tenant_id=get_tenant_id(),
+        )
+
+    @staticmethod
+    def _lift_ask_words(
+        svc: str, left: float, change: SetChange, counted: Mapping[str, Mapping[str, object]],
+    ) -> str | None:
+        """Why a lift goes to a person: an SLO that set the zone stopped serving, SLOs now count only what it
+        serves, or every span again over the lookback the store used, named by what they're on. None until
+        a budget says that lookback (one saved before the rule)."""
+        figure = f"{left:.1f}"
+        if change.stopped:
+            # What failed isn't counted at all: that says more than any change of set beside it.
+            if None in change.stopped:
+                return LIFT_ASK_STOPPED_SERVICE.format(left=figure, service=svc)
+            stopped = [str(op) for op in change.stopped]
+            if len(stopped) == 1:
+                return LIFT_ASK_STOPPED.format(left=figure, operation=stopped[0], service=svc)
+            return LIFT_ASK_STOPPED_SEVERAL.format(left=figure, operations=_up_to_three(stopped), service=svc)
+        if change.to_served:
+            if all(entry["set"] == SliSet.SERVED.value for entry in counted.values() if entry.get("set_matters", True)):
+                return LIFT_ASK_SERVED.format(left=figure, service=svc)
+            subjects = _and([operation or WHOLE_SERVICE for operation in change.to_served])
+            return LIFT_ASK_SERVED_SOME.format(left=figure, subjects=subjects, service=svc)
+        if change.lookback_days is None:
+            logger.info("Not lifting %s's freeze yet: what its SLOs count changed, and no budget says over how long", svc)
+            return None
+        lookback = _days(change.lookback_days)
+        # The whole service not serving means none of its operations does.
+        if None in change.to_all:
+            return LIFT_ASK_EVERY_SPAN_SERVICE.format(left=figure, service=svc, lookback=lookback)
+        operations = [str(op) for op in change.to_all]
+        if len(operations) == 1:
+            return LIFT_ASK_EVERY_SPAN.format(left=figure, operation=operations[0], lookback=lookback, service=svc)
+        return LIFT_ASK_EVERY_SPAN_SEVERAL.format(
+            left=figure, operations=_up_to_three(operations), lookback=lookback, service=svc,
+        )
+
+    async def _lift_already_asked(self, freeze_id: str) -> bool:
+        """A person was asked to lift this freeze: waiting, rejected, or approved and run, their answer
+        stands for it, as a rejected freeze request stands for a while (``_freeze_already_requested``).
+        Only this agent's own requests name a freeze: one a person made through a tool, under the same
+        agent and type, is theirs, and doesn't stand for it. One closed (``_lift_requests_to_close``)
+        doesn't, nor one approved that lifted nothing (``_execute_asked_lift``): recovered again, it's
+        asked anew (``ask_stands``)."""
+        return ask_stands(await latest_lift_ask(freeze_id))
+
+    async def _lift_requests_to_close(self, zones: Mapping[str, object]) -> list[AgentAction]:
+        """This agent's requests to lift a freeze (``_lift``), still waiting, that no longer hold. The
+        freeze it asked about ended, lifted by the agent itself, by a person, or replaced by another:
+        there's nothing left to approve. Or its service's budget is red again: the figure it asked on no
+        longer holds, and approving one would lift a freeze on a spent budget. Between the red line and
+        the lift line they wait, as a freeze request does, so a budget hovering around the lift line
+        isn't asked about again and again. Recovered again, it's asked anew. One a person asked for
+        through a tool names no freeze and rests on their reason: it stays."""
+        waiting = [
+            request for request in await storage.list_approvals(status=ApprovalStatus.PENDING.value)
+            if request.action_type == "lift_deploy_freeze" and request.agent_id == self.id and request.params.get("freeze_id")
+        ]
+        if not waiting:
+            return []
+        frozen = {freeze.service_name: freeze.id for freeze in await storage.list_active_deploy_freezes()}
+        actions: list[AgentAction] = []
+        for request in waiting:
+            service = str(request.params.get("service", ""))
+            info = zones.get(service)
+            if frozen.get(service) != request.params["freeze_id"]:
+                reason = LIFT_CLOSED_FREEZE_ENDED
+            elif isinstance(info, dict) and info.get("zone") == "red":
+                reason = LIFT_CLOSED_BUDGET_LOW.format(line=_percent(self._zone_thresholds(service)[2]))
+            else:
+                continue
+            actions.append(AgentAction(
+                id=str(ULID()),
+                agent_id=self.id,
+                action_type="close_lift_request",
+                description=f"Close the request to lift the freeze on {service}: {reason}",
+                params={
+                    "service": service, "approval_id": request.id, "closed_reason": reason,
+                    **({"budget_remaining": info.get("budget_remaining")} if isinstance(info, dict) else {}),
+                },
+                tenant_id=get_tenant_id(),
+            ))
+        return actions
+
+    async def _freeze_requests_to_close(
+        self, zones: Mapping[str, object], counted: Mapping[str, object] | None = None,
+    ) -> list[AgentAction]:
         """Requests for a freeze, still waiting, on a budget that has recovered: past the margin
         lifting a freeze uses too, so one hovering around the red line isn't asked about again and
-        again. One a person asked for with a reason of its own isn't resting on a budget, and stays."""
+        again. One a person asked for with a reason of its own isn't resting on a budget, and stays.
+        So does one on a service whose SLOs now count another set than when it asked: the
+        recovery may be only that, so it stays for the person (``set_change``)."""
         lift_threshold = self._freeze_lift_threshold()
         recovered = {
             str(service): info for service, info in zones.items()
@@ -958,9 +1201,11 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         actions: list[AgentAction] = []
         for request in await storage.list_approvals(status=ApprovalStatus.PENDING.value):
             service = str(request.params.get("service", ""))
+            recorded = request.params.get("sli_sets")
             if (
                 request.action_type in ("enforce_deployment_freeze", "enforce_deploy_freeze")
                 and service in recovered and request.params.get("budget_remaining") is not None
+                and set_change(recorded if isinstance(recorded, dict) else None, (counted or {}).get(service, {})) is None  # type: ignore[arg-type]
             ):
                 actions.append(AgentAction(
                     id=str(ULID()),
@@ -1164,6 +1409,16 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         action.result = f"Closed {len(closed)} freeze request(s)"
         return action
 
+    async def _execute_close_lift_request(self, action: AgentAction) -> AgentAction:
+        """The rows are ``close_lift_requests``': one per request closed, none if nothing was."""
+        closed = await close_lift_requests([str(action.params.get("approval_id", ""))], str(action.params.get("closed_reason", "")))
+        action.status = "executed"
+        action.executed_at = datetime.now(timezone.utc)
+        action.result = (
+            "Closed 1 request to lift the freeze" if len(closed) == 1 else f"Closed {len(closed)} requests to lift freezes"
+        )
+        return action
+
     async def execute(self, action: AgentAction) -> AgentAction:
         """Carry out an action that policy or a person approved."""
         try:
@@ -1172,8 +1427,12 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 return await self._refuse_freeze_after_removal(action) or await self._execute_freeze(action)
             elif action.action_type == "lift_deployment_freeze":
                 return await self._execute_lift_freeze(action)
+            elif action.action_type == "lift_deploy_freeze" and "freeze_id" in action.params:
+                return await self._execute_asked_lift(action)
             elif action.action_type == "close_freeze_request":
                 return await self._execute_close_freeze_request(action)
+            elif action.action_type == "close_lift_request":
+                return await self._execute_close_lift_request(action)
             elif action.action_type == "budget_warning":
                 return await self._execute_budget_warning(action)
             elif action.action_type == "recommend_budget_reallocation":
@@ -1218,6 +1477,46 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
     async def _execute_lift_freeze(self, action: AgentAction) -> AgentAction:
         """Lift a deployment freeze on a service."""
         return await execute_lift_freeze(self.id, action)
+
+    async def _execute_asked_lift(self, action: AgentAction) -> AgentAction:
+        """A lift this agent asked a person about (``_lift``), approved: the freeze it asked about, if
+        that's still the one on the service and its budget, read again now, is still over the line the
+        agent itself lifts over: its lift threshold, or the service's own red line where that's higher.
+        One lifted meanwhile, or replaced by a new freeze, isn't what was approved; and the figure the
+        person approved on may not hold any more, as when the budget went red again in the cycle before
+        the agent closed the ask. Either way nothing is lifted, and the result says why; the request, run
+        and failed, doesn't stand for the freeze (``ask_stands``). A service with no budget that can set a
+        zone now has nothing to say against the person's approval."""
+        svc = str(action.params.get("service", ""))
+        freeze = await storage.get_active_deploy_freeze(svc)
+        if freeze is None or freeze.id != action.params.get("freeze_id"):
+            return await self._lift_refused(action, LIFT_ASK_FREEZE_ENDED.format(service=svc))
+        line = max(self._freeze_lift_threshold(), self._zone_thresholds(svc)[2])
+        slos = await storage.list_slos(service_name=svc)
+        now = summarize(slos, await self._current_budgets(slos)).get(svc)
+        if now is not None and now.min_budget_remaining <= line:
+            return await self._lift_refused(action, LIFT_ASK_BUDGET_LOW.format(service=svc, line=_percent(line)))
+        if now is not None:  # the lift's notification gives the budget it lifted on
+            action.params = {**action.params, "budget_remaining": now.min_budget_remaining}
+        if action.approved_by:
+            action.description = LIFT_ASK_APPROVED.format(service=svc, approver=action.approved_by)
+        return await execute_lift_freeze(self.id, action)
+
+    async def _lift_refused(self, action: AgentAction, sentence: str) -> AgentAction:
+        """An approved lift that lifts nothing: the result and its row say why."""
+        action.status = "failed"
+        action.executed_at = datetime.now(timezone.utc)
+        action.result = sentence
+        await audit_logger.log_action(
+            agent_id=self.id,
+            action_type=action.action_type,
+            description=action.description,
+            input_data=action.params,
+            output_data={"result": sentence},
+            status="failed",
+            outcome_detail=sentence,
+        )
+        return action
 
     async def _execute_budget_warning(self, action: AgentAction) -> AgentAction:
         """Issue a budget warning notification."""
@@ -1469,6 +1768,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                         "low_traffic": b.low_traffic,
                         "warming_up": b.warming_up,
                         "zone": self._classify_zone(b.budget_remaining) if b.drives_zones else None,
+                        "served_none_last_hour": b.served_none_last_hour,
                     })
 
             is_frozen = await storage.get_active_deploy_freeze(service) is not None
@@ -1551,7 +1851,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         fc = forecast_exhaustion(
             sb.forecast_remaining, sb.forecast_burn_rate, sb.forecast_window_days,
             sustained=sb.forecast_firing, slo_name=sb.forecast_slo_name if sb.forecast_firing else None,
-            runs_out=lambda _: sb.forecast_hours,
+            runs_out=lambda _: sb.forecast_hours, served_none=sb.forecast_served_none,
         )
         forecast_summary = str(fc.get("summary", ""))
 

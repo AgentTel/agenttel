@@ -9,6 +9,7 @@ Every ``Table`` definition below must match the corresponding
 """
 
 from sqlalchemy import (
+    Boolean,
     Column,
     DateTime,
     Float,
@@ -112,6 +113,9 @@ slo_budgets = Table(
     Column("bad", Float, nullable=True),
     Column("total", Float, nullable=True),
     Column("allowed_bad", Float, nullable=True),
+    Column("sli_set", Text, nullable=True),
+    Column("entry_lookback_days", Integer, nullable=True),
+    Column("served_none_last_hour", Boolean, nullable=False, server_default=text("FALSE")),
 )
 
 # ------------------------------------------------------------------

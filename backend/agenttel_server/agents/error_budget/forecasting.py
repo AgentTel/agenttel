@@ -18,6 +18,7 @@ def forecast_exhaustion(
     sustained: bool = True,
     slo_name: str | None = None,
     runs_out: Callable[[float], float | None] | None = None,
+    served_none: bool = False,
 ) -> dict[str, object]:
     """When an error budget will be exhausted, at a ``burn_rate`` that stays constant.
 
@@ -39,6 +40,8 @@ def forecast_exhaustion(
         sustained: Whether a burn row is firing at this rate (above).
         slo_name: The SLO this is about, named in the summary.
         runs_out: Hours left at a burn, None if it doesn't get there.
+        served_none: With no burn rate, the SLO served nothing in the last hour while spans its
+            rule leaves out went on (SloBudget.served_none_last_hour), so it says "served".
 
     Returns:
         A dict with ``days_until_exhaustion``, ``hours_until_exhaustion``,
@@ -68,7 +71,7 @@ def forecast_exhaustion(
             "hours_until_exhaustion": float("inf"),
             "exhaustion_date": None,
             "is_critical": False,
-            "summary": f"{named}No requests in the last hour, so there is no rate to project",
+            "summary": f"{named}No requests{' served' if served_none else ''} in the last hour, so there is no rate to project",
         }
 
     hours_left = (runs_out or (lambda burn: even_window(budget_remaining, window_days).hours_left(burn, 1.0)))(burn_rate)
@@ -108,6 +111,7 @@ def service_forecast(summary: Mapping[str, object]) -> dict[str, object]:
         sustained=bool(summary.get("forecast_firing")),
         slo_name=str(summary["forecast_slo_name"]) if summary.get("forecast_firing") else None,
         runs_out=lambda _: summary.get("forecast_hours"),  # type: ignore[arg-type,return-value]
+        served_none=bool(summary.get("forecast_served_none")),
     )
 
 
@@ -218,6 +222,7 @@ def forecast_exhaustion_with_confidence(
     slo_name: str | None = None,
     runs_out: Callable[[float], float | None] | None = None,
     supposing: Callable[[float], float | None] | None = None,
+    served_none: bool = False,
 ) -> dict[str, object]:
     """Forecast budget exhaustion with confidence bands based on burn rate variance.
 
@@ -236,7 +241,10 @@ def forecast_exhaustion_with_confidence(
         Dict with hours_to_exhaustion, best_case_hours, worst_case_hours,
         confidence level, and detailed forecast.
     """
-    base = forecast_exhaustion(budget_remaining, burn_rate, window_days, sustained=sustained, slo_name=slo_name, runs_out=runs_out)
+    base = forecast_exhaustion(
+        budget_remaining, burn_rate, window_days, sustained=sustained, slo_name=slo_name, runs_out=runs_out,
+        served_none=served_none,
+    )
     base_hours = base["hours_until_exhaustion"]
 
     if burn_rate_history is None:

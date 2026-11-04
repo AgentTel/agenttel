@@ -38,7 +38,6 @@ import base64
 import logging
 import os
 import socket
-import statistics
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -52,6 +51,7 @@ from agenttel_server.models.telemetry_store import MetricPoint, OperationKey, Sl
 from agenttel_server.platform import prometheus
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
 from agenttel_server.platform.redis_client import redis_client
+from agenttel_server.platform.telemetry.baselines import baseline_window, hourly_baselines
 from agenttel_server.platform.telemetry.error_counters import error_counter_store
 from agenttel_server.platform.telemetry.sketches import (
     DDSKETCH_ALPHA,
@@ -70,13 +70,10 @@ REDIS_KEY_TTL_SEC = 900
 AGGREGATE_WINDOW_BUCKETS = 5
 LOCAL_UNFLUSHED_DROP_MIN = 15
 
-# Baselines: the median of hourly values over the trailing week, from the
-# telemetry store's hourly SLI buckets (hours with traffic only), refreshed
-# hourly, and only once a day's worth of such hours exists. A median ignores
-# a short incident where a mean would be dragged up by it.
+# Baselines (baselines.py): the median of hourly values over the trailing week, from the
+# telemetry store's hourly SLI buckets (hours with traffic only), refreshed hourly, and
+# only once a day's worth of such hours exists.
 BASELINE_INTERVAL_SEC = 3600
-BASELINE_WINDOW_DAYS = 7
-BASELINE_MIN_HOURS = 24
 
 _instance_id = f"{socket.gethostname()}-{os.getpid()}"
 
@@ -333,13 +330,14 @@ class SketchAggregator:
         by_tenant: dict[str, list[OperationKey]] = {}
         for tenant_id, svc, op in tuples:
             by_tenant.setdefault(tenant_id, []).append(OperationKey(svc, op))
-        end = datetime.now(timezone.utc)
-        start = end - timedelta(days=BASELINE_WINDOW_DAYS)
+        start, end = baseline_window(datetime.now(timezone.utc))
         for tenant_id, keys in by_tenant.items():
             try:
                 for i in range(0, len(keys), MAX_KEYS_PER_CALL):
                     chunk = sorted(keys)[i:i + MAX_KEYS_PER_CALL]
-                    series = await telemetry_store.sli_series(tenant_id, chunk, start, end, timedelta(hours=1))
+                    # All spans, as the current values these baselines are compared with are. A
+                    # proposal's normal is the SLI's, over the same hours (reads.baseline_normals).
+                    series = await telemetry_store.sli_series(tenant_id, chunk, start, end, timedelta(hours=1), all_spans=True)
                     for key, result in series.items():
                         await self._write_baselines(tenant_id, key, result.buckets, end)
             except Exception:
@@ -348,18 +346,12 @@ class SketchAggregator:
     async def _write_baselines(
         self, tenant_id: str, key: OperationKey, hours: list[SliBucket], now: datetime,
     ) -> None:
-        busy = [b for b in hours if b.total > 0]
-        values: dict[str, list[float]] = {}
-        if settings.slo_streaming_error_rate_enabled:
-            values["computed_baseline_error_rate"] = [b.errors / b.total for b in busy]
-        if settings.slo_streaming_p99_enabled:
-            values["computed_baseline_latency_p99_ms"] = [
-                b.latency_p99_ms for b in busy if b.latency_p99_ms is not None
-            ]
-        baselines = {
-            name: float(statistics.median(hourly))
-            for name, hourly in values.items() if len(hourly) >= BASELINE_MIN_HOURS
+        found = hourly_baselines(hours)
+        enabled = {
+            "error_rate": ("computed_baseline_error_rate", settings.slo_streaming_error_rate_enabled),
+            "latency_p99_ms": ("computed_baseline_latency_p99_ms", settings.slo_streaming_p99_enabled),
         }
+        baselines = {enabled[name][0]: value for name, value in found.items() if enabled[name][1]}
         if not baselines:
             return
         set_tenant_id(tenant_id)

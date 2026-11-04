@@ -100,7 +100,14 @@ ERROR_BUDGET_ACTIONS: dict[str, dict] = {
     "enforce_deployment_freeze": {"service": "checkout", "zone": "red", "budget_remaining": 0.03, "burn_rate": 5.0},
     "enforce_deploy_freeze": {"service": "checkout", "reason": "Budget critical"},
     "lift_deployment_freeze": {"service": "checkout", "zone": "green", "budget_remaining": 0.6, "burn_rate": 0.3},
+    # The lift it asks a person about when what an SLO counts changed since the freeze
+    "lift_deploy_freeze": {
+        "service": "checkout", "zone": "green", "budget_remaining": 0.6, "burn_rate": 0.3, "freeze_id": "f-1",
+        "sli_sets": {"slo-1": "served"}, "recorded_sli_sets": None,
+    },
     "close_freeze_request": {"service": "checkout", "approval_id": "a-1", "closed_reason": "budget recovered", "budget_remaining": 0.6},
+    # Its own request to lift a freeze, still waiting when the budget is red again
+    "close_lift_request": {"service": "checkout", "approval_id": "a-2", "closed_reason": "budget fell to 10% or less", "budget_remaining": 0.0},
     "override_deployment_freeze": {"service": "checkout"},
     "budget_warning": {
         "service": "checkout", "zone": "orange", "severity": "high", "budget_remaining": 0.2,
@@ -144,7 +151,10 @@ AGENTS = {
 # record-only it needs an entry in record_only_repeats.
 CHANGES_WHAT_IT_SEES: dict[str, set[str]] = {
     "slo-agent": {"propose_slo", "recheck_slo_proposals"},  # a proposal saved; re-checked today
-    "error-budget-agent": {"enforce_deployment_freeze", "lift_deployment_freeze", "close_freeze_request"},  # frozen; lifted; closed
+    "error-budget-agent": {  # frozen; lifted; asked once a freeze; closed; closed
+        "enforce_deployment_freeze", "lift_deployment_freeze", "lift_deploy_freeze", "close_freeze_request",
+        "close_lift_request",
+    },
     "custom-sweep": set(),
 }
 # Doesn't: spaced out by a cadence stamp of its own (cadence_key), or decided again by the
@@ -363,7 +373,7 @@ NON_ACT_CALLS = {
     # Once per tenant, real freezes from before the table existed moved into it: they happened.
     ("error_budget/agent.py", "_move_memory_freezes_to_table", "storage.start_deploy_freeze"),
     # The agent's own status: the budgets it measured, sent to nobody.
-    ("error_budget/agent.py", "observe", "storage.save_slo_budget"),
+    ("error_budget/agent.py", "_current_budgets", "storage.save_slo_budget"),
     ("slo/agent.py", "observe", "storage.save_slo_budget"),
     ("slo/agent.py", "_mark_unmeasured", "storage.mark_slo_budgets_stale"),
 }

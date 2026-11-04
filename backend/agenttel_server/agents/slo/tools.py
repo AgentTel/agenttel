@@ -63,6 +63,7 @@ class SLOBudgetItem(BaseModel):
     firing_alert: dict[str, object] | None = None  # the most severe firing burn row
     low_traffic: bool = False
     warming_up: bool = False
+    served_none_last_hour: bool = False  # no burn rate: it served none while its calls went on
 
 
 class SLOBudgetStatusOutput(BaseModel):
@@ -85,7 +86,7 @@ class SLOBudgetStatusOutput(BaseModel):
                 continue
             evidence.append(
                 f"SLO: {b.slo_name} -- {b.budget_remaining:.0%} remaining, "
-                + (f"burn {burn_words(b.burn_rate)}" if b.burn_rate is not None else burn_words(None))
+                + (f"burn {burn_words(b.burn_rate)}" if b.burn_rate is not None else burn_words(None, served_none=b.served_none_last_hour))
             )
             if b.burn_rate is not None:
                 worst_burn = max(worst_burn, b.burn_rate)

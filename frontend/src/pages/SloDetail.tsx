@@ -20,6 +20,7 @@ import {
   sloTitle,
   statusDetail,
   statusSentence,
+  stoppedServing,
   thresholdText,
   warmupHours,
   type Budget,
@@ -192,6 +193,8 @@ function SloPage({
   const cardButton = useRef<HTMLButtonElement>(null)
   const [opener, setOpener] = useState<RefObject<HTMLElement>>(menuButton)
   const [creating, setCreating] = useState(false)
+  // What the No data card says it's on: "POST /checkout on checkout", or the service once for a whole service
+  const subject = slo.operation_name ? `${slo.operation_name} on ${slo.service_name}` : slo.service_name
   // A saved service-wide latency SLO: the API refuses a new target, and the card says what to do instead
   const unmeasurable = needsOperation(slo)
   const createdBy = !slo.created_by ? null : slo.created_by === 'slo-agent' ? 'the SLO agent' : slo.created_by
@@ -259,11 +262,15 @@ function SloPage({
         <Card className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 border-l-[3px] border-l-nodata">
           <div className="min-w-0 flex-[1_1_280px]">
             <p className="text-[13px] font-semibold text-text">
-              No requests in {slo.window_days} days
+              {/* The status line's words: "No requests served in 30 days" for an operation that stopped serving */}
+              {statusDetail(slo, status, budget, new Date())}
             </p>
             <p className="mt-1 max-w-[62ch] text-[13px] text-text-2">
-              Nothing called {slo.operation_name || slo.service_name} on {slo.service_name} in the SLO window, so there is nothing to
-              measure and nothing alerts. If the route was renamed, remove this SLO: the SLO agent proposes one for the new route once it sees traffic.
+              {/* One that stopped serving still has spans on its charts, its calls out: it served none, rather than nothing called it. Its why line names the calls */}
+              {stoppedServing(budget?.status_reason)
+                ? `${subject} served no requests in the SLO window, so there is nothing to measure and nothing alerts. `
+                : `Nothing called ${subject} in the SLO window, so there is nothing to measure and nothing alerts. `}
+              If the route was renamed, remove this SLO: the SLO agent proposes one for the new route once it sees traffic.
             </p>
           </div>
           <Button
@@ -381,16 +388,18 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
 
   let cells
   if (status === 'no_data' || !budget) {
+    // An operation that stopped serving still calls out, and its charts show it: it served none
+    const none = stoppedServing(budget?.status_reason) ? 'No requests served' : 'No requests'
     cells = (
       <>
         <Metric label="Status" value={<StatusPill status={status} />} detail={statusDetail(slo, status, budget, now)} />
         <Metric
           label={sliLabel}
-          value={<Muted>{needsOperation(slo) ? 'Not measured' : 'No requests'}</Muted>}
+          value={<Muted>{needsOperation(slo) ? 'Not measured' : none}</Muted>}
           detail={`${latency ? 'Objective' : 'Target'} ${target}`}
         />
         <Metric label="Budget left" value={<Muted>Not measured</Muted>} detail={needsOperation(slo) ? 'Needs an operation' : `Over the full ${window}`} />
-        <Metric label="Burn, last 1 h" value={<Muted>No data</Muted>} detail={needsOperation(slo) ? 'Needs an operation' : 'No requests in the last hour'} />
+        <Metric label="Burn, last 1 h" value={<Muted>No data</Muted>} detail={needsOperation(slo) ? 'Needs an operation' : `${none} in the last hour`} />
       </>
     )
   } else {

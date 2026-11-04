@@ -94,7 +94,7 @@ from agenttel_server.models.slo import (
     slo_statement_short,
     slo_subject,
 )
-from agenttel_server.models.telemetry_store import OperationKey, SliBucket
+from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSet
 from agenttel_server.platform.actions import has_action_handler
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.service_summary import record_service_statuses
@@ -123,9 +123,12 @@ from agenttel_server.platform.slo.reads import (
     BASELINE_DAYS,
     baseline_counts,
     baseline_histories,
+    baseline_normals,
     baseline_windows,
+    sli_window,
 )
 from agenttel_server.platform.slo.windows import allowed_bad, burn_or_none, format_burn
+from agenttel_server.platform.telemetry.baselines import BASELINE_WINDOW_DAYS
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
     TelemetryStoreUnavailableError,
@@ -188,13 +191,21 @@ async def _held_subjects(
     } | removed
 
 
+def _current(entry: Mapping[str, object], field: str) -> float | None:
+    """Where an operation is now, for a proposal with no normal to start from: its SLI so far
+    (``sli_error_rate``, ``sli_latency_p99_ms``: ``SloAgent._with_sli_so_far``), else every span's
+    current value (``error_rate``, ``latency_p99_ms``), as when the store couldn't answer."""
+    so_far = _optional_float(entry.get(f"sli_{field}"))
+    return so_far if so_far is not None else _optional_float(entry.get(field))
+
+
 def _can_propose(entry: Mapping[str, object], slo_type: SloType) -> bool:
     """Whether an operation's numbers can support this type, as ``_heuristic_proposals`` reads them:
     with no p99, or errors at 10% or more as normal, asking won't get a proposal."""
     if slo_type == SloType.LATENCY:
-        return (_optional_float(entry.get("latency_p99_ms")) or 0.0) > 0
+        return (_current(entry, "latency_p99_ms") or 0.0) > 0
     normal = _optional_float(entry.get("baseline_error_rate"))
-    normal = normal if normal is not None else _optional_float(entry.get("error_rate")) or 0.0
+    normal = normal if normal is not None else _current(entry, "error_rate") or 0.0
     return normal < 0.1
 
 
@@ -251,10 +262,37 @@ def _skip_entry(proposal: Mapping[str, object]) -> dict[str, object]:
         "service": proposal.get("service", ""),
         "operation": proposal.get("operation", ""),
         "target": proposal.get("target"),
+        "slo_type": SloType.LATENCY.value,
         "reason": (
             f"{proposal.get('at_cap', '')} It'll be looked at again as those requests leave the last 14 days."
         ),
     }
+
+
+def _stopped_serving_entry(entry: Mapping[str, object], missing: list[str]) -> dict[str, object]:
+    """What's recorded of an operation that stopped serving and gets no proposal: its SLI counts
+    what it serves and counted nothing over the baseline week, so the only figures there are are of its
+    calls out or inner work. Of one type when only that one is missing, else of an SLO."""
+    return {
+        "service": entry.get("service", ""),
+        "operation": entry.get("operation", ""),
+        "target": None,
+        "slo_type": missing[0] if len(missing) == 1 else None,
+        "reason": f"it served no requests in the last {BASELINE_WINDOW_DAYS} days, so there is nothing to base a target on.",
+    }
+
+
+def _with_so_far(entry: dict[str, object], so_far: Mapping[str, object]) -> dict[str, object]:
+    """An entry with what ``SloAgent._with_sli_so_far`` read of it: stopped serving, whatever its normals;
+    where its SLI is so far only while it has no normal for a type, as a normal is where a proposal
+    starts from otherwise."""
+    if so_far.get("stopped_serving"):
+        return {**entry, "stopped_serving": True}
+    has_normals = (
+        _optional_float(entry.get("baseline_error_rate")) is not None
+        and _optional_float(entry.get("baseline_latency_p99_ms")) is not None
+    )
+    return entry if has_normals else {**entry, **so_far}
 
 
 def _short_statement(slo: SloDefinition, target: float) -> str:
@@ -289,6 +327,40 @@ def _entry_hours(entry: dict[str, object], now: datetime) -> float:
         return 0.0
 
 
+def _with_sli_normals(entry: dict[str, object], normals: Mapping[str, float]) -> None:
+    """A proposal is measured on the SLI, its backtest, share and budget counting what the operation
+    serves, so its normals are the SLI's too: its baselines taken as the server takes its own,
+    over the same hours, the median of the hourly readings of the last 7 days, a day of them at least
+    (``reads.baseline_normals``). For an operation whose spans all count they're the server's figures.
+    The server's own baselines are of every span under the name, as the current ``error_rate`` and
+    ``latency_p99_ms`` are: kept as ``all_spans_baseline_*``, only to compare the two.
+
+        baseline_error_rate      the SLI's normal; without a day of readings the server's figure goes,
+                                 an SDK's own stays
+        baseline_latency_p99_ms  the same, or the SDK's own if that's lower and the server has none,
+                                 so a long slowdown can't become what a proposal starts from
+
+    The latency one is also the known baseline the cap checks 14 days of hourly p99s against
+    (``normal_p99``), as the server's 7-day baseline was, or the SDK's when the server had none: a
+    week the server would take a baseline over, or what the SDK states, not the readings' own median.
+    It's counted as those readings are, so spans of another kind under the name can't stand in for
+    it: slow calls out lifting it, or fast inner spans holding the cap down."""
+    entry["all_spans_baseline_error_rate"] = _optional_float(entry.get("baseline_error_rate"))
+    normal = normals.get("error_rate")
+    if normal is not None:
+        entry["baseline_error_rate"] = normal
+    elif entry.get("computed_baseline_error_rate") is not None:
+        entry["baseline_error_rate"] = None
+
+    stated = _optional_float(entry.get("baseline_latency_p99_ms"))
+    entry["all_spans_baseline_latency_p99_ms"] = stated
+    if entry.get("computed_baseline_latency_p99_ms") is not None:
+        stated = None  # the server's, over every span: what replaces it is the SLI's own week
+    week = normals.get("latency_p99_ms")
+    known = [value for value in (week, stated) if value is not None and value > 0]
+    entry["baseline_latency_p99_ms"] = min(known) if known else None
+
+
 def _hours_behind(slo_type: SloType, window: SliBucket | None, entry: dict[str, object], now: datetime) -> float:
     """Hours of data behind a card's chip. An availability card with a share counts them from where
     its sentence does, the first request: observe()'s start is that hour's floor, so a card on 23.4 h
@@ -299,10 +371,10 @@ def _hours_behind(slo_type: SloType, window: SliBucket | None, entry: dict[str, 
 
 
 def _normal_availability(entry: dict[str, object]) -> float | None:
-    """The operation's normal availability: its baseline when known."""
+    """The operation's normal availability: its baseline when known, else where it is now (``_current``)."""
     error_rate = _optional_float(entry.get("baseline_error_rate"))
     if error_rate is None:
-        error_rate = _optional_float(entry.get("error_rate"))
+        error_rate = _current(entry, "error_rate")
     return None if error_rate is None else 1.0 - error_rate
 
 
@@ -322,7 +394,8 @@ def with_threshold_floor(
     Otherwise up to twice the normal p99: past that an outage or a slow tail would become the
     promise. There it stops, ``at_cap``, with its real budget figure and why.
 
-    ``known_baseline``: a real baseline for the operation. Not the proposal's own ``baseline``, which
+    ``known_baseline``: a real baseline for the operation, of the requests its SLO counts: the SLI's
+    last week, or the SDK's own (``_with_sli_normals``). Not the proposal's own ``baseline``, which
     with none known is the last reading: one low reading would drop the cap under a steady p99.
     """
     if _slo_type(proposal.get("type")) != SloType.LATENCY or window is None or not window.latency:
@@ -511,12 +584,12 @@ class SloAgent(BaseAgent):
         # the proposals' data hours and backtests.
         history_read = True
         try:
-            histories = await baseline_histories(
-                tenant_id, [OperationKey(e["service"], e["operation"] or None) for e in all_metrics], now,
-            )
+            keys = [OperationKey(e["service"], e["operation"] or None) for e in all_metrics]
+            histories = await baseline_histories(tenant_id, keys, now)
+            sli_normals = await baseline_normals(tenant_id, keys, now)  # from the same read
         except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
             logger.warning("Telemetry store unavailable: SLO baselines skipped this run")
-            histories, history_read = {}, False
+            histories, sli_normals, history_read = {}, {}, False
         self._histories_by_tenant[tenant_id] = histories
         if history_read:
             self._no_history_tenants.discard(tenant_id)
@@ -534,11 +607,13 @@ class SloAgent(BaseAgent):
                 **{k: v for k, v in entry.items()
                    if k not in ("service", "service_tier", "operation")},
             }
-            history = histories.get(OperationKey(svc_name, op_name or None), [])
+            key = OperationKey(svc_name, op_name or None)
+            history = histories.get(key, [])
             if history_read:
                 # A time, not hours: observations stay the same from run to run
                 # (their fingerprint lets the agent skip the LLM when nothing changed).
                 obs_entry["history_start"] = history_start(history, first_seen.get(svc_name), now).isoformat()
+                _with_sli_normals(obs_entry, sli_normals.get(key, {}))
             if len(history) >= 10:
                 percentiles = compute_percentile_baselines(history)
                 if percentiles:
@@ -629,18 +704,29 @@ class SloAgent(BaseAgent):
         removed = {slo.subject for slo in await storage.list_removed_slos()}
         held = await _held_subjects(existing_slos, removed)
 
-        uncovered = [
-            # The LLM sees the flag; cap_provisional enforces it either way.
-            {**entry, "provisional": is_provisional(entry, _entry_hours(entry, now)), "missing_types": missing}
-            for entry in services_data
-            if (missing := [
-                t.value for t in PROPOSED_TYPES
-                if (entry["service"], entry["operation"], t.value) not in held and _can_propose(entry, t)
-            ])
+        candidates = await self._with_sli_so_far([
+            entry for entry in services_data
+            if any((entry["service"], entry["operation"], t.value) not in held for t in PROPOSED_TYPES)
             and float(entry.get("throughput_rpm", 0)) >= 1
             and ready_for_proposal(entry)  # enough spans, or a baseline (sample.py)
             # Only where requests come in: not INTERNAL work or calls out
             and entry.get("span_kind", "") not in NON_ENTRY_SPAN_KINDS
+        ], now)
+        # One that stopped serving gets none, and says why where a person will see it: what's left to
+        # propose from is its calls out or inner work, which its SLO wouldn't count.
+        stopped = [
+            _stopped_serving_entry(entry, missing) for entry in candidates if entry.get("stopped_serving")
+            and (missing := [t.value for t in PROPOSED_TYPES if (entry["service"], entry["operation"], t.value) not in held])
+        ]
+        candidates = [entry for entry in candidates if not entry.get("stopped_serving")]
+        uncovered = [
+            # The LLM sees the flag; cap_provisional enforces it either way.
+            {**entry, "provisional": is_provisional(entry, _entry_hours(entry, now)), "missing_types": missing}
+            for entry in candidates
+            if (missing := [
+                t.value for t in PROPOSED_TYPES
+                if (entry["service"], entry["operation"], t.value) not in held and _can_propose(entry, t)
+            ])
         ]
         provisional = {(e["service"], e["operation"]) for e in uncovered if e["provisional"]}
 
@@ -741,6 +827,7 @@ class SloAgent(BaseAgent):
             # already pending keeps it, with what it says.
             skipped = [_skip_entry(p) for p in proposals if p.get("skip")]
             proposals = [p for p in proposals if not p.get("skip")]
+        skipped = [*stopped, *skipped]
 
         # Capability 2: Analyze baseline shifts (last 7 days against the 7 before)
         histories = self._histories_by_tenant.get(get_tenant_id(), {})
@@ -862,6 +949,38 @@ class SloAgent(BaseAgent):
             "risk": risk.value,
         }
 
+    async def _with_sli_so_far(self, entries: list[dict[str, object]], now: datetime) -> list[dict[str, object]]:
+        """Each operation given whether it stopped serving, and those with no normal yet for a type where
+        their SLI is so far: errors over requests, and the p99, of what an SLO on them would count over
+        the server's baseline week up to now (``sli_error_rate``, ``sli_latency_p99_ms``). A proposal
+        with no normal, in an operation's first day, starts there (``_current``), not from every span's
+        current values, which count its calls out too. That's also where its first minutes are,
+        before a whole hour of readings. One whose SLI counts what it serves (it had a deciding span in
+        the lookback) and counted nothing over the week stopped serving (``stopped_serving``): no
+        proposal rests on what's left, its calls out or inner work, whatever normals it has, as a
+        baseline the AgentTel SDK states is no reading of what it serves. One read, of every operation
+        here. With the store not answering, or nothing counted, an entry stays as it was."""
+        tenant_id = get_tenant_id()
+        keys = sorted(
+            {OperationKey(str(entry["service"]), str(entry["operation"] or "") or None) for entry in entries},
+            key=lambda k: (k.service_name, k.operation_name or ""),
+        )
+        if not keys or tenant_id in self._no_history_tenants:
+            return entries  # with no readings there are no SLI normals either: the server's baselines stand
+        try:
+            found = await sli_window(tenant_id, keys, now - timedelta(days=BASELINE_WINDOW_DAYS), now)
+        except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
+            logger.warning("Telemetry store can't answer: proposals with no normal start from every span this run")
+            return entries
+        so_far = {
+            (key.service_name, key.operation_name or ""): {
+                "sli_error_rate": min(bucket.errors, bucket.total) / bucket.total,
+                **({"sli_latency_p99_ms": bucket.latency_p99_ms} if bucket.latency_p99_ms else {}),
+            } if bucket.total > 0 else {"stopped_serving": True}
+            for key, bucket in found.items() if bucket.total > 0 or bucket.sli_set == SliSet.SERVED
+        }
+        return [_with_so_far(entry, so_far.get((str(entry["service"]), str(entry["operation"] or "")), {})) for entry in entries]
+
     async def _baseline_windows(self, keys: Iterable[OperationKey]) -> dict[OperationKey, SliBucket] | None:
         """The baseline buckets latency proposals read, one read. None when the store couldn't
         answer, which isn't the same as a key with no histogram: a new latency proposal waits, and a
@@ -966,8 +1085,11 @@ class SloAgent(BaseAgent):
         """
         proposals: list[dict[str, object]] = []
         for entry in operations:
-            error_rate = float(entry.get("error_rate", 0))
-            p99 = float(entry.get("latency_p99_ms", 0))
+            if entry.get("stopped_serving"):
+                continue  # what's left is its calls out or inner work (_with_sli_so_far): nothing to propose
+            error_rate = float(entry.get("error_rate", 0) or 0)  # of every span: only beside its baseline
+            current_error_rate = _current(entry, "error_rate") or 0.0
+            p99 = _current(entry, "latency_p99_ms") or 0.0
             baseline_error_rate = _optional_float(entry.get("baseline_error_rate"))
             baseline_p99 = _optional_float(entry.get("baseline_latency_p99_ms"))
             tier = str(entry.get("tier", "standard"))
@@ -985,11 +1107,16 @@ class SloAgent(BaseAgent):
                     latency_stddev = float(lat_stats.get("stddev", 0))
 
             normal_error_rate = (
-                baseline_error_rate if baseline_error_rate is not None else error_rate
+                baseline_error_rate if baseline_error_rate is not None else current_error_rate
+            )
+            # The current error rate is of every span: it's compared with a baseline of every span.
+            compared_with = (
+                _optional_float(entry["all_spans_baseline_error_rate"])
+                if "all_spans_baseline_error_rate" in entry else normal_error_rate
             )
             if normal_error_rate < 0.1:
                 avail_target, normal_avail = heuristic_availability_target(
-                    error_rate, baseline_error_rate, error_stddev, tier
+                    current_error_rate, baseline_error_rate, error_stddev, tier
                 )
                 headroom_pct = round(
                     abs(avail_target - normal_avail) / avail_target * 100, 1
@@ -1001,7 +1128,7 @@ class SloAgent(BaseAgent):
                 degraded_note = (
                     f" Current error rate {format_pct(error_rate)} is above normal; the "
                     f"target is based on normal behaviour, not the current incident."
-                    if error_rate > normal_error_rate * 1.5 and error_rate - normal_error_rate > 0.001
+                    if compared_with is not None and error_rate > compared_with * 1.5 and error_rate - compared_with > 0.001
                     else ""
                 )
                 shaping = (
@@ -1190,13 +1317,15 @@ class SloAgent(BaseAgent):
             last = self.cadence_stamp(stamp)
             if last and now - datetime.fromisoformat(str(last)) < repeat:
                 continue
-            logger.info("Not proposing a latency SLO for %s on %s: %s", entry["operation"], entry["service"], entry["reason"])
+            # Of one type, or of an SLO at all (one that stopped serving gets neither)
+            kind = f"{entry.get('slo_type')} " if entry.get("slo_type") else ""
+            logger.info("Not proposing a %sSLO for %s on %s: %s", kind, entry["operation"], entry["service"], entry["reason"])
             action = AgentAction(
                 id=str(ULID()),
                 agent_id=self.id,
                 action_type="skip_slo_proposal",
-                description=f"No latency SLO proposed for {entry['operation']} on {entry['service']}: {entry['reason']}",
-                params={**entry, "slo_type": "latency"},
+                description=f"No {kind}SLO proposed for {entry['operation']} on {entry['service']}: {entry['reason']}",
+                params=dict(entry),
                 tenant_id=get_tenant_id(),
             )
             actions.append(action)
@@ -1226,6 +1355,11 @@ class SloAgent(BaseAgent):
             return []
 
         entries = {(str(e.get("service")), str(e.get("operation"))): e for e in services if isinstance(e, dict)}
+        # Today's target for one with no normal yet starts where its SLI is, as a new proposal's does.
+        for entry in await self._with_sli_so_far(
+            list({key: entries[key] for p in due if (key := (p.service_name, p.operation_name)) in entries}.values()), now,
+        ):
+            entries[(str(entry.get("service")), str(entry.get("operation")))] = entry
         histories = self._histories_by_tenant.get(tenant_id, {})
         fresh_targets = {
             p.id: [
@@ -1897,6 +2031,7 @@ class SloAgent(BaseAgent):
                             "firing_alert": b.firing_alert,
                             "low_traffic": b.low_traffic,
                             "warming_up": b.warming_up,
+                            "served_none_last_hour": b.served_none_last_hour,
                         })
                 return {"status": "ok", "service": service, "budgets": budgets}
 

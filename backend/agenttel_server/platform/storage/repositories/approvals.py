@@ -105,6 +105,19 @@ class ApprovalRepository:
             row = await cur.fetchone()
         return None if row is None else self._row_to_approval(row)
 
+    async def get_latest_for_freeze(
+        self, db: Any, tenant_id: str, agent_id: str, action_type: str, freeze_id: str
+    ) -> ApprovalRequest | None:
+        """The newest request by ``agent_id`` for ``action_type`` about one freeze (params' freeze_id)."""
+        async with db.execute(
+            """SELECT * FROM approvals
+               WHERE tenant_id = ? AND agent_id = ? AND action_type = ? AND params->>'freeze_id' = ?
+               ORDER BY created_at DESC LIMIT 1""",
+            (tenant_id, agent_id, action_type, freeze_id),
+        ) as cur:
+            row = await cur.fetchone()
+        return None if row is None else self._row_to_approval(row)
+
     async def resolve_pending(
         self,
         db: Any,
@@ -141,6 +154,27 @@ class ApprovalRepository:
                  AND params->>'service' = ANY(?::text[]) AND params->>'budget_remaining' IS NOT NULL
                RETURNING *""",
             (reason, AGENT_DECIDER, at.isoformat(), tenant_id, list(services)),
+        ) as cur:
+            rows = await cur.fetchall()
+        await db.commit()
+        return [self._row_to_approval(r) for r in rows]
+
+    async def expire_lift_requests(
+        self, db: Any, tenant_id: str, approval_ids: Sequence[str], reason: str, at: datetime,
+    ) -> list[ApprovalRequest]:
+        """Close these of the Error Budget agent's requests to lift a freeze, still waiting on a person:
+        those naming the freeze they're about (freeze_id), which rest on a budget that read recovered.
+        By request, as two can wait on one service, about a freeze that ended and the one after it.
+        Status expired, with ``reason``. One a person asked for through a tool names no freeze, rests on
+        their reason, and stays. Returns them."""
+        if not approval_ids:
+            return []
+        async with db.execute(
+            """UPDATE approvals SET status = 'expired', closed_reason = ?, resolved_by = ?, resolved_at = ?
+               WHERE tenant_id = ? AND status = 'pending' AND action_type = 'lift_deploy_freeze'
+                 AND id = ANY(?::text[]) AND params->>'freeze_id' IS NOT NULL
+               RETURNING *""",
+            (reason, AGENT_DECIDER, at.isoformat(), tenant_id, list(approval_ids)),
         ) as cur:
             rows = await cur.fetchall()
         await db.commit()

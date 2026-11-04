@@ -1007,7 +1007,8 @@ export interface SloInfo {
 /** healthy; at_risk: a burn alert firing or under 20% of the budget left; breached: the budget is spent; stale: its last measurement failed, and it last read healthy or warming up. */
 export type SloStatusCode = 'healthy' | 'at_risk' | 'breached' | 'stale' | 'warming_up' | 'no_data'
 export type SloStatusReason =
-  | 'within_target' | 'alert_firing' | 'low_budget' | 'low_traffic' | 'budget_spent' | 'warming_up' | 'no_requests' | 'needs_operation' | 'not_measured'
+  | 'within_target' | 'alert_firing' | 'low_budget' | 'low_traffic' | 'budget_spent' | 'warming_up' | 'no_requests' | 'stopped_serving'
+  | 'needs_operation' | 'not_measured'
 
 export interface FiringBurnAlert {
   severity: string
@@ -1104,6 +1105,11 @@ export interface SloBudgetInfo {
     stale_since?: string | null
     /** When these figures were measured. */
     computed_at?: string | null
+    /** Which spans its SLI counted: what the operation serves, as it had a SERVER, CONSUMER or unknown-kind span in the last entry_lookback_days days, or every span. Null before the rule: every span. */
+    sli_set?: 'served' | 'all' | null
+    entry_lookback_days?: number | null
+    /** No burn rate because its last hour served none while its other spans went on. */
+    served_none_last_hour?: boolean
   } | null
 }
 
@@ -1360,10 +1366,23 @@ export interface AuditEntryInfo {
   duration_ms?: number | null
 }
 
-/** "Closed the freeze request: budget recovered": a request really closed has the reason in its row's output_data. Else the API's label: a record-only row names one in input_data, and closed nothing. */
+/**
+ * "Closed the freeze request: budget recovered", or "Closed the request to lift the freeze on checkout:
+ * freeze already ended": a request really closed has the reason in its row's output_data. Else the API's
+ * label: a record-only row names one in input_data, and closed nothing. A lift the Error Budget agent
+ * asked about, run once a person approved it, names them: "Lifted the deployment freeze on checkout:
+ * approved by sam." The decision's own row (status approved) and a lift run through the chat tool, which
+ * names no approver, keep the label.
+ */
 export function auditLabel(entry: AuditEntryInfo): string | undefined {
-  const reason = entry.action_type === 'close_freeze_request' ? entry.output_data?.closed_reason : null
-  return typeof reason === 'string' && reason ? `Closed the freeze request: ${reason}` : entry.action_label
+  if (entry.action_type === 'lift_deploy_freeze' && entry.status === 'executed' && entry.approved_by && entry.service) {
+    return `Lifted the deployment freeze on ${entry.service}: approved by ${entry.approved_by}.`
+  }
+  const raw = entry.action_type === 'close_freeze_request' || entry.action_type === 'close_lift_request' ? entry.output_data?.closed_reason : null
+  const reason = typeof raw === 'string' && raw ? raw : null
+  if (reason && entry.action_type === 'close_freeze_request') return `Closed the freeze request: ${reason}`
+  if (reason && entry.service) return `Closed the request to lift the freeze on ${entry.service}: ${reason}`
+  return entry.action_label
 }
 
 /** GET /api/audit filters; all optional. */
@@ -1675,7 +1694,7 @@ export interface ErrorBudgetServiceStatus {
   max_burn_rate: number | null
   zone: 'green' | 'yellow' | 'orange' | 'red'
   is_frozen: boolean
-  /** Null when it isn't frozen. False: only a person lifts it (this agent didn't record it, or an SLO of the service was removed). */
+  /** Null when it isn't frozen. False: only a person lifts it (this agent didn't record it, an SLO of the service was removed, or what one counts changed since it froze). */
   freeze_lifts_by_itself?: boolean | null
   /** The shortest history of the service's SLOs: its budget covers this time to now. */
   covered_from?: string | null
@@ -1686,8 +1705,10 @@ export interface ActiveFreeze {
   reason: string
   started_at: string | null
   started_by: string
-  /** False: this agent didn't record it, an SLO of the service was removed, or none are left, so only a person lifts it. */
+  /** False: the agent doesn't lift it on its own: it didn't record it, an SLO of the service was removed, none are left, or what one counts changed since it froze. */
   lifts_by_itself: boolean
+  /** True: the last of those. Once the budget recovers, the agent asks a person in Decisions before lifting it; otherwise only a person lifts it. */
+  asks_before_lifting?: boolean
   /** False: no row in `service_budgets`, so nothing there to lift it from. */
   has_budget: boolean
 }
@@ -2229,6 +2250,10 @@ export interface ReportSlo {
   warming_up_until: string | null
   /** Now: the last request, when it was 24 h or more ago. */
   quiet_since: string | null
+  /** Now: its operation served nothing for 24 h or more while its other spans went on. */
+  stopped_serving?: boolean
+  /** With stopped_serving: the end of the last hour it served, the store's hours being read whole; null when the store can't say. */
+  last_served?: string | null
   /** Aligned with ReportResponse.days. */
   days: ReportDay[]
   note: ReportNote | null

@@ -26,7 +26,9 @@ def attribute_burn_to_operations(
         slo_budgets: List of dicts, each with at minimum ``slo_id``,
             ``slo_name``, ``service``, ``burn_rate``.
         operation_metrics: List of dicts, each with ``service``,
-            ``operation``, ``error_rate``, and optionally ``throughput_rpm``.
+            ``operation``, ``error_rate``, and optionally ``throughput_rpm``
+            and ``bad``: the bad requests its SLI counted, which is what's
+            weighed when given (the Error Budget agent gives it).
 
     Returns:
         List of attribution dicts per SLO, each containing
@@ -61,16 +63,16 @@ def attribute_burn_to_operations(
             })
             continue
 
-        # Compute weighted contribution: error_rate * throughput gives a
-        # proxy for total errors.  Throughput-weighted error contribution
-        # is more meaningful than raw error rate alone.
+        # Each operation's bad requests when counted, else error_rate * throughput
+        # as a proxy for them: either is more meaningful than raw error rate alone.
         weighted: list[dict[str, object]] = []
         total_weighted_errors = 0.0
 
         for op in ops:
             error_rate = float(op.get("error_rate", 0.0))
             throughput = float(op.get("throughput_rpm", 1.0))
-            weighted_errors = error_rate * max(throughput, 1.0)
+            bad = op.get("bad")
+            weighted_errors = float(bad) if bad is not None else error_rate * max(throughput, 1.0)  # type: ignore[arg-type]
             total_weighted_errors += weighted_errors
             weighted.append({
                 "operation": str(op.get("operation", "")),

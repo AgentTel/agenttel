@@ -4,6 +4,7 @@
                   └─▶ views fill sli_minute, sli_hour, op_latest, metric_points_hour
     reads ────▶ agenttel_reader (readonly, limits it can't raise): rollups for SLIs,
                 raw tables for traces, logs and points; percentiles from the shared histogram
+                SLIs read sli_entry_ops first, for which keys count only their entry spans
     ops ──────▶ admin (worker only): migrations, TTL changes, tenant deletes
 
 Startup (decision 2A): ClickHouse unreachable → start anyway, every call raises
@@ -27,7 +28,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from datetime import datetime, timedelta, timezone
 from typing import Any
 from urllib.parse import urlsplit
@@ -80,15 +81,18 @@ from agenttel_server.platform.telemetry_store.edges import (
     edge_window,
 )
 from agenttel_server.platform.telemetry_store.series import (
+    ALL_SPANS,
     HOUR,
     MINUTE,
     MINUTE_HORIZON,
+    EntryRule,
     SeriesPlan,
     SliCell,
     WindowPlan,
     assemble_series,
     assemble_window,
     ceil_to,
+    entry_cutoff,
     first_by_key,
     floor_to,
     join_inside,
@@ -205,8 +209,30 @@ def _key_params(keys: Sequence[OperationKey]) -> dict[str, list[str]]:
     return {"services": services, "whole_services": whole_services, "operations": operations}
 
 
-def _cell(total: float, errors: float, latency: dict) -> SliCell:
-    return SliCell(total=float(total), errors=float(errors), latency={int(k): float(v) for k, v in latency.items()})
+def _times(
+    rows: Sequence[Sequence[Any]], convert: Callable[[datetime], datetime] = lambda when: when,
+) -> tuple[dict[tuple[str, str], datetime], dict[tuple[str, str], datetime]]:
+    """(service, operation, entry spans' time or None, others' time or None) rows, as a time per
+    operation for each of the two."""
+    entries: dict[tuple[str, str], datetime] = {}
+    others: dict[tuple[str, str], datetime] = {}
+    for service, operation, entry, other in rows:
+        if entry is not None:
+            entries[(service, operation)] = convert(to_utc(entry))
+        if other is not None:
+            others[(service, operation)] = convert(to_utc(other))
+    return entries, others
+
+
+def _cell(counts: Sequence[float], latency: Sequence[dict] | None = None) -> SliCell:
+    """A cell from a row's four counts (queries._COUNTS), and its two histograms when it read them."""
+    entry, other = latency or ({}, {})
+    return SliCell(
+        total=float(counts[0]), errors=float(counts[1]),
+        other_total=float(counts[2]), other_errors=float(counts[3]),
+        latency={int(k): float(v) for k, v in entry.items()},
+        other_latency={int(k): float(v) for k, v in other.items()},
+    )
 
 
 class ClickHouseTelemetryStore(TelemetryStore):
@@ -466,16 +492,30 @@ class ClickHouseTelemetryStore(TelemetryStore):
         with_p50: bool = False,
         with_latency: bool = False,
         with_p99: bool = True,
+        all_spans: bool = False,
     ) -> dict[OperationKey, SliSeries]:
         check_keys(keys)
         plan = plan_series(start, end, step, minute_horizon=self._sli_minute_horizon())
         if not keys:
             return {}
-        return await self._series(tenant_id, keys, plan, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99)
+        return await self._series(
+            tenant_id, keys, plan, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99, all_spans=all_spans,
+        )
+
+    async def _entry_rule(self, tenant_id: str, keys: Sequence[OperationKey]) -> EntryRule:
+        """The keys that count only their entry spans (series.py)."""
+        now = datetime.now(timezone.utc)
+        cutoff = entry_cutoff(now, self._sli_horizon(HOUR))
+        rows = await self._query(queries.SLI_ENTRY_OPS, {
+            "tenant_id": tenant_id,
+            **_key_params(keys),
+            "since": _ts(cutoff),
+        })
+        return EntryRule.decided(keys, ((service, operation) for service, operation in rows), now, cutoff)
 
     async def _series(
         self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, *,
-        with_p50: bool = False, with_latency: bool = False, with_p99: bool = True,
+        with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
     ) -> dict[OperationKey, SliSeries]:
         # Buckets past retention read as empty, even while TTL hasn't dropped their parts yet.
         held = min(max(plan.start, ceil_to(self._sli_horizon(plan.resolution), plan.resolution)), plan.end)
@@ -488,10 +528,13 @@ class ClickHouseTelemetryStore(TelemetryStore):
             "step": int(plan.step.total_seconds()),
         })
         cells = {
-            (row[0], row[1], to_utc(row[2])): _cell(row[3], row[4], {} if counts_only else row[5])
+            (row[0], row[1], to_utc(row[2])): _cell(row[3:7], None if counts_only else row[7:9])
             for row in rows
         }
-        return assemble_series(plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99)
+        return assemble_series(
+            plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
+            rule=ALL_SPANS if all_spans else await self._entry_rule(tenant_id, keys),
+        )
 
     async def sli_window(
         self,
@@ -503,6 +546,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         with_p50: bool = False,
         with_latency: bool = False,
         with_p99: bool = True,
+        all_spans: bool = False,
     ) -> dict[OperationKey, SliBucket]:
         check_keys(keys)
         plan = self._window_plan(start, end)
@@ -516,10 +560,13 @@ class ClickHouseTelemetryStore(TelemetryStore):
             "end": _ts(plan.end),
         })
         cells = {
-            (row[0], row[1]): _cell(row[2], row[3], {} if counts_only else row[4])
+            (row[0], row[1]): _cell(row[2:6], None if counts_only else row[6:8])
             for row in rows
         }
-        return assemble_window(plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99)
+        return assemble_window(
+            plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
+            rule=ALL_SPANS if all_spans else await self._entry_rule(tenant_id, keys),
+        )
 
     def _window_plan(self, start: datetime, end: datetime) -> WindowPlan:
         now = datetime.now(timezone.utc)
@@ -559,7 +606,8 @@ class ClickHouseTelemetryStore(TelemetryStore):
         rows = await self._query(queries.SLI_LAST[plan.resolution], {
             "tenant_id": tenant_id, **_key_params(keys), "start": _ts(held), "end": _ts(plan.end),
         })
-        return last_by_key(keys, {(service, operation): floor_to(to_utc(last), plan.step) for service, operation, last in rows})
+        lasts, others = _times(rows, lambda when: floor_to(when, plan.step))
+        return last_by_key(keys, lasts, others, (await self._entry_rule(tenant_id, keys)).keys)
 
     async def sli_first_request(
         self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
@@ -574,21 +622,23 @@ class ClickHouseTelemetryStore(TelemetryStore):
         rows = await self._query(queries.SLI_FIRST[HOUR], {
             **params, "start": _ts(max(floor_to(start, HOUR), ceil_to(self._sli_horizon(HOUR), HOUR))),
         })
-        firsts = {(service, operation): to_utc(first) for service, operation, first in rows}
-        recent = {pair: first for pair, first in firsts.items() if first >= end - _EXACT_FIRST_REQUEST}
+        firsts, others = _times(rows)
+        recent = [
+            {pair: first for pair, first in part.items() if first >= end - _EXACT_FIRST_REQUEST}
+            for part in (firsts, others)
+        ]
+        soonest = min((first for part in recent for first in part.values()), default=None)
         minutes_held = ceil_to(self._sli_horizon(MINUTE), MINUTE)
-        if recent and min(recent.values()) >= minutes_held:
-            rows = await self._query(queries.SLI_FIRST[MINUTE], {
-                **params, "start": _ts(max(start, min(recent.values()))),
-            })
-            exact = {(service, operation): to_utc(first) for service, operation, first in rows}
-            for pair in recent:
-                # An hourly bucket can hold requests only from before `start` or after `end`.
-                if pair in exact:
-                    firsts[pair] = exact[pair]
-                else:
-                    del firsts[pair]
-        return first_by_key(keys, firsts)
+        if soonest is not None and soonest >= minutes_held:
+            rows = await self._query(queries.SLI_FIRST[MINUTE], {**params, "start": _ts(max(start, soonest))})
+            for part, part_recent, exact in zip((firsts, others), recent, _times(rows)):
+                for pair in part_recent:
+                    # An hourly bucket can hold requests only from before `start` or after `end`.
+                    if pair in exact:
+                        part[pair] = exact[pair]
+                    else:
+                        del part[pair]
+        return first_by_key(keys, firsts, others, (await self._entry_rule(tenant_id, keys)).keys)
 
     async def history_start(self, tenant_id: str) -> datetime | None:
         rows = await self._query(queries.HISTORY_START, {

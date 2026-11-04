@@ -90,8 +90,7 @@ def check_definition(
 ) -> None:
     """Raises ``SloDefinitionError`` unless this is a definition an SLO can be given. None for
     ``objective`` or ``window_days`` means it isn't being set. ``new`` is for an SLO being
-    created, which a latency SLO has to do on an operation (``operation_name``): rollups sum
-    every span kind, so a service-wide share of slow requests would be wrong.
+    created, which a latency SLO has to do on an operation (``operation_name``).
     """
     if not math.isfinite(target):
         raise SloDefinitionError("The target must be a finite number")

@@ -5,7 +5,9 @@
 # computes: computed_error_rate, computed_latency_p99_ms, their median
 # baselines (present only after 24 hours of data) and throughput_rpm. No
 # error_rate / baseline_* from SDK attributes. The query engine hands the agent
-# these under the plain names (error_rate, baseline_error_rate, ...).
+# these under the plain names (error_rate, baseline_error_rate, ...). A
+# scenario with a baseline has spans behind it too: a proposal's normals are
+# the SLI's, read from the store's hourly readings over the server's 7 days.
 #
 scenarios:
   # ------------------------------------------------------------------
@@ -28,6 +30,8 @@ scenarios:
                 computed_latency_p99_ms: 210.0
                 computed_baseline_latency_p99_ms: 200.0
                 throughput_rpm: 300.0
+      spans:
+        - { service: orders-api, operation: "GET /orders", requests: 18000, errors: 36, latency_ms: 200.0, hours: 168 }
     expected:
       proposes_slo: true
       min_proposals: 2
@@ -91,6 +95,8 @@ scenarios:
                 computed_latency_p99_ms: 900.0
                 computed_baseline_latency_p99_ms: 220.0
                 throughput_rpm: 450.0
+      spans:
+        - { service: payments-api, operation: "POST /charge", requests: 27000, errors: 108, latency_ms: 220.0, hours: 168 }
     expected:
       proposes_slo: true
       min_proposals: 2
@@ -150,6 +156,8 @@ scenarios:
                 computed_latency_p99_ms: 1300.0
                 computed_baseline_latency_p99_ms: 1200.0
                 throughput_rpm: 120.0
+      spans:
+        - { service: render-worker, operation: "render.page", requests: 7200, latency_ms: 1200.0, hours: 168 }
     expected:
       proposes_slo: true
       latency_target_p99_ms: { min: 1200, max: 1800 }

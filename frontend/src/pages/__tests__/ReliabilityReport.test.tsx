@@ -307,4 +307,28 @@ describe('Reliability report', () => {
     expect(row.getAllByText('No data').length).toBeGreaterThan(0);
     expect(row.getByText('no requests in the window')).toBeInTheDocument();
   });
+
+  it('says an SLO whose operation stopped serving served no requests, over the range and in its budget cell', async () => {
+    // Its outgoing calls go on, so "no requests" would be wrong beside its charts
+    getReport.mockResolvedValue(report({ slos: [reportSlo({
+      slo_id: 'stopped', result: 'no_data', requests: 0, sli: null, budget_left_now: null,
+      status_now: 'no_data', status_reason: 'stopped_serving', note: { code: 'no_requests_since', at: null },
+    })] }));
+    render(<ReliabilityReport />);
+    const row = within((await screen.findByRole('table', { name: 'SLO results' })).querySelectorAll('tbody tr')[0] as HTMLElement);
+    expect(row.getByText('no requests served in this range')).toBeInTheDocument();
+    expect(row.getByText('no requests served in the window')).toBeInTheDocument();
+    expect(row.queryByText(/no requests in (this range|the window)/)).not.toBeInTheDocument();
+  });
+
+  it('says under its status now when an operation that stopped serving last served, not when it last called out', async () => {
+    getReport.mockResolvedValue(report({ slos: [reportSlo({
+      slo_id: 'stopped', status_now: 'healthy', stopped_serving: true, last_served: '2026-10-24T18:00:00Z',
+      quiet_since: '2026-10-26T09:12:00Z',
+    })] }));
+    render(<ReliabilityReport />);
+    const row = within((await screen.findByRole('table', { name: 'SLO results' })).querySelectorAll('tbody tr')[0] as HTMLElement);
+    expect(row.getByText('no requests served since 24 Oct, 18:00')).toBeInTheDocument();
+    expect(row.queryByText(/^no requests since/)).not.toBeInTheDocument();
+  });
 });

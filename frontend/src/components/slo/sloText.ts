@@ -1,4 +1,4 @@
-import type { BurnWindow, FiringBurnAlert, SloBudgetHistory, SloBudgetInfo, SloInfo, SloStatusCode } from '@/api/client'
+import type { BurnWindow, FiringBurnAlert, SloBudgetHistory, SloBudgetInfo, SloInfo, SloStatusCode, SloStatusReason } from '@/api/client'
 import { formatBurn, formatCountOf, formatHours, formatObjective, formatPercent, formatSince, formatSloTarget, formatThreshold, formatWhen } from '@/lib/format'
 
 /**
@@ -34,9 +34,19 @@ export function needsOperation(slo: Pick<SloInfo, 'unmeasurable_reason' | 'budge
   return slo.unmeasurable_reason === 'needs_operation' || slo.budget_status_reason === 'needs_operation'
 }
 
+/**
+ * An operation that served nothing in the window, though it served before it: its outgoing calls aren't
+ * counted while that's so, and its charts still show them, so it isn't "no requests". Every
+ * screen that says "no requests" of an SLO asks this first.
+ */
+export function stoppedServing(reason: SloStatusReason | null | undefined): boolean {
+  return reason === 'stopped_serving'
+}
+
 /** The budget cell's words for a row with no budget, when they aren't "no requests in the window". */
 export function noDataText(slo: Pick<SloInfo, 'unmeasurable_reason' | 'budget_status_reason'>): string | undefined {
-  return needsOperation(slo) ? 'needs an operation' : undefined
+  if (needsOperation(slo)) return 'needs an operation'
+  return stoppedServing(slo.budget_status_reason) ? 'no requests served in the window' : undefined
 }
 
 /** "1 h", "30 min": an alert window's length. */
@@ -87,7 +97,8 @@ export function statusDetail(
       return hours == null ? 'Numbers shown, no budget warnings yet' : `${hours} of 24 h of history · no budget warnings yet`
     }
     case 'no_data':
-      return needsOperation(slo) ? 'Needs an operation' : `No requests in ${windowDays} days`
+      if (needsOperation(slo)) return 'Needs an operation'
+      return stoppedServing(budget?.status_reason) ? `No requests served in ${windowDays} days` : `No requests in ${windowDays} days`
   }
 }
 
@@ -143,6 +154,12 @@ function statusReasonSentence(
   const op = slo.operation_name || slo.service_name
   if (status === 'no_data') {
     if (needsOperation(slo)) return `No data: this SLO covers all of ${slo.service_name}, so it isn't measured.`
+    if (stoppedServing(budget?.status_reason)) {
+      return (
+        `No data: ${op} served no requests in the last ${slo.window_days} days, so there is nothing to measure and nothing can alert. ` +
+        "The charts still show its outgoing calls, which aren't counted for an operation that serves requests."
+      )
+    }
     return `No data: nothing called ${op} in the last ${slo.window_days} days, so there is nothing to measure and nothing can alert.`
   }
   if (status === 'stale') {

@@ -18,6 +18,14 @@ set a zone, a warning or a freeze. So is a low budget spent by too few bad reque
 
 A freeze stays when an SLO of its service is removed: the budget can read healthy the moment the
 SLO that held it low is gone, which isn't a recovery (held_freezes).
+
+What each SLO's SLI counts can change under a freeze: one SERVER, CONSUMER or unknown-kind span
+turns a key to count only what it serves, and its last one leaving the lookback turns it back to every
+span. Either can read as a recovery that isn't one, so a freeze records the sets of the SLOs that set
+its zone when it was measured (``counted_sets``, ``recorded_sets``, DeployFreeze.sli_sets) and a lift on
+a change in one of those, where the set decides what it reads now (``set_change``), goes to a person. So
+does a lift once one of those stopped serving: it reads no data and leaves the zone, while the calls out
+under its name, which every span would count, go on.
 """
 
 from __future__ import annotations
@@ -27,8 +35,10 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 
 from agenttel_server.data.storage import storage
+from agenttel_server.models.approval import ApprovalRequest, ApprovalStatus
 from agenttel_server.models.deployment import DeployFreeze
 from agenttel_server.models.slo import RemovedSlo, SloBudget, SloDefinition
+from agenttel_server.models.telemetry_store import SliSet
 from agenttel_server.platform.slo.reads import budget_series, burn_series
 from agenttel_server.platform.telemetry_store.series import HOUR, floor_to, to_utc
 
@@ -62,6 +72,8 @@ class ServiceBudget:
     forecast_hours: float | None = None  # the SLO's own exhaustion_hours, while forecast_firing
     forecast_window_days: int = 30
     forecast_firing: bool = False
+    # The forecast SLO served nothing in the last hour while spans its rule leaves out went on.
+    forecast_served_none: bool = False
 
 
 def summarize(
@@ -113,6 +125,7 @@ def _soonest(
             "forecast_slo_id": tightest_slo.id, "forecast_slo_name": tightest_slo.name,
             "forecast_remaining": round(tightest.budget_remaining, 4), "forecast_burn_rate": tightest.burn_rate,
             "forecast_window_days": tightest_slo.window_days, "forecast_firing": False,
+            "forecast_served_none": tightest.served_none_last_hour,
         }
     hours, slo, budget, burn = soonest
     return {
@@ -168,24 +181,150 @@ async def held_freezes() -> set[str]:
     return _held(freezes, await storage.list_removed_slos()) if freezes else set()
 
 
+AGENT_ID = "error-budget-agent"
+
+
+def ask_stands(request: ApprovalRequest | None) -> bool:
+    """Whether the agent's newest ask to lift a freeze stands for that freeze, so it doesn't ask again:
+    waiting, rejected, or approved and run. Not one closed (expired), nor one approved that lifted nothing
+    (its run failed, as when the budget, read again, was back under the line): once the budget is back
+    over the lift line it's asked anew, with the new figure."""
+    return request is not None and request.status != ApprovalStatus.EXPIRED and not (
+        request.status == ApprovalStatus.APPROVED and request.execution_status == "failed"
+    )
+
+
+async def latest_lift_ask(freeze_id: str) -> ApprovalRequest | None:
+    """The agent's newest ask to lift this freeze. Only its own asks name a freeze: a lift a person asks
+    for through a tool, under the same agent and action type, names none."""
+    return await storage.get_latest_approval_for_freeze(AGENT_ID, "lift_deploy_freeze", freeze_id)
+
+
 async def active_freezes() -> list[dict[str, object]]:
     """Every active freeze, as the freeze status and the insights serve it, whether or not its
-    service has a budget. ``lifts_by_itself`` False: only a person lifts it, because it's held
-    (held_freezes) or its service has no budget that can recover."""
+    service has a budget. ``lifts_by_itself`` False: the agent doesn't lift it on its own, because it's
+    held (held_freezes), its service has no budget that can recover, or what its SLOs count has changed
+    since it was raised (``set_change``). ``asks_before_lifting`` True: the last of those while the agent
+    would still ask a person in Decisions, or its ask waits there; not once a person's answer stands for
+    the freeze (``ask_stands``), as a rejection does. Otherwise only a person lifts it."""
     freezes = await storage.list_active_deploy_freezes()
     if not freezes:
         return []
     held = _held(freezes, await storage.list_removed_slos())
+    slos, budgets = await storage.list_slos(), await storage.get_all_slo_budgets()
     # What lifts one is a budget recovering, so it takes a budget that can set a zone.
-    with_budget = set(summarize(await storage.list_slos(), await storage.get_all_slo_budgets()))
-    return [
-        {
+    with_budget = set(summarize(slos, budgets))
+    counted = counted_sets(slos, budgets)
+    listed: list[dict[str, object]] = []
+    for f in freezes:
+        agents = f.service_name not in held and f.service_name in with_budget
+        changed = agents and set_change(f.sli_sets, counted.get(f.service_name, {})) is not None
+        asks = changed
+        if changed:  # unless a person's answer stands for it: a waiting ask is still the agent asking
+            latest = await latest_lift_ask(f.id)
+            asks = not ask_stands(latest) or (latest is not None and latest.status == ApprovalStatus.PENDING)
+        listed.append({
             "service": f.service_name, "reason": f.reason,
             "started_at": f.started_at.isoformat(), "started_by": f.started_by,
-            "lifts_by_itself": f.service_name not in held and f.service_name in with_budget,
-        }
-        for f in freezes
-    ]
+            "lifts_by_itself": agents and not changed, "asks_before_lifting": asks,
+        })
+    return listed
+
+
+def counted_sets(
+    slos: Iterable[SloDefinition], budgets: Mapping[str, SloBudget],
+) -> dict[str, dict[str, dict[str, object]]]:
+    """Per service, which set each of its measured SLOs counts, as its budget says, and what that set
+    can do to the service's zone: {service: {slo_id: {...}}} with
+
+        set            "served" or "all"; a budget saved before the entry-span rule counted every span
+        lookback_days  how many days back the store looked to decide it
+        operation      what the SLO is on; None, the whole service
+        sets_zone      the budget can set the zone (SloBudget.drives_zones): only such an SLO can
+                       have held a freeze, so a freeze or request records only these (``recorded_sets``)
+        set_matters    its set decides what it reads: it has data, or reads none only because its rule
+                       leaves out the spans in its window (``stopped_serving``). One with no spans in its
+                       window reads no data on either set, so a change of set is nothing a lift rests on
+        stopped_serving  it reads no data because its rule leaves out the spans in its window: its
+                       operation served nothing there while its calls out or inner work went on, so it
+                       sets no zone now, though those spans would hold it red over every span
+
+    An SLO with no budget isn't measured, so it's in none."""
+    counted: dict[str, dict[str, dict[str, object]]] = {}
+    for slo in slos:
+        budget = budgets.get(slo.id)
+        if budget is not None:
+            counted.setdefault(slo.service_name, {})[slo.id] = {
+                "set": budget.counted_set.value, "lookback_days": budget.entry_lookback_days,
+                "operation": slo.operation_name or None, "sets_zone": budget.drives_zones,
+                "set_matters": budget.has_data or budget.status_reason == "stopped_serving",
+                "stopped_serving": not budget.has_data and budget.status_reason == "stopped_serving",
+            }
+    return counted
+
+
+def recorded_sets(counted: Mapping[str, Mapping[str, object]]) -> dict[str, str]:
+    """What a freeze or its request records of a service's ``counted_sets``: the set of each SLO that set
+    its zone. One with no data, still warming up or on too few bad requests can't have held it,
+    and when it does count, its budget only joins the least one left: it can't be what reads recovered."""
+    return {slo_id: str(entry["set"]) for slo_id, entry in counted.items() if entry.get("sets_zone", True)}
+
+
+@dataclass(frozen=True)
+class SetChange:
+    """How what a service's SLOs count has moved since a freeze or request was measured: the operations
+    whose SLOs moved each way (None: an SLO on the whole service), in name order."""
+
+    # Reading no data now because they stopped serving (``stopped_serving``), whatever set they count:
+    # what failed when it froze isn't counted any more, so the service can read recovered on the rest.
+    stopped: tuple[str | None, ...] = ()
+    # Now counting only what they serve, where they counted every span then.
+    to_served: tuple[str | None, ...] = ()
+    # Counting every span again.
+    to_all: tuple[str | None, ...] = ()
+    # Of those counting every span again: how many days back the store looked for a request they
+    # served, None when no budget says.
+    lookback_days: int | None = None
+
+
+def set_change(recorded: Mapping[str, object] | None, counted: Mapping[str, Mapping[str, object]]) -> SetChange | None:
+    """None while every SLO a lift could rest on counts the set ``recorded`` when its freeze or request
+    was measured (DeployFreeze.sli_sets, a request's ``sli_sets``). No record: measured before the
+    entry-span rule, over every span, every SLO. An SLO the record doesn't name was created since, or set no zone
+    then (``recorded_sets``); one whose set decides nothing it reads now (``set_matters``) can't be what
+    reads recovered. Neither counts as a change. One it names that stopped serving does, whatever set it
+    counts: it reads no data, so it's out of the zone, while its calls out go on, which every span would
+    count, as before the rule. One with no spans in its window at all reads no data either way."""
+    stopped: set[str | None] = set()
+    served: set[str | None] = set()
+    every: set[str | None] = set()
+    lookbacks: list[int | None] = []
+    for slo_id, now in counted.items():
+        was = SliSet.ALL.value if recorded is None else recorded.get(slo_id)
+        if was is None:
+            continue
+        operation = now.get("operation")
+        if now.get("stopped_serving"):
+            stopped.add(operation)  # type: ignore[arg-type]
+            continue
+        if now["set"] == was or not now.get("set_matters", True):
+            continue
+        if now["set"] == SliSet.SERVED.value:
+            served.add(operation)  # type: ignore[arg-type]
+        else:
+            every.add(operation)  # type: ignore[arg-type]
+            lookbacks.append(now.get("lookback_days"))  # type: ignore[arg-type]
+    if not stopped and not served and not every:
+        return None
+    return SetChange(
+        stopped=_in_name_order(stopped), to_served=_in_name_order(served), to_all=_in_name_order(every),
+        lookback_days=max((d for d in lookbacks if d is not None), default=None),
+    )
+
+
+def _in_name_order(operations: set[str | None]) -> tuple[str | None, ...]:
+    """The whole service first, then operations by name."""
+    return tuple(sorted(operations, key=lambda op: (op is not None, op or "")))
 
 
 BURN_HISTORY_STEP = timedelta(minutes=5)

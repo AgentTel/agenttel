@@ -2,19 +2,21 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any
 
 from ulid import ULID
 
 from agenttel_server.models.deployment import DeployFreeze
 
-_COLUMNS = "id, service_name, reason, started_at, started_by, lifted_at, lifted_by"
+_COLUMNS = "id, service_name, reason, started_at, started_by, lifted_at, lifted_by, sli_sets"
 
 
 def _freeze(row: Any) -> DeployFreeze:
     return DeployFreeze(
         id=row[0], service_name=row[1], reason=row[2], started_at=row[3],
         started_by=row[4], lifted_at=row[5], lifted_by=row[6],
+        sli_sets=json.loads(row[7]) if row[7] else None,
     )
 
 
@@ -23,14 +25,15 @@ class DeployFreezeRepository:
 
     async def start(
         self, db: Any, tenant_id: str, service: str, reason: str, started_by: str,
+        *, sli_sets: dict[str, str] | None = None,
     ) -> tuple[DeployFreeze, bool]:
         """Freeze ``service``; returns (the active freeze, whether this call started it)."""
         async with db.execute(
-            f"""INSERT INTO deploy_freezes (id, tenant_id, service_name, reason, started_by)
-                VALUES (?, ?, ?, ?, ?)
+            f"""INSERT INTO deploy_freezes (id, tenant_id, service_name, reason, started_by, sli_sets)
+                VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT (tenant_id, service_name) WHERE lifted_at IS NULL DO NOTHING
                 RETURNING {_COLUMNS}""",
-            (str(ULID()), tenant_id, service, reason, started_by),
+            (str(ULID()), tenant_id, service, reason, started_by, json.dumps(sli_sets) if sli_sets is not None else None),
         ) as cur:
             row = await cur.fetchone()
         if row is not None:

@@ -139,7 +139,7 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
 
   return (
     <>
-      <DeployVerdict budgets={budgets} warming={warming} slos={allSlos} queue={queue.items} lift={lift} reaskHours={reaskHours} staleSince={staleSince}>
+      <DeployVerdict budgets={budgets} warming={warming} slos={allSlos} freezes={freezes} queue={queue.items} lift={lift} reaskHours={reaskHours} staleSince={staleSince}>
         {waitingProposals > 0 && (
           <NextStep
             action={
@@ -239,7 +239,8 @@ function Overview({ agent, staleSince }: { agent: AgentInfo; staleSince: string 
       <FreezeExplainer
         open={freezes.length > 0 || budgets.some(b => b.is_frozen || b.zone === 'red')}
         lift={lift}
-        held={freezes.some(f => !f.lifts_by_itself)}
+        held={freezes.some(f => !f.lifts_by_itself && !f.asks_before_lifting)}
+        asks={freezes.some(f => f.asks_before_lifting)}
       />
     </>
   )
@@ -249,6 +250,7 @@ function DeployVerdict({
   budgets,
   warming,
   slos,
+  freezes,
   queue,
   lift,
   reaskHours,
@@ -258,6 +260,7 @@ function DeployVerdict({
   budgets: ErrorBudgetServiceStatus[]
   warming: string[]
   slos: SloInfo[]
+  freezes: ActiveFreeze[]
   queue: ReturnType<typeof useDecisionQueue>['items']
   lift: string
   reaskHours: number
@@ -318,7 +321,13 @@ function DeployVerdict({
 
   return (
     <Verdict question="Can I deploy?" tone={tone} headline={headline} facts={facts} detail={detail} staleSince={staleSince}>
-      <FreezeActions budget={worst} ask={freezeAsks(queue, worst.service)} lift={lift} reaskHours={reaskHours} />
+      <FreezeActions
+        budget={worst}
+        ask={freezeAsks(queue, worst.service)}
+        asksBeforeLifting={freezes.some(f => f.service === worst.service && f.asks_before_lifting)}
+        lift={lift}
+        reaskHours={reaskHours}
+      />
       {children}
     </Verdict>
   )
@@ -344,6 +353,8 @@ function useLiftFreeze(service: string) {
 }
 
 const HELD = 'This one stays until someone lifts it.'
+/** A freeze the agent would lift but for a change in what its SLOs count: it asks a person first. */
+const ASKS = 'The agent asks in Decisions before lifting this one: what its SLOs count has changed since it froze.'
 
 /** A frozen service with no budget left, its last SLO removed: this row is the only place to lift it. */
 function FrozenWithoutBudget({ freeze }: { freeze: ActiveFreeze }) {
@@ -370,11 +381,13 @@ function FrozenWithoutBudget({ freeze }: { freeze: ActiveFreeze }) {
 function FreezeActions({
   budget,
   ask,
+  asksBeforeLifting,
   lift: liftAt,
   reaskHours,
 }: {
   budget: ErrorBudgetServiceStatus
   ask?: ApprovalItem
+  asksBeforeLifting: boolean
   lift: string
   reaskHours: number
 }) {
@@ -404,7 +417,11 @@ function FreezeActions({
           Lift freeze
         </Button>
         <span className="text-xs text-text-3">
-          {budget.freeze_lifts_by_itself === false ? HELD : `It lifts by itself once the budget is back above ${liftAt}.`}
+          {asksBeforeLifting
+            ? ASKS
+            : budget.freeze_lifts_by_itself === false
+              ? HELD
+              : `It lifts by itself once the budget is back above ${liftAt}.`}
         </span>
       </div>
     )
@@ -412,7 +429,13 @@ function FreezeActions({
   return null
 }
 
-function FreezeExplainer({ open, lift, held }: { open: boolean; lift: string; held: boolean }) {
+/**
+ * `held`: a freeze only a person lifts. `asks`: one the agent asks about before lifting, as what its SLOs
+ * count has changed since it froze. Either way the conditions on lifting by itself are said.
+ */
+function FreezeExplainer({ open, lift, held, asks }: { open: boolean; lift: string; held: boolean; asks: boolean }) {
+  const conditions = held || asks ? ", if this agent recorded it and none of the service's SLOs was removed" : ''
+  const asking = asks ? ' If what those SLOs count has changed since it froze, the agent asks in Decisions before lifting it.' : ''
   return (
     <details open={open} className="rounded-token border border-line bg-surface px-4 py-3 text-[13px] text-text-2">
       <summary className="cursor-pointer text-text">
@@ -424,10 +447,7 @@ function FreezeExplainer({ open, lift, held }: { open: boolean; lift: string; he
           The agent asks you before it records one. A pipeline step can read it from{' '}
           <code className="break-all font-mono text-xs">GET /api/agents/error-budget-agent/freeze-status</code>.
         </li>
-        <li>
-          It lifts by itself once the budget is back above {lift}
-          {held ? ", if this agent recorded it and none of the service's SLOs was removed" : ''}. You can lift it sooner.
-        </li>
+        <li>{`It lifts by itself once the budget is back above ${lift}${conditions}.${asking} You can lift it sooner.`}</li>
         <li>
           Record each deploy so the agent can tie burn to a release:{' '}
           <code className="break-all font-mono text-xs">POST /api/deployments</code> with{' '}

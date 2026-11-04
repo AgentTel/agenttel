@@ -73,6 +73,12 @@ function slo(over: Partial<SloInfo>): SloInfo {
 
 const SLOS = [slo({}), slo({ id: 'slo-2', operation_name: 'GET /never', target: 0.99, budget_status: 'no_data', budget_remaining: null, burn_rate: null, budget_exhaustion_hours: null })]
 
+// The explainer when a freeze doesn't lift by itself: when the agent leaves one to a person, and when it asks first.
+const HELD_EXPLAINED =
+  "It lifts by itself once the budget is back above 15%, if this agent recorded it and none of the service's SLOs was removed. You can lift it sooner."
+const ASKS_EXPLAINED =
+  "It lifts by itself once the budget is back above 15%, if this agent recorded it and none of the service's SLOs was removed. If what those SLOs count has changed since it froze, the agent asks in Decisions before lifting it. You can lift it sooner."
+
 function budget(over: Partial<ErrorBudgetServiceStatus>): ErrorBudgetServiceStatus {
   return { service: 'checkout', slo_count: 2, min_budget_remaining: 76.14, avg_budget_remaining: 76.14, max_burn_rate: 0.197, zone: 'green', is_frozen: false, ...over }
 }
@@ -227,6 +233,74 @@ describe('agent pages: the shell', () => {
     renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
     const day = await screen.findByRole('region', { name: /^Today · / })
     expect(day).toHaveTextContent(`Closed the freeze request: ${reason}`)
+  })
+
+  it.each(['budget fell to 10% or less', 'freeze already ended'])('words a closed request to lift a freeze from its reason: %s', async reason => {
+    setup({
+      audit: [
+        entry({
+          action_type: 'close_lift_request', action_label: 'Closed a request to lift a freeze', service: 'checkout',
+          input_data: { service: 'checkout', approval_id: 'a1' }, output_data: { approval_id: 'a1', closed_reason: reason },
+        }),
+      ],
+    })
+    renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
+    const day = await screen.findByRole('region', { name: /^Today · / })
+    expect(day).toHaveTextContent(`Closed the request to lift the freeze on checkout: ${reason}`)
+    expect(day).not.toHaveTextContent('Closed a request to lift a freeze')
+  })
+
+  it('words a lift the Error Budget agent asked about from who approved it', async () => {
+    setup({
+      audit: [
+        entry({
+          id: 'a1', agent_id: 'error-budget-agent', actor_kind: 'agent', actor_label: 'Error Budget agent',
+          action_type: 'lift_deploy_freeze', action_label: 'Lifted a freeze', service: 'checkout', operation: null, approved_by: 'sam',
+          description: 'Lifted the deployment freeze on checkout: approved by sam.', input_data: { service: 'checkout', freeze_id: 'f1' },
+        }),
+      ],
+    })
+    renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
+    const day = await screen.findByRole('region', { name: /^Today · / })
+    expect(day).toHaveTextContent('Lifted the deployment freeze on checkout: approved by sam.')
+    expect(day).not.toHaveTextContent('Lifted a freeze')
+  })
+
+  it('keeps the label for a lift no one approved, and for the decision on one', async () => {
+    setup({
+      audit: [
+        // Run through the chat tool's action gate: the row names no approver.
+        entry({
+          id: 'a1', agent_id: 'error-budget-agent', action_type: 'lift_deploy_freeze', action_label: 'Lifted a freeze', service: 'checkout',
+          operation: null, description: 'Lift deploy freeze on checkout: please', input_data: { service: 'checkout' },
+        }),
+        // The decision's own row: approved, and the run's row says what was done.
+        entry({
+          id: 'a2', agent_id: 'error-budget-agent', action_type: 'lift_deploy_freeze', action_label: 'Lifted a freeze', service: 'checkout',
+          operation: null, status: 'approved', outcome: 'executed', approved_by: 'sam', description: 'Approved by sam: Lift the deployment freeze on checkout?',
+          input_data: { service: 'checkout', freeze_id: 'f1' }, output_data: { approval_id: 'p1' },
+        }),
+      ],
+    })
+    renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
+    const day = await screen.findByRole('region', { name: /^Today · / })
+    expect(within(day).getAllByText('Lifted a freeze')).toHaveLength(2)
+    expect(day).not.toHaveTextContent('approved by sam.')
+  })
+
+  it('reads a record-only close of a request to lift as what would have happened', async () => {
+    setup({
+      audit: [
+        entry({
+          action_type: 'close_lift_request', status: 'skipped', outcome: 'skipped', action_label: 'Would have closed a request to lift a freeze',
+          service: 'checkout', input_data: { service: 'checkout', closed_reason: 'freeze already ended' }, output_data: { action_id: 'a1', result: null },
+        }),
+      ],
+    })
+    renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
+    const day = await screen.findByRole('region', { name: /^Today · / })
+    expect(day).toHaveTextContent('Would have closed a request to lift a freeze')
+    expect(day).not.toHaveTextContent('Closed the request to lift')
   })
 
   it('reads a record-only freeze close as what would have happened', async () => {
@@ -496,11 +570,47 @@ describe('Error Budget agent page: the verdict, exactly', () => {
     expect(rows).toHaveTextContent('Frozen')
     expect(rows).toHaveTextContent('by alice. This one stays until someone lifts it.')
     expect(screen.queryByText('No freezes recorded.')).not.toBeInTheDocument()
-    expect(screen.getByText(/^It lifts by itself once the budget is back above/)).toHaveTextContent(
-      "It lifts by itself once the budget is back above 15%, if this agent recorded it and none of the service's SLOs was removed. You can lift it sooner.",
-    )
+    expect(screen.getByText(/^It lifts by itself once the budget is back above/)).toHaveTextContent(HELD_EXPLAINED)
     await userEvent.click(within(rows).getByRole('button', { name: 'Lift freeze' }))
     await waitFor(() => expect(calls.unfreeze).toHaveBeenCalledWith('payments'))
+  })
+
+  it("says the agent asks before lifting its own freeze when what its SLOs count changed since it froze", async () => {
+    setup({
+      eb: ebInsights({
+        service_budgets: [budget({ is_frozen: true, zone: 'green', min_budget_remaining: 100, freeze_lifts_by_itself: false })],
+        active_freezes: [
+          {
+            service: 'checkout', reason: 'budget spent', started_at: NOW, started_by: 'error-budget-agent',
+            lifts_by_itself: false, asks_before_lifting: true, has_budget: true,
+          },
+        ],
+      }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    await waitFor(() =>
+      expect(verdict).toHaveTextContent('The agent asks in Decisions before lifting this one: what its SLOs count has changed since it froze.'),
+    )
+    expect(verdict).not.toHaveTextContent('This one stays until someone lifts it.')
+    expect(screen.getByText(/^It lifts by itself once the budget is back above/)).toHaveTextContent(ASKS_EXPLAINED)
+  })
+
+  it("keeps the words for a freeze the agent can't lift beside one it asks about", async () => {
+    setup({
+      eb: ebInsights({
+        service_budgets: [budget({ is_frozen: true, zone: 'green', min_budget_remaining: 90, freeze_lifts_by_itself: false })],
+        active_freezes: [
+          { service: 'checkout', reason: 'release train', started_at: NOW, started_by: 'alice', lifts_by_itself: false, asks_before_lifting: false, has_budget: true },
+          { service: 'payments', reason: 'budget spent', started_at: NOW, started_by: 'error-budget-agent', lifts_by_itself: false, asks_before_lifting: true, has_budget: false },
+        ],
+      }),
+    })
+    renderAt('/agents/error-budget-agent', <ErrorBudgetAgentDetail />)
+    const verdict = await answer()
+    await waitFor(() => expect(verdict).toHaveTextContent('This one stays until someone lifts it.'))
+    expect(verdict).not.toHaveTextContent('The agent asks in Decisions')
+    expect(screen.getByText(/^It lifts by itself once the budget is back above/)).toHaveTextContent(ASKS_EXPLAINED)
   })
 
   it('says a latency budget in the same terms as availability', async () => {

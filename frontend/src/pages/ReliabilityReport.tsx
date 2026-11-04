@@ -35,11 +35,13 @@ import {
   resultOverRange,
   routineLeftOut,
   rowNeedsOperation,
+  rowNoDataText,
   rowNote,
   serviceSlos,
   sloKind,
   sloName,
   spanLabel,
+  statusNowNote,
   tally,
   verdict,
   whatTheyDid,
@@ -520,7 +522,7 @@ function sloColumns(days: string[], to: string) {
       cell: ({ row }) => {
         const s = row.original
         if (s.removed_at || !s.status_now) return <span className="text-text-3">—</span>
-        return <BudgetCell status={s.status_now} remaining={s.budget_left_now} windowDays={s.window_days} noDataText={rowNeedsOperation(s) ? NEEDS_OPERATION : undefined} />
+        return <BudgetCell status={s.status_now} remaining={s.budget_left_now} windowDays={s.window_days} noDataText={rowNoDataText(s)} />
       },
     }),
     slo.display({
@@ -536,8 +538,8 @@ function sloColumns(days: string[], to: string) {
           )}
           {row.original.status_now && rowNeedsOperation(row.original) ? (
             <span className="block text-[11px] text-text-3">{NEEDS_OPERATION}</span>
-          ) : row.original.quiet_since && (
-            <span className="block text-[11px] text-text-3">no requests since {when(row.original.quiet_since)}</span>
+          ) : statusNowNote(row.original) && (
+            <span className="block text-[11px] text-text-3">{statusNowNote(row.original)}</span>
           )}
         </span>
       ),

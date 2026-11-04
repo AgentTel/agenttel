@@ -22,6 +22,8 @@ SLOs in it need them (``needs_latency``).
     hourly_counts(tenant, slos, now)            ──▶ each SLO's window by the hour: what a
                                                     forecast walks forward (windows.WindowWalk)
     baseline_histories(tenant, keys, now)       ──▶ 14 days of hourly readings
+    baseline_normals(tenant, keys, now)         ──▶ from the same read, each key's SLI baselines,
+                                                    over the server's baseline week
     baseline_windows(tenant, keys, now)         ──▶ one bucket per key over those 14 days, with
                                                     its histogram: what a latency proposal's share reads
     baseline_counts(tenant, keys, now)          ──▶ the same without histograms, with what the
@@ -39,7 +41,7 @@ from datetime import datetime, timedelta
 from itertools import accumulate, dropwhile
 
 from agenttel_server.models.slo import CorrectionWindow, SloDefinition
-from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSeries
+from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SliSeries, SliSet
 from agenttel_server.platform.slo.definition import availability_on, needs_latency, sli_counts
 from agenttel_server.platform.slo.windows import (
     Counts,
@@ -48,6 +50,7 @@ from agenttel_server.platform.slo.windows import (
     burn_rate,
     without,
 )
+from agenttel_server.platform.telemetry.baselines import hourly_baselines, in_baseline_week
 from agenttel_server.platform.telemetry_store import TelemetryQueryLimitError, telemetry_store
 from agenttel_server.platform.telemetry_store.base import MAX_KEYS_PER_CALL
 from agenttel_server.platform.telemetry_store.series import MINUTE, ceil_to, floor_to
@@ -152,7 +155,7 @@ async def _series_splitting(
 
 async def sli_window(
     tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
-    *, with_p50: bool = False, with_latency: bool = False, with_p99: bool = True,
+    *, with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
 ) -> dict[OperationKey, SliBucket]:
     """One bucket per key over [start, end), in as few calls as the store allows. ``with_p99`` False,
     with no other latency asked for, reads no histograms.
@@ -164,6 +167,7 @@ async def sli_window(
     for chunk in _chunks(keys):
         result.update(await telemetry_store.sli_window(
             tenant_id, chunk, start, end, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
+            all_spans=all_spans,
         ))
     return result
 
@@ -420,6 +424,18 @@ class SloReading:
     # The SLO key's own first request (read when measuring alerts), None without one found:
     # how much of its windows have anything to do with it.
     first_request: datetime | None = None
+    # The SLO window counted nothing, before correction windows were removed, and its rule left spans
+    # out of it: an operation that served in the lookback (a deciding span) but not in this
+    # window, whose calls out or inner work go on here. One whose requests a correction covers served.
+    stopped_serving: bool = False
+    # The same of the last hour: it served nothing in it while spans its rule leaves out went on. Its
+    # burn rate is None, and what says so says it served none.
+    served_none_last_hour: bool = False
+    # Which set its SLI counts: what the key serves, as it had a deciding span in the lookback,
+    # or every span. The same lookup that decides what the read counts says so, with how many days
+    # back it looked (``SliBucket.sli_set``, ``entry_lookback_days``).
+    sli_set: SliSet = SliSet.ALL
+    entry_lookback_days: int | None = None
 
 
 CURRENT = timedelta(hours=1)
@@ -567,8 +583,18 @@ async def read_slos(
             covered_from=_covered_from(whole, first_requests.get(key), window_start),
             window_starts={w: b.start for w in alert_windows if (b := buckets[w].get(key))},
             first_request=first_requests.get(key),
+            stopped_serving=_served_none(whole),
+            served_none_last_hour=_served_none(buckets[CURRENT].get(key)),
+            sli_set=whole.sli_set if whole is not None else SliSet.ALL,
+            entry_lookback_days=whole.entry_lookback_days if whole is not None else None,
         )
     return readings
+
+
+def _served_none(bucket: SliBucket | None) -> bool:
+    """A window that counted nothing, before correction windows are removed, while its rule left spans of
+    the key out of it: what the key serves stopped, and its calls out or inner work went on."""
+    return bucket is not None and bucket.total == 0 and bucket.uncounted > 0
 
 
 def _covered_from(whole: SliBucket | None, first_request: datetime | None, window_start: datetime) -> datetime | None:
@@ -593,7 +619,10 @@ async def _first_requests(
 # raw spans, so a tenant's result is kept for an hour (it changes slowly).
 BASELINE_DAYS = 14
 BASELINE_CACHE_SECONDS = 3600
-_baseline_cache: dict[tuple[str, tuple[OperationKey, ...]], tuple[datetime, dict[OperationKey, list[dict]]]] = {}
+_baseline_cache: dict[
+    tuple[str, tuple[OperationKey, ...]],
+    tuple[datetime, dict[OperationKey, list[dict[str, object]]], dict[OperationKey, dict[str, float]]],
+] = {}
 
 
 async def baseline_histories(
@@ -603,19 +632,41 @@ async def baseline_histories(
 
     Entries have the shape the baseline, trend and seasonality code reads:
     ``{error_rate, latency_p99_ms, throughput_rpm, timestamp}``. Hours with
-    no requests are left out.
+    no requests are left out, and so is the hour still going on.
     """
+    return (await _baseline_readings(tenant_id, keys, now))[0]
+
+
+async def baseline_normals(
+    tenant_id: str, keys: Sequence[OperationKey], now: datetime,
+) -> dict[OperationKey, dict[str, float]]:
+    """Each operation's SLI baselines, from the read ``baseline_histories`` makes (and keeps): the
+    ``error_rate`` and ``latency_p99_ms`` the server's baselines would be if they counted what an SLO
+    counts. ``baselines.hourly_baselines`` over the same hours as the server's, the one still going on
+    included, so for an operation whose spans all count they're the server's own figures. A figure
+    without a day of hours with one is left out.
+    """
+    return (await _baseline_readings(tenant_id, keys, now))[1]
+
+
+async def _baseline_readings(
+    tenant_id: str, keys: Sequence[OperationKey], now: datetime,
+) -> tuple[dict[OperationKey, list[dict[str, object]]], dict[OperationKey, dict[str, float]]]:
+    """``baseline_histories`` and ``baseline_normals``, one read per key, kept together for
+    BASELINE_CACHE_SECONDS."""
     wanted = tuple(sorted(dict.fromkeys(keys), key=lambda k: (k.service_name, k.operation_name or "")))
     cached = _baseline_cache.get((tenant_id, wanted))
     if cached and (now - cached[0]).total_seconds() < BASELINE_CACHE_SECONDS:
-        return cached[1]
+        return cached[1], cached[2]
     hour = timedelta(hours=1)
     end = floor_to(now, hour)
     # A key at a time, its histograms turned into small dicts before the next: 14 days of them for
     # hundreds of busy operations, all at once, are more than a 1 GiB process has.
     histories: dict[OperationKey, list[dict[str, object]]] = {}
+    normals: dict[OperationKey, dict[str, float]] = {}
     for key in wanted:
-        s = (await _series(tenant_id, [key], end - timedelta(days=BASELINE_DAYS), end, hour)).get(key)
+        # Up to now: the hour going on is in the server's baseline week, though not in a history.
+        s = (await _series(tenant_id, [key], end - timedelta(days=BASELINE_DAYS), now, hour)).get(key)
         if s is None:
             continue
         histories[key] = [
@@ -626,14 +677,15 @@ async def baseline_histories(
                 "timestamp": b.start.isoformat(),
             }
             for b in s.buckets
-            if b.total > 0
+            if b.total > 0 and b.start < end
         ]
+        normals[key] = hourly_baselines(b for b in s.buckets if in_baseline_week(b.start, now))
         del s  # before the next read: this key's histograms go first
     # Drop expired entries (a tenant's key set changes as operations come and go).
-    for cache_key in [k for k, (at, _) in _baseline_cache.items() if (now - at).total_seconds() >= BASELINE_CACHE_SECONDS]:
+    for cache_key in [k for k, (at, *_) in _baseline_cache.items() if (now - at).total_seconds() >= BASELINE_CACHE_SECONDS]:
         del _baseline_cache[cache_key]
-    _baseline_cache[(tenant_id, wanted)] = (now, histories)
-    return histories
+    _baseline_cache[(tenant_id, wanted)] = (now, histories, normals)
+    return histories, normals
 
 
 async def baseline_windows(

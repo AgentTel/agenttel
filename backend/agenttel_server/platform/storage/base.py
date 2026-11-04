@@ -321,6 +321,12 @@ class StorageBackend(abc.ABC):
         (ApprovalRepository.expire_freeze_requests)."""
         ...
 
+    @abc.abstractmethod
+    async def expire_lift_requests(self, approval_ids: Sequence[str], reason: str, at: datetime) -> list[ApprovalRequest]:
+        """Close these of the Error Budget agent's requests to lift a freeze, those still pending that
+        name the freeze they're about (ApprovalRepository.expire_lift_requests)."""
+        ...
+
     async def get_slo_coverage_map(self) -> list[dict]: ...
 
     # ------------------------------------------------------------------
@@ -383,6 +389,12 @@ class StorageBackend(abc.ABC):
         self, agent_id: str, action_type: str, service: str,
     ) -> ApprovalRequest | None:
         """The newest request by an agent for an action type on a service."""
+
+    @abc.abstractmethod
+    async def get_latest_approval_for_freeze(
+        self, agent_id: str, action_type: str, freeze_id: str,
+    ) -> ApprovalRequest | None:
+        """The newest request by an agent for an action type about one freeze (its params' freeze_id)."""
 
     @abc.abstractmethod
     async def resolve_pending_approval(
@@ -782,9 +794,10 @@ class StorageBackend(abc.ABC):
 
     @abc.abstractmethod
     async def start_deploy_freeze(
-        self, service: str, reason: str, started_by: str,
+        self, service: str, reason: str, started_by: str, *, sli_sets: dict[str, str] | None = None,
     ) -> tuple[DeployFreeze, bool]:
-        """Freeze a service; returns (the active freeze, whether this call started it)."""
+        """Freeze a service; returns (the active freeze, whether this call started it). ``sli_sets``: which
+        set each of its SLOs counted when the Error Budget agent measured it red, None without one."""
 
     @abc.abstractmethod
     async def lift_deploy_freeze(self, service: str, lifted_by: str) -> DeployFreeze | None: ...

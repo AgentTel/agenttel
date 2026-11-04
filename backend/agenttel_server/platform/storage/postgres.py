@@ -182,6 +182,11 @@ ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS exhaustion_hours DOUBLE PRECISI
 ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS p99_at TEXT;
 ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS low_traffic BOOLEAN NOT NULL DEFAULT FALSE;
 ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS stale_since TEXT;
+-- Which set the SLI counted: 'served' or 'all', NULL before the rule (every span), how many
+-- days back the store looked to decide it, and whether the last hour served none while other spans went on.
+ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS sli_set TEXT;
+ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS entry_lookback_days INTEGER;
+ALTER TABLE slo_budgets ADD COLUMN IF NOT EXISTS served_none_last_hour BOOLEAN NOT NULL DEFAULT FALSE;
 -- Budgets saved before statuses existed: status.slo_status without alerts, until the
 -- SLO agent's next run (every 30 s) saves the real one. Touches only rows with none.
 UPDATE slo_budgets SET
@@ -683,6 +688,9 @@ CREATE TABLE IF NOT EXISTS deploy_freezes (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS uq_deploy_freezes_active
     ON deploy_freezes (tenant_id, service_name) WHERE lifted_at IS NULL;
+-- Which set each SLO of the service counted when the Error Budget agent raised it, as JSON
+-- {slo_id: 'served' | 'all'}. NULL: raised before that rule, or by a person, measured over every span.
+ALTER TABLE deploy_freezes ADD COLUMN IF NOT EXISTS sli_sets TEXT;
 CREATE INDEX IF NOT EXISTS idx_deploy_freezes_tenant ON deploy_freezes (tenant_id, started_at DESC);
 
 -- Deploys: posted by a pipeline (source 'api'), or noticed at ingest when a
@@ -1124,6 +1132,9 @@ class PostgresStorage(StorageBackend):
     async def expire_freeze_requests(self, services: Sequence[str], reason: str, at: datetime) -> list[ApprovalRequest]:
         return await self._approvals.expire_freeze_requests(self.db, get_tenant_id(), services, reason, at)
 
+    async def expire_lift_requests(self, approval_ids: Sequence[str], reason: str, at: datetime) -> list[ApprovalRequest]:
+        return await self._approvals.expire_lift_requests(self.db, get_tenant_id(), approval_ids, reason, at)
+
     async def get_slo_coverage_map(self) -> list[dict]:
         return await self._slos.get_slo_coverage_map(self.db, get_tenant_id())
 
@@ -1180,6 +1191,13 @@ class PostgresStorage(StorageBackend):
     ) -> ApprovalRequest | None:
         return await self._approvals.get_latest_for_service(
             self.db, get_tenant_id(), agent_id, action_type, service,
+        )
+
+    async def get_latest_approval_for_freeze(
+        self, agent_id: str, action_type: str, freeze_id: str,
+    ) -> ApprovalRequest | None:
+        return await self._approvals.get_latest_for_freeze(
+            self.db, get_tenant_id(), agent_id, action_type, freeze_id,
         )
 
     async def resolve_pending_approval(
@@ -1745,9 +1763,9 @@ class PostgresStorage(StorageBackend):
     # ------------------------------------------------------------------
 
     async def start_deploy_freeze(
-        self, service: str, reason: str, started_by: str,
+        self, service: str, reason: str, started_by: str, *, sli_sets: dict[str, str] | None = None,
     ) -> tuple[DeployFreeze, bool]:
-        return await self._deploy_freezes.start(self.db, get_tenant_id(), service, reason, started_by)
+        return await self._deploy_freezes.start(self.db, get_tenant_id(), service, reason, started_by, sli_sets=sli_sets)
 
     async def lift_deploy_freeze(self, service: str, lifted_by: str) -> DeployFreeze | None:
         return await self._deploy_freezes.lift(self.db, get_tenant_id(), service, lifted_by)

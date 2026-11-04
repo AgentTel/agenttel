@@ -14,6 +14,12 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from agenttel_server.models.service import (
+    ENTRY_ROOT_SPAN_KIND,
+    NON_ENTRY_SPAN_KINDS,
+    is_deciding_span,
+    is_entry_span,
+)
 from agenttel_server.models.telemetry_store import (
     OperationKey,
     RetentionSettings,
@@ -21,6 +27,7 @@ from agenttel_server.models.telemetry_store import (
     SpanQuery,
     SpanRecord,
 )
+from agenttel_server.platform.slo.windows import Counts, budget_remaining
 from agenttel_server.platform.telemetry_store import histogram
 from agenttel_server.platform.telemetry_store.base import (
     DERIVE_PREFIXES,
@@ -217,10 +224,11 @@ async def test_migrations_rerun_cleanly_and_concurrently(_clickhouse, _pg_storag
         # One worker applied each file, the other found it done.
         assert sorted(first + second) == [
             "0001_init.sql", "0002_metric_points_dedup.sql", "0003_op_latest_without_capacity.sql",
+            "0004_sli_entry_class.sql",
         ]
         assert await run_migrations(admin, _pg_storage.pool, **kwargs) == []
         rows = (await admin.query(f"SELECT version FROM {database}.schema_migrations ORDER BY version")).result_rows
-        assert rows == [(1,), (2,), (3,)]
+        assert rows == [(1,), (2,), (3,), (4,)]
     finally:
         await admin.command(f"DROP DATABASE IF EXISTS {database}")
         await admin.close()
@@ -326,6 +334,7 @@ async def test_ttls_follow_the_retention_settings(_clickhouse, clickhouse_store)
         assert await ttl_days() == {
             "spans": 3, "metric_points": 3, "op_latest": 3, "logs": 14,
             "sli_minute": 30, "sli_hour": 200, "metric_points_hour": 200,
+            "sli_entry_ops": 91,  # fixed: reads filter by the lookback, and by retention
         }
     finally:
         await clickhouse_store.apply_retention(RetentionSettings())
@@ -460,3 +469,166 @@ async def test_a_failed_connect_closes_what_it_opened(_clickhouse, _pg_storage, 
     assert len(opened) == 2 and closed == opened  # the writer and the reader, both closed
     assert store._writer is None and store._reader is None
     await store.close()
+
+
+# --- the rollups' entry class, and rows from before it -----------------------------
+
+
+def test_the_migration_says_what_models_service_says():
+    """The views can't import it: this is what keeps the SQL and the Python one rule. Only a deciding
+    span (is_deciding_span) goes into sli_entry_ops; the rollups' class is 1 for one, 3 for an INTERNAL
+    root (is_entry_span's other half) and 2 for the rest. The contract suite's SPAN_KINDS runs it on
+    every store."""
+    sql = (migrate.MIGRATIONS_DIR / "0004_sli_entry_class.sql").read_text()
+    kinds = ", ".join(f"'{kind}'" for kind in sorted(NON_ENTRY_SPAN_KINDS))
+    deciding = f"span_kind NOT IN ({kinds})"
+    entry_ops = f"WHERE {deciding}\nGROUP BY"
+    entry_class = f"toUInt8(multiIf({deciding}, 1, span_kind = '{ENTRY_ROOT_SPAN_KIND}' AND parent_span_id = '', 3, 2)) AS entry_class"
+    assert sql.count(entry_ops) == 1  # sli_entry_ops: deciding spans and nothing else
+    assert sql.count(entry_class) == 2  # sli_minute, sli_hour
+    assert len(re.findall(r"span_kind NOT IN", sql)) == 3  # and no other
+
+
+    def entry_class(kind: str, parent: str) -> int:
+        return 1 if is_deciding_span(kind) else 3 if is_entry_span(kind, parent) else 2
+
+    spans = [("SERVER", ""), ("CONSUMER", "p"), ("", "p"), ("INTERNAL", ""), ("INTERNAL", "p"), ("CLIENT", ""), ("PRODUCER", "")]
+    assert [entry_class(kind, parent) for kind, parent in spans] == [1, 1, 1, 3, 2, 2, 2]
+
+
+async def test_only_a_deciding_span_says_an_operation_has_entry_spans(_clickhouse, clickhouse_store):
+    """sli_entry_ops: what every SLI read asks first. A scheduled job's runs, calls out and inner work
+    never put an operation there, whatever their parents."""
+    tenant, base = _tenant(), floor_to(datetime.now(timezone.utc) - timedelta(hours=2), HOUR)
+    await clickhouse_store.write_spans(tenant, [
+        _span("svc", "served", base, span_kind="SERVER", parent_span_id="p"),
+        _span("svc", "consumed", base, span_kind="CONSUMER"),
+        _span("svc", "nightly", base, span_kind="INTERNAL"),
+        _span("svc", "calls", base, span_kind="CLIENT"),
+        _span("svc", "sends", base, span_kind="PRODUCER"),
+        _span("svc", "inner", base, span_kind="INTERNAL", parent_span_id="p"),
+    ])
+    admin = await _admin(_clickhouse)
+    try:
+        rows = (await admin.query(
+            "SELECT operation_name FROM sli_entry_ops WHERE tenant_id = {t:String} ORDER BY operation_name",
+            parameters={"t": tenant},
+        )).result_rows
+    finally:
+        await admin.close()
+    assert rows == [("consumed",), ("served",)]
+
+
+@pytest.mark.parametrize("table", ["sli_minute", "sli_hour"])
+async def test_a_rollup_keeps_the_classes_apart_after_a_merge(_clickhouse, clickhouse_store, table):
+    tenant, base = _tenant(), floor_to(datetime.now(timezone.utc) - timedelta(hours=2), HOUR)
+    await clickhouse_store.write_spans(tenant, [
+        _span("svc", "op", base + timedelta(seconds=5), sample_weight=100.0, span_kind="SERVER", parent_span_id="p"),
+        _span("svc", "op", base + timedelta(seconds=5), sample_weight=1.0, span_kind="CONSUMER"),  # a root: still deciding
+        _span("svc", "op", base + timedelta(seconds=6), sample_weight=4.0, span_kind="INTERNAL"),  # a root: a job's run
+        _span("svc", "op", base + timedelta(seconds=6), sample_weight=7.0, span_kind="CLIENT"),  # a root: a call out
+        _span("svc", "op", base + timedelta(seconds=7), sample_weight=20.0, span_kind="CLIENT", parent_span_id="p"),
+        _span("svc", "op", base + timedelta(seconds=8), sample_weight=3.0, span_kind="INTERNAL", parent_span_id="p"),
+    ])
+    admin = await _admin(_clickhouse)
+    try:
+        await admin.command(f"OPTIMIZE TABLE {table} FINAL")
+        rows = (await admin.query(
+            f"SELECT entry_class, total FROM {table} WHERE tenant_id = {{t:String}} ORDER BY entry_class",
+            parameters={"t": tenant},
+        )).result_rows
+    finally:
+        await admin.close()
+    assert rows == [(1, 101.0), (2, 30.0), (3, 4.0)]
+
+
+async def _store_before_the_split(clickhouse, pg, monkeypatch):
+    """A store on its own database with the migrations before 0004, started long enough ago that
+    its windows reach what a test writes. ``upgrade()`` applies 0004 as a worker's next start does."""
+    url, password = clickhouse
+    database = f"agenttel_old_{uuid.uuid4().hex[:6]}"
+    files = migrate.migration_files()
+    assert [path.name for _, path in files[3:]] == ["0004_sli_entry_class.sql"]
+    monkeypatch.setattr(migrate, "migration_files", lambda: files[:3])
+    store = make_clickhouse_store(pg, url, password, database=database)
+    await store.initialize()
+    admin = await _admin(clickhouse, database)
+    try:
+        await admin.command(
+            "ALTER TABLE schema_migrations UPDATE applied_at = applied_at - INTERVAL 400 DAY "
+            "WHERE 1 SETTINGS mutations_sync = 2",
+        )
+    finally:
+        await admin.close()
+    await store._connect()
+
+    async def upgrade() -> None:
+        monkeypatch.setattr(migrate, "migration_files", lambda: files)
+        await store._connect()
+
+    return store, database, upgrade
+
+
+async def test_rows_from_before_the_split_read_as_they_did_and_decide_nothing(_clickhouse, _pg_storage, clickhouse_store, monkeypatch):
+    """Their spans' kinds were never kept, so they count as an unknown kind does. Never as no data
+    or a full budget: 100 good and 20 failed of one name read 120 and 20, 0% left at 95%, as before."""
+    store, database, upgrade = await _store_before_the_split(_clickhouse, _pg_storage, monkeypatch)
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    before = floor_to(now - timedelta(minutes=30), MINUTE)
+    mixed, quiet, calls = (OperationKey("svc", name) for name in ("POST /pay", "GET /quiet", "GET inventory"))
+    try:
+        await store.write_spans(tenant, [
+            _span("svc", "POST /pay", before, sample_weight=100.0, span_kind="SERVER", parent_span_id="p"),
+            _span("svc", "POST /pay", before, sample_weight=20.0, is_error=True, span_kind="CLIENT", parent_span_id="p"),
+            _span("svc", "GET /quiet", before, sample_weight=50.0, span_kind="SERVER", parent_span_id="p"),
+            _span("svc", "GET inventory", before, sample_weight=40.0, span_kind="CLIENT", parent_span_id="p"),
+        ])
+        await upgrade()
+        whole = OperationKey("svc", None)
+        keys = [mixed, quiet, calls, whole]
+
+        read = await store.sli_window(tenant, keys, now - timedelta(days=30), now)
+        assert (read[mixed].total, read[mixed].errors) == (120.0, 20.0)
+        assert budget_remaining(Counts(read[mixed].total, read[mixed].errors), 0.95) == 0.0
+        assert (read[quiet].total, read[quiet].errors) == (50.0, 0.0)
+        assert (read[calls].total, read[calls].errors) == (40.0, 0.0)
+        assert (read[whole].total, read[whole].errors) == (210.0, 20.0)
+
+        # New spans in the very same minute are split, and the old rows stay as they were. The new
+        # failed calls out don't count, since the operation now has an entry span. A key with only old
+        # rows has none, so its new calls out do: old rows must not make them read as nothing.
+        await store.write_spans(tenant, [
+            _span("svc", "POST /pay", before, sample_weight=100.0, span_kind="SERVER", parent_span_id="p"),
+            _span("svc", "POST /pay", before, sample_weight=30.0, is_error=True, span_kind="CLIENT", parent_span_id="p"),
+            _span("svc", "GET inventory", before, sample_weight=10.0, is_error=True, span_kind="CLIENT", parent_span_id="p"),
+        ])
+        for hours_ago in (1, 24 * 30):  # minute rollups, then hourly ones
+            read = await store.sli_window(tenant, keys, now - timedelta(hours=hours_ago), now)
+            assert (read[mixed].total, read[mixed].errors) == (220.0, 20.0)  # 120 and 20 old, 100 and 0 new
+            assert (read[quiet].total, read[quiet].errors) == (50.0, 0.0)
+            assert (read[calls].total, read[calls].errors) == (50.0, 10.0)  # 40 old, 10 new and failed
+            assert (read[whole].total, read[whole].errors) == (310.0, 20.0)  # entry spans and old rows: 220 + 50 + 40
+        series = await store.sli_series(tenant, [mixed], before, before + MINUTE, MINUTE)
+        assert (series[mixed].buckets[0].total, series[mixed].buckets[0].errors) == (220.0, 20.0)
+        assert budget_remaining(Counts(220.0, 20.0), 0.95) == 0.0
+    finally:
+        admin = await _admin(_clickhouse, None)
+        await admin.command(f"DROP DATABASE IF EXISTS {database}")
+        await admin.close()
+        await store.close()
+
+
+async def test_the_migration_reruns_on_a_database_it_already_changed(_clickhouse, clickhouse_store):
+    """ClickHouse has no DDL transactions: a half-applied file runs again from its first statement."""
+    tenant, base = _tenant(), floor_to(datetime.now(timezone.utc) - timedelta(hours=2), HOUR)
+    key = OperationKey("svc", "op")
+    await clickhouse_store.write_spans(tenant, [_span("svc", "op", base, sample_weight=5.0, span_kind="SERVER")])
+    admin = await _admin(_clickhouse)
+    try:
+        path = migrate.MIGRATIONS_DIR / "0004_sli_entry_class.sql"
+        for statement in migrate.statements(path.read_text(), database=TEST_DATABASE, admin_user=ADMIN_USER):
+            await admin.command(statement)
+    finally:
+        await admin.close()
+    await clickhouse_store.write_spans(tenant, [_span("svc", "op", base, sample_weight=2.0, span_kind="SERVER")])
+    assert (await clickhouse_store.sli_window(tenant, [key], base, base + HOUR))[key].total == 7.0

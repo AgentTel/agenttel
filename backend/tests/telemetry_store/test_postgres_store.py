@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import time
 import uuid
+from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
 
 import pytest
 
 from agenttel_server.models.telemetry_store import OperationKey, SpanQuery, SpanRecord, TraceQuery
+from agenttel_server.platform.telemetry_store import postgres
 from agenttel_server.platform.telemetry_store.base import TelemetryQueryLimitError
 from agenttel_server.platform.telemetry_store.postgres import (
+    _ENTRY_KEYS_SQL,
     LOOKUP_TIMEOUT_MS,
+    SLI_ENTRY_INDEX,
     SLI_INDEX,
     PostgresTelemetryStore,
 )
@@ -190,3 +195,324 @@ async def test_history_starts_inside_retention_even_before_the_old_spans_are_del
         )])
 
     assert await store.history_start(tenant) == fresh
+
+
+async def test_the_entry_lookup_uses_its_own_index(_pg_storage):
+    """Every SLI read asks this. Off idx_spans_sli it read every call out of a key with no deciding
+    span, about a second per million. So: enough rows for the planner to choose, as analyzed, on the
+    real table with all its indexes, for every shape of key: a named operation and a whole service,
+    with deciding spans and without. Only deciding spans are in the index, and only they're found: a
+    scheduled job's runs (INTERNAL roots) aren't. Rolled back, so no other test sees them."""
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    await store.ensure_sli_index()
+    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    async with _pg_storage.pool.acquire() as conn:
+        transaction = conn.transaction()
+        await transaction.start()
+        try:
+            await conn.execute(
+                """INSERT INTO spans (id, tenant_id, trace_id, parent_span_id, service_name, operation_name, span_kind,
+                                      status_code, start_time, end_time, duration_ms, recorded_at, is_error, sample_weight)
+                   SELECT $1 || g, $1, 'x', CASE WHEN g % 10 = 1 THEN '' ELSE 'p' END,
+                          CASE WHEN g % 10 = 2 THEN 'worker' ELSE 'svc' END,
+                          CASE g % 10 WHEN 0 THEN 'served' WHEN 1 THEN 'nightly' WHEN 2 THEN 'poll' ELSE 'calls' END,
+                          CASE g % 10 WHEN 0 THEN 'SERVER' WHEN 1 THEN 'INTERNAL' WHEN 2 THEN 'INTERNAL' ELSE 'CLIENT' END,
+                          1, '2026-06-01', '2026-06-01', 5.0, '2026-06-01', false, 1.0
+                   FROM generate_series(1, 20000) g""",
+                tenant,
+            )
+            await conn.execute("ANALYZE spans")
+            plans = {
+                shape: "\n".join(row[0] for row in await conn.fetch(f"EXPLAIN {_ENTRY_KEYS_SQL}", tenant, *args, "2026-01-01"))
+                for shape, args in {
+                    "operations with and without": (["svc", "svc", "svc"], ["served", "calls", "nightly"], []),
+                    "services with and without": ([], [], ["svc", "worker"]),
+                }.items()
+            }
+            found = await conn.fetch(
+                _ENTRY_KEYS_SQL, tenant, ["svc", "svc", "svc"], ["served", "calls", "nightly"], ["svc", "worker", "none"], "2026-01-01",
+            )
+            definition = await conn.fetchval("SELECT indexdef FROM pg_indexes WHERE indexname = $1", SLI_ENTRY_INDEX)
+        finally:
+            await transaction.rollback()
+    for shape, plan in plans.items():
+        assert SLI_ENTRY_INDEX in plan, (shape, plan)
+        assert "Seq Scan on spans" not in plan, (shape, plan)
+    assert sorted((row["service_name"], row["operation_name"] or "") for row in found) == [("svc", ""), ("svc", "served")]
+    assert "parent_span_id" not in definition  # deciding spans only: a missing parent decides nothing
+
+
+async def test_a_read_answers_the_same_before_the_entry_index_is_built(_pg_storage):
+    """It builds in the background on upgrade, and that mustn't change a figure."""
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    now = datetime.now(timezone.utc)
+    end = now - timedelta(hours=1)
+    key = OperationKey("svc", "op")
+    await store.write_spans(tenant, [
+        SpanRecord(trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], parent_span_id="p", service_name="svc",
+                   operation_name="op", start_time=end, end_time=end, duration_ms=5.0, span_kind=kind, sample_weight=weight)
+        for kind, weight in (("SERVER", 3.0), ("CLIENT", 5.0))
+    ])
+    async with _pg_storage.pool.acquire() as conn:
+        await conn.execute(f"DROP INDEX IF EXISTS {SLI_ENTRY_INDEX}")
+
+    assert (await store.sli_window(tenant, [key], now - timedelta(days=1), now))[key].total == 3.0
+
+
+async def _entry_index_valid(pg) -> bool | None:
+    async with pg.pool.acquire() as conn:
+        return await conn.fetchval(
+            "SELECT i.indisvalid FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = $1",
+            SLI_ENTRY_INDEX,
+        )
+
+
+async def test_a_failed_index_build_is_tried_again_without_a_restart(_pg_storage, monkeypatch):
+    """A build that fails, as one cut off by a Postgres restart does, left the index invalid until the
+    backend next started: every SLI read ran without it meanwhile. It's tried again, after a wait."""
+    monkeypatch.setattr(postgres, "SLI_INDEX_RETRY_SECONDS", (0.01,), raising=False)
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    async with _pg_storage.pool.acquire() as conn:
+        await conn.execute(f"DROP INDEX IF EXISTS {SLI_ENTRY_INDEX}")
+    tries = 0
+    build = store.ensure_sli_index
+
+    async def failing_once() -> bool:
+        nonlocal tries
+        tries += 1
+        if tries == 1:
+            raise OSError("the server closed the connection during index validation")
+        return await build()
+
+    store.ensure_sli_index = failing_once
+    await asyncio.wait_for(store._ensure_sli_index_logged(), timeout=30)
+
+    assert tries == 2
+    assert await _entry_index_valid(_pg_storage) is True
+
+
+async def test_a_process_that_finds_another_building_looks_again(_pg_storage, monkeypatch):
+    """Another process holding the build lock may fail too, or stop: this one checks again, and builds
+    what's still missing once the lock is free."""
+    monkeypatch.setattr(postgres, "SLI_INDEX_RETRY_SECONDS", (0.05,), raising=False)
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    async with _pg_storage.pool.acquire() as conn:
+        await conn.execute(f"DROP INDEX IF EXISTS {SLI_ENTRY_INDEX}")
+    async with _pg_storage.pool.acquire() as other:
+        assert await other.fetchval("SELECT pg_try_advisory_lock($1)", postgres.SLI_INDEX_LOCK_KEY)
+        building = asyncio.create_task(store._ensure_sli_index_logged())
+        await asyncio.sleep(0.3)
+        assert not building.done()  # still waiting its turn
+        await other.execute("SELECT pg_advisory_unlock($1)", postgres.SLI_INDEX_LOCK_KEY)
+        await asyncio.wait_for(building, timeout=30)
+
+    assert await _entry_index_valid(_pg_storage) is True
+
+
+async def test_the_entry_lookup_stops_at_the_lookup_time_limit(_pg_storage, monkeypatch):
+    """Without its index the lookup reads every call out of a key with none: 50 s for a million in
+    review. It stops at the lookup limit, and the read reads as too costly, so the agents keep the
+    budgets they last saved rather than wait on it."""
+    monkeypatch.setattr(postgres, "LOOKUP_TIMEOUT_MS", 50)
+    monkeypatch.setattr(
+        postgres, "_ENTRY_KEYS_SQL", f"SELECT q.* FROM ({postgres._ENTRY_KEYS_SQL}) AS q, (SELECT pg_sleep(5)) AS slow",
+    )
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    now = datetime.now(timezone.utc)
+    key = OperationKey("svc", "op")
+
+    started = time.perf_counter()
+    with pytest.raises(TelemetryQueryLimitError):
+        await store.sli_window(f"test_{uuid.uuid4().hex[:8]}", [key], now - timedelta(days=1), now)
+    assert time.perf_counter() - started < 3
+
+    async with _pg_storage.pool.acquire() as conn:
+        assert await conn.fetchval("SHOW statement_timeout") == "0"
+
+
+async def _build_backend(conn) -> int | None:
+    """The backend running the entry index's build, if any."""
+    return await conn.fetchval(
+        "SELECT pid FROM pg_stat_activity WHERE query LIKE 'CREATE INDEX CONCURRENTLY%' AND query LIKE $1",
+        f"%{SLI_ENTRY_INDEX}%",
+    )
+
+
+async def test_a_build_whose_process_dies_stops_rather_than_hold_spans(_pg_storage):
+    """A backend killed while its build waits (SIGKILL, out of memory, a stop past its grace) left the
+    build running in Postgres, holding its lock on spans: the restarted backend's schema step queued
+    behind it, ingest's inserts behind that, and the API stayed down until the build ended. Postgres
+    now stops a build whose client is gone, leaving the index invalid for the retry to rebuild."""
+    import asyncpg
+
+    url = _pg_storage._database_url
+    async with _pg_storage.pool.acquire() as conn:
+        await conn.execute(f"DROP INDEX IF EXISTS {SLI_ENTRY_INDEX}")
+    older = await asyncpg.connect(url)  # a query older than the build, which it waits for
+    dying = await asyncpg.connect(url)  # the killed process's connection
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+
+    @asynccontextmanager
+    async def on_the_dying_connection():
+        yield dying
+
+    store._conn = on_the_dying_connection
+    pid = None
+    try:
+        snapshot = older.transaction(isolation="repeatable_read")
+        await snapshot.start()
+        await older.fetchval("SELECT 1")
+        building = asyncio.create_task(store.ensure_sli_index())
+        async with _pg_storage.pool.acquire() as conn:
+            for _ in range(200):
+                if pid := await _build_backend(conn):
+                    break
+                await asyncio.sleep(0.05)
+            assert pid, "the build never started"
+            await asyncio.sleep(0.5)
+            dying.terminate()  # the socket closes, with no goodbye: as a killed process's does
+            with contextlib.suppress(Exception):
+                await building
+            for _ in range(150):
+                if not await conn.fetchval("SELECT count(*) FROM pg_stat_activity WHERE pid = $1", pid):
+                    break
+                await asyncio.sleep(0.1)
+            still_running = await conn.fetchval("SELECT count(*) FROM pg_stat_activity WHERE pid = $1", pid)
+            if still_running:
+                await conn.execute("SELECT pg_terminate_backend($1)", pid)
+        assert not still_running, "the build kept running with its client gone"
+        assert await _entry_index_valid(_pg_storage) is False
+    finally:
+        await older.close()
+        if not dying.is_closed():
+            await dying.close()
+    await PostgresTelemetryStore(_pg_storage, build_index=False).ensure_sli_index()
+    assert await _entry_index_valid(_pg_storage) is True
+
+
+async def test_a_build_leaves_its_connection_as_it_was(_pg_storage):
+    """Its client check is for the build alone: a pooled connection goes back without it."""
+    import asyncpg
+
+    conn = await asyncpg.connect(_pg_storage._database_url)
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+
+    @asynccontextmanager
+    async def on_this_connection():
+        yield conn
+
+    store._conn = on_this_connection
+    try:
+        async with _pg_storage.pool.acquire() as other:
+            await other.execute(f"DROP INDEX IF EXISTS {SLI_ENTRY_INDEX}")
+        assert await store.ensure_sli_index() is True
+        assert await conn.fetchval("SHOW client_connection_check_interval") == "0"
+    finally:
+        await conn.close()
+
+
+async def test_a_rebuild_drops_what_an_interrupted_rebuild_left(_pg_storage):
+    """A REINDEX CONCURRENTLY cut off (a Postgres restart, the backend killed) leaves an invalid copy,
+    <index>_ccnew. The next rebuild made another and left it there for good, and one cut off once it
+    was ready went on being updated by every write. It's dropped, concurrently, before rebuilding, and
+    only an invalid one of that name."""
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    now = datetime.now(timezone.utc)
+    await store.write_spans(tenant, [
+        SpanRecord(trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], service_name="svc", operation_name="op",
+                   start_time=now, end_time=now, duration_ms=5.0, span_kind="SERVER")
+        for _ in range(2)
+    ])
+    leftover, valid = f"{SLI_ENTRY_INDEX}_ccnew", f"{SLI_ENTRY_INDEX}_ccnew1"
+    async with _pg_storage.pool.acquire() as conn:
+        await conn.execute(f"DROP INDEX IF EXISTS {SLI_ENTRY_INDEX}")
+        # A build that fails leaves its index invalid, as a cut-off REINDEX leaves its copy: this one
+        # divides by zero on the spans just written.
+        with contextlib.suppress(Exception):
+            await conn.execute(f"CREATE INDEX CONCURRENTLY {leftover} ON spans ((1 / (duration_ms - 5.0)))")
+        assert await conn.fetchval(
+            "SELECT i.indisvalid FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid WHERE c.relname = $1", leftover,
+        ) is False
+        await conn.execute(f"CREATE INDEX {valid} ON spans (tenant_id) WHERE false")  # valid: not a leftover
+    try:
+        assert await store.ensure_sli_index() is True
+
+        async with _pg_storage.pool.acquire() as conn:
+            names = {row["relname"] for row in await conn.fetch(
+                "SELECT relname FROM pg_class WHERE starts_with(relname, $1)", SLI_ENTRY_INDEX,
+            )}
+        assert names == {SLI_ENTRY_INDEX, valid}
+        assert await _entry_index_valid(_pg_storage) is True
+    finally:
+        async with _pg_storage.pool.acquire() as conn:
+            await conn.execute(f"DROP INDEX IF EXISTS {leftover}, {valid}")
+
+
+async def test_a_rebuild_drops_the_old_index_an_interrupted_rebuild_left(_pg_storage):
+    """A REINDEX CONCURRENTLY cut off after its swap, while it waits for readers of spans (pg_dump, say)
+    before marking the old index dead, leaves that old index as <index>_ccold: invalid, and still ready,
+    so every write to spans goes on updating it. The index itself reads valid, so nothing looked again.
+    It's dropped, concurrently, at the next start, and only an invalid one of that name."""
+    import asyncpg
+
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    now = datetime.now(timezone.utc)
+    await store.write_spans(tenant, [
+        SpanRecord(trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], service_name="svc", operation_name="op",
+                   start_time=now, end_time=now, duration_ms=5.0, span_kind="SERVER")
+        for _ in range(2)
+    ])
+    assert await store.ensure_sli_index() is True
+    leftover, valid = f"{SLI_ENTRY_INDEX}_ccold", f"{SLI_ENTRY_INDEX}_ccold1"
+    url = _pg_storage._database_url
+    reader = await asyncpg.connect(url)
+    rebuilding = await asyncpg.connect(url)
+    reindex = None
+    try:
+        async with reader.transaction():
+            # Holds spans until it ends, with no snapshot for the rebuild to wait on before its swap
+            await reader.execute("LOCK TABLE spans IN ACCESS SHARE MODE")
+            pid = rebuilding.get_server_pid()
+            reindex = asyncio.create_task(rebuilding.execute(f"REINDEX INDEX CONCURRENTLY {SLI_ENTRY_INDEX}"))
+            async with _pg_storage.pool.acquire() as conn:
+                phase = None
+                for _ in range(200):
+                    phase = await conn.fetchval("SELECT phase FROM pg_stat_progress_create_index WHERE pid = $1", pid)
+                    if phase == "waiting for readers before marking dead":
+                        break
+                    await asyncio.sleep(0.05)
+                assert phase == "waiting for readers before marking dead"
+                await conn.execute("SELECT pg_cancel_backend($1)", pid)  # as a restart or the backend's end does
+            with pytest.raises(asyncpg.exceptions.QueryCanceledError):
+                await reindex
+        async with _pg_storage.pool.acquire() as conn:
+            left = await conn.fetchrow(
+                "SELECT i.indisvalid, i.indisready FROM pg_class c JOIN pg_index i ON i.indexrelid = c.oid "
+                "WHERE c.relname = $1",
+                leftover,
+            )
+            await conn.execute(f"CREATE INDEX {valid} ON spans (tenant_id) WHERE false")  # valid: not a leftover
+        assert (left["indisvalid"], left["indisready"]) == (False, True)
+        assert await _entry_index_valid(_pg_storage) is True
+
+        assert await store.ensure_sli_index() is True
+
+        async with _pg_storage.pool.acquire() as conn:
+            names = {row["relname"] for row in await conn.fetch(
+                "SELECT relname FROM pg_class WHERE starts_with(relname, $1)", SLI_ENTRY_INDEX,
+            )}
+        assert names == {SLI_ENTRY_INDEX, valid}
+        assert await _entry_index_valid(_pg_storage) is True
+    finally:
+        await reader.close()
+        if reindex is not None and not reindex.done():
+            rebuilding.terminate()
+            with contextlib.suppress(Exception):
+                await reindex
+        if not rebuilding.is_closed():
+            await rebuilding.close()
+        async with _pg_storage.pool.acquire() as conn:
+            await conn.execute(f"DROP INDEX IF EXISTS {leftover}, {valid}")

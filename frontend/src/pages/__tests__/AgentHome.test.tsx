@@ -408,6 +408,26 @@ describe('Home once set up', () => {
     expect(screen.queryByRole('button', { name: /Remove/ })).not.toBeInTheDocument()
   })
 
+  it('says an SLO whose operation stopped serving served no requests, in its budget row and on the agent card', async () => {
+    // Its outgoing calls go on, so "no requests in the window" would be wrong beside its charts
+    const stopped = slo({ id: 'stopped', operation_name: 'POST /refund', budget_status: 'no_data', budget_remaining: null, budget_has_data: false, budget_status_reason: 'stopped_serving' })
+    api.listSlos.mockResolvedValue([stopped])
+    const { unmount } = renderHome('/?tab=observe')
+    const panel = await screen.findByRole('tabpanel')
+    const row = within((await within(panel).findByRole('link', { name: 'checkout · POST /refund' })).closest('li')!)
+    expect(row.getByText('No data')).toBeInTheDocument()
+    expect(row.getByText('no requests served in the window')).toBeInTheDocument()
+    expect(within(panel).queryByText('no requests in the window')).not.toBeInTheDocument()
+    unmount()
+
+    renderHome()
+    const ebCard = await card('Error Budget Agent')
+    const cardRow = within((await within(ebCard).findByRole('link', { name: 'POST /refund' })).closest('li')!)
+    expect(cardRow.getByText('No data')).toBeInTheDocument()
+    expect(cardRow.getByText('no requests served in the window')).toBeInTheDocument()
+    expect(within(ebCard).queryByText('no requests in the window')).not.toBeInTheDocument()
+  })
+
   it("doesn't count an SLO that needs an operation as a budget, and still lists it", async () => {
     const wide = slo({ id: 'wide', service_name: 'search', operation_name: null, slo_type: 'latency', budget_status: 'no_data', budget_remaining: null, budget_has_data: false, unmeasurable_reason: 'needs_operation' })
     api.listSlos.mockResolvedValue([slo({}), wide])

@@ -8,13 +8,17 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
+from agenttel_server.models.telemetry_store import OperationKey
 from agenttel_server.platform.telemetry_store import histogram
 from agenttel_server.platform.telemetry_store.attributes import read_back, read_back_all
 from agenttel_server.platform.telemetry_store.base import lookup_window
 from agenttel_server.platform.telemetry_store.series import (
+    ENTRY_LOOKBACK,
     HOUR,
     MINUTE,
+    entry_cutoff,
     floor_to,
+    keys_with_entries,
     plan_series,
     plan_window,
 )
@@ -227,3 +231,23 @@ def test_read_back_keeps_types_the_way_every_store_returns_them():
     assert read_back(b"\x00\x01") == "AAE="
     assert read_back(None) is None
     assert read_back_all({"keep": 1, "drop": None}) == {"keep": 1}
+
+
+# --- which keys count only their entry spans ------------------------------------------
+
+
+def test_what_a_key_counts_is_decided_from_now_and_within_what_retention_holds():
+    assert timedelta(days=90) == ENTRY_LOOKBACK  # the longest window an SLO can be created with
+    assert entry_cutoff(NOW) == NOW - timedelta(days=90)
+    assert entry_cutoff(NOW, NOW - timedelta(days=7)) == NOW - timedelta(days=7)
+    assert entry_cutoff(NOW, NOW - timedelta(days=395)) == NOW - timedelta(days=90)
+
+
+def test_a_whole_service_has_entries_when_any_of_its_operations_does():
+    served, calls, whole, other = (
+        OperationKey("a", "served"), OperationKey("a", "calls"), OperationKey("a", None), OperationKey("b", None),
+    )
+
+    assert keys_with_entries([served, calls, whole, other], [("a", "served")]) == {served, whole}
+    assert keys_with_entries([calls, whole], [("a", "")]) == {whole}  # a service read whole comes back under ''
+    assert keys_with_entries([served, whole], []) == set()

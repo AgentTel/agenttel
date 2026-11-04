@@ -9,6 +9,7 @@ from enum import Enum
 from pydantic import AwareDatetime, BaseModel, ConfigDict, Field, computed_field
 
 from agenttel_server.models.approval import ApprovalRequest
+from agenttel_server.models.telemetry_store import SliSet
 
 # The share of its requests a latency SLO promises under its threshold, unless it says otherwise.
 DEFAULT_LATENCY_OBJECTIVE = 0.99
@@ -117,9 +118,8 @@ def slo_statement_short(slo_type: SloType, target: float, objective: float) -> s
 
 
 def slo_unmeasurable_reason(slo_type: SloType, operation_name: str | None) -> str | None:
-    """Why this SLO can't be measured, as a status reason. Rollups sum every span kind, so a share
-    of a whole service's spans isn't a share of its requests, in either direction; a row saved
-    before a new one was refused reads as needing an operation rather than as a wrong number."""
+    """Why this SLO can't be measured, as a status reason: a latency SLO is on an operation, and a
+    row saved on a whole service, from before a new one was refused, reads as needing one."""
     if slo_type == SloType.AVAILABILITY:
         return None
     if slo_type == SloType.LATENCY:
@@ -268,7 +268,7 @@ class SloBudget(BaseModel):
     warming_up_until: datetime | None = None
     # One status for every screen (platform/slo/status.py): healthy, at_risk, breached, stale,
     # warming_up or no_data, with why (within_target, alert_firing, low_budget, budget_spent,
-    # low_traffic, warming_up, no_requests, needs_operation, not_measured). status_since is when it last changed:
+    # low_traffic, warming_up, no_requests, stopped_serving, needs_operation, not_measured). status_since is when it last changed:
     # the saved row keeps it while the status holds. None until measured.
     status: str | None = None
     status_reason: str | None = None
@@ -296,6 +296,19 @@ class SloBudget(BaseModel):
     # Set while the last measurement failed, from when: these are older figures, as of
     # computed_at, and a status that was healthy or warming_up reads stale meanwhile.
     stale_since: datetime | None = None
+    # Which set its SLI counted: what the key serves, as it had a deciding span in the last
+    # entry_lookback_days days, or every span. None on a budget saved before that rule, which counted
+    # every span (``counted_set``). A freeze the Error Budget agent raises records it (DeployFreeze.sli_sets).
+    sli_set: SliSet | None = None
+    entry_lookback_days: int | None = None
+    # The last hour counted nothing (burn_rate None) while spans its rule leaves out went on: it served
+    # none in that hour, and what says so says "served".
+    served_none_last_hour: bool = False
+
+    @property
+    def counted_set(self) -> SliSet:
+        """The set this budget counted: a budget saved before the entry-span rule counted every span."""
+        return self.sli_set or SliSet.ALL
 
     @property
     def drives_zones(self) -> bool:

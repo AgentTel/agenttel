@@ -23,8 +23,14 @@ async def execute_freeze(
     """Enforce a deployment freeze on a service (a row in ``deploy_freezes``)."""
     svc = str(action.params.get("service", ""))
     # The loop's own request rests on a budget. One asked for through the tool is whoever asked's.
-    started_by = agent_id if "budget_remaining" in action.params else str(action.params.get("requested_by") or "freeze tool")
-    freeze, started = await storage.start_deploy_freeze(svc, reason=action.description, started_by=started_by)
+    on_budget = "budget_remaining" in action.params
+    started_by = agent_id if on_budget else str(action.params.get("requested_by") or "freeze tool")
+    # What the budget it rests on counted: a request from before that rule recorded nothing.
+    recorded = action.params.get("sli_sets")
+    freeze, started = await storage.start_deploy_freeze(
+        svc, reason=action.description, started_by=started_by,
+        sli_sets={str(k): str(v) for k, v in recorded.items()} if on_budget and isinstance(recorded, dict) else None,
+    )
 
     action.status = "executed"
     action.executed_at = datetime.now(timezone.utc)
@@ -100,6 +106,7 @@ async def execute_lift_freeze(
             "freeze_duration_started": str(freeze_start),
         },
         status="executed",
+        approved_by=action.approved_by,  # a person approved it: Activity words the lift from them
     )
 
     try:
