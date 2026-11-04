@@ -107,7 +107,7 @@ ERROR_BUDGET_ACTIONS: dict[str, dict] = {
     },
     "close_freeze_request": {"service": "checkout", "approval_id": "a-1", "closed_reason": "budget recovered", "budget_remaining": 0.6},
     # Its own request to lift a freeze, still waiting when the budget is red again (#353)
-    "close_lift_request": {"service": "checkout", "approval_id": "a-2", "closed_reason": "budget low again", "budget_remaining": 0.0},
+    "close_lift_request": {"service": "checkout", "approval_id": "a-2", "closed_reason": "budget fell to 10% or less", "budget_remaining": 0.0},
     "override_deployment_freeze": {"service": "checkout"},
     "budget_warning": {
         "service": "checkout", "zone": "orange", "severity": "high", "budget_remaining": 0.2,

@@ -322,9 +322,9 @@ class StorageBackend(abc.ABC):
         ...
 
     @abc.abstractmethod
-    async def expire_lift_requests(self, services: Sequence[str], reason: str, at: datetime) -> list[ApprovalRequest]:
-        """Close the Error Budget agent's pending requests to lift a freeze on these services, those
-        naming the freeze they're about (ApprovalRepository.expire_lift_requests)."""
+    async def expire_lift_requests(self, approval_ids: Sequence[str], reason: str, at: datetime) -> list[ApprovalRequest]:
+        """Close these of the Error Budget agent's requests to lift a freeze, those still pending that
+        name the freeze they're about (ApprovalRepository.expire_lift_requests)."""
         ...
 
     async def get_slo_coverage_map(self) -> list[dict]: ...

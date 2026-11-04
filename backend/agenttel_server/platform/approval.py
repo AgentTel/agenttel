@@ -217,8 +217,10 @@ approval_workflow = ApprovalWorkflow()
 # Why a pending freeze request closed: its figures no longer hold.
 FREEZE_CLOSED_BUDGET_RECOVERED = "budget recovered"
 FREEZE_CLOSED_SLO_CHANGED = "SLO changed"
-# Why the Error Budget agent's own request to lift a freeze closed: its budget is red again (#353).
-LIFT_CLOSED_BUDGET_LOW = "budget low again"
+# Why the Error Budget agent's own request to lift a freeze closed: its budget is red again ({line}: the
+# service's red line, "10%"), or the freeze it asked about ended, by itself, by a person, or replaced.
+LIFT_CLOSED_BUDGET_LOW = "budget fell to {line} or less"
+LIFT_CLOSED_FREEZE_ENDED = "freeze already ended"
 
 
 async def close_freeze_requests(
@@ -234,11 +236,11 @@ async def close_freeze_requests(
     return closed
 
 
-async def close_lift_requests(services: Iterable[str], reason: str) -> list[ApprovalRequest]:
-    """Close the Error Budget agent's own requests to lift a freeze on these services, still waiting on a
-    person (they name the freeze they're about), as ``close_freeze_requests`` closes freeze requests. One a
+async def close_lift_requests(approval_ids: Iterable[str], reason: str) -> list[ApprovalRequest]:
+    """Close these of the Error Budget agent's own requests to lift a freeze, still waiting on a person
+    (they name the freeze they're about), as ``close_freeze_requests`` closes freeze requests. One a
     person asked for through a tool rests on their reason, and stays."""
-    closed = await storage.expire_lift_requests(list(services), reason, datetime.now(timezone.utc))
+    closed = await storage.expire_lift_requests(list(approval_ids), reason, datetime.now(timezone.utc))
     await _record_closed(
         closed, reason, action_type="close_lift_request", words="Closed the request to lift the freeze on {service}: {reason}",
     )

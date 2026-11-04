@@ -65,6 +65,7 @@ from agenttel_server.platform.actions import has_action_handler
 from agenttel_server.platform.approval import (
     FREEZE_CLOSED_BUDGET_RECOVERED,
     LIFT_CLOSED_BUDGET_LOW,
+    LIFT_CLOSED_FREEZE_ENDED,
     close_freeze_requests,
     close_lift_requests,
 )
@@ -421,12 +422,9 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 budgets[slo_id] = status.budget
         return budgets
 
-    def _classify_zone(self, budget_remaining: float, service: object = None) -> str:
-        """Map budget_remaining to a deployment zone.
-
-        Checks per-service threshold overrides from agent memory before
-        falling back to global ``_param()`` values.
-        """
+    def _zone_thresholds(self, service: object = None) -> tuple[float, float, float]:
+        """The green, yellow and orange lines, from a service's overrides in agent memory, else the
+        agent's params. At or under the orange line a budget is red."""
         overrides = None
         if service:
             raw = self.memory.get(f"zone_thresholds_{service}")
@@ -441,7 +439,15 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             green = self._param("zone_green_threshold", 0.50)
             yellow = self._param("zone_yellow_threshold", 0.25)
             orange = self._param("zone_orange_threshold", 0.10)
+        return green, yellow, orange
 
+    def _classify_zone(self, budget_remaining: float, service: object = None) -> str:
+        """Map budget_remaining to a deployment zone.
+
+        Checks per-service threshold overrides from agent memory before
+        falling back to global ``_param()`` values.
+        """
+        green, yellow, orange = self._zone_thresholds(service)
         if budget_remaining > green:
             return "green"
         if budget_remaining > yellow:
@@ -757,10 +763,9 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         closing: list[AgentAction] = []
         if isinstance(service_zones, dict):
             await self._publish_zone_changes(service_zones)
-            closing = [
-                *await self._freeze_requests_to_close(service_zones, counted),
-                *await self._lift_requests_to_close(service_zones),
-            ]
+            closing = await self._freeze_requests_to_close(service_zones, counted)
+        # An ask whose freeze ended closes whatever the budgets say.
+        closing += await self._lift_requests_to_close(service_zones if isinstance(service_zones, dict) else {})
 
         if not assessments:
             return [*closing, *await self._deploy_warnings(deploy_correlations, assessments, service_zones)]
@@ -1123,33 +1128,42 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         return latest is not None and latest.status != ApprovalStatus.EXPIRED
 
     async def _lift_requests_to_close(self, zones: Mapping[str, object]) -> list[AgentAction]:
-        """This agent's requests to lift a freeze (``_lift``), still waiting, on a service whose budget is
-        red again: the figure each asked on no longer holds, and approving one would lift a freeze on a
-        spent budget. Between the red line and the lift line they wait, as a freeze request does, so a
-        budget hovering around the lift line isn't asked about again and again. Recovered again, it's
-        asked anew. One a person asked for through a tool names no freeze and rests on their reason: it
-        stays."""
-        red = {
-            str(service): info for service, info in zones.items() if isinstance(info, dict) and info.get("zone") == "red"
-        }
-        if not red:
+        """This agent's requests to lift a freeze (``_lift``), still waiting, that no longer hold. The
+        freeze it asked about ended, lifted by the agent itself, by a person, or replaced by another:
+        there's nothing left to approve. Or its service's budget is red again: the figure it asked on no
+        longer holds, and approving one would lift a freeze on a spent budget. Between the red line and
+        the lift line they wait, as a freeze request does, so a budget hovering around the lift line
+        isn't asked about again and again. Recovered again, it's asked anew. One a person asked for
+        through a tool names no freeze and rests on their reason: it stays."""
+        waiting = [
+            request for request in await storage.list_approvals(status=ApprovalStatus.PENDING.value)
+            if request.action_type == "lift_deploy_freeze" and request.agent_id == self.id and request.params.get("freeze_id")
+        ]
+        if not waiting:
             return []
-        return [
-            AgentAction(
+        frozen = {freeze.service_name: freeze.id for freeze in await storage.list_active_deploy_freezes()}
+        actions: list[AgentAction] = []
+        for request in waiting:
+            service = str(request.params.get("service", ""))
+            info = zones.get(service)
+            if frozen.get(service) != request.params["freeze_id"]:
+                reason = LIFT_CLOSED_FREEZE_ENDED
+            elif isinstance(info, dict) and info.get("zone") == "red":
+                reason = LIFT_CLOSED_BUDGET_LOW.format(line=_percent(self._zone_thresholds(service)[2]))
+            else:
+                continue
+            actions.append(AgentAction(
                 id=str(ULID()),
                 agent_id=self.id,
                 action_type="close_lift_request",
-                description=f"Close the request to lift the freeze on {service}: {LIFT_CLOSED_BUDGET_LOW}",
+                description=f"Close the request to lift the freeze on {service}: {reason}",
                 params={
-                    "service": service, "approval_id": request.id, "closed_reason": LIFT_CLOSED_BUDGET_LOW,
-                    "budget_remaining": red[service].get("budget_remaining"),
+                    "service": service, "approval_id": request.id, "closed_reason": reason,
+                    **({"budget_remaining": info.get("budget_remaining")} if isinstance(info, dict) else {}),
                 },
                 tenant_id=get_tenant_id(),
-            )
-            for request in await storage.list_approvals(status=ApprovalStatus.PENDING.value)
-            if request.action_type == "lift_deploy_freeze" and request.agent_id == self.id
-            and request.params.get("freeze_id") and (service := str(request.params.get("service", ""))) in red
-        ]
+            ))
+        return actions
 
     async def _freeze_requests_to_close(
         self, zones: Mapping[str, object], counted: Mapping[str, object] | None = None,
@@ -1379,10 +1393,12 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
 
     async def _execute_close_lift_request(self, action: AgentAction) -> AgentAction:
         """The rows are ``close_lift_requests``': one per request closed, none if nothing was."""
-        closed = await close_lift_requests([str(action.params.get("service", ""))], str(action.params.get("closed_reason", "")))
+        closed = await close_lift_requests([str(action.params.get("approval_id", ""))], str(action.params.get("closed_reason", "")))
         action.status = "executed"
         action.executed_at = datetime.now(timezone.utc)
-        action.result = f"Closed {len(closed)} request(s) to lift the freeze"
+        action.result = (
+            "Closed 1 request to lift the freeze" if len(closed) == 1 else f"Closed {len(closed)} requests to lift freezes"
+        )
         return action
 
     async def execute(self, action: AgentAction) -> AgentAction:

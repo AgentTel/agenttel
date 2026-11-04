@@ -534,12 +534,14 @@ async def test_a_waiting_ask_closes_once_the_budget_is_red_again(agent):
     await _cycle(agent)
 
     closed = await storage.get_approval(ask.id)
-    assert (closed.status.value, closed.closed_reason) == ("expired", "budget low again")
+    assert (closed.status.value, closed.closed_reason) == ("expired", "budget fell to 10% or less")
     with pytest.raises(ApprovalAlreadyResolvedError):
         await approval_workflow.resolve(ask.id, ApprovalDecision(approved=True, decided_by="u-lead"))
     assert (await storage.get_active_deploy_freeze(SERVICE)).id == freeze.id
     [row] = (await storage.query_audit_entries(AuditQuery(action_types=("close_lift_request",)), limit=20)).entries
-    assert (row.status, row.description) == ("executed", f"Closed the request to lift the freeze on {SERVICE}: budget low again")
+    assert (row.status, row.description) == (
+        "executed", f"Closed the request to lift the freeze on {SERVICE}: budget fell to 10% or less",
+    )
     for _ in range(2):
         await _cycle(agent)
     assert [a.id for a in await _asks()] == [ask.id]  # red: no new ask, and the freeze holds
@@ -549,6 +551,70 @@ async def test_a_waiting_ask_closes_once_the_budget_is_red_again(agent):
     await _cycle(agent)
     [again] = [a for a in await _asks() if a.status.value == "pending"]
     assert (again.params["freeze_id"], again.reasoning.split(",")[0]) == (freeze.id, "Its budget reads 80.0% left")
+
+
+async def test_the_red_line_a_closed_ask_names_is_the_services_own(agent):
+    """A service's own zone thresholds move its red line, and the reason says that line."""
+    await agent.memory.set(f"zone_thresholds_{SERVICE}", {"orange": 0.2})
+    slo, _, ask = await _asked_at_90(agent)
+    await _left(slo, 0.19, SliSet.SERVED)
+
+    await _cycle(agent)
+
+    assert (await storage.get_approval(ask.id)).closed_reason == "budget fell to 20% or less"
+
+
+@pytest.mark.parametrize("how", ["lifted by a person", "replaced"])
+async def test_a_waiting_ask_closes_once_its_freeze_ended(agent, how):
+    """Lifted by a person, or replaced by a new freeze, while the ask waits: there's nothing left to
+    approve. Only that ask closes: one about the new freeze stays."""
+    slo, freeze_id, ask = await _asked_at_90(agent)
+    await storage.lift_deploy_freeze(SERVICE, lifted_by="u-ops")
+    if how == "replaced":
+        await storage.start_deploy_freeze(SERVICE, reason="r", started_by=AGENT, sli_sets={slo.id: "all"})
+
+    await _cycle(agent)
+
+    closed = await storage.get_approval(ask.id)
+    assert (closed.status.value, closed.closed_reason) == ("expired", "freeze already ended")
+    [row] = (await storage.query_audit_entries(AuditQuery(action_types=("close_lift_request",)), limit=20)).entries
+    assert row.description == f"Closed the request to lift the freeze on {SERVICE}: freeze already ended"
+    waiting = [a for a in await _asks() if a.status.value == "pending"]
+    if how == "replaced":
+        [newer] = waiting
+        assert newer.params["freeze_id"] != freeze_id
+        await _cycle(agent)
+        assert (await storage.get_approval(newer.id)).status.value == "pending"
+    else:
+        assert waiting == []
+
+
+async def test_a_waiting_ask_closes_once_the_agent_lifted_its_freeze_by_itself(agent):
+    """What its SLO counts went back to what was recorded: the agent lifts the freeze by itself, and the
+    ask, about a freeze that ended, closes on the next cycle."""
+    slo, _, ask = await _asked_at_90(agent)
+    await _left(slo, 0.9, SliSet.ALL)
+
+    await _cycle(agent)
+    assert await storage.get_active_deploy_freeze(SERVICE) is None
+    await _cycle(agent)
+
+    closed = await storage.get_approval(ask.id)
+    assert (closed.status.value, closed.closed_reason) == ("expired", "freeze already ended")
+
+
+@pytest.mark.parametrize("found,result", [(True, "Closed 1 request to lift the freeze"), (False, "Closed 0 requests to lift freezes")])
+async def test_closing_an_ask_says_how_many_it_closed(agent, found, result):
+    _, _, ask = await _asked_at_90(agent)
+    action = agent_module.AgentAction(
+        id=str(uuid.uuid4()), agent_id=AGENT, action_type="close_lift_request", tenant_id=agent_module.get_tenant_id(),
+        description=f"Close the request to lift the freeze on {SERVICE}: freeze already ended",
+        params={"service": SERVICE, "approval_id": ask.id if found else "no-such-request", "closed_reason": "freeze already ended"},
+    )
+
+    done = await agent.execute(action)
+
+    assert (done.status, done.result) == ("executed", result)
 
 
 async def test_a_lift_a_person_asked_for_stays_when_the_budget_is_red_again(agent):

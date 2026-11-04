@@ -160,20 +160,21 @@ class ApprovalRepository:
         return [self._row_to_approval(r) for r in rows]
 
     async def expire_lift_requests(
-        self, db: Any, tenant_id: str, services: Sequence[str], reason: str, at: datetime,
+        self, db: Any, tenant_id: str, approval_ids: Sequence[str], reason: str, at: datetime,
     ) -> list[ApprovalRequest]:
-        """Close the Error Budget agent's requests to lift a freeze on these services, waiting on a
-        person: those naming the freeze they're about (freeze_id), which rest on a budget that read
-        recovered. Status expired, with ``reason``. One a person asked for through a tool names no
-        freeze, rests on their reason, and stays. Returns them."""
-        if not services:
+        """Close these of the Error Budget agent's requests to lift a freeze, still waiting on a person:
+        those naming the freeze they're about (freeze_id), which rest on a budget that read recovered.
+        By request, as two can wait on one service, about a freeze that ended and the one after it.
+        Status expired, with ``reason``. One a person asked for through a tool names no freeze, rests on
+        their reason, and stays. Returns them."""
+        if not approval_ids:
             return []
         async with db.execute(
             """UPDATE approvals SET status = 'expired', closed_reason = ?, resolved_by = ?, resolved_at = ?
                WHERE tenant_id = ? AND status = 'pending' AND action_type = 'lift_deploy_freeze'
-                 AND params->>'service' = ANY(?::text[]) AND params->>'freeze_id' IS NOT NULL
+                 AND id = ANY(?::text[]) AND params->>'freeze_id' IS NOT NULL
                RETURNING *""",
-            (reason, AGENT_DECIDER, at.isoformat(), tenant_id, list(services)),
+            (reason, AGENT_DECIDER, at.isoformat(), tenant_id, list(approval_ids)),
         ) as cur:
             rows = await cur.fetchall()
         await db.commit()
