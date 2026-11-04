@@ -176,6 +176,7 @@ async def test_an_approved_ask_says_who_approved_it_in_the_lifts_row(agent):
     decision, [lifted] = await _decision_and_lift_rows()
     assert (decision.approved_by, decision.outcome_detail) == ("u-lead", "Approved by u-lead")
     assert (lifted.status, lifted.description) == ("executed", f"Lifted the deployment freeze on {SERVICE}: approved by u-lead.")
+    assert (lifted.service, lifted.approved_by) == (SERVICE, "u-lead")  # what Activity words it from
     assert (lifted.input_data["freeze_id"], lifted.input_data["budget_remaining"]) == (freeze_id, 0.8)
 
 

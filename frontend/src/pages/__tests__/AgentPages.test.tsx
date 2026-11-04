@@ -250,6 +250,44 @@ describe('agent pages: the shell', () => {
     expect(day).not.toHaveTextContent('Closed a request to lift a freeze')
   })
 
+  it('words a lift the Error Budget agent asked about from who approved it', async () => {
+    setup({
+      audit: [
+        entry({
+          id: 'a1', agent_id: 'error-budget-agent', actor_kind: 'agent', actor_label: 'Error Budget agent',
+          action_type: 'lift_deploy_freeze', action_label: 'Lifted a freeze', service: 'checkout', operation: null, approved_by: 'sam',
+          description: 'Lifted the deployment freeze on checkout: approved by sam.', input_data: { service: 'checkout', freeze_id: 'f1' },
+        }),
+      ],
+    })
+    renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
+    const day = await screen.findByRole('region', { name: /^Today · / })
+    expect(day).toHaveTextContent('Lifted the deployment freeze on checkout: approved by sam.')
+    expect(day).not.toHaveTextContent('Lifted a freeze')
+  })
+
+  it('keeps the label for a lift no one approved, and for the decision on one', async () => {
+    setup({
+      audit: [
+        // Run through the chat tool's action gate: the row names no approver.
+        entry({
+          id: 'a1', agent_id: 'error-budget-agent', action_type: 'lift_deploy_freeze', action_label: 'Lifted a freeze', service: 'checkout',
+          operation: null, description: 'Lift deploy freeze on checkout: please', input_data: { service: 'checkout' },
+        }),
+        // The decision's own row: approved, and the run's row says what was done.
+        entry({
+          id: 'a2', agent_id: 'error-budget-agent', action_type: 'lift_deploy_freeze', action_label: 'Lifted a freeze', service: 'checkout',
+          operation: null, status: 'approved', outcome: 'executed', approved_by: 'sam', description: 'Approved by sam: Lift the deployment freeze on checkout?',
+          input_data: { service: 'checkout', freeze_id: 'f1' }, output_data: { approval_id: 'p1' },
+        }),
+      ],
+    })
+    renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
+    const day = await screen.findByRole('region', { name: /^Today · / })
+    expect(within(day).getAllByText('Lifted a freeze')).toHaveLength(2)
+    expect(day).not.toHaveTextContent('approved by sam.')
+  })
+
   it('reads a record-only close of a request to lift as what would have happened', async () => {
     setup({
       audit: [

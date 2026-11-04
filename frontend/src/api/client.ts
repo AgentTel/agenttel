@@ -1369,9 +1369,15 @@ export interface AuditEntryInfo {
 /**
  * "Closed the freeze request: budget recovered", or "Closed the request to lift the freeze on checkout:
  * freeze already ended": a request really closed has the reason in its row's output_data. Else the API's
- * label: a record-only row names one in input_data, and closed nothing.
+ * label: a record-only row names one in input_data, and closed nothing. A lift the Error Budget agent
+ * asked about, run once a person approved it, names them: "Lifted the deployment freeze on checkout:
+ * approved by sam." The decision's own row (status approved) and a lift run through the chat tool, which
+ * names no approver, keep the label.
  */
 export function auditLabel(entry: AuditEntryInfo): string | undefined {
+  if (entry.action_type === 'lift_deploy_freeze' && entry.status === 'executed' && entry.approved_by && entry.service) {
+    return `Lifted the deployment freeze on ${entry.service}: approved by ${entry.approved_by}.`
+  }
   const raw = entry.action_type === 'close_freeze_request' || entry.action_type === 'close_lift_request' ? entry.output_data?.closed_reason : null
   const reason = typeof raw === 'string' && raw ? raw : null
   if (reason && entry.action_type === 'close_freeze_request') return `Closed the freeze request: ${reason}`

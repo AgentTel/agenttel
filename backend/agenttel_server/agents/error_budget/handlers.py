@@ -106,6 +106,7 @@ async def execute_lift_freeze(
             "freeze_duration_started": str(freeze_start),
         },
         status="executed",
+        approved_by=action.approved_by,  # a person approved it: Activity words the lift from them
     )
 
     try:

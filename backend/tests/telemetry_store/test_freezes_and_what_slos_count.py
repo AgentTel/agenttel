@@ -175,6 +175,10 @@ async def test_approving_the_ask_lifts_the_freeze_and_it_isnt_asked_again(on, cl
     assert lifted.input_data["freeze_id"] == ask.params["freeze_id"]
     assert decision.approved_by
     assert lifted.description == f"Lifted the deployment freeze on {SERVICE}: approved by {decision.approved_by}."
+    # Activity words the row from these two, as the audit API serves them.
+    served = (await client.get("/api/audit", params={"agent": AGENT, "action": "lift_deploy_freeze"})).json()["data"]
+    [row] = [r for r in served if r["status"] == "executed"]
+    assert (row["service"], row["approved_by"]) == (SERVICE, decision.approved_by)
     for _ in range(2):
         await run()
     assert [a.id for a in await _lift_requests()] == [ask.id]
