@@ -2,6 +2,7 @@
 
     a handler raises ───────────────▶ a fixed sentence; the text stays in the log
     a handler says it failed ───────▶ its sentence, as an error: never executed:true
+    a freeze already on ────────────▶ the same: it ran and did nothing ("pay was already frozen")
     a service too long for a key ───▶ refused before anything runs
     an approved action that raises ─▶ the same fixed sentence on the approval record
     a person calls a tool over MCP ─▶ their name on the audit row and the freeze
@@ -29,6 +30,7 @@ from agenttel_server.main import include_mcp_routes
 from agenttel_server.models.agent import AgentConfig
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE, ToolCallContext
 from agenttel_server.platform import actions
+from agenttel_server.platform.audit_labels import entry_label
 from agenttel_server.platform.context import set_tenant_id
 from agenttel_server.plugins import build_agents
 
@@ -129,6 +131,23 @@ async def test_a_freeze_that_works_still_says_it_executed(mcp, freeze_tools):
     text = json.loads(resp.json()["result"]["content"][0]["text"])
     assert text["executed"] is True
     assert text["message"] == "Deploy freeze enforced on pay"
+
+
+async def test_a_freeze_on_a_service_already_frozen_is_an_error_with_its_sentence(mcp, freeze_tools):
+    """It ran and did nothing: not executed, and its row reads "Tried to record a freeze", saying why."""
+    _, tenant, operator = await _operator()
+    await mcp.post("/mcp", json=_call(FREEZE, service="pay", reason="r"), headers=operator)
+
+    resp = await mcp.post("/mcp", json=_call(FREEZE, service="pay", reason="again"), headers=operator)
+
+    assert resp.json()["error"]["message"] == "pay was already frozen"
+    assert "executed" not in resp.text
+    set_tenant_id(tenant)
+    again, first = [e for e in await storage.list_audit_entries(limit=5) if e.action_type == "enforce_deployment_freeze"]
+    assert (again.status, again.outcome, again.outcome_detail, entry_label(again)) == (
+        "failed", "failed", "pay was already frozen", "Tried to record a freeze",
+    )
+    assert (first.status, entry_label(first)) == ("executed", "Recorded a freeze")
 
 
 async def test_an_action_waiting_for_approval_still_says_it_didnt_execute(mcp, freeze_tools):

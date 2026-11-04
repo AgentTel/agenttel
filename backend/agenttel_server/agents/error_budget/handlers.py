@@ -20,7 +20,9 @@ async def execute_freeze(
     agent_id: str,
     action: AgentAction,
 ) -> AgentAction:
-    """Enforce a deployment freeze on a service (a row in ``deploy_freezes``)."""
+    """Enforce a deployment freeze on a service (a row in ``deploy_freezes``). One already on, as when a
+    person froze it before the request was approved, stays as it is: the run did nothing, and its row
+    and result say so ("checkout was already frozen")."""
     svc = str(action.params.get("service", ""))
     # The loop's own request rests on a budget. One asked for through the tool is whoever asked's.
     on_budget = "budget_remaining" in action.params
@@ -32,9 +34,22 @@ async def execute_freeze(
         sli_sets={str(k): str(v) for k, v in recorded.items()} if on_budget and isinstance(recorded, dict) else None,
     )
 
-    action.status = "executed"
     action.executed_at = datetime.now(timezone.utc)
-    action.result = f"Deployment freeze enforced on {svc}" if started else f"{svc} was already frozen"
+    if not started:
+        action.status, action.result = "failed", f"{svc} was already frozen"
+        await audit_logger.log_action(
+            agent_id=agent_id,
+            action_type=action.action_type,
+            description=action.description,
+            input_data=action.params,
+            output_data={"service": svc, "freeze_active": True, "freeze_id": freeze.id, "result": action.result},
+            status="failed",
+            outcome_detail=action.result,
+        )
+        return action
+
+    action.status = "executed"
+    action.result = f"Deployment freeze enforced on {svc}"
 
     await audit_logger.log_action(
         agent_id=agent_id,
@@ -44,8 +59,6 @@ async def execute_freeze(
         output_data={"service": svc, "freeze_active": True, "freeze_id": freeze.id},
         status="executed",
     )
-    if not started:
-        return action
 
     try:
         await event_bus.publish(
@@ -86,13 +99,27 @@ async def execute_lift_freeze(
     agent_id: str,
     action: AgentAction,
 ) -> AgentAction:
-    """Lift a deployment freeze on a service."""
+    """Lift a deployment freeze on a service. None on, as when a person asked to override a freeze that
+    ended before it was approved, or on a service that wasn't frozen: the run did nothing, and its row and
+    result say so ("checkout wasn't frozen"), with no word that a freeze was lifted."""
     svc = str(action.params.get("service", ""))
     lifted = await storage.lift_deploy_freeze(svc, lifted_by=agent_id)
-    freeze_start = lifted.started_at.isoformat() if lifted else ""
+    action.executed_at = datetime.now(timezone.utc)
+    if lifted is None:
+        action.status, action.result = "failed", f"{svc} wasn't frozen"
+        await audit_logger.log_action(
+            agent_id=agent_id,
+            action_type=action.action_type,
+            description=action.description,
+            input_data=action.params,
+            output_data={"service": svc, "freeze_active": False, "result": action.result},
+            status="failed",
+            outcome_detail=action.result,
+        )
+        return action
+    freeze_start = lifted.started_at.isoformat()
 
     action.status = "executed"
-    action.executed_at = datetime.now(timezone.utc)
     action.result = f"Deployment freeze lifted on {svc}"
 
     await audit_logger.log_action(

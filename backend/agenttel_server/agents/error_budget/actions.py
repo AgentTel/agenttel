@@ -1,4 +1,8 @@
-"""Error Budget agent actions, run by the platform action gate (platform/actions.py)."""
+"""Error Budget agent actions, run by the platform action gate (platform/actions.py).
+
+A freeze already on, or a lift with no freeze to lift, ran and did nothing: not carried out, with its
+sentence as the reason. Its row reads "Tried to …", and a tool's answer is an error with that sentence.
+"""
 
 from __future__ import annotations
 
@@ -12,12 +16,16 @@ async def enforce_deploy_freeze(params: dict, context: ToolCallContext, service:
         service, reason=str(params.get("reason") or "Budget exhausted"),
         started_by=context.person or context.caller_agent_id or "freeze tool",
     )
-    return {"success": True, "message": f"Deploy freeze enforced on {service}" if started else f"{service} was already frozen"}
+    if not started:
+        return {"success": False, "message": f"{service} was already frozen"}
+    return {"success": True, "message": f"Deploy freeze enforced on {service}"}
 
 
 async def lift_deploy_freeze(params: dict, context: ToolCallContext, service: str) -> dict:
     lifted = await storage.lift_deploy_freeze(service, lifted_by=context.person or context.caller_agent_id or "error-budget-agent")
-    return {"success": True, "message": f"Deploy freeze lifted on {service}" if lifted else f"{service} wasn't frozen"}
+    if not lifted:
+        return {"success": False, "message": f"{service} wasn't frozen"}
+    return {"success": True, "message": f"Deploy freeze lifted on {service}"}
 
 
 register_action_handler("enforce_deployment_freeze", enforce_deploy_freeze)
