@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import type { SloInfo, TelemetryVerification } from '../../api/client'
+import { isDecision, type SloInfo, type TelemetryVerification } from '../../api/client'
 import { useRecentActions } from '../../hooks/useAudit'
 import { DecisionQueue, useDecisionQueue } from '../decisions'
 import { formatNames, formatRate, formatWhen } from '../../lib/format'
@@ -139,23 +139,27 @@ function ActionPanel() {
   }
   return (
     <ol aria-label="Recent actions">
-      {entries.map(e => (
-        <li key={e.id} className="grid grid-cols-[minmax(0,1fr)] gap-0.5 border-b border-line py-2 text-[13px] last:border-b-0 sm:grid-cols-[124px_minmax(0,1fr)] sm:gap-3">
-          <time dateTime={e.timestamp} className="tabular-nums text-text-3">
-            {formatWhen(e.timestamp)}
-          </time>
-          <div className="min-w-0">
-            <p className="text-text">
-              <b className="font-medium">{e.actor_label ?? e.agent_id}</b>
-              {': '}
-              {e.action_label ?? e.action_type}
-              {e.service && <span className="text-text-3"> · {e.service}</span>}
-            </p>
-            {e.description && <p className="line-clamp-2 text-[12.5px] text-text-2">{e.description}</p>}
-            {e.outcome_detail && <p className="text-[12.5px] text-text-3">{e.outcome_detail}</p>}
-          </div>
-        </li>
-      ))}
+      {entries.map(e => {
+        // A person's decision says it all in its label: its description and outcome only say it again
+        const decision = isDecision(e)
+        return (
+          <li key={e.id} className="grid grid-cols-[minmax(0,1fr)] gap-0.5 border-b border-line py-2 text-[13px] last:border-b-0 sm:grid-cols-[124px_minmax(0,1fr)] sm:gap-3">
+            <time dateTime={e.timestamp} className="tabular-nums text-text-3">
+              {formatWhen(e.timestamp)}
+            </time>
+            <div className="min-w-0">
+              <p className="text-text">
+                <b className="font-medium">{e.actor_label ?? e.agent_id}</b>
+                {': '}
+                {e.action_label ?? e.action_type}
+                {e.service && <span className="text-text-3"> · {e.service}</span>}
+              </p>
+              {!decision && e.description && <p className="line-clamp-2 text-[12.5px] text-text-2">{e.description}</p>}
+              {!decision && e.outcome_detail && <p className="text-[12.5px] text-text-3">{e.outcome_detail}</p>}
+            </div>
+          </li>
+        )
+      })}
     </ol>
   )
 }

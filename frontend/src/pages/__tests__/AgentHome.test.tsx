@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import type { AgentInfo, AuditEntryInfo, SloInfo, SloProposalInfo, TelemetryVerification } from '@/api/client'
 import { WriteAccessProvider } from '@/ui'
+import { ONE_ASK_THREE_WAYS, STORED_AS_THE_AGENTS } from './auditRows'
 import { furthest, setupStage } from '@/hooks/useFirstRun'
 
 const now = Date.now()
@@ -388,6 +389,25 @@ describe('Home once set up', () => {
     api.listAuditPage.mockResolvedValue(page([]))
     renderHome('/?tab=action')
     expect(await screen.findByText('Nothing has happened yet')).toBeInTheDocument()
+  })
+
+  it("gives a person's decision by its label alone in the changelog; other rows keep what's under them", async () => {
+    api.listAuditPage.mockResolvedValue(page([...ONE_ASK_THREE_WAYS, ...STORED_AS_THE_AGENTS]))
+    renderHome('/?tab=action')
+    const list = await screen.findByRole('list', { name: 'Recent actions' })
+    expect(within(list).getAllByRole('listitem').map(li => [...li.querySelectorAll('p')].map(p => p.textContent))).toEqual([
+      ['priya: Rejected a request to lift a freeze · checkout'],
+      ['priya: Approved a request to lift a freeze · checkout'],
+      [
+        'Error Budget agent: Tried to lift a freeze · checkout',
+        'Lift the deployment freeze on checkout?',
+        'Nothing lifted: the freeze on checkout had already ended.',
+      ],
+      ['Error Budget agent: Asked to lift a freeze · checkout', 'Lift the deployment freeze on checkout?', 'Waiting for approval'],
+      // Stored before a decision row was the person's: a rejection stays the agent's
+      ['Error Budget agent: Rejected a request to lift a freeze · checkout'],
+      ['priya: Approved a request to lift a freeze · checkout'],
+    ])
   })
 
   it.each([

@@ -102,7 +102,9 @@ vi.mock('@/components/decisions', () => ({
 vi.mock('@/contexts/ThemeContext', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }))
 vi.mock('echarts-for-react/lib/core', () => ({ default: () => null }))
 
+import { api } from '@/api/client'
 import { ServiceDetail } from '../ServiceDetail'
+import { ONE_ASK_THREE_WAYS, STORED_AS_THE_AGENTS } from './auditRows'
 
 function Where() {
   const { pathname, search } = useLocation()
@@ -175,6 +177,20 @@ describe('Service page', () => {
     expect(within(queue).getByText('Nothing needs you for checkout.')).toBeInTheDocument()
     expect(within(queue).getByRole('link', { name: 'All decisions' })).toHaveAttribute('href', '/decisions')
     expect(await screen.findByText(/Raised a burn-rate alert: POST \/payments at 6\.2×/)).toBeInTheDocument()
+  })
+
+  it("gives a person's decision by its label alone in what the agents did; other rows keep their description", async () => {
+    vi.mocked(api.listAudit).mockResolvedValueOnce([...ONE_ASK_THREE_WAYS, ...STORED_AS_THE_AGENTS])
+    renderAt()
+    const list = (await screen.findByText(/Asked to lift a freeze/)).closest('ul')!
+    expect(within(list).getAllByRole('listitem').map(li => li.querySelector('span')!.textContent)).toEqual([
+      'priya · Rejected a request to lift a freeze',
+      'priya · Approved a request to lift a freeze',
+      'Error Budget agent · Tried to lift a freeze: Lift the deployment freeze on checkout?',
+      'Error Budget agent · Asked to lift a freeze: Lift the deployment freeze on checkout?',
+      'Error Budget agent · Rejected a request to lift a freeze',
+      'priya · Approved a request to lift a freeze',
+    ])
   })
 
   it('keeps the tab in the URL, and the Operations tab joins each operation to its SLO', async () => {
