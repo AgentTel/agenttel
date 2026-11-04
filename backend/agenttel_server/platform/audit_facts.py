@@ -3,7 +3,9 @@
     log_action(...) ──▶ audit_facts(...) ──▶ actor_kind, actor        agent | person, and who
                                              service, operation       from the action's params
                                              outcome, outcome_detail  executed | denied | pending | failed
-                                                                      | skipped (only recorded: record-only)
+                                                                      | skipped (only recorded: record-only);
+                                                                      an approval whose run wrote its own row
+                                                                      reads executed: that row says how it went
                                              approved_by              the person who approved it
 
 Written with every entry. Rows from before these columns existed get the same
@@ -107,7 +109,9 @@ def audit_facts(
         approved_by = decision["person"].strip()
 
     outcome = outcome_of(status, output_data)
-    if outcome_detail is None:
+    if reads_done(agent_id, status, output_data):
+        outcome, outcome_detail = "executed", None
+    elif outcome_detail is None:
         outcome_detail = _detail(status, outcome, output_data, approved_by, decision)
 
     return AuditFacts(
@@ -163,6 +167,17 @@ def stands_in_for_run(agent_id: str, status: str, output_data: Mapping[str, obje
     if logged is not None:
         return logged is False
     return output_data.get("execution_result") == f"{agent_id}{NOT_RUNNING_SUFFIX}"
+
+
+def reads_done(agent_id: str, status: str, output_data: Mapping[str, object]) -> bool:
+    """An approval whose action's run wrote a row of its own: that row says what came of it,
+    so the approval's own row reads Done, however the run went. One that stands in for its
+    run keeps the run's outcome."""
+    return (
+        is_decision(status, output_data)
+        and status.strip().lower() == "approved"
+        and not stands_in_for_run(agent_id, status, output_data)
+    )
 
 
 def counts_as_action(agent_id: str, status: str, output_data: Mapping[str, object]) -> bool:

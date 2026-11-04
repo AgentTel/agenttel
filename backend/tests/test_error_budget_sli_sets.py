@@ -164,8 +164,9 @@ async def _decision_and_lift_rows() -> tuple[object, list]:
 
 
 async def test_an_approved_ask_says_who_approved_it_in_the_lifts_row(agent):
-    """The lift's own row, in the audit log and Activity, names the person the decision's "Approved by"
-    row names; the notification gives the budget it lifted on."""
+    """The lift's own row, in the audit log and Activity, names the person who approved it, as the
+    decision's row records; that row reads Done, the lift's saying what came of it. The notification
+    gives the budget it lifted on."""
     slo, freeze_id, ask = await _asked_at_90(agent)
     await _left(slo, 0.8, SliSet.SERVED)
 
@@ -174,7 +175,7 @@ async def test_an_approved_ask_says_who_approved_it_in_the_lifts_row(agent):
     assert (decided.execution_status, decided.execution_result) == ("executed", f"Deployment freeze lifted on {SERVICE}")
     assert await storage.get_active_deploy_freeze(SERVICE) is None
     decision, [lifted] = await _decision_and_lift_rows()
-    assert (decision.approved_by, decision.outcome_detail) == ("u-lead", "Approved by u-lead")
+    assert (decision.approved_by, decision.outcome, decision.outcome_detail) == ("u-lead", "executed", None)
     assert (lifted.status, lifted.description) == ("executed", f"Lifted the deployment freeze on {SERVICE}: approved by u-lead.")
     assert (lifted.service, lifted.approved_by) == (SERVICE, "u-lead")  # what Activity words it from
     assert (lifted.input_data["freeze_id"], lifted.input_data["budget_remaining"]) == (freeze_id, 0.8)
