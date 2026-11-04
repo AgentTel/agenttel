@@ -15,7 +15,9 @@ Design notes
 
 from __future__ import annotations
 
-from pydantic import BaseModel, Field
+from typing import ClassVar
+
+from pydantic import BaseModel, Field, NonNegativeInt
 
 # ---------------------------------------------------------------------------
 # SLO Agent — reason() LLM response
@@ -38,21 +40,28 @@ class SloProposal(BaseModel):
 class SloReasonResponse(BaseModel):
     """Top-level response from the SLO Agent reason() LLM call.
 
-    The LLM may return either a bare list of proposals *or* a dict with
-    a ``proposals`` key.  ``parse_and_validate`` is called after the caller
-    normalises the list case into ``{"proposals": [...]}``.
+    The prompt asks for a JSON array of proposals, which ``parse_and_validate``
+    reads as ``proposals`` (``array_field``); an object with a ``proposals`` key
+    is read the same. ``proposals`` is required, unlike the lenient defaults
+    elsewhere here: an object without it holds no answer, so it fails validation
+    and the agent falls back to its heuristics rather than proposing nothing.
     """
 
-    proposals: list[SloProposal] = Field(default_factory=list)
+    # The one schema whose prompt asks for an array: parse_and_validate reads one as this field.
+    array_field: ClassVar[str] = "proposals"
+
+    proposals: list[SloProposal]
 
 
 class SloDecideResponse(BaseModel):
     """Response from the SLO Agent decide() LLM call.
 
-    The LLM returns which proposal indexes to submit (auto-approve).
+    The LLM returns which proposal indexes to submit (auto-approve). An index is
+    never negative: one that is fails validation, as any answer the agent can't
+    read does.
     """
 
-    submit_proposals: list[int] = Field(default_factory=list)
+    submit_proposals: list[NonNegativeInt] = Field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
