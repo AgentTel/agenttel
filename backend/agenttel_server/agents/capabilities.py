@@ -1,0 +1,320 @@
+"""Global capability registry — the single source of truth for agent tools.
+
+Dependency rules:
+  - Imports from models/capabilities.py ONLY (plus stdlib)
+  - NEVER imports from any agent implementation (slo/, error_budget/, etc.)
+  - Agent code imports FROM this module (via base.py)
+
+A built-in agent's tools are every tenant's. An external server's belong to one tenant:
+
+    register_tools("external:x", tools, tenant_id="a") ──▶ kept apart, under ("a", "external:x")
+    call_tool("external:x", ..., context) ───────────────▶ the context's tenant's, or not found
+    find / get / list (tenant_id="a") ───────────────────▶ built-ins plus a's
+    find / get / list (no tenant) ───────────────────────▶ built-ins only
+    self._tools ─────────────────────────────────────────▶ built-ins only
+
+So code that doesn't say which tenant it is working for can't reach an external tool.
+"""
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+
+from pydantic import ValidationError
+
+from agenttel_server.models.capabilities import (
+    EXTERNAL_AGENT_PREFIX,
+    TOOL_FAILED_MESSAGE,
+    AgentTool,
+    SynthesisContribution,
+    ToolCallContext,
+    ToolCallResult,
+    ToolError,
+    ToolErrorCode,
+    ToolFailedError,
+    ToolIntent,
+    ToolSideEffect,
+)
+
+logger = logging.getLogger(__name__)
+
+# Re-export model types so consumers can do:
+#   from agenttel_server.agents.capabilities import capability_registry, SynthesisContribution
+__all__ = [
+    "CapabilityRegistry",
+    "capability_registry",
+    "AgentTool",
+    "ToolCallResult",
+    "ToolCallContext",
+    "ToolError",
+    "ToolErrorCode",
+    "ToolIntent",
+    "ToolSideEffect",
+    "SynthesisContribution",
+]
+
+
+def _validation_sentence(exc: Exception) -> str:
+    """Where the input is wrong and how, from pydantic's parts: not its text, which holds the value, the model's name and a link."""
+    if not isinstance(exc, ValidationError):
+        return "the arguments don't fit this tool"
+    return "; ".join(
+        f"{'.'.join(str(part) for part in error['loc'])}: {error['msg']}" for error in exc.errors(include_url=False, include_input=False)
+    )
+
+
+class CapabilityRegistry:
+    """Stores, indexes, and invokes agent tools.
+
+    Singleton. In-memory. All agents register tools on start(),
+    unregister on stop(). Any agent can discover and call tools.
+    """
+
+    def __init__(self) -> None:
+        # agent_id -> list of AgentTool
+        self._tools: dict[str, list[AgentTool]] = {}
+        # (agent_id, tool_name) -> AgentTool for O(1) lookup
+        self._tool_index: dict[tuple[str, str], AgentTool] = {}
+        # (tenant_id, agent_id) -> the tools only that tenant has: its external servers'
+        self._tenant_tools: dict[tuple[str, str], list[AgentTool]] = {}
+
+    def register_tools(self, agent_id: str, tools: list[AgentTool], tenant_id: str | None = None) -> None:
+        """Register tools for an agent. Replaces any existing tools for that agent.
+
+        Called by BaseAgent.start() after register_capabilities(), and for an external
+        server by its connector, with the tenant that registered it (required for those:
+        they must never become every tenant's by a missing argument).
+        """
+        if tenant_id is None and agent_id.startswith(EXTERNAL_AGENT_PREFIX):
+            raise ValueError(f"'{agent_id}' needs the tenant it belongs to")
+
+        # Unregister existing tools first (idempotent)
+        self.unregister_tools(agent_id, tenant_id=tenant_id)
+
+        if tenant_id is not None:
+            self._tenant_tools[(tenant_id, agent_id)] = list(tools)
+            logger.info("Registered %d tool(s) for agent '%s': %s", len(tools), agent_id, [t.name for t in tools])
+            return
+
+        self._tools[agent_id] = list(tools)
+        for tool in tools:
+            key = (agent_id, tool.name)
+            if key in self._tool_index:
+                logger.warning(
+                    "Duplicate tool name '%s' for agent '%s' — overwriting",
+                    tool.name, agent_id,
+                )
+            self._tool_index[key] = tool
+
+        logger.info(
+            "Registered %d tool(s) for agent '%s': %s",
+            len(tools), agent_id, [t.name for t in tools],
+        )
+
+    def unregister_tools(self, agent_id: str, tenant_id: str | None = None) -> None:
+        """Remove all tools for an agent, or a tenant's agent. No-op if it has no tools.
+
+        Called by BaseAgent.stop().
+        """
+        if tenant_id is not None:
+            if self._tenant_tools.pop((tenant_id, agent_id), None):
+                logger.info("Unregistered the tools of agent '%s'", agent_id)
+            return
+
+        existing = self._tools.pop(agent_id, [])
+        for tool in existing:
+            self._tool_index.pop((agent_id, tool.name), None)
+        if existing:
+            logger.info("Unregistered %d tool(s) for agent '%s'", len(existing), agent_id)
+
+    def tools_by_agent(self, tenant_id: str | None = None) -> dict[str, list[AgentTool]]:
+        """Every agent's tools this tenant has: the built-in agents' first, then its own."""
+        visible = dict(self._tools)
+        if tenant_id is not None:
+            for (owner, agent_id), tools in self._tenant_tools.items():
+                if owner == tenant_id:
+                    visible[agent_id] = tools
+        return visible
+
+    def get_tools(self, agent_id: str | None = None, tenant_id: str | None = None) -> list[AgentTool]:
+        """Return tools for a specific agent, or ALL tools if agent_id is None."""
+        visible = self.tools_by_agent(tenant_id)
+        if agent_id is not None:
+            return list(visible.get(agent_id, []))
+        # All tools across all agents
+        all_tools: list[AgentTool] = []
+        for tools in visible.values():
+            all_tools.extend(tools)
+        return all_tools
+
+    def list_all_tools(self, tenant_id: str | None = None) -> list[AgentTool]:
+        """Return all registered tools across all agents.
+
+        Convenience alias for get_tools(agent_id=None).
+        """
+        return self.get_tools(agent_id=None, tenant_id=tenant_id)
+
+    def get_tool(self, agent_id: str, tool_name: str, tenant_id: str | None = None) -> AgentTool | None:
+        """One tool by name, if this tenant has it."""
+        tool = self._tool_index.get((agent_id, tool_name))
+        if tool is not None or tenant_id is None:
+            return tool
+        return next((t for t in self._tenant_tools.get((tenant_id, agent_id), []) if t.name == tool_name), None)
+
+    async def call_tool(
+        self,
+        agent_id: str,
+        tool_name: str,
+        params: dict[str, object],
+        context: ToolCallContext,
+    ) -> ToolCallResult:
+        """Invoke a tool with validation, timeout, and structured errors.
+
+        Steps:
+        1. Look up tool — TOOL_NOT_FOUND if missing, or another tenant's (context.tenant_id)
+        2. Validate params against input_schema — VALIDATION_ERROR if invalid
+        3. Call handler with timeout — TIMEOUT if exceeded
+        4. Validate output against output_schema — HANDLER_ERROR if invalid
+        5. Return ToolCallResult with typed data
+
+        Never raises exceptions — always returns ToolCallResult.
+        """
+        start = time.monotonic()
+
+        # 1. Look up tool
+        tool = self.get_tool(agent_id, tool_name, context.tenant_id)
+        if tool is None:
+            return ToolCallResult(
+                success=False,
+                error=ToolError(code=ToolErrorCode.TOOL_NOT_FOUND,
+                                message=f"Tool '{tool_name}' not found on agent '{agent_id}'"),
+                agent_id=agent_id, tool_name=tool_name,
+            )
+
+        # 2. Validate input
+        try:
+            validated_input = tool.input_schema(**params)
+        except Exception as e:
+            return ToolCallResult(
+                success=False,
+                error=ToolError(code=ToolErrorCode.VALIDATION_ERROR,
+                                message=f"Input validation failed: {_validation_sentence(e)}"),
+                agent_id=agent_id, tool_name=tool_name,
+                latency_ms=(time.monotonic() - start) * 1000,
+            )
+
+        # 3. Call handler with timeout
+        try:
+            if asyncio.iscoroutinefunction(tool.handler):
+                result = await asyncio.wait_for(
+                    tool.handler(validated_input, context),
+                    timeout=tool.timeout_seconds,
+                )
+            else:
+                result = tool.handler(validated_input, context)
+        except asyncio.TimeoutError:
+            return ToolCallResult(
+                success=False,
+                error=ToolError(code=ToolErrorCode.TIMEOUT,
+                                message=f"Tool '{tool_name}' timed out after {tool.timeout_seconds}s",
+                                retryable=True),
+                agent_id=agent_id, tool_name=tool_name,
+                latency_ms=(time.monotonic() - start) * 1000,
+            )
+        except ToolFailedError as e:
+            return ToolCallResult(
+                success=False,
+                error=ToolError(code=ToolErrorCode.HANDLER_ERROR, message=str(e), retryable=False),
+                agent_id=agent_id, tool_name=tool_name,
+                latency_ms=(time.monotonic() - start) * 1000,
+            )
+        except Exception:
+            # The text can hold a URL, a token or a value someone stored: it stays in the log.
+            logger.exception("Tool '%s' on agent '%s' raised an error", tool_name, agent_id)
+            return ToolCallResult(
+                success=False,
+                error=ToolError(code=ToolErrorCode.HANDLER_ERROR,
+                                message=TOOL_FAILED_MESSAGE,
+                                retryable=False),
+                agent_id=agent_id, tool_name=tool_name,
+                latency_ms=(time.monotonic() - start) * 1000,
+            )
+
+        # 4. Validate output (log warning but don't fail — handler result is still useful)
+        if result is not None and not isinstance(result, tool.output_schema):
+            logger.warning(
+                "Tool '%s' returned %s, expected %s — passing through",
+                tool_name, type(result).__name__, tool.output_schema.__name__,
+            )
+
+        latency = (time.monotonic() - start) * 1000
+        return ToolCallResult(
+            success=True,
+            data=result,
+            agent_id=agent_id,
+            tool_name=tool_name,
+            latency_ms=latency,
+        )
+
+    def find_tools(
+        self,
+        need: str,
+        agent_id: str | None = None,
+        min_score: float = 0.3,
+        tenant_id: str | None = None,
+    ) -> list[AgentTool]:
+        """Find tools matching a need description via keyword overlap.
+
+        Algorithm:
+        1. Tokenize `need` into lowercase keywords (strip punctuation)
+        2. For each tool, tokenize description + when_to_use + tags
+        3. Score = count of matching keywords / total keywords in need
+        4. Return tools with score >= min_score, sorted by score descending
+        5. If agent_id specified, filter to that agent only
+
+        Searches the built-in agents' tools plus tenant_id's own, if given.
+        Returns empty list if no matches. Never raises.
+        """
+        need_keywords = self._tokenize(need)
+        if not need_keywords:
+            return []
+
+        candidates = self.get_tools(agent_id=agent_id, tenant_id=tenant_id)
+        scored: list[tuple[float, AgentTool]] = []
+
+        for tool in candidates:
+            tool_text = f"{tool.description} {tool.when_to_use} {' '.join(tool.tags)}"
+            tool_keywords = self._tokenize(tool_text)
+            if not tool_keywords:
+                continue
+
+            matches = need_keywords & tool_keywords
+            score = len(matches) / len(need_keywords)
+
+            if score >= min_score:
+                scored.append((score, tool))
+
+        # Sort by score descending
+        scored.sort(key=lambda x: x[0], reverse=True)
+        return [tool for _, tool in scored]
+
+    @staticmethod
+    def _tokenize(text: str) -> set[str]:
+        """Tokenize text into lowercase keyword set, stripping punctuation.
+
+        Filters out short tokens (< 2 chars) and common stop words.
+        """
+        import re as _re
+
+        # Split on non-alphanumeric, lowercase
+        tokens = _re.findall(r"[a-zA-Z0-9]+", text.lower())
+        # Filter short tokens and stop words
+        stop_words = {"a", "an", "the", "is", "are", "was", "were", "be",
+                      "in", "on", "at", "to", "for", "of", "and", "or",
+                      "it", "this", "that", "with", "from", "by", "as"}
+        return {t for t in tokens if len(t) >= 2 and t not in stop_words}
+
+
+# Singleton — shared across all agents
+capability_registry = CapabilityRegistry()

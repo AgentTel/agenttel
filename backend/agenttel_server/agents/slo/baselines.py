@@ -500,7 +500,7 @@ def _format_hour_ranges(hours: list[int]) -> str:
 
 
 # ---------------------------------------------------------------------------
-# Maintenance pattern detection (T12)
+# Maintenance pattern detection
 # ---------------------------------------------------------------------------
 
 

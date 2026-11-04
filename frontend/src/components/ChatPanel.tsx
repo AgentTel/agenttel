@@ -265,7 +265,7 @@ function ChatEmptyState() {
 
 const FALLBACK_QUESTIONS: string[] = [
   'What should I focus on?',
-  'Show reliability summary',
+  'Which SLOs are burning?',
   'Any pending approvals?',
 ]
 

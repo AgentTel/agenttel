@@ -17,7 +17,7 @@ export interface AuthContextValue {
   isAuthenticated: boolean
   authEnabled: boolean | null  // null = still loading
   signupEnabled: boolean  // public sign-up (off on self-hosted installs)
-  /** The public read-only demo (#242): every write is refused, and actions explain why. */
+  /** The public read-only demo: every write is refused, and actions explain why. */
   readOnlyDemo: boolean
   /** Where "Run it yourself in a few minutes" goes; null for the default. */
   quickstartUrl: string | null
@@ -106,7 +106,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     if (authEnabled === null) return  // still loading
     if (!authEnabled) return  // auth disabled, skip
     if (isAuthenticated) return
-    // The public read-only demo (#242): a visitor without an account reads everything
+    // The public read-only demo: a visitor without an account reads everything
     // as a viewer, so there's no sign-in to send them to
     if (readOnlyDemo) return
     if (PUBLIC_PATHS.includes(location.pathname)) return

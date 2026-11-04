@@ -1,4 +1,4 @@
-"""Integration tests for sketch_store wiring in TelemetryIngestion (issue #58)."""
+"""Integration tests for sketch_store wiring in TelemetryIngestion."""
 
 from __future__ import annotations
 

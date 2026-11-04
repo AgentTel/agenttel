@@ -124,7 +124,7 @@ class TopologyEdgeDetailResponse(TopologyEdgeResponse):
 
 
 # A measured edge counts while its last window is this recent (the derive pass measures
-# edges from traces once a minute, #188).
+# edges from traces once a minute).
 MEASURED_FRESH = timedelta(minutes=10)
 # An edge only ever measured (the SDK never declared it) leaves the map this long after its
 # last call; a declared one stays.

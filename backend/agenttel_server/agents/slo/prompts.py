@@ -335,7 +335,7 @@ The worst-child metric catches individual SLO failures that weighted average mig
 SLO_DECISION_PROMPT += SLO_COMPOSITE_GUIDANCE
 
 # ---------------------------------------------------------------------------
-# Target Adjustment Prompt (T12)
+# Target Adjustment Prompt
 # ---------------------------------------------------------------------------
 
 SLO_TARGET_ADJUSTMENT_PROMPT = """\

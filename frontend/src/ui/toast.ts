@@ -3,7 +3,7 @@ import { toast } from 'sonner'
 /**
  * Toasts confirm something you just did, with Undo where it can be undone.
  * System state (the LLM paused, short history) is a chip or a banner instead:
- * a toast is never used for routine system chatter (#206).
+ * a toast is never used for routine system chatter.
  */
 export function toastDone(
   message: string,
@@ -34,7 +34,7 @@ export function toastFailed(message: string, detail?: string) {
 }
 
 /**
- * A write the server refused for who's asking (#242). The buttons explain before
+ * A write the server refused for who's asking. The buttons explain before
  * this happens; this is for one that slipped through.
  */
 export function toastRefused(code: 'read_only_demo' | 'forbidden_role', message: string) {

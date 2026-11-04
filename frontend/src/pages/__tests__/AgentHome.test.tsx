@@ -452,7 +452,7 @@ describe('Home once set up', () => {
   })
 })
 
-describe('Home when the server can only partly answer (#285)', () => {
+describe('Home when the server can only partly answer', () => {
   // keys or SLO tables unreadable: those fields are null, which is no answer
   const SLOS_UNREADABLE = {
     checklist: { ...ARRIVING.checklist, slos_proposed: null },

@@ -1,7 +1,7 @@
 """Platform metrics for Prometheus.
 
     GET /metrics on each process's own port: 8000 (backend) and 4318 (ingest), both bound
-    to loopback by compose and never routed by Caddy or nginx. No tenant labels.
+    to loopback by compose and never routed by a reverse proxy. No tenant labels.
 
     PROMETHEUS_MULTIPROC_DIR set (compose: a tmpfs) ──▶ every uvicorn worker writes its
         samples there and /metrics adds them up across workers

@@ -1,4 +1,4 @@
-"""Phase 13 — Ingestion tables, model enrichment, and column additions
+"""Ingestion tables, model enrichment, and column additions
 
 Revision ID: 002
 Revises: 001

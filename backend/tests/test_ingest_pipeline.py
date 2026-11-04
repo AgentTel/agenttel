@@ -539,7 +539,7 @@ async def test_health_detail_reports_the_telemetry_store(client: AsyncClient, mo
 
 async def test_an_sdk_services_resource_topology_sets_its_tier_and_dependencies(isolated_test_tenant):
     """The Java SDK puts tier and dependencies on the resource only: the service was
-    always tier "standard", with no edges on the Topology page (#188)."""
+    always tier "standard", with no edges on the Topology page."""
     service = _service()
     await telemetry_ingestion.ingest([{
         **_span(service),
@@ -557,7 +557,7 @@ async def test_an_sdk_services_resource_topology_sets_its_tier_and_dependencies(
 
 async def test_resource_arrays_arrive_as_json_so_their_dependencies_parse(client: AsyncClient, isolated_test_tenant):
     """An OTLP array on the resource was flattened with str(): "['payments', 'postgres']",
-    which parsed into names like "['payments'" (#188)."""
+    which parsed into names like "['payments'"."""
     service = _service()
     start = time.time_ns() - 60_000_000_000
     response = await client.post("/v1/traces", json={"resourceSpans": [{

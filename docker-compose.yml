@@ -21,7 +21,7 @@ services:
 
   postgres:
     stop_grace_period: 30s  # a clean checkpoint, not recovery at the next start
-    # Alpine Postgres 16 plus pgvector, without TimescaleDB (#118): telemetry lives in
+    # Alpine Postgres 16 plus pgvector, without TimescaleDB: telemetry lives in
     # ClickHouse. A volume created by the old TimescaleDB image needs
     # scripts/drop-timescaledb.sh run once first.
     build: deploy/postgres

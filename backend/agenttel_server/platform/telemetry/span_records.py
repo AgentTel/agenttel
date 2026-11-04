@@ -8,7 +8,7 @@
       │               finite and at most MAX_SAMPLE_WEIGHT
       │ kind ........ OTel name (SERVER, CLIENT, ...) from a number, SPAN_KIND_* or any case; UNSPECIFIED when absent
       │ operation ... SERVER span named with a raw path + http.route → "METHOD route"
-      │ attributes .. agenttel.* resource keys apply to the span unless it sets its own (#188);
+      │ attributes .. agenttel.* resource keys apply to the span unless it sets its own;
       │               registry types for known keys; ≤ 128 per span; values over 4 KB cut
       │ events ...... ≤ 128 per span
       ▼
@@ -245,7 +245,7 @@ def _agenttel_resource(resource: Any) -> dict[str, Any]:
     """The resource's agenttel.* attributes. The SDKs put topology (tier, team, domain,
     dependencies) on the resource, and discovery and the derive pass read span
     attributes, so without this an SDK service was always tier "standard" with no
-    dependencies (#188)."""
+    dependencies."""
     if not isinstance(resource, Mapping):
         return {}
     return {str(k): v for k, v in resource.items() if str(k).startswith("agenttel.")}

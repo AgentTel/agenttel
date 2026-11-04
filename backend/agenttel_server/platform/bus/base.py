@@ -1,7 +1,11 @@
 """MessageBus interface — abstract base for agent communication.
 
-MVP: In-memory async queues (see memory.py).
-Production: Redis Streams (see redis.py — not yet implemented).
+Two implementations:
+- InMemoryBus (memory.py): in-process async queues, for a single process.
+- RedisBus (redis_bus.py): Redis Streams for publish/subscribe.
+
+create_bus() (bus/__init__.py) returns a RedisBus when Redis is connected and an
+InMemoryBus otherwise.
 """
 
 from __future__ import annotations

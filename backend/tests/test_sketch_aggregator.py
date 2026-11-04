@@ -1,4 +1,4 @@
-"""Tests for the streaming p99 aggregator (issue #58)."""
+"""Tests for the streaming p99 aggregator."""
 
 from __future__ import annotations
 
@@ -227,12 +227,12 @@ async def test_aggregate_loop_main_import_path() -> None:
     assert hasattr(settings, "slo_streaming_p99_enabled")
 
 
-# --- #156: the just-closed minute, flushes in flight, late spans ---------------
+# --- the just-closed minute, flushes in flight, late spans ---------------------
 
 
 @pytest.mark.asyncio
 async def test_merge_sees_the_just_closed_minute_before_its_flush(_redis_clean) -> None:
-    """A minute that closed but isn't flushed yet still counts (#156).
+    """A minute that closed but isn't flushed yet still counts.
 
     The merge used to read Redis plus only the current minute, so right after
     a rollover a pass found nothing and wrote p99 = 0.
@@ -250,7 +250,7 @@ async def test_merge_sees_the_just_closed_minute_before_its_flush(_redis_clean) 
 
 @pytest.mark.asyncio
 async def test_aggregate_across_a_minute_rollover_writes_the_real_p99(_redis_clean, monkeypatch) -> None:
-    """Spans land in minute M; the pass runs in M+1 before any flush (#156).
+    """Spans land in minute M; the pass runs in M+1 before any flush.
 
     This is the order that made test_sustained_latency_injection_fires_critical_alert flaky.
     """
@@ -271,7 +271,7 @@ async def test_aggregate_across_a_minute_rollover_writes_the_real_p99(_redis_cle
 
 @pytest.mark.asyncio
 async def test_minute_stays_visible_while_its_flush_is_in_flight(_redis_clean, monkeypatch) -> None:
-    """A pass that runs during the Redis write still sees the minute (#156)."""
+    """A pass that runs during the Redis write still sees the minute."""
     tenant_id = get_tenant_id()
     closed_bucket = current_minute_bucket() - 1
     for _ in range(50):
@@ -294,7 +294,7 @@ async def test_minute_stays_visible_while_its_flush_is_in_flight(_redis_clean, m
 
 @pytest.mark.asyncio
 async def test_failed_flush_keeps_the_minute_for_the_next_flush(_redis_clean, monkeypatch) -> None:
-    """A Redis error during the write must not lose the minute (#156)."""
+    """A Redis error during the write must not lose the minute."""
     tenant_id = get_tenant_id()
     closed_bucket = current_minute_bucket() - 1
     sketch_store.add(tenant_id, "svc-x", "op-x", closed_bucket, 1500.0)
@@ -316,7 +316,7 @@ async def test_failed_flush_keeps_the_minute_for_the_next_flush(_redis_clean, mo
 
 @pytest.mark.asyncio
 async def test_late_spans_add_to_a_minute_already_flushed(_redis_clean) -> None:
-    """A second flush of the same minute merges in Redis instead of overwriting (#156)."""
+    """A second flush of the same minute merges in Redis instead of overwriting."""
     tenant_id = get_tenant_id()
     closed_bucket = current_minute_bucket() - 1
     key = SketchKey(tenant_id, "svc-l", "op-l", closed_bucket)

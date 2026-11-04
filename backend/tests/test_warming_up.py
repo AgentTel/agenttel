@@ -1,4 +1,4 @@
-"""Budgets warm up for their first 24 hours of history (#199).
+"""Budgets warm up for their first 24 hours of history.
 
     history starts at the later of the store's start and the service's first sighting
     under 24 h ──▶ SloBudget.warming_up ──▶ shown, but no zone, budget warning or freeze

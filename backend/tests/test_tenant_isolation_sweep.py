@@ -1,4 +1,4 @@
-"""Tenant isolation across the whole API (QA row CC-UC-01, #98).
+"""Tenant isolation across the whole API.
 
     tenant A: one of everything, each carrying a unique marker
     tenant B: GET every route in the OpenAPI spec, with A's ids in the path

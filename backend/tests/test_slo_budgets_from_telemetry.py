@@ -96,7 +96,7 @@ async def test_a_latency_slo_alerts_on_requests_over_its_threshold(memory_teleme
     assert status.alerts[0]["severity"] == "critical"
 
 
-# --- no data (#143) ----------------------------------------------------------------------
+# --- no data ----------------------------------------------------------------------
 
 
 async def test_no_traffic_is_no_data_and_never_alerts(memory_telemetry_store):
@@ -133,7 +133,7 @@ async def test_slo_list_reports_no_data(client, memory_telemetry_store):
     assert next(r for r in rows if r["id"] == slo.id)["budget_has_data"] is False
 
 
-# --- correction windows (#109) -------------------------------------------------------------
+# --- correction windows -------------------------------------------------------------
 
 
 async def test_a_correction_window_takes_its_errors_out_of_the_budget(client, memory_telemetry_store):

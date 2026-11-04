@@ -179,7 +179,7 @@ class MetricBucket(BaseModel):
 
 
 class ServiceEdge(BaseModel):
-    """Calls from one service to another, or to a leaf that sends no spans (#188)."""
+    """Calls from one service to another, or to a leaf that sends no spans."""
 
     source: str  # the calling service
     target: str  # the called service, or a leaf: peer.service, a database, a queue, a host

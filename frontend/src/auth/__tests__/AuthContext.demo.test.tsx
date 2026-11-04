@@ -27,7 +27,7 @@ function renderAt(path: string) {
   )
 }
 
-describe('signing in, and the read-only demo (#242)', () => {
+describe('signing in, and the read-only demo', () => {
   afterEach(() => vi.restoreAllMocks())
 
   it('lets a demo visitor read without an account', async () => {

@@ -1,4 +1,4 @@
-"""First-run SLO proposals on plain OpenTelemetry (#186, #187).
+"""First-run SLO proposals on plain OpenTelemetry.
 
     span kind 2 / "SPAN_KIND_SERVER" / "server" ──▶ span_records.span_kind() ──▶ "SERVER"
     discovery ──▶ operations.span_kind ──▶ the SLO agent proposes, and coverage
@@ -53,7 +53,7 @@ async def _proposals(service: str) -> dict[tuple[str, str], dict]:
     return {(p["operation"], p["type"]): p for p in analysis["proposals"] if p["service"] == service}
 
 
-# --- #187: only entry operations ----------------------------------------------------------------
+# --- only entry operations ---------------------------------------------------------------------
 
 
 async def test_internal_work_and_calls_out_get_no_proposals():
@@ -117,7 +117,7 @@ async def test_coverage_counts_only_entry_operations_or_ones_with_an_slo():
     assert rows == {"POST /api/checkout", "GET inventory"}
 
 
-# --- #186: sub-millisecond latency targets -----------------------------------------------------
+# --- sub-millisecond latency targets ----------------------------------------------------------
 
 
 @pytest.mark.parametrize(("value", "target"), [

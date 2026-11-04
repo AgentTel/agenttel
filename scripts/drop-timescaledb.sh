@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Prepare a Postgres volume created by the old timescale/timescaledb image for the
-# plain image in deploy/postgres (#118). Run it once, on the OLD stack while it's up,
+# plain image in deploy/postgres. Run it once, on the OLD stack while it's up,
 # after a backup. Telemetry moved to ClickHouse, so TimescaleDB holds nothing.
 #
 #   1. back up (the postgres-backup service, or pg_dump)

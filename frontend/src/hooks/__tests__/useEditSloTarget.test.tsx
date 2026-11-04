@@ -23,7 +23,7 @@ function setup() {
   return { result, invalidated }
 }
 
-describe('useEditSloTarget (#110)', () => {
+describe('useEditSloTarget', () => {
   beforeEach(() => vi.clearAllMocks())
 
   it('reports the new target in full, threshold and objective', async () => {

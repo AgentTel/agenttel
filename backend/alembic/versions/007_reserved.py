@@ -4,8 +4,8 @@ Revision ID: 007
 Revises: 006
 Create Date: 2026-03-18
 
-Kept so the revision chain 006 → 007 → 008 stays intact. The tables it used to
-create belong to an optional plugin, which creates them itself at startup.
+It changes nothing. It is kept so the revision chain 006 → 007 → 008 stays
+intact for databases already at a later revision.
 """
 from collections.abc import Sequence
 

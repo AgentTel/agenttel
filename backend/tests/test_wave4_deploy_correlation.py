@@ -1,4 +1,4 @@
-"""Tests for Wave 4: Deploy and incident correlation wiring in Error Budget Agent.
+"""Tests for the deploy and incident correlation wiring in the Error Budget Agent.
 
 Verifies that correlate_burn_with_deploys() and correlate_burn_with_incidents()
 are properly called from the Error Budget Agent's reason() method, and that
@@ -33,7 +33,7 @@ async def _seed_for_eb(
     svc = Service(
         name=svc_name,
         tier="critical",
-        first_seen=datetime.now(timezone.utc) - timedelta(days=30),  # steady: past warming up (#199)
+        first_seen=datetime.now(timezone.utc) - timedelta(days=30),  # steady: past warming up
         last_seen=datetime.now(timezone.utc),
     )
     await storage.save_service(svc)

@@ -1,4 +1,4 @@
-"""The demo's failure injection and clear touch only the current tenant (#150).
+"""The demo's failure injection and clear touch only the current tenant.
 
 Demo tenants share the PayFlow service names, so an UPDATE on dependencies
 by (source, target) alone rewrote every tenant's rows.

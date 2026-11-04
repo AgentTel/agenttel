@@ -249,7 +249,7 @@ DELETE_TENANT = {
 }
 
 
-# Service edges (#188, the rule in edges.py) without a join: client spans keyed by their
+# Service edges (the rule in edges.py) without a join: client spans keyed by their
 # span id and server spans by their parent id meet in one GROUP BY per (trace, link), which
 # spills to disk like any big GROUP BY for the reader. Then one row per edge and kind; the
 # store adds a target's kinds together. The leaf name is edges.leaf() in SQL.

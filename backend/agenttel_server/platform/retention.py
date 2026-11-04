@@ -31,7 +31,7 @@ TenantRetention = Callable[[str, ControlPlaneRetention], Awaitable[ControlPlaneR
 
 
 # The first pass runs this long after start, then every interval: a stack
-# restarted daily used to never reach its first pass (#152).
+# restarted daily used to never reach its first pass.
 FIRST_PASS_DELAY_SEC = 300
 
 

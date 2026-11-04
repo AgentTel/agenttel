@@ -207,7 +207,7 @@ export function TopBar() {
 
         <div className="flex-1" />
 
-        {/* What the agents run on, only when it isn't the LLM: a chip, not a toast (#206) */}
+        {/* What the agents run on, only when it isn't the LLM: a chip, not a toast */}
         <ModeChip mode={mode} onClick={() => navigate('/settings/llm')} />
 
         {/* One time range for the page, in the URL */}

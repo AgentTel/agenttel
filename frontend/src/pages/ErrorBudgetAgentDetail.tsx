@@ -301,7 +301,7 @@ function DeployVerdict({
     )
   }
 
-  // Warming services aren't in service_budgets: they get no advice yet (#199)
+  // Warming services aren't in service_budgets: they get no advice yet
   const { worst, slo, allSafe, headline, tone } = answer
   const others = budgets.slice(1)
   const facts = [...answer.facts]

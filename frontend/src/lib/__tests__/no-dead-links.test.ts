@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { extensions } from '@extensions'
+import { CORE_ROUTES } from '../../routes'
 
 /**
  * Every in-app link with a literal path must reach a route. The bell's
@@ -9,9 +10,11 @@ import { extensions } from '@extensions'
 const sources = import.meta.glob('../../**/*.{ts,tsx}', { query: '?raw', import: 'default', eager: true }) as Record<string, string>
 const isTest = (path: string) => /__tests__|\.test\.|\/test\/|test-utils/.test(path)
 
+// App.tsx's own routes (sign-in and the like), the signed-in pages' table, and the extensions'
 const appSource = sources['../../App.tsx'] ?? ''
 const routePaths = [
   ...[...appSource.matchAll(/<Route path="([^"]+)"/g)].map(m => m[1]!),
+  ...CORE_ROUTES.map(r => r.path),
   ...extensions.routes.map(r => r.path),
 ].filter(p => p !== '*' && p !== '/*')
 

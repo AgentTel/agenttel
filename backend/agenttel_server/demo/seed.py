@@ -6,8 +6,8 @@ point is an AgentTel span that flows through the ingestion pipeline, proving
 service discovery, dependency mapping, baseline computation, and time-series
 recording end-to-end.
 
-Injection functions simulate specific failure modes calibrated to each agent's
-detection thresholds.
+Injection functions simulate specific failure modes: errors, slow dependencies,
+budget burn and traffic spikes.
 """
 
 from __future__ import annotations
@@ -30,14 +30,14 @@ logger = logging.getLogger(__name__)
 PAYFLOW_SERVICES: dict[str, dict] = {
     "web-gateway": {
         "tier": "critical",
-        "metadata": {"team": "frontend", "repo": "web-gateway", "owner": "alice@payflow.io"},
+        "metadata": {"team": "frontend", "repo": "web-gateway", "owner": "alice@example.com"},
         "dependencies": {
             "redis-cluster": {"latency_ms": 0.9, "error_rate": 0.00005},
         },
     },
     "auth-service": {
         "tier": "critical",
-        "metadata": {"team": "identity", "repo": "auth-service", "owner": "bob@payflow.io"},
+        "metadata": {"team": "identity", "repo": "auth-service", "owner": "bob@example.com"},
         "dependencies": {
             "postgres-primary": {"latency_ms": 4.5, "error_rate": 0.0001},
             "redis-cluster": {"latency_ms": 0.9, "error_rate": 0.00005},
@@ -45,7 +45,7 @@ PAYFLOW_SERVICES: dict[str, dict] = {
     },
     "payment-engine": {
         "tier": "critical",
-        "metadata": {"team": "payments", "repo": "payment-engine", "owner": "carol@payflow.io"},
+        "metadata": {"team": "payments", "repo": "payment-engine", "owner": "carol@example.com"},
         "dependencies": {
             "postgres-primary": {"latency_ms": 4.5, "error_rate": 0.0001},
             "kafka": {"latency_ms": 3.2, "error_rate": 0.0002},
@@ -54,7 +54,7 @@ PAYFLOW_SERVICES: dict[str, dict] = {
     },
     "ledger-service": {
         "tier": "critical",
-        "metadata": {"team": "payments", "repo": "ledger-service", "owner": "carol@payflow.io"},
+        "metadata": {"team": "payments", "repo": "ledger-service", "owner": "carol@example.com"},
         "dependencies": {
             "postgres-primary": {"latency_ms": 4.5, "error_rate": 0.0001},
             "kafka": {"latency_ms": 3.2, "error_rate": 0.0002},
@@ -62,7 +62,7 @@ PAYFLOW_SERVICES: dict[str, dict] = {
     },
     "notification-svc": {
         "tier": "standard",
-        "metadata": {"team": "comms", "repo": "notification-svc", "owner": "dave@payflow.io"},
+        "metadata": {"team": "comms", "repo": "notification-svc", "owner": "dave@example.com"},
         "dependencies": {
             "kafka": {"latency_ms": 3.2, "error_rate": 0.0002},
             "sendgrid-api": {"latency_ms": 180.0, "error_rate": 0.003},
@@ -70,14 +70,14 @@ PAYFLOW_SERVICES: dict[str, dict] = {
     },
     "merchant-portal": {
         "tier": "standard",
-        "metadata": {"team": "merchants", "repo": "merchant-portal", "owner": "eve@payflow.io"},
+        "metadata": {"team": "merchants", "repo": "merchant-portal", "owner": "eve@example.com"},
         "dependencies": {
             "postgres-primary": {"latency_ms": 4.5, "error_rate": 0.0001},
         },
     },
     "analytics-pipeline": {
         "tier": "background",
-        "metadata": {"team": "data", "repo": "analytics-pipeline", "owner": "frank@payflow.io"},
+        "metadata": {"team": "data", "repo": "analytics-pipeline", "owner": "frank@example.com"},
         "dependencies": {
             "kafka": {"latency_ms": 3.2, "error_rate": 0.0002},
         },
@@ -138,10 +138,10 @@ DIURNAL_CURVE = [
 ]
 
 # ---------------------------------------------------------------------------
-# Injection overrides — calibrated to agent detection thresholds
+# Injection overrides: the metrics each injected failure sets
 # ---------------------------------------------------------------------------
 
-# Stripe timeout: error > baseline*5x AND p99 > baseline*3x
+# Stripe timeout: errors and p99 latency far above their baselines
 _STRIPE_TIMEOUT_OVERRIDES: dict[tuple[str, str], dict[str, float]] = {
     ("payment-engine", "POST /payments/process"): {
         "latency_p50_ms": 850.0, "latency_p99_ms": 2500.0,
@@ -183,7 +183,7 @@ _BUDGET_BURN_OVERRIDES: dict[tuple[str, str], dict[str, float]] = {
     },
 }
 
-# Traffic spike: 3x traffic, p99 > 2x regression threshold
+# Traffic spike: about 3x the usual traffic, with p99 latency up
 _TRAFFIC_SPIKE_OVERRIDES: dict[tuple[str, str], dict[str, float]] = {
     ("web-gateway", "GET /"): {
         "latency_p50_ms": 20.0, "latency_p99_ms": 85.0,

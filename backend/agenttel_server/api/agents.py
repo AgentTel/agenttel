@@ -454,7 +454,7 @@ async def _error_budget_agent_insights(agent: object) -> dict:
     # response are percentages (0-100), as the Error Budget pages read them
     # (the SLO API's are fractions). Services whose SLOs saw no requests are
     # left out: they have no budget, not a full one. Services still warming up
-    # (under 24 h of history, #199) have no zone yet: they're listed apart.
+    # (under 24 h of history) have no zone yet: they're listed apart.
     from agenttel_server.agents.error_budget.service_budgets import (
         active_freezes,
         default_zone,
@@ -546,7 +546,7 @@ async def _error_budget_agent_insights(agent: object) -> dict:
             })
 
     if hasattr(agent, "memory"):
-        # Deploy correlations -- prefer correlation results over raw deploy events (Issue #10)
+        # Deploy correlations -- prefer correlation results over raw deploy events
         # The agent's reason() method computes correlate_burn_with_deploys() results
         # which have is_likely_cause, correlation_confidence, burn_rate_before/after fields.
         raw_corr_results = agent.memory.get("deploy_correlation_results", [])
@@ -738,7 +738,7 @@ async def generate_report(
             "warming_up": bool(budget and budget.has_data and budget.warming_up),
         })
 
-    # Call the standalone report generator (Issue #16)
+    # Call the standalone report generator
     report = await generate_compliance_report(agent.memory, budgets_data, service=service)
 
     if report is None:
@@ -793,8 +793,7 @@ async def get_agent_logs(
         "Return per-action-type execution-success breakdown (did act() return "
         "without raising) for an agent. This is a LIVENESS signal — a sudden "
         "drop indicates broken agent code, not a regression in decision "
-        "quality. Outcome-based decision quality is a separate concern "
-        "tracked elsewhere. See issue #66."
+        "quality. Outcome-based decision quality is a separate concern."
     ),
 )
 async def get_agent_execution_stats(agent_id: str) -> dict:

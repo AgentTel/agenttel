@@ -4,7 +4,7 @@ Revision ID: 009
 Revises: 008
 Create Date: 2026-05-13
 
-Issue #63. Two changes per table:
+Two changes per table:
 
 1. Add ``updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()``. Existing rows are
    backfilled with their ``created_at`` value so they get a semantically

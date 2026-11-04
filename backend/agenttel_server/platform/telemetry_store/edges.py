@@ -1,4 +1,4 @@
-"""Service edges from traces: the rule every store shares (#188).
+"""Service edges from traces: the rule every store shares.
 
 As Jaeger's dependency graph and the OpenTelemetry Collector's servicegraph connector:
 

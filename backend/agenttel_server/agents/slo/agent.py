@@ -179,7 +179,7 @@ async def _held_subjects(
 ) -> set[tuple[str, str, str]]:
     """The (service, operation, type)s not to propose: those with an SLO, or a proposal waiting (the
     daily re-check keeps it up to date), and those a person turned down: "Never" for good, "Not now"
-    until the snooze ends (#57). A snooze that has ended isn't proposed afresh either: the re-check
+    until the snooze ends. A snooze that has ended isn't proposed afresh either: the re-check
     brings that proposal back. And SLOs a person removed: a renamed route is a new operation, so it's
     still proposed. ``existing`` and ``removed``, if the caller has read them."""
     existing = await storage.list_slos() if existing is None else existing
@@ -510,7 +510,7 @@ class SloAgent(BaseAgent):
     """Analyzes traffic to propose data-driven SLOs and tracks error budgets."""
 
     display_order = 10
-    audits_own_actions = True  # act() and every execute path log (#198)
+    audits_own_actions = True  # act() and every execute path log
     # Under record-only no proposal is saved and no re-check applied, so these would be
     # decided again every run: their "would have" is written once per episode instead
     # (BaseAgent). A proposal's episode ends when its operation is covered (an SLO, a
@@ -709,7 +709,7 @@ class SloAgent(BaseAgent):
             if any((entry["service"], entry["operation"], t.value) not in held for t in PROPOSED_TYPES)
             and float(entry.get("throughput_rpm", 0)) >= 1
             and ready_for_proposal(entry)  # enough spans, or a baseline (sample.py)
-            # Only where requests come in: not INTERNAL work or calls out (#187)
+            # Only where requests come in: not INTERNAL work or calls out
             and entry.get("span_kind", "") not in NON_ENTRY_SPAN_KINDS
         ], now)
         # One that stopped serving gets none, and says why where a person will see it: what's left to
@@ -876,7 +876,7 @@ class SloAgent(BaseAgent):
                         **seasonal,
                     })
 
-        # T12: Detect maintenance patterns and suggest correction windows
+        # Detect maintenance patterns and suggest correction windows
         suggested_correction_windows: list[dict[str, object]] = []
         for entry in services_data:
             history = histories.get(OperationKey(entry["service"], entry["operation"] or None), [])
@@ -1978,7 +1978,7 @@ class SloAgent(BaseAgent):
                 )
 
             # Track SLO breaches for learning
-            # A budget under 24 h of history isn't a breach to learn from (#199)
+            # A budget under 24 h of history isn't a breach to learn from
             if action.action_type == "burn_rate_alert":
                 for entry in action.params.get("slos") or [action.params]:
                     if entry.get("warming_up") or float(entry.get("budget_remaining", 1.0)) > 0:

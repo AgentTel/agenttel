@@ -1,4 +1,4 @@
-"""The in-app inbox behind the bell (#112) and the channel test.
+"""The in-app inbox behind the bell and the channel test.
 
     notification_service.send(...) ──▶ notification_history (channel_type 'in_app')
                                             │

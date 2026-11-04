@@ -1,4 +1,4 @@
-"""Integration tests for V2 reactive event handling.
+"""Integration tests for reactive event handling.
 
 These tests verify end-to-end reactive event chains:
   - ALERT_FIRED -> a subscribed agent investigates within 5s
@@ -31,9 +31,9 @@ class TestAlertFiredReactive:
     async def test_alert_creates_incident_within_5_seconds(self):
         """Publish ALERT_FIRED -> verify a subscribed agent starts investigating within 5s.
 
-        This is the acceptance test for V2 reactive events. It verifies:
-        1. The event is saved to memory (V1 behavior preserved)
-        2. Reactive investigation is triggered immediately (V2 behavior)
+        This is the acceptance test for reactive events. It verifies:
+        1. The event is saved to memory (as before reactive events)
+        2. Reactive investigation is triggered immediately
         3. The investigation completes within 5 seconds
         """
         coord = AgentCoordinator()

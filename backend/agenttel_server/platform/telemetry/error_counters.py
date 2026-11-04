@@ -29,7 +29,7 @@ class ErrorCounterStore:
         self._counts: dict[SketchKey, list[float]] = {}  # key -> [total, errors], weighted
         self._tenant_counts: dict[str, int] = {}
         # Closed minutes taken out for a Redis write that hasn't finished yet;
-        # local_counts still includes them (#156).
+        # local_counts still includes them.
         self._flushing: dict[SketchKey, tuple[float, float]] = {}
 
     def add(

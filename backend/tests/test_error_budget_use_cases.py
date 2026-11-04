@@ -1,4 +1,4 @@
-"""Error Budget agent QA: the six use cases from the agent-readiness sheet (EB-UC-01..06).
+"""Error Budget agent QA: six use cases, from budget tracking to recovery.
 
 Each test seeds SLO budgets, runs real agent cycles on the heuristic path (no
 LLM), and checks what a user would see: zone events, warnings, freeze
@@ -87,7 +87,7 @@ async def _pending_freezes(service: str) -> list:
     ]
 
 
-# --- EB-UC-01 Per-SLO budget tracking ----------------------------------------------------
+# --- Per-SLO budget tracking -------------------------------------------------------------
 
 
 async def test_uc01_budget_remaining_for_a_steady_error_rate(memory_telemetry_store):
@@ -105,7 +105,7 @@ async def test_uc01_budget_remaining_for_a_steady_error_rate(memory_telemetry_st
     assert budget["budget_remaining"] == pytest.approx(0.5, abs=0.001)
 
 
-# --- EB-UC-02 Burn rate computation --------------------------------------------------------
+# --- Burn rate computation -----------------------------------------------------------------
 
 
 async def test_uc02_burn_rate_is_error_rate_over_allowed_error_rate(memory_telemetry_store):
@@ -118,7 +118,7 @@ async def test_uc02_burn_rate_is_error_rate_over_allowed_error_rate(memory_telem
     assert budget["burn_rate"] == pytest.approx(2.0)  # 0.2% against 0.1% allowed
 
 
-# --- EB-UC-03 Zone change events ------------------------------------------------------------
+# --- Zone change events ---------------------------------------------------------------------
 
 
 async def test_uc03_zone_changes_publish_one_event_each(agent):
@@ -134,7 +134,7 @@ async def test_uc03_a_warning_is_issued_once_per_zone_not_every_cycle(agent):
     assert len(warnings) == 1, [a.description for a in warnings]
 
 
-# --- EB-UC-04 SLO Agent coordination ----------------------------------------------------------
+# --- SLO Agent coordination -------------------------------------------------------------------
 
 
 async def test_uc04_the_slo_agent_receives_zone_changes(agent):
@@ -150,7 +150,7 @@ async def test_uc04_the_slo_agent_receives_zone_changes(agent):
         coordinator.unsubscribe(slo_agent.id, EventType.BUDGET_ZONE_CHANGED)
 
 
-# --- EB-UC-05 Budget exhaustion handling -------------------------------------------------------
+# --- Budget exhaustion handling ----------------------------------------------------------------
 
 
 async def test_uc05_exhausted_budget_asks_for_one_freeze_approval(agent):
@@ -179,7 +179,7 @@ async def test_uc05_a_rejected_freeze_is_not_asked_again_straight_away(agent):
     assert await _pending_freezes("checkout") == []
 
 
-# --- EB-UC-06 Recovery detection -------------------------------------------------------------
+# --- Recovery detection ----------------------------------------------------------------------
 
 
 async def test_uc06_recovery_lifts_the_freeze_and_reports_the_zone_change(agent):

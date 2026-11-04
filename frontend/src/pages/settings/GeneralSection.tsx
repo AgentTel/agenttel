@@ -128,7 +128,7 @@ const TIMEZONES = [
 
 const SELECT = 'h-control w-full rounded-lg border border-line-strong bg-surface px-2.5 text-[13px] text-text'
 
-/** Hidden (#233): they're saved, but most screens don't read them yet. */
+/** Hidden: they're saved, but most screens don't read them yet. */
 function DisplayPreferences() {
   const { preferences, setPreference } = usePreferences()
   const zones = TIMEZONES.includes(preferences.timezone) ? TIMEZONES : [...TIMEZONES, preferences.timezone]

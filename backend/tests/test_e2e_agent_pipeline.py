@@ -42,7 +42,7 @@ async def _seed_test_service(
     svc = Service(
         name=name,
         tier=tier,
-        first_seen=datetime.now(timezone.utc) - timedelta(days=30),  # steady: past warming up (#199)
+        first_seen=datetime.now(timezone.utc) - timedelta(days=30),  # steady: past warming up
         last_seen=datetime.now(timezone.utc),
     )
     await storage.save_service(svc)

@@ -16,7 +16,7 @@ export function deriveAgentMetrics(agent: AgentInfo) {
   const executed = actions.filter(a => a.status === 'executed').length
   const failed = actions.filter(a => a.status === 'failed').length
   const total = executed + failed
-  // Execution-success rate (renamed from "accuracy" in #66) — fraction of
+  // Execution-success rate (renamed from "accuracy") — fraction of
   // recent actions whose act() returned without raising. Liveness signal only.
   const executionSuccess = total > 0 ? Math.round((executed / total) * 100) : null
 

@@ -7,7 +7,7 @@ context, decision attributes, anomaly context, and GenAI context.
 The names come from the SDK's registry (``attribute_registry.py``) and, where
 OpenTelemetry has a convention, from that: ``gen_ai.*``, ``feature_flag.*``,
 ``user.id``, ``deployment.environment``, ``cloud.region``. Old names stay accepted
-for one release, with a debug log when one is used (#172); keys defined in neither
+for one release, with a debug log when one is used; keys defined in neither
 aren't read. ``test_attribute_registry_guard.py`` holds the code to this.
 
 This module provides ``AgentTelAttributes`` which can be constructed from
@@ -171,7 +171,7 @@ class AgentTelAttributes(BaseModel):
                 old_attribute_used(old, replacement)
             return v
 
-        # Dependencies: the SDK registry's agenttel.topology.dependencies (#188),
+        # Dependencies: the SDK registry's agenttel.topology.dependencies,
         # a JSON array of descriptors ({"name": ..., "type": ..., ...}) or, as
         # attributes.json words it, a comma-separated list of names. Plus the old
         # target list.
@@ -204,14 +204,14 @@ class AgentTelAttributes(BaseModel):
                 dep_metrics[t] = metrics
 
         def _throughput_rpm() -> float | None:
-            # The SDK registry sends requests per second; older senders sent per minute (#172).
+            # The SDK registry sends requests per second; older senders sent per minute.
             rps = _float("agenttel.baseline.throughput_rps")
             if rps is not None:
                 return rps * 60.0
             return _old_float("agenttel.baseline.throughput_rpm", "agenttel.baseline.throughput_rps")
 
         # One registry key for both kinds of SLO: below 1 it's an availability target
-        # (0.999), anything else a latency in ms. The SDK may name the kind later (#172).
+        # (0.999), anything else a latency in ms. The SDK may name the kind later.
         slo_target = _float("agenttel.slo.target")
         is_availability = slo_target is not None and slo_target < 1
         is_latency = slo_target is not None and slo_target >= 1

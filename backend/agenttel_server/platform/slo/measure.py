@@ -73,7 +73,7 @@ from agenttel_server.platform.telemetry_store.series import MINUTE, floor_to, to
 logger = logging.getLogger(__name__)
 
 ALERT_WINDOWS = alert_windows(BURN_RATE_ALERT_WINDOWS)
-# Under this much history a budget is "warming up" (#199): over minutes of data it
+# Under this much history a budget is "warming up": over minutes of data it
 # swings, so it's shown but drives no zones, warnings or freezes. Burn alerts have their
 # own guard: a row fires only when its long window is fully held.
 WARMUP = timedelta(hours=24)

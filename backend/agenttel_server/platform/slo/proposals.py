@@ -210,7 +210,7 @@ _FLOOR_NOTES = re.compile(
     r"|Only [\d,]+ requests over .*?That's too few to judge a budget by, so the threshold isn't raised\."
     r"|Raised from .*? to leave at least half the budget over .*?\."
     r"|[\d.]+% leaves \d+% of the budget at the normal .*?, so staying at that rate would turn the zone red\."
-    r"|[\d.]+% leaves \d+% of the budget over the last \d+ (?:days|hours?)(?:, so staying at that rate would turn the zone red)?\."
+    r"|[\d.]+% leaves \d+% of the budget over the last \d+ (?:days|hours?)(?:, so staying at that rate would turn the zone red|, but [\d,]+ requests are too few to judge a budget by)?\."
     r")",
 )
 
@@ -265,7 +265,8 @@ def availability_note(
         if left is None:
             return None
         red = ", so staying at that rate would turn the zone red" if left <= NEARLY_SPENT else ""
-        return f"{format_objective(target)} leaves {budget_left_words(target, share)} of the budget over {span_words(window.start, now)}{red}."
+        few = f", but {window.total:,.0f} requests are too few to judge a budget by" if left >= ROOMY_BUDGET_LEFT and not enough_to_judge(window, target) else ""
+        return f"{format_objective(target)} leaves {budget_left_words(target, share)} of the budget over {span_words(window.start, now)}{red}{few}."
     left = budget_left_as_read(target, availability)
     if availability is None or left is None or left > NEARLY_SPENT:
         return None

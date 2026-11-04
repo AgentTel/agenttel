@@ -130,7 +130,7 @@ def test_op_latest_keeps_exactly_the_derive_prefixes_and_resource_keys():
 
 
 async def test_the_view_no_longer_keeps_capacity_attributes(_clickhouse, clickhouse_store):
-    """Checks the table itself: reads filter by prefix, so they'd pass with the old view too (#172)."""
+    """Checks the table itself: reads filter by prefix, so they'd pass with the old view too."""
     tenant = _tenant()
     await clickhouse_store.write_spans(tenant, [_span(
         "svc", "op", datetime.now(timezone.utc) - timedelta(minutes=1),

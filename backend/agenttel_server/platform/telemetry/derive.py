@@ -15,7 +15,7 @@ current, every DERIVE_INTERVAL_SEC, one tenant at a time:
                             (at most once a minute) and the chart columns
     services .............. tier, team, domain, last_seen, dependencies and their metrics
     telemetry_store.service_edges(tenant, the EDGE_WINDOW that ended EDGE_LAG ago)
-        │ every EDGE_INTERVAL_SEC: calls between services and to leaves, from traces (#188)
+        │ every EDGE_INTERVAL_SEC: calls between services and to leaves, from traces
         ▼
     dependencies .......... measured calls, errors and latency per edge (the SDK's
                             declared values stay in their own columns)
@@ -49,7 +49,7 @@ logger = logging.getLogger(__name__)
 
 DERIVE_INTERVAL_SEC = 15
 DERIVE_LOOKBACK = timedelta(minutes=5)
-# Service edges from traces (#188): a 5-minute window, measured once a minute, ending 30 s
+# Service edges from traces: a 5-minute window, measured once a minute, ending 30 s
 # ago so a child span exported a little after its parent is still matched.
 EDGE_INTERVAL_SEC = 60
 EDGE_WINDOW = timedelta(minutes=5)
