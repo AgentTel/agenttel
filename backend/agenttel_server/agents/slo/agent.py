@@ -385,8 +385,10 @@ def _within_the_cap(
     heuristics' from a normal the cap doesn't read (a slow last week, or where the SLI is so far),
     could otherwise make an outage, or anything else over twice the normal p99, the promise.
 
-    Its headroom is from the proposal's own ``baseline``, as a raise's is: that's the p99 its card and
-    its description show beside it, and the cap's normal can be lower."""
+    A lowered target states the cap's normal as its ``baseline``, the p99 its reasoning names, and
+    its headroom is from that. The baseline it came with can be a slow week's, over the cap: beside
+    a target built on the normal, that would be a second p99 and a negative headroom. Its
+    ``industry_comparison`` goes too, as a raise's does: it was about the target it had."""
     normal = normal_p99(history, known_baseline)
     if normal is None:
         return proposal
@@ -394,8 +396,8 @@ def _within_the_cap(
     cap = latency_target_ms(raise_cap(history, known_baseline))
     if target <= cap:
         return proposal
-    baseline = _optional_float(proposal.get("baseline")) or 0.0
-    return {**proposal, "target": cap, "headroom_pct": headroom_pct(SloType.LATENCY, baseline, cap), "reasoning": (
+    kept = {key: value for key, value in proposal.items() if key != "industry_comparison"}
+    return {**kept, "target": cap, "baseline": normal, "headroom_pct": headroom_pct(SloType.LATENCY, normal, cap), "reasoning": (
         f"Latency SLO based on normal p99 of {format_ms(normal)}. "
         f"Lowered from {format_threshold(target)} to {format_threshold(cap)}, twice the normal p99."
     )}
