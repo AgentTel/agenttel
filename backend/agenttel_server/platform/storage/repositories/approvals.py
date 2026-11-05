@@ -320,6 +320,7 @@ class ApprovalRepository:
         ]
 
     def _row_to_approval(self, r: Any) -> ApprovalRequest:
+        params = json.loads(r["params"]) if isinstance(r["params"], str) else r["params"]
         return ApprovalRequest(
             id=r["id"],
             agent_id=r["agent_id"],
@@ -332,7 +333,9 @@ class ApprovalRepository:
             created_at=datetime.fromisoformat(r["created_at"]),
             resolved_at=_dt(r["resolved_at"]),
             resolved_by=r["resolved_by"],
-            params=json.loads(r["params"]) if isinstance(r["params"], str) else (r["params"] or {}),
+            # A request saved before requests carried params has {} (the column's default), or a JSON
+            # null: no params either, rather than a row nothing can read (approving it fails, unrun).
+            params=params if isinstance(params, dict) else {},
             execution_status=r["execution_status"],
             execution_result=r["execution_result"],
             executed_at=_dt(r["executed_at"]),
