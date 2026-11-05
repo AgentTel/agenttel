@@ -310,6 +310,23 @@ describe('Service page', () => {
     expect(within(row).getByText(/2 h ago/)).toBeInTheDocument()
   })
 
+  it('shows a busy operation the server has no p99 for as —, not 0 ms', async () => {
+    // A plain OpenTelemetry app whose requests the live p99 hasn't measured: the API sends 0
+    serviceResult = {
+      data: { ...checkout, operations: [{ ...checkout.operations[0]!, latency_p50_ms: 0, latency_p99_ms: 0 }] },
+      isLoading: false, isError: false, refetch: vi.fn(),
+    }
+    renderAt('/services/checkout?tab=operations')
+    const table = screen.getByRole('table', { name: 'checkout operations' })
+    const headers = within(table).getAllByRole('columnheader').map(h => h.textContent ?? '')
+    const row = within(table).getByText('POST /payments').closest('tr')!
+    const cell = (name: string) => within(row).getAllByRole('cell')[headers.findIndex(h => h.startsWith(name))]!
+    expect(cell('Requests')).not.toHaveTextContent('—') // it's serving: the dash is the p50 and p99 alone
+    expect(cell('P50')).toHaveTextContent(/^—$/)
+    expect(cell('P99')).toHaveTextContent(/^—$/)
+    expect(within(row).queryByText('0 ms')).not.toBeInTheDocument()
+  })
+
   it('keeps the range on See on the map', () => {
     renderAt('/services/checkout?from=now-6h&to=now')
     expect(screen.getByRole('link', { name: 'See on the map' })).toHaveAttribute('href', '/services?view=map&node=checkout&from=now-6h&to=now')

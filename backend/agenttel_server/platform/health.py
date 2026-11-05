@@ -15,6 +15,7 @@ from datetime import datetime, timezone
 from pydantic import BaseModel, Field
 
 from agenttel_server.data.storage import storage
+from agenttel_server.platform.telemetry.server_values import operation_figure
 
 # ---------------------------------------------------------------------------
 # Weight configuration
@@ -115,24 +116,27 @@ class ServiceHealthScorer:
     # ------------------------------------------------------------------
 
     async def _score_latency(self, service_name: str) -> ComponentScore:
-        """Score = 100 * max(0, 1 - p99/threshold).
+        """Score = 100 * max(0, 1 - p99/threshold), on the highest of the operations' p99s.
 
-        Threshold depends on service tier.
+        Threshold depends on service tier. Each p99 is the operation's as ``get_operations``
+        gives it, the server's figure first. With none, there's nothing to judge: the score a
+        service with no operations gets, as every part scores what it can't judge, and no p99.
         """
         svc = await storage.get_service(service_name)
         tier = svc.tier if svc else "standard"
         threshold = LATENCY_THRESHOLDS.get(tier, 2000.0)
 
         ops = await storage.get_operations(service_name)
-        if not ops:
+        p99s = [p99 for op in ops if (p99 := operation_figure(op, "latency_p99_ms")) is not None]
+        if not p99s:
             return ComponentScore(
                 name="latency",
                 score=100.0,
                 weight=WEIGHTS["latency"],
-                details={"max_p99_ms": 0.0, "threshold_ms": threshold, "tier": tier},
+                details={"max_p99_ms": None, "threshold_ms": threshold, "tier": tier},
             )
 
-        max_p99 = max(op.latency_p99_ms for op in ops)
+        max_p99 = max(p99s)
         raw = 100.0 * max(0.0, 1.0 - max_p99 / threshold)
         score = max(0.0, min(100.0, raw))
         return ComponentScore(

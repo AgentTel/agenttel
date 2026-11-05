@@ -419,6 +419,11 @@ function idle(o: OperationRow, text: string): ReactNode {
   return o.throughput_rpm > 0 ? text : <span className="text-text-3">—</span>
 }
 
+/** An operation's p50 or p99: the API sends 0 for one it has no figure for (no request takes 0 ms). */
+function formatLatency(ms: number): string {
+  return formatMs(ms > 0 ? ms : null)
+}
+
 interface OperationRow extends OperationInfo {
   /** Null while the SLOs load or after they failed. */
   slos: SloInfo[] | null
@@ -467,8 +472,8 @@ function OperationsTab({ service, slos, slosFailed }: { service: ServiceDetailIn
       },
       { id: 'rps', header: 'Requests', meta: { align: 'right' }, accessorFn: o => o.throughput_rpm / 60, sortDescFirst: true, cell: ({ getValue }) => formatRate(getValue() as number) },
       { id: 'errors', header: 'Errors', meta: { align: 'right' }, accessorKey: 'error_rate', sortDescFirst: true, cell: ({ row }) => idle(row.original, formatPercent(row.original.error_rate)) },
-      { id: 'p50', header: 'P50', meta: { align: 'right' }, accessorKey: 'latency_p50_ms', sortDescFirst: true, cell: ({ row }) => idle(row.original, formatMs(row.original.latency_p50_ms)) },
-      { id: 'p99', header: 'P99', meta: { align: 'right' }, accessorKey: 'latency_p99_ms', sortDescFirst: true, cell: ({ row }) => idle(row.original, formatMs(row.original.latency_p99_ms)) },
+      { id: 'p50', header: 'P50', meta: { align: 'right' }, accessorKey: 'latency_p50_ms', sortDescFirst: true, cell: ({ row }) => idle(row.original, formatLatency(row.original.latency_p50_ms)) },
+      { id: 'p99', header: 'P99', meta: { align: 'right' }, accessorKey: 'latency_p99_ms', sortDescFirst: true, cell: ({ row }) => idle(row.original, formatLatency(row.original.latency_p99_ms)) },
       {
         id: 'measured',
         header: 'Measured',
