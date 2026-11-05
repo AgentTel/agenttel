@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import importlib
+import logging
+import sys
+import types
 from collections.abc import Callable
 from dataclasses import dataclass
 from importlib.metadata import entry_points
@@ -15,12 +19,17 @@ from agenttel_server.agents.registry import AgentRegistry
 from agenttel_server.platform.retention import retention_policy
 from agenttel_server.plugins import PluginLoadError
 
+# The fake entry points below name this module, so it declares the version a plugin built for
+# this core declares.
+AGENT_API_VERSION = plugins.AGENT_API_VERSION
+
 
 @dataclass
 class _FakeEntryPoint:
     name: str
     register: Callable
     dist: object | None = None
+    module: str = __name__
 
     def load(self) -> Callable:
         return self.register
@@ -122,7 +131,7 @@ def test_name_both_builtin_and_installed_is_an_error(fresh):
 
 def test_builtins_load_before_installed_and_installed_are_sorted(fresh):
     order: list[str] = []
-    fresh.setattr(plugins, "BUILTIN_PLUGINS", (("b1", "x:y"), ("b0", "x:y")))
+    fresh.setattr(plugins, "BUILTIN_PLUGINS", (("b1", f"{__name__}:unused"), ("b0", f"{__name__}:unused")))
     fresh.setattr(plugins, "_resolve", lambda target: (lambda ctx: order.append(ctx.name)))
     _install(
         fresh,
@@ -233,6 +242,101 @@ def test_two_plugins_cannot_both_set_tenant_retention(fresh):
     _install(fresh, _FakeEntryPoint("first", register), _FakeEntryPoint("second", register))
     with pytest.raises(PluginLoadError, match="second.*already set by plugin 'first'"):
         plugins.load_plugins(FastAPI(), required=set())
+
+
+_NOT_DECLARED = object()
+
+
+def _plugin_module(monkeypatch, name: str, declared: object) -> str:
+    """A plugin module that declares this AGENT_API_VERSION (or none), importable by name."""
+    module = types.ModuleType(name)
+    if declared is not _NOT_DECLARED:
+        module.AGENT_API_VERSION = declared
+    monkeypatch.setitem(sys.modules, name, module)
+    return name
+
+
+@pytest.mark.parametrize(
+    ("declared", "why"),
+    [
+        (plugins.AGENT_API_VERSION + 1, f"built for version {plugins.AGENT_API_VERSION + 1} of the agent plugin API"),
+        (plugins.AGENT_API_VERSION - 1, f"built for version {plugins.AGENT_API_VERSION - 1} of the agent plugin API"),
+        (_NOT_DECLARED, "declares no AGENT_API_VERSION"),
+        (str(plugins.AGENT_API_VERSION), "not a whole number"),
+        (float(plugins.AGENT_API_VERSION), "not a whole number"),
+        (True, "not a whole number"),
+    ],
+    ids=["newer", "older", "none", "a string", "a float", "a bool"],
+)
+def test_a_plugin_built_for_another_api_version_is_not_loaded_and_the_log_says_why(fresh, caplog, declared, why):
+    calls: list[str] = []
+    module = _plugin_module(fresh, "acme_agenttel_plugin", declared)
+    _install(
+        fresh,
+        _FakeEntryPoint("acme", lambda ctx: calls.append(ctx.name), dist=types.SimpleNamespace(version="2.3.0"), module=module),
+        _FakeEntryPoint("current", lambda ctx: calls.append(ctx.name)),
+    )
+
+    with caplog.at_level(logging.ERROR, logger="agenttel_server.plugins"):
+        loaded = plugins.load_plugins(FastAPI(), required=set())
+
+    assert calls == ["current"], "a refused plugin's register(ctx) never runs; the others still load"
+    assert [p.name for p in loaded] == ["current"]
+    [record] = [r for r in caplog.records if r.levelno == logging.ERROR]
+    line = record.getMessage()
+    assert line.startswith("Plugin 'acme' (2.3.0) not loaded: ")
+    assert why in line
+    assert f"this AgentTel's is {plugins.AGENT_API_VERSION}" in line
+    assert line.endswith(f"Install a release of it built for version {plugins.AGENT_API_VERSION}.")
+
+
+def test_a_plugin_that_declares_this_api_version_loads(fresh, caplog):
+    module = _plugin_module(fresh, "acme_agenttel_plugin", plugins.AGENT_API_VERSION)
+    _install(fresh, _FakeEntryPoint("acme", lambda ctx: None, module=module))
+    with caplog.at_level(logging.ERROR, logger="agenttel_server.plugins"):
+        assert [p.name for p in plugins.load_plugins(FastAPI(), required=set())] == ["acme"]
+    assert not [r for r in caplog.records if r.levelno == logging.ERROR]
+
+
+def test_the_version_is_read_from_the_module_the_entry_point_names(fresh):
+    """Not from wherever register() was defined: a package may re-export it."""
+    defined_elsewhere = _plugin_module(fresh, "acme_agenttel_impl", plugins.AGENT_API_VERSION + 1)
+    named = _plugin_module(fresh, "acme_agenttel_plugin", plugins.AGENT_API_VERSION)
+
+    def register(ctx):
+        pass
+
+    register.__module__ = defined_elsewhere
+    _install(fresh, _FakeEntryPoint("acme", register, module=named))
+    assert [p.name for p in plugins.load_plugins(FastAPI(), required=set())] == ["acme"]
+
+
+def test_a_required_plugin_built_for_another_api_version_stops_startup_and_says_why(fresh):
+    module = _plugin_module(fresh, "acme_agenttel_plugin", plugins.AGENT_API_VERSION + 1)
+    _install(fresh, _FakeEntryPoint("acme", lambda ctx: None, module=module))
+    with pytest.raises(PluginLoadError) as err:
+        plugins.load_plugins(FastAPI(), required={"acme", "absent"})
+    message = str(err.value)
+    assert f"Required plugin 'acme' not loaded: it was built for version {plugins.AGENT_API_VERSION + 1}" in message
+    assert "Required plugin(s) not installed: absent." in message
+    assert message.endswith("Install them or remove them from AGENTTEL_REQUIRED_PLUGINS.")
+
+
+def test_a_builtin_plugin_out_of_step_is_not_loaded_either(fresh, caplog):
+    module = _plugin_module(fresh, "stale_builtin_plugin", plugins.AGENT_API_VERSION + 1)
+    fresh.setattr(plugins, "BUILTIN_PLUGINS", (("stale", f"{module}:register"),))
+    fresh.setattr(plugins, "_resolve", lambda target: (lambda ctx: None))
+    with caplog.at_level(logging.ERROR, logger="agenttel_server.plugins"):
+        assert plugins.load_plugins(FastAPI(), required=set()) == []
+    assert "Plugin 'stale' (built-in) not loaded" in caplog.text
+
+
+def test_every_plugin_here_declares_the_core_api_version():
+    """The built-in plugins, and any installed in this environment, are built for this core."""
+    modules = [target.partition(":")[0] for _, target in plugins.BUILTIN_PLUGINS]
+    modules += [ep.module for ep in entry_points(group=plugins.ENTRY_POINT_GROUP)]
+    declared = {name: getattr(importlib.import_module(name), "AGENT_API_VERSION", None) for name in modules}
+    assert declared == dict.fromkeys(modules, plugins.AGENT_API_VERSION)
 
 
 @pytest.mark.skipif(

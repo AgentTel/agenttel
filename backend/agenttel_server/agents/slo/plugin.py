@@ -7,6 +7,9 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from agenttel_server.plugins import PluginContext
 
+# The version of the agent plugin API this plugin was built for (agenttel_server.plugins).
+AGENT_API_VERSION = 1
+
 
 def register(ctx: PluginContext) -> None:
     from agenttel_server.agents.slo import (
