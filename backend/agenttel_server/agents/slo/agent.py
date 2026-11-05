@@ -378,6 +378,29 @@ def _normal_availability(entry: dict[str, object]) -> float | None:
     return None if error_rate is None else 1.0 - error_rate
 
 
+def _within_the_cap(
+    proposal: dict[str, object], history: list[Mapping[str, object]], known_baseline: float | None,
+) -> dict[str, object]:
+    """A latency target no higher than the cap a raise stops at, whoever wrote it: an LLM's, or the
+    heuristics' from a normal the cap doesn't read (a slow last week, or where the SLI is so far),
+    could otherwise make an outage, or anything else over twice the normal p99, the promise.
+
+    Its headroom is from the proposal's own ``baseline``, as a raise's is: that's the p99 its card and
+    its description show beside it, and the cap's normal can be lower."""
+    normal = normal_p99(history, known_baseline)
+    if normal is None:
+        return proposal
+    target = _optional_float(proposal.get("target")) or 0.0
+    cap = latency_target_ms(raise_cap(history, known_baseline))
+    if target <= cap:
+        return proposal
+    baseline = _optional_float(proposal.get("baseline")) or 0.0
+    return {**proposal, "target": cap, "headroom_pct": headroom_pct(SloType.LATENCY, baseline, cap), "reasoning": (
+        f"Latency SLO based on normal p99 of {format_ms(normal)}. "
+        f"Lowered from {format_threshold(target)} to {format_threshold(cap)}, twice the normal p99."
+    )}
+
+
 def with_threshold_floor(
     proposal: dict[str, object],
     window: SliBucket | None,
@@ -386,19 +409,25 @@ def with_threshold_floor(
     objective: float = DEFAULT_LATENCY_OBJECTIVE,
     known_baseline: float | None = None,
 ) -> dict[str, object]:
-    """A latency proposal's threshold, raised if it has to be to leave at least half the budget on
-    the observed baseline: p99 with 10% headroom leaves about 43% on ordinary traffic. Whichever
-    path picked the threshold, this applies.
+    """A latency proposal's threshold, no higher than twice the normal p99, and raised if it has to
+    be to leave at least half the budget on the observed baseline: p99 with 10% headroom leaves
+    about 43% on ordinary traffic. Whichever path picked the threshold, the LLM or the heuristics,
+    new or re-checked, this applies.
 
-    Only as far as that's sound, and it says what happened. Too few requests to judge: no raise.
-    Otherwise up to twice the normal p99: past that an outage or a slow tail would become the
-    promise. There it stops, ``at_cap``, with its real budget figure and why.
+    Over the cap, it comes down to it (``_within_the_cap``), with or without a histogram: past that
+    an outage or a slow tail would become the promise. A raise goes only as far as that's sound, and
+    it says what happened. Too few requests to judge: no raise. Otherwise up to the cap, where it
+    stops, ``at_cap``, with its real budget figure and why.
 
     ``known_baseline``: a real baseline for the operation, of the requests its SLO counts: the SLI's
     last week, or the SDK's own (``_with_sli_normals``). Not the proposal's own ``baseline``, which
     with none known is the last reading: one low reading would drop the cap under a steady p99.
     """
-    if _slo_type(proposal.get("type")) != SloType.LATENCY or window is None or not window.latency:
+    if _slo_type(proposal.get("type")) != SloType.LATENCY:
+        return proposal
+    history = list(history)
+    proposal = _within_the_cap(proposal, history, known_baseline)
+    if window is None or not window.latency:
         return proposal
     floor = threshold_floor(window, objective)
     if floor is None or floor <= 0:
@@ -427,7 +456,7 @@ def with_threshold_floor(
             f"{opening} Raised from {format_threshold(target)} to {format_threshold(raised)} "
             f"to leave at least half the budget over {span}."
         )}
-    kept = max(target, cap)
+    kept = cap  # the target is at or under it (_within_the_cap)
     slow, about = slow_mode(window, kept)
     left = budget_left_words(objective, observed_share(SloType.LATENCY, kept, window))
     moved = f"Raised from {format_threshold(target)} to {format_threshold(kept)}, as far as the cap allows. " if kept > target else ""
@@ -775,7 +804,7 @@ class SloAgent(BaseAgent):
                 # The prompt asks for an array, which SloReasonResponse reads as its proposals.
                 validated = parse_and_validate(response.content, SloReasonResponse)
                 if validated is not None:
-                    proposals = self._within_the_cap(_only_what_was_asked(validated.proposals, first_look), first_look)
+                    proposals = _only_what_was_asked(validated.proposals, first_look)
                     await self._note_unanswered(first_look, proposals, now)
                 else:
                     proposals = self._heuristic_proposals(first_look)
@@ -1005,29 +1034,6 @@ class SloAgent(BaseAgent):
         except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
             logger.warning("Telemetry store can't answer: availability shares wait for the next run")
             return None
-
-    def _within_the_cap(self, proposals: list[dict[str, object]], asked: Iterable[Mapping[str, object]]) -> list[dict[str, object]]:
-        """An LLM's latency target, no higher than the cap a raise stops at: a target it wrote could
-        otherwise make an outage, or anything else over twice the normal p99, the promise."""
-        histories = self._histories_by_tenant.get(get_tenant_id(), {})
-        known = {
-            (e.get("service"), e.get("operation")): _optional_float(e.get("baseline_latency_p99_ms"))
-            for e in asked
-        }
-        limited = []
-        for proposal in proposals:
-            subject = (proposal.get("service"), proposal.get("operation"))
-            history = histories.get(OperationKey(str(subject[0]), str(subject[1] or "") or None), [])
-            normal = normal_p99(history, known.get(subject))
-            target = _optional_float(proposal.get("target")) or 0.0
-            cap = latency_target_ms(raise_cap(history, known.get(subject))) if normal is not None else None
-            if proposal.get("type") == SloType.LATENCY.value and cap is not None and target > cap:
-                proposal = {**proposal, "target": cap, "headroom_pct": headroom_pct(SloType.LATENCY, normal, cap), "reasoning": (
-                    f"Latency SLO based on normal p99 of {format_ms(normal)}. "
-                    f"Lowered from {format_threshold(target)} to {format_threshold(cap)}, twice the normal p99."
-                )}
-            limited.append(proposal)
-        return limited
 
     def _looked_at_before(self, entry: Mapping[str, object], slo_type: str) -> bool:
         """It was skipped, or the LLM has been asked about this type and answered nothing for it."""
