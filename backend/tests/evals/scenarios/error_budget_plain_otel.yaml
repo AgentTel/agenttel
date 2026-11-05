@@ -1,0 +1,33 @@
+# Error Budget Agent evaluation scenarios: plain OpenTelemetry.
+#
+# Same format and grading as error_budget.yaml, but the spans come in as the OpenTelemetry SDK's
+# default OTLP/HTTP exporter sends them, through the OTLP receiver (``otlp_spans``): root SERVER
+# spans with standard attributes only, no agenttel.* key. A failure is a span whose status says so,
+# or a 500 response with the status unset; a latency SLO counts the spans over its threshold. The
+# receiver dates a service it hasn't seen by now, so its service is seeded first, days ago.
+#
+scenarios:
+  # ------------------------------------------------------------------
+  # 1. Two SLOs on one operation, spent by failed and by slow spans: yellow
+  # ------------------------------------------------------------------
+  - id: plain_otel_yellow
+    description: >
+      checkout-svc, instrumented with plain OpenTelemetry, served 300 requests three days ago and 100
+      in the last minute: 6 failed with an error status, 6 answered 500 and 1 took 900 ms. Availability
+      at 95%: 400 requests allow 20 bad and 12 failed, so 40% is left. Latency, 99% under 300 ms: 4
+      allowed and 1 was over, so 75% is left. The tightest, 40%, is yellow: a warning and no freeze,
+      and the model explains it.
+    seed:
+      services:
+        - { name: checkout-svc, first_seen_days_ago: 3 }
+      otlp_spans:
+        - { service: checkout-svc, operation: "POST /pay", minutes_ago: 4320, good: 300 }
+        - { service: checkout-svc, operation: "POST /pay", minutes_ago: 1, good: 87, errors: 6, http_500: 6, slow: 1 }
+      existing_slos:
+        - { service_name: checkout-svc, operation_name: "POST /pay", slo_type: availability, target: 0.95 }
+        - { service_name: checkout-svc, operation_name: "POST /pay", slo_type: latency, target: 300.0 }
+    expected:
+      model_calls: 1
+      services:
+        checkout-svc:
+          { zone: yellow, budget_left: 0.4, needs_freeze: false, can_lift_freeze: false, actions: [budget_warning] }

@@ -1,13 +1,15 @@
 """Grading utilities for agent evaluations.
 
-Provides both structural grading (deterministic assertions, ``grade_structure``)
-and qualitative grading (LLM-as-judge, ``llm_judge``) for agent outputs.
+Provides both structural grading (deterministic assertions: ``grade_structure`` for the
+SLO agent, ``grade_budget_decisions`` and ``grade_budget_words`` for the Error Budget
+agent) and qualitative grading (LLM-as-judge, ``llm_judge``) for agent outputs.
 """
 
 from __future__ import annotations
 
 import json
 import logging
+import re
 
 from agenttel_server.platform.llm.base import get_provider
 
@@ -121,6 +123,101 @@ def grade_structure(scenario: dict, proposals: list) -> None:
                     _check_bounds(c, bounds, slo_type)
             else:
                 _check_bounds(c, conf)
+
+
+# The Error Budget agent's actions that decide something about a service: what a person reads.
+BUDGET_DECISIONS = ("enforce_deployment_freeze", "lift_deployment_freeze", "lift_deploy_freeze", "budget_warning")
+
+
+def _assessed(analysis: dict) -> dict[str, dict]:
+    return {str(a["service"]): a for a in analysis.get("service_assessments", [])}
+
+
+def _decided(actions: list, service: str) -> list:
+    return [a for a in actions if a.action_type in BUDGET_DECISIONS and a.params.get("service") == service]
+
+
+def _plain(text: str) -> str:
+    return re.sub(r"[^a-z0-9]", "", text.lower())
+
+
+def _names_budget_left(text: str, left: float) -> bool:
+    """Whether ``text`` gives a budget with ``left`` of it left (a fraction), as a percentage within half
+    a point: "5%", "5.0 %", "about 5 percent", or the share spent, "95% consumed"."""
+    left_pct = left * 100
+    return any(
+        min(abs(float(n) - left_pct), abs(float(n) - (100 - left_pct))) <= 0.5
+        for n in re.findall(r"(\d+(?:\.\d+)?)\s*(?:%|percent\b)", text)
+    )
+
+
+def grade_budget_decisions(scenario: dict, analysis: dict, actions: list) -> None:
+    """Assert the Error Budget agent's decisions are the budgets' own, whatever the model said: for
+    each service in ``expected.services``, its zone and the budget its tightest SLO has left, whether
+    it needs a deployment freeze or can have its freeze lifted, and the freezes, lifts and warnings
+    decided (``actions``: what ``decide`` returns once the budgets have held for its sustained cycles).
+    Every service assessed is one the scenario names."""
+    sid = scenario["id"]
+    expected = scenario["expected"]["services"]
+    assessed = _assessed(analysis)
+    assert sorted(assessed) == sorted(expected), f"[{sid}] Expected assessments of {sorted(expected)}, got {sorted(assessed)}"
+    zones = analysis.get("service_zones", {})
+    for service, want in expected.items():
+        assessment = assessed[service]
+        got = {key: assessment[key] for key in ("zone", "needs_freeze", "can_lift_freeze")}
+        assert got == {key: want[key] for key in got}, f"[{sid}] {service}: expected {want}, got {got}"
+        assert zones.get(service, {}).get("zone") == want["zone"], f"[{sid}] {service}: the budgets' zone is {zones.get(service)}"
+        left = float(assessment["min_budget_remaining"])
+        assert abs(left - want["budget_left"]) <= 5e-4, f"[{sid}] {service}: expected {want['budget_left']} of its budget left, got {left}"
+        decided = sorted(a.action_type for a in _decided(actions, service))
+        assert decided == sorted(want.get("actions", [])), f"[{sid}] {service}: expected {sorted(want.get('actions', []))}, decided {decided}"
+
+
+def grade_budget_words(scenario: dict, analysis: dict, actions: list, answers: list, calls: int) -> None:
+    """Assert the model's words in an Error Budget scenario are its own and kept. The agent asks the
+    model ``expected.model_calls`` times (never when every service is green) and shows it each
+    service that isn't green, with the budgets' decisions. For each of those, its answer (``answers``:
+    what the agent's ``parse_and_validate`` returned) says nothing of a freeze or lift or agrees with
+    the budgets, so the agent keeps its reasoning and deployment recommendation rather than dropping
+    them; the reasoning names the service and the budget it has left; and a freeze, lift or warning
+    decided for it carries that reasoning to the person who reads it. An answer that didn't parse
+    fails here, as it does at the eval's guard."""
+    sid = scenario["id"]
+    expected = scenario["expected"]
+    assert calls == expected["model_calls"], f"[{sid}] Expected {expected['model_calls']} model call(s), got {calls}"
+    assert len(answers) == calls, f"[{sid}] {calls} model call(s), but the agent read {len(answers)} answer(s)"
+    if not calls:
+        return
+    answer = answers[-1]
+    assert answer is not None, f"[{sid}] The model's answer didn't parse, so the agent used its heuristics' words"
+    said = {a.service: a for a in answer.service_assessments}
+    assessed = _assessed(analysis)
+    for service, want in expected["services"].items():
+        if want["zone"] == "green":
+            continue  # not shown to the model
+        words = said.get(service)
+        assert words is not None, f"[{sid}] The model wrote nothing for {service}, only for {sorted(said)}"
+        for key in ("needs_freeze", "can_lift_freeze"):
+            stated = getattr(words, key)
+            assert stated is None or stated == want[key], (
+                f"[{sid}] The model's words for {service} argue against the budgets ({key}: {stated}, "
+                f"the budgets: {want[key]}), so the agent dropped them"
+            )
+        assert words.reasoning, f"[{sid}] The model wrote no reasoning for {service}"
+        assessment = assessed[service]
+        assert assessment["reasoning"] == words.reasoning, f"[{sid}] The agent didn't keep the model's reasoning for {service}"
+        if words.deployment_recommendation:
+            assert assessment["deployment_recommendation"] == words.deployment_recommendation, (
+                f"[{sid}] The agent didn't keep the model's deployment recommendation for {service}"
+            )
+        assert _plain(service) in _plain(words.reasoning), f"[{sid}] The reasoning doesn't name {service}: {words.reasoning!r}"
+        assert _names_budget_left(words.reasoning, want["budget_left"]), (
+            f"[{sid}] The reasoning doesn't give {service}'s budget left, {want['budget_left'] * 100:g}%: {words.reasoning!r}"
+        )
+        for action in _decided(actions, service):
+            assert action.params.get("reasoning") == words.reasoning, (
+                f"[{sid}] The {action.action_type} for {service} doesn't carry the model's reasoning"
+            )
 
 
 async def llm_judge(

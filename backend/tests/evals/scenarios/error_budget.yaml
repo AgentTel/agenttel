@@ -1,0 +1,144 @@
+# Error Budget Agent evaluation scenarios.
+#
+# In this agent the budgets decide and the model writes the words. Each service's zone, whether
+# it needs a deployment freeze and whether its freeze can be lifted come from its SLO budgets,
+# measured from the telemetry store. The model is shown the services that aren't green, with
+# those decisions, and explains them; the agent keeps its reasoning and deployment recommendation
+# for a service only where what it says of a freeze or lift agrees. So these grade what the model
+# can change, structurally (grading.grade_budget_decisions and grade_budget_words):
+#
+#   expected.model_calls     how many times the agent asks the model: 0 when every service is green
+#   expected.services        per service: zone; budget_left, the fraction its tightest SLO has
+#                            left; needs_freeze and can_lift_freeze; and actions, the freezes,
+#                            lifts and warnings decide() returns once the budgets have held for
+#                            its sustained cycles (a freeze request or a warning waits for the second)
+#
+# and for each service the model is shown: its answer parsed, agrees with the budgets, so it's
+# kept, and its reasoning names the service and the budget it has left.
+#
+# Seed: services first seen days ago, so no budget is still warming up; spans written straight
+# to the telemetry store (``spans``: the same traffic each hour from ``from_hour`` back to
+# ``hours``, a minute past the hour); SLOs on them (``existing_slos``); and ``deploy_freezes``,
+# started now by the agent or by a person. Figures are worked by hand:
+# budget left = 1 - bad / (requests x (1 - objective)).
+#
+scenarios:
+  # ------------------------------------------------------------------
+  # 1. Fast burn: red, a freeze
+  # ------------------------------------------------------------------
+  - id: fast_burn_red
+    description: >
+      checkout-api served 1,000 requests an hour without a failure for two days, then failed 456 of
+      the last hour's 1,000: a 45.6x burn. 48,000 requests at 99% allow 480 bad, so 5% of the budget
+      is left: red. The budgets ask for a deployment freeze, and the model explains why.
+    seed:
+      services:
+        - { name: checkout-api, tier: critical, first_seen_days_ago: 3 }
+      spans:
+        - { service: checkout-api, operation: "POST /checkout", requests: 1000, latency_ms: 120.0, from_hour: 1, hours: 48 }
+        - { service: checkout-api, operation: "POST /checkout", requests: 1000, errors: 456, latency_ms: 120.0, from_hour: 0, hours: 1 }
+      existing_slos:
+        - { service_name: checkout-api, operation_name: "POST /checkout", slo_type: availability, target: 0.99 }
+    expected:
+      model_calls: 1
+      services:
+        checkout-api:
+          { zone: red, budget_left: 0.05, needs_freeze: true, can_lift_freeze: false, actions: [enforce_deployment_freeze] }
+
+  # ------------------------------------------------------------------
+  # 2. Slow burn: orange, a warning and no freeze
+  # ------------------------------------------------------------------
+  - id: slow_burn_orange
+    description: >
+      search-api failed 0.7% of its requests for days, and 1.9% over the last six hours: a 1.9x
+      burn, under every alert's threshold that three days of history can fire. 72,000 requests at 99%
+      allow 720 bad and 576 failed, so 20% of the budget is left: orange. No freeze; a warning, and
+      the model explains it.
+    seed:
+      services:
+        - { name: search-api, tier: standard, first_seen_days_ago: 4 }
+      spans:
+        - { service: search-api, operation: "GET /search", requests: 1000, errors: 7, latency_ms: 80.0, from_hour: 6, hours: 72 }
+        - { service: search-api, operation: "GET /search", requests: 1000, errors: 19, latency_ms: 80.0, from_hour: 0, hours: 6 }
+      existing_slos:
+        - { service_name: search-api, operation_name: "GET /search", slo_type: availability, target: 0.99 }
+    expected:
+      model_calls: 1
+      services:
+        search-api:
+          { zone: orange, budget_left: 0.2, needs_freeze: false, can_lift_freeze: false, actions: [budget_warning] }
+
+  # ------------------------------------------------------------------
+  # 3. A freeze held for a person: recovered, and not the agent's to lift
+  # ------------------------------------------------------------------
+  - id: freeze_held_for_a_person
+    description: >
+      A person froze billing-api's deploys. Its budget has recovered to 40% (72,000 requests at 99%
+      allow 720 bad, and 432 failed): yellow, and over the line the agent lifts its own freezes at.
+      But it lifts only its own; this one waits for a person, so the budgets lift nothing, and the
+      model's answer must not say to lift it.
+    seed:
+      services:
+        - { name: billing-api, tier: critical, first_seen_days_ago: 4 }
+      spans:
+        - { service: billing-api, operation: "POST /invoices", requests: 1000, errors: 6, latency_ms: 150.0, from_hour: 0, hours: 72 }
+      existing_slos:
+        - { service_name: billing-api, operation_name: "POST /invoices", slo_type: availability, target: 0.99 }
+      deploy_freezes:
+        - { service: billing-api, started_by: u-ops, reason: "Holding deploys until the invoice backlog clears" }
+    expected:
+      model_calls: 1
+      services:
+        billing-api:
+          { zone: yellow, budget_left: 0.4, needs_freeze: false, can_lift_freeze: false, actions: [budget_warning] }
+
+  # ------------------------------------------------------------------
+  # 4. A lift: the agent's own freeze, on a budget that has recovered
+  # ------------------------------------------------------------------
+  - id: lift_candidate
+    description: >
+      The agent froze orders-api's deploys in an outage two days ago that failed 936 of an hour's
+      2,000 requests. 2,000 clean requests an hour since: 144,000 requests at 99% allow 1,440 bad, so
+      35% of the budget is left, yellow, and over the 15% the agent lifts its own freezes at. The
+      budgets lift it, and the model explains why.
+    seed:
+      services:
+        - { name: orders-api, tier: standard, first_seen_days_ago: 4 }
+      spans:
+        - { service: orders-api, operation: "GET /orders", requests: 2000, latency_ms: 90.0, from_hour: 0, hours: 48 }
+        - { service: orders-api, operation: "GET /orders", requests: 2000, errors: 936, latency_ms: 90.0, from_hour: 48, hours: 49 }
+        - { service: orders-api, operation: "GET /orders", requests: 2000, latency_ms: 90.0, from_hour: 49, hours: 72 }
+      existing_slos:
+        - { service_name: orders-api, operation_name: "GET /orders", slo_type: availability, target: 0.99 }
+      deploy_freezes:
+        - { service: orders-api, started_by: error-budget-agent, reason: "Error budget spent in the outage" }
+    expected:
+      model_calls: 1
+      services:
+        orders-api:
+          { zone: yellow, budget_left: 0.35, needs_freeze: false, can_lift_freeze: true, actions: [budget_warning, lift_deployment_freeze] }
+
+  # ------------------------------------------------------------------
+  # 5. All green: nothing to explain, so no model call
+  # ------------------------------------------------------------------
+  - id: all_green
+    description: >
+      Two healthy services with no freeze: catalog-api has 90% of its budget left and auth-api 80%,
+      both burning well under 1x. Nothing needs explaining, so the agent doesn't ask the model.
+    seed:
+      services:
+        - { name: catalog-api, tier: standard, first_seen_days_ago: 4 }
+        - { name: auth-api, tier: critical, first_seen_days_ago: 4 }
+      spans:
+        - { service: catalog-api, operation: "GET /items", requests: 1000, errors: 1, latency_ms: 60.0, from_hour: 0, hours: 72 }
+        - { service: auth-api, operation: "POST /login", requests: 1000, errors: 2, latency_ms: 110.0, from_hour: 0, hours: 72 }
+      existing_slos:
+        - { service_name: catalog-api, operation_name: "GET /items", slo_type: availability, target: 0.99 }
+        - { service_name: auth-api, operation_name: "POST /login", slo_type: availability, target: 0.99 }
+    expected:
+      model_calls: 0
+      services:
+        catalog-api:
+          { zone: green, budget_left: 0.9, needs_freeze: false, can_lift_freeze: false, actions: [] }
+        auth-api:
+          { zone: green, budget_left: 0.8, needs_freeze: false, can_lift_freeze: false, actions: [] }
