@@ -8,10 +8,12 @@
 The heuristics start from the operation's last week, the cap from the median of 14 days of hourly
 p99s, or that week if it's lower. A slowdown filling most of the week moves the first and not the
 second. Only an LLM's target was held to the cap: the heuristics' went past it on a first look, on
-the look again at a skip an hour on, and on the daily re-check of a card.
+the look again at a skip an hour on, and on the daily re-check of a card. On a new operation's first
+day they start from the SLI so far, so a slow first hour did the same.
 
-A lowered target's headroom is from the baseline the proposal states, the p99 on its card. A warning
-on a saved latency SLO suggests no threshold over the cap either.
+A lowered target's headroom is from the baseline the proposal states, the p99 on its card: after a
+slow week that p99 is over the cap, and the headroom is negative. A warning on a saved latency SLO
+suggests no threshold over the cap either.
 """
 
 from __future__ import annotations
@@ -120,6 +122,51 @@ async def test_the_daily_recheck_holds_a_waiting_card_to_the_cap(heuristic_slo_a
     assert stored.status == "pending"
     assert (stored.proposed_target, stored.previous_target, stored.risk) == (200.0, 110.0, ProposalRisk.RISKY)
     assert LEAVES_NOTHING in stored.reasoning
+    # Its headroom is from the week's p99 it keeps beside the target, so under the cap it's negative.
+    assert stored.observed_baseline == pytest.approx(798.2, abs=0.1) and stored.headroom_pct == -74.9
+
+
+async def test_a_heuristic_card_held_at_the_cap_states_its_slow_weeks_p99_beside_it(heuristic_slo_agent, memory_telemetry_store):
+    """5 days with 1.5% of requests at 800 ms: the week reads a p99 of 798 ms, and the heuristics
+    offered 1,074 ms, roomy. 200 ms still leaves some of the budget, so the card is offered there. Its
+    baseline is the week's p99, the card's figure, and its headroom is from that: under the target."""
+    await _slow_last_five_days(memory_telemetry_store, slow_share=0.015)
+
+    analysis = await _analysis(heuristic_slo_agent, {"computed_latency_p99_ms": 800.0})
+
+    [proposal] = [p for p in analysis["proposals"] if p["type"] == "latency"]
+    assert (proposal["target"], proposal["observed_share"], proposal["risk"]) == (200.0, 0.994627, "tight")
+    assert proposal["at_cap"] == "0.5% of requests over the last 14 days take about 800 ms, so 200 ms leaves 46% of the budget."
+    [action] = heuristic_slo_agent._decide_proposals([proposal], {0})
+    assert action.description == (
+        f"Propose latency SLO for {OPERATION} on {SERVICE}: 99% of requests under 200 ms (baseline: p99 798 ms, headroom: -74.9%)"
+    )
+
+
+@pytest.mark.parametrize("llm", [False, True], ids=["heuristics", "LLM"])
+async def test_a_new_operations_slow_first_hour_gets_no_provisional_latency_card(
+    llm, heuristic_slo_agent, memory_telemetry_store, monkeypatch,
+):
+    """6 hours old, the first of them all at 600 ms. The SLI so far reads a p99 of 602 ms, and the
+    heuristics offered 648 ms, provisional, past the 200 ms cap the hours' median p99 gives. There a
+    sixth of the requests are slow, which leaves nothing, so neither theirs nor an LLM's is offered."""
+    if llm:
+        model = _says(_AVAILABILITY, {**_LLM_LATENCY, "target": 648.0, "baseline": 602.0, "headroom_pct": 7.6})
+        monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *_a, **_k: model)
+    await seed_operation(history=False)
+    await _hourly(memory_telemetry_store, [("SERVER", 1000.0, False, 600.0)], hours=1, first=6)
+    await _hourly(memory_telemetry_store, [("SERVER", 1000.0, False, 100.0)], hours=5)
+
+    analysis = await _analysis(heuristic_slo_agent, {"computed_latency_p99_ms": 100.0, "computed_span_count": 6000.0})
+
+    assert [(p["type"], p["provisional"]) for p in analysis["proposals"]] == [("availability", True)]  # its first day
+    assert analysis["skipped_proposals"] == [{
+        "service": SERVICE, "operation": OPERATION, "target": 200.0, "slo_type": "latency",
+        "reason": (
+            "16.7% of requests over the last 6 hours take about 600 ms, so 200 ms leaves 0% of the budget. "
+            "It'll be looked at again as those requests leave the last 14 days."
+        ),
+    }]
 
 
 async def test_a_heuristic_target_past_the_cap_is_offered_there_in_the_words_an_llms_gets(heuristic_slo_agent, memory_telemetry_store):
