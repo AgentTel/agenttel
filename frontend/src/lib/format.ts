@@ -331,9 +331,9 @@ export interface CoverageLine {
 }
 
 /**
- * The coverage line (Q-COV) for a budget measured over less than its window,
- * because the telemetry store's history starts inside it (`covered_from`).
- * Null when the history covers the whole window.
+ * The coverage line for a budget measured over less than its window, because
+ * the telemetry store's history starts inside it (`covered_from`). Null when
+ * the history covers the whole window.
  */
 export function formatCoverage(
   coveredFromIso: string | null | undefined,
