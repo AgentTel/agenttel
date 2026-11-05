@@ -248,11 +248,20 @@ def load_plugins(
         required = settings.required_plugins
     missing = sorted(set(required) - {p.name for p in _state.loaded})
     if missing:
-        problems = [f"Required plugin '{name}' not loaded: {_state.refused[name]}." for name in missing if name in _state.refused]
+        # A plugin refused for its version is installed: it needs a release built for this core.
+        problems = [
+            f"Required plugin '{name}' not loaded: {_state.refused[name]}. Install a release of it "
+            f"built for version {AGENT_API_VERSION}, or remove it from AGENTTEL_REQUIRED_PLUGINS."
+            for name in missing
+            if name in _state.refused
+        ]
         absent = [name for name in missing if name not in _state.refused]
         if absent:
-            problems.append("Required plugin(s) not installed: " + ", ".join(absent) + ".")
-        raise PluginLoadError(" ".join(problems) + " Install them or remove them from AGENTTEL_REQUIRED_PLUGINS.")
+            problems.append(
+                "Required plugin(s) not installed: " + ", ".join(absent)
+                + ". Install them or remove them from AGENTTEL_REQUIRED_PLUGINS."
+            )
+        raise PluginLoadError(" ".join(problems))
 
     _state.done = True
     return list(_state.loaded)

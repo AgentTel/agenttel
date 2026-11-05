@@ -117,8 +117,11 @@ def test_failing_plugin_stops_startup_and_names_it(fresh):
 
 def test_missing_required_plugin_stops_startup(fresh):
     _install(fresh, _FakeEntryPoint("present", lambda ctx: None))
-    with pytest.raises(PluginLoadError, match="absent"):
+    with pytest.raises(PluginLoadError) as err:
         plugins.load_plugins(FastAPI(), required={"present", "absent"})
+    assert str(err.value) == (
+        "Required plugin(s) not installed: absent. Install them or remove them from AGENTTEL_REQUIRED_PLUGINS."
+    )
 
 
 def test_name_both_builtin_and_installed_is_an_error(fresh):
@@ -311,15 +314,35 @@ def test_the_version_is_read_from_the_module_the_entry_point_names(fresh):
     assert [p.name for p in plugins.load_plugins(FastAPI(), required=set())] == ["acme"]
 
 
+def _refused_required(version: int) -> str:
+    """The startup error's part for a required plugin 'acme' that declares another version."""
+    core = plugins.AGENT_API_VERSION
+    return (
+        f"Required plugin 'acme' not loaded: it was built for version {version} of the agent plugin API, "
+        f"and this AgentTel's is {core}. Install a release of it built for version {core}, "
+        "or remove it from AGENTTEL_REQUIRED_PLUGINS."
+    )
+
+
 def test_a_required_plugin_built_for_another_api_version_stops_startup_and_says_why(fresh):
+    """It is installed, so the advice is a release built for this core, not to install it."""
+    module = _plugin_module(fresh, "acme_agenttel_plugin", plugins.AGENT_API_VERSION + 1)
+    _install(fresh, _FakeEntryPoint("acme", lambda ctx: None, module=module))
+    with pytest.raises(PluginLoadError) as err:
+        plugins.load_plugins(FastAPI(), required={"acme"})
+    assert str(err.value) == _refused_required(plugins.AGENT_API_VERSION + 1)
+    assert "Install them" not in str(err.value)
+
+
+def test_required_plugins_refused_and_not_installed_each_get_their_own_advice(fresh):
     module = _plugin_module(fresh, "acme_agenttel_plugin", plugins.AGENT_API_VERSION + 1)
     _install(fresh, _FakeEntryPoint("acme", lambda ctx: None, module=module))
     with pytest.raises(PluginLoadError) as err:
         plugins.load_plugins(FastAPI(), required={"acme", "absent"})
-    message = str(err.value)
-    assert f"Required plugin 'acme' not loaded: it was built for version {plugins.AGENT_API_VERSION + 1}" in message
-    assert "Required plugin(s) not installed: absent." in message
-    assert message.endswith("Install them or remove them from AGENTTEL_REQUIRED_PLUGINS.")
+    assert str(err.value) == (
+        _refused_required(plugins.AGENT_API_VERSION + 1)
+        + " Required plugin(s) not installed: absent. Install them or remove them from AGENTTEL_REQUIRED_PLUGINS."
+    )
 
 
 def test_a_builtin_plugin_out_of_step_is_not_loaded_either(fresh, caplog):
