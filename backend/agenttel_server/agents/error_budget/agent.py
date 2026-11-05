@@ -34,7 +34,7 @@ from agenttel_server.agents.error_budget.learning import (
     summarize_error_budget_learning,
     track_budget_event,
 )
-from agenttel_server.agents.error_budget.policy import get_deployment_policy
+from agenttel_server.agents.error_budget.policy import get_deployment_policy, zone_recommendation
 from agenttel_server.agents.error_budget.prompts import BUDGET_ANALYSIS_PROMPT, ERROR_BUDGET_SYSTEM
 from agenttel_server.agents.error_budget.service_budgets import (
     SetChange,
@@ -677,15 +677,10 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             # prevent flip-flopping when budget hovers near the boundary.
             can_lift = svc in active_freezes and zone != "red" and min_remaining > self._freeze_lift_threshold()
 
-            # Use graduated deployment policy
-            policy = get_deployment_policy(zone)
-            recommendation = str(policy.get("description", ""))
-
-            # Enrich recommendation with forecast context: what runs out soonest, named
+            # The graduated deployment policy, with forecast context: what runs out soonest, named
             fc = service_forecast(summary)
             forecast_summary = str(fc.get("summary", ""))
-            if fc.get("is_critical"):
-                recommendation += f". CRITICAL: {forecast_summary}"
+            recommendation = zone_recommendation(zone, fc)
 
             assessments.append({
                 "service": svc,
@@ -1052,6 +1047,11 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
     def _freeze_lift_threshold(self) -> float:
         """The margin over the red line: lifting, closing a request and a new would-have episode wait for it."""
         return self._param("freeze_lift_threshold", self._param("zone_orange_threshold", 0.10) + 0.05)
+
+    def _lift_line(self, service: str) -> float:
+        """The line ``service``'s freeze lifts over by itself: the lift threshold, or the service's own red
+        line where that's higher, since a red budget never lifts."""
+        return max(self._freeze_lift_threshold(), self._zone_thresholds(service)[2])
 
     @staticmethod
     def _budgets_say_red(analysis: Mapping[str, object], service: str, assessed_zone: str) -> bool:
@@ -1471,8 +1471,8 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             return action
 
     async def _execute_freeze(self, action: AgentAction) -> AgentAction:
-        """Enforce a deployment freeze on a service."""
-        return await execute_freeze(self.id, action)
+        """Enforce a deployment freeze on a service. Its notice says the line it lifts over by itself."""
+        return await execute_freeze(self.id, action, lift=_percent(self._lift_line(str(action.params.get("service", "")))))
 
     async def _execute_lift_freeze(self, action: AgentAction) -> AgentAction:
         """Lift a deployment freeze on a service."""
@@ -1491,7 +1491,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         freeze = await storage.get_active_deploy_freeze(svc)
         if freeze is None or freeze.id != action.params.get("freeze_id"):
             return await self._lift_refused(action, LIFT_ASK_FREEZE_ENDED.format(service=svc))
-        line = max(self._freeze_lift_threshold(), self._zone_thresholds(svc)[2])
+        line = self._lift_line(svc)
         slos = await storage.list_slos(service_name=svc)
         now = summarize(slos, await self._current_budgets(slos)).get(svc)
         if now is not None and now.min_budget_remaining <= line:

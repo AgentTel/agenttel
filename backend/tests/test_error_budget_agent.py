@@ -846,7 +846,7 @@ async def test_handler_execute_freeze():
         tenant_id=get_tenant_id(),
     )
 
-    result = await execute_freeze("error-budget-agent", action)
+    result = await execute_freeze("error-budget-agent", action, lift="15%")
 
     assert result.status == "executed"
     assert "cart-service" in result.result

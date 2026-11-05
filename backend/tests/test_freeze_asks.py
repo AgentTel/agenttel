@@ -63,11 +63,11 @@ async def mcp():
 
 @pytest.fixture
 def freeze_notices(monkeypatch) -> list[str]:
-    """The body of every "Deployment Freeze" notice sent."""
+    """The body of every "Deployment freeze recorded" notice sent."""
     sent: list[str] = []
 
     async def send(**kwargs) -> None:
-        if kwargs["subject"].startswith("Deployment Freeze"):
+        if kwargs["subject"] == "Deployment freeze recorded on checkout":
             sent.append(kwargs["body"])
 
     monkeypatch.setattr(budget_handlers.notification_service, "send", send)
@@ -169,7 +169,7 @@ async def test_a_freeze_asked_for_through_the_tool_names_no_budget_it_never_read
 
     assert (await client.post(f"/api/approvals/{request.id}", json={"approved": True})).status_code == 200
 
-    assert freeze_notices == ["Deployment freeze enforced on checkout. Reason: Release train"]
+    assert freeze_notices == ["Reason given: Release train"]
 
 
 async def test_a_freeze_the_agent_decided_still_says_its_budget(budget_agent, freeze_notices):
@@ -177,9 +177,8 @@ async def test_a_freeze_the_agent_decided_still_says_its_budget(budget_agent, fr
 
     assert await _loop_answer(budget_agent, "enforce_deployment_freeze", "checkout") == "ran"
 
-    [body] = freeze_notices
-    assert "3.0%" in body and "5.0×" in body
-    assert "10%" not in body  # it lifts at the agent's own threshold, not the red line
+    # It lifts at the agent's own threshold, not the red line
+    assert freeze_notices == ["Its budget is down to 3.0% left, burning at 5.0×. No deploys until it's back above 15%."]
 
 
 # --- lifting: two names on purpose -----------------------------------------------------------

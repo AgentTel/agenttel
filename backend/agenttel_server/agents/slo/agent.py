@@ -1541,6 +1541,7 @@ class SloAgent(BaseAgent):
                 "slo_name": budget.get("slo_name", slo_id),
                 "service": budget.get("service", ""),
                 "operation": budget.get("operation", ""),
+                "slo_type": budget.get("slo_type"),  # its notice names it by operation and type
                 "burn_rate": burn_rate,
                 "budget_remaining": budget.get("budget_remaining", 0),
                 "severity": alert["severity"],

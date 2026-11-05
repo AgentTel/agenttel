@@ -37,6 +37,7 @@ from __future__ import annotations
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Protocol
 
 
@@ -109,6 +110,14 @@ def format_burn(rate: float) -> str:
     1.03×, 8.3×, 14×."""
     digits = 2 if rate < 2 else 1 if rate < 9.95 else 0
     return f"{rate:.{digits}f}×"
+
+
+def format_budget_left(fraction: float) -> str:
+    """The budget left, from a 0 to 1 fraction, as the screens show it (formatBudgetLeft): "74.9%",
+    and "0%" once it's spent, as an overspent budget is still 0% left. A half rounds up, as there."""
+    if fraction <= 0:
+        return "0%"
+    return f"{Decimal(min(fraction, 1.0) * 100).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP)}%"
 
 
 def burn_words(rate: float | None, digits: int | None = None, *, served_none: bool = False) -> str:

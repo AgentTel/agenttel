@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection
+from collections.abc import Collection, Mapping
 from datetime import datetime, timezone
 
 from ulid import ULID
@@ -17,13 +17,31 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.slo import ProposalRisk, SloProposal, SloType, slo_subject
 from agenttel_server.platform.notifications import inbox_severity
-from agenttel_server.platform.slo.windows import burn_or_none, burn_words
+from agenttel_server.platform.slo.windows import (
+    burn_or_none,
+    burn_words,
+    format_budget_left,
+    format_burn,
+)
 from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
 
 # How many of the SLOs in one alert its notification names.
 ALERT_NAMES_LISTED = 10
+# From this many SLOs burning on a service, the alert's title counts them rather than naming the worst.
+ALERT_COUNTED_FROM = 3
+
+# The burn-rate alert, in the bell and on Slack: the title says what's burning, the line under it how
+# fast, what's left and how bad. An SLO is named as the screens name it, by its operation on its service
+# and its type, never by its stored name.
+ALERT_TITLE = "{operation} on {service} is burning its {kind} budget"
+ALERT_TITLE_SERVICE = "{service} is burning its {kind} budget"
+ALERT_TITLE_COUNTED = "{count} SLOs on {service} are burning their budgets"
+ALERT_BODY = "Burning at {burn}, with {left} of its budget left. Severity: {severity}."
+# The last hour had no requests, though a longer window can still fire.
+ALERT_BODY_NO_REQUESTS = "{left} of its budget left, with no requests in the last hour. Severity: {severity}."
+ALERT_ALSO = " Also burning: {names}"
 
 
 def _format_target(action: AgentAction, key: str) -> str:
@@ -245,6 +263,56 @@ def _burn_clause(burn_rate: float | None) -> str:
     return burn_words(None) if burn_rate is None else f"{burn_rate:.1f}x burn rate"
 
 
+def _on(entry: Mapping[str, object]) -> tuple[str, str | None]:
+    """What an alert's SLO is on, as the screens take it: its service, and its operation unless it has none
+    or it's named as its service, which is the whole service."""
+    service = str(entry.get("service") or "")
+    operation = str(entry.get("operation") or "")
+    return service, operation if operation and operation != service else None
+
+
+async def _stored_kinds(entries: list[dict[str, object]]) -> dict[str, str]:
+    """The type of each SLO whose entry doesn't carry one, as an alert decided before it did, from the SLO."""
+    kinds: dict[str, str] = {}
+    for slo_id in {str(e["slo_id"]) for e in entries if not e.get("slo_type") and e.get("slo_id")}:
+        slo = await storage.get_slo(slo_id)
+        if slo is not None:
+            kinds[slo_id] = slo.slo_type.value
+    return kinds
+
+
+def burn_alert_notice(
+    entries: list[dict[str, object]], severity: str, stored_kinds: Mapping[str, str] | None = None,
+) -> tuple[str, str]:
+    """A burn-rate alert's title and body, from the SLOs that fired on one service, the worst first: its
+    figures, then the others by name. ``stored_kinds``: the type of an SLO whose entry has none."""
+
+    def kind(entry: Mapping[str, object]) -> str:
+        slo_type = entry.get("slo_type") or (stored_kinds or {}).get(str(entry.get("slo_id", "")))
+        return SloType.LATENCY.value if slo_type == SloType.LATENCY.value else SloType.AVAILABILITY.value
+
+    worst = entries[0]
+    service, operation = _on(worst)
+    if len(entries) >= ALERT_COUNTED_FROM:
+        title = ALERT_TITLE_COUNTED.format(count=len(entries), service=service)
+    elif operation:
+        title = ALERT_TITLE.format(operation=operation, service=service, kind=kind(worst))
+    else:
+        title = ALERT_TITLE_SERVICE.format(service=service, kind=kind(worst))
+    left = format_budget_left(float(worst.get("budget_remaining", 0)))  # type: ignore[arg-type]
+    burn = burn_or_none(worst.get("burn_rate"))
+    body = (
+        ALERT_BODY_NO_REQUESTS.format(left=left, severity=severity) if burn is None
+        else ALERT_BODY.format(burn=format_burn(burn), left=left, severity=severity)
+    )
+    if len(entries) > 1:
+        # "GET /cart latency", or "checkout latency" for the whole service
+        names = [f"{_on(entry)[1] or _on(entry)[0]} {kind(entry)}" for entry in entries[1:ALERT_NAMES_LISTED]]
+        rest = len(entries) - ALERT_NAMES_LISTED
+        body += ALERT_ALSO.format(names=", ".join(names)) + (f" and {rest} more." if rest > 0 else ".")
+    return title, body
+
+
 async def execute_burn_rate_alert(
     agent_id: str,
     memory: AgentMemory,
@@ -292,13 +360,6 @@ async def execute_burn_rate_alert(
     # Severity-based notification channel
     channel = "slack" if severity in ("critical", "high") else "in_app"
     slo_name = action.params.get("slo_name", "unknown")
-    budget_remaining = float(action.params.get("budget_remaining", 0)) * 100
-    subject_name = f"{len(entries)} SLOs on {action.params.get('service', '')}" if len(entries) > 1 else slo_name
-    also = ""
-    if len(entries) > 1:
-        names = [str(entry.get("slo_name", "unknown")) for entry in entries[1:ALERT_NAMES_LISTED]]
-        rest = len(entries) - ALERT_NAMES_LISTED
-        also = f" Also burning: {', '.join(names)}" + (f" and {rest} more." if rest > 0 else ".")
 
     async def try_again() -> None:
         """A page that didn't get out holds nothing back: its stamps also stop the rows below it (see
@@ -307,16 +368,12 @@ async def execute_burn_rate_alert(
             await memory.set(key, None)
 
     try:
+        title, body = burn_alert_notice(entries, severity, await _stored_kinds(entries))
         await notification_service.send_later(
             channel_type=channel,
             recipient="ops-team",
-            subject=f"SLO Budget Alert [{severity.upper()}]: {subject_name}",
-            body=(
-                f"SLO '{slo_name}': {_burn_clause(burn_rate)}. "
-                f"Budget remaining: {budget_remaining:.1f}%. "
-                f"Service: {action.params.get('service', '')}, "
-                f"operation: {action.params.get('operation', '')}.{also}"
-            ),
+            subject=title,
+            body=body,
             event_type="slo_alert",
             severity=inbox_severity(severity),
             link=_slo_link(action),
