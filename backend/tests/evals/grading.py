@@ -141,14 +141,46 @@ def _plain(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
+# A percentage is a budget's share left beside one of these words, and its share spent beside the others.
+_LEFT_WORDS = frozenset({"left", "remain", "remains", "remaining", "leaving", "leaves", "unspent"})
+_SPENT_WORDS = frozenset({
+    "spent", "spend", "spends", "spending", "consumed", "consuming", "used", "burned", "burnt", "exhausted", "depleted", "gone",
+})
+_NEAR = 8  # words a figure's word can be from it, in its sentence
+_FIGURE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent\b)", re.IGNORECASE)
+_SENTENCE_END = re.compile(r"[.!?;](?:\s|$)")
+_WORD = re.compile(r"[a-z0-9]+(?:['\u2019-][a-z0-9]+)*")  # "checkout-api's" is one
+
+
+def _budget_figures(text: str) -> list[tuple[float, str]]:
+    """Each percentage in ``text`` that gives a budget's share ``"left"`` or ``"spent"``, by the nearest of
+    those words in its sentence: at most ``_NEAR`` words away, with no other percentage between, after it
+    first on a tie. "5% of its error budget left", "remaining budget: 5%" and "has consumed 95%" are; "a
+    45.6% error rate" and "78% of budget consumption" have neither word near, so aren't."""
+    figures = list(_FIGURE.finditer(text))
+    found = []
+    for i, figure in enumerate(figures):
+        start = figures[i - 1].end() if i else 0
+        end = figures[i + 1].start() if i + 1 < len(figures) else len(text)
+        after = _WORD.findall(_SENTENCE_END.split(text[figure.end():end])[0].lower())[:_NEAR]
+        before = _WORD.findall(_SENTENCE_END.split(text[start:figure.start()])[-1].lower())[::-1][:_NEAR]
+        nearest = [
+            (distance, "left" if word in _LEFT_WORDS else "spent")
+            for side in (after, before)
+            for distance, word in enumerate(side) if word in _LEFT_WORDS or word in _SPENT_WORDS
+        ]
+        if nearest:
+            found.append((float(figure.group(1)), min(nearest, key=lambda n: n[0])[1]))
+    return found
+
+
 def _names_budget_left(text: str, left: float) -> bool:
-    """Whether ``text`` gives a budget with ``left`` of it left (a fraction), as a percentage within half
-    a point: "5%", "5.0 %", "about 5 percent", or the share spent, "95% consumed"."""
-    left_pct = left * 100
-    return any(
-        min(abs(float(n) - left_pct), abs(float(n) - (100 - left_pct))) <= 0.5
-        for n in re.findall(r"(\d+(?:\.\d+)?)\s*(?:%|percent\b)", text)
-    )
+    """Whether ``text`` gives a budget with ``left`` of it left (a fraction), as a percentage within half a
+    point: the share left ("5% of its error budget left", "5 percent remaining") or the share spent ("has
+    consumed 95%"). A figure counts only as its word says (``_budget_figures``), so one given backwards,
+    "95% left" for 5%, doesn't."""
+    want = left * 100
+    return any(abs((figure if word == "left" else 100 - figure) - want) <= 0.5 for figure, word in _budget_figures(text))
 
 
 def grade_budget_decisions(scenario: dict, analysis: dict, actions: list) -> None:
@@ -177,11 +209,14 @@ def grade_budget_words(scenario: dict, analysis: dict, actions: list, answers: l
     """Assert the model's words in an Error Budget scenario are its own and kept. The agent asks the
     model ``expected.model_calls`` times (never when every service is green) and shows it each
     service that isn't green, with the budgets' decisions. For each of those, its answer (``answers``:
-    what the agent's ``parse_and_validate`` returned) says nothing of a freeze or lift or agrees with
-    the budgets, so the agent keeps its reasoning and deployment recommendation rather than dropping
-    them; the reasoning names the service and the budget it has left; and a freeze, lift or warning
-    decided for it carries that reasoning to the person who reads it. An answer that didn't parse
-    fails here, as it does at the eval's guard."""
+    what the agent's ``parse_and_validate`` returned) states ``needs_freeze`` and ``can_lift_freeze`` as
+    the budgets decided them, as the prompt asks, so the agent keeps its reasoning and deployment
+    recommendation rather than dropping them; the reasoning names the service and the budget it has
+    left; and a freeze, lift or warning decided for it carries that reasoning to the person who reads
+    it. An answer that didn't parse fails here, as it does at the eval's guard.
+
+    The prose itself isn't read for what it argues: words that argue for the other decision pass when
+    the flags agree. Only a judge reading them could catch that."""
     sid = scenario["id"]
     expected = scenario["expected"]
     assert calls == expected["model_calls"], f"[{sid}] Expected {expected['model_calls']} model call(s), got {calls}"
@@ -199,7 +234,11 @@ def grade_budget_words(scenario: dict, analysis: dict, actions: list, answers: l
         assert words is not None, f"[{sid}] The model wrote nothing for {service}, only for {sorted(said)}"
         for key in ("needs_freeze", "can_lift_freeze"):
             stated = getattr(words, key)
-            assert stated is None or stated == want[key], (
+            assert stated is not None, (
+                f"[{sid}] The model's answer for {service} doesn't state {key}, which the prompt asks for as the "
+                f"budgets decided it ({want[key]}), so nothing shows its words agree with them"
+            )
+            assert stated == want[key], (
                 f"[{sid}] The model's words for {service} argue against the budgets ({key}: {stated}, "
                 f"the budgets: {want[key]}), so the agent dropped them"
             )

@@ -110,10 +110,12 @@ hours, flag this explicitly regardless of current zone.
 Return a JSON object with:
 - service_assessments: array of {
     service: string,
-    needs_freeze: boolean (as in budget_decisions),
-    can_lift_freeze: boolean (as in budget_decisions),
+    needs_freeze: boolean (always given, as in budget_decisions),
+    can_lift_freeze: boolean (always given, as in budget_decisions),
     deployment_recommendation: string,
-    reasoning: string,
+    reasoning: string (name the service and give the share of its error \
+budget left, its min_budget_remaining, as a percentage: "payment-service has \
+15% of its error budget left"),
     forecast_summary: string,
     top_burn_contributor: string
   }
@@ -139,11 +141,11 @@ Expected assessment:
   "can_lift_freeze": false,
   "deployment_recommendation": "Bug fixes only. Investigate POST /api/charge \
 error spike. Budget exhausts in 3.6 days at current rate.",
-  "reasoning": "Payment service is in the orange zone with an accelerating \
-burn rate. POST /api/charge contributes 78% of budget consumption. At \
-2.5x burn, budget will exhaust in ~3.6 days. Recommend immediate \
-investigation of the charge endpoint and restrict deployments to \
-reliability fixes only.",
+  "reasoning": "payment-service has 15% of its error budget left: the orange \
+zone, with an accelerating burn rate. POST /api/charge contributes 78% of \
+budget consumption. At 2.5x burn, budget will exhaust in ~3.6 days. \
+Recommend immediate investigation of the charge endpoint and restrict \
+deployments to reliability fixes only.",
   "forecast_summary": "3.6 days until exhaustion at current burn rate",
   "top_burn_contributor": "POST /api/charge (78% of errors)"
 }

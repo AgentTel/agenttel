@@ -4,8 +4,8 @@
 # it needs a deployment freeze and whether its freeze can be lifted come from its SLO budgets,
 # measured from the telemetry store. The model is shown the services that aren't green, with
 # those decisions, and explains them; the agent keeps its reasoning and deployment recommendation
-# for a service only where what it says of a freeze or lift agrees. So these grade what the model
-# can change, structurally (grading.grade_budget_decisions and grade_budget_words):
+# for a service only where what it says of a freeze or lift doesn't argue. So these grade what the
+# model can change, structurally (grading.grade_budget_decisions and grade_budget_words):
 #
 #   expected.model_calls     how many times the agent asks the model: 0 when every service is green
 #   expected.services        per service: zone; budget_left, the fraction its tightest SLO has
@@ -13,8 +13,9 @@
 #                            lifts and warnings decide() returns once the budgets have held for
 #                            its sustained cycles (a freeze request or a warning waits for the second)
 #
-# and for each service the model is shown: its answer parsed, agrees with the budgets, so it's
-# kept, and its reasoning names the service and the budget it has left.
+# and for each service the model is shown: its answer parsed and states the freeze and lift as the
+# budgets decided them, so it's kept, and its reasoning names the service and the budget it has
+# left. What the prose argues isn't checked.
 #
 # Seed: services first seen days ago, so no budget is still warming up; spans written straight
 # to the telemetry store (``spans``: the same traffic each hour from ``from_hour`` back to

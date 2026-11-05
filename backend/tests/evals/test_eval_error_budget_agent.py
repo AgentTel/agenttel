@@ -3,21 +3,26 @@
 In this agent the budgets decide and the model writes the words. Each service's zone, whether it
 needs a deployment freeze and whether its freeze can be lifted come from its SLO budgets; the model
 explains them, and the agent keeps its reasoning and deployment recommendation for a service only
-where what it says of a freeze or lift agrees (``_budgets_decide``). So these grade what the model
-can change, structurally, against budgets measured from seeded traffic:
+where what it says of a freeze or lift doesn't argue (``_budgets_decide``). So these grade what the
+model can change, structurally, against budgets measured from seeded traffic:
 
     the answer parsed, with no fallback to the heuristics ──▶ the eval's guard (conftest.LlmWatch)
-    it agrees with the budgets, so its words are kept ─────┐
+    it states the freeze and lift as the budgets did, ─────┐
+      so its words are kept                                │
     the reasoning names the service and its budget left ───┼▶ grading.grade_budget_words
     a freeze, lift or warning carries those words ─────────┘
     zones, freezes and lifts are the budgets', whatever it said ▶ grading.grade_budget_decisions
 
 When every service is green the agent doesn't ask the model, and the eval checks it made no call.
 
-No LLM-as-judge here. Its words can't change a decision, the structural checks above cover what a
-person needs from them, and the judge in ``grading.py`` is the agent's own model (see
-test_eval_slo_agent.py), so it would add spend and a biased score. A different-model judge can come
-in later for both agents.
+What the prose argues isn't checked. An answer whose freeze and lift agree with the budgets but whose
+words argue for the other decision ("no freeze is needed, keep deploying" on a freeze request, or
+"lift it now" on a freeze held for a person) passes, and the agent puts those words on the request.
+Only a judge reading the words could catch that.
+
+No LLM-as-judge here yet. The judge in ``grading.py`` is the agent's own model (see
+test_eval_slo_agent.py), so it would add spend and a biased score. A judge on a different model, for
+both agents, is a decision still to make.
 
 Run:
     pytest tests/evals/test_eval_error_budget_agent.py -m eval -v
