@@ -106,6 +106,8 @@ def _shown(err: pytest.ExceptionInfo, caplog) -> str:
     "postgresql://agenttel:pw@db:5432/agenttel",
     "arn:aws:s3:::a-bucket",
     f"prefix-{ARN}",
+    '"plain-operator-secret"',
+    f'"prefix-{ARN}"',
 ])
 def test_a_value_that_isnt_a_secret_arn_is_left_as_it_is(value, monkeypatch):
     monkeypatch.setattr(boto3, "client", lambda *a, **k: pytest.fail("the store was asked"))
@@ -130,15 +132,23 @@ def test_a_readable_secret_is_the_value_and_never_logged(store, caplog):
     assert "Read JWT_SECRET_KEY from the secret its ARN names (agenttel/jwt-AbCdEf)" in caplog.text
 
 
-@pytest.mark.parametrize("given, region", [
-    (f"  {ARN}\n", "eu-west-1"),
-    (f"arn:aws-cn:secretsmanager:cn-north-1:{ACCOUNT}:secret:{NAME}", "cn-north-1"),
-    (f"arn:aws-us-gov:secretsmanager:us-gov-west-1:{ACCOUNT}:secret:{NAME}", "us-gov-west-1"),
+CN_ARN = f"arn:aws-cn:secretsmanager:cn-north-1:{ACCOUNT}:secret:{NAME}"
+GOV_ARN = f"arn:aws-us-gov:secretsmanager:us-gov-west-1:{ACCOUNT}:secret:{NAME}"
+
+
+@pytest.mark.parametrize("given, region, arn", [
+    pytest.param(f"  {ARN}\n", "eu-west-1", ARN, id="spaces"),
+    # A compose environment list entry, - JWT_SECRET_KEY="arn:...", keeps its quotes.
+    pytest.param(f'"{ARN}"', "eu-west-1", ARN, id="double-quotes"),
+    pytest.param(f"'{ARN}'", "eu-west-1", ARN, id="single-quotes"),
+    pytest.param(f' " {ARN} "\n', "eu-west-1", ARN, id="spaces-and-quotes"),
+    pytest.param(CN_ARN, "cn-north-1", CN_ARN, id="aws-cn"),
+    pytest.param(GOV_ARN, "us-gov-west-1", GOV_ARN, id="aws-us-gov"),
 ])
-def test_an_arn_with_spaces_round_it_or_in_another_partition_is_read(given, region, store):
+def test_an_arn_with_spaces_or_quotes_round_it_or_in_another_partition_is_read(given, region, arn, store):
     asked = store((200, {"Name": NAME, "SecretString": SECRET}))
     assert Settings(_env_file=None, jwt_secret_key=given).jwt_secret_key == SECRET
-    assert asked == [("secretsmanager", region, given.strip())]
+    assert asked == [("secretsmanager", region, arn)]
 
 
 def test_each_secret_setting_reads_its_arn(store):
@@ -197,6 +207,11 @@ def test_no_client_library_stops_startup(monkeypatch, caplog):
     f"arn:aws:secretsmanager:eu-west-1:{ACCOUNT}:secret:",
     f"arn:aws:secretsmanager::{ACCOUNT}:secret:{NAME}",
     f"arn:aws:secretsmanager:eu-west-1:{ACCOUNT}:other:{NAME}",
+    # A quote that isn't one of a pair round it.
+    f'"{ARN}',
+    f'"  {ARN}',
+    f"{ARN}'",
+    f"\"{ARN}'",
 ])
 def test_a_broken_arn_stops_startup_without_asking_the_store(given, monkeypatch, caplog):
     monkeypatch.setattr(boto3, "client", lambda *a, **k: pytest.fail("the store was asked"))
