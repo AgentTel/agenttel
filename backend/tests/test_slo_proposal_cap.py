@@ -10,7 +10,8 @@ p99s, or that week if it's lower. A slowdown filling most of the week moves the 
 second. Only an LLM's target was held to the cap: the heuristics' went past it on a first look, on
 the look again at a skip an hour on, and on the daily re-check of a card.
 
-A lowered target's headroom is from the baseline the proposal states, the p99 on its card.
+A lowered target's headroom is from the baseline the proposal states, the p99 on its card. A warning
+on a saved latency SLO suggests no threshold over the cap either.
 """
 
 from __future__ import annotations
@@ -22,10 +23,12 @@ from agenttel_server.agents.slo import agent as slo_agent_module
 from agenttel_server.data.storage import storage
 from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.slo import ProposalRisk, SloProposal, SloType
+from agenttel_server.models.telemetry_store import OperationKey
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.slo.proposals import headroom_pct
+from agenttel_server.platform.slo.reads import baseline_histories
 from agenttel_server.platform.telemetry.sketch_aggregator import SketchAggregator
-from tests.sli_traffic import OPERATION, SERVICE, seed_operation
+from tests.sli_traffic import OPERATION, SERVICE, save_slo, seed_operation
 from tests.test_slo_entry_rule_readers import _analysis, _hourly
 from tests.test_slo_proposal_per_type import _AVAILABILITY, _ago, _cycles, _pending_types, _says
 
@@ -194,3 +197,23 @@ async def test_an_llms_target_at_the_cap_is_left_as_it_wrote_it(heuristic_slo_ag
     [proposal] = [p for p in analysis["proposals"] if p["type"] == "latency"]
     assert (proposal["target"], proposal["headroom_pct"], proposal["reasoning"]) == (200.0, 100.0, "From the LLM")
 
+
+async def test_a_warning_suggests_no_threshold_past_the_cap(heuristic_slo_agent, memory_telemetry_store):
+    """A 110 ms SLO on the 190 ms tail: the budget is short, and half of it needs about 190 ms, inside
+    the 200 ms cap. 1.35 times the week's 164 ms p99 is 222 ms, past the cap, where no proposal goes,
+    and that was the threshold it said would fit."""
+    await _slow_last_five_days(memory_telemetry_store, slow_ms=190.0, slow_share=0.015)
+    await save_slo(SloType.LATENCY, 110.0)
+    key = OperationKey(SERVICE, OPERATION)
+    heuristic_slo_agent._histories_by_tenant[get_tenant_id()] = await baseline_histories(get_tenant_id(), [key], _ago())
+
+    [warning] = await heuristic_slo_agent._decide_target_adjustments([{
+        "service": SERVICE, "operation": OPERATION, "metric": "latency_p99_ms", "direction": "loosen",
+        "previous_avg": 100.0, "current_avg": 164.29, "change_pct": 64.3, "reasoning": "r",
+    }])
+
+    assert warning.description == (
+        f"WARNING: latency baseline for {OPERATION} on {SERVICE} degraded 64.3%. "
+        "Target 99% under 110 ms no longer fits; 99% under 200 ms would."
+    )
+    assert warning.params["suggested_target"] == 200.0

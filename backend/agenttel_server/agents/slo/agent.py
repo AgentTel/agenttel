@@ -1688,14 +1688,20 @@ class SloAgent(BaseAgent):
                 )
                 actions.append(action)
             else:
+                past_cap = None
+                if slo_type == "latency":
+                    key = OperationKey(shift["service"], shift["operation"] or None)
+                    history = self._histories_by_tenant.get(get_tenant_id(), {}).get(key, [])
+                    past_cap = _past_the_cap(existing, (windows or {}).get(key), history, now)
+                    if past_cap is None and (cap := raise_cap(history)) is not None:
+                        # Held to twice the normal p99, as a proposal is. The floor is within that here
+                        # (_past_the_cap), so what's suggested still leaves at least half the budget.
+                        suggested = min(suggested, latency_target_ms(cap))
+                        stricter = suggested < existing.target
                 if stricter or suggested == existing.target:
                     continue  # worse, but the target still fits the new baseline
                 if left is not None and left >= ROOMY_BUDGET_LEFT:
                     continue  # the budget says it fits, whatever the p99 did
-                past_cap = None
-                if slo_type == "latency":
-                    key = OperationKey(shift["service"], shift["operation"] or None)
-                    past_cap = _past_the_cap(existing, (windows or {}).get(key), self._histories_by_tenant.get(get_tenant_id(), {}).get(key, []), now)
                 action = AgentAction(
                     id=str(ULID()),
                     agent_id=self.id,
