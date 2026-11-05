@@ -38,7 +38,7 @@ from agenttel_server.platform.approval import approval_workflow
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.dispatchers import slack as slack_module
 from agenttel_server.platform.notifications import notification_service
-from agenttel_server.platform.slo.windows import format_budget_left
+from agenttel_server.platform.slo.windows import format_budget_left, format_burn
 from tests.sli_traffic import OPERATION, SERVICE, save_slo, seed_operation, write_traffic
 
 FREEZE = "Deployment freeze recorded on checkout"
@@ -92,6 +92,17 @@ def test_the_budget_left_reads_as_the_screens_show_it(fraction, shown):
     assert format_budget_left(fraction) == shown
 
 
+@pytest.mark.parametrize(("rate", "shown"), [
+    (0.1734, "0.17×"), (0.5, "0.5×"), (1.0, "1×"), (1.03, "1.03×"), (1.125, "1.13×"), (1.5, "1.5×"), (1.999, "2×"),
+    (2.0, "2×"), (2.04, "2×"), (5.0, "5×"), (6.24, "6.2×"), (7.25, "7.3×"), (9.94, "9.9×"), (9.95, "10×"), (12.4, "12×"),
+    (0.0, "0×"), (0.003, "<0.01×"),
+])
+def test_the_burn_reads_as_the_screens_show_it(rate, shown):
+    """formatBurn's figure: fewer decimals as it grows, no trailing zeros, a half rounding up, "0×" for
+    none and "<0.01×" under 0.005."""
+    assert format_burn(rate) == shown
+
+
 # --- the Error Budget agent records a freeze ---------------------------------------------------------
 
 
@@ -123,10 +134,22 @@ async def test_a_spent_budget_reads_0_percent(budget_agent, memory_telemetry_sto
     assert await _notices(FREEZE) == [(FREEZE, "Its budget is down to 0% left, burning at 12×. No deploys until it's back above 15%.")]
 
 
+@pytest.mark.parametrize(("burn", "shown"), [(5.0, "5×"), (1.5, "1.5×"), (0.0, "0×")])
+async def test_a_freezes_burn_reads_as_the_screens_show_it(burn, shown, budget_agent, memory_telemetry_store):
+    await _budget_at(0.042, burn)
+
+    await _cycles(budget_agent)
+
+    assert await _notices(FREEZE) == [
+        (FREEZE, f"Its budget is down to 4.2% left, burning at {shown}. No deploys until it's back above 15%."),
+    ]
+
+
 @pytest.mark.parametrize(("params", "line"), [
     ({"freeze_lift_threshold": 0.3}, "30%"),  # the agent's own lift threshold
     ({"zone_orange_threshold": 0.2}, "25%"),  # its red line moved, the margin with it
-], ids=["lift threshold", "red line"])
+    ({"freeze_lift_threshold": 0.125}, "13%"),  # to a whole percent, a half rounding up, as the agent's page shows it
+], ids=["lift threshold", "red line", "a lift threshold between whole percents"])
 async def test_the_line_it_lifts_over_is_the_agents_own(params, line, budget_agent, memory_telemetry_store):
     budget_agent.config = AgentConfig(policy="auto-approve", params=params)
     await _budget_at(0.042, 3.1)
@@ -137,14 +160,15 @@ async def test_the_line_it_lifts_over_is_the_agents_own(params, line, budget_age
     assert body.endswith(f"No deploys until it's back above {line}.")
 
 
-async def test_a_service_with_a_higher_red_line_of_its_own_lifts_over_that(budget_agent, memory_telemetry_store):
-    await budget_agent.memory.set(f"zone_thresholds_{SERVICE}", {"green": 0.6, "yellow": 0.4, "orange": 0.2})
+@pytest.mark.parametrize(("orange", "line"), [(0.2, "20%"), (0.225, "23%")], ids=["a whole percent", "between whole percents"])
+async def test_a_service_with_a_higher_red_line_of_its_own_lifts_over_that(orange, line, budget_agent, memory_telemetry_store):
+    await budget_agent.memory.set(f"zone_thresholds_{SERVICE}", {"green": 0.6, "yellow": 0.4, "orange": orange})
     await _budget_at(0.18, 3.1)  # red on its own lines, orange on the agent's
 
     await _cycles(budget_agent)
 
     assert await _notices(FREEZE) == [
-        (FREEZE, "Its budget is down to 18.0% left, burning at 3.1×. No deploys until it's back above 20%."),
+        (FREEZE, f"Its budget is down to 18.0% left, burning at 3.1×. No deploys until it's back above {line}."),
     ]
 
 
@@ -313,6 +337,17 @@ async def _alerted(agent, budgets: list[dict[str, object]]) -> tuple[str, str]:
 ], ids=["availability on an operation", "latency on an operation", "the whole service", "operation named as the service", "no requests"])
 async def test_one_slo_burning(budgets, title, body, heuristic_slo_agent):
     assert await _alerted(heuristic_slo_agent, budgets) == (title, body)
+
+
+@pytest.mark.parametrize(("burn", "shown"), [(1.0, "1×"), (1.5, "1.5×"), (0.0, "0×")])
+async def test_an_alerts_burn_reads_as_the_screens_show_it(burn, shown, heuristic_slo_agent):
+    """A longer window can fire on an hour that burned slower, or burned none of the budget."""
+    budgets = [_firing("POST /pay", "availability", burn=burn, severity="medium", threshold=3.0)]
+
+    assert await _alerted(heuristic_slo_agent, budgets) == (
+        "POST /pay on checkout is burning its availability budget",
+        f"Burning at {shown}, with 62.0% of its budget left. Severity: medium.",
+    )
 
 
 async def test_two_burning_name_the_worst_and_the_other(heuristic_slo_agent):

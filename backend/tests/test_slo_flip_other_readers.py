@@ -161,7 +161,7 @@ async def test_the_forecasts_pair_the_tightest_slos_budget_with_its_own_burn_and
 
     # No burn row firing anywhere: neither the 1.5 nor the 8.3 is a projection.
     assert "CRITICAL" not in assessment["deployment_recommendation"]
-    assert "Burning at 1.50×, but no alert is firing, so no run-out is forecast" in assessment["reasoning"] or "no alert is firing" in assessment["reasoning"]
+    assert "Burning at 1.5×, but no alert is firing, so no run-out is forecast" in assessment["reasoning"] or "no alert is firing" in assessment["reasoning"]
 
 
 async def test_the_forecast_reports_the_soonest_across_slos_and_names_it():

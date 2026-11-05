@@ -7,6 +7,7 @@ import logging
 import math
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
+from decimal import ROUND_HALF_UP, Decimal
 
 from ulid import ULID
 
@@ -158,8 +159,9 @@ def _days(n: int) -> str:
 
 
 def _percent(fraction: float) -> str:
-    """A threshold as the agent's page shows it: 0.15 as "15%", 0.125 as "12.5%"."""
-    return f"{fraction * 100:g}%"
+    """A threshold as the agent's page shows it: to a whole percent, a half rounding up as Math.round does
+    there. 0.15 reads "15%", 0.125 "13%"."""
+    return f"{Decimal(fraction * 100).to_integral_value(rounding=ROUND_HALF_UP)}%"
 
 
 def _json_safe(forecast: dict[str, object]) -> dict[str, object]:
