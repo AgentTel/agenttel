@@ -74,8 +74,8 @@ export function Metric({ label, value, compare, tone, detail }: MetricProps) {
 }
 
 /**
- * A short-history note (Q-COV): grey, not amber, because short history is a
- * fact, not a fault. The full explanation is on hover and focus.
+ * A short-history note: grey, not amber, because short history is a fact,
+ * not a fault. The full explanation is on hover and focus.
  */
 export function Coverage({ explanation, children }: { explanation: string; children: ReactNode }) {
   return (
