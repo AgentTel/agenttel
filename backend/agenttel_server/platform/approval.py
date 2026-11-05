@@ -2,14 +2,16 @@
 
     agent: action needs approval ──► create_request (stores the whole action)
     person approves ──► resolve: pending → approved in one UPDATE (only one wins)
-                          └─► the owning agent's executor runs the action once
+                          └─► the owning agent's executor runs the action once, if the request has
+                              the params its type needs; one saved without them, as before requests
+                              carried params, fails without running
                               └─► execution_status / execution_result on the request
                           └─► a decision row, the person's; run_logged says whether the run wrote its own
     person rejects  ──► resolve: pending → rejected; nothing runs; a decision row, the person's
 
-Agents register their executor (``register_executor``), with their name, when they're
-added to the agent registry, so the platform runs approvals, and says who asks, without
-knowing any agent.
+Agents register their executor (``register_executor``), with their name and what each of their
+action types needs, when they're added to the agent registry, so the platform runs approvals, and
+says who asks, without knowing any agent.
 
     the notice to approvers ──▶ title: the request's own description, as its card in Decisions has it
                                 body: "The Error Budget agent is asking for your approval. Risk: high.",
@@ -19,7 +21,7 @@ knowing any agent.
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import datetime, timezone
 
 from ulid import ULID
@@ -28,6 +30,7 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.models.approval import ApprovalDecision, ApprovalRequest, ApprovalStatus
 from agenttel_server.models.capabilities import ACTION_FAILED_MESSAGE
+from agenttel_server.platform.actions import missing_params
 from agenttel_server.platform.audit import audit_logger
 from agenttel_server.platform.audit_facts import NOT_RUNNING_SUFFIX
 from agenttel_server.platform.audit_labels import label_for_actor
@@ -42,21 +45,28 @@ ActionExecutor = Callable[[AgentAction], Awaitable[AgentAction]]
 
 _EXECUTORS: dict[str, ActionExecutor] = {}
 _NAMES: dict[str, str] = {}
+_NEEDS: dict[str, dict[str, tuple[str, ...]]] = {}
 
 
-def register_executor(agent_id: str, executor: ActionExecutor, *, name: str | None = None) -> None:
-    """Register what runs ``agent_id``'s approved actions, and the agent's name ("Error Budget Agent")
-    for the notice its requests send. Re-registering replaces both."""
+def register_executor(
+    agent_id: str, executor: ActionExecutor, *, name: str | None = None,
+    needs: Mapping[str, Iterable[str]] | None = None,
+) -> None:
+    """Register what runs ``agent_id``'s approved actions, the agent's name ("Error Budget Agent")
+    for the notice its requests send, and the params each of its action types can't run without
+    (BaseAgent.action_needs). Re-registering replaces all three."""
     _EXECUTORS[agent_id] = executor
     if name:
         _NAMES[agent_id] = name
     else:
         _NAMES.pop(agent_id, None)
+    _NEEDS[agent_id] = {action_type: tuple(keys) for action_type, keys in (needs or {}).items()}
 
 
 def unregister_executor(agent_id: str) -> None:
     _EXECUTORS.pop(agent_id, None)
     _NAMES.pop(agent_id, None)
+    _NEEDS.pop(agent_id, None)
 
 
 def _asking(agent_id: str, risk_level: str, person: str | None) -> str:
@@ -159,10 +169,12 @@ class ApprovalWorkflow:
         logger.info("Approval %s %s by %s", request_id, request.status.value, decision.decided_by)
         output: dict[str, object] = {"approval_id": request.id, "comment": decision.comment}
         if decision.approved:
-            request, run_logged = await self._run(request)
+            request, run_logged, missing = await self._run(request)
             # False: the run wrote no row of its own, so this row is its only record
             # (the activity counts read it as the run: audit_facts.stands_in_for_run).
             output["run_logged"] = run_logged
+            if missing:  # why it didn't run: the params its type needs that the request hasn't got
+                output["missing_params"] = missing
         output.update(execution_status=request.execution_status, execution_result=request.execution_result)
         # The person's row (they decided), filed under the agent that asked, so its Activity has it
         await audit_logger.log_action(
@@ -190,14 +202,19 @@ class ApprovalWorkflow:
         )
         return request
 
-    async def _run(self, request: ApprovalRequest) -> tuple[ApprovalRequest, bool]:
+    async def _run(self, request: ApprovalRequest) -> tuple[ApprovalRequest, bool, list[str]]:
         """Run an approved request's action through its agent and record the outcome.
 
         Also returns whether the run wrote an audit row of its own: False when there's no
-        executor, or the executor wrote nothing (it raised, or returned without logging).
+        executor, or the executor wrote nothing (it raised, or returned without logging); and the
+        params its type needs that the request hasn't got: its handler's (actions.missing_params) and
+        its agent's. A request without them isn't run, as one saved before requests carried params:
+        its freeze would go on a service with no name. It fails as an action that raises does, and
+        nothing asks again because of it: an agent asks anew with a request of its own.
         """
         executor = _EXECUTORS.get(request.agent_id)
         run_logged = False
+        missing: list[str] = []
         action = AgentAction(
             id=request.action_id,
             agent_id=request.agent_id,
@@ -210,6 +227,14 @@ class ApprovalWorkflow:
         )
         if executor is None:
             outcome, result = "failed", f"{request.agent_id}{NOT_RUNNING_SUFFIX}"
+        elif missing := missing_params(
+            request.action_type, request.params, also=_NEEDS.get(request.agent_id, {}).get(request.action_type, ()),
+        ):
+            logger.warning(
+                "Approved action %s (%s) has no %s, so it wasn't run",
+                request.action_id, request.action_type, ", ".join(missing),
+            )
+            outcome, result = "failed", ACTION_FAILED_MESSAGE
         else:
             with audit_logger.counting() as written:
                 try:
@@ -225,7 +250,7 @@ class ApprovalWorkflow:
         await storage.record_approval_execution(request.id, outcome, result, executed_at)
         return request.model_copy(update={
             "execution_status": outcome, "execution_result": result, "executed_at": executed_at,
-        }), run_logged
+        }), run_logged, missing
 
     async def list_pending(self) -> list[ApprovalRequest]:
         return await storage.list_approvals(status="pending")

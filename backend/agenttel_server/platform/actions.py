@@ -10,7 +10,8 @@
                                         └─ rejected ──► nothing runs
 
 Agents own their actions: each one registers a handler per action type with
-``register_action_handler``. The gate itself knows no agent.
+``register_action_handler``, with the params the handler can't run without (``needs=``). The gate
+itself knows no agent. An approved request missing one isn't run (platform/approval.py).
 
 An action that raises says a fixed sentence: the exception's text can hold a connection string
 or the schema's names, so it stays in the log. A tool turns a failed action into an error with
@@ -21,7 +22,7 @@ through a tool (``context.person``) is recorded as theirs, and its notice to app
 from __future__ import annotations
 
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Iterable, Mapping
 from datetime import datetime, timezone
 from uuid import uuid4
 
@@ -41,6 +42,8 @@ logger = logging.getLogger(__name__)
 ActionHandler = Callable[[dict, ToolCallContext, str], Awaitable[dict]]
 
 _HANDLERS: dict[str, ActionHandler] = {}
+# The params each handler can't run without, whichever agent's request it runs.
+_NEEDS: dict[str, tuple[str, ...]] = {}
 
 
 class PolicyUnreadableError(ToolFailedError):
@@ -74,13 +77,37 @@ class ActionResult(BaseModel):
     details: dict = Field(default_factory=dict)
 
 
-def register_action_handler(action_type: str, handler: ActionHandler) -> None:
-    """Register the function that performs ``action_type``. Re-registering replaces it."""
+def register_action_handler(
+    action_type: str, handler: ActionHandler, *, needs: Iterable[str] | None = None,
+) -> None:
+    """Register the function that performs ``action_type``, and the params it can't run without:
+    what it acts on (a freeze's service), and what it says it does (a new SLO's target).
+    Re-registering replaces the handler, and its needs when it gives them."""
     _HANDLERS[action_type] = handler
+    if needs is not None:
+        _NEEDS[action_type] = tuple(needs)
 
 
 def has_action_handler(action_type: str) -> bool:
     return action_type in _HANDLERS
+
+
+def missing_params(action_type: str, params: Mapping[str, object], also: Iterable[str] = ()) -> list[str]:
+    """Of the params ``action_type``'s handler needs, and ``also`` (what the agent asking says the type
+    needs), the ones ``params`` hasn't got: left out, null, blank text, or empty. A number is there
+    whatever its value."""
+    needs = dict.fromkeys((*_NEEDS.get(action_type, ()), *also))
+    return [key for key in needs if _blank(params.get(key))]
+
+
+def _blank(value: object) -> bool:
+    if value is None:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, (list, tuple, set, dict)):
+        return not value
+    return False
 
 
 async def run_action(action: AgentAction) -> AgentAction:
