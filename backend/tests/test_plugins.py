@@ -345,13 +345,48 @@ def test_required_plugins_refused_and_not_installed_each_get_their_own_advice(fr
     )
 
 
-def test_a_builtin_plugin_out_of_step_is_not_loaded_either(fresh, caplog):
-    module = _plugin_module(fresh, "stale_builtin_plugin", plugins.AGENT_API_VERSION + 1)
+@pytest.mark.parametrize(
+    ("declared", "why"),
+    [
+        (
+            plugins.AGENT_API_VERSION + 1,
+            f"it was built for version {plugins.AGENT_API_VERSION + 1} of the agent plugin API, "
+            f"and this AgentTel's is {plugins.AGENT_API_VERSION}",
+        ),
+        (_NOT_DECLARED, "it declares no AGENT_API_VERSION"),
+    ],
+    ids=["newer", "none"],
+)
+def test_a_builtin_plugin_out_of_step_stops_startup_as_a_build_error(fresh, caplog, declared, why):
+    """A built-in ships with the core: no operator can install another release of it."""
+    calls: list[str] = []
+    module = _plugin_module(fresh, "stale_builtin_plugin", declared)
     fresh.setattr(plugins, "BUILTIN_PLUGINS", (("stale", f"{module}:register"),))
-    fresh.setattr(plugins, "_resolve", lambda target: (lambda ctx: None))
-    with caplog.at_level(logging.ERROR, logger="agenttel_server.plugins"):
-        assert plugins.load_plugins(FastAPI(), required=set()) == []
-    assert "Plugin 'stale' (built-in) not loaded" in caplog.text
+    fresh.setattr(plugins, "_resolve", lambda target: (lambda ctx: calls.append(ctx.name)))
+    _install(fresh, _FakeEntryPoint("current", lambda ctx: calls.append(ctx.name)))
+
+    with caplog.at_level(logging.ERROR, logger="agenttel_server.plugins"), pytest.raises(PluginLoadError) as err:
+        plugins.load_plugins(FastAPI(), required=set())
+
+    message = str(err.value)
+    assert message.startswith(f"Plugin 'stale' (built-in) not loaded: {why}")
+    assert message.endswith(". Built-in plugins ship with this AgentTel and declare its version, so this is a build error.")
+    assert "Install" not in message
+    assert "Install" not in caplog.text
+    assert calls == [], "neither its register(ctx) nor a later plugin's runs"
+    assert plugins.loaded_plugins() == []
+
+
+def test_the_slo_plugin_out_of_step_stops_startup(monkeypatch):
+    """The real built-in, through the real loader."""
+    from agenttel_server.agents.slo import plugin as slo_plugin
+
+    monkeypatch.setattr(plugins, "_state", plugins._PluginState())
+    monkeypatch.setattr(plugins, "entry_points", lambda group: [])
+    monkeypatch.setattr(slo_plugin, "AGENT_API_VERSION", plugins.AGENT_API_VERSION + 1)
+    with pytest.raises(PluginLoadError, match=r"^Plugin 'slo' \(built-in\) not loaded: it was built for version"):
+        plugins.load_plugins(FastAPI(), required=set())
+    assert plugins.loaded_plugins() == []
 
 
 def test_every_plugin_here_declares_the_core_api_version():

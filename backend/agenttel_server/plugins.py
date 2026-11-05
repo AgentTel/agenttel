@@ -17,7 +17,8 @@ one its entry point names), and only a plugin that declares this core's version 
            ├─ entry points, sorted by name     ┴─ for each plugin:
            │                                      1. import its module, read AGENT_API_VERSION:
            │                                         another version, or none → not loaded,
-           │                                         and an error in the log says why
+           │                                         and an error in the log says why;
+           │                                         a built-in → PluginLoadError (a build error)
            │                                      2. register(ctx): add_agent / add_router /
            │                                         add_schema / add_viewer_tools /
            │                                         add_viewer_writes / set_tenant_retention
@@ -72,7 +73,7 @@ SchemaApplier = Callable[[str], Awaitable[None]]
 
 
 class PluginLoadError(RuntimeError):
-    """A plugin failed to load, or a required plugin is missing. Stops startup."""
+    """A plugin failed to load, a built-in one is out of step, or a required one isn't loaded. Stops startup."""
 
 
 @dataclass(frozen=True)
@@ -206,6 +207,12 @@ def _register(
     except Exception as exc:
         raise PluginLoadError(f"Plugin '{name}' failed to load: {exc}") from exc
     refusal = _api_version_refusal(declared)
+    if refusal is not None and builtin:
+        # A built-in plugin ships with the core, so this is a build error, not an operator's choice.
+        raise PluginLoadError(
+            f"Plugin '{name}' (built-in) not loaded: {refusal}. Built-in plugins ship with this "
+            "AgentTel and declare its version, so this is a build error."
+        )
     if refusal is not None:
         _state.refused[name] = refusal
         logger.error(
