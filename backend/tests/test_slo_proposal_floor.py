@@ -155,12 +155,19 @@ def test_a_wide_slow_mode_isnt_said_to_go_unseen():
     assert strip_floor_note(kept["reasoning"]) == "Latency SLO based on normal p99 of 114 ms."
 
 
-def test_a_threshold_already_over_the_cap_stays_and_says_so():
+def test_a_threshold_already_over_the_cap_comes_down_to_it_and_says_so():
+    """Whoever wrote it: an outage or a slow tail past twice the normal p99 doesn't become the promise."""
     kept = with_threshold_floor(
         {"type": "latency", "target": 300.0, "baseline": 100.0, "reasoning": "r"}, _bimodal(0.008, 800.0), _hours(100.0), NOW,
     )
-    assert kept["target"] == 300.0 and "Raised from" not in kept["reasoning"]
-    assert "so 300 ms leaves 20% of the budget." in kept["reasoning"]
+    assert kept["target"] == 200.0 and "Raised from" not in kept["reasoning"]
+    assert "so 200 ms leaves 20% of the budget." in kept["reasoning"]
+
+    # With nothing over the floor to raise it to, or no histogram at all, it still comes down, and says so.
+    for window in (_bimodal(0.003, 150.0), None):
+        lowered = with_threshold_floor({"type": "latency", "target": 300.0, "baseline": 100.0, "reasoning": "r"}, window, _hours(100.0), NOW)
+        assert lowered["target"] == 200.0 and "at_cap" not in lowered
+        assert lowered["reasoning"] == "Latency SLO based on normal p99 of 100 ms. Lowered from 300 ms to 200 ms, twice the normal p99."
 
 
 def test_a_long_slowdown_doesnt_read_as_normal_with_a_baseline_known():
