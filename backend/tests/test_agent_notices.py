@@ -37,6 +37,7 @@ import pytest
 from agenttel_server.agents.capabilities import capability_registry
 from agenttel_server.agents.error_budget import agent as budget_agent_module
 from agenttel_server.agents.error_budget.agent import ErrorBudgetAgent
+from agenttel_server.agents.error_budget.handlers import execute_lift_freeze
 from agenttel_server.agents.registry import agent_registry
 from agenttel_server.agents.slo.handlers import execute_burn_rate_alert
 from agenttel_server.data.storage import storage
@@ -46,7 +47,7 @@ from agenttel_server.models.approval import ApprovalDecision
 from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.notification import NotificationChannel
-from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
+from agenttel_server.models.slo import RemovedSlo, SloBudget, SloDefinition, SloType
 from agenttel_server.models.telemetry_store import SliSet
 from agenttel_server.platform.approval import approval_workflow
 from agenttel_server.platform.context import get_tenant_id
@@ -525,6 +526,29 @@ async def test_a_lift_that_found_no_freeze_reads_the_budget_and_why(client, budg
     assert await _notices(LIFT) == []
 
 
+async def test_a_lift_it_makes_by_itself_approved_once_the_freeze_ended_reads_the_budget_and_why(client, registered, memory_telemetry_store, monkeypatch):
+    """Its policies never ask before a lift it makes by itself, but a policy override can. Approved once the
+    freeze had ended, it lifts nothing: its row reads the budget it was decided on and why, and the rows that
+    asked keep the question."""
+    monkeypatch.setitem(policy_engine._overrides, "lift_deployment_freeze", PolicyDecision.REQUIRE_APPROVAL)
+    await _budget_at(0.184, 0.5)
+    await storage.start_deploy_freeze(SERVICE, reason="Enforce deployment freeze", started_by=registered.id)
+    await _cycles(registered, 1)
+    [request] = await approval_workflow.list_pending()
+    await storage.lift_deploy_freeze(SERVICE, lifted_by="priya")
+
+    resolved = await approval_workflow.resolve(request.id, ApprovalDecision(approved=True, decided_by="sam"))
+
+    assert (resolved.execution_status, resolved.execution_result) == ("failed", f"{SERVICE} wasn't frozen")
+    home, page = await _home_and_service_page(client, "lift_deployment_freeze", why=True)
+    assert sorted(home) == sorted(page) == sorted([
+        ("Asked to lift a freeze", LIFT_ASKED, "Waiting for approval"),
+        ("Tried to lift a freeze", LIFT_DECIDED_ON, f"{SERVICE} wasn't frozen"),
+        ("Approved a request to lift a freeze", f"Approved by sam: {LIFT_ASKED}", None),
+    ])
+    assert await _notices(LIFT) == []
+
+
 async def _a_lift_to_ask_about() -> SloDefinition:
     """Frozen while its SLO counted only what checkout served, which now counts every span: at 90% left the
     agent asks a person before it lifts (lift_deploy_freeze)."""
@@ -586,6 +610,89 @@ async def test_a_lift_it_asks_a_person_about_keeps_its_words(outcome, rows, clie
     assert sorted(home) == sorted(page) == sorted(rows)
 
 
+async def test_a_lift_it_asks_about_keeps_its_words_when_it_finds_no_freeze(client, budget_agent, memory_telemetry_store):
+    """Only a lift it makes by itself reads the budget it was decided on when it finds no freeze to lift. The
+    lift it asks a person about carries a budget too, but keeps its words."""
+    lift = AgentAction(
+        id=str(uuid.uuid4()), agent_id=budget_agent.id, action_type="lift_deploy_freeze", description=LIFT_ASKED,
+        params={"service": SERVICE, "freeze_id": str(uuid.uuid4()), "budget_remaining": 0.9}, tenant_id=get_tenant_id(),
+    )
+
+    done = await execute_lift_freeze(budget_agent.id, lift)
+
+    assert (done.status, done.result) == ("failed", f"{SERVICE} wasn't frozen")
+    assert await _home_and_service_page(client, "lift_deploy_freeze", why=True) == (
+        [("Tried to lift a freeze", LIFT_ASKED, f"{SERVICE} wasn't frozen")],
+        [("Tried to lift a freeze", LIFT_ASKED, f"{SERVICE} wasn't frozen")],
+    )
+
+
+# --- ... and a freeze or lift that didn't happen in a way with no words of its own yet: its row keeps the question --
+
+
+RUN_FAILED = "The action failed"
+SLO_REMOVED = (
+    f"An SLO on {SERVICE} was removed after this was asked, so the budget it rests on no longer stands: no freeze was recorded"
+)
+FREEZE_ASKING = ("Asked to record a freeze", FREEZE_ASKED, "Waiting for approval")
+FREEZE_APPROVED = ("Approved a request to record a freeze", f"Approved by sam: {FREEZE_ASKED}", None)
+
+
+def _an_slo_removed_once_it_asked(monkeypatch) -> None:
+    """An SLO on checkout removed after the freeze request was made, as a person approved it."""
+    listed = storage.list_removed_slos
+
+    async def with_one_removed() -> list[RemovedSlo]:
+        gone = SloDefinition(id=str(uuid.uuid4()), name="gone", service_name=SERVICE, slo_type=SloType.AVAILABILITY, target=0.99)
+        return [*await listed(), RemovedSlo(**gone.model_dump(), removed_at=datetime.now(timezone.utc), removed_by="priya")]
+
+    monkeypatch.setattr(storage, "list_removed_slos", with_one_removed)
+
+
+@pytest.mark.parametrize(("outcome", "action_type", "rows"), [
+    ("a freeze it records by itself, whose run raised", "enforce_deployment_freeze", [
+        ("Tried to record a freeze", FREEZE_ASKED, RUN_FAILED),
+    ]),
+    ("a lift it makes by itself, whose run raised", "lift_deployment_freeze", [("Tried to lift a freeze", LIFT_ASKED, RUN_FAILED)]),
+    ("a freeze approved, whose run raised", "enforce_deployment_freeze", [
+        FREEZE_ASKING, ("Tried to record a freeze", FREEZE_ASKED, RUN_FAILED), FREEZE_APPROVED,
+    ]),
+    ("a freeze approved once an SLO on checkout was removed", "enforce_deployment_freeze", [
+        FREEZE_ASKING, ("Tried to record a freeze", FREEZE_ASKED, SLO_REMOVED), FREEZE_APPROVED,
+    ]),
+])
+async def test_a_freeze_or_lift_whose_run_raised_or_lost_its_budget_keeps_the_question(
+    outcome, action_type, rows, client, registered, memory_telemetry_store, monkeypatch,
+):
+    """Neither happened, but these rows have no words of their own yet: they read the question the action was
+    decided with, whether or not anyone was asked it."""
+    raised = AsyncMock(side_effect=RuntimeError("disk full"))
+    if "approved" in outcome:
+        await _asks_first(registered)
+    if "lift" in outcome:
+        await _budget_at(0.184, 0.5)
+        await storage.start_deploy_freeze(SERVICE, reason="Enforce deployment freeze", started_by=registered.id)
+        monkeypatch.setattr(storage, "lift_deploy_freeze", raised)
+        await _cycles(registered, 1)
+    else:
+        await _budget_at(0.042, 3.1)
+        if "by itself" in outcome:
+            monkeypatch.setattr(storage, "start_deploy_freeze", raised)
+        await _cycles(registered)
+    if "approved" in outcome:
+        [request] = await approval_workflow.list_pending()
+        if "raised" in outcome:
+            monkeypatch.setattr(storage, "start_deploy_freeze", raised)
+        else:
+            _an_slo_removed_once_it_asked(monkeypatch)
+        resolved = await approval_workflow.resolve(request.id, ApprovalDecision(approved=True, decided_by="sam"))
+        assert resolved.execution_status == "failed", resolved.execution_result
+
+    home, page = await _home_and_service_page(client, action_type, why=True)
+    assert sorted(home) == sorted(page) == sorted(rows)
+    assert await _notices(FREEZE) == await _notices(LIFT) == []
+
+
 async def test_an_override_a_person_approved_reads_no_budget_it_didnt_read(client, registered, memory_telemetry_store):
     await storage.start_deploy_freeze(SERVICE, reason="Enforce deployment freeze", started_by=registered.id)
     assert (await client.post(f"/api/error-budget/services/{SERVICE}/override")).status_code == 200
@@ -596,6 +703,25 @@ async def test_an_override_a_person_approved_reads_no_budget_it_didnt_read(clien
     assert resolved.execution_status == "executed", resolved.execution_result
     assert await _notices(LIFT) == [(LIFT, "Deploys can go ahead.")]  # as before: words kept, no budget named
     assert await _lines("lift_deployment_freeze") == [f"Override freeze for {SERVICE}"]  # the run of a person's ask keeps its words
+
+
+@pytest.mark.parametrize(("outcome", "row"), [
+    ("only recorded", ("Would have overridden a freeze", f"Override freeze for {SERVICE}", None)),
+    ("refused by its policy", ("Tried to override a freeze", f"Override freeze for {SERVICE}", "Denied by policy")),
+])
+async def test_an_override_that_didnt_happen_keeps_its_words(outcome, row, client, registered, memory_telemetry_store, monkeypatch):
+    """A person's ask, which read no budget: only recorded or refused by its policy, its row keeps its words."""
+    if outcome == "only recorded":
+        registered.config = AgentConfig(policy="record-only")
+        await storage.save_agent_settings(get_tenant_id(), registered.id, registered.config, "test")
+    else:
+        monkeypatch.setitem(policy_engine._overrides, "override_deployment_freeze", PolicyDecision.DENY)
+    await storage.start_deploy_freeze(SERVICE, reason="Enforce deployment freeze", started_by=registered.id)
+
+    assert (await client.post(f"/api/error-budget/services/{SERVICE}/override")).status_code == 200
+
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+    assert await _home_and_service_page(client, "override_deployment_freeze", why=True) == ([row], [row])
 
 
 # --- ... and warns -----------------------------------------------------------------------------------
