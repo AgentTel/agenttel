@@ -317,6 +317,12 @@ class BaseAgent(ABC):
         except Exception:
             logger.warning("Agent %s: failed to publish %s", self.id, event.event_type, exc_info=True)
 
+    def not_done_description(self, action: AgentAction) -> str:
+        """The words of the row of a decided action that didn't happen: only recorded (record_only), or
+        refused by policy where an agent's act() writes that row with them. The words it was decided
+        with, unless the agent gives others, as for words that ask a question nobody was asked."""
+        return action.description
+
     async def record_only(self, action: AgentAction) -> AgentAction:
         """Record an action the agent would have taken, without taking it (record-only).
 
@@ -331,7 +337,7 @@ class BaseAgent(ABC):
         await audit_logger.log_action(
             agent_id=self.id,
             action_type=action.action_type,
-            description=action.description,
+            description=self.not_done_description(action),
             input_data=action.params,
             output_data={"action_id": action.id, "result": action.result},
             status=RECORDED_ONLY_STATUS,

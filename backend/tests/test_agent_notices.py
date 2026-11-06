@@ -14,6 +14,11 @@ and each action's line in the activity on Home and on the service page says the 
                                                    Severity: critical.
                  its line in the activity ───────▶ POST /pay availability is burning at 20× over the last hour, …
 
+A freeze or a lift of the agent's own that didn't happen (only recorded, refused by its policy, or run on a
+service already frozen, or no longer frozen) reads its notice's first sentence, the budget it was decided on:
+"Its budget is down to 4.2% left, burning at 3.1× over the last hour." Nobody was asked its question. The
+rows that were asked keep the question: the agent's asking, and a person's decision.
+
 Each notice here comes from the agent that writes it, run as it runs, and is read back from what was
 sent: the inbox's record, and the Slack message for an alert that pages. Each line in the activity is
 read back from the audit row the same run wrote, as GET /api/audit serves it to Home and the service page.
@@ -42,10 +47,12 @@ from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
+from agenttel_server.models.telemetry_store import SliSet
 from agenttel_server.platform.approval import approval_workflow
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.dispatchers import slack as slack_module
 from agenttel_server.platform.notifications import notification_service
+from agenttel_server.platform.policy import PolicyDecision, policy_engine
 from agenttel_server.platform.slo.windows import format_budget_left, format_burn
 from tests.sli_traffic import OPERATION, SERVICE, save_slo, seed_operation, write_traffic
 
@@ -102,13 +109,16 @@ async def _lines(action_type: str) -> list[str]:
     return [row.description for row in rows if row.status == "executed"]
 
 
-async def _home_and_service_page(client, action_type: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+async def _home_and_service_page(client, action_type: str, *, why: bool = False) -> tuple[list[tuple], list[tuple]]:
     """The rows Home's activity and checkout's page read (GET /api/audit, as each asks), for this action:
-    (label, description), newest first."""
+    (label, description), newest first; ``why``: with the row's outcome detail too, "checkout wasn't frozen"."""
     home = (await client.get("/api/audit?limit=20")).json()["data"]
     page = (await client.get(f"/api/audit?service={SERVICE}&limit=10")).json()["data"]
     return tuple(  # type: ignore[return-value]
-        [(row["action_label"], row["description"]) for row in rows if row["action_type"] == action_type]
+        [
+            (row["action_label"], row["description"], *((row["outcome_detail"],) if why else ()))
+            for row in rows if row["action_type"] == action_type
+        ]
         for rows in (home, page)
     )
 
@@ -344,19 +354,108 @@ async def test_a_freeze_asked_for_through_a_tool_reads_the_same_when_its_policy_
     )
 
 
-async def test_a_freeze_only_recorded_reads_the_question_it_decided_on(client, budget_agent, memory_telemetry_store):
-    """Under record-only nothing is frozen and nobody is asked: its row reads the question it would have
-    asked, not a notice of a freeze that wasn't recorded."""
-    budget_agent.config = AgentConfig(policy="record-only")
+async def test_a_freeze_request_a_person_rejected_keeps_the_question(client, registered, memory_telemetry_store):
+    """The rows that were asked: the agent's asking, and sam's rejection."""
+    await _asks_first(registered)
     await _budget_at(0.042, 3.1)
+    await _cycles(registered)
+    [request] = await approval_workflow.list_pending()
+
+    await approval_workflow.resolve(request.id, ApprovalDecision(approved=False, decided_by="sam"))
+
+    home, page = await _home_and_service_page(client, "enforce_deployment_freeze", why=True)
+    assert sorted(home) == sorted(page) == sorted([
+        ("Asked to record a freeze", FREEZE_ASKED, "Waiting for approval"),
+        ("Rejected a request to record a freeze", f"Rejected by sam: {FREEZE_ASKED}", "Rejected by sam"),
+    ])
+    assert await _notices(FREEZE) == []
+
+
+# --- ... and one that didn't happen: its row reads the budget it was decided on, its notice's first sentence --
+
+
+# Each way its notice reads the last hour (burn None: no requests in it)
+DECIDED_ON = pytest.mark.parametrize(("burn", "budget"), [
+    (3.1, "Its budget is down to 4.2% left, burning at 3.1× over the last hour."),
+    (0.0, "Its budget is down to 4.2% left, with none of it spent in the last hour."),
+    (None, "Its budget is down to 4.2% left, with no requests in the last hour."),
+], ids=["burning", "none spent", "no requests"])
+
+
+@DECIDED_ON
+async def test_a_freeze_only_recorded_reads_the_budget_it_was_decided_on(burn, budget, client, budget_agent, memory_telemetry_store):
+    """Under record-only nothing is frozen and nobody is asked: not the question it's decided with, which
+    drops why, nor the notice's second sentence, the hold that wasn't recorded."""
+    budget_agent.config = AgentConfig(policy="record-only")
+    await _budget_at(0.042, burn)
 
     await _cycles(budget_agent)
 
     assert await storage.get_active_deploy_freeze(SERVICE) is None
     assert await _home_and_service_page(client, "enforce_deployment_freeze") == (
-        [("Would have recorded a freeze", FREEZE_ASKED)], [("Would have recorded a freeze", FREEZE_ASKED)],
+        [("Would have recorded a freeze", budget)], [("Would have recorded a freeze", budget)],
     )
     assert await _notices(FREEZE) == []
+
+
+@DECIDED_ON
+async def test_a_freeze_its_policy_refused_reads_the_budget_it_was_decided_on(burn, budget, client, budget_agent, memory_telemetry_store, monkeypatch):
+    monkeypatch.setitem(policy_engine._overrides, "enforce_deployment_freeze", PolicyDecision.DENY)
+    await _budget_at(0.042, burn)
+
+    await _cycles(budget_agent)
+
+    assert await storage.get_active_deploy_freeze(SERVICE) is None
+    assert await _home_and_service_page(client, "enforce_deployment_freeze", why=True) == (
+        [("Tried to record a freeze", budget, "Denied by policy")], [("Tried to record a freeze", budget, "Denied by policy")],
+    )
+    assert await _notices(FREEZE) == []
+
+
+@DECIDED_ON
+async def test_a_freeze_approved_once_checkout_was_frozen_reads_the_budget_it_was_decided_on(burn, budget, client, registered, memory_telemetry_store):
+    """priya froze checkout by hand before sam approved: nothing is recorded, and the agent's row says why. The
+    rows that were asked keep the question."""
+    await _asks_first(registered)
+    await _budget_at(0.042, burn)
+    await _cycles(registered)
+    [request] = await approval_workflow.list_pending()
+    await storage.start_deploy_freeze(SERVICE, reason="Manual freeze", started_by="priya")
+
+    resolved = await approval_workflow.resolve(request.id, ApprovalDecision(approved=True, decided_by="sam"))
+
+    assert (resolved.execution_status, resolved.execution_result) == ("failed", f"{SERVICE} was already frozen")
+    home, page = await _home_and_service_page(client, "enforce_deployment_freeze", why=True)
+    assert sorted(home) == sorted(page) == sorted([
+        ("Asked to record a freeze", FREEZE_ASKED, "Waiting for approval"),
+        ("Tried to record a freeze", budget, f"{SERVICE} was already frozen"),
+        ("Approved a request to record a freeze", f"Approved by sam: {FREEZE_ASKED}", None),
+    ])
+    assert (await storage.get_active_deploy_freeze(SERVICE)).reason == "Manual freeze"
+    assert await _notices(FREEZE) == []
+
+
+@pytest.mark.parametrize("outcome", ["only recorded", "approved once checkout was frozen"])
+async def test_a_freeze_asked_for_through_a_tool_that_didnt_happen_keeps_the_askers_words(outcome, client, with_tools, memory_telemetry_store):
+    """It read no budget: its rows keep the asker's words, as its card does."""
+    if outcome == "only recorded":
+        with_tools.config = AgentConfig(policy="record-only")
+        await storage.save_agent_settings(get_tenant_id(), with_tools.id, with_tools.config, "test")
+    else:
+        await _asks_first(with_tools)
+    await _freeze_through_the_tool(with_tools)
+    if outcome != "only recorded":
+        [request] = await approval_workflow.list_pending()
+        await storage.start_deploy_freeze(SERVICE, reason="Manual freeze", started_by="priya")
+        await approval_workflow.resolve(request.id, ApprovalDecision(approved=True, decided_by="sam"))
+
+    home, page = await _home_and_service_page(client, "enforce_deployment_freeze", why=True)
+    assert sorted(home) == sorted(page) == sorted(
+        [("Would have recorded a freeze", TOOL_FREEZE, None)] if outcome == "only recorded" else [
+            ("Tried to record a freeze", TOOL_FREEZE, f"{SERVICE} was already frozen"),
+            ("Approved a request to record a freeze", f"Approved by sam: {TOOL_FREEZE}", None),
+        ],
+    )
 
 
 # --- ... and lifts one -------------------------------------------------------------------------------
@@ -374,9 +473,13 @@ async def test_a_freeze_the_agent_lifts_says_the_budget_it_recovered_to(client, 
     assert await _home_and_service_page(client, "lift_deployment_freeze") == ([("Lifted a freeze", body)], [("Lifted a freeze", body)])
 
 
-async def test_a_lift_only_recorded_never_says_deploys_can_go_ahead(client, budget_agent, memory_telemetry_store):
-    """Under record-only the freeze stays on and the deploy check still blocks: the row reads the question the
-    agent decided on, as a freeze only recorded does, not the notice of a lift that didn't happen."""
+# The budget the agent's own lift is decided on, its notice's first sentence: a lift that didn't happen reads it
+LIFT_DECIDED_ON = "Its budget is back to 18.4% left."
+
+
+async def test_a_lift_only_recorded_reads_the_budget_it_was_decided_on(client, budget_agent, memory_telemetry_store):
+    """Under record-only the freeze stays on and the deploy check still blocks: its row reads the budget, as a
+    freeze only recorded does, never that deploys can go ahead."""
     budget_agent.config = AgentConfig(policy="record-only")
     await _budget_at(0.184, 0.5)
     await storage.start_deploy_freeze(SERVICE, reason="Enforce deployment freeze", started_by=budget_agent.id)
@@ -385,14 +488,29 @@ async def test_a_lift_only_recorded_never_says_deploys_can_go_ahead(client, budg
 
     assert await storage.get_active_deploy_freeze(SERVICE) is not None
     assert await _home_and_service_page(client, "lift_deployment_freeze") == (
-        [("Would have lifted a freeze", LIFT_ASKED)], [("Would have lifted a freeze", LIFT_ASKED)],
+        [("Would have lifted a freeze", LIFT_DECIDED_ON)], [("Would have lifted a freeze", LIFT_DECIDED_ON)],
     )
     assert await _notices(LIFT) == []
 
 
-async def test_a_lift_that_found_no_freeze_reads_the_question_and_why(client, budget_agent, memory_telemetry_store):
-    """The freeze ended between the agent's decision and its run: nothing lifted, so its row says what it set
-    out to do and why it didn't, never that deploys can go ahead."""
+async def test_a_lift_its_policy_refused_reads_the_budget_it_was_decided_on(client, budget_agent, memory_telemetry_store, monkeypatch):
+    monkeypatch.setitem(policy_engine._overrides, "lift_deployment_freeze", PolicyDecision.DENY)
+    await _budget_at(0.184, 0.5)
+    await storage.start_deploy_freeze(SERVICE, reason="Enforce deployment freeze", started_by=budget_agent.id)
+
+    await _cycles(budget_agent, 1)
+
+    assert await storage.get_active_deploy_freeze(SERVICE) is not None
+    assert await _home_and_service_page(client, "lift_deployment_freeze", why=True) == (
+        [("Tried to lift a freeze", LIFT_DECIDED_ON, "Denied by policy")],
+        [("Tried to lift a freeze", LIFT_DECIDED_ON, "Denied by policy")],
+    )
+    assert await _notices(LIFT) == []
+
+
+async def test_a_lift_that_found_no_freeze_reads_the_budget_and_why(client, budget_agent, memory_telemetry_store):
+    """The freeze ended between the agent's decision and its run: nothing lifted, so its row gives the budget it
+    was decided on and why it lifted nothing, never that deploys can go ahead."""
     await _budget_at(0.184, 0.5)
     await storage.start_deploy_freeze(SERVICE, reason="Enforce deployment freeze", started_by=budget_agent.id)
     lift = await budget_agent._lift(SERVICE, {}, {"service": SERVICE, "zone": "orange", "budget_remaining": 0.184, "burn_rate": 0.5})
@@ -402,9 +520,70 @@ async def test_a_lift_that_found_no_freeze_reads_the_question_and_why(client, bu
 
     rows = (await client.get(f"/api/audit?service={SERVICE}&limit=10")).json()["data"]
     assert [(row["action_label"], row["description"], row["outcome_detail"]) for row in rows] == [
-        ("Tried to lift a freeze", LIFT_ASKED, f"{SERVICE} wasn't frozen"),
+        ("Tried to lift a freeze", LIFT_DECIDED_ON, f"{SERVICE} wasn't frozen"),
     ]
     assert await _notices(LIFT) == []
+
+
+async def _a_lift_to_ask_about() -> SloDefinition:
+    """Frozen while its SLO counted only what checkout served, which now counts every span: at 90% left the
+    agent asks a person before it lifts (lift_deploy_freeze)."""
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name=f"{SERVICE} availability", service_name=SERVICE, slo_type=SloType.AVAILABILITY, target=0.999,
+    )
+    await storage.save_slo(slo)
+    await _left_counting_every_span(slo, 0.9)
+    await storage.start_deploy_freeze(SERVICE, reason="r", started_by="error-budget-agent", sli_sets={slo.id: "served"})
+    return slo
+
+
+async def _left_counting_every_span(slo: SloDefinition, left: float) -> None:
+    await storage.save_slo_budget(SloBudget(
+        slo_id=slo.id, budget_remaining=left, burn_rate=0.5, bad=(1 - left) * 100, total=100_000.0, allowed_bad=100.0,
+        sli_set=SliSet.ALL, entry_lookback_days=7,
+    ))
+
+
+LIFT_ASKING = ("Asked to lift a freeze", LIFT_ASKED, "Waiting for approval")
+LIFT_APPROVED = ("Approved a request to lift a freeze", f"Approved by sam: {LIFT_ASKED}", None)
+
+
+@pytest.mark.parametrize(("outcome", "rows"), [
+    ("approved", [
+        LIFT_ASKING, ("Lifted a freeze", f"Lifted the deployment freeze on {SERVICE}: approved by sam.", None), LIFT_APPROVED,
+    ]),
+    ("approved once the freeze ended", [
+        LIFT_ASKING, ("Tried to lift a freeze", LIFT_ASKED, f"Nothing lifted: the freeze on {SERVICE} had already ended."),
+        LIFT_APPROVED,
+    ]),
+    ("approved once the budget fell back", [
+        LIFT_ASKING, ("Tried to lift a freeze", LIFT_ASKED, f"Nothing lifted: {SERVICE}'s budget fell back to 15% or less."),
+        LIFT_APPROVED,
+    ]),
+    ("rejected", [LIFT_ASKING, ("Rejected a request to lift a freeze", f"Rejected by sam: {LIFT_ASKED}", "Rejected by sam")]),
+    ("only recorded", [("Would have lifted a freeze", LIFT_ASKED, None)]),
+    ("refused by its policy", [("Tried to lift a freeze", LIFT_ASKED, "Denied by policy")]),
+])
+async def test_a_lift_it_asks_a_person_about_keeps_its_words(outcome, rows, client, registered, memory_telemetry_store, monkeypatch):
+    """Its question on every row but the lift's own, which names who approved it."""
+    if outcome == "only recorded":
+        registered.config = AgentConfig(policy="record-only")
+    else:
+        await _asks_first(registered)
+    if outcome == "refused by its policy":
+        monkeypatch.setitem(policy_engine._overrides, "lift_deploy_freeze", PolicyDecision.DENY)
+    slo = await _a_lift_to_ask_about()
+    await _cycles(registered, 1)
+    if outcome == "approved once the freeze ended":
+        await storage.lift_deploy_freeze(SERVICE, lifted_by="priya")
+    if outcome == "approved once the budget fell back":
+        await _left_counting_every_span(slo, 0.12)
+    if outcome.startswith("approved") or outcome == "rejected":
+        [request] = await approval_workflow.list_pending()
+        await approval_workflow.resolve(request.id, ApprovalDecision(approved=outcome != "rejected", decided_by="sam"))
+
+    home, page = await _home_and_service_page(client, "lift_deploy_freeze", why=True)
+    assert sorted(home) == sorted(page) == sorted(rows)
 
 
 async def test_an_override_a_person_approved_reads_no_budget_it_didnt_read(client, registered, memory_telemetry_store):

@@ -30,6 +30,8 @@ from agenttel_server.agents.error_budget.handlers import (
     execute_freeze,
     execute_lift_freeze,
     execute_reallocation,
+    freeze_budget,
+    lift_budget,
     warning_notice,
 )
 from agenttel_server.agents.error_budget.learning import (
@@ -96,10 +98,12 @@ BUDGET_MAX_AGE = timedelta(minutes=5)
 # when they now count only what it serves, or every span again. {left} to one decimal, as the lift's
 # notice has it. The SLOs that changed are named by what they're on, unless every SLO of the service now
 # counts only what it serves. Once a sentence names an operation, it ends with the service's name, not "it".
-# The agent's own lift is decided with the same question; lifted, its row reads its notice.
+# The agent's own lift is decided with the same question; lifted, its row reads its notice, and not lifted,
+# the budget it was decided on (not_done_description).
 LIFT_ASK_TITLE = "Lift the deployment freeze on {service}?"
 # The agent asks before it records a freeze (the default policy), as it does before such a lift: its card in
-# Decisions and the bell read the question. Recorded, the freeze's row reads its notice instead.
+# Decisions and the bell read the question. Recorded, the freeze's row reads its notice instead, and not
+# recorded, the budget it was decided on (not_done_description).
 FREEZE_ASK_TITLE = "Record a deployment freeze on {service}?"
 LIFT_ASK_SERVED = (
     "Its budget reads {left}% left, but since the freeze its SLOs count only the requests {service} serves, "
@@ -838,7 +842,8 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                         id=str(ULID()),
                         agent_id=self.id,
                         action_type="enforce_deployment_freeze",
-                        # Its request's title in Decisions and the bell; recorded, its row reads its notice
+                        # Its request's title in Decisions and the bell; recorded, its row reads its notice,
+                        # and not recorded, the budget it was decided on (not_done_description)
                         description=FREEZE_ASK_TITLE.format(service=svc),
                         params={
                             "service": svc,
@@ -1091,8 +1096,8 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 id=str(ULID()),
                 agent_id=self.id,
                 action_type="lift_deployment_freeze",
-                # The question, as a freeze is decided: only recorded or not run, its row never says deploys
-                # can go ahead. Lifted, its row reads its notice (_execute_lift_freeze).
+                # The question, as a freeze is decided. Lifted, its row reads its notice (_execute_lift_freeze);
+                # only recorded or not run, the budget it was decided on, never that deploys can go ahead.
                 description=LIFT_ASK_TITLE.format(service=svc),
                 params=params,
                 tenant_id=get_tenant_id(),
@@ -1367,6 +1372,18 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
     # act: route through PolicyEngine, execute actions
     # ------------------------------------------------------------------
 
+    def not_done_description(self, action: AgentAction) -> str:
+        """Its own freeze or lift that didn't happen, only recorded or refused by its policy, reads the budget
+        it was decided on, its notice's first sentence, as one run on a service already frozen, or no longer
+        frozen, does (handlers): nobody was asked the question it's decided with, which drops why, and the
+        notice's second sentence says what it would have done. A freeze asked for through a tool, which read
+        no budget, keeps the asker's words, and a lift it asks a person about, its question."""
+        if action.action_type in ("enforce_deployment_freeze", "enforce_deploy_freeze"):
+            return freeze_budget(action.params) or action.description
+        if action.action_type == "lift_deployment_freeze":
+            return lift_budget(action.params) or action.description
+        return super().not_done_description(action)
+
     async def act(self, action: AgentAction) -> AgentAction:
         """Execute action through policy engine and approval workflow."""
         decision = policy_engine.evaluate(action, self.config.policy)
@@ -1380,7 +1397,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             await audit_logger.log_action(
                 agent_id=self.id,
                 action_type=action.action_type,
-                description=action.description,
+                description=self.not_done_description(action),
                 input_data=action.params,
                 status="denied",
             )

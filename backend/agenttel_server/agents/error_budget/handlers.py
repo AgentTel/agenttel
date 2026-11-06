@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from datetime import datetime, timezone
 
 from agenttel_server.agents.error_budget.policy import get_deployment_policy, zone_recommendation
@@ -20,17 +21,16 @@ logger = logging.getLogger(__name__)
 # the budget is and what that means for deploys. {left} is the budget left as the screens show it,
 # {burn} the last hour's burn, {lift} the line the freeze lifts over by itself, as the agent's page
 # shows it. Each body is also its action's line in the activity on Home and on the service page.
+#
+# A freeze's or a lift's body is the budget it was decided on, then what that means for deploys. The agent's
+# own freeze or lift that didn't happen (only recorded, refused by its policy, or run on a service already
+# frozen, or no longer frozen) reads the first sentence alone (freeze_budget, lift_budget).
 FREEZE_TITLE = "Deployment freeze recorded on {service}"
-FREEZE_BODY = (
-    "Its budget is down to {left} left, burning at {burn} over the last hour. No deploys until it's back above {lift}."
-)
+FREEZE_BURNING = "Its budget is down to {left} left, burning at {burn} over the last hour."
 # The last hour had requests, and none of them spent any budget.
-FREEZE_BODY_NONE_SPENT = (
-    "Its budget is down to {left} left, with none of it spent in the last hour. No deploys until it's back above {lift}."
-)
-FREEZE_BODY_NO_REQUESTS = (
-    "Its budget is down to {left} left, with no requests in the last hour. No deploys until it's back above {lift}."
-)
+FREEZE_NONE_SPENT = "Its budget is down to {left} left, with none of it spent in the last hour."
+FREEZE_NO_REQUESTS = "Its budget is down to {left} left, with no requests in the last hour."
+FREEZE_HOLDS = "No deploys until it's back above {lift}."
 # Asked for through a tool, which reads no budget: whoever asked gave a reason.
 FREEZE_BODY_ASKED = "Reason given: {reason}"
 LIFT_TITLE = "Deployment freeze lifted on {service}"
@@ -57,27 +57,42 @@ def _recommended(params: dict[str, object], zone: str) -> str:
     return text if not text or text.endswith((".", "?", "!")) else f"{text}."
 
 
-def freeze_notice(params: dict[str, object], description: str, lift: str) -> tuple[str, str]:
-    """A freeze's title and body. ``lift``: the line it lifts over by itself, "15%"."""
-    title = FREEZE_TITLE.format(service=params.get("service", ""))
+def freeze_budget(params: Mapping[str, object]) -> str | None:
+    """The budget a freeze was decided on, its notice's first sentence: "Its budget is down to 4.2% left,
+    burning at 3.1× over the last hour." None for one asked for through a tool, which read no budget."""
     if "budget_remaining" not in params:
-        return title, FREEZE_BODY_ASKED.format(reason=params.get("reason") or description)
+        return None
     left = format_budget_left(float(params["budget_remaining"]))  # type: ignore[arg-type]
     burn = burn_or_none(params.get("burn_rate"))
     if burn is None:
-        return title, FREEZE_BODY_NO_REQUESTS.format(left=left, lift=lift)
+        return FREEZE_NO_REQUESTS.format(left=left)
     if burn == 0:
-        return title, FREEZE_BODY_NONE_SPENT.format(left=left, lift=lift)
-    return title, FREEZE_BODY.format(left=left, burn=format_burn(burn), lift=lift)
+        return FREEZE_NONE_SPENT.format(left=left)
+    return FREEZE_BURNING.format(left=left, burn=format_burn(burn))
+
+
+def freeze_notice(params: dict[str, object], description: str, lift: str) -> tuple[str, str]:
+    """A freeze's title and body. ``lift``: the line it lifts over by itself, "15%"."""
+    title = FREEZE_TITLE.format(service=params.get("service", ""))
+    budget = freeze_budget(params)
+    if budget is None:
+        return title, FREEZE_BODY_ASKED.format(reason=params.get("reason") or description)
+    return title, f"{budget} {FREEZE_HOLDS.format(lift=lift)}"
+
+
+def lift_budget(params: Mapping[str, object]) -> str | None:
+    """The budget a lift was decided on, its notice's first sentence: "Its budget is back to 18.4% left."
+    None when none was read, as for an override."""
+    if params.get("budget_remaining") is None:
+        return None
+    return LIFT_BUDGET.format(left=format_budget_left(float(params["budget_remaining"])))  # type: ignore[arg-type]
 
 
 def lift_notice(params: dict[str, object]) -> tuple[str, str]:
     """A lift's title and body: the budget it lifted on, unless none was read, as for an override."""
     title = LIFT_TITLE.format(service=params.get("service", ""))
-    if params.get("budget_remaining") is None:
-        return title, LIFT_GO_AHEAD
-    left = format_budget_left(float(params["budget_remaining"]))  # type: ignore[arg-type]
-    return title, f"{LIFT_BUDGET.format(left=left)} {LIFT_GO_AHEAD}"
+    budget = lift_budget(params)
+    return title, f"{budget} {LIFT_GO_AHEAD}" if budget is not None else LIFT_GO_AHEAD
 
 
 def warning_notice(params: dict[str, object], frozen: bool) -> tuple[str, str]:
@@ -101,9 +116,9 @@ async def execute_freeze(
     person froze it before the request was approved, stays as it is: the run did nothing, and its row
     and result say so ("checkout was already frozen"). ``lift``: the line it lifts over by itself, for
     its notice ("15%"). The agent's own freeze, recorded, has its notice's body as its row's description,
-    its line in the activity, as a lift the agent asked about has its own words once it lifts. One asked
-    for through a tool keeps the asker's words there, as on its card, the same as when its policy lets the
-    action gate run it."""
+    its line in the activity, as a lift the agent asked about has its own words once it lifts; not
+    recorded, the budget it was decided on, its notice's first sentence. One asked for through a tool
+    keeps the asker's words there, as on its card, the same as when its policy lets the action gate run it."""
     svc = str(action.params.get("service", ""))
     # The loop's own request rests on a budget. One asked for through the tool is whoever asked's.
     on_budget = "budget_remaining" in action.params
@@ -125,7 +140,7 @@ async def execute_freeze(
         await audit_logger.log_action(
             agent_id=agent_id,
             action_type=action.action_type,
-            description=action.description,
+            description=freeze_budget(action.params) or action.description,
             input_data=action.params,
             output_data={"service": svc, "freeze_active": True, "freeze_id": freeze.id, "result": action.result},
             status="failed",
@@ -186,8 +201,9 @@ async def execute_lift_freeze(
     ended before it was approved, or on a service that wasn't frozen: the run did nothing, and its row and
     result say so ("checkout wasn't frozen"), with no word that a freeze was lifted. ``reads_notice``: the
     agent's own lift, decided as the question it asks ("Lift the deployment freeze on checkout?"), has its
-    notice's body as its row's description once it lifts, as its own freeze has once recorded. An
-    override, and a lift a person approved, keep their words."""
+    notice's body as its row's description once it lifts, as its own freeze has once recorded, and the
+    budget it was decided on, its notice's first sentence, when it lifts nothing. An override, and a lift
+    a person approved, keep their words."""
     svc = str(action.params.get("service", ""))
     lifted = await storage.lift_deploy_freeze(svc, lifted_by=agent_id)
     action.executed_at = datetime.now(timezone.utc)
@@ -196,7 +212,7 @@ async def execute_lift_freeze(
         await audit_logger.log_action(
             agent_id=agent_id,
             action_type=action.action_type,
-            description=action.description,
+            description=(lift_budget(action.params) if reads_notice else None) or action.description,
             input_data=action.params,
             output_data={"service": svc, "freeze_active": False, "result": action.result},
             status="failed",
