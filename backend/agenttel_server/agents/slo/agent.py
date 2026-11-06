@@ -519,6 +519,18 @@ class SloAgent(BaseAgent):
         "propose_slo": ("service", "operation", "slo_type"),
         "recheck_slo_proposals": (),
     }
+    # What each action can't run without (BaseAgent.action_needs). A proposal's operation may be
+    # blank: the whole service. create_slo and adjust_slo_target say theirs with their handlers.
+    action_needs = {
+        "propose_slo": ("service", "slo_type", "target", "baseline", "headroom_pct"),
+        "skip_slo_proposal": ("service",),
+        "burn_rate_alert": ("service", "slo_id"),
+        "recommend_target_adjustment": ("slo_id", "service", "new_target"),
+        "slo_risk_warning": ("slo_id", "service"),
+        "incident_budget_impact": ("incident_id", "slo_id"),
+        "generate_slo_report": ("report",),
+        "recheck_slo_proposals": ("rechecks",),
+    }
 
     def __init__(self, runtime=None) -> None:
         super().__init__(

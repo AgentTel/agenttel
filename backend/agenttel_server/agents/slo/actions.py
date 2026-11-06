@@ -95,5 +95,7 @@ async def adjust_slo_target(params: dict, context: ToolCallContext, service: str
     }
 
 
-register_action_handler("create_slo", create_slo)
-register_action_handler("adjust_slo_target", adjust_slo_target)
+# What an approved request needs to run: without its type and target, a new SLO would take defaults
+# the request never named.
+register_action_handler("create_slo", create_slo, needs=("service", "slo_type", "target"))
+register_action_handler("adjust_slo_target", adjust_slo_target, needs=("slo_id", "new_target"))

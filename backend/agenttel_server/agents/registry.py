@@ -19,8 +19,9 @@ class AgentRegistry:
 
     def register(self, agent: BaseAgent) -> None:
         self._agents[agent.id] = agent
-        # Approved actions for this agent run through it, and its requests' notice names it (platform/approval.py).
-        register_executor(agent.id, agent.execute, name=agent.name)
+        # Approved actions for this agent run through it, when they have what they need, and its requests'
+        # notice names it (platform/approval.py). A plugin's agent that isn't a BaseAgent may say no needs.
+        register_executor(agent.id, agent.execute, name=agent.name, needs=getattr(agent, "action_needs", None))
         logger.info("Registered agent: %s (%s)", agent.name, agent.id)
 
     def get(self, agent_id: str) -> BaseAgent | None:

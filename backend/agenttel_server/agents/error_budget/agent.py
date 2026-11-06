@@ -242,6 +242,19 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         "close_freeze_request": ("service", "approval_id"),
         "close_lift_request": ("service", "approval_id"),
     }
+    # What each action can't run without (BaseAgent.action_needs)
+    action_needs = {
+        "enforce_deployment_freeze": ("service",),
+        "enforce_deploy_freeze": ("service",),  # a request saved before the tool raised enforce_deployment_freeze
+        "lift_deployment_freeze": ("service",),
+        "lift_deploy_freeze": ("service",),  # its own ask names the freeze too; one without is the tool's lift
+        "override_deployment_freeze": ("service",),
+        "budget_warning": ("service",),
+        "recommend_budget_reallocation": ("from_service", "to_service"),
+        "generate_budget_report": ("summary",),
+        "close_freeze_request": ("service", "closed_reason"),
+        "close_lift_request": ("approval_id", "closed_reason"),
+    }
 
     def __init__(self, runtime=None) -> None:
         super().__init__(

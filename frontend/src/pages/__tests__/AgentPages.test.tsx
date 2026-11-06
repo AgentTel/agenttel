@@ -23,7 +23,7 @@ import { UNDO_MS } from '../../components/decisions/held'
 import { AgentDetail } from '../AgentDetail'
 import { ErrorBudgetAgentDetail } from '../ErrorBudgetAgentDetail'
 import { SloAgentDetail } from '../SloAgentDetail'
-import { LIFTED, ONE_ASK_THREE_WAYS, OTHER_ENDINGS, POLICY_REFUSED } from './auditRows'
+import { LIFTED, ONE_ASK_THREE_WAYS, OTHER_ENDINGS, POLICY_REFUSED, ROWS_WRITTEN_AT } from './auditRows'
 
 const NOW = new Date().toISOString()
 
@@ -293,6 +293,9 @@ describe('agent pages: the shell', () => {
 
   /** Each row's lines: who acted, the label, then what's under it. */
   async function activityLines(audit: AuditEntryInfo[]) {
+    // The shared rows carry a fixed time: read them on that day, so they file under Today.
+    // Only Date is faked: the queries and waitFor keep real timers. afterEach puts the clock back.
+    vi.useFakeTimers({ toFake: ['Date'], now: new Date(ROWS_WRITTEN_AT) })
     setup({ audit })
     renderAt('/agents/error-budget-agent?tab=activity', <ErrorBudgetAgentDetail />)
     const day = await screen.findByRole('region', { name: /^Today · / })
