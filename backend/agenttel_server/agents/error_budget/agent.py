@@ -98,12 +98,13 @@ BUDGET_MAX_AGE = timedelta(minutes=5)
 # when they now count only what it serves, or every span again. {left} to one decimal, as the lift's
 # notice has it. The SLOs that changed are named by what they're on, unless every SLO of the service now
 # counts only what it serves. Once a sentence names an operation, it ends with the service's name, not "it".
-# The agent's own lift is decided with the same question; lifted, its row reads its notice, and not lifted,
-# the budget it was decided on (not_done_description).
+# The agent's own lift is decided with the same question; lifted, its row reads its notice, and only recorded,
+# refused by its policy, or run once the freeze had ended, the budget it was decided on (lift_budget).
 LIFT_ASK_TITLE = "Lift the deployment freeze on {service}?"
 # The agent asks before it records a freeze (the default policy), as it does before such a lift: its card in
-# Decisions and the bell read the question. Recorded, the freeze's row reads its notice instead, and not
-# recorded, the budget it was decided on (not_done_description).
+# Decisions and the bell read the question. Recorded, the freeze's row reads its notice instead, and only
+# recorded, refused by its policy, or run on a service already frozen, the budget it was decided on
+# (freeze_budget).
 FREEZE_ASK_TITLE = "Record a deployment freeze on {service}?"
 LIFT_ASK_SERVED = (
     "Its budget reads {left}% left, but since the freeze its SLOs count only the requests {service} serves, "
@@ -843,7 +844,8 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                         agent_id=self.id,
                         action_type="enforce_deployment_freeze",
                         # Its request's title in Decisions and the bell; recorded, its row reads its notice,
-                        # and not recorded, the budget it was decided on (not_done_description)
+                        # and only recorded, refused by its policy, or run on a service already frozen, the
+                        # budget it was decided on (freeze_budget)
                         description=FREEZE_ASK_TITLE.format(service=svc),
                         params={
                             "service": svc,
@@ -1097,7 +1099,8 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 agent_id=self.id,
                 action_type="lift_deployment_freeze",
                 # The question, as a freeze is decided. Lifted, its row reads its notice (_execute_lift_freeze);
-                # only recorded or not run, the budget it was decided on, never that deploys can go ahead.
+                # only recorded, refused by its policy, or run once the freeze had ended, the budget it was
+                # decided on (lift_budget), never that deploys can go ahead.
                 description=LIFT_ASK_TITLE.format(service=svc),
                 params=params,
                 tenant_id=get_tenant_id(),
@@ -1375,9 +1378,12 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
     def not_done_description(self, action: AgentAction) -> str:
         """Its own freeze or lift that didn't happen, only recorded or refused by its policy, reads the budget
         it was decided on, its notice's first sentence, as one run on a service already frozen, or no longer
-        frozen, does (handlers): nobody was asked the question it's decided with, which drops why, and the
-        notice's second sentence says what it would have done. A freeze asked for through a tool, which read
-        no budget, keeps the asker's words, and a lift it asks a person about, its question."""
+        frozen, does (execute_freeze, execute_lift_freeze): nobody was asked the question it's decided with,
+        which drops why, and the notice's second sentence says what it would have done. Every other action
+        keeps its words: a lift it asks a person about, its question, and an override, its own. Its own
+        freeze and lift always carry a budget, so falling back to their words is only a guard: a freeze
+        asked for through a tool, which read none, is recorded, or sent to a person, by the action gate,
+        never here."""
         if action.action_type in ("enforce_deployment_freeze", "enforce_deploy_freeze"):
             return freeze_budget(action.params) or action.description
         if action.action_type == "lift_deployment_freeze":
