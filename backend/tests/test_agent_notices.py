@@ -7,10 +7,12 @@
     │                   └─ warns ────────────▶ Budget warning on checkout
     │                                          Its budget is down to 40.0% left: deploy with care.
     SLO agent ── burn-rate alert ────────────▶ POST /pay on checkout is burning its availability budget
-                                               Burning at 20×, with 0% of its budget left. Severity: critical.
+                                               Burning at 20× over the last hour, with 0% of its budget left. Severity: critical.
+                 its line in the activity ───▶ POST /pay availability is burning at 20× over the last hour, …
 
 Each notice here comes from the agent that writes it, run as it runs, and is read back from what was
-sent: the inbox's record, and the Slack message for an alert that pages.
+sent: the inbox's record, and the Slack message for an alert that pages. An alert's line in the activity is
+read back from the audit row the same run wrote, as GET /api/audit serves it to Home and the service page.
 """
 
 from __future__ import annotations
@@ -44,6 +46,7 @@ from tests.sli_traffic import OPERATION, SERVICE, save_slo, seed_operation, writ
 FREEZE = "Deployment freeze recorded on checkout"
 LIFT = "Deployment freeze lifted on checkout"
 WARNING = "Budget warning on checkout"
+ALERT = "POST /pay on checkout is burning its availability budget"
 
 
 def _no_llm(*_a, **_k):
@@ -85,6 +88,23 @@ async def _notices(title: str) -> list[tuple[str, str]]:
     return [(n.subject, n.body) for n in await storage.list_notifications(limit=None) if n.subject == title]
 
 
+async def _lines(action_type: str) -> list[str]:
+    """The descriptions of the audit rows this action wrote when it ran, newest first: its line in the activity."""
+    rows = (await storage.query_audit_entries(AuditQuery(action_types=(action_type,)), limit=20)).entries
+    return [row.description for row in rows if row.status == "executed"]
+
+
+async def _home_and_service_page(client, action_type: str) -> tuple[list[tuple[str, str]], list[tuple[str, str]]]:
+    """The rows Home's activity and checkout's page read (GET /api/audit, as each asks), for this action:
+    (label, description), newest first."""
+    home = (await client.get("/api/audit?limit=20")).json()["data"]
+    page = (await client.get(f"/api/audit?service={SERVICE}&limit=10")).json()["data"]
+    return tuple(  # type: ignore[return-value]
+        [(row["action_label"], row["description"]) for row in rows if row["action_type"] == action_type]
+        for rows in (home, page)
+    )
+
+
 @pytest.mark.parametrize(("fraction", "shown"), [
     (0.749, "74.9%"), (0.3125, "31.3%"), (1.4, "100.0%"), (0.0, "0%"), (-0.2, "0%"),
 ], ids=["a figure", "a half rounds up", "never over 100%", "spent", "overspent"])
@@ -101,6 +121,13 @@ def test_the_burn_reads_as_the_screens_show_it(rate, shown):
     """formatBurn's figure: fewer decimals as it grows, no trailing zeros, a half rounding up, "0×" for
     none and "<0.01×" under 0.005."""
     assert format_burn(rate) == shown
+
+
+@pytest.mark.parametrize(("hours", "said"), [(1, "hour"), (6, "6 hours"), (24, "24 hours"), (72, "72 hours"), (1.5, "1.5 hours")])
+def test_a_window_reads_as_over_the_last(hours, said):
+    from agenttel_server.platform.slo import windows
+
+    assert windows.format_window(hours) == said
 
 
 # --- the Error Budget agent records a freeze ---------------------------------------------------------
@@ -272,8 +299,8 @@ async def test_a_recommendation_follows_as_its_own_sentence(memory_telemetry_sto
 # --- the SLO agent's burn-rate alert -----------------------------------------------------------------
 
 
-async def test_a_burn_alert_from_the_store_names_the_slo_as_the_screens_do(heuristic_slo_agent, memory_telemetry_store):
-    """2% of requests failing all hour against 0.1% allowed: a 20× burn that spends the budget."""
+async def test_a_burn_alert_from_the_store_names_its_window(client, heuristic_slo_agent, memory_telemetry_store):
+    """2% of requests failing all hour against 0.1% allowed: the hour's alert fires at 20×, and spends the budget."""
     await seed_operation()
     await save_slo(SloType.AVAILABILITY, 0.999)
     now = datetime.now(timezone.utc)
@@ -283,104 +310,157 @@ async def test_a_burn_alert_from_the_store_names_the_slo_as_the_screens_do(heuri
     await heuristic_slo_agent.run_cycle()
 
     [record] = [n for n in await storage.list_notifications(limit=None) if n.event_type == "slo_alert"]
-    assert (record.subject, record.body) == (
-        "POST /pay on checkout is burning its availability budget",
-        "Burning at 20×, with 0% of its budget left. Severity: critical.",
+    assert (record.subject, record.body) == (ALERT, "Burning at 20× over the last hour, with 0% of its budget left. Severity: critical.")
+    line = "POST /pay availability is burning at 20× over the last hour, with 0% of its budget left. Severity: critical."
+    assert await _home_and_service_page(client, "burn_rate_alert") == (
+        [("Raised a burn-rate alert", line)], [("Raised a burn-rate alert", line)],
     )
 
 
-def _firing(operation: str | None, slo_type: str, *, left: float = 0.62, burn: float | None = 14.4,
-            severity: str = "high", threshold: float = 6.0) -> dict[str, object]:
-    """An SLO on checkout as the SLO agent's observe() gives it, with a burn row firing."""
+async def test_a_burn_alert_from_the_store_on_72_hours_with_a_last_hour_that_burned_none(client, heuristic_slo_agent, memory_telemetry_store):
+    """3 failures in 2,000 requests an hour for three days, against 0.1% allowed, and none in the last hour: only
+    the 72 h / 6 h alert fires. Its window's burn is the figure, not the last hour's 0."""
+    await seed_operation()
+    await save_slo(SloType.AVAILABILITY, 0.999)
+    now = datetime.now(timezone.utc)
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=1_000_000, at=now - timedelta(days=4))
+    for hours in range(1, 72):
+        await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=2000, errors=3, at=now - timedelta(hours=hours, minutes=30))
+    await write_traffic(memory_telemetry_store, SERVICE, OPERATION, requests=2000, at=now - timedelta(minutes=30))
+
+    [action] = [a for a in await heuristic_slo_agent.run_cycle() if a.action_type == "burn_rate_alert"]
+
+    assert (action.params["burn_rate"], action.params["alert_window"]["long_window_hours"]) == (0.0, 72)
+    [record] = [n for n in await storage.list_notifications(limit=None) if n.event_type == "slo_alert"]
+    assert (record.subject, record.body) == (
+        ALERT, "Burning at 1.48× over the last 72 hours, with 81.4% of its budget left. Severity: medium.",
+    )
+    line = "POST /pay availability is burning at 1.48× over the last 72 hours, with 81.4% of its budget left. Severity: medium."
+    assert await _home_and_service_page(client, "burn_rate_alert") == (
+        [("Raised a burn-rate alert", line)], [("Raised a burn-rate alert", line)],
+    )
+
+
+# The burn-rate table's rows (benchmarks): long window in hours → short window in minutes, threshold, severity.
+_ROWS = {1: (5, 14.4, "critical"), 6: (30, 6.0, "high"), 24: (120, 3.0, "medium"), 72: (360, 1.0, "medium")}
+
+
+def _firing(operation: str | None, slo_type: str, *, window: int = 1, long_burn: float = 15.0, left: float = 0.62,
+            burn: float | None = 14.4) -> dict[str, object]:
+    """An SLO on checkout as the SLO agent's observe() gives it, with the row of ``window`` hours firing at
+    ``long_burn`` over that window, and ``burn`` over the last hour (None: no requests in it)."""
+    short, threshold, severity = _ROWS[window]
     return {
         "slo_id": str(uuid.uuid4()), "slo_name": f"{SERVICE}-{slo_type}-{operation or SERVICE}", "service": SERVICE,
         "operation": operation, "slo_type": slo_type, "budget_remaining": left, "burn_rate": burn,
         "burn_alerts": [{
-            "severity": severity, "threshold": threshold, "long_window_hours": 6, "short_window_minutes": 30,
-            "long_burn_rate": threshold + 1, "short_burn_rate": threshold + 1,
+            "severity": severity, "threshold": threshold, "long_window_hours": window, "short_window_minutes": short,
+            "long_burn_rate": long_burn, "short_burn_rate": long_burn,
         }],
     }
 
 
-async def _alerted(agent, budgets: list[dict[str, object]]) -> tuple[str, str]:
+async def _alerted(agent, budgets: list[dict[str, object]]) -> tuple[str, str, str]:
+    """The alert the SLO agent raises on these budgets, run as it runs: its notice's title and body, and its
+    audit row's description, its line in the activity."""
     await agent.act_on_decided(await agent._decide_burn_rate_alerts(budgets))
     [record] = await storage.list_notifications(limit=None)
-    return record.subject, record.body
+    [line] = await _lines("burn_rate_alert")
+    return record.subject, record.body, line
 
 
-@pytest.mark.parametrize(("budgets", "title", "body"), [
+@pytest.mark.parametrize(("budget", "body", "line"), [
     (
-        [_firing("POST /pay", "availability")],
-        "POST /pay on checkout is burning its availability budget",
-        "Burning at 14×, with 62.0% of its budget left. Severity: high.",
+        _firing("POST /pay", "availability", window=1, long_burn=15.0),
+        "Burning at 15× over the last hour, with 62.0% of its budget left. Severity: critical.",
+        "POST /pay availability is burning at 15× over the last hour, with 62.0% of its budget left. Severity: critical.",
     ),
     (
-        [_firing("GET /cart", "latency", left=0.315, burn=7.24, severity="medium", threshold=3.0)],
+        _firing("POST /pay", "availability", window=6, long_burn=7.25, burn=2.0),
+        "Burning at 7.3× over the last 6 hours, with 62.0% of its budget left. Severity: high.",
+        "POST /pay availability is burning at 7.3× over the last 6 hours, with 62.0% of its budget left. Severity: high.",
+    ),
+    (
+        _firing("POST /pay", "availability", window=24, long_burn=3.4, burn=1.0),
+        "Burning at 3.4× over the last 24 hours, with 62.0% of its budget left. Severity: medium.",
+        "POST /pay availability is burning at 3.4× over the last 24 hours, with 62.0% of its budget left. Severity: medium.",
+    ),
+    (
+        _firing("POST /pay", "availability", window=72, long_burn=1.2, burn=0.0),  # the last hour burned none
+        "Burning at 1.2× over the last 72 hours, with 62.0% of its budget left. Severity: medium.",
+        "POST /pay availability is burning at 1.2× over the last 72 hours, with 62.0% of its budget left. Severity: medium.",
+    ),
+    (
+        _firing("POST /pay", "availability", window=72, long_burn=1.2, burn=None),  # the last hour had no requests
+        "Burning at 1.2× over the last 72 hours, with 62.0% of its budget left. Severity: medium.",
+        "POST /pay availability is burning at 1.2× over the last 72 hours, with 62.0% of its budget left. Severity: medium.",
+    ),
+], ids=["1 h", "6 h", "24 h", "72 h, none burned in the last hour", "72 h, no requests in the last hour"])
+async def test_an_alert_gives_the_burn_over_the_window_that_fired(budget, body, line, heuristic_slo_agent):
+    assert await _alerted(heuristic_slo_agent, [budget]) == (ALERT, body, line)
+
+
+@pytest.mark.parametrize(("budget", "title", "body", "line"), [
+    (
+        _firing("GET /cart", "latency", window=24, long_burn=3.24, left=0.315),
         "GET /cart on checkout is burning its latency budget",
-        "Burning at 7.2×, with 31.5% of its budget left. Severity: medium.",
+        "Burning at 3.2× over the last 24 hours, with 31.5% of its budget left. Severity: medium.",
+        "GET /cart latency is burning at 3.2× over the last 24 hours, with 31.5% of its budget left. Severity: medium.",
     ),
     (
-        [_firing(None, "availability")],
+        _firing(None, "availability"),
         "checkout is burning its availability budget",
-        "Burning at 14×, with 62.0% of its budget left. Severity: high.",
+        "Burning at 15× over the last hour, with 62.0% of its budget left. Severity: critical.",
+        "checkout availability is burning at 15× over the last hour, with 62.0% of its budget left. Severity: critical.",
     ),
     (
-        [_firing(SERVICE, "availability")],  # an operation named as its service is the whole service
-        "checkout is burning its availability budget",
-        "Burning at 14×, with 62.0% of its budget left. Severity: high.",
+        _firing(SERVICE, "latency"),  # an operation named as its service is the whole service
+        "checkout is burning its latency budget",
+        "Burning at 15× over the last hour, with 62.0% of its budget left. Severity: critical.",
+        "checkout latency is burning at 15× over the last hour, with 62.0% of its budget left. Severity: critical.",
     ),
-    (
-        [_firing("POST /pay", "availability", burn=None)],  # a longer window fired on an hour with no requests
-        "POST /pay on checkout is burning its availability budget",
-        "62.0% of its budget left, with no requests in the last hour. Severity: high.",
-    ),
-], ids=["availability on an operation", "latency on an operation", "the whole service", "operation named as the service", "no requests"])
-async def test_one_slo_burning(budgets, title, body, heuristic_slo_agent):
-    assert await _alerted(heuristic_slo_agent, budgets) == (title, body)
+], ids=["latency on an operation", "availability on the whole service", "operation named as the service"])
+async def test_one_slo_burning_is_named_as_the_screens_name_it(budget, title, body, line, heuristic_slo_agent):
+    assert await _alerted(heuristic_slo_agent, [budget]) == (title, body, line)
 
 
-@pytest.mark.parametrize(("burn", "shown"), [(1.0, "1×"), (1.5, "1.5×"), (0.0, "0×")])
-async def test_an_alerts_burn_reads_as_the_screens_show_it(burn, shown, heuristic_slo_agent):
-    """A longer window can fire on an hour that burned slower, or burned none of the budget."""
-    budgets = [_firing("POST /pay", "availability", burn=burn, severity="medium", threshold=3.0)]
+async def test_two_burning_name_the_worst_in_the_title_and_the_other_after(heuristic_slo_agent):
+    budgets = [_firing("GET /cart", "latency", window=6, long_burn=6.5), _firing("POST /pay", "availability")]
 
     assert await _alerted(heuristic_slo_agent, budgets) == (
-        "POST /pay on checkout is burning its availability budget",
-        f"Burning at {shown}, with 62.0% of its budget left. Severity: medium.",
+        ALERT,
+        "Burning at 15× over the last hour, with 62.0% of its budget left. Severity: critical. Also burning: GET /cart latency.",
+        "POST /pay availability is burning at 15× over the last hour, with 62.0% of its budget left. Severity: critical. "
+        "Also burning: GET /cart latency.",
     )
 
 
-async def test_two_burning_name_the_worst_and_the_other(heuristic_slo_agent):
-    budgets = [_firing("GET /cart", "latency"), _firing("POST /pay", "availability", severity="critical", threshold=14.4)]
-
-    assert await _alerted(heuristic_slo_agent, budgets) == (
-        "POST /pay on checkout is burning its availability budget",
-        "Burning at 14×, with 62.0% of its budget left. Severity: critical. Also burning: GET /cart latency.",
-    )
-
-
-async def test_three_burning_are_counted_and_the_others_named(heuristic_slo_agent):
+async def test_three_burning_are_counted_and_the_body_names_the_one_its_figures_are_for(heuristic_slo_agent):
     budgets = [
-        _firing("POST /pay", "availability", severity="critical", threshold=14.4),
-        _firing("GET /cart", "latency"),
-        _firing(None, "availability", threshold=3.0),
+        _firing("GET /cart", "latency", window=6, long_burn=6.5),
+        _firing(None, "availability", window=24, long_burn=3.4),
+        _firing("POST /pay", "availability"),
     ]
-
-    assert await _alerted(heuristic_slo_agent, budgets) == (
-        "3 SLOs on checkout are burning their budgets",
-        "Burning at 14×, with 62.0% of its budget left. Severity: critical. Also burning: GET /cart latency, checkout availability.",
+    named = (
+        "POST /pay availability is burning at 15× over the last hour, with 62.0% of its budget left. Severity: critical. "
+        "Also burning: GET /cart latency, checkout availability."
     )
+
+    assert await _alerted(heuristic_slo_agent, budgets) == ("3 SLOs on checkout are burning their budgets", named, named)
 
 
 async def test_past_the_names_listed_the_rest_are_counted(heuristic_slo_agent):
-    budgets = [_firing("POST /pay", "availability", severity="critical", threshold=14.4)]
-    budgets += [_firing(f"GET /item/{i}", "latency") for i in range(1, 12)]
+    budgets = [_firing("POST /pay", "availability")]
+    budgets += [_firing(f"GET /item/{i}", "latency", window=6, long_burn=6.5) for i in range(1, 12)]
 
-    title, body = await _alerted(heuristic_slo_agent, budgets)
+    title, body, line = await _alerted(heuristic_slo_agent, budgets)
 
     names = ", ".join(f"GET /item/{i} latency" for i in range(1, 10))
-    assert title == "12 SLOs on checkout are burning their budgets"
-    assert body == f"Burning at 14×, with 62.0% of its budget left. Severity: critical. Also burning: {names} and 2 more."
+    named = (
+        "POST /pay availability is burning at 15× over the last hour, with 62.0% of its budget left. Severity: critical. "
+        f"Also burning: {names} and 2 more."
+    )
+    assert (title, body, line) == ("12 SLOs on checkout are burning their budgets", named, named)
 
 
 async def test_an_alert_decided_before_its_type_was_carried_reads_it_from_the_slo(heuristic_slo_agent):
@@ -396,6 +476,9 @@ async def test_an_alert_decided_before_its_type_was_carried_reads_it_from_the_sl
 
     [record] = await storage.list_notifications(limit=None)
     assert record.subject == "POST /pay on checkout is burning its latency budget"
+    assert await _lines("burn_rate_alert") == [
+        "POST /pay latency is burning at 3× over the last hour, with 50.0% of its budget left. Severity: medium.",
+    ]
 
 
 async def test_slack_gets_the_inbox_words(heuristic_slo_agent, monkeypatch):
@@ -412,7 +495,7 @@ async def test_slack_gets_the_inbox_words(heuristic_slo_agent, monkeypatch):
     monkeypatch.setattr(slack_module, "delivery_client", lambda **_: httpx.AsyncClient(transport=httpx.MockTransport(slack)))
 
     await heuristic_slo_agent.act_on_decided(await heuristic_slo_agent._decide_burn_rate_alerts([
-        _firing("POST /pay", "availability", severity="critical", threshold=14.4), _firing("GET /cart", "latency"),
+        _firing("POST /pay", "availability"), _firing("GET /cart", "latency", window=6, long_burn=6.5),
     ]))
     await notification_service.stop_background_sends(grace_seconds=5)
 
@@ -420,6 +503,6 @@ async def test_slack_gets_the_inbox_words(heuristic_slo_agent, monkeypatch):
     assert (record.channel_type, record.status) == ("slack", "sent")
     assert posted == [{
         "text": "*POST /pay on checkout is burning its availability budget*\n"
-                "Burning at 14×, with 62.0% of its budget left. Severity: critical. Also burning: GET /cart latency.",
+                "Burning at 15× over the last hour, with 62.0% of its budget left. Severity: critical. Also burning: GET /cart latency.",
         "channel": "ops-team",
     }]

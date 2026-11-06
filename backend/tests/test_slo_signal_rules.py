@@ -226,7 +226,7 @@ async def test_a_burst_on_many_slos_of_a_service_is_one_alert(memory_telemetry_s
     alerts = _alerts(await heuristic_slo_agent.run_cycle())
     assert len(alerts) == 1
     assert {entry["slo_id"] for entry in alerts[0].params["slos"]} == {s.id for s in slos}
-    assert "30 SLOs" in alerts[0].description
+    assert alerts[0].description.endswith(" and 20 more.")  # the worst by name, nine more, then the other 20 counted
     assert len([n for n in sent if n.get("event_type") == "slo_alert"]) == 1
     active = heuristic_slo_agent.memory.get("active_alerts", [])
     assert {a["slo_id"] for a in active} == {s.id for s in slos}
@@ -243,7 +243,7 @@ async def test_one_slo_alerting_keeps_the_single_alert_shape(memory_telemetry_st
     alerts = _alerts(await heuristic_slo_agent.run_cycle())
     assert len(alerts) == 1
     assert alerts[0].params["slo_id"] == slo.id
-    assert slo.name in alerts[0].description
+    assert alerts[0].description.startswith(f"{OPERATION} availability is burning at ")  # named as the screens name it
 
 
 async def test_active_alerts_lose_an_alert_when_its_row_stops_firing(memory_telemetry_store, heuristic_slo_agent):

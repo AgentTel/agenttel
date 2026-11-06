@@ -129,6 +129,12 @@ def format_budget_left(fraction: float) -> str:
     return f"{Decimal(min(fraction, 1.0) * 100).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP)}%"
 
 
+def format_window(hours: float) -> str:
+    """A burn window's length for "over the last …": "hour" for one hour, else "6 hours", "72 hours", as the
+    SLO page's burn rows name them by their long window ("72 h / 6 h alert")."""
+    return "hour" if hours == 1 else f"{hours:g} hours"
+
+
 def burn_words(rate: float | None, digits: int | None = None, *, served_none: bool = False) -> str:
     """A burn rate for a sentence: a quiet hour is said in words, never "0.0x" or "Nonex".
     ``served_none``: an SLO's hour that served nothing while spans its rule leaves out went on
