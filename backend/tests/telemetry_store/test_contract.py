@@ -7,8 +7,9 @@ ids, so tests never see each other's data.
     store fixture ──▶ memory | postgres | clickhouse (testcontainers; CI: service containers)
     tenant ids ─────▶ test_<random> per test, A and B for isolation checks
     times ──────────▶ relative to now, minute-aligned (minute resolution)
-    late_store_clock ▶ every store's clock a few ms after the test's, as a store's is when it reads
-                       it after the caller read the time its range was built from
+    late_store_clock ▶ the test's now, off the hour, and every store's clock a few ms after it, as a
+                       store's is when it reads it after the caller read the time its range was
+                       built from (store_clock moves the stores' clocks anywhere)
 """
 
 from __future__ import annotations
@@ -390,19 +391,57 @@ async def test_a_window_reports_where_the_data_starts_after_retention(store):
 LATE = timedelta(milliseconds=5)
 
 
+class StoreClock:
+    """What every store's clock, and the shared plan's, reads (``store_clock``): the time, moved."""
+
+    def __init__(self) -> None:
+        self.offset = timedelta(0)
+
+    def run_from(self, at: datetime) -> None:
+        """The stores' clocks read ``at`` from here on, and run on from it."""
+        self.offset = at - datetime.now(timezone.utc)
+
+
 @pytest.fixture
-def late_store_clock(monkeypatch):
-    """Every store's clock, and the shared plan's, LATE after the test's. A store reading its own clock
-    after the caller built [now − 7 d, now) found the start just over 7 days back: whole hours."""
+def store_clock(monkeypatch) -> StoreClock:
+    clock = StoreClock()
     real = datetime
 
-    class Late(real):
+    class Moved(real):
         @classmethod
         def now(cls, tz=None):
-            return real.now(tz) + LATE
+            return real.now(tz) + clock.offset
 
     for module in (base_module, memory_module, postgres_module, series_module, clickhouse_module):
-        monkeypatch.setattr(module, "datetime", Late)
+        monkeypatch.setattr(module, "datetime", Moved)
+    return clock
+
+
+OFF_THE_HOUR = timedelta(minutes=5)
+
+
+def _off_the_hour() -> datetime:
+    """Now, or a few minutes on, at least OFF_THE_HOUR from a whole hour: a 7-day window from it starts that
+    far from one, so a read in whole hours counts the minutes before it, and one starting at the next whole
+    hour leaves out those after it, whatever minute the test runs in. (At minute :00 or :01, a wall-clock now
+    hid both.) Never before now: ClickHouse's TTLs run on its own clock, and drop a day's part of a table
+    once all of it is past them, so a now in the past would see data at its 7-day edge go."""
+    now = datetime.now(timezone.utc)
+    hour = floor_to(now, HOUR)
+    if now - hour < OFF_THE_HOUR:
+        return hour + OFF_THE_HOUR + timedelta(seconds=15)
+    if now - hour > HOUR - OFF_THE_HOUR:
+        return hour + HOUR + OFF_THE_HOUR + timedelta(seconds=15)
+    return now
+
+
+@pytest.fixture
+def late_store_clock(store_clock) -> datetime:
+    """The test's now, off the hour, with every store's clock running from LATE after it. A store reading its
+    own clock after the caller built [now − 7 d, now) found the start just over 7 days back: whole hours."""
+    now = _off_the_hour()
+    store_clock.run_from(now + LATE)
+    return now
 
 
 def _at_the_edge(service: str, now: datetime, operation: str = "op") -> list[SpanRecord]:
@@ -418,7 +457,7 @@ def _at_the_edge(service: str, now: datetime, operation: str = "op") -> list[Spa
 async def test_a_7_day_window_reads_minutes_from_7_days_before_the_callers_now(store, late_store_clock):
     """Planned against the store's clock, a moment later, [now − 7 d, now) read whole hours from up to
     59 minutes before it. Against the caller's now it reads minutes, from 7 days back."""
-    tenant, now = _tenant(), datetime.now(timezone.utc)
+    tenant, now = _tenant(), late_store_clock
     edge, key = now - timedelta(days=7), OperationKey("svc", "op")
     await store.write_spans(tenant, _at_the_edge("svc", now))
 
@@ -433,7 +472,7 @@ async def test_a_7_day_window_on_a_store_keeping_7_days_leaves_none_of_its_minut
     """Postgres keeps raw spans 7 days by default. Its horizon, a moment past the window's start, took
     the window to the next whole hour, leaving up to 59 minutes of it out. As of the caller's now the
     horizon is the window's start, and the window starts at the first whole minute after it."""
-    tenant, now = _tenant(), datetime.now(timezone.utc)
+    tenant, now = _tenant(), late_store_clock
     edge, key = now - timedelta(days=7), OperationKey("svc", "op")
     await store.write_spans(tenant, _at_the_edge("svc", now))
     await store.apply_retention(RetentionSettings(raw_days=7, log_days=30, minute_rollup_days=7, hourly_rollup_days=7))
@@ -451,7 +490,7 @@ async def test_a_7_day_window_on_a_store_keeping_7_days_leaves_none_of_its_minut
 
 
 async def test_a_30_day_window_still_counts_whole_hours_from_the_hour_it_starts_in(store, late_store_clock):
-    tenant, now = _tenant(), datetime.now(timezone.utc)
+    tenant, now = _tenant(), late_store_clock
     start, key = now - timedelta(days=30), OperationKey("svc", "op")
     hour = floor_to(start, HOUR)
     await store.write_spans(tenant, [
@@ -469,7 +508,7 @@ async def test_a_30_day_window_still_counts_whole_hours_from_the_hour_it_starts_
 async def test_series_last_buckets_and_metric_points_from_7_days_back_read_minutes(store, late_store_clock):
     """sli_series, sli_last_bucket and metric_series plan as sli_window does, against the caller's now:
     what ``plan_series(..., now=now)`` says, whatever the store's clock."""
-    tenant, now = _tenant(), datetime.now(timezone.utc)
+    tenant, now = _tenant(), late_store_clock
     edge, key, step = now - timedelta(days=7), OperationKey("svc", "op"), timedelta(minutes=10)
     spans = _at_the_edge("svc", now)
     await store.write_spans(tenant, spans)
@@ -494,7 +533,7 @@ async def test_a_7_day_budget_counts_what_its_window_holds(measured_on, late_sto
     """EB-UC-01 at the window's edge: 2,000 failures 2 minutes older than a 7-day window spent its whole
     budget (0%, breached) when the store read the window in hours. They don't count; 30 two minutes
     inside it do. The SLO page's last budget point is the same figure."""
-    now, service = datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"
+    now, service = late_store_clock, f"svc-{uuid.uuid4().hex[:8]}"
     edge = now - timedelta(days=7)
     await measured_on.write_spans(get_tenant_id(), [
         _span(service, "op", edge - timedelta(minutes=2), error=True, weight=2_000.0),
@@ -518,7 +557,7 @@ async def test_a_7_day_budget_counts_what_its_window_holds(measured_on, late_sto
 async def test_a_7_day_report_counts_the_range_and_its_window_from_the_same_now(measured_on, late_store_clock):
     """The Report's default range ends at the now it was parsed with; its counts (R1) and the window
     budget at `to` (R4) are read as of that now, so neither counts what came before `from`."""
-    now, service = datetime.now(timezone.utc), f"svc-{uuid.uuid4().hex[:8]}"
+    now, service = late_store_clock, f"svc-{uuid.uuid4().hex[:8]}"
     edge = now - timedelta(days=7)
     await storage.save_service(Service(name=service, first_seen=now - timedelta(days=60), last_seen=now))
     await measured_on.write_spans(get_tenant_id(), [
