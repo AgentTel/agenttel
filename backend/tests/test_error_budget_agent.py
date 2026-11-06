@@ -474,7 +474,9 @@ async def test_decide_lift_freeze_when_green():
     actions = await agent.decide(analysis)
     lift_actions = [a for a in actions if a.action_type == "lift_deployment_freeze"]
     assert len(lift_actions) == 1
-    assert "order-service" in lift_actions[0].description
+    assert lift_actions[0].params["service"] == "order-service"
+    # Decided as the question it would ask; lifted, its row reads its notice
+    assert lift_actions[0].description == "Lift the deployment freeze on order-service?"
     assert float(lift_actions[0].params["budget_remaining"]) == 0.60
 
 
@@ -676,10 +678,14 @@ async def test_act_creates_audit_entry():
     matching = [
         e for e in entries
         if e.action_type == "enforce_deployment_freeze"
-        and "order-service" in e.description
+        and e.input_data.get("service") == "order-service"
     ]
     assert len(matching) >= 1
     assert matching[0].status == "executed"
+    # The freeze's row reads its notice: the budget, the hour's burn and the line it lifts over
+    assert matching[0].description == (
+        "Its budget is down to 5.0% left, burning at 4× over the last hour. No deploys until it's back above 15%."
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -846,7 +852,7 @@ async def test_handler_execute_freeze():
         tenant_id=get_tenant_id(),
     )
 
-    result = await execute_freeze("error-budget-agent", action)
+    result = await execute_freeze("error-budget-agent", action, lift="15%")
 
     assert result.status == "executed"
     assert "cart-service" in result.result

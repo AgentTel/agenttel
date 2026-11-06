@@ -40,6 +40,7 @@ from agenttel_server.agents.slo.formatting import (
     tidy_numbers,
 )
 from agenttel_server.agents.slo.handlers import (
+    burn_alert_line,
     execute_burn_rate_alert,
     execute_incident_budget_impact,
     execute_proposal_rechecks,
@@ -127,7 +128,7 @@ from agenttel_server.platform.slo.reads import (
     baseline_windows,
     sli_window,
 )
-from agenttel_server.platform.slo.windows import allowed_bad, burn_or_none, format_burn
+from agenttel_server.platform.slo.windows import allowed_bad, burn_or_none
 from agenttel_server.platform.telemetry.baselines import BASELINE_WINDOW_DAYS
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
@@ -1546,21 +1547,13 @@ class SloAgent(BaseAgent):
                 continue
             dedup_key = self.cadence_key(f"alert_fired_{slo_id}_{alert['severity']}")
 
-            description = (
-                f"SLO {budget.get('slo_name', slo_id)} burning budget at "
-                f"{format_burn(alert['long_burn_rate'])} over {alert['long_window_hours']:g}h "
-                f"and {format_burn(alert['short_burn_rate'])} over {alert['short_window_minutes']:g}m "
-                f"(threshold {alert['threshold']}x). "
-                f"Budget remaining: "
-                f"{float(budget.get('budget_remaining', 0)) * 100:.1f}%."
-            )
             by_service.setdefault(str(budget.get("service", "")), []).append({
                 "threshold": alert["threshold"],
-                "description": description,
                 "slo_id": slo_id,
                 "slo_name": budget.get("slo_name", slo_id),
                 "service": budget.get("service", ""),
                 "operation": budget.get("operation", ""),
+                "slo_type": budget.get("slo_type"),  # its notice names it by operation and type
                 "burn_rate": burn_rate,
                 "budget_remaining": budget.get("budget_remaining", 0),
                 "severity": alert["severity"],
@@ -1578,20 +1571,13 @@ class SloAgent(BaseAgent):
         actions: list[AgentAction] = []
         for service, entries in by_service.items():
             entries.sort(key=lambda entry: float(entry["threshold"]), reverse=True)  # type: ignore[arg-type]
-            worst = entries[0]
-            severity = str(worst["severity"]).upper()
-            description = f"ALERT [{severity}]: {worst['description']}"
-            if len(entries) > 1:
-                description = (
-                    f"ALERT [{severity}]: {len(entries)} SLOs on {service} burning budget. "
-                    f"The worst: {worst['description']}"
-                )
-            slos = [{k: v for k, v in entry.items() if k not in ("threshold", "description")} for entry in entries]
+            slos = [{k: v for k, v in entry.items() if k != "threshold"} for entry in entries]
             action = AgentAction(
                 id=str(ULID()),
                 agent_id=self.id,
                 action_type="burn_rate_alert",
-                description=description,
+                # Its line in the activity: the worst SLO by name, as the screens name it, then the others
+                description=burn_alert_line(slos, str(slos[0]["severity"])),
                 params={**slos[0], "slos": slos},
                 tenant_id=get_tenant_id(),
             )
