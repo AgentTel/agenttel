@@ -20,7 +20,9 @@ so an ``sli_window`` never starts before the store's first migration ran: a 30-d
 budget a day after the switch reports one day, not thirty.
 
 Resolution: minute rollups (and raw metric points) answer only as far back as they
-are kept; past min(7 days, that retention) reads use the hourly rollups.
+are kept; past min(7 days, that retention) reads use the hourly rollups. Both are
+measured back from the caller's now (series.py), never this process's clock read a
+moment later.
 """
 
 from __future__ import annotations
@@ -29,7 +31,7 @@ import asyncio
 import json
 import logging
 from collections.abc import Callable, Sequence
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -100,6 +102,7 @@ from agenttel_server.platform.telemetry_store.series import (
     plan_inside,
     plan_series,
     plan_window,
+    present,
     resolution_for,
     split_keys,
     to_utc,
@@ -424,16 +427,17 @@ class ClickHouseTelemetryStore(TelemetryStore):
         """When this store began holding telemetry: its first migration (None until connected)."""
         return self._started_at
 
-    def _horizon(self, days: int) -> datetime:
-        return datetime.now(timezone.utc) - timedelta(days=days)
+    @staticmethod
+    def _horizon(days: int, now: datetime) -> datetime:
+        return now - timedelta(days=days)
 
     def _sli_minute_horizon(self) -> timedelta:
         return min(MINUTE_HORIZON, timedelta(days=self._retention.minute_rollup_days))
 
-    def _sli_horizon(self, resolution: timedelta) -> datetime:
-        """The oldest time the rollup a resolution reads still keeps."""
+    def _sli_horizon(self, resolution: timedelta, now: datetime) -> datetime:
+        """The oldest time the rollup a resolution reads still keeps, as of the read's ``now``."""
         return self._horizon(
-            self._retention.minute_rollup_days if resolution == MINUTE else self._retention.hourly_rollup_days,
+            self._retention.minute_rollup_days if resolution == MINUTE else self._retention.hourly_rollup_days, now,
         )
 
     # -- writes ------------------------------------------------------------------------
@@ -493,19 +497,21 @@ class ClickHouseTelemetryStore(TelemetryStore):
         with_latency: bool = False,
         with_p99: bool = True,
         all_spans: bool = False,
+        now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
         check_keys(keys)
-        plan = plan_series(start, end, step, minute_horizon=self._sli_minute_horizon())
+        now = present(now)
+        plan = plan_series(start, end, step, now=now, minute_horizon=self._sli_minute_horizon())
         if not keys:
             return {}
         return await self._series(
-            tenant_id, keys, plan, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99, all_spans=all_spans,
+            tenant_id, keys, plan, now, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
+            all_spans=all_spans,
         )
 
-    async def _entry_rule(self, tenant_id: str, keys: Sequence[OperationKey]) -> EntryRule:
+    async def _entry_rule(self, tenant_id: str, keys: Sequence[OperationKey], now: datetime) -> EntryRule:
         """The keys that count only their entry spans (series.py)."""
-        now = datetime.now(timezone.utc)
-        cutoff = entry_cutoff(now, self._sli_horizon(HOUR))
+        cutoff = entry_cutoff(now, self._sli_horizon(HOUR, now))
         rows = await self._query(queries.SLI_ENTRY_OPS, {
             "tenant_id": tenant_id,
             **_key_params(keys),
@@ -514,11 +520,11 @@ class ClickHouseTelemetryStore(TelemetryStore):
         return EntryRule.decided(keys, ((service, operation) for service, operation in rows), now, cutoff)
 
     async def _series(
-        self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, *,
+        self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, now: datetime, *,
         with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
     ) -> dict[OperationKey, SliSeries]:
         # Buckets past retention read as empty, even while TTL hasn't dropped their parts yet.
-        held = min(max(plan.start, ceil_to(self._sli_horizon(plan.resolution), plan.resolution)), plan.end)
+        held = min(max(plan.start, ceil_to(self._sli_horizon(plan.resolution, now), plan.resolution)), plan.end)
         counts_only = not (with_p50 or with_latency or with_p99)
         rows = await self._query((queries.SLI_SERIES_COUNTS if counts_only else queries.SLI_SERIES)[plan.resolution], {
             "tenant_id": tenant_id,
@@ -533,7 +539,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         }
         return assemble_series(
             plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
-            rule=ALL_SPANS if all_spans else await self._entry_rule(tenant_id, keys),
+            rule=ALL_SPANS if all_spans else await self._entry_rule(tenant_id, keys, now),
         )
 
     async def sli_window(
@@ -547,9 +553,11 @@ class ClickHouseTelemetryStore(TelemetryStore):
         with_latency: bool = False,
         with_p99: bool = True,
         all_spans: bool = False,
+        now: datetime | None = None,
     ) -> dict[OperationKey, SliBucket]:
         check_keys(keys)
-        plan = self._window_plan(start, end)
+        now = present(now)
+        plan = self._window_plan(start, end, now)
         if not keys:
             return {}
         counts_only = not (with_p50 or with_latency or with_p99)
@@ -565,62 +573,65 @@ class ClickHouseTelemetryStore(TelemetryStore):
         }
         return assemble_window(
             plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
-            rule=ALL_SPANS if all_spans else await self._entry_rule(tenant_id, keys),
+            rule=ALL_SPANS if all_spans else await self._entry_rule(tenant_id, keys, now),
         )
 
-    def _window_plan(self, start: datetime, end: datetime) -> WindowPlan:
-        now = datetime.now(timezone.utc)
+    def _window_plan(self, start: datetime, end: datetime, now: datetime) -> WindowPlan:
         minute_horizon = self._sli_minute_horizon()
         return plan_window(
             start, end, now=now, minute_horizon=minute_horizon, store_start=self._started_at,
-            horizon=self._sli_horizon(resolution_for(start, now, minute_horizon)),
+            horizon=self._sli_horizon(resolution_for(start, now, minute_horizon), now),
         )
 
-    async def sli_retention_horizon(self) -> datetime | None:
-        return self._sli_horizon(HOUR)
+    async def sli_retention_horizon(self, *, now: datetime | None = None) -> datetime | None:
+        return self._sli_horizon(HOUR, present(now))
 
-    async def sli_window_start(self, start: datetime, end: datetime) -> datetime:
-        return self._window_plan(start, end).start
+    async def sli_window_start(self, start: datetime, end: datetime, *, now: datetime | None = None) -> datetime:
+        return self._window_plan(start, end, present(now)).start
 
     async def sli_inside(
         self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
-        *, with_latency: bool = False,
+        *, with_latency: bool = False, now: datetime | None = None,
     ) -> dict[OperationKey, list[SliBucket]]:
         check_keys(keys)
         if not keys:
             return {}
+        now = present(now)
         # Minute rollups are kept far longer than the 7 days default reads use them for.
-        plans = plan_inside(start, end, minutes_from=self._sli_horizon(MINUTE))
+        plans = plan_inside(start, end, minutes_from=self._sli_horizon(MINUTE, now))
         return join_inside(keys, [
-            await self._series(tenant_id, keys, plan, with_latency=with_latency) for plan in plans
+            await self._series(tenant_id, keys, plan, now, with_latency=with_latency) for plan in plans
         ])
 
     async def sli_last_bucket(
         self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, step: timedelta,
+        *, now: datetime | None = None,
     ) -> dict[OperationKey, datetime | None]:
         check_keys(keys)
-        plan = plan_series(start, end, step, minute_horizon=self._sli_minute_horizon())
+        now = present(now)
+        plan = plan_series(start, end, step, now=now, minute_horizon=self._sli_minute_horizon())
         if not keys:
             return {}
-        held = min(max(plan.start, ceil_to(self._sli_horizon(plan.resolution), plan.resolution)), plan.end)
+        held = min(max(plan.start, ceil_to(self._sli_horizon(plan.resolution, now), plan.resolution)), plan.end)
         rows = await self._query(queries.SLI_LAST[plan.resolution], {
             "tenant_id": tenant_id, **_key_params(keys), "start": _ts(held), "end": _ts(plan.end),
         })
         lasts, others = _times(rows, lambda when: floor_to(when, plan.step))
-        return last_by_key(keys, lasts, others, (await self._entry_rule(tenant_id, keys)).keys)
+        return last_by_key(keys, lasts, others, (await self._entry_rule(tenant_id, keys, now)).keys)
 
     async def sli_first_request(
         self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
+        *, now: datetime | None = None,
     ) -> dict[OperationKey, datetime | None]:
         """The hourly rollup says when a long-lived key began; a key that began in the last
         3 days, where coverage turns on minutes, is read again from the minute rollup."""
         check_keys(keys)
         if not keys:
             return {}
-        start, end = to_utc(start), to_utc(end)
+        start, end, now = to_utc(start), to_utc(end), present(now)
         params = {"tenant_id": tenant_id, **_key_params(keys), "end": _ts(end)}
         rows = await self._query(queries.SLI_FIRST[HOUR], {
-            **params, "start": _ts(max(floor_to(start, HOUR), ceil_to(self._sli_horizon(HOUR), HOUR))),
+            **params, "start": _ts(max(floor_to(start, HOUR), ceil_to(self._sli_horizon(HOUR, now), HOUR))),
         })
         firsts, others = _times(rows)
         recent = [
@@ -628,7 +639,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
             for part in (firsts, others)
         ]
         soonest = min((first for part in recent for first in part.values()), default=None)
-        minutes_held = ceil_to(self._sli_horizon(MINUTE), MINUTE)
+        minutes_held = ceil_to(self._sli_horizon(MINUTE, now), MINUTE)
         if soonest is not None and soonest >= minutes_held:
             rows = await self._query(queries.SLI_FIRST[MINUTE], {**params, "start": _ts(max(start, soonest))})
             for part, part_recent, exact in zip((firsts, others), recent, _times(rows)):
@@ -638,12 +649,12 @@ class ClickHouseTelemetryStore(TelemetryStore):
                         part[pair] = exact[pair]
                     else:
                         del part[pair]
-        return first_by_key(keys, firsts, others, (await self._entry_rule(tenant_id, keys)).keys)
+        return first_by_key(keys, firsts, others, (await self._entry_rule(tenant_id, keys, now)).keys)
 
-    async def history_start(self, tenant_id: str) -> datetime | None:
+    async def history_start(self, tenant_id: str, *, now: datetime | None = None) -> datetime | None:
         rows = await self._query(queries.HISTORY_START, {
             "tenant_id": tenant_id,
-            "horizon": _ts(self._sli_horizon(HOUR)),
+            "horizon": _ts(self._sli_horizon(HOUR, present(now))),
         })
         oldest = rows[0][0] if rows else None
         if oldest is None:
@@ -657,14 +668,15 @@ class ClickHouseTelemetryStore(TelemetryStore):
     async def get_trace(self, tenant_id: str, trace_id: str) -> list[SpanRecord]:
         rows = await self._query(queries.GET_TRACE, {
             "tenant_id": tenant_id, "trace_id": trace_id,
-            "horizon": _ts(self._horizon(self._retention.raw_days)),
+            "horizon": _ts(self._horizon(self._retention.raw_days, present(None))),
         })
         return [_span_from_row(row) for row in rows]
 
     async def find_traces(self, tenant_id: str, query: TraceQuery) -> list[TraceSummary]:
         check_limit(query.limit, MAX_TRACES)
-        start, end = lookup_window(query.start, query.end)
-        start = max(start, self._horizon(self._retention.raw_days))
+        now = present(None)
+        start, end = lookup_window(query.start, query.end, now=now)
+        start = max(start, self._horizon(self._retention.raw_days, now))
         if start >= end:
             return []
         window = {"tenant_id": tenant_id, "start": _ts(start), "end": _ts(end)}
@@ -688,8 +700,9 @@ class ClickHouseTelemetryStore(TelemetryStore):
 
     async def find_spans(self, tenant_id: str, query: SpanQuery) -> list[SpanRecord]:
         check_limit(query.limit, MAX_SPANS)
-        start, end = lookup_window(query.start, query.end)
-        start = max(start, self._horizon(self._retention.raw_days))
+        now = present(None)
+        start, end = lookup_window(query.start, query.end, now=now)
+        start = max(start, self._horizon(self._retention.raw_days, now))
         if start >= end:
             return []
         rows = await self._query(queries.FIND_SPANS[query.order.value], {
@@ -706,8 +719,9 @@ class ClickHouseTelemetryStore(TelemetryStore):
 
     async def search_logs(self, tenant_id: str, query: LogQuery) -> list[LogRecord]:
         check_limit(query.limit, MAX_LOGS)
-        start, end = lookup_window(query.start, query.end)
-        start = max(start, self._horizon(self._retention.log_days))
+        now = present(None)
+        start, end = lookup_window(query.start, query.end, now=now)
+        start = max(start, self._horizon(self._retention.log_days, now))
         if start >= end:
             return []
         rows = await self._query(queries.SEARCH_LOGS, {
@@ -728,13 +742,16 @@ class ClickHouseTelemetryStore(TelemetryStore):
         start: datetime,
         end: datetime,
         step: timedelta,
+        *,
+        now: datetime | None = None,
     ) -> list[MetricBucket]:
         # Minute buckets read raw points, kept for raw_days; hourly ones the hourly rollup.
+        now = present(now)
         plan = plan_series(
-            start, end, step, minute_horizon=min(MINUTE_HORIZON, timedelta(days=self._retention.raw_days)),
+            start, end, step, now=now, minute_horizon=min(MINUTE_HORIZON, timedelta(days=self._retention.raw_days)),
         )
         days = self._retention.raw_days if plan.resolution == MINUTE else self._retention.hourly_rollup_days
-        held = min(max(plan.start, ceil_to(self._horizon(days), plan.resolution)), plan.end)
+        held = min(max(plan.start, ceil_to(self._horizon(days, now), plan.resolution)), plan.end)
         rows = await self._query(queries.METRIC_SERIES[plan.resolution], {
             "tenant_id": tenant_id, "service": service_name, "metric": metric_name,
             "operation": operation_name, "start": _ts(held), "end": _ts(plan.end),

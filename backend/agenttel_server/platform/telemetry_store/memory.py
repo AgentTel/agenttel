@@ -99,6 +99,10 @@ class MemoryTelemetryStore(TelemetryStore):
         if not self.available:
             raise TelemetryStoreUnavailableError("in-memory store marked unavailable")
 
+    def _present(self, now: datetime | None) -> datetime:
+        """The caller's now, else this store's clock (``series.present``)."""
+        return to_utc(now) if now is not None else to_utc(self._now())
+
     def _seen(self, tenant_id: str, signal: str, dedup_token: str | None) -> bool:
         if dedup_token is None:
             return False
@@ -151,17 +155,19 @@ class MemoryTelemetryStore(TelemetryStore):
         with_latency: bool = False,
         with_p99: bool = True,
         all_spans: bool = False,
+        now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
         self._check()
         check_keys(keys)
-        plan = plan_series(start, end, step, now=self._now())
+        now = self._present(now)
+        plan = plan_series(start, end, step, now=now)
         return self._series(
-            tenant_id, keys, plan, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99, all_spans=all_spans,
+            tenant_id, keys, plan, now, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
+            all_spans=all_spans,
         )
 
-    def _entry_rule(self, tenant_id: str, keys: Sequence[OperationKey]) -> EntryRule:
+    def _entry_rule(self, tenant_id: str, keys: Sequence[OperationKey], now: datetime) -> EntryRule:
         """The keys that count only their entry spans: those with a deciding span (series.py)."""
-        now = self._now()
         cutoff = entry_cutoff(now, self._horizon)
         return EntryRule.decided(keys, (
             (span.service_name, span.operation_name) for span in self._spans.get(tenant_id, [])
@@ -169,7 +175,7 @@ class MemoryTelemetryStore(TelemetryStore):
         ), now, cutoff)
 
     def _series(
-        self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, *,
+        self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, now: datetime, *,
         with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
     ) -> dict[OperationKey, SliSeries]:
         services = {k.service_name for k in keys}
@@ -190,7 +196,7 @@ class MemoryTelemetryStore(TelemetryStore):
             )
         return assemble_series(
             plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
-            rule=ALL_SPANS if all_spans else self._entry_rule(tenant_id, keys),
+            rule=ALL_SPANS if all_spans else self._entry_rule(tenant_id, keys, now),
         )
 
     async def sli_window(
@@ -204,10 +210,12 @@ class MemoryTelemetryStore(TelemetryStore):
         with_latency: bool = False,
         with_p99: bool = True,
         all_spans: bool = False,
+        now: datetime | None = None,
     ) -> dict[OperationKey, SliBucket]:
         self._check()
         check_keys(keys)
-        plan = plan_window(start, end, now=self._now(), horizon=self._horizon, store_start=self._started_at)
+        now = self._present(now)
+        plan = plan_window(start, end, now=now, horizon=self._horizon, store_start=self._started_at)
         services = {k.service_name for k in keys}
         cells: dict[tuple[str, str], SliCell] = {}
         for span in self._spans.get(tenant_id, []):
@@ -220,32 +228,38 @@ class MemoryTelemetryStore(TelemetryStore):
             )
         return assemble_window(
             plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
-            rule=ALL_SPANS if all_spans else self._entry_rule(tenant_id, keys),
+            rule=ALL_SPANS if all_spans else self._entry_rule(tenant_id, keys, now),
         )
 
-    async def sli_retention_horizon(self) -> datetime | None:
+    async def sli_retention_horizon(self, *, now: datetime | None = None) -> datetime | None:
+        # Where its last retention pass cut, whatever the time: it holds everything after that.
         self._check()
         return self._horizon
 
-    async def sli_window_start(self, start: datetime, end: datetime) -> datetime:
+    async def sli_window_start(self, start: datetime, end: datetime, *, now: datetime | None = None) -> datetime:
         self._check()
-        return plan_window(start, end, now=self._now(), horizon=self._horizon, store_start=self._started_at).start
+        return plan_window(
+            start, end, now=self._present(now), horizon=self._horizon, store_start=self._started_at,
+        ).start
 
     async def sli_inside(
         self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
-        *, with_latency: bool = False,
+        *, with_latency: bool = False, now: datetime | None = None,
     ) -> dict[OperationKey, list[SliBucket]]:
         self._check()
         check_keys(keys)
+        now = self._present(now)
         return join_inside(keys, [
-            self._series(tenant_id, keys, plan, with_latency=with_latency) for plan in plan_inside(start, end)
+            self._series(tenant_id, keys, plan, now, with_latency=with_latency) for plan in plan_inside(start, end)
         ])
 
     async def sli_first_request(
         self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
+        *, now: datetime | None = None,
     ) -> dict[OperationKey, datetime | None]:
         self._check()
         check_keys(keys)
+        now = self._present(now)
         start, end = to_utc(start), to_utc(end)
         if self._horizon is not None:
             start = max(start, self._horizon)
@@ -257,14 +271,16 @@ class MemoryTelemetryStore(TelemetryStore):
                 pair = (span.service_name, span.operation_name)
                 part = firsts if is_entry_span(span.span_kind, span.parent_span_id) else others
                 part[pair] = min(part.get(pair, when), floor_to(when, MINUTE))
-        return first_by_key(keys, firsts, others, self._entry_rule(tenant_id, keys).keys)
+        return first_by_key(keys, firsts, others, self._entry_rule(tenant_id, keys, now).keys)
 
     async def sli_last_bucket(
         self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, step: timedelta,
+        *, now: datetime | None = None,
     ) -> dict[OperationKey, datetime | None]:
         self._check()
         check_keys(keys)
-        plan = plan_series(start, end, step, now=self._now())
+        now = self._present(now)
+        plan = plan_series(start, end, step, now=now)
         held = ceil_to(self._horizon, plan.resolution) if self._horizon is not None else None
         lasts: dict[tuple[str, str], datetime] = {}
         others: dict[tuple[str, str], datetime] = {}
@@ -275,9 +291,9 @@ class MemoryTelemetryStore(TelemetryStore):
             pair = (span.service_name, span.operation_name)
             part = lasts if is_entry_span(span.span_kind, span.parent_span_id) else others
             part[pair] = max(part.get(pair, bucket), bucket)
-        return last_by_key(keys, lasts, others, self._entry_rule(tenant_id, keys).keys)
+        return last_by_key(keys, lasts, others, self._entry_rule(tenant_id, keys, now).keys)
 
-    async def history_start(self, tenant_id: str) -> datetime | None:
+    async def history_start(self, tenant_id: str, *, now: datetime | None = None) -> datetime | None:
         self._check()
         ends = (to_utc(s.end_time) for s in self._spans.get(tenant_id, []))
         return min((end for end in ends if self._horizon is None or end >= self._horizon), default=None)
@@ -373,9 +389,11 @@ class MemoryTelemetryStore(TelemetryStore):
         start: datetime,
         end: datetime,
         step: timedelta,
+        *,
+        now: datetime | None = None,
     ) -> list[MetricBucket]:
         self._check()
-        plan = plan_series(start, end, step, now=self._now())
+        plan = plan_series(start, end, step, now=self._present(now))
         values: dict[datetime, list[float]] = {}
         for point in self._points.get(tenant_id, []):
             if (

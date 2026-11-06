@@ -1,9 +1,9 @@
 """The SLI series time rule every store shares.
 
-    requested (start, end, step)
+    requested (start, end, step), and the caller's now
             │
             ▼
-    resolution = 1 minute if start is within the last 7 days (or the store's minute
+    resolution = 1 minute if start is within 7 days of now (or the store's minute
                  retention, if shorter), else 1 hour
     step       = requested step rounded up to a multiple of the resolution
     start      = floored to a multiple of the step since the Unix epoch (UTC)
@@ -15,6 +15,14 @@ A span belongs to the series when its time, floored to the resolution, is in
 [start, end); it lands in the bucket whose range holds that floored time.
 Flooring to the resolution first is what lets a store answer from minute or
 hourly rollups and still agree exactly with a store that reads raw spans.
+
+One read sees one clock: a store plans the resolution, its retention horizon and the
+entry lookback against the ``now`` the caller built its range from (``present``), never
+against its own clock read a moment later. "The last 7 days" starts exactly 7 days
+before now: against a clock a few microseconds on, that start was past the minute
+horizon, and the window was read in whole hours, from up to 59 minutes before it (or,
+where retention keeps exactly 7 days, from the next whole hour, leaving up to 59
+minutes of it out).
 
 What an SLI counts, the same on every read of a key:
 
@@ -58,6 +66,11 @@ def to_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+
+def present(now: datetime | None) -> datetime:
+    """The time a read plans against: the caller's ``now``, else the clock, read once for the read."""
+    return to_utc(now) if now is not None else datetime.now(timezone.utc)
 
 
 def parse_time(value: str) -> datetime:
@@ -182,6 +195,7 @@ def plan_series(
 ) -> SeriesPlan:
     """Apply the resolution rule. Raises ValueError for an empty or oversized series.
 
+    ``now``: the caller's, which its range was built from (``present``).
     ``minute_horizon``: how far back minute data reaches (a store keeping minute rollups
     for less than 7 days passes its retention, so older ranges read the hourly ones).
     """
@@ -190,7 +204,7 @@ def plan_series(
         raise TelemetryRequestError("end must be after start")
     if step <= timedelta(0):
         raise TelemetryRequestError("step must be positive")
-    now = to_utc(now) if now else datetime.now(timezone.utc)
+    now = present(now)
     resolution = resolution_for(start, now, minute_horizon)
     step = resolution * math.ceil(step / resolution)
     aligned = floor_to(start, step)
@@ -354,14 +368,17 @@ def plan_window(
 ) -> WindowPlan:
     """Apply the resolution rule to a window, starting no earlier than the store can answer.
 
-    ``horizon``: the oldest time retention still keeps (data older is gone or going).
+    ``now``: the caller's, which its range was built from (``present``): a window of
+    [now − 7 days, now) reads minutes.
+    ``horizon``: the oldest time retention still keeps (data older is gone or going), as
+    of the same now. A whole minute (or hour) after it is held; one it cuts through isn't.
     ``store_start``: when the store began holding telemetry; nothing exists before it, so
     the bucket it falls in is complete.
     """
     start, end = to_utc(start), to_utc(end)
     if end <= start:
         raise TelemetryRequestError("end must be after start")
-    now = to_utc(now) if now else datetime.now(timezone.utc)
+    now = present(now)
     resolution = resolution_for(start, now, minute_horizon)
     covered = floor_to(start, resolution)
     if horizon is not None:

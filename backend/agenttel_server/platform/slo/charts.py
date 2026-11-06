@@ -98,9 +98,10 @@ async def chart_series(tenant_id: str, slo: SloDefinition, time_range: TimeRange
     Raises ``TelemetryStoreUnavailableError`` when the store can't answer.
     """
     start, end = time_range.start, time_range.end
+    # The clock the range was parsed against: "7d" is then 7 days back from the now its read plans against.
+    now = time_range.now or datetime.now(timezone.utc)
     step = chart_step(end - start)
-    found = (await slo_series(tenant_id, [slo], start, end, step)).get(slo.id)
-    now = datetime.now(timezone.utc)
+    found = (await slo_series(tenant_id, [slo], start, end, step, now=now)).get(slo.id)
     counted_from, counted_to = counted_range(found, start, end, now)
     return SloSeries(
         slo_id=slo.id,
@@ -127,14 +128,14 @@ async def budget_history(tenant_id: str, slo: SloDefinition, now: datetime) -> S
     window = timedelta(days=slo.window_days)
     step = chart_step(window)
     read_from = now - window - window
-    series = (await slo_series(tenant_id, [slo], read_from, now, step, with_p99=False)).get(slo.id)
+    series = (await slo_series(tenant_id, [slo], read_from, now, step, now=now, with_p99=False)).get(slo.id)
     corrections = await storage.list_correction_windows(slo.id, ending_after=read_from)
     if series:
         step = series.step
 
     held_from = await covered_from(read_from, now)
     running = RunningCounts(slo, series.buckets if series else [])
-    excluded = await correction_parts(tenant_id, slo, corrections, read_from, now)
+    excluded = await correction_parts(tenant_id, slo, corrections, read_from, now, now=now)
     points, cut_short = _rolling_points(slo, running, excluded, now, window, step, held_from)
 
     # As of now: the very reads and rule GET /budget's figure comes from, including its

@@ -599,7 +599,8 @@ async def test_a_series_batch_over_the_limit_is_split(memory_telemetry_store, mo
         return await real(tenant, keys, *args, **kwargs)
 
     monkeypatch.setattr(store, "sli_series", two_keys_at_most)
-    series = await slo_series(get_tenant_id(), slos, _ago(hours=2), _now(), HOUR)
+    now = _now()
+    series = await slo_series(get_tenant_id(), slos, now - timedelta(hours=2), now, HOUR, now=now)
     assert set(series) == {s.id for s in slos}
     assert all(sum(b.total for b in s.buckets) == 10 for s in series.values())
 

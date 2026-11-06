@@ -220,7 +220,7 @@ async def _operations_counted(keys: list[OperationKey]) -> list[dict[str, object
         return []
     now = datetime.now(timezone.utc)
     try:
-        counted = await sli_window(get_tenant_id(), keys, now - CURRENT, now)
+        counted = await sli_window(get_tenant_id(), keys, now - CURRENT, now, now=now)
     except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
         logger.warning("Telemetry store can't answer: no burn attribution this run")
         return []
