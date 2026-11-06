@@ -19,9 +19,15 @@ logger = logging.getLogger(__name__)
 # The agent's notices, in the bell: the title says what happened and where, the line under it how low
 # the budget is and what that means for deploys. {left} is the budget left as the screens show it,
 # {burn} the last hour's burn, {lift} the line the freeze lifts over by itself, as the agent's page
-# shows it.
+# shows it. Each body is also its action's line in the activity on Home and on the service page.
 FREEZE_TITLE = "Deployment freeze recorded on {service}"
-FREEZE_BODY = "Its budget is down to {left} left, burning at {burn}. No deploys until it's back above {lift}."
+FREEZE_BODY = (
+    "Its budget is down to {left} left, burning at {burn} over the last hour. No deploys until it's back above {lift}."
+)
+# The last hour had requests, and none of them spent any budget.
+FREEZE_BODY_NONE_SPENT = (
+    "Its budget is down to {left} left, with none of it spent in the last hour. No deploys until it's back above {lift}."
+)
 FREEZE_BODY_NO_REQUESTS = (
     "Its budget is down to {left} left, with no requests in the last hour. No deploys until it's back above {lift}."
 )
@@ -32,11 +38,11 @@ LIFT_BUDGET = "Its budget is back to {left} left."
 LIFT_GO_AHEAD = "Deploys can go ahead."
 WARNING_TITLE = "Budget warning on {service}"
 WARNING_BUDGET = "Its budget is down to {left} left"
-# The agent page's deploy advice for the zones it warns in (deployAdvice.ts), by the zone read from the
-# service's own thresholds: with care from the green line down to the yellow, fixes only from the yellow
-# down to the orange. Under the orange line the agent asks for a freeze instead, and a frozen service's
-# page says to hold deploys.
-DEPLOY_ADVICE = {"yellow": "deploy with care", "orange": "deploy fixes only"}
+# The agent page's deploy advice (deployAdvice.ts), by the zone read from the service's own thresholds: with
+# care from the green line down to the yellow, fixes only from the yellow down to the orange, and hold under
+# the orange line. A frozen service reads as red there, whatever its budget. Green gets none: "safe to deploy"
+# beside a deploy to roll back reads wrong.
+DEPLOY_ADVICE = {"yellow": "deploy with care", "orange": "deploy fixes only", "red": "hold deploys"}
 
 
 def _recommended(params: dict[str, object], zone: str) -> str:
@@ -60,6 +66,8 @@ def freeze_notice(params: dict[str, object], description: str, lift: str) -> tup
     burn = burn_or_none(params.get("burn_rate"))
     if burn is None:
         return title, FREEZE_BODY_NO_REQUESTS.format(left=left, lift=lift)
+    if burn == 0:
+        return title, FREEZE_BODY_NONE_SPENT.format(left=left, lift=lift)
     return title, FREEZE_BODY.format(left=left, burn=format_burn(burn), lift=lift)
 
 
@@ -73,11 +81,11 @@ def lift_notice(params: dict[str, object]) -> tuple[str, str]:
 
 
 def warning_notice(params: dict[str, object], frozen: bool) -> tuple[str, str]:
-    """A budget warning's title and body: the deploy advice of its zone, as the agent's page gives it, then
-    any recommendation. A frozen service's page says to hold deploys, so it gets no advice here."""
+    """A budget warning's title and body: the deploy advice of its zone, as the agent's page gives it, a
+    frozen service's being to hold deploys, then any recommendation."""
     zone = str(params.get("zone", "yellow"))
     budget = WARNING_BUDGET.format(left=format_budget_left(float(params.get("budget_remaining", 0))))  # type: ignore[arg-type]
-    advice = None if frozen else DEPLOY_ADVICE.get(zone)
+    advice = DEPLOY_ADVICE.get("red" if frozen else zone)
     body = f"{budget}: {advice}." if advice else f"{budget}."
     recommended = _recommended(params, zone)
     return WARNING_TITLE.format(service=params.get("service", "")), f"{body} {recommended}" if recommended else body
@@ -92,15 +100,20 @@ async def execute_freeze(
     """Enforce a deployment freeze on a service (a row in ``deploy_freezes``). One already on, as when a
     person froze it before the request was approved, stays as it is: the run did nothing, and its row
     and result say so ("checkout was already frozen"). ``lift``: the line it lifts over by itself, for
-    its notice ("15%")."""
+    its notice ("15%"). A freeze recorded has its notice's body as its row's description, its line in the
+    activity, as a lift the agent asked about has its own words once it lifts."""
     svc = str(action.params.get("service", ""))
     # The loop's own request rests on a budget. One asked for through the tool is whoever asked's.
     on_budget = "budget_remaining" in action.params
     started_by = agent_id if on_budget else str(action.params.get("requested_by") or "freeze tool")
+    # A freeze asked for through a tool read no budget, so its notice names none.
+    title, body = freeze_notice(action.params, action.description, lift)
     # What the budget it rests on counted: a request from before that rule recorded nothing.
     recorded = action.params.get("sli_sets")
     freeze, started = await storage.start_deploy_freeze(
-        svc, reason=action.description, started_by=started_by,
+        # The agent's request asks a question; its freeze's reason is the budget it rests on. A person's
+        # through a tool keeps their words.
+        svc, reason=body if on_budget else action.description, started_by=started_by,
         sli_sets={str(k): str(v) for k, v in recorded.items()} if on_budget and isinstance(recorded, dict) else None,
     )
 
@@ -120,6 +133,7 @@ async def execute_freeze(
 
     action.status = "executed"
     action.result = f"Deployment freeze enforced on {svc}"
+    action.description = body
 
     await audit_logger.log_action(
         agent_id=agent_id,
@@ -143,8 +157,6 @@ async def execute_freeze(
     except Exception as e:
         logger.warning("Failed to publish deployment_freeze_enforced event: %s", e)
 
-    # A freeze asked for through a tool read no budget, so it names none.
-    title, body = freeze_notice(action.params, action.description, lift)
     try:
         await notification_service.send(
             channel_type="in_app",
@@ -247,6 +259,18 @@ async def execute_budget_warning(
         f"severity {severity}"
     )
 
+    try:
+        # Frozen, the agent's page says to hold deploys, whatever the zone.
+        notice: tuple[str, str] | None = warning_notice(
+            action.params, frozen=await storage.get_active_deploy_freeze(svc) is not None,
+        )
+    except Exception as e:
+        logger.warning("Failed to read whether %s is frozen for its budget warning: %s", svc, e)
+        notice = None
+    # Its row says what its notice says, unless it's about a deploy, whose row names the deploy.
+    if notice is not None and "deploy_correlation" not in action.params:
+        action.description = notice[1]
+
     await audit_logger.log_action(
         agent_id=agent_id,
         action_type=action.action_type,
@@ -271,9 +295,10 @@ async def execute_budget_warning(
     except Exception as e:
         logger.warning("Failed to publish budget_warning event: %s", e)
 
+    if notice is None:
+        return action
     try:
-        # Frozen, the agent's page says to hold deploys, whatever the zone.
-        title, body = warning_notice(action.params, frozen=await storage.get_active_deploy_freeze(svc) is not None)
+        title, body = notice
         await notification_service.send(
             channel_type="in_app",
             recipient="ops-team",

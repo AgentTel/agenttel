@@ -365,7 +365,7 @@ async def test_the_agent_the_route_the_deploy_check_and_the_freeze_say_the_same(
 
     actions = [*await agent.run_cycle(), *await agent.run_cycle()]  # a zone goes red first, then it asks
     [freeze] = [a for a in actions if a.action_type == "enforce_deployment_freeze"]
-    assert words in freeze.description
+    assert freeze.params["forecast"]["summary"] == words  # its request asks a question: the forecast rides with it
 
 
 async def test_a_supposed_rate_walks_the_same_window(client, memory_telemetry_store):

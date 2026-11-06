@@ -1,17 +1,21 @@
-"""The built-in agents' notices say what happened and where, then how bad and what to do, in plain words.
+"""The built-in agents' notices say what happened and where, then how bad and what to do, in plain words,
+and each action's line in the activity on Home and on the service page says the same.
 
-    Error Budget agent ─┬─ records a freeze ─▶ Deployment freeze recorded on checkout
-    │                   │                      Its budget is down to 4.2% left, burning at 3.1×. No deploys until it's back above 15%.
-    │                   ├─ lifts one ────────▶ Deployment freeze lifted on checkout
-    │                   │                      Its budget is back to 18.4% left. Deploys can go ahead.
-    │                   └─ warns ────────────▶ Budget warning on checkout
-    │                                          Its budget is down to 40.0% left: deploy with care.
-    SLO agent ── burn-rate alert ────────────▶ POST /pay on checkout is burning its availability budget
-                                               Burning at 20× over the last hour, with 0% of its budget left. Severity: critical.
-                 its line in the activity ───▶ POST /pay availability is burning at 20× over the last hour, …
+    Error Budget agent ─┬─ asks to record a freeze ▶ Record a deployment freeze on checkout?  (Decisions, the bell)
+    │                   ├─ records one ──────────▶ Deployment freeze recorded on checkout
+    │                   │                          Its budget is down to 4.2% left, burning at 3.1× over the last hour.
+    │                   │                          No deploys until it's back above 15%.
+    │                   ├─ lifts one ────────────▶ Deployment freeze lifted on checkout
+    │                   │                          Its budget is back to 18.4% left. Deploys can go ahead.
+    │                   └─ warns ────────────────▶ Budget warning on checkout
+    │                                              Its budget is down to 40.0% left: deploy with care.
+    SLO agent ── burn-rate alert ────────────────▶ POST /pay on checkout is burning its availability budget
+                                                   Burning at 20× over the last hour, with 0% of its budget left.
+                                                   Severity: critical.
+                 its line in the activity ───────▶ POST /pay availability is burning at 20× over the last hour, …
 
 Each notice here comes from the agent that writes it, run as it runs, and is read back from what was
-sent: the inbox's record, and the Slack message for an alert that pages. An alert's line in the activity is
+sent: the inbox's record, and the Slack message for an alert that pages. Each line in the activity is
 read back from the audit row the same run wrote, as GET /api/audit serves it to Home and the service page.
 """
 
@@ -25,6 +29,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from agenttel_server.agents.capabilities import capability_registry
 from agenttel_server.agents.error_budget import agent as budget_agent_module
 from agenttel_server.agents.error_budget.agent import ErrorBudgetAgent
 from agenttel_server.agents.registry import agent_registry
@@ -34,6 +39,7 @@ from agenttel_server.llm.base import LLMResponse
 from agenttel_server.models.agent import AgentAction, AgentConfig, AgentStatus
 from agenttel_server.models.approval import ApprovalDecision
 from agenttel_server.models.audit import AuditQuery
+from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
 from agenttel_server.platform.approval import approval_workflow
@@ -44,6 +50,7 @@ from agenttel_server.platform.slo.windows import format_budget_left, format_burn
 from tests.sli_traffic import OPERATION, SERVICE, save_slo, seed_operation, write_traffic
 
 FREEZE = "Deployment freeze recorded on checkout"
+FREEZE_ASKED = "Record a deployment freeze on checkout?"
 LIFT = "Deployment freeze lifted on checkout"
 WARNING = "Budget warning on checkout"
 ALERT = "POST /pay on checkout is burning its availability budget"
@@ -133,14 +140,26 @@ def test_a_window_reads_as_over_the_last(hours, said):
 # --- the Error Budget agent records a freeze ---------------------------------------------------------
 
 
-async def test_a_freeze_the_agent_records_says_its_budget_its_burn_and_when_it_lifts(budget_agent, memory_telemetry_store):
+async def test_a_freeze_the_agent_records_says_its_budget_its_burn_over_the_hour_and_when_it_lifts(budget_agent, memory_telemetry_store):
     await _budget_at(0.042, 3.1)
 
     await _cycles(budget_agent)
 
-    assert await _notices(FREEZE) == [
-        (FREEZE, "Its budget is down to 4.2% left, burning at 3.1×. No deploys until it's back above 15%."),
-    ]
+    body = "Its budget is down to 4.2% left, burning at 3.1× over the last hour. No deploys until it's back above 15%."
+    assert await _notices(FREEZE) == [(FREEZE, body)]
+    assert await _lines("enforce_deployment_freeze") == [body]  # recorded under auto-approve
+    assert (await storage.get_active_deploy_freeze(SERVICE)).reason == body
+
+
+async def test_a_freeze_on_an_hour_that_spent_none_of_its_budget_says_so(budget_agent, memory_telemetry_store):
+    """The last hour had requests, and none failed: not "burning at 0×"."""
+    await _budget_at(0.042, 0.0)
+
+    await _cycles(budget_agent)
+
+    body = "Its budget is down to 4.2% left, with none of it spent in the last hour. No deploys until it's back above 15%."
+    assert await _notices(FREEZE) == [(FREEZE, body)]
+    assert await _lines("enforce_deployment_freeze") == [body]
 
 
 async def test_a_freeze_on_an_hour_without_requests_says_so(budget_agent, memory_telemetry_store):
@@ -148,9 +167,9 @@ async def test_a_freeze_on_an_hour_without_requests_says_so(budget_agent, memory
 
     await _cycles(budget_agent)
 
-    assert await _notices(FREEZE) == [
-        (FREEZE, "Its budget is down to 4.2% left, with no requests in the last hour. No deploys until it's back above 15%."),
-    ]
+    body = "Its budget is down to 4.2% left, with no requests in the last hour. No deploys until it's back above 15%."
+    assert await _notices(FREEZE) == [(FREEZE, body)]
+    assert await _lines("enforce_deployment_freeze") == [body]
 
 
 async def test_a_spent_budget_reads_0_percent(budget_agent, memory_telemetry_store):
@@ -158,17 +177,19 @@ async def test_a_spent_budget_reads_0_percent(budget_agent, memory_telemetry_sto
 
     await _cycles(budget_agent)
 
-    assert await _notices(FREEZE) == [(FREEZE, "Its budget is down to 0% left, burning at 12×. No deploys until it's back above 15%.")]
+    assert await _notices(FREEZE) == [
+        (FREEZE, "Its budget is down to 0% left, burning at 12× over the last hour. No deploys until it's back above 15%."),
+    ]
 
 
-@pytest.mark.parametrize(("burn", "shown"), [(5.0, "5×"), (1.5, "1.5×"), (0.0, "0×")])
+@pytest.mark.parametrize(("burn", "shown"), [(5.0, "5×"), (1.5, "1.5×"), (0.003, "<0.01×")])
 async def test_a_freezes_burn_reads_as_the_screens_show_it(burn, shown, budget_agent, memory_telemetry_store):
     await _budget_at(0.042, burn)
 
     await _cycles(budget_agent)
 
     assert await _notices(FREEZE) == [
-        (FREEZE, f"Its budget is down to 4.2% left, burning at {shown}. No deploys until it's back above 15%."),
+        (FREEZE, f"Its budget is down to 4.2% left, burning at {shown} over the last hour. No deploys until it's back above 15%."),
     ]
 
 
@@ -195,21 +216,11 @@ async def test_a_service_with_a_higher_red_line_of_its_own_lifts_over_that(orang
     await _cycles(budget_agent)
 
     assert await _notices(FREEZE) == [
-        (FREEZE, f"Its budget is down to 18.0% left, burning at 3.1×. No deploys until it's back above {line}."),
+        (FREEZE, f"Its budget is down to 18.0% left, burning at 3.1× over the last hour. No deploys until it's back above {line}."),
     ]
 
 
-# --- ... and lifts one -------------------------------------------------------------------------------
-
-
-async def test_a_freeze_the_agent_lifts_says_the_budget_it_recovered_to(budget_agent, memory_telemetry_store):
-    await _budget_at(0.184, 0.5)
-    await storage.start_deploy_freeze(SERVICE, reason="Enforce deployment freeze", started_by=budget_agent.id)
-
-    await _cycles(budget_agent, 1)
-
-    assert await storage.get_active_deploy_freeze(SERVICE) is None
-    assert await _notices(LIFT) == [(LIFT, "Its budget is back to 18.4% left. Deploys can go ahead.")]
+# --- ... asks before it records one, the default policy ----------------------------------------------
 
 
 @pytest.fixture
@@ -223,6 +234,106 @@ def registered(budget_agent):
         agent_registry.register(before)
 
 
+async def _asks_first(agent: ErrorBudgetAgent) -> None:
+    """The agent's policy is the default: it asks before it records a freeze."""
+    agent.config = AgentConfig(policy="require-approval")
+    await storage.save_agent_settings(get_tenant_id(), agent.id, agent.config, "test")
+
+
+async def test_a_freeze_request_asks_a_question_on_its_card_and_in_the_bell(client, registered, memory_telemetry_store):
+    await _asks_first(registered)
+    await _budget_at(0.042, 3.1)
+
+    await _cycles(registered)
+
+    [card] = (await client.get("/api/approvals")).json()["data"]
+    assert (card["action_type"], card["description"]) == ("enforce_deployment_freeze", FREEZE_ASKED)
+    assert [(n.subject, n.body) for n in await storage.list_notifications(limit=None) if n.recipient == "approvers"] == [
+        (FREEZE_ASKED, "The Error Budget agent is asking for your approval. Risk: high."),
+    ]
+    # The row saying it asked reads the question, as a lift the agent asks about does
+    assert await _home_and_service_page(client, "enforce_deployment_freeze") == (
+        [("Asked to record a freeze", FREEZE_ASKED)], [("Asked to record a freeze", FREEZE_ASKED)],
+    )
+    assert await storage.get_active_deploy_freeze(SERVICE) is None
+
+
+async def test_a_freeze_a_person_approved_reads_its_notice_on_home_and_the_service_page(client, registered, memory_telemetry_store):
+    await _asks_first(registered)
+    await _budget_at(0.042, 3.1)
+    await _cycles(registered)
+    [request] = await approval_workflow.list_pending()
+
+    resolved = await approval_workflow.resolve(request.id, ApprovalDecision(approved=True, decided_by="sam"))
+
+    assert resolved.execution_status == "executed", resolved.execution_result
+    body = "Its budget is down to 4.2% left, burning at 3.1× over the last hour. No deploys until it's back above 15%."
+    assert await _notices(FREEZE) == [(FREEZE, body)]
+    home, page = await _home_and_service_page(client, "enforce_deployment_freeze")
+    assert sorted(home) == sorted(page) == sorted([
+        ("Approved a request to record a freeze", f"Approved by sam: {FREEZE_ASKED}"),  # sam's own row
+        ("Recorded a freeze", body),
+        ("Asked to record a freeze", FREEZE_ASKED),
+    ])
+    assert (await storage.get_active_deploy_freeze(SERVICE)).reason == body
+
+
+async def test_a_freeze_auto_approved_reads_its_notice_on_home_and_the_service_page(client, registered, memory_telemetry_store):
+    await _budget_at(0.042, 3.1)
+
+    await _cycles(registered)
+
+    body = "Its budget is down to 4.2% left, burning at 3.1× over the last hour. No deploys until it's back above 15%."
+    assert await _home_and_service_page(client, "enforce_deployment_freeze") == (
+        [("Recorded a freeze", body)], [("Recorded a freeze", body)],
+    )
+
+
+@pytest.fixture
+def with_tools(registered):
+    """Its tools registered too, as at startup, so chat and /mcp can ask it for a freeze."""
+    before = capability_registry.get_tools(agent_id=registered.id)
+    capability_registry.register_tools(registered.id, registered.register_capabilities())
+    yield registered
+    capability_registry.unregister_tools(registered.id)
+    if before:
+        capability_registry.register_tools(registered.id, before)
+
+
+async def test_a_freeze_asked_for_through_a_tool_reads_the_reason_given(with_tools, memory_telemetry_store):
+    """Its notice names no budget it never read, and its line says the same: the reason whoever asked gave."""
+    await _asks_first(with_tools)
+    asked = await capability_registry.call_tool(
+        with_tools.id, "enforce_deploy_freeze", {"service": SERVICE, "reason": "Release train"},
+        ToolCallContext(tenant_id=get_tenant_id(), caller_agent_id="chat"),
+    )
+    assert asked.success, asked.error
+    [request] = await approval_workflow.list_pending()
+
+    resolved = await approval_workflow.resolve(request.id, ApprovalDecision(approved=True, decided_by="sam"))
+
+    assert resolved.execution_status == "executed", resolved.execution_result
+    assert await _notices(FREEZE) == [(FREEZE, "Reason given: Release train")]
+    assert await _lines("enforce_deployment_freeze") == ["Reason given: Release train"]
+    # The freeze keeps the asker's words as its reason
+    assert (await storage.get_active_deploy_freeze(SERVICE)).reason == "Enforce deploy freeze on checkout: Release train"
+
+
+# --- ... and lifts one -------------------------------------------------------------------------------
+
+
+async def test_a_freeze_the_agent_lifts_says_the_budget_it_recovered_to(client, budget_agent, memory_telemetry_store):
+    await _budget_at(0.184, 0.5)
+    await storage.start_deploy_freeze(SERVICE, reason="Enforce deployment freeze", started_by=budget_agent.id)
+
+    await _cycles(budget_agent, 1)
+
+    assert await storage.get_active_deploy_freeze(SERVICE) is None
+    body = "Its budget is back to 18.4% left. Deploys can go ahead."
+    assert await _notices(LIFT) == [(LIFT, body)]
+    assert await _home_and_service_page(client, "lift_deployment_freeze") == ([("Lifted a freeze", body)], [("Lifted a freeze", body)])
+
+
 async def test_an_override_a_person_approved_reads_no_budget_it_didnt_read(client, registered, memory_telemetry_store):
     await storage.start_deploy_freeze(SERVICE, reason="Enforce deployment freeze", started_by=registered.id)
     assert (await client.post(f"/api/error-budget/services/{SERVICE}/override")).status_code == 200
@@ -231,7 +342,8 @@ async def test_an_override_a_person_approved_reads_no_budget_it_didnt_read(clien
     resolved = await approval_workflow.resolve(request.id, ApprovalDecision(approved=True, decided_by="sam"))
 
     assert resolved.execution_status == "executed", resolved.execution_result
-    assert await _notices(LIFT) == [(LIFT, "Deploys can go ahead.")]
+    assert await _notices(LIFT) == [(LIFT, "Deploys can go ahead.")]  # as before: words kept, no budget named
+    assert await _lines("lift_deployment_freeze") == [f"Override freeze for {SERVICE}"]  # the run of a person's ask keeps its words
 
 
 # --- ... and warns -----------------------------------------------------------------------------------
@@ -240,13 +352,16 @@ async def test_an_override_a_person_approved_reads_no_budget_it_didnt_read(clien
 @pytest.mark.parametrize(("left", "body"), [
     (0.40, "Its budget is down to 40.0% left: deploy with care."),  # between the yellow and green lines
     (0.22, "Its budget is down to 22.0% left: deploy fixes only."),  # between the orange and yellow lines
-], ids=["with care", "fixes only"])
-async def test_a_warning_gives_the_deploy_advice_of_the_agents_page(left, body, budget_agent, memory_telemetry_store):
+], ids=["yellow", "orange"])
+async def test_a_warning_gives_the_deploy_advice_of_the_agents_page(left, body, client, budget_agent, memory_telemetry_store):
     await _budget_at(left, 0.5)
 
     await _cycles(budget_agent)
 
     assert await _notices(WARNING) == [(WARNING, body)]
+    assert await _home_and_service_page(client, "budget_warning") == (
+        [("Raised a budget warning", body)], [("Raised a budget warning", body)],
+    )
 
 
 async def test_a_warning_reads_the_services_own_lines(budget_agent, memory_telemetry_store):
@@ -256,27 +371,31 @@ async def test_a_warning_reads_the_services_own_lines(budget_agent, memory_telem
     await _cycles(budget_agent)
 
     assert await _notices(WARNING) == [(WARNING, "Its budget is down to 40.0% left: deploy fixes only.")]
+    assert await _lines("budget_warning") == ["Its budget is down to 40.0% left: deploy fixes only."]
 
 
-async def test_a_frozen_service_is_warned_with_no_advice_but_to_hold(budget_agent, memory_telemetry_store):
-    """Under the lift line and frozen: the agent's page says to hold deploys, not to deploy fixes."""
+async def test_a_frozen_service_is_warned_to_hold_deploys(budget_agent, memory_telemetry_store):
+    """Under the lift line and frozen: the agent's page reads a frozen service as red, and says to hold deploys."""
     await _budget_at(0.12, 0.5)
     await storage.start_deploy_freeze(SERVICE, reason="Enforce deployment freeze", started_by=budget_agent.id)
 
     await _cycles(budget_agent)
 
-    assert await _notices(WARNING) == [(WARNING, "Its budget is down to 12.0% left.")]
+    body = "Its budget is down to 12.0% left: hold deploys."
+    assert await _notices(WARNING) == [(WARNING, body)]
+    assert await _lines("budget_warning") == [body]
 
 
 async def test_the_agents_own_forecast_isnt_a_recommendation(budget_agent, memory_telemetry_store):
     """Its heuristics recommend the zone's policy, and a critical forecast naming the SLO by its stored name:
-    the deploy advice says what that policy does."""
+    the deploy advice says what that policy does. The forecast stays with the warning's params."""
     await _budget_at(0.22, 6.0, firing_alert={"severity": "high", "long_burn_rate": 6.0}, exhaustion_hours=30.0)
 
     await _cycles(budget_agent)
 
     [row] = (await storage.query_audit_entries(AuditQuery(action_types=("budget_warning",)), limit=5)).entries
-    assert "Bug fixes only. CRITICAL: checkout-availability-POST /pay: Runs out in 1.2 days" in row.description
+    assert row.description == "Its budget is down to 22.0% left: deploy fixes only."
+    assert "checkout-availability-POST /pay: Runs out in 1.2 days" in row.input_data["forecast"]["summary"]
     assert await _notices(WARNING) == [(WARNING, "Its budget is down to 22.0% left: deploy fixes only.")]
 
 
@@ -293,7 +412,38 @@ async def test_a_recommendation_follows_as_its_own_sentence(memory_telemetry_sto
     await _cycles(agent)
 
     assert llm.analyze.called
-    assert await _notices(WARNING) == [(WARNING, "Its budget is down to 40.0% left: deploy with care. Roll back the 14:02 deploy.")]
+    body = "Its budget is down to 40.0% left: deploy with care. Roll back the 14:02 deploy."
+    assert await _notices(WARNING) == [(WARNING, body)]
+    assert await _lines("budget_warning") == [body]
+
+
+def _deploy_burned(zone: str, left: float) -> dict[str, object]:
+    """The Error Budget agent's analysis when checkout v1.2.3 looks like the cause of a burn, its budget in ``zone``."""
+    return {
+        "service_assessments": [], "reallocation_recommendations": [], "active_freezes": [], "forecasts": {}, "trends": {},
+        "service_zones": {SERVICE: {"zone": zone, "budget_remaining": left}},
+        "deploy_correlations": [{
+            "deploy_service": SERVICE, "deploy_version": "1.2.3", "deployed_at": datetime.now(timezone.utc).isoformat(),
+            "burn_rate_before": 0.5, "burn_rate_after": 4.0, "burn_rate_change": 3.5, "is_likely_cause": True,
+            "correlation_confidence": 0.85,
+        }],
+        "incident_correlations": [], "overall_summary": "",
+    }
+
+
+@pytest.mark.parametrize(("zone", "left", "body"), [
+    # under the orange line: the agent's page says to hold deploys
+    ("red", 0.03, "Its budget is down to 3.0% left: hold deploys. Consider rolling back checkout v1.2.3."),
+    # green: no advice, since "safe to deploy" beside a deploy to roll back reads wrong
+    ("green", 0.8, "Its budget is down to 80.0% left. Consider rolling back checkout v1.2.3."),
+], ids=["below the orange line", "green"])
+async def test_a_warning_about_a_deploy_keeps_the_line_that_names_it(zone, left, body, client, budget_agent):
+    await budget_agent.act_on_decided(await budget_agent.decide(_deploy_burned(zone, left)))
+
+    assert await _notices(WARNING) == [(WARNING, body)]
+    assert await _home_and_service_page(client, "budget_warning") == (
+        [("Raised a budget warning", "Deploy checkout v1.2.3 correlated with burn rate increase of 3.50x (confidence: 85%)")],
+    ) * 2
 
 
 # --- the SLO agent's burn-rate alert -----------------------------------------------------------------

@@ -302,7 +302,7 @@ async def test_removal_can_turn_the_budget_red_and_raise_a_freeze_request(client
 
     await budget_agent.run_cycle()
     [request] = await _pending_freezes(SERVICE)
-    assert "budget at 0.0%" in request.description
+    assert (request.description, request.params["budget_remaining"]) == (f"Record a deployment freeze on {SERVICE}?", 0.0)
 
 
 async def test_nothing_is_kept_of_a_removed_correction(client, store):
