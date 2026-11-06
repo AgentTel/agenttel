@@ -30,7 +30,6 @@ from agenttel_server.agents.error_budget.handlers import (
     execute_freeze,
     execute_lift_freeze,
     execute_reallocation,
-    lift_notice,
     warning_notice,
 )
 from agenttel_server.agents.error_budget.learning import (
@@ -94,9 +93,10 @@ NEEDS_OPERATION_REASON = "This SLO covers a whole service, so it sets no budget.
 BUDGET_MAX_AGE = timedelta(minutes=5)
 
 # A lift that rests on a change in what the service's SLOs count goes to a person: its title, and why,
-# when they now count only what it serves, or every span again. {left} as the lift's own description
-# has it. The SLOs that changed are named by what they're on, unless every SLO of the service now counts
-# only what it serves. Once a sentence names an operation, it ends with the service's name, not "it".
+# when they now count only what it serves, or every span again. {left} to one decimal, as the lift's
+# notice has it. The SLOs that changed are named by what they're on, unless every SLO of the service now
+# counts only what it serves. Once a sentence names an operation, it ends with the service's name, not "it".
+# The agent's own lift is decided with the same question; lifted, its row reads its notice.
 LIFT_ASK_TITLE = "Lift the deployment freeze on {service}?"
 # The agent asks before it records a freeze (the default policy), as it does before such a lift: its card in
 # Decisions and the bell read the question. Recorded, the freeze's row reads its notice instead.
@@ -1091,7 +1091,9 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 id=str(ULID()),
                 agent_id=self.id,
                 action_type="lift_deployment_freeze",
-                description=lift_notice(params)[1],  # its line in the activity is its notice's body
+                # The question, as a freeze is decided: only recorded or not run, its row never says deploys
+                # can go ahead. Lifted, its row reads its notice (_execute_lift_freeze).
+                description=LIFT_ASK_TITLE.format(service=svc),
                 params=params,
                 tenant_id=get_tenant_id(),
             )
@@ -1484,8 +1486,8 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         return await execute_freeze(self.id, action, lift=_percent(self._lift_line(str(action.params.get("service", "")))))
 
     async def _execute_lift_freeze(self, action: AgentAction) -> AgentAction:
-        """Lift a deployment freeze on a service."""
-        return await execute_lift_freeze(self.id, action)
+        """Lift a deployment freeze on a service: lifted, its row reads its notice's body."""
+        return await execute_lift_freeze(self.id, action, reads_notice=True)
 
     async def _execute_asked_lift(self, action: AgentAction) -> AgentAction:
         """A lift this agent asked a person about (``_lift``), approved: the freeze it asked about, if

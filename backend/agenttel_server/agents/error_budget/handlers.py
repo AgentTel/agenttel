@@ -100,8 +100,10 @@ async def execute_freeze(
     """Enforce a deployment freeze on a service (a row in ``deploy_freezes``). One already on, as when a
     person froze it before the request was approved, stays as it is: the run did nothing, and its row
     and result say so ("checkout was already frozen"). ``lift``: the line it lifts over by itself, for
-    its notice ("15%"). A freeze recorded has its notice's body as its row's description, its line in the
-    activity, as a lift the agent asked about has its own words once it lifts."""
+    its notice ("15%"). The agent's own freeze, recorded, has its notice's body as its row's description,
+    its line in the activity, as a lift the agent asked about has its own words once it lifts. One asked
+    for through a tool keeps the asker's words there, as on its card, the same as when its policy lets the
+    action gate run it."""
     svc = str(action.params.get("service", ""))
     # The loop's own request rests on a budget. One asked for through the tool is whoever asked's.
     on_budget = "budget_remaining" in action.params
@@ -133,7 +135,8 @@ async def execute_freeze(
 
     action.status = "executed"
     action.result = f"Deployment freeze enforced on {svc}"
-    action.description = body
+    if on_budget:
+        action.description = body
 
     await audit_logger.log_action(
         agent_id=agent_id,
@@ -176,10 +179,15 @@ async def execute_freeze(
 async def execute_lift_freeze(
     agent_id: str,
     action: AgentAction,
+    *,
+    reads_notice: bool = False,
 ) -> AgentAction:
     """Lift a deployment freeze on a service. None on, as when a person asked to override a freeze that
     ended before it was approved, or on a service that wasn't frozen: the run did nothing, and its row and
-    result say so ("checkout wasn't frozen"), with no word that a freeze was lifted."""
+    result say so ("checkout wasn't frozen"), with no word that a freeze was lifted. ``reads_notice``: the
+    agent's own lift, decided as the question it asks ("Lift the deployment freeze on checkout?"), has its
+    notice's body as its row's description once it lifts, as its own freeze has once recorded. An
+    override, and a lift a person approved, keep their words."""
     svc = str(action.params.get("service", ""))
     lifted = await storage.lift_deploy_freeze(svc, lifted_by=agent_id)
     action.executed_at = datetime.now(timezone.utc)
@@ -199,6 +207,9 @@ async def execute_lift_freeze(
 
     action.status = "executed"
     action.result = f"Deployment freeze lifted on {svc}"
+    title, body = lift_notice(action.params)
+    if reads_notice:
+        action.description = body
 
     await audit_logger.log_action(
         agent_id=agent_id,
@@ -226,7 +237,6 @@ async def execute_lift_freeze(
     except Exception as e:
         logger.warning("Failed to publish deployment_freeze_lifted event: %s", e)
 
-    title, body = lift_notice(action.params)
     try:
         await notification_service.send(
             channel_type="in_app",
