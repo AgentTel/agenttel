@@ -27,6 +27,7 @@ from agenttel_server.llm.base import get_provider_for_scope, log_llm_fallback
 from agenttel_server.models.agent import AgentAction
 from agenttel_server.platform.context import get_tenant_id, in_dry_run
 from agenttel_server.platform.notifications import inbox_severity
+from agenttel_server.platform.telemetry.server_values import LATENCIES, server_first
 from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
@@ -297,7 +298,12 @@ class CustomAgent(BaseAgent):
                 if storage_key is None:
                     continue
 
-                value = float(entry.get(storage_key, 0))
+                # The server's figure first. A latency with no figure decides nothing: 0 ms
+                # would pass every "under" rule. Other metrics read 0 when absent, as before.
+                found = server_first(entry, storage_key)
+                if found is None and storage_key in LATENCIES:
+                    continue
+                value = found if found is not None else 0.0
                 condition: Condition = rule["condition"]  # type: ignore[assignment]
                 threshold: float = rule["threshold"]  # type: ignore[assignment]
 

@@ -12,6 +12,7 @@ from agenttel_server.data.query import query_engine
 from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import get_provider
 from agenttel_server.platform.slo.windows import burn_words
+from agenttel_server.platform.telemetry.server_values import operation_figure
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +63,11 @@ _AGENT_KEYWORDS = {"agent", "running", "started", "stopped", "action", "cycle"}
 _APPROVAL_KEYWORDS = {"approval", "pending", "approve", "reject", "review"}
 
 
+def _ms(value: object, digits: int = 0) -> str:
+    """A latency for the context: "—" without a figure, as the pages show it, never 0 ms."""
+    return "—" if not isinstance(value, (int, float)) else f"{value:.{digits}f}ms"
+
+
 async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
     """Gather relevant context based on the user's message."""
     msg_lower = message.lower()
@@ -79,7 +85,7 @@ async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
             svc_lines.append(
                 f"  {svc.name} (tier: {svc.tier}): status={health.get('status', 'unknown')}, "
                 f"ops={len(ops)}, avg_error={health.get('avg_error_rate', 0):.4f}, "
-                f"max_p99={health.get('max_p99_ms', 0):.1f}ms"
+                f"max_p99={_ms(health.get('max_p99_ms'), 1)}"
             )
         context_parts.append("SERVICES:\n" + "\n".join(svc_lines))
         sources.append("services")
@@ -125,7 +131,8 @@ async def _gather_context(message: str) -> tuple[str, list[str], str | None]:
                 op_lines = []
                 for op in ops[:10]:
                     op_lines.append(
-                        f"  {op.name}: p50={op.latency_p50_ms:.0f}ms, p99={op.latency_p99_ms:.0f}ms, "
+                        f"  {op.name}: p50={_ms(operation_figure(op, 'latency_p50_ms'))}, "
+                        f"p99={_ms(operation_figure(op, 'latency_p99_ms'))}, "
                         f"err={op.error_rate:.3f}%, rpm={op.throughput_rpm:.0f}"
                     )
                 context_parts.append(f"OPERATIONS ({svc.name}):\n" + "\n".join(op_lines))

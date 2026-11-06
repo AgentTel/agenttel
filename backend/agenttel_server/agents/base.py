@@ -90,6 +90,11 @@ class BaseAgent(ABC):
     # for that subject (end_would_have), or after ``record_only_repeat_hours`` (a param,
     # 24 by default). Maps each type to the params that name its subject.
     record_only_repeats: ClassVar[dict[str, tuple[str, ...]]] = {}
+    # The params each action type execute() carries out can't run without: what it acts on, and
+    # what it says it does. An approved request without one, as one saved before requests carried
+    # params, isn't run (platform/approval.py). A type an action gate handler runs also needs what
+    # the handler declares.
+    action_needs: ClassVar[dict[str, tuple[str, ...]]] = {}
 
     def __init__(
         self,

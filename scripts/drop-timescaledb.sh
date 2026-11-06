@@ -99,7 +99,7 @@ psql_in "$container" "DROP EXTENSION timescaledb" > /dev/null
 psql_in "$container" "ALTER SYSTEM RESET shared_preload_libraries" > /dev/null
 # timescaledb-tune wrote the preload into postgresql.conf at init; comment it out.
 docker exec "$container" sh -c \
-    'sed -i.before-118 "s/^\(shared_preload_libraries.*timescaledb.*\)$/# \1  # removed by drop-timescaledb.sh (#118)/" "$PGDATA/postgresql.conf"'
+    'sed -i.before-drop "s/^\(shared_preload_libraries.*timescaledb.*\)$/# \1  # removed by drop-timescaledb.sh/" "$PGDATA/postgresql.conf"'
 echo "Dropped the timescaledb extension and its preload setting"
 
 docker stop "$container" > /dev/null

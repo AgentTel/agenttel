@@ -28,5 +28,6 @@ async def lift_deploy_freeze(params: dict, context: ToolCallContext, service: st
     return {"success": True, "message": f"Deploy freeze lifted on {service}"}
 
 
-register_action_handler("enforce_deployment_freeze", enforce_deploy_freeze)
-register_action_handler("lift_deploy_freeze", lift_deploy_freeze)
+# Each freezes or lifts the service it's given: an approved request with none isn't run.
+register_action_handler("enforce_deployment_freeze", enforce_deploy_freeze, needs=("service",))
+register_action_handler("lift_deploy_freeze", lift_deploy_freeze, needs=("service",))
