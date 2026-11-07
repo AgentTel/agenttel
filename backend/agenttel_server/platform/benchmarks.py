@@ -242,6 +242,11 @@ MIN_LATENCY_TARGET_MS = 0.001
 # possible to meet "under normal circumstances". So the raise reads normal hours, and a person approves.
 # Past this many times the normal p99, a raise would hide the requests the SLO is there to see.
 PROPOSAL_RAISE_CAP_X_NORMAL_P99 = 2.0
+# Hourly p99s the cap's normal needs when no baseline is known, counting every hour with one. A slow
+# first 60 minutes touches at most 2 clock hours, all of one and part of the next unless it began on the
+# hour, so it can't be the median of 5; of fewer it can. The Workbook (ch. 2) bases a target on measured
+# SLIs over weeks, so a new operation waiting about 5 hours for its latency proposal costs little.
+PROPOSAL_MIN_NORMAL_HOURS = 5
 # Under this many bad requests allowed over the baseline, a share can't be told from a blip.
 PROPOSAL_MIN_ALLOWED_BAD = 5.0
 

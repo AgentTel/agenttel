@@ -223,9 +223,11 @@ async def test_a_first_day_latency_proposal_starts_from_what_the_slo_would_count
     assert "normal p99 of 50 ms" in proposal["reasoning"]
 
 
-async def test_a_first_hour_latency_proposal_starts_from_what_the_slo_would_count(heuristic_slo_agent, memory_telemetry_store):
-    """The same in its first minutes, where a new operation's first proposal is made: no whole hour of
-    readings yet, only what it served since it started."""
+async def test_a_first_hour_latency_proposal_waits_for_a_normal_p99(heuristic_slo_agent, memory_telemetry_store):
+    """Its first minutes, where a new operation's first proposal is made: no whole hour of readings yet,
+    only what it served since it started. With no baseline either there's no normal p99 to cap a latency
+    target at, so that one waits for 5 hours with requests and says why (test_slo_latency_first_hours).
+    Its availability proposal is made as before."""
     await seed_operation(history=False)
     now = datetime.now(timezone.utc)
     await memory_telemetry_store.write_spans(get_tenant_id(), [
@@ -237,10 +239,10 @@ async def test_a_first_hour_latency_proposal_starts_from_what_the_slo_would_coun
         heuristic_slo_agent, {"computed_latency_p99_ms": 900.0, "computed_span_count": 60.0}, server_baselines=False,
     )
 
-    [proposal] = [p for p in analysis["proposals"] if p["type"] == "latency"]
-    assert proposal["provisional"] is True
-    assert proposal["baseline"] == pytest.approx(50.0, rel=0.03)
-    assert proposal["target"] < 100.0
+    assert [(p["type"], p["provisional"]) for p in analysis["proposals"]] == [("availability", True)]
+    [waiting] = analysis["skipped_proposals"]
+    assert (waiting["slo_type"], waiting["target"]) == ("latency", None)
+    assert waiting["hourly_readings"] <= 1  # its 30 seconds, in this hour or across its top
 
 
 async def test_a_first_day_availability_proposal_starts_from_what_the_slo_would_count(heuristic_slo_agent, memory_telemetry_store):
