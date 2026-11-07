@@ -55,9 +55,11 @@ from agenttel_server.platform.slo.reads import (
     burn_series,
     hourly_counts,
     read_slos,
+    recent_volume,
     sli_points,
+    supposing,
 )
-from agenttel_server.platform.slo.windows import Counts, budget_remaining
+from agenttel_server.platform.slo.windows import Counts, WindowWalk, budget_remaining
 from agenttel_server.platform.telemetry_store import base as base_module
 from agenttel_server.platform.telemetry_store import histogram, telemetry_store
 from agenttel_server.platform.telemetry_store import memory as memory_module
@@ -552,6 +554,49 @@ async def test_a_7_day_budget_counts_what_its_window_holds(measured_on, late_sto
 
     assert (budget.total, budget.bad, budget.covered_from) == (100_020.0, 50.0, None)
     assert budget.budget_remaining == history.points[-1].budget_remaining == round(1 - 50 / 100.02, 4)
+
+
+@pytest.mark.parametrize("kept_days", [None, 7], ids=["kept", "kept-7-days"])
+async def test_a_7_day_forecast_walks_the_window_its_budget_counts(measured_on, late_store_clock, kept_days):
+    """The hours a firing 7-day budget is walked forward by add up to the budget, the first holding just
+    the part of an hour the window starts in. Read from the start of that hour, 5,000 failures before the
+    window left the walk's first hour, though they were never in it: 49% left ran out in 145 hours, not 4,
+    and what-if, which summed those hours, said it was spent. On a store keeping 7 days, the hours began
+    at the next whole hour: the 50 failures in the window's first part-hour never left it."""
+    now, service = late_store_clock, f"svc-{uuid.uuid4().hex[:8]}"
+    edge = now - timedelta(days=7)
+    await storage.save_service(Service(name=service, first_seen=now - timedelta(days=60), last_seen=now))
+    spans = [_span(service, "op", now - timedelta(hours=h, minutes=10), weight=1_000.0) for h in range(1, 167)]
+    for i in range(12):  # the last hour, 3% failing: a burn of 30 fires the 14.4x row
+        at = now - timedelta(minutes=5 * i, seconds=30)
+        spans += [_span(service, "op", at, weight=97.0), _span(service, "op", at, error=True, weight=3.0)]
+    spans.append(_span(service, "op", floor_to(edge, HOUR), error=True, weight=5_000.0))  # before the window
+    spans.append(_span(service, "op", edge + 2 * MINUTE, error=True, weight=50.0))  # in its first part-hour
+    await measured_on.write_spans(get_tenant_id(), spans)
+    if kept_days:
+        await measured_on.apply_retention(RetentionSettings(
+            raw_days=kept_days, log_days=30, minute_rollup_days=kept_days, hourly_rollup_days=kept_days,
+        ))
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name="n", service_name=service, operation_name="op",
+        slo_type=SloType.AVAILABILITY, target=0.999, window_days=7, created_at=now - timedelta(days=30),
+    )
+    await storage.save_slo(slo)
+
+    budget = (await measure_slos(get_tenant_id(), [slo], now))[slo.id].budget
+    hours = (await hourly_counts(get_tenant_id(), [slo], now))[slo.id]
+    what_if = (await supposing(get_tenant_id(), slo, now))(30.0)
+    window_start = await measured_on.sli_window_start(edge, now, now=now)
+
+    assert (budget.total, budget.bad) == (167_250.0, 86.0)
+    assert (sum(c.total for c in hours), sum(c.bad for c in hours)) == (budget.total, budget.bad)
+    assert (hours[0].total, hours[0].bad) == (50.0, 50.0)
+    assert hours[0].held == pytest.approx((ceil_to(edge, HOUR) - window_start) / HOUR)
+    walk = WindowWalk(Counts(budget.total, budget.bad), hours, slo.objective)
+    assert budget.firing_alert is not None
+    assert budget.exhaustion_hours == pytest.approx(walk.hours_left(30.0, 1_200.0), abs=0.1)
+    assert budget.exhaustion_hours < 5
+    assert what_if == walk.hours_left(30.0, recent_volume(hours)) > 0
 
 
 async def test_a_7_day_report_counts_the_range_and_its_window_from_the_same_now(measured_on, late_store_clock):

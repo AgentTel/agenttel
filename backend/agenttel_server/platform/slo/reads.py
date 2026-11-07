@@ -19,8 +19,9 @@ SLOs in it need them (``needs_latency``).
                                                     (both have correction windows removed)
     sli_points(tenant, slo, start, end, step, now) ──▶ an SLO's status history, per step,
                                                        and the range the store counted
-    hourly_counts(tenant, slos, now)            ──▶ each SLO's window by the hour: what a
-                                                    forecast walks forward (windows.WindowWalk)
+    hourly_counts(tenant, slos, now)            ──▶ each SLO's window by the hour, from the part of
+                                                    an hour it starts in, adding up to the budget's
+                                                    counts: what a forecast walks forward (windows.WindowWalk)
     baseline_histories(tenant, keys, now)       ──▶ 14 days of hourly readings
     baseline_normals(tenant, keys, now)         ──▶ from the same read, each key's SLI baselines,
                                                     over the server's baseline week
@@ -316,10 +317,20 @@ async def hourly_counts(
     tenant_id: str, slos: Sequence[SloDefinition], now: datetime,
 ) -> dict[str, list[Counts]]:
     """Each SLO's own window by the hour, oldest first, with the budget's counts: ``sli_counts``,
-    correction windows removed. No percentile is read, and what a latency SLO needs a histogram for
-    is read a key at a time. Every hour is there, so an hour without requests holds nothing. Hours
-    retention has deleted aren't: the window rolls at what's held, and they'd read as quiet ones that
-    leave nothing behind. A store that only began recently deleted nothing, so its empty hours stay."""
+    correction windows removed. They add up to what the budget counts, so what leaves the window as
+    a forecast walks it forward is only what was in it.
+
+        window [now − W, now) as the store counts it
+        ├─ the part of an hour it starts in ─▶ from the window's own start (a 7-day one's whole
+        │                                      minutes, a 30-day one's whole hour) to the next
+        │                                      whole hour, read as the window is: held as that share,
+        │                                      and what leaves by then
+        └─ the whole hours after it ─────────▶ to now, the last held as far as it has run
+
+    No percentile is read, and what a latency SLO needs a histogram for is read a key at a time.
+    Every hour is there, so an hour without requests holds nothing. Hours retention has deleted
+    aren't: the window rolls at what's held, and they'd read as quiet ones that leave nothing behind.
+    A store that only began recently deleted nothing, so its empty hours stay, the first one too."""
     hour = timedelta(hours=1)
     horizon = await telemetry_store.sli_retention_horizon(now=now)
     by_window: dict[int, list[SloDefinition]] = {}
@@ -328,18 +339,53 @@ async def hourly_counts(
             by_window.setdefault(slo.window_days, []).append(slo)
     result: dict[str, list[Counts]] = {}
     for window_days, group in by_window.items():
-        start = floor_to(now - timedelta(days=window_days), hour)
-        if horizon is not None:
-            start = max(start, ceil_to(horizon, hour))
-        if start >= now:
-            result.update({slo.id: [] for slo in group})
+        start = now - timedelta(days=window_days)
+        held = max(start, horizon) if horizon is not None else start
+        result.update({slo.id: [] for slo in group})
+        if held >= now:
             continue
-        excluded = await _parts_by_slo(tenant_id, group, start, now, now=now)
-        async for slo, found in _each_series(tenant_id, group, start, now, hour, now=now):
+        hours_from = min(ceil_to(held, hour), now)
+        # The window's own start: the store plans this read from the same start and now as the
+        # budget's, so it starts where that does, and holds what that counts before hours_from.
+        firsts = await _starting_parts(tenant_id, group, start, hours_from, now=now) if start < hours_from else {}
+        counted_from = min((b.start for b in firsts.values()), default=hours_from)
+        excluded = await _parts_by_slo(tenant_id, group, counted_from, now, now=now)
+        for slo in group:
+            first = firsts.get(slo_key(slo))
+            if first is not None and first.start < hours_from:
+                result[slo.id].append(_part_of_hour(slo, first, hours_from, excluded.get(slo.id, [])))
+            elif start < hours_from and held == start:
+                # Empty as the store began after it, not as retention cut it: an empty hour that stays.
+                result[slo.id].append(Counts(0.0, 0.0, held=(hours_from - start) / hour))
+        if hours_from >= now:
+            continue
+        async for slo, found in _each_series(tenant_id, group, hours_from, now, hour, now=now):
             parts = excluded.get(slo.id, [])
-            result[slo.id] = [_so_far(_corrected_counts(slo, b, hour, parts), b.start, hour, now) for b in found.buckets] if found else []
+            if found:
+                result[slo.id] += [_so_far(_corrected_counts(slo, b, hour, parts), b.start, hour, now) for b in found.buckets]
             del found  # before the next read: this key's histograms go first
     return result
+
+
+async def _starting_parts(
+    tenant_id: str, slos: Sequence[SloDefinition], start: datetime, end: datetime, *, now: datetime,
+) -> dict[OperationKey, SliBucket]:
+    """Each SLO's window from ``start`` (now − its window) to ``end``, its first whole hour: one bucket
+    per key, whose ``start`` is where the store starts the window. Histograms only where an SLO counts
+    from them."""
+    plain = [slo_key(slo) for slo in slos if not needs_latency([slo])]
+    latency = [slo_key(slo) for slo in slos if needs_latency([slo])]
+    return {
+        **await sli_window(tenant_id, plain, start, end, now=now, with_p99=False),
+        **await sli_window(tenant_id, latency, start, end, now=now, with_latency=True, with_p99=False),
+    }
+
+
+def _part_of_hour(slo: SloDefinition, bucket: SliBucket, end: datetime, parts: Sequence[RunningCounts]) -> Counts:
+    """[bucket.start, end), the part of an hour a window starts in, held as that share of an hour."""
+    span = end - bucket.start
+    counts = _corrected_counts(slo, bucket, span, parts)
+    return replace(counts, held=counts.held * (span / timedelta(hours=1)))
 
 
 def _so_far(counts: Counts, start: datetime, step: timedelta, now: datetime) -> Counts:
@@ -368,11 +414,11 @@ def recent_volume(hours: Sequence[Counts]) -> float:
 
 
 async def supposing(tenant_id: str, slo: SloDefinition, now: datetime) -> Callable[[float], float | None]:
-    """Hours left at any burn being supposed, from what's in the SLO's window and its recent volume."""
+    """Hours left at any burn being supposed: the SLO's window as its budget counts it (``read_slos``),
+    walked forward by its hours (``hourly_counts``) at its recent volume, as a firing SLO's forecast is."""
+    window = (await read_slos(tenant_id, [slo], now, ()))[slo.id].slo_window
     leaving = (await hourly_counts(tenant_id, [slo], now)).get(slo.id, [])
-    walk = WindowWalk(
-        Counts(sum(c.total for c in leaving), sum(c.bad for c in leaving)), leaving, slo.objective,
-    )
+    walk = WindowWalk(window, leaving, slo.objective)
     volume = recent_volume(leaving)
     return lambda burn: walk.hours_left(burn, volume)
 
