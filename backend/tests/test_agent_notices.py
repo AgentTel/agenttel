@@ -9,10 +9,18 @@ and each action's line in the activity on Home and on the service page says the 
     │                   │                          Its budget is back to 18.4% left. Deploys can go ahead.
     │                   └─ warns ────────────────▶ Budget warning on checkout
     │                                              Its budget is down to 40.0% left: deploy with care.
-    SLO agent ── burn-rate alert ────────────────▶ POST /pay on checkout is burning its availability budget
-                                                   Burning at 20× over the last hour, with 0% of its budget left.
-                                                   Severity: critical.
-                 its line in the activity ───────▶ POST /pay availability is burning at 20× over the last hour, …
+    SLO agent ─┬─ burn-rate alert ───────────────▶ POST /pay on checkout is burning its availability budget
+               │                                   Burning at 20× over the last hour, with 0% of its budget left.
+               │                                   Severity: critical.
+               │  its line in the activity ──────▶ POST /pay availability is burning at 20× over the last hour, …
+               ├─ a tighter target would fit ────▶ POST /pay on checkout could hold a tighter availability target
+               │                                   Suggested target: 99.7% in place of 99.5%. Its hourly error rate
+               │                                   fell to an average of 0.10% over the last 7 days, from 0.50% the
+               │                                   7 days before.
+               └─ the target may not hold ───────▶ POST /pay on checkout may not hold its availability target
+                                                   Suggested target: 98.8% in place of 99%. Its hourly error rate
+                                                   rose to an average of … Its target allows 1%.
+                  their line in the activity ────▶ Suggested 99.7% in place of 99.5% for POST /pay availability.
 
 A freeze or a lift of the agent's own that didn't happen (only recorded, refused by its policy, or run on a
 service already frozen, or no longer frozen) reads its notice's first sentence, the budget it was decided on:
@@ -28,6 +36,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock
 
@@ -39,6 +48,7 @@ from agenttel_server.agents.error_budget import agent as budget_agent_module
 from agenttel_server.agents.error_budget.agent import ErrorBudgetAgent
 from agenttel_server.agents.error_budget.handlers import execute_lift_freeze
 from agenttel_server.agents.registry import agent_registry
+from agenttel_server.agents.slo.baselines import analyze_baseline_shifts
 from agenttel_server.agents.slo.handlers import execute_burn_rate_alert
 from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import LLMResponse
@@ -48,12 +58,13 @@ from agenttel_server.models.audit import AuditQuery
 from agenttel_server.models.capabilities import ToolCallContext
 from agenttel_server.models.notification import NotificationChannel
 from agenttel_server.models.slo import RemovedSlo, SloBudget, SloDefinition, SloType
-from agenttel_server.models.telemetry_store import SliSet
+from agenttel_server.models.telemetry_store import OperationKey, SliSet
 from agenttel_server.platform.approval import approval_workflow
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.dispatchers import slack as slack_module
 from agenttel_server.platform.notifications import notification_service
 from agenttel_server.platform.policy import PolicyDecision, policy_engine
+from agenttel_server.platform.slo.reads import baseline_histories, sli_window
 from agenttel_server.platform.slo.windows import format_budget_left, format_burn
 from tests.sli_traffic import OPERATION, SERVICE, save_slo, seed_operation, write_traffic
 
@@ -1105,3 +1116,463 @@ async def test_slack_gets_the_inbox_words(heuristic_slo_agent, monkeypatch):
                 "Burning at 15× over the last hour, with 62.0% of its budget left. Severity: critical. Also burning: GET /cart latency.",
         "channel": "ops-team",
     }]
+
+
+# --- the SLO agent's target recommendation and risk warning -----------------------------------------------
+
+TIGHTER = "POST /pay on checkout could hold a tighter availability target"
+TIGHTER_LATENCY = "POST /pay on checkout could hold a tighter latency target"
+AT_RISK = "POST /pay on checkout may not hold its availability target"
+AT_RISK_LATENCY = "POST /pay on checkout may not hold its latency target"
+RECOMMENDED, WARNED = "Recommended a new SLO target", "Warned that an SLO is at risk"
+
+
+async def _two_weeks(store, *, before: dict, after: dict | Callable[[int], dict]) -> None:
+    """One weighted batch an hour for 14 days: ``before`` the first 7, ``after`` the last 7, each an error rate, a
+    latency, ``slow``, the (share, ms) of its requests that are slow, and ``requests``, 1,000 unless it says (``after``
+    can be a function of the hours ago giving one). Each is in the middle of its clock hour, so the hours the agent
+    reads as the last 7 days are the ``after`` ones whatever the minute (they're read by the hour each starts). The
+    oldest hour of each week has none, so the weeks read the same if the clock hour turns before the agent runs: the
+    hour that turn moves out of its week is an empty one."""
+    hour = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    for hours_ago in range(2, 14 * 24 - 1):
+        if hours_ago == 7 * 24 - 1:
+            continue
+        shape = after if hours_ago < 7 * 24 else before
+        if callable(shape):
+            shape = shape(hours_ago)
+        requests = shape.get("requests", 1000)
+        at = hour - timedelta(hours=hours_ago) + timedelta(minutes=30)
+        slow = shape.get("slow", [])
+        await write_traffic(
+            store, SERVICE, OPERATION, requests=requests * (1 - sum(share for share, _ in slow)),
+            errors=requests * shape.get("error_rate", 0.0), latency_ms=shape.get("latency_ms", 100.0), at=at,
+        )
+        for share, ms in slow:
+            await write_traffic(store, SERVICE, OPERATION, requests=requests * share, latency_ms=ms, at=at)
+
+
+async def _week_on_week(agent, store, slo_type: SloType, target: float, *, before: dict, after: dict) -> list[AgentAction]:
+    """An SLO on POST /pay, two weeks of traffic that shifts between them, and a cycle of the agent: what it did."""
+    await seed_operation()
+    await save_slo(slo_type, target)
+    await _two_weeks(store, before=before, after=after)
+    return await agent.run_cycle()
+
+
+def _shift(metric: str, before: float, after: float, operation: str | None = OPERATION) -> dict:
+    """The shift analyze_baseline_shifts finds in 14 days of hourly readings: ``before`` the first 7, ``after`` the last."""
+    now = datetime.now(timezone.utc)
+    history = [
+        {"timestamp": (now - timedelta(hours=h, minutes=30)).isoformat(), metric: after if h < 7 * 24 else before}
+        for h in range(1, 14 * 24)
+    ]
+    [shift] = [s for s in analyze_baseline_shifts({(SERVICE, operation): history}, now) if s["metric"] == metric]
+    return shift
+
+
+async def _whole_service(target: float) -> SloDefinition:
+    """An availability SLO on the whole of checkout."""
+    await seed_operation()
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name=f"{SERVICE}-availability", service_name=SERVICE, operation_name=None,
+        slo_type=SloType.AVAILABILITY, target=target,
+    )
+    await storage.save_slo(slo)
+    return slo
+
+
+def _made(actions: list[AgentAction], action_type: str) -> AgentAction:
+    [action] = [a for a in actions if a.action_type == action_type]
+    return action
+
+
+async def test_a_tighter_target_names_it_and_the_errors_behind_it(client, heuristic_slo_agent, memory_telemetry_store):
+    """The hourly error rate fell from 0.50% to 0.10%: 3 times the new rate leaves 99.7%. The figures are the
+    averages of the hours the agent compares, and the words say so."""
+    actions = await _week_on_week(
+        heuristic_slo_agent, memory_telemetry_store, SloType.AVAILABILITY, 0.995,
+        before={"error_rate": 0.005}, after={"error_rate": 0.001},
+    )
+
+    assert await _notices(TIGHTER) == [(TIGHTER, (
+        "Suggested target: 99.7% in place of 99.5%. "
+        "Its hourly error rate fell to an average of 0.10% over the last 7 days, from 0.50% the 7 days before."
+    ))]
+    line = "Suggested 99.7% in place of 99.5% for POST /pay availability."
+    assert await _home_and_service_page(client, "recommend_target_adjustment") == ([(RECOMMENDED, line)], [(RECOMMENDED, line)])
+    # What the action returns, and the agent's own reasoning that the trends route serves, keep their words
+    action = _made(actions, "recommend_target_adjustment")
+    assert action.result == f"Target adjustment recommendation for SLO {action.params['slo_id']}: 99.5% -> 99.7%"
+    reasoning = "error_rate improved 80.0% (from 0.50% to 0.10%). Consider tightening SLO target."
+    assert action.params["reasoning"] == reasoning
+    [adjustment] = (await client.get("/api/agents/slo-agent/trends")).json()["data"]["target_adjustments"]
+    assert adjustment["reasoning"] == reasoning
+
+
+async def test_the_figures_are_the_average_of_the_hourly_readings(heuristic_slo_agent, memory_telemetry_store):
+    """What the agent compares, and the notice names: each hour's error rate counts the same, however busy the
+    hour. The last 7 days alternate 4,750 requests with none failed and 250 with 1 failed (0.4%), so the hourly
+    error rate averages 0.20%, though 0.02% of those hours' requests failed."""
+    from agenttel_server.agents.slo.formatting import format_error_rate
+
+    await seed_operation()
+    await save_slo(SloType.AVAILABILITY, 0.99)
+    quiet, busy = {"requests": 250, "error_rate": 0.004}, {"requests": 4750}
+    await _two_weeks(
+        memory_telemetry_store, before={"error_rate": 0.005}, after=lambda hours_ago: quiet if hours_ago % 2 else busy,
+    )
+
+    await heuristic_slo_agent.run_cycle()
+
+    assert await _notices(TIGHTER) == [(TIGHTER, (
+        "Suggested target: 99.4% in place of 99%. "
+        "Its hourly error rate fell to an average of 0.20% over the last 7 days, from 0.50% the 7 days before."
+    ))]
+    # The hours the agent reads as the last 7 days: 2 to 166 hours ago (the 167th is empty), 83 busy and 82
+    # quiet. A window from now - 7 days reads whole minutes from 7 days back, so it would count hour 168's
+    # requests too, the newest of the week before, whenever the clock is before 31 minutes past.
+    now = datetime.now(timezone.utc)
+    hour = now.replace(minute=0, second=0, microsecond=0)
+    [week] = (await sli_window(
+        get_tenant_id(), [OperationKey(SERVICE, OPERATION)], hour - timedelta(hours=7 * 24 - 1), hour, now=now,
+    )).values()
+    assert week.total == pytest.approx(83 * 4750 + 82 * 250)
+    assert week.errors == pytest.approx(82)
+    assert format_error_rate(week.errors / week.total) == "0.02%"
+
+
+async def test_a_tighter_latency_target_names_the_p99_behind_it(client, heuristic_slo_agent, memory_telemetry_store):
+    """p99 300 → 180 ms under a 400 ms threshold. The suggestion is the one that leaves half the budget over the
+    14 days, whose slow first week is in them; the p99s are the histogram's, as the services page reads them."""
+    actions = await _week_on_week(
+        heuristic_slo_agent, memory_telemetry_store, SloType.LATENCY, 400.0,
+        before={"latency_ms": 300.0}, after={"latency_ms": 180.0},
+    )
+
+    assert await _notices(TIGHTER_LATENCY) == [(TIGHTER_LATENCY, (
+        "Suggested target: 99% under 302 ms in place of 99% under 400 ms. "
+        "Its hourly p99 fell to an average of 179 ms over the last 7 days, from 301 ms the 7 days before."
+    ))]
+    line = "Suggested 99% under 302 ms in place of 99% under 400 ms for POST /pay latency."
+    assert await _home_and_service_page(client, "recommend_target_adjustment") == ([(RECOMMENDED, line)], [(RECOMMENDED, line)])
+    action = _made(actions, "recommend_target_adjustment")
+    assert action.result == (
+        f"Target adjustment recommendation for SLO {action.params['slo_id']}: 99% under 400 ms -> 99% under 302 ms"
+    )
+    assert action.params["reasoning"] == "latency_p99_ms improved 40.5% (from 301 ms to 179 ms). Consider tightening SLO target."
+
+
+async def test_an_availability_warning_says_what_its_target_allows(client, heuristic_slo_agent, memory_telemetry_store):
+    """The hourly error rate rose from 0.25% to 0.40% under a 99% target, which allows 1%: the warning says both,
+    so an SLO still met reads as met."""
+    actions = await _week_on_week(
+        heuristic_slo_agent, memory_telemetry_store, SloType.AVAILABILITY, 0.99,
+        before={"error_rate": 0.0025}, after={"error_rate": 0.004},
+    )
+
+    assert await _notices(AT_RISK) == [(AT_RISK, (
+        "Suggested target: 98.8% in place of 99%. "
+        "Its hourly error rate rose to an average of 0.40% over the last 7 days, from 0.25% the 7 days before. "
+        "Its target allows 1%."
+    ))]
+    line = "Suggested 98.8% in place of 99% for POST /pay availability."
+    assert await _home_and_service_page(client, "slo_risk_warning") == ([(WARNED, line)], [(WARNED, line)])
+    action = _made(actions, "slo_risk_warning")
+    assert action.result == "SLO risk warning for POST /pay on checkout: baseline degraded 60.0%"
+    assert action.params["reasoning"] == "error_rate degraded 60.0% (from 0.25% to 0.40%). Current SLO target may become unachievable."
+
+
+async def test_a_latency_warning_names_the_threshold_that_would_hold(client, heuristic_slo_agent, memory_telemetry_store):
+    """p99 100 → 150 ms over a 120 ms threshold: the budget's spent, and 200 ms, twice the normal p99, would hold."""
+    actions = await _week_on_week(
+        heuristic_slo_agent, memory_telemetry_store, SloType.LATENCY, 120.0,
+        before={"latency_ms": 100.0}, after={"latency_ms": 150.0},
+    )
+
+    assert await _notices(AT_RISK_LATENCY) == [(AT_RISK_LATENCY, (
+        "Suggested target: 99% under 200 ms in place of 99% under 120 ms. "
+        "Its hourly p99 rose to an average of 151 ms over the last 7 days, from 100 ms the 7 days before."
+    ))]
+    line = "Suggested 99% under 200 ms in place of 99% under 120 ms for POST /pay latency."
+    assert await _home_and_service_page(client, "slo_risk_warning") == ([(WARNED, line)], [(WARNED, line)])
+    assert _made(actions, "slo_risk_warning").result == "SLO risk warning for POST /pay on checkout: baseline degraded 50.9%"
+
+
+@pytest.mark.parametrize(("target", "before", "after", "title", "body"), [
+    (4000.0, 2400.0, 1700.0, TIGHTER_LATENCY,
+     "Suggested target: 99% under 2410 ms in place of 99% under 4000 ms. "
+     "Its hourly p99 fell to an average of 1.7 s over the last 7 days, from 2.4 s the 7 days before."),
+    (1000.0, 800.0, 1300.0, AT_RISK_LATENCY,
+     "Suggested target: 99% under 1597 ms in place of 99% under 1000 ms. "
+     "Its hourly p99 rose to an average of 1.3 s over the last 7 days, from 798 ms the 7 days before."),
+], ids=["tighter", "at risk"])
+async def test_a_p99_over_a_second_reads_in_seconds_as_the_services_page_shows_it(
+    target, before, after, title, body, heuristic_slo_agent, memory_telemetry_store,
+):
+    """The targets read as the SLO page states them, in ms; the p99s as the services page shows them."""
+    await _week_on_week(
+        heuristic_slo_agent, memory_telemetry_store, SloType.LATENCY, target,
+        before={"latency_ms": before}, after={"latency_ms": after},
+    )
+
+    assert await _notices(title) == [(title, body)]
+
+
+@pytest.mark.parametrize(("target", "before", "after", "body"), [
+    (0.99, 0.0025, 0.004, "Suggested target: 98.8% in place of 99%. "
+                          "Its hourly error rate rose to an average of 0.40% over the last 7 days, from 0.25% the 7 days before. "
+                          "Its target allows 1%."),
+    (0.995, 0.0015, 0.002, "Suggested target: 99.4% in place of 99.5%. "
+                           "Its hourly error rate rose to an average of 0.20% over the last 7 days, from 0.15% the 7 days before. "
+                           "Its target allows 0.5%."),
+    (0.9995, 0.0001, 0.0004, "Suggested target: 99.88% in place of 99.95%. "
+                             "Its hourly error rate rose to an average of 0.04% over the last 7 days, from 0.01% the 7 days before. "
+                             "Its target allows 0.05%."),
+], ids=["99%", "99.5%", "99.95%"])
+async def test_what_an_availability_target_allows_reads_with_the_digits_it_has(target, before, after, body, heuristic_slo_agent):
+    await _whole_service(target)
+
+    await heuristic_slo_agent.act_on_decided(
+        await heuristic_slo_agent._decide_target_adjustments([_shift("error_rate", before, after, None)]),
+    )
+
+    assert await _notices("checkout may not hold its availability target") == [("checkout may not hold its availability target", body)]
+
+
+async def test_an_error_rate_under_a_hundredth_of_a_percent_reads_as_under_it(heuristic_slo_agent, memory_telemetry_store):
+    """About 7 errors a week at 100,000 requests an hour is 0.00004% of requests. The services page shows that as
+    "<0.01%", and so does the agent's own reasoning: the notice doesn't say there were none."""
+    actions = await _week_on_week(
+        heuristic_slo_agent, memory_telemetry_store, SloType.AVAILABILITY, 0.999,
+        before={"error_rate": 0.0002}, after={"error_rate": 0.0000004},
+    )
+
+    assert await _notices(TIGHTER) == [(TIGHTER, (
+        "Suggested target: 99.99% in place of 99.9%. "
+        "Its hourly error rate fell to an average of <0.01% over the last 7 days, from 0.02% the 7 days before."
+    ))]
+    assert _made(actions, "recommend_target_adjustment").params["reasoning"] == (
+        "error_rate improved 99.8% (from 0.02% to <0.01%). Consider tightening SLO target."
+    )
+
+
+@pytest.mark.parametrize(("target", "before", "after", "title", "body"), [
+    (0.9999, 0.0000004, 0.0002, "checkout may not hold its availability target",
+     "Suggested target: 99.94% in place of 99.99%. "
+     "Its hourly error rate rose to an average of 0.02% over the last 7 days, from <0.01% the 7 days before. "
+     "Its target allows 0.01%."),
+    (0.99999, 0.0000002, 0.0000004, "checkout may not hold its availability target",
+     "Suggested target: 99.99% in place of 99.999%. "
+     "Its hourly error rate rose to an average of <0.01% over the last 7 days, from <0.01% the 7 days before. "
+     "Its target allows 0.001%."),
+    (0.999, 0.0002, 0.0, "checkout could hold a tighter availability target",
+     "Suggested target: 99.99% in place of 99.9%. "
+     "Its hourly error rate fell to an average of 0.00% over the last 7 days, from 0.02% the 7 days before."),
+], ids=["rose from under 0.01%", "rose to under 0.01%", "fell to none"])
+async def test_an_error_rate_reads_none_only_when_there_were_none(target, before, after, title, body, heuristic_slo_agent):
+    await _whole_service(target)
+
+    await heuristic_slo_agent.act_on_decided(
+        await heuristic_slo_agent._decide_target_adjustments([_shift("error_rate", before, after, None)]),
+    )
+
+    assert await _notices(title) == [(title, body)]
+
+
+async def test_a_suggestion_decided_without_its_means_reads_them_to_6_places(heuristic_slo_agent):
+    """One decided before its params kept the means as measured, say waiting for an approval, has its figures to
+    6 places."""
+    await _whole_service(0.995)
+    [action] = await heuristic_slo_agent._decide_target_adjustments([_shift("error_rate", 0.005, 0.001, None)])
+    del action.params["previous_mean"], action.params["current_mean"]
+
+    await heuristic_slo_agent.act_on_decided([action])
+
+    assert await _notices("checkout could hold a tighter availability target") == [(
+        "checkout could hold a tighter availability target",
+        "Suggested target: 99.7% in place of 99.5%. "
+        "Its hourly error rate fell to an average of 0.10% over the last 7 days, from 0.50% the 7 days before.",
+    )]
+
+
+@pytest.mark.parametrize(("target", "before", "after", "action_type", "title", "body", "row", "result"), [
+    (
+        0.995, 0.005, 0.001, "recommend_target_adjustment", "checkout could hold a tighter availability target",
+        "Suggested target: 99.7% in place of 99.5%. "
+        "Its hourly error rate fell to an average of 0.10% over the last 7 days, from 0.50% the 7 days before.",
+        (RECOMMENDED, "Suggested 99.7% in place of 99.5% for checkout availability."),
+        "Target adjustment recommendation for SLO {slo_id}: 99.5% -> 99.7%",
+    ),
+    (
+        0.99, 0.0025, 0.004, "slo_risk_warning", "checkout may not hold its availability target",
+        "Suggested target: 98.8% in place of 99%. "
+        "Its hourly error rate rose to an average of 0.40% over the last 7 days, from 0.25% the 7 days before. "
+        "Its target allows 1%.",
+        (WARNED, "Suggested 98.8% in place of 99% for checkout availability."),
+        "SLO risk warning for  on checkout: baseline degraded 60.0%",  # its result keeps its words, the gap too
+    ),
+], ids=["tighter", "at risk"])
+async def test_an_slo_on_the_whole_service_is_named_by_its_service(
+    target, before, after, action_type, title, body, row, result, client, heuristic_slo_agent,
+):
+    """Not " on checkout", as the notice of an SLO with no operation read before."""
+    slo = await _whole_service(target)
+
+    [action] = await heuristic_slo_agent.act_on_decided(
+        await heuristic_slo_agent._decide_target_adjustments([_shift("error_rate", before, after, None)]),
+    )
+
+    assert await _notices(title) == [(title, body)]
+    assert await _home_and_service_page(client, action_type) == ([row], [row])
+    assert action.result == result.format(slo_id=slo.id)
+
+
+async def _slow_tail(agent, store, modes: list[tuple[float, float]]) -> None:
+    """Three days of 1,000 requests an hour on POST /pay: ``modes`` of (share, ms) slow, the rest at 100 ms, under a
+    150 ms SLO that leaves 10% of its budget; the agent's hourly readings from the store, as observe() reads them."""
+    await seed_operation(history=False)
+    now = datetime.now(timezone.utc)
+    for h in range(1, 72):
+        at = now - timedelta(hours=h, minutes=1)
+        await write_traffic(store, SERVICE, OPERATION, requests=1000 * (1 - sum(s for s, _ in modes)), latency_ms=100.0, at=at)
+        for share, ms in modes:
+            await write_traffic(store, SERVICE, OPERATION, requests=1000 * share, latency_ms=ms, at=at)
+    await save_slo(SloType.LATENCY, 150.0)
+    key = OperationKey(SERVICE, OPERATION)
+    agent._histories_by_tenant[get_tenant_id()] = await baseline_histories(get_tenant_id(), [key], now)
+
+
+@pytest.mark.parametrize(("modes", "body"), [
+    (
+        [(0.009, 800.0)],
+        "0.9% of requests over the last 3 days take about 800 ms, so 99% under 150 ms leaves 10% of the budget. "
+        "Raising it far enough to leave half would mean the SLO no longer sees those requests.",
+    ),
+    (
+        [(0.0045, 500.0), (0.0045, 900.0)],
+        "0.9% of requests over the last 3 days take about 500 ms, so 99% under 150 ms leaves 10% of the budget. "
+        "Leaving half would take about 500 ms, over twice the normal p99 of 100 ms, so no new threshold is suggested.",
+    ),
+], ids=["a gap", "over twice the normal p99"])
+async def test_a_warning_past_the_cap_says_why_it_suggests_no_target(modes, body, client, heuristic_slo_agent, memory_telemetry_store):
+    """Its body is the agent's words for the cap, as a latency proposal's; its line says no target was suggested."""
+    await _slow_tail(heuristic_slo_agent, memory_telemetry_store, modes)
+
+    [action] = await heuristic_slo_agent.act_on_decided(
+        await heuristic_slo_agent._decide_target_adjustments([_shift("latency_p99_ms", 80.0, 100.0)]),
+    )
+
+    assert await _notices(AT_RISK_LATENCY) == [(AT_RISK_LATENCY, body)]
+    line = "No new target suggested for POST /pay latency."
+    assert await _home_and_service_page(client, "slo_risk_warning") == ([(WARNED, line)], [(WARNED, line)])
+    assert action.result == "SLO risk warning for POST /pay on checkout: baseline degraded 25.0%"
+    assert action.params["suggested_target"] is None
+
+
+@pytest.mark.parametrize(("slow", "body"), [
+    (
+        [(0.009, 800.0)],
+        "0.9% of requests over the last 14 days take about 800 ms, so 99% under 150 ms leaves 10% of the budget. "
+        "Raising it far enough to leave half would mean the SLO no longer sees those requests.",
+    ),
+    (
+        [(0.0045, 500.0), (0.0045, 900.0)],
+        "0.9% of requests over the last 14 days take about 500 ms, so 99% under 150 ms leaves 10% of the budget. "
+        "Leaving half would take about 500 ms, over twice the normal p99 of 80 ms, so no new threshold is suggested.",
+    ),
+], ids=["a gap", "over twice the normal p99"])
+async def test_a_warning_past_the_cap_in_a_cycle_reads_the_two_weeks_it_compares(slow, body, heuristic_slo_agent, memory_telemetry_store):
+    """A warning needs readings in both weeks, so in a cycle its words for the cap read the 14 days: the slow
+    share all along, the rest at 80 ms the first week and 100 ms the last."""
+    await _week_on_week(
+        heuristic_slo_agent, memory_telemetry_store, SloType.LATENCY, 150.0,
+        before={"latency_ms": 80.0, "slow": slow}, after={"latency_ms": 100.0, "slow": slow},
+    )
+
+    assert await _notices(AT_RISK_LATENCY) == [(AT_RISK_LATENCY, body)]
+
+
+async def test_a_recommendation_only_recorded_reads_the_line_it_was_decided_with(client, heuristic_slo_agent, memory_telemetry_store):
+    """Under record-only nothing is sent: its row reads the suggestion."""
+    heuristic_slo_agent.config = AgentConfig(policy="record-only")
+
+    await _week_on_week(
+        heuristic_slo_agent, memory_telemetry_store, SloType.AVAILABILITY, 0.995,
+        before={"error_rate": 0.005}, after={"error_rate": 0.001},
+    )
+
+    line = "Suggested 99.7% in place of 99.5% for POST /pay availability."
+    assert await _home_and_service_page(client, "recommend_target_adjustment") == (
+        [("Would have recommended a new SLO target", line)], [("Would have recommended a new SLO target", line)],
+    )
+    assert await _notices(TIGHTER) == []
+
+
+async def test_a_recommendation_and_a_warning_stay_in_the_bell_and_their_events_keep_their_data(heuristic_slo_agent, monkeypatch):
+    """Neither pages: with Slack set up they're still only in the bell. Their events carry the same data as before."""
+    await storage.save_channel(NotificationChannel(
+        id=str(uuid.uuid4()), channel_type="slack", config={"webhook_url": "https://hooks.slack.com/services/T/B/X"},
+    ))
+    posted: list[dict] = []
+
+    def slack(request: httpx.Request) -> httpx.Response:
+        posted.append(json.loads(request.content))
+        return httpx.Response(200)
+
+    events: list[tuple[str, dict]] = []
+
+    async def publish(event_type, data, agent_id=None, **_):
+        events.append((event_type, data))
+
+    from agenttel_server.agents.slo import handlers as slo_handlers
+
+    monkeypatch.setattr(slack_module, "delivery_client", lambda **_: httpx.AsyncClient(transport=httpx.MockTransport(slack)))
+    monkeypatch.setattr(slo_handlers.event_bus, "publish", publish)
+    whole = await _whole_service(0.995)
+    pay = await save_slo(SloType.AVAILABILITY, 0.99)
+
+    await heuristic_slo_agent.act_on_decided(await heuristic_slo_agent._decide_target_adjustments([
+        _shift("error_rate", 0.005, 0.001, None), _shift("error_rate", 0.0025, 0.004),
+    ]))
+    await notification_service.stop_background_sends(grace_seconds=5)
+
+    assert posted == []
+    assert sorted((n.channel_type, n.event_type, n.severity, n.link) for n in await storage.list_notifications(limit=None)) == [
+        ("in_app", "agent_action", "info", f"/slos/{whole.id}"), ("in_app", "slo_alert", "medium", f"/slos/{pay.id}"),
+    ]
+    assert events == [
+        ("target_recommendation", {
+            "slo_id": whole.id, "service": SERVICE, "operation": "", "slo_type": "availability", "old_target": 0.995,
+            "new_target": 0.997, "direction": "tighten", "change_pct": -80.0,
+        }),
+        ("slo_risk_warning", {
+            "slo_id": pay.id, "service": SERVICE, "operation": OPERATION, "slo_type": "availability",
+            "current_target": 0.99, "suggested_target": 0.988, "change_pct": 60.0,
+        }),
+    ]
+
+
+@pytest.mark.parametrize(("ms", "shown"), [
+    (658.6329136143916, "659 ms"), (2.345, "2.3 ms"), (0.33, "0.33 ms"), (0.05, "0.05 ms"), (0.29817034202517106, "0.3 ms"),
+    (0.004, "<0.01 ms"), (0.0, "0 ms"), (12.5, "13 ms"), (2.0, "2 ms"), (1700.0, "1.7 s"), (999.7, "1 s"),
+    (9_949.0, "9.9 s"), (9_950.0, "10 s"), (12_400.0, "12 s"), (float("nan"), "—"),
+], ids=["whole ms", "0.1 ms", "0.01 ms", "0.01 ms, small", "0.01 ms, no trailing zero", "under 0.01", "none",
+        "a half rounds up", "no trailing zero", "seconds", "a second", "0.1 s to 9.95 s", "whole seconds from 9.95 s",
+        "whole seconds", "no figure"])
+def test_a_p99_reads_as_the_services_page_shows_it(ms, shown):
+    """formatMs's figure, and its cases."""
+    from agenttel_server.agents.slo.formatting import format_p99
+
+    assert format_p99(ms) == shown
+
+
+@pytest.mark.parametrize(("fraction", "shown"), [
+    (0.001, "0.10%"), (0.9947, "99.47%"), (0.00125, "0.13%"), (0.0, "0.00%"), (1.0, "100.00%"), (0.999999, ">99.99%"),
+    (0.000001, "<0.01%"), (-0.000001, "0.00%"), (float("nan"), "—"),
+], ids=["two decimals", "a figure", "a half rounds up", "none", "all", "never all", "never none", "not below none", "no figure"])
+def test_an_error_rate_reads_as_the_services_page_shows_it(fraction, shown):
+    """formatPercent's figure, two decimals, and its cases."""
+    from agenttel_server.agents.slo.formatting import format_error_rate
+
+    assert format_error_rate(fraction) == shown

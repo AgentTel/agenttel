@@ -51,6 +51,7 @@ from agenttel_server.agents.slo.handlers import (
     execute_target_recommendation,
     forget_removed_slos,
     refuse_if_slo_removed,
+    suggestion_line,
 )
 from agenttel_server.agents.slo.learning import (
     summarize_slo_learning,
@@ -1737,34 +1738,31 @@ class SloAgent(BaseAgent):
                 if not stricter:
                     continue  # the target is already at least this strict
                 new_target = suggested
-
+                params: dict[str, object] = {
+                    "slo_id": existing.id,
+                    "service": shift["service"],
+                    "operation": shift["operation"],
+                    "slo_type": slo_type,
+                    "old_target": existing.target,
+                    "old_target_statement": _short_statement(existing, existing.target),
+                    "new_target_statement": _short_statement(existing, new_target),
+                    "new_target": new_target,
+                    "direction": "tighten",
+                    "metric": shift["metric"],
+                    "previous_avg": shift["previous_avg"],
+                    "current_avg": shift["current_avg"],
+                    # The figures the notice reads: the means unrounded.
+                    "previous_mean": shift.get("previous_mean"),
+                    "current_mean": shift.get("current_mean"),
+                    "change_pct": shift["change_pct"],
+                    "reasoning": shift["reasoning"],
+                }
                 action = AgentAction(
                     id=str(ULID()),
                     agent_id=self.id,
                     action_type="recommend_target_adjustment",
-                    description=(
-                        f"Recommend tightening {slo_type} SLO for "
-                        f"{shift['operation']} on {shift['service']}: "
-                        f"baseline improved {abs(shift['change_pct'])}%. "
-                        f"Old target {_short_statement(existing, existing.target)}, "
-                        f"suggested {_short_statement(existing, new_target)}"
-                    ),
-                    params={
-                        "slo_id": existing.id,
-                        "service": shift["service"],
-                        "operation": shift["operation"],
-                        "slo_type": slo_type,
-                        "old_target": existing.target,
-                        "old_target_statement": _short_statement(existing, existing.target),
-                        "new_target_statement": _short_statement(existing, new_target),
-                        "new_target": new_target,
-                        "direction": "tighten",
-                        "metric": shift["metric"],
-                        "previous_avg": shift["previous_avg"],
-                        "current_avg": shift["current_avg"],
-                        "change_pct": shift["change_pct"],
-                        "reasoning": shift["reasoning"],
-                    },
+                    description=suggestion_line(params, tighter=True),
+                    params=params,
                     tenant_id=get_tenant_id(),
                 )
                 actions.append(action)
@@ -1783,34 +1781,32 @@ class SloAgent(BaseAgent):
                     continue  # worse, but the target still fits the new baseline
                 if left is not None and left >= ROOMY_BUDGET_LEFT:
                     continue  # the budget says it fits, whatever the p99 did
+                params = {
+                    "slo_id": existing.id,
+                    "service": shift["service"],
+                    "operation": shift["operation"],
+                    "slo_type": slo_type,
+                    "current_target": existing.target,
+                    "current_target_statement": _short_statement(existing, existing.target),
+                    "suggested_target_statement": None if past_cap else _short_statement(existing, suggested),
+                    "suggested_target": None if past_cap else suggested,
+                    # Past the cap, why no target is suggested: the warning's body.
+                    "past_cap": past_cap,
+                    "metric": shift["metric"],
+                    "previous_avg": shift["previous_avg"],
+                    "current_avg": shift["current_avg"],
+                    # The figures the notice reads: the means unrounded.
+                    "previous_mean": shift.get("previous_mean"),
+                    "current_mean": shift.get("current_mean"),
+                    "change_pct": shift["change_pct"],
+                    "reasoning": shift["reasoning"],
+                }
                 action = AgentAction(
                     id=str(ULID()),
                     agent_id=self.id,
                     action_type="slo_risk_warning",
-                    description=(
-                        f"WARNING: latency SLO for {shift['operation']} on {shift['service']}: {past_cap}"
-                        if past_cap else
-                        f"WARNING: {slo_type} baseline for "
-                        f"{shift['operation']} on {shift['service']} "
-                        f"degraded {shift['change_pct']}%. "
-                        f"Target {_short_statement(existing, existing.target)} no longer fits; "
-                        f"{_short_statement(existing, suggested)} would."
-                    ),
-                    params={
-                        "slo_id": existing.id,
-                        "service": shift["service"],
-                        "operation": shift["operation"],
-                        "slo_type": slo_type,
-                        "current_target": existing.target,
-                        "current_target_statement": _short_statement(existing, existing.target),
-                        "suggested_target_statement": None if past_cap else _short_statement(existing, suggested),
-                        "suggested_target": None if past_cap else suggested,
-                        "metric": shift["metric"],
-                        "previous_avg": shift["previous_avg"],
-                        "current_avg": shift["current_avg"],
-                        "change_pct": shift["change_pct"],
-                        "reasoning": shift["reasoning"],
-                    },
+                    description=suggestion_line(params, tighter=False),
+                    params=params,
                     tenant_id=get_tenant_id(),
                 )
                 actions.append(action)
