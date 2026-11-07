@@ -509,10 +509,18 @@ async def test_a_30_day_window_still_counts_whole_hours_from_the_hour_it_starts_
 
 async def test_series_last_buckets_and_metric_points_from_7_days_back_read_minutes(store, late_store_clock):
     """sli_series, sli_last_bucket and metric_series plan as sli_window does, against the caller's now:
-    what ``plan_series(..., now=now)`` says, whatever the store's clock."""
+    what ``plan_series(..., now=now)`` says, whatever the store's clock. Planned on the store's clock, a
+    moment later, they read hours. The requests read are at half past an hour, where their 10-minute
+    bucket is never the hour's start, so the two plans differ at whatever minute the test runs. (A minute
+    from now and 2 from the edge, they were in their hours' first 10 minutes in about 16 minutes of every
+    hour, and a read on the store's clock passed.)"""
     tenant, now = _tenant(), late_store_clock
     edge, key, step = now - timedelta(days=7), OperationKey("svc", "op"), timedelta(minutes=10)
-    spans = _at_the_edge("svc", now)
+    spans = [
+        _span("svc", "op", edge - timedelta(minutes=2), error=True, weight=100.0),  # before the window
+        _span("svc", "op", ceil_to(edge, HOUR) + 30 * MINUTE, error=True, weight=3.0),  # in its first whole hour
+        _span("svc", "op", floor_to(now, HOUR) - 30 * MINUTE, weight=10.0),  # in the hour before now's
+    ]
     await store.write_spans(tenant, spans)
     points = [
         MetricPoint(service_name="svc", operation_name="op", metric_name="m", timestamp=span.end_time, value=1.0)
@@ -520,6 +528,9 @@ async def test_series_last_buckets_and_metric_points_from_7_days_back_read_minut
     ]
     await store.write_metric_points(tenant, points)
     plan = plan_series(edge, now, step, now=now)
+    on_the_stores_clock = plan_series(edge, now, step, now=now + LATE)
+    assert on_the_stores_clock.resolution == HOUR
+    assert all(on_the_stores_clock.bucket_of(s.end_time) != plan.bucket_of(s.end_time) for s in spans[1:])
 
     series = (await store.sli_series(tenant, [key], edge, now, step, now=now))[key]
     last = (await store.sli_last_bucket(tenant, [key], edge, now, step, now=now))[key]
