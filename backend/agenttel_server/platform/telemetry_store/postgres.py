@@ -297,7 +297,10 @@ class PostgresTelemetryStore(TelemetryStore):
     def _horizon(self, now: datetime) -> datetime | None:
         """The oldest time retention still keeps as of ``now``, the read's; None while nothing deletes spans.
         A read's own now, not the clock: at the default 7 days a 7-day window starts at it, and a horizon
-        a moment later than the window's start would cut its first minute, or read it in hours."""
+        a moment later than the window's start would cut its first minute, or read it in hours. A pass
+        that runs between the caller reading its now and the read deletes up to that gap past this, so
+        the first whole minute after it can have lost its oldest requests, and is still read; the memory
+        store, which keeps where its pass cut, starts at the next minute (docs/architecture/storage.md)."""
         if self._retention_days is None:
             return None
         return now - timedelta(days=self._retention_days)
@@ -542,7 +545,8 @@ class PostgresTelemetryStore(TelemetryStore):
         resolution = plan.resolution.total_seconds()
         step_seconds = plan.step.total_seconds()
         services, whole_services, operations = split_keys(keys)
-        # A bucket retention cut through reads as empty on every store, whatever it still holds.
+        # A bucket the horizon, as of the read's now, cuts through reads as empty, whatever it still holds.
+        # (One a pass cut after the caller read its now can still be read, short what it took: _horizon.)
         horizon = self._horizon(now)
         held = min(max(plan.start, ceil_to(horizon, plan.resolution)), plan.end) if horizon else plan.start
         async with self._conn() as conn:

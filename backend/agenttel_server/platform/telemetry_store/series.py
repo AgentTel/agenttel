@@ -372,6 +372,8 @@ def plan_window(
     [now − 7 days, now) reads minutes.
     ``horizon``: the oldest time retention still keeps (data older is gone or going), as
     of the same now. A whole minute (or hour) after it is held; one it cuts through isn't.
+    A retention pass after the caller read its now cuts a moment later than that, so on a store
+    whose horizon is now less its retention, the first whole minute can be short what it took.
     ``store_start``: when the store began holding telemetry; nothing exists before it, so
     the bucket it falls in is complete.
     """

@@ -179,7 +179,7 @@ class MemoryTelemetryStore(TelemetryStore):
         with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
     ) -> dict[OperationKey, SliSeries]:
         services = {k.service_name for k in keys}
-        # A bucket retention cut through reads as empty on every store, whatever it still holds.
+        # A bucket its last retention pass cut through reads as empty, whatever it still holds.
         held = ceil_to(self._horizon, plan.resolution) if self._horizon is not None else None
         cells: dict[CellKey, SliCell] = {}
         for span in self._spans.get(tenant_id, []):
