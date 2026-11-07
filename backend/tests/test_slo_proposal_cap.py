@@ -343,8 +343,5 @@ async def test_a_warning_suggests_no_threshold_past_the_cap(heuristic_slo_agent,
         "previous_avg": 100.0, "current_avg": 164.29, "change_pct": 64.3, "reasoning": "r",
     }])
 
-    assert warning.description == (
-        f"WARNING: latency baseline for {OPERATION} on {SERVICE} degraded 64.3%. "
-        "Target 99% under 110 ms no longer fits; 99% under 200 ms would."
-    )
-    assert warning.params["suggested_target"] == 200.0
+    assert warning.description == f"Suggested 99% under 200 ms in place of 99% under 110 ms for {OPERATION} latency."
+    assert warning.params["suggested_target"] == 200.0 and warning.params["past_cap"] is None

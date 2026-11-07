@@ -10,13 +10,20 @@ from datetime import datetime, timezone
 from ulid import ULID
 
 from agenttel_server.agents.memory import AgentMemory
-from agenttel_server.agents.slo.formatting import format_slo_target
+from agenttel_server.agents.slo.baselines import SHIFT_DAYS
+from agenttel_server.agents.slo.formatting import format_error_rate, format_p99, format_slo_target
 from agenttel_server.agents.slo.recheck import apply_update, still_waiting
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.notifications import notification_service
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
-from agenttel_server.models.slo import ProposalRisk, SloProposal, SloType, slo_subject
+from agenttel_server.models.slo import (
+    ProposalRisk,
+    SloProposal,
+    SloType,
+    format_objective,
+    slo_subject,
+)
 from agenttel_server.platform.notifications import inbox_severity
 from agenttel_server.platform.slo.windows import (
     burn_or_none,
@@ -47,6 +54,27 @@ ALERT_BODY = "Burning at {burn} over the last {window}, with {left} of its budge
 # them, and as every alert's line in the activity on Home and on the service page, which has no title.
 ALERT_NAMED = "{name} is burning at {burn} over the last {window}, with {left} of its budget left. Severity: {severity}."
 ALERT_ALSO = " Also burning: {names}"
+
+# The target recommendation (a tighter target would fit) and the risk warning (the target may not hold), in the
+# bell: the title names the SLO as the burn-rate alert's does, and the body opens with the suggested target, the
+# promise as the SLO page shows it ("99.7%", "99% under 250 ms"), then the figures behind it over the two weeks the
+# agent compares, as the services page shows them. Each is the average of a week's hourly readings (an hour's
+# error rate, or its p99), not a figure over the week's requests, and the words say so. An availability warning
+# says what its target allows, so one that's still met reads as met. A latency warning past the cap suggests no
+# target: its body is the agent's words for that (``past_cap``).
+TIGHTER_TITLE = "{operation} on {service} could hold a tighter {kind} target"
+TIGHTER_TITLE_SERVICE = "{service} could hold a tighter {kind} target"
+AT_RISK_TITLE = "{operation} on {service} may not hold its {kind} target"
+AT_RISK_TITLE_SERVICE = "{service} may not hold its {kind} target"
+SUGGESTED_BODY = "Suggested target: {new} in place of {old}."
+ERRORS_MOVED = (
+    "Its hourly error rate {moved} to an average of {current} over the last {days} days, from {previous} the {days} days before."
+)
+P99_MOVED = "Its hourly p99 {moved} to an average of {current} over the last {days} days, from {previous} the {days} days before."
+TARGET_ALLOWS = "Its target allows {allowed}."
+# Its line in the activity on Home and on the service page, which has no title: the suggestion and the SLO by name.
+SUGGESTED_LINE = "Suggested {new} in place of {old} for {name}."
+NONE_SUGGESTED_LINE = "No new target suggested for {name}."
 
 
 def _format_target(action: AgentAction, key: str) -> str:
@@ -358,6 +386,91 @@ def burn_alert_line(
     return line + _also_burning(entries, stored_kinds)
 
 
+def _target_words(params: Mapping[str, object], key: str) -> str | None:
+    """A target from a recommendation's params as the SLO page states it ("99.7%", "99% under 250 ms"), else in
+    its unit; None for no target (a warning past the cap)."""
+    statement = params.get(f"{key}_statement")
+    if statement:
+        return str(statement)
+    value = params.get(key)
+    if value is None:
+        return None
+    try:
+        return format_slo_target(str(params.get("slo_type", "")), float(value))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _suggested(params: Mapping[str, object], tighter: bool) -> tuple[str | None, str]:
+    """The target a recommendation or warning suggests (None for none) and the one it would replace ("—" if
+    the params have none)."""
+    new_key, old_key = ("new_target", "old_target") if tighter else ("suggested_target", "current_target")
+    return _target_words(params, new_key), _target_words(params, old_key) or "—"
+
+
+def _mean(params: Mapping[str, object], week: str) -> float:
+    """A week's mean of its hourly readings behind a suggestion, as measured; to 6 places (``{week}_avg``) in
+    params without it."""
+    value = params.get(f"{week}_mean")
+    return float(params[f"{week}_avg"] if value is None else value)  # type: ignore[arg-type]
+
+
+def _moved(params: Mapping[str, object], tighter: bool) -> str:
+    """The figures behind a suggestion: the average hourly error rate or p99 over the last days the agent compares,
+    from the days before, as the services page shows them. "" without them."""
+    try:
+        current, previous = _mean(params, "current"), _mean(params, "previous")
+    except (KeyError, TypeError, ValueError):
+        return ""
+    latency = _kind(params, None) == SloType.LATENCY.value
+    shown = format_p99 if latency else format_error_rate
+    return (P99_MOVED if latency else ERRORS_MOVED).format(
+        moved="fell" if tighter else "rose", current=shown(current), previous=shown(previous), days=SHIFT_DAYS,
+    )
+
+
+def _allows(params: Mapping[str, object]) -> str:
+    """What an availability SLO's current target lets fail: "Its target allows 1%." at 99%. "" for latency."""
+    if _kind(params, None) != SloType.AVAILABILITY.value:
+        return ""
+    try:
+        target = float(params["current_target"])  # type: ignore[arg-type]
+    except (KeyError, TypeError, ValueError):
+        return ""
+    return TARGET_ALLOWS.format(allowed=format_objective(round(1.0 - target, 10)))
+
+
+def suggestion_notice(params: Mapping[str, object], *, tighter: bool) -> tuple[str, str]:
+    """A target recommendation's (``tighter``) or risk warning's title and body, from its action's params.
+    "POST /pay on checkout could hold a tighter availability target" over "Suggested target: 99.7% in place of
+    99.5%. Its hourly error rate fell to an average of 0.10% over the last 7 days, from 0.50% the 7 days before."
+    A warning past the cap has the agent's words for that (``past_cap``) for its body."""
+    service, operation = _on(params)
+    kind = _kind(params, None)
+    if operation:
+        title = (TIGHTER_TITLE if tighter else AT_RISK_TITLE).format(operation=operation, service=service, kind=kind)
+    else:
+        title = (TIGHTER_TITLE_SERVICE if tighter else AT_RISK_TITLE_SERVICE).format(service=service, kind=kind)
+    new, old = _suggested(params, tighter)
+    if new is None and params.get("past_cap"):
+        return title, str(params["past_cap"])
+    sentences = (
+        SUGGESTED_BODY.format(new=new, old=old) if new is not None else "",
+        _moved(params, tighter),
+        "" if tighter else _allows(params),
+    )
+    return title, " ".join(sentence for sentence in sentences if sentence)
+
+
+def suggestion_line(params: Mapping[str, object], *, tighter: bool) -> str:
+    """A target recommendation's (``tighter``) or risk warning's description, its line in the activity on Home
+    and on the service page, which has no title: "Suggested 99.7% in place of 99.5% for POST /pay
+    availability.", or "No new target suggested for POST /pay latency." past the cap."""
+    new, old = _suggested(params, tighter)
+    name = _named(params, None)
+    return NONE_SUGGESTED_LINE.format(name=name) if new is None else SUGGESTED_LINE.format(new=new, old=old, name=name)
+
+
 async def execute_burn_rate_alert(
     agent_id: str,
     memory: AgentMemory,
@@ -493,14 +606,12 @@ async def execute_target_recommendation(
         },
     )
     try:
+        title, body = suggestion_notice(action.params, tighter=True)
         await notification_service.send(
             channel_type="in_app",
             recipient="ops-team",
-            subject=(
-                f"SLO Target Recommendation: {action.params.get('operation', '')} "
-                f"on {action.params.get('service', '')}"
-            ),
-            body=str(action.params.get("reasoning", action.description)),
+            subject=title,
+            body=body,
             event_type="agent_action",
             severity="info",
             link=_slo_link(action),
@@ -565,14 +676,12 @@ async def execute_risk_warning(
         },
     )
     try:
+        title, body = suggestion_notice(action.params, tighter=False)
         await notification_service.send(
             channel_type="in_app",
             recipient="ops-team",
-            subject=(
-                f"SLO Risk Warning: {action.params.get('operation', '')} "
-                f"on {action.params.get('service', '')}"
-            ),
-            body=str(action.params.get("reasoning", action.description)),
+            subject=title,
+            body=body,
             event_type="slo_alert",
             severity="medium",
             link=_slo_link(action),

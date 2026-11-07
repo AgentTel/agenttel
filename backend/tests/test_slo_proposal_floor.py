@@ -720,14 +720,15 @@ async def test_a_p99_shift_doesnt_warn_while_the_budget_is_fine(heuristic_slo_ag
 
 async def test_a_warning_says_it_in_statements_when_the_budget_is_short(heuristic_slo_agent, memory_telemetry_store):
     [warning] = await _shift(heuristic_slo_agent, memory_telemetry_store, "loosen", 110.0, slow=0.009)
-    assert "Target 99% under 110 ms no longer fits; 99% under " in warning.description
+    assert warning.description.startswith("Suggested 99% under ")
+    assert warning.description.endswith(f" in place of 99% under 110 ms for {OPERATION} latency.")
     assert warning.params["suggested_target"] > 790  # at or above the floor, not p99 x 1.35
 
 
 async def test_a_tightening_never_goes_under_the_floor(heuristic_slo_agent, memory_telemetry_store):
     [advice] = await _shift(heuristic_slo_agent, memory_telemetry_store, "tighten", 2000.0, slow=0.008)
     assert advice.params["new_target"] > 790  # 135 ms would leave 20% on this traffic
-    assert "Old target 99% under 2000 ms" in advice.description
+    assert advice.description.endswith(f" in place of 99% under 2000 ms for {OPERATION} latency.")
 
 
 async def test_a_warning_past_the_cap_has_no_number(heuristic_slo_agent, memory_telemetry_store):
@@ -742,9 +743,10 @@ async def test_a_warning_past_the_cap_has_no_number(heuristic_slo_agent, memory_
         "previous_avg": 80.0, "current_avg": 100.0, "change_pct": 25.0, "reasoning": "r",
     }])
 
-    assert warning.description == (
-        f"WARNING: latency SLO for {OPERATION} on {SERVICE}: 0.9% of requests over the last 3 days take about 800 ms, "
-        "so 99% under 150 ms leaves 10% of the budget. Raising it far enough to leave half would mean the SLO no longer sees those requests."
+    assert warning.description == f"No new target suggested for {OPERATION} latency."
+    assert warning.params["past_cap"] == (
+        "0.9% of requests over the last 3 days take about 800 ms, so 99% under 150 ms leaves 10% of the budget. "
+        "Raising it far enough to leave half would mean the SLO no longer sees those requests."
     )
     assert warning.params["suggested_target"] is None and warning.params["suggested_target_statement"] is None
 
