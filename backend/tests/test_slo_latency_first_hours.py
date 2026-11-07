@@ -1,0 +1,537 @@
+"""A latency target is held to a cap at twice the normal p99, so it needs a normal p99 first.
+
+    an operation's hourly p99s (14 days), and a known baseline (the SLI's week, or the SDK's)
+        ├─ a baseline ──────────▶ normal_p99 ──▶ the cap, as before
+        ├─ 5 hourly p99s ───────▶ normal_p99 ──▶ the cap, as before
+        └─ neither ─────────────▶ no latency proposal yet, none asked of an LLM,
+                                    and why (skip_slo_proposal, a week apart);
+                                    availability is proposed as before. A waiting
+                                    card isn't re-targeted.
+
+A median of a few hours is a slow start's as easily as the operation's normal. 1,000 requests an hour
+at 100 ms with the first hour at 600 ms, first looked at 1 or 2 hours in: the cap was about 1,200 or
+700 ms, and a 648 ms card went through, provisional, 6.5 times what the operation takes, the
+heuristics' or an LLM's. A slow first 60 minutes from :30 is two hourly readings, all of one and half
+of the next, so 3 or 4 readings could have a slow median too. It touches at most 2 clock hours, so it
+can't be the median of 5: that's 100 ms, and the cap 200 ms, which leaves nothing while the slow start
+is 1% or more of the requests: no card, and why. Every hour with a p99 counts, a first that's part of
+one and an hour days before too. A healthy operation waits the same hours.
+
+Traffic written with ``_first_hours`` lands mid-hour, an hour apart, so each hour is one hourly reading;
+``_readings`` writes each reading at minute 30 of its clock hour.
+"""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timedelta, timezone
+
+import pytest
+from ulid import ULID
+
+from agenttel_server.agents.slo import agent as slo_agent_module
+from agenttel_server.agents.slo.prompts import SLO_BUDGET_ANALYSIS_PROMPT
+from agenttel_server.data.storage import storage
+from agenttel_server.models.audit import AuditQuery
+from agenttel_server.models.slo import SloProposal, SloType
+from agenttel_server.models.telemetry_store import OperationKey
+from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.slo import reads
+from agenttel_server.platform.telemetry_store import telemetry_store
+from agenttel_server.platform.telemetry_store.base import TelemetryStoreUnavailableError
+from agenttel_server.platform.telemetry_store.memory import MemoryTelemetryStore
+from tests.sli_traffic import OPERATION, SERVICE, seed_operation
+from tests.test_slo_entry_rule_readers import _analysis, _hourly, _span
+from tests.test_slo_proposal_per_type import _AVAILABILITY, _ago, _cycles, _pending_types, _says
+
+# What the agent says while it waits: the skip's reason, after "No latency SLO proposed for … on …: " in
+# its description. One line, whatever the readings: a reading is a clock hour with requests, so a
+# count would overstate a start's minutes, and its forms at 0 and 1 wouldn't read as the others do.
+WAIT = (
+    "it has too few hours with requests to tell its normal p99 from a slow start. "
+    "It'll be looked at again once it has 5 hours with requests in the last 14 days."
+)
+HOUR = timedelta(hours=1)
+_LLM_648 = {
+    "service": SERVICE, "operation": OPERATION, "type": "latency", "target": 648.0, "baseline": 602.0, "headroom_pct": 7.6,
+    "reasoning": "From the LLM",
+}
+# What the sketch pipeline would have: 100 ms now, and enough spans in 5 minutes to propose.
+_CURRENT = {"computed_latency_p99_ms": 100.0, "computed_span_count": 6000.0}
+
+
+def _leaves_nothing(readings: int) -> str:
+    """What the cap says once there's a normal, as before: 200 ms leaves nothing while the slow first
+    hour is one of ``readings`` hours of 1,000 requests."""
+    return (
+        f"{100 / readings:.1f}% of requests over the last {readings} hours take about 600 ms, so 200 ms leaves "
+        "0% of the budget. It'll be looked at again as those requests leave the last 14 days."
+    )
+
+
+async def _first_hours(store, hours: int, first_ms: float = 600.0) -> None:
+    """``hours`` hourly readings: 1,000 requests an hour at 100 ms, the first hour at ``first_ms``. With 0,
+    only the hour going on, at ``first_ms``: a span up to 30 s ago, kept inside this hour."""
+    if hours == 0:
+        now = datetime.now(timezone.utc)
+        end = now - min(timedelta(seconds=30), (now - now.replace(minute=0, second=0, microsecond=0)) / 2)
+        await store.write_spans(get_tenant_id(), [_span(OPERATION, end, 1000.0, kind="SERVER", ms=first_ms)])
+        return
+    await _hourly(store, [("SERVER", 1000.0, False, first_ms)], hours=1, first=hours)
+    if hours > 1:
+        await _hourly(store, [("SERVER", 1000.0, False, 100.0)], hours=hours - 1)
+
+
+def _an_hour_later(agent) -> MemoryTelemetryStore:
+    """A store holding what the operation will have served by the next look, read fresh."""
+    store = MemoryTelemetryStore()
+    telemetry_store.set_backend(store)
+    reads._baseline_cache.clear()
+    agent._last_fingerprint_by_tenant.clear()
+    return store
+
+
+def _asked_for(model) -> list[list[str]]:
+    """The types an LLM was asked to propose, call by call."""
+    return [
+        [t for entry in call.kwargs["data"]["operations"] for t in entry["missing_types"]]
+        for call in model.analyze.call_args_list if call.kwargs["question"] == SLO_BUDGET_ANALYSIS_PROMPT
+    ]
+
+
+async def _skip_lines() -> list[str]:
+    rows = (await storage.query_audit_entries(AuditQuery(action_types=("skip_slo_proposal",)), limit=20)).entries
+    return [row.description for row in reversed(rows)]  # oldest first
+
+
+def _waiting(readings: int) -> dict[str, object]:
+    return {
+        "service": SERVICE, "operation": OPERATION, "target": None, "slo_type": "latency",
+        "hourly_readings": readings, "reason": WAIT,
+    }
+
+
+def _scripted(llm: bool, monkeypatch):
+    """An LLM answering 648 ms for latency and 99% for availability, when ``llm``; the heuristics otherwise."""
+    model = _says(_AVAILABILITY, _LLM_648)
+    if llm:
+        monkeypatch.setattr(slo_agent_module, "get_provider_for_scope", lambda *_a, **_k: model)
+    return model
+
+
+@pytest.mark.parametrize("readings", [0, 1, 2, 3, 4])
+@pytest.mark.parametrize("llm", [False, True], ids=["heuristics", "LLM"])
+async def test_a_new_operations_first_hours_get_no_latency_card_and_say_why(
+    llm, readings, heuristic_slo_agent, memory_telemetry_store, monkeypatch,
+):
+    """The slow first hour is all or half of 1 or 2 readings: the heuristics, and an LLM answering 648 ms,
+    put a provisional card there, under a cap of about 1,200 or 700 ms. Now there's none until 5 hourly
+    readings, and the LLM isn't asked for one. Its availability card is offered as before."""
+    model = _scripted(llm, monkeypatch)
+    await seed_operation(history=False)
+    await _first_hours(memory_telemetry_store, readings)
+
+    analysis = await _analysis(heuristic_slo_agent, _CURRENT)
+
+    assert [(p["type"], p["provisional"]) for p in analysis["proposals"]] == [("availability", True)]
+    assert analysis["skipped_proposals"] == [_waiting(readings)]
+    if llm:
+        assert _asked_for(model) == [["availability"]]
+
+
+@pytest.mark.parametrize("readings", [5, 6])
+@pytest.mark.parametrize("llm", [False, True], ids=["heuristics", "LLM"])
+async def test_with_5_hourly_readings_its_latency_is_looked_at_as_before(
+    llm, readings, heuristic_slo_agent, memory_telemetry_store, monkeypatch,
+):
+    """The slow first hour is one of 5 or 6 readings, so the median is 100 ms: the 648 ms target comes
+    down to the 200 ms cap, which leaves nothing while a fifth or a sixth of the requests are slow, so
+    it isn't offered, and says why."""
+    model = _scripted(llm, monkeypatch)
+    await seed_operation(history=False)
+    await _first_hours(memory_telemetry_store, readings)
+
+    analysis = await _analysis(heuristic_slo_agent, _CURRENT)
+
+    assert [(p["type"], p["provisional"]) for p in analysis["proposals"]] == [("availability", True)]
+    assert analysis["skipped_proposals"] == [{
+        "service": SERVICE, "operation": OPERATION, "target": 200.0, "slo_type": "latency",
+        "reason": _leaves_nothing(readings),
+    }]
+    if llm:
+        assert _asked_for(model) == [["availability", "latency"]]
+
+
+@pytest.mark.parametrize("llm", [False, True], ids=["heuristics", "LLM"])
+async def test_an_hour_at_a_time_the_wait_is_said_once_and_the_first_look_comes_with_5_readings(
+    llm, heuristic_slo_agent, monkeypatch,
+):
+    """Looked at an hour at a time from its first hour: the wait is said once, not every hour, and isn't a
+    look at the operation, so with 5 readings its latency gets a first look, the LLM's when there is
+    one, and what that finds is said too."""
+    model = _scripted(llm, monkeypatch)
+    await seed_operation(history=False)
+    await storage.record_metrics(SERVICE, OPERATION, _CURRENT)
+
+    await _first_hours(_an_hour_later(heuristic_slo_agent), 1)
+    await _cycles(heuristic_slo_agent, 1)
+    assert await _pending_types() == {"availability"}
+    assert await _skip_lines() == [f"No latency SLO proposed for {OPERATION} on {SERVICE}: {WAIT}"]
+
+    for hours in (2, 3, 4):
+        await _first_hours(_an_hour_later(heuristic_slo_agent), hours)
+        await _cycles(heuristic_slo_agent, 1)
+        assert await _pending_types() == {"availability"}
+        assert len(await _skip_lines()) == 1  # a week apart
+
+    await _first_hours(_an_hour_later(heuristic_slo_agent), 5)
+    await _cycles(heuristic_slo_agent, 1)
+    assert await _pending_types() == {"availability"}
+    assert await _skip_lines() == [
+        f"No latency SLO proposed for {OPERATION} on {SERVICE}: {WAIT}",
+        f"No latency SLO proposed for {OPERATION} on {SERVICE}: {_leaves_nothing(5)}",
+    ]
+    if llm:
+        assert _asked_for(model) == [["availability"], ["latency"]]
+
+
+@pytest.mark.parametrize("readings", [0, 1, 2, 3, 4, 5, 6])
+async def test_a_healthy_new_operation_waits_the_same_hours(readings, heuristic_slo_agent, memory_telemetry_store):
+    """No slow start: its first hours could have been one, so it waits too, and with 5 readings gets
+    the 108 ms card it got from its first look."""
+    await seed_operation(history=False)
+    await _first_hours(memory_telemetry_store, readings, first_ms=100.0)
+
+    analysis = await _analysis(heuristic_slo_agent, _CURRENT)
+
+    cards = [(p["type"], p["target"], p["provisional"]) for p in analysis["proposals"]]
+    if readings < 5:
+        assert cards == [("availability", 0.9999, True)]
+        assert analysis["skipped_proposals"] == [_waiting(readings)]
+    else:
+        assert cards == [("availability", 0.9999, True), ("latency", 108.0, True)]
+        assert analysis["skipped_proposals"] == []
+
+
+async def _sdk_baseline(agent, monkeypatch) -> dict:
+    """The AgentTel SDK states a p99 of 100 ms, and the server has none."""
+    return await _analysis(agent, {**_CURRENT, "baseline_latency_p99_ms": 100.0}, server_baselines=False)
+
+
+async def _server_baseline(agent, monkeypatch) -> dict:
+    """The server's own, the SLI's week at 100 ms. On real traffic it needs a day of hours with requests,
+    and those are hourly readings too, so it's given here as the week's read would give it."""
+    async def week(tenant_id, keys, now):
+        return {OperationKey(SERVICE, OPERATION): {"latency_p99_ms": 100.0, "error_rate": 0.0}}
+
+    monkeypatch.setattr(slo_agent_module, "baseline_normals", week)
+    return await _analysis(agent, _CURRENT, server_baselines=False)
+
+
+@pytest.mark.parametrize("readings", [1, 4])
+@pytest.mark.parametrize("baseline", [_sdk_baseline, _server_baseline], ids=["SDK", "server"])
+async def test_with_a_baseline_the_first_hours_are_looked_at_as_before(
+    baseline, readings, heuristic_slo_agent, memory_telemetry_store, monkeypatch,
+):
+    """A known baseline is a normal from the first hour, so a healthy operation's card comes then, held
+    to twice it, and not provisional."""
+    await seed_operation(history=False)
+    await _first_hours(memory_telemetry_store, readings, first_ms=100.0)
+
+    analysis = await baseline(heuristic_slo_agent, monkeypatch)
+
+    [latency] = [p for p in analysis["proposals"] if p["type"] == "latency"]
+    assert (latency["target"], latency["provisional"]) == (108.0, False)
+    assert analysis["skipped_proposals"] == []
+
+
+@pytest.mark.parametrize("baseline", [_sdk_baseline, _server_baseline], ids=["SDK", "server"])
+async def test_with_a_baseline_a_slow_first_hour_is_held_to_its_cap(baseline, heuristic_slo_agent, memory_telemetry_store, monkeypatch):
+    """With a baseline of 100 ms there's a normal from the first hour, and the slow hour is looked at as
+    before: leaving half the budget would take 600 ms, past the 200 ms cap, which leaves nothing, so
+    it's skipped and says so, rather than waiting."""
+    await seed_operation(history=False)
+    await _first_hours(memory_telemetry_store, 1)
+
+    analysis = await baseline(heuristic_slo_agent, monkeypatch)
+
+    assert [p["type"] for p in analysis["proposals"]] == ["availability"]
+    assert [(s["slo_type"], s["target"]) for s in analysis["skipped_proposals"]] == [("latency", 200.0)]
+    assert "so 200 ms leaves 0% of the budget." in analysis["skipped_proposals"][0]["reason"]
+
+
+async def test_the_wait_says_why_where_a_skip_does(client, heuristic_slo_agent, memory_telemetry_store, caplog):
+    """The agent's action and its audit row, which Home's activity, a service's page and the API show
+    under "Skipped proposing an SLO", and the server's log."""
+    await seed_operation(history=False)
+    await storage.record_metrics(SERVICE, OPERATION, _CURRENT)
+    await _first_hours(memory_telemetry_store, 2)
+    line = f"No latency SLO proposed for {OPERATION} on {SERVICE}: {WAIT}"
+
+    with caplog.at_level(logging.INFO, logger="agenttel_server.agents.slo.agent"):
+        await _cycles(heuristic_slo_agent, 1)
+    assert f"Not proposing a latency SLO for {OPERATION} on {SERVICE}: {WAIT}" in caplog.messages
+
+    # The action's description is the row's.
+    [row] = (await storage.query_audit_entries(AuditQuery(action_types=("skip_slo_proposal",)), limit=5)).entries
+    assert (row.description, row.input_data["reason"], row.input_data["hourly_readings"], row.service, row.operation) == (
+        line, WAIT, 2, SERVICE, OPERATION,
+    )
+    body = (await client.get("/api/audit", params={"agent": "slo-agent", "action": "skip_slo_proposal"})).json()
+    assert [(e["action_label"], e["description"]) for e in body["data"]] == [("Skipped proposing an SLO", line)]
+    # The Reliability Report counts it with the skips, by its label (pages/report/words.ts).
+    groups = (await client.get("/api/audit/summary")).json()["data"]
+    assert [(g["action_label"], g["count"]) for g in groups if "skip_slo_proposal" in g["action_types"]] == [
+        ("Skipped proposing an SLO", 1),
+    ]
+
+
+def _quiet_for_14_days(status: str = "pending") -> SloProposal:
+    """A 110 ms card made 20 days ago, before its operation went quiet for 14 days; snoozed, its snooze
+    ended an hour ago."""
+    return SloProposal(
+        id=str(ULID()), agent_id="slo-agent", service_name=SERVICE, operation_name=OPERATION, slo_type=SloType.LATENCY,
+        proposed_target=110.0, reasoning="Latency SLO based on normal p99 of 100 ms.", observed_baseline=100.0,
+        headroom_pct=10.0, data_hours=72.0, created_at=_ago(days=20), status=status,
+        snoozed_until=_ago(hours=1) if status == "snoozed" else None,
+    )
+
+
+@pytest.mark.parametrize("readings", [2, 3, 4])
+async def test_a_waiting_latency_card_with_no_normal_isnt_given_a_new_target(readings, heuristic_slo_agent, memory_telemetry_store):
+    """It's back with a few hours, the first at 600 ms. Its re-check took the heuristics' 648 ms under a
+    cap of about 700 ms from 2 of them, and 200 ms from 3 or 4, whose median was the 100 ms the slow
+    start could have been. With no normal to cap it at there's no new target: it keeps 110 ms, and its
+    share is filled in."""
+    await seed_operation(history=False)
+    await _first_hours(memory_telemetry_store, readings)
+    await storage.record_metrics(SERVICE, OPERATION, _CURRENT)
+    card = _quiet_for_14_days()
+    await storage.save_slo_proposal(card)
+
+    await heuristic_slo_agent.run_cycle()
+
+    stored = await storage.get_slo_proposal(card.id)
+    assert (stored.status, stored.proposed_target, stored.previous_target) == ("pending", 110.0, None)
+    assert stored.observed_share == pytest.approx(1 - 1 / readings, abs=0.001)  # all but the slow hour, under 110 ms
+
+
+@pytest.mark.parametrize("readings", [2, 4])
+async def test_a_snooze_that_ends_before_there_is_a_normal_waits_for_one(readings, heuristic_slo_agent, memory_telemetry_store):
+    """Its re-check would give it a new target, and there's no normal to cap one at, so it stays snoozed,
+    at 110 ms, as it would with no traffic. Before, it came back at 648 ms from 2 readings, and at 200 ms
+    from 4."""
+    await seed_operation(history=False)
+    await _first_hours(memory_telemetry_store, readings)
+    await storage.record_metrics(SERVICE, OPERATION, _CURRENT)
+    card = _quiet_for_14_days("snoozed")
+    await storage.save_slo_proposal(card)
+
+    await heuristic_slo_agent.run_cycle()
+
+    stored = await storage.get_slo_proposal(card.id)
+    assert (stored.status, stored.proposed_target, stored.previous_target) == ("snoozed", 110.0, None)
+
+
+@pytest.mark.parametrize("status", ["pending", "snoozed"])
+async def test_with_5_readings_a_waiting_card_is_rechecked_under_the_cap(status, heuristic_slo_agent, memory_telemetry_store):
+    """Then there's a normal, 100 ms: the re-check gives the card its new target, no higher than the 200 ms
+    cap, and a snoozed one comes back."""
+    await seed_operation(history=False)
+    await _first_hours(memory_telemetry_store, 5)
+    await storage.record_metrics(SERVICE, OPERATION, _CURRENT)
+    card = _quiet_for_14_days(status)
+    await storage.save_slo_proposal(card)
+
+    await heuristic_slo_agent.run_cycle()
+
+    stored = await storage.get_slo_proposal(card.id)
+    assert (stored.status, stored.proposed_target, stored.previous_target) == ("pending", 200.0, 110.0)
+    assert "so 200 ms leaves 0% of the budget." in stored.reasoning
+
+
+@pytest.mark.parametrize(("slow", "offered"), [(0.10, False), (0.03, True)])
+async def test_a_partly_slow_first_hour_looked_at_after_6_hours_is_as_before(
+    slow, offered, heuristic_slo_agent, memory_telemetry_store,
+):
+    """6 hours are past the wait. A tenth of the first hour slow is 1.7% of the requests: 200 ms leaves
+    nothing, so it's skipped, until about 10 hours. 3% of it is 0.5%, and the card is offered."""
+    await seed_operation(history=False)
+    await _hourly(memory_telemetry_store, [("SERVER", 1000.0 * slow, False, 600.0), ("SERVER", 1000.0 * (1 - slow), False, 100.0)], hours=1, first=6)
+    await _hourly(memory_telemetry_store, [("SERVER", 1000.0, False, 100.0)], hours=5)
+
+    analysis = await _analysis(heuristic_slo_agent, _CURRENT)
+
+    latency = [p for p in analysis["proposals"] if p["type"] == "latency"]
+    assert bool(latency) is offered
+    assert [s["slo_type"] for s in analysis["skipped_proposals"]] == ([] if offered else ["latency"])
+    assert all(p["target"] <= 200.0 for p in latency)
+
+
+async def test_a_648_ms_card_from_before_is_held_to_the_cap_by_its_daily_recheck(heuristic_slo_agent, memory_telemetry_store):
+    """A card made at 648 ms in the first hour, before the wait, re-checked a day on: the cap reads 26
+    hours now, 200 ms, and the card comes down to it, risky, saying it leaves nothing."""
+    await seed_operation(history=False)
+    await _first_hours(memory_telemetry_store, 26)
+    await storage.record_metrics(SERVICE, OPERATION, _CURRENT)
+    card = SloProposal(
+        id=str(ULID()), agent_id="slo-agent", service_name=SERVICE, operation_name=OPERATION, slo_type=SloType.LATENCY,
+        proposed_target=648.0, reasoning="Latency SLO based on normal p99 of 602 ms.", observed_baseline=602.0,
+        headroom_pct=7.6, data_hours=1.0, provisional=True, created_at=_ago(hours=25), rechecked_at=_ago(hours=25),
+    )
+    await storage.save_slo_proposal(card)
+
+    await heuristic_slo_agent.run_cycle()
+
+    stored = await storage.get_slo_proposal(card.id)
+    assert (stored.status, stored.proposed_target, stored.previous_target, stored.risk.value) == ("pending", 200.0, 648.0, "risky")
+    assert "so 200 ms leaves 0% of the budget." in stored.reasoning
+
+
+async def _readings(store, plan: list[list[tuple[float, float]]], *, days_before: int = 0) -> None:
+    """One hourly reading per item, oldest first, the last the hour just ended: each a list of (requests,
+    ms) written at minute 30 of its hour. With ``days_before``, one request at 100 ms that many days
+    before the first, as from a smoke test: a reading of its own."""
+    top = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    first = top - len(plan) * HOUR + timedelta(minutes=30)
+    await store.write_spans(get_tenant_id(), [
+        *[_span(OPERATION, first + i * HOUR, requests, kind="SERVER", ms=ms) for i, hour in enumerate(plan) for requests, ms in hour],
+        *([_span(OPERATION, first - timedelta(days=days_before), 1.0, kind="SERVER", ms=100.0)] if days_before else []),
+    ])
+
+
+_FAST = [(1000.0, 100.0)]
+_TRICKLE = [(5.0, 100.0)]
+# Starts that aren't a slow first clock hour: the hours a slow start touches, then the hour after it,
+# again and again.
+_STARTS = {
+    # Started at :30, its first 60 minutes at 600 ms: all of its first hour, half of the next.
+    "slow 60 minutes from :30": ([[(500.0, 600.0)], [(500.0, 600.0), (500.0, 100.0)]], _FAST),
+    # Started at :55, its first 10 minutes at 600 ms: 83 in its first hour, 83 beside 917 in the next.
+    "slow 10 minutes from :55": ([[(83.0, 600.0)], [(83.0, 600.0), (917.0, 100.0)]], _FAST),
+    # A slow first hour, an hour at 100 ms, then a redeploy's slow hour.
+    "slow again after a restart": ([[(1000.0, 600.0)], _FAST, [(1000.0, 600.0)]], _FAST),
+    # A cold trickle: 5 requests at 600 ms in each of its first two hours, then 1,000 an hour.
+    "a slow trickle for 2 hours": ([[(5.0, 600.0)], [(5.0, 600.0)]], _FAST),
+    # The same, and it stays a trickle: 5 requests an hour at 100 ms. Each hour is a reading.
+    "a slow trickle, then a trickle": ([[(5.0, 600.0)], [(5.0, 600.0)]], _TRICKLE),
+}
+
+
+def _plan(start: str, readings: int) -> list[list[tuple[float, float]]]:
+    first, then = _STARTS[start]
+    return (first + [then] * readings)[:readings]
+
+
+@pytest.mark.parametrize("readings", [2, 3, 4, 5, 6])
+@pytest.mark.parametrize("start", list(_STARTS))
+@pytest.mark.parametrize("llm", [False, True], ids=["heuristics", "LLM"])
+async def test_a_slow_start_that_isnt_a_clock_hour_is_held_to_the_cap_from_5_readings(
+    llm, start, readings, heuristic_slo_agent, memory_telemetry_store, monkeypatch,
+):
+    """Each of these makes 2 slow readings, so of 3 or 4 the median could be slow, and a 648 ms card went
+    through under a cap of 1,200 or 700 ms (603 ms from the heuristics on a trickle). Under 5 readings,
+    no card, and the wait is said. Of 5 the median is 100 ms, so nothing over 200 ms is offered."""
+    _scripted(llm, monkeypatch)
+    await seed_operation(history=False)
+    await _readings(memory_telemetry_store, _plan(start, readings))
+
+    analysis = await _analysis(heuristic_slo_agent, _CURRENT)
+
+    latency = [p["target"] for p in analysis["proposals"] if p["type"] == "latency"]
+    if readings < 5:
+        assert latency == []
+        assert analysis["skipped_proposals"] == [_waiting(readings)]
+    else:
+        skipped = [(s["slo_type"], s["target"]) for s in analysis["skipped_proposals"]]
+        assert all(target <= 200.0 for target in latency)
+        assert len(latency) + len(skipped) == 1 and all(target == 200.0 for _, target in skipped)
+
+
+@pytest.mark.parametrize("readings", [3, 4, 5, 6])
+@pytest.mark.parametrize("llm", [False, True], ids=["heuristics", "LLM"])
+async def test_an_hour_days_before_is_a_reading_like_any_other(
+    llm, readings, heuristic_slo_agent, memory_telemetry_store, monkeypatch,
+):
+    """One request 3 days before a slow 60 minutes from :30, as from a smoke test. Every hour counts, so
+    it's one of the readings and the slow start 2 of them. Of 3 or 4 that's no normal yet: the wait. Of 5,
+    the median is 100 ms and nothing over 200 ms is offered. With the first hour of the 14 days left out,
+    the smoke test's went, and the slow start was 2 of 3 or 4 hours: a 648 ms card, not provisional."""
+    _scripted(llm, monkeypatch)
+    await seed_operation(history=False)
+    await _readings(memory_telemetry_store, _plan("slow 60 minutes from :30", readings - 1), days_before=3)
+
+    analysis = await _analysis(heuristic_slo_agent, _CURRENT)
+
+    latency = [p["target"] for p in analysis["proposals"] if p["type"] == "latency"]
+    if readings < 5:
+        assert latency == []
+        assert analysis["skipped_proposals"] == [_waiting(readings)]
+    else:
+        assert latency == []
+        assert [(s["slo_type"], s["target"]) for s in analysis["skipped_proposals"]] == [("latency", 200.0)]
+        assert "so 200 ms leaves 0% of the budget." in analysis["skipped_proposals"][0]["reason"]
+
+
+@pytest.mark.parametrize(("runs_days_ago", "readings"), [((13, 6), 4), ((20, 13, 6), 4), ((13, 6, 1), 6)])
+async def test_a_job_that_runs_under_5_hours_in_14_days_gets_no_latency_proposal(
+    runs_days_ago, readings, heuristic_slo_agent, memory_telemetry_store,
+):
+    """A weekly 10-minute job from :55, at 100 ms: each run is 2 readings, so 2 runs in the last 14 days
+    are 4, and a run 20 days ago isn't one of them. With no baseline it waits for as long as it runs
+    weekly. Before, it got a 108 ms card. A third run in the 14 days makes 6, and it gets that card."""
+    await seed_operation(history=False)
+    top = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        _span(OPERATION, top - timedelta(days=days) + offset, 500.0, kind="SERVER", ms=100.0)
+        for days in runs_days_ago
+        for offset in (-timedelta(minutes=2, seconds=30), timedelta(minutes=2, seconds=30))  # its 5 minutes each side of the hour
+    ])
+
+    analysis = await _analysis(heuristic_slo_agent, _CURRENT)
+
+    latency = [p["target"] for p in analysis["proposals"] if p["type"] == "latency"]
+    if readings < 5:
+        assert latency == []
+        assert analysis["skipped_proposals"] == [_waiting(readings)]
+    else:
+        assert latency == [108.0]
+        assert analysis["skipped_proposals"] == []
+
+
+async def test_with_the_store_down_nothing_is_said_to_wait(heuristic_slo_agent, memory_telemetry_store, monkeypatch):
+    """With no readings this run there's nothing to tell a new operation from one with weeks of them: no
+    latency proposal (it waits for the readings, as before), and no wait said of it, which would then be
+    held back a week."""
+    await seed_operation(history=False)
+    await _first_hours(memory_telemetry_store, 2)
+    await storage.record_metrics(SERVICE, OPERATION, _CURRENT)
+
+    async def down(*_a, **_k):
+        raise TelemetryStoreUnavailableError("down")
+
+    monkeypatch.setattr(slo_agent_module, "baseline_histories", down)
+    observations = await heuristic_slo_agent.observe()
+    analysis = await heuristic_slo_agent.reason(observations)
+
+    assert "short_of_a_normal_p99" not in observations
+    assert [p["type"] for p in analysis["proposals"]] == ["availability"]
+    assert analysis["skipped_proposals"] == []
+    await _cycles(heuristic_slo_agent, 1)
+    assert await _skip_lines() == []
+
+
+async def test_the_cycle_that_brings_the_fifth_reading_reasons_again(heuristic_slo_agent, monkeypatch):
+    """The readings aren't in what the agent fingerprints, and its metrics row and the hour its data
+    starts in can stay the same from one hour to the next: the cycle with 5 readings still looks at its
+    latency, rather than reuse the last cycle's wait."""
+    await seed_operation(history=False)
+    await storage.record_metrics(SERVICE, OPERATION, _CURRENT)
+    for plan in ([_FAST] * 4 + [[]], [_FAST] * 5):  # the same first hour
+        store = MemoryTelemetryStore()
+        telemetry_store.set_backend(store)
+        reads._baseline_cache.clear()
+        await _readings(store, plan)
+        await heuristic_slo_agent.run_cycle()  # the fingerprint kept
+
+    assert await _pending_types() == {"availability", "latency"}

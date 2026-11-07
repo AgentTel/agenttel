@@ -222,6 +222,31 @@ def test_the_normal_p99_is_the_median_of_the_hours_so_an_outage_doesnt_move_it()
     assert raise_cap([]) is None
 
 
+def test_fewer_than_5_hours_are_no_normal_without_a_baseline():
+    """A median of a few hours is a slow start's as easily as the normal: none, and no cap, until 5 hours
+    have a p99, or a baseline stands in (test_slo_latency_first_hours)."""
+    slow_start = _hours(602.0, hours=1)
+    assert normal_p99(slow_start) is None and raise_cap(slow_start) is None
+    assert normal_p99(slow_start + _hours(100.0, hours=3)) is None
+    assert normal_p99(slow_start + _hours(100.0, hours=4)) == 100.0
+    assert normal_p99(slow_start + [{"latency_p99_ms": 0.0}] * 4) is None  # hours without a p99 don't count
+    assert normal_p99(slow_start, 100.0) == 100.0 and raise_cap(slow_start, 100.0) == 200.0
+    assert normal_p99([], 100.0) == 100.0
+
+
+def test_every_hour_with_a_p99_counts():
+    """A slow first 60 minutes from :30 is 2 readings, all of one clock hour and half the next, so it can
+    be the median of 4 and can't be of 5. A first hour that's part of one counts, and so does an hour
+    days before, such as a smoke test's. With a baseline the median is of every hour, as before."""
+    straddle = _hours(602.0, hours=2) + _hours(100.0, hours=3)
+    assert normal_p99(straddle[:4]) is None
+    assert normal_p99(straddle) == 100.0 and raise_cap(straddle) == 200.0
+    smoke_test = _hours(100.0, hours=1)
+    assert normal_p99(smoke_test + straddle[:3]) is None
+    assert normal_p99(smoke_test + straddle[:4]) == 100.0
+    assert normal_p99(_hours(50.0, hours=1) + _hours(100.0, hours=1), 100.0) == 75.0
+
+
 def test_nothing_to_read_normal_from_means_no_raise():
     window = _window([100.0] * 9900 + [150.0] * 100)
     kept = with_threshold_floor({"type": "latency", "target": 105.0, "baseline": 0.0, "reasoning": "r"}, window, [], NOW)

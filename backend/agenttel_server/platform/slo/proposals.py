@@ -39,6 +39,7 @@ from agenttel_server.models.slo import (
 from agenttel_server.models.telemetry_store import SliBucket
 from agenttel_server.platform.benchmarks import (
     PROPOSAL_MIN_ALLOWED_BAD,
+    PROPOSAL_MIN_NORMAL_HOURS,
     PROPOSAL_RAISE_CAP_X_NORMAL_P99,
 )
 from agenttel_server.platform.slo.windows import Counts, allowed_bad, budget_remaining
@@ -157,11 +158,20 @@ def enough_to_judge(window: SliBucket | None, objective: float) -> bool:
     return window is None or allowed_bad(window.total, objective) >= PROPOSAL_MIN_ALLOWED_BAD
 
 
+def hourly_p99s(history: Iterable[Mapping[str, object]]) -> list[float]:
+    """The hours' p99s, of those with one: one hourly reading each, a first hour that's part of one too."""
+    return [float(r["latency_p99_ms"]) for r in history if float(r.get("latency_p99_ms") or 0.0) > 0]  # type: ignore[arg-type]
+
+
 def normal_p99(history: Iterable[Mapping[str, object]], baseline: float | None = None) -> float | None:
     """The operation's normal p99: the median of its hourly p99s, so an outage hour doesn't move it,
     or a known baseline if that's lower, so a slowdown lasting most of the history doesn't read as
-    normal. None with neither."""
-    p99s = [float(r["latency_p99_ms"]) for r in history if float(r.get("latency_p99_ms") or 0.0) > 0]  # type: ignore[arg-type]
+    normal. With no baseline the median needs PROPOSAL_MIN_NORMAL_HOURS of them: a slow first 60
+    minutes touches at most 2 clock hours, so it can't be the median of 5, and of fewer it can be.
+    None with neither."""
+    p99s = hourly_p99s(history)
+    if not (baseline and baseline > 0) and len(p99s) < PROPOSAL_MIN_NORMAL_HOURS:
+        return None
     known = [value for value in (median(p99s) if p99s else None, baseline) if value and value > 0]
     return min(known) if known else None
 
