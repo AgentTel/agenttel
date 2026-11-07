@@ -624,6 +624,85 @@ async def test_a_7_day_report_counts_the_range_and_its_window_from_the_same_now(
     assert report.covered_from is None
 
 
+FAR = 2 * HOUR  # how far the store's clock is moved from the caller's now, either way
+
+
+async def _range_reads(store, tenant: str, key: OperationKey, now: datetime) -> dict[str, object]:
+    """Every read of the store that plans against a time, each given ``now``."""
+    edge = now - timedelta(days=7)
+    month = now - timedelta(days=30)
+    window = (await store.sli_window(tenant, [key], edge, now, now=now))[key]
+    month_window = (await store.sli_window(tenant, [key], month, now, now=now))[key]
+    series = (await store.sli_series(tenant, [key], edge, now, HOUR, now=now))[key]
+    month_series = (await store.sli_series(tenant, [key], month, now, HOUR, now=now))[key]
+    inside = (await store.sli_inside(tenant, [key], edge - 30 * MINUTE, edge + 150 * MINUTE, now=now))[key]
+    metric = await store.metric_series(tenant, key.service_name, key.operation_name, "m", edge, now, HOUR, now=now)
+    return {
+        "sli_window": (window.start, window.total, window.errors, window.sli_set, window.entry_lookback_days),
+        "sli_window (30 d)": (month_window.start, month_window.total, month_window.errors),
+        "sli_window_start": await store.sli_window_start(edge, now, now=now),
+        "sli_series": (series.resolution, [(b.start, b.total, b.errors) for b in series.buckets if b.total]),
+        "sli_series (30 d)": (month_series.resolution, [(b.start, b.total) for b in month_series.buckets if b.total]),
+        "sli_inside": [(b.start, b.total) for b in inside],
+        "sli_first_request": (await store.sli_first_request(tenant, [key], now - timedelta(days=90), now, now=now))[key],
+        "sli_last_bucket": (await store.sli_last_bucket(tenant, [key], edge, now, HOUR, now=now))[key],
+        "sli_retention_horizon": await store.sli_retention_horizon(now=now),
+        "metric_series": [(b.start, b.count) for b in metric],
+        "history_start": await store.history_start(tenant, now=now),
+    }
+
+
+@pytest.mark.parametrize("kept_days", [None, 7], ids=["kept", "kept-7-days"])
+async def test_a_read_given_now_answers_the_same_whatever_the_stores_clock(store, store_clock, kept_days):
+    """Every read that plans against a time plans against the ``now`` it's given alone: its resolution,
+    the retention horizon, the entry lookback and the history horizon. With the store's clock at the
+    caller's now, then FAR ahead and FAR behind, each answers the same. The data sits an hour inside each
+    horizon, where one moved FAR on would leave it out, and an hour outside, where one moved FAR back would
+    take in what a lazy TTL still holds. A call out older than the key's first SERVER span is its first
+    request only if a lookback moved past that span says the key counts every span."""
+    tenant, now = _tenant(), _off_the_hour()
+    store_clock.run_from(now)
+    lookback = timedelta(days=kept_days or 90)  # a key's deciding spans: 90 days, or what retention keeps
+    history = timedelta(days=kept_days or 395)  # ClickHouse's hourly rollup keeps 395 days by default
+    edge, service = now - timedelta(days=7), "svc"
+    key = OperationKey(service, "op")
+    server = _span(service, "op", now - lookback + HOUR, weight=1.0, kind="SERVER")
+    await store.write_spans(tenant, [
+        _span(service, "op", now - history - HOUR, weight=128.0),
+        _span(service, "op", now - history + HOUR, weight=64.0),
+        server,
+        _span(service, "op", now - lookback + MINUTE, weight=512.0, kind="CLIENT", parent=server.span_id),
+        _span(service, "op", edge - 30 * MINUTE, weight=8.0),
+        _span(service, "op", edge + 30 * MINUTE, weight=1.0),
+        _span(service, "op", edge + 30 * MINUTE, weight=1000.0, kind="CLIENT", parent=server.span_id),
+        _span(service, "op", edge + 90 * MINUTE, weight=2.0, error=True),
+        _span(service, "op", now - 10 * MINUTE, weight=4.0),
+        _span(service, "op", now - 10 * MINUTE, weight=1000.0, kind="CLIENT", parent=server.span_id),
+    ])
+    await store.write_metric_points(tenant, [
+        MetricPoint(service_name=service, operation_name="op", metric_name="m", timestamp=at, value=1.0)
+        for at in (edge - 30 * MINUTE, edge + 30 * MINUTE, edge + 90 * MINUTE, now - 10 * MINUTE)
+    ])
+    if kept_days:
+        await store.apply_retention(RetentionSettings(
+            raw_days=kept_days, log_days=30, minute_rollup_days=kept_days, hourly_rollup_days=kept_days,
+        ))
+
+    answers = {}
+    for clock, offset in (("the caller's", timedelta(0)), ("ahead", FAR), ("behind", -FAR)):
+        store_clock.run_from(now + offset)
+        answers[clock] = await _range_reads(store, tenant, key, now)
+
+    same = answers["the caller's"]
+    # What it served, from the window's first whole minute: the 1,000 calls out under it don't count.
+    in_window = 7.0 + (64.0 + 1.0 if kept_days else 0.0)  # at 7 days, the oldest span and the SERVER one are in it
+    assert same["sli_window"] == (floor_to(edge, MINUTE) if not kept_days else same["sli_window_start"], in_window, 2.0, SliSet.SERVED, lookback.days)
+    assert same["sli_first_request"] is not None and same["sli_first_request"] >= floor_to(now - lookback, HOUR)
+    for clock in ("ahead", "behind"):
+        moved = {read: (answer, same[read]) for read, answer in answers[clock].items() if answer != same[read]}
+        assert not moved, f"with the store's clock {clock}, these reads answered (moved, at the caller's): {moved}"
+
+
 async def test_a_tenant_with_no_spans_has_no_history(store):
     tenant, other = _tenant(), _tenant()
     await store.write_spans(other, [_span("svc", "op", _base())])
