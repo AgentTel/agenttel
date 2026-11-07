@@ -8,6 +8,10 @@ fake), Postgres (today's tables) and ClickHouse (the default).
 Rules every implementation keeps:
 
     tenant ─────────▶ always an argument, never the ContextVar
+    now ────────────▶ the caller's, on every read that plans by time (resolution, retention
+                      horizon, entry lookback): the one its range was built from, so
+                      [now − 7 d, now) reads minutes and starts 7 days back. None: the
+                      store's own clock, read once for the call
     sli_series ─────▶ dense buckets, epoch-aligned, [start, end), resolution
                       by age (minutes within 7 days, hours beyond)
     sli_window ─────▶ one bucket per key over [start, end), not aligned to W;
@@ -165,10 +169,12 @@ class TelemetryStore(ABC):
         with_latency: bool = False,
         with_p99: bool = True,
         all_spans: bool = False,
+        now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
         """Total, errors and latency per bucket for every key, in one call. ``with_p99`` False is for
         a caller that only counts: asked for no percentile and no histogram, the store reads none,
-        which on a long range over many keys is most of the read's memory."""
+        which on a long range over many keys is most of the read's memory. ``now``: the caller's,
+        which the resolution and retention are measured back from (see the rules above)."""
 
     @abstractmethod
     async def sli_window(
@@ -182,6 +188,7 @@ class TelemetryStore(ABC):
         with_latency: bool = False,
         with_p99: bool = True,
         all_spans: bool = False,
+        now: datetime | None = None,
     ) -> dict[OperationKey, SliBucket]:
         """One bucket per key over [start floored to the resolution, end): totals and a merged p99.
 
@@ -189,24 +196,26 @@ class TelemetryStore(ABC):
         unlike ``sli_series`` with step = W, the bucket isn't aligned to a
         multiple of W. When the store's retention starts after ``start``, the
         bucket's ``start`` is the oldest time it covers, so callers can tell
-        a short history from a quiet one.
+        a short history from a quiet one. Planned against ``now``, the caller's: a
+        window starting 7 days before it reads whole minutes, one starting earlier whole
+        hours, from the hour it starts in.
         """
 
     @abstractmethod
-    async def sli_window_start(self, start: datetime, end: datetime) -> datetime:
-        """Where ``sli_window(start, end)`` would start, without reading any telemetry: later
-        than ``start`` when retention, or the store's own start, cuts the window short."""
+    async def sli_window_start(self, start: datetime, end: datetime, *, now: datetime | None = None) -> datetime:
+        """Where ``sli_window(start, end, now=now)`` would start, without reading any telemetry:
+        later than ``start`` when retention, or the store's own start, cuts the window short."""
 
     @abstractmethod
-    async def sli_retention_horizon(self) -> datetime | None:
-        """The oldest time retention leaves in the SLI rollup a long read uses, None while nothing is
-        deleted. Retention alone, unlike ``sli_window_start``: a store that began recently has deleted
-        nothing, and its windows really are still growing."""
+    async def sli_retention_horizon(self, *, now: datetime | None = None) -> datetime | None:
+        """The oldest time retention leaves in the SLI rollup a long read uses, as of ``now``, None while
+        nothing is deleted. Retention alone, unlike ``sli_window_start``: a store that began recently has
+        deleted nothing, and its windows really are still growing."""
 
     @abstractmethod
     async def sli_inside(
         self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
-        *, with_latency: bool = False,
+        *, with_latency: bool = False, now: datetime | None = None,
     ) -> dict[OperationKey, list[SliBucket]]:
         """Per key, the buckets with requests lying wholly inside [start, end), oldest first:
         whole minutes while the store holds minutes, whole hours before that, at any age
@@ -217,6 +226,7 @@ class TelemetryStore(ABC):
     @abstractmethod
     async def sli_first_request(
         self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
+        *, now: datetime | None = None,
     ) -> dict[OperationKey, datetime | None]:
         """Per key, the start of the first bucket with requests in [start, end), None for a key
         with none. To the minute within the last 3 days, a whole hour may be all a store
@@ -226,6 +236,7 @@ class TelemetryStore(ABC):
     @abstractmethod
     async def sli_last_bucket(
         self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, step: timedelta,
+        *, now: datetime | None = None,
     ) -> dict[OperationKey, datetime | None]:
         """Per key, the start of the last bucket of ``step`` with requests: what ``sli_series`` over
         the same arguments has as its last bucket with requests, without building the others. None for
@@ -238,7 +249,7 @@ class TelemetryStore(ABC):
         return None
 
     @abstractmethod
-    async def history_start(self, tenant_id: str) -> datetime | None:
+    async def history_start(self, tenant_id: str, *, now: datetime | None = None) -> datetime | None:
         """When the tenant's history starts: its oldest span the store still answers for,
         None when it has none. Never earlier than where an ``sli_window`` over all of
         time would start (retention, and a store's own start); a store that reads hourly
@@ -274,6 +285,8 @@ class TelemetryStore(ABC):
         start: datetime,
         end: datetime,
         step: timedelta,
+        *,
+        now: datetime | None = None,
     ) -> list[MetricBucket]:
         """Metric points bucketed by step, only buckets that have points, oldest first."""
 

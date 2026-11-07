@@ -507,7 +507,9 @@ async def test_days_before_covered_from_are_no_data(client: AsyncClient, memory_
 
     data = await _report(client)
 
-    assert _time(data["covered_from"]) == ceil_to(memory_telemetry_store._horizon, HOUR)
+    # The default range starts 7 days before the now it was parsed with, so it's read in whole minutes:
+    # the store's history starts at the first whole minute after its retention cut.
+    assert _time(data["covered_from"]) == ceil_to(memory_telemetry_store._horizon, MINUTE)
     row = _row(data, slo)
     assert _day(data, row, old)["status"] == "no_data"
     assert _day(data, row, recent)["status"] == "healthy"

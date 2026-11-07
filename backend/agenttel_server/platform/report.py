@@ -11,7 +11,7 @@
         R2 sli_last_bucket(from, to, 1 h) ─▶ the last hour with requests its SLI counts
         R3 slo_series(day of from, to, 1 d) ▶ days[]
         R4 read_slos(SLOs, now=to) ─────────▶ the window budget's counts at `to`
-                                               (budget_used_in_range)
+                                               (budget_used_in_range), planned against now
         R5 summaries_over(services, strict) ▶ services[] and covered_from
         R6 sli_last_bucket(lookback, now, 1 h) ▶ for SLOs counting what their operation serves (R4)
                                                and not shown serving in the last day by R2: the
@@ -20,6 +20,8 @@
     process's memory, and clients repeating them shouldn't stop the API. The rest wait their turn, up
     to REPORT_SLOT_WAIT, and then read as the store being unavailable: with a hung store each turn
     takes as long as a read's timeout, and waits would stack on it.
+    Every read is planned against one clock, the one the range was parsed with: a range ending now
+    ends at the same now its 7-day windows are read back from, so they read whole minutes.
     A past range keeps an SLO that existed in it. One removed inside the range reads corrections,
     edits and R1 to R4 again for each hour holding a removal, at most REMOVAL_READS_AT_ONCE at a
     time, up to the last whole hour before the removal: R4 always reads whole hours, so every read
@@ -138,7 +140,8 @@ async def build_report(time_range: TimeRange, *, now: datetime | None = None) ->
 
 
 async def _build_report(time_range: TimeRange, *, now: datetime | None) -> Report:
-    now = now or datetime.now(timezone.utc)
+    # The clock the range came from: its `to` is this now when it ends now, and every read plans against it.
+    now = now or time_range.now or datetime.now(timezone.utc)
     start, end = time_range.start, time_range.end
     tenant_id = get_tenant_id()
 
@@ -267,10 +270,10 @@ async def _slo_rows(
     edits = await _edits_since(start)
 
     keys = [slo_key(slo) for slo in slos]
-    measured = await sli_window(tenant_id, keys, start, end, with_latency=needs_latency(slos))  # R1
-    last_hours = await last_buckets(tenant_id, slos, start, end, HOUR)  # R2
-    daily = await slo_series(tenant_id, slos, day_starts[0], end, DAY, with_p99=False)  # R3
-    readings = await read_slos(tenant_id, slos, end, (), corrections=corrections)  # R4
+    measured = await sli_window(tenant_id, keys, start, end, now=now, with_latency=needs_latency(slos))  # R1
+    last_hours = await last_buckets(tenant_id, slos, start, end, HOUR, now=now)  # R2
+    daily = await slo_series(tenant_id, slos, day_starts[0], end, DAY, now=now, with_p99=False)  # R3
+    readings = await read_slos(tenant_id, slos, end, (), corrections=corrections, present=now)  # R4
     served = await _last_served(tenant_id, slos, readings, last_hours, now)  # R6
 
     rows = []
@@ -309,7 +312,7 @@ async def _last_served(
     if not wanted:
         return {}
     lookback = timedelta(days=max(int(readings[slo.id].entry_lookback_days or 0) for slo in wanted))
-    return await last_buckets(tenant_id, wanted, now - lookback, now, HOUR)
+    return await last_buckets(tenant_id, wanted, now - lookback, now, HOUR, now=now)
 
 
 async def _slo_row(
@@ -337,7 +340,7 @@ async def _slo_row(
 
     # The measured span's counts (R1), correction windows removed, as the budget does. A range
     # p99 keeps what they cover: it can't be recomputed without it.
-    counts, _ = await without_corrections(tenant_id, slo, bucket, corrections, start, end)
+    counts, _ = await without_corrections(tenant_id, slo, bucket, corrections, start, end, now=now)
     requests, bad = counts.total, counts.bad
     ratio = bad_ratio(counts)
     has_requests = ratio is not None

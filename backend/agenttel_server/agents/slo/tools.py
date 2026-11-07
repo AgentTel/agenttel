@@ -442,7 +442,7 @@ async def _tool_get_burn_rate_history(
     now = datetime.now(timezone.utc)
     try:
         series = await burn_series(
-            context.tenant_id, slos, now - timedelta(hours=BURN_HISTORY_HOURS), now, timedelta(hours=1),
+            context.tenant_id, slos, now - timedelta(hours=BURN_HISTORY_HOURS), now, timedelta(hours=1), now=now,
         )
     except TelemetryStoreUnavailableError:
         return BurnRateHistoryOutput(status="unavailable", slo_id=params.slo_id or slos[0].id, service=params.service)

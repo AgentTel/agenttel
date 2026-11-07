@@ -11,13 +11,15 @@
     a value too large or too old for a date is a bad range, like any other; so is a from
     before 1970, older than any telemetry and than some stores can read
 
-The server, not the caller, picks the store's resolution for the range.
+The server, not the caller, picks the store's resolution for the range, against the
+clock reading the range was parsed with (``TimeRange.now``): a read of the range plans
+against that same now, so "the last 7 days" is read as 7 days, in whole minutes.
 """
 
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta, timezone
 
 WINDOWS: dict[str, timedelta] = {
@@ -43,11 +45,13 @@ class TimeRangeError(ValueError):
 
 @dataclass(frozen=True)
 class TimeRange:
-    """[start, end) in UTC; ``window`` is the shorthand it was asked with, if any."""
+    """[start, end) in UTC; ``window`` is the shorthand it was asked with, if any; ``now``, the clock
+    reading it was parsed against, which a read of it passes the store (None for one built by hand)."""
 
     start: datetime
     end: datetime
     window: str | None = None
+    now: datetime | None = field(default=None, compare=False)
 
     @property
     def seconds(self) -> float:
@@ -97,9 +101,9 @@ def parse_time_range(
             raise TimeRangeError("give either window or from and to, not both")
         if window not in WINDOWS:
             raise TimeRangeError(f"window must be one of {', '.join(WINDOWS)}")
-        return TimeRange(start=now - WINDOWS[window], end=now, window=window)
+        return TimeRange(start=now - WINDOWS[window], end=now, window=window, now=now)
     if from_ is None and to is None:
-        return TimeRange(start=now - WINDOWS[default_window], end=now, window=default_window)
+        return TimeRange(start=now - WINDOWS[default_window], end=now, window=default_window, now=now)
 
     end = parse_time(to, now) if to is not None else now
     try:
@@ -115,4 +119,4 @@ def parse_time_range(
         raise TimeRangeError("from must be before to")
     if end - start > MAX_RANGE + CLOCK_SKEW:
         raise TimeRangeError("a range covers at most 90 days")
-    return TimeRange(start=start, end=end)
+    return TimeRange(start=start, end=end, now=now)

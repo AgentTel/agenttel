@@ -99,6 +99,7 @@ from agenttel_server.platform.telemetry_store.series import (
     plan_inside,
     plan_series,
     plan_window,
+    present,
     split_keys,
     to_utc,
 )
@@ -293,11 +294,16 @@ class PostgresTelemetryStore(TelemetryStore):
         self._retention_days = retention_days
         self._index_task: asyncio.Task | None = None
 
-    def _horizon(self) -> datetime | None:
-        """The oldest time retention still keeps; None while nothing deletes spans."""
+    def _horizon(self, now: datetime) -> datetime | None:
+        """The oldest time retention still keeps as of ``now``, the read's; None while nothing deletes spans.
+        A read's own now, not the clock: at the default 7 days a 7-day window starts at it, and a horizon
+        a moment later than the window's start would cut its first minute, or read it in hours. A pass
+        that runs between the caller reading its now and the read deletes up to that gap past this, so
+        the first whole minute after it can have lost its oldest requests, and is still read; the memory
+        store, which keeps where its pass cut, starts at the next minute (docs/architecture/storage.md)."""
         if self._retention_days is None:
             return None
-        return datetime.now(timezone.utc) - timedelta(days=self._retention_days)
+        return now - timedelta(days=self._retention_days)
 
     async def initialize(self) -> None:
         if self._build_index:
@@ -500,22 +506,24 @@ class PostgresTelemetryStore(TelemetryStore):
         with_latency: bool = False,
         with_p99: bool = True,
         all_spans: bool = False,
+        now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
         check_keys(keys)
-        plan = plan_series(start, end, step)
+        now = present(now)
+        plan = plan_series(start, end, step, now=now)
         if not keys:
             return {}
         return await self._series(
-            tenant_id, keys, plan, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99, all_spans=all_spans,
+            tenant_id, keys, plan, now, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
+            all_spans=all_spans,
         )
 
-    async def _entry_rule(self, conn: Any, tenant_id: str, keys: Sequence[OperationKey]) -> EntryRule:
+    async def _entry_rule(self, conn: Any, tenant_id: str, keys: Sequence[OperationKey], now: datetime) -> EntryRule:
         """The keys that count only their entry spans, those with a deciding span (series.py). Under the
         lookup limit: off its own index, while that's being built, a key with many calls out and no
         deciding span reads all of them."""
         named = [key for key in keys if key.operation_name is not None]
-        now = datetime.now(timezone.utc)
-        cutoff = entry_cutoff(now, self._horizon())
+        cutoff = entry_cutoff(now, self._horizon(now))
         async with conn.transaction():
             await conn.execute(f"SET LOCAL statement_timeout = {LOOKUP_TIMEOUT_MS}")
             rows = await conn.fetch(
@@ -531,14 +539,15 @@ class PostgresTelemetryStore(TelemetryStore):
         return EntryRule(frozenset(found), round((now - cutoff) / DAY))
 
     async def _series(
-        self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, *,
+        self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, now: datetime, *,
         with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
     ) -> dict[OperationKey, SliSeries]:
         resolution = plan.resolution.total_seconds()
         step_seconds = plan.step.total_seconds()
         services, whole_services, operations = split_keys(keys)
-        # A bucket retention cut through reads as empty on every store, whatever it still holds.
-        horizon = self._horizon()
+        # A bucket the horizon, as of the read's now, cuts through reads as empty, whatever it still holds.
+        # (One a pass cut after the caller read its now can still be read, short what it took: _horizon.)
+        horizon = self._horizon(now)
         held = min(max(plan.start, ceil_to(horizon, plan.resolution)), plan.end) if horizon else plan.start
         async with self._conn() as conn:
             rows = await conn.fetch(
@@ -564,7 +573,7 @@ class PostgresTelemetryStore(TelemetryStore):
                 whole_services,
                 operations,
             )
-            rule = ALL_SPANS if all_spans else await self._entry_rule(conn, tenant_id, keys)
+            rule = ALL_SPANS if all_spans else await self._entry_rule(conn, tenant_id, keys, now)
         cells: dict[CellKey, SliCell] = {}
         for row in rows:
             bucket = datetime.fromtimestamp(float(row["bucket"]), tz=timezone.utc)
@@ -590,9 +599,11 @@ class PostgresTelemetryStore(TelemetryStore):
         with_latency: bool = False,
         with_p99: bool = True,
         all_spans: bool = False,
+        now: datetime | None = None,
     ) -> dict[OperationKey, SliBucket]:
         check_keys(keys)
-        plan = plan_window(start, end, horizon=self._horizon())
+        now = present(now)
+        plan = plan_window(start, end, now=now, horizon=self._horizon(now))
         if not keys:
             return {}
         services, whole_services, operations = split_keys(keys)
@@ -615,7 +626,7 @@ class PostgresTelemetryStore(TelemetryStore):
                 whole_services,
                 operations,
             )
-            rule = ALL_SPANS if all_spans else await self._entry_rule(conn, tenant_id, keys)
+            rule = ALL_SPANS if all_spans else await self._entry_rule(conn, tenant_id, keys, now)
         cells: dict[tuple[str, str], SliCell] = {}
         for row in rows:
             cell = cells.setdefault((row["service_name"], row["operation_name"]), SliCell())
@@ -624,33 +635,36 @@ class PostgresTelemetryStore(TelemetryStore):
             plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99, rule=rule,
         )
 
-    async def sli_retention_horizon(self) -> datetime | None:
-        return self._horizon()
+    async def sli_retention_horizon(self, *, now: datetime | None = None) -> datetime | None:
+        return self._horizon(present(now))
 
-    async def sli_window_start(self, start: datetime, end: datetime) -> datetime:
-        return plan_window(start, end, horizon=self._horizon()).start
+    async def sli_window_start(self, start: datetime, end: datetime, *, now: datetime | None = None) -> datetime:
+        now = present(now)
+        return plan_window(start, end, now=now, horizon=self._horizon(now)).start
 
     async def sli_inside(
         self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
-        *, with_latency: bool = False,
+        *, with_latency: bool = False, now: datetime | None = None,
     ) -> dict[OperationKey, list[SliBucket]]:
         check_keys(keys)
         if not keys:
             return {}
+        now = present(now)
         # Raw spans: minutes are held for as long as the spans are.
         return join_inside(keys, [
-            await self._series(tenant_id, keys, plan, with_latency=with_latency)
+            await self._series(tenant_id, keys, plan, now, with_latency=with_latency)
             for plan in plan_inside(start, end)
         ])
 
     async def sli_first_request(
         self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
+        *, now: datetime | None = None,
     ) -> dict[OperationKey, datetime | None]:
         check_keys(keys)
         if not keys:
             return {}
-        start, end = to_utc(start), to_utc(end)
-        horizon = self._horizon()
+        start, end, now = to_utc(start), to_utc(end), present(now)
+        horizon = self._horizon(now)
         if horizon is not None:
             start = max(start, horizon)
         services, whole_services, operations = split_keys(keys)
@@ -664,7 +678,7 @@ class PostgresTelemetryStore(TelemetryStore):
                    GROUP BY 1, 2, 3""",
                 tenant_id, services, _iso(start), _iso(end), whole_services, operations,
             )
-            entry_keys = (await self._entry_rule(conn, tenant_id, keys)).keys
+            entry_keys = (await self._entry_rule(conn, tenant_id, keys, now)).keys
         firsts = {
             part: {
                 (row["service_name"], row["operation_name"]): floor_to(parse_time(row["first_at"]), MINUTE)
@@ -676,13 +690,15 @@ class PostgresTelemetryStore(TelemetryStore):
 
     async def sli_last_bucket(
         self, tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, step: timedelta,
+        *, now: datetime | None = None,
     ) -> dict[OperationKey, datetime | None]:
         check_keys(keys)
-        plan = plan_series(start, end, step)
+        now = present(now)
+        plan = plan_series(start, end, step, now=now)
         if not keys:
             return {}
         services, whole_services, operations = split_keys(keys)
-        horizon = self._horizon()
+        horizon = self._horizon(now)
         held = min(max(plan.start, ceil_to(horizon, plan.resolution)), plan.end) if horizon else plan.start
         async with self._conn() as conn:
             rows = await conn.fetch(
@@ -702,7 +718,7 @@ class PostgresTelemetryStore(TelemetryStore):
                 whole_services,
                 operations,
             )
-            entry_keys = (await self._entry_rule(conn, tenant_id, keys)).keys
+            entry_keys = (await self._entry_rule(conn, tenant_id, keys, now)).keys
         lasts = {
             part: {
                 (row["service_name"], row["operation_name"]): floor_to(
@@ -714,10 +730,10 @@ class PostgresTelemetryStore(TelemetryStore):
         }
         return last_by_key(keys, lasts[True], lasts[False], entry_keys)
 
-    async def history_start(self, tenant_id: str) -> datetime | None:
+    async def history_start(self, tenant_id: str, *, now: datetime | None = None) -> datetime | None:
         """The oldest span by ``recorded_at``: one row off idx_spans_time, whose columns depend on
         what built the schema ((tenant_id, recorded_at) here, recorded_at alone from Alembic 005)."""
-        horizon = self._horizon()
+        horizon = self._horizon(present(now))
         async with self._conn() as conn:
             oldest = await conn.fetchval(
                 """SELECT recorded_at FROM spans
@@ -883,8 +899,10 @@ class PostgresTelemetryStore(TelemetryStore):
         start: datetime,
         end: datetime,
         step: timedelta,
+        *,
+        now: datetime | None = None,
     ) -> list[MetricBucket]:
-        plan = plan_series(start, end, step)
+        plan = plan_series(start, end, step, now=present(now))
         params: list[Any] = [
             tenant_id, service_name, metric_name,
             _iso(plan.start - _TEXT_MARGIN), _iso(plan.end + plan.resolution + _TEXT_MARGIN),

@@ -1,8 +1,10 @@
 """Telemetry is read and written only through the telemetry store.
 
-Two static guards over the core and any installed plugins:
+Three static guards over the core and any installed plugins:
 - no SQL naming a telemetry table outside the store and storage layers
 - no ClickHouse client import outside the ClickHouse store
+- every read of a time range from the store passes the caller's ``now``, so the store plans the
+  range against the clock it was built from (telemetry_store/series.py), never its own
 
 The import-linter contract in ``.importlinter`` covers the core package too;
 this test also covers installed plugins, which import-linter doesn't load.
@@ -10,6 +12,7 @@ this test also covers installed plugins, which import-linter doesn't load.
 
 from __future__ import annotations
 
+import ast
 import importlib
 import re
 from importlib.metadata import entry_points
@@ -38,6 +41,12 @@ TELEMETRY_SQL = re.compile(
 SQL_ALLOWED = ("agenttel_server/platform/storage/", "agenttel_server/platform/telemetry_store/")
 CLICKHOUSE_IMPORT = re.compile(r"^\s*(import|from)\s+clickhouse_connect\b", re.MULTILINE)
 CLICKHOUSE_ALLOWED = ("agenttel_server/platform/telemetry_store/clickhouse/",)
+# The store's reads that plan a range by its age: each takes the caller's now.
+RANGE_READS = frozenset({
+    "sli_series", "sli_window", "sli_window_start", "sli_inside", "sli_first_request", "sli_last_bucket",
+    "sli_retention_horizon", "metric_series",
+})
+STORES = ("agenttel_server/platform/telemetry_store/",)
 
 
 def _sources():
@@ -75,3 +84,40 @@ def test_the_sql_guard_catches_sql_in_any_case_and_skips_prose():
         assert TELEMETRY_SQL.search(sql), sql
     for prose in ("split a request into spans", "reads from spans that ended", "the spans table"):
         assert not TELEMETRY_SQL.search(prose), prose
+
+
+def _store_reads_without_now(tree: ast.AST) -> list[int]:
+    """Lines calling ``telemetry_store.<range read>`` (or ``….telemetry_store.<range read>``) with no ``now=``."""
+    found = []
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr in RANGE_READS):
+            continue
+        receiver = node.func.value
+        named = receiver.id if isinstance(receiver, ast.Name) else receiver.attr if isinstance(receiver, ast.Attribute) else ""
+        if named == "telemetry_store" and not any(keyword.arg == "now" for keyword in node.keywords):
+            found.append(node.lineno)
+    return found
+
+
+def test_every_range_read_passes_the_callers_now():
+    """A 7-day window built from the caller's now and planned against the store's, read a moment later,
+    starts just over 7 days back: whole hours from up to 59 minutes before it, or past a 7-day retention,
+    the next whole hour. One read sees one clock."""
+    offenders = [
+        f"{_relative(p)}:{line}"
+        for p in _sources()
+        if not _relative(p).startswith(STORES)
+        for line in _store_reads_without_now(ast.parse(p.read_text(), filename=str(p)))
+    ]
+    assert offenders == [], "pass the now the range was built from (now=...):\n" + "\n".join(offenders)
+
+
+def test_the_now_guard_finds_a_read_without_one():
+    tree = ast.parse(
+        "await telemetry_store.sli_window(t, keys, now - w, now)\n"
+        "await self.telemetry_store.sli_series(t, keys, a, b, step)\n"
+        "await telemetry_store.sli_window(t, keys, now - w, now, now=now)\n"
+        "await telemetry_store.history_start(t)\n"
+        "await sli_window(t, keys, now - w, now, now=now)\n",
+    )
+    assert _store_reads_without_now(tree) == [1, 2]

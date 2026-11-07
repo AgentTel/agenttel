@@ -1012,7 +1012,7 @@ class SloAgent(BaseAgent):
         if not keys or tenant_id in self._no_history_tenants:
             return entries  # with no readings there are no SLI normals either: the server's baselines stand
         try:
-            found = await sli_window(tenant_id, keys, now - timedelta(days=BASELINE_WINDOW_DAYS), now)
+            found = await sli_window(tenant_id, keys, now - timedelta(days=BASELINE_WINDOW_DAYS), now, now=now)
         except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
             logger.warning("Telemetry store can't answer: proposals with no normal start from every span this run")
             return entries
