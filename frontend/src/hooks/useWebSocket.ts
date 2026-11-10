@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, useCallback } from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import { extensions } from '@extensions'
 import { sendToSignIn } from '../api/client'
+import { readingFurtherBack } from './useAudit'
 
 const TOKEN_KEY = 'agenttel_token'
 
@@ -111,7 +112,8 @@ export function useWebSocket() {
             qc.invalidateQueries({ queryKey: ['approvals'] })
           }
           if (eventType.startsWith('audit') || eventType === 'action_executed') {
-            qc.invalidateQueries({ queryKey: ['audit'] })
+            // Not an audit list read past its first page, or loading its next one: see readingFurtherBack
+            qc.invalidateQueries({ queryKey: ['audit'], predicate: query => !readingFurtherBack(query) })
           }
 
           for (const live of extensions.liveQueries) {

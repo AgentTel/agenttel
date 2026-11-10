@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type ReactNode } from 'react'
+import { useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { Link, useNavigate, useParams, useSearchParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
 import type { ColumnDef } from '@tanstack/react-table'
@@ -19,6 +19,7 @@ import { noDataText } from '@/components/slo/sloText'
 import { healthBreakdown, serviceVerdict, sloCount, windowPhrase, worstSlo } from '@/components/services/serviceText'
 import { statusOf, useSloColumns } from '@/components/slo/sloColumns'
 import { useTimeRange, type TimeRangeValue } from '@/contexts/TimeRangeContext'
+import { useAuditLog } from '@/hooks/useAudit'
 import { useDeployments } from '@/hooks/useDeployments'
 import { chartResolution, useRangeTimeseries } from '@/hooks/useMetrics'
 import { useService, useServiceStatusHistory } from '@/hooks/useServices'
@@ -250,11 +251,6 @@ function OverviewTab({
   const { name } = service
   const history = useServiceStatusHistory(name)
   const deploysQuery = useDeployments(name, range.from, range.to)
-  const audit = useQuery({
-    queryKey: ['audit', 'service', name, range.from, range.to],
-    queryFn: () => api.listAudit({ service: name, from: range.from, to: range.to, limit: 10 }),
-    refetchInterval: 60_000,
-  })
   // The history API serves "No SLO" for time before the service had one: drawn as no data
   const segments: StatusBarSegment[] = useMemo(
     () =>
@@ -325,18 +321,91 @@ function OverviewTab({
         <ServiceCharts name={name} range={range} deploys={deploys} />
       )}
 
-      <Card>
-        <SectionHeader as="h2" title="What the agents did here" description="Newest first" />
-        {audit.isLoading ? (
-          <div aria-busy="true" className="h-16 animate-pulse rounded-token-sm bg-surface-2" />
-        ) : audit.isError ? (
-          <p className="text-[13px] text-text-2">Couldn&apos;t load the audit log.</p>
-        ) : (audit.data ?? []).length === 0 ? (
-          <p className="text-[13px] text-text-3">Nothing recorded for {name} in {windowPhrase(range.label)}.</p>
-        ) : (
-          <ul className="divide-y divide-line text-[13px]">
-            {(audit.data ?? []).map(entry => (
-              <li key={entry.id} className="flex flex-wrap gap-x-3 gap-y-0.5 py-2">
+      {/* A new service or range starts again at its first page, with nothing read out */}
+      <ServiceActivity key={[name, range.from, range.to].join('\n')} name={name} range={range} />
+    </div>
+  )
+}
+
+/** Rows "What the agents did here" reads at a time. */
+const ACTIVITY_PAGE = 10
+
+/** The list's own words when it can't load, read out as well when a next page fails. */
+const NOT_LOADED = "Couldn't load the audit log."
+
+/**
+ * What the agents did for this service over the range, newest first, 10 rows at a time: Show 10
+ * more reads the next page with the cursor the server returned, as the audit log does. It
+ * refreshes every minute while only the first page is loaded. Focus stays on the button while
+ * a page loads, then moves to the first row it added, and the count is read out after that.
+ * Its parent keys it on the service and range, so a new range starts again at its first page.
+ */
+function ServiceActivity({ name, range }: { name: string; range: TimeRangeValue }) {
+  const audit = useAuditLog({ service: name, from: range.from, to: range.to, limit: ACTIVITY_PAGE }, { refetchInterval: 60_000 })
+  const entries = audit.data?.pages.flatMap(p => p.data) ?? []
+  const list = useRef<HTMLUListElement>(null)
+  const pressed = useRef(false)
+  // The row Show more moves focus to, and what's read out once it's there
+  const [moved, setMoved] = useState<{ id: string; said: string } | null>(null)
+  // What a press brought, and nothing else: a refresh that changes the total isn't read out
+  const [said, setSaid] = useState('')
+  // A next page or a refresh that failed keeps the rows, with the line under them until it tries again
+  const failed = audit.isError && !audit.isFetching
+
+  const showMore = async () => {
+    if (pressed.current) return
+    pressed.current = true
+    setSaid('') // first, so the same words are read out again
+    try {
+      const before = audit.data?.pages.length ?? 0
+      const next = await audit.fetchNextPage()
+      if (next.isFetchNextPageError) {
+        setSaid(NOT_LOADED)
+        return
+      }
+      const pages = next.data?.pages ?? []
+      const rows = pages.flatMap(p => p.data)
+      const total = pages[0]?.meta.total
+      const count = `Showing ${formatCount(rows.length)}${total != null ? ` of ${formatCount(total)}` : ''}`
+      // The first row it added. A last page that came back empty takes the button away: the last row
+      const to = pages[before]?.data[0] ?? (next.hasNextPage ? undefined : rows[rows.length - 1])
+      if (to) setMoved({ id: to.id, said: count })
+      else setSaid(count)
+    } finally {
+      pressed.current = false
+    }
+  }
+  // Before paint. The render setMoved starts reads the query as it stands, so the rows are in
+  useLayoutEffect(() => {
+    if (!moved) return
+    Array.from(list.current?.querySelectorAll<HTMLElement>(':scope > li') ?? []).find(li => li.dataset.id === moved.id)?.focus()
+    // After the focus move, which would cut off a count already queued
+    setSaid(moved.said)
+    setMoved(null)
+  }, [moved])
+
+  return (
+    <Card>
+      <SectionHeader as="h2" title="What the agents did here" description="Newest first" />
+      {audit.isLoading ? (
+        <div aria-busy="true" className="h-16 animate-pulse rounded-token-sm bg-surface-2" />
+      ) : audit.isError && entries.length === 0 ? (
+        // Only with no rows to keep: a failed next page or refresh leaves them, and the focused button
+        <p className="text-[13px] text-text-2">{NOT_LOADED}</p>
+      ) : entries.length === 0 ? (
+        <p className="text-[13px] text-text-3">Nothing recorded for {name} in {windowPhrase(range.label)}.</p>
+      ) : (
+        <>
+          {/* role="list": Safari drops a list's semantics once its bullets are styled away */}
+          <ul ref={list} role="list" className="divide-y divide-line text-[13px]">
+            {entries.map(entry => (
+              <li
+                key={entry.id}
+                data-id={entry.id}
+                // Show more moves focus to the first row it added
+                tabIndex={-1}
+                className="flex flex-wrap gap-x-3 gap-y-0.5 py-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent"
+              >
                 <time dateTime={entry.timestamp} className="w-36 flex-none tabular-nums text-text-3">
                   {formatWhen(entry.timestamp)}
                 </time>
@@ -353,9 +422,27 @@ function OverviewTab({
               </li>
             ))}
           </ul>
-        )}
-      </Card>
-    </div>
+          {/* The count a press brought, in the audit log's words, or the line when it failed, while it shows */}
+          <span role="status" className="sr-only">
+            {said === NOT_LOADED && !failed ? '' : said}
+          </span>
+          {failed && <p className="mt-2 text-[13px] text-text-2">{NOT_LOADED}</p>}
+          {audit.hasNextPage && (
+            <div className="mt-2">
+              {/* aria-disabled, not disabled, while it loads: a disabled button would drop keyboard focus */}
+              <Button
+                size="sm"
+                aria-disabled={audit.isFetchingNextPage}
+                onClick={() => void showMore()}
+                className="aria-disabled:cursor-not-allowed aria-disabled:opacity-[.45] aria-disabled:hover:bg-surface"
+              >
+                {audit.isFetchingNextPage ? 'Loading…' : `Show ${ACTIVITY_PAGE} more`}
+              </Button>
+            </div>
+          )}
+        </>
+      )}
+    </Card>
   )
 }
 
