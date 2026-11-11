@@ -9,7 +9,12 @@ import { SpanDetailPanel } from '../components/SpanDetailPanel'
 import type { SpanDetail } from '../components/SpanDetailPanel'
 import type { SpanInfo } from '../api/client'
 import { spanIsError } from '../lib/spans'
+import { formatMs } from '../lib/format'
+import { FRONTEND_MARK, isFrontendService } from '../lib/frontend-service'
 import { ChevronLeft, ArrowRight, Link as LinkIcon } from 'lucide-react'
+
+/** A panel saying the page couldn't show the trace, in the bad status tokens. */
+const BAD_PANEL = 'bg-bad-soft border border-[color-mix(in_srgb,var(--bad)_30%,transparent)]'
 
 export function TraceDetail() {
   const { traceId } = useParams<{ traceId: string }>()
@@ -21,8 +26,8 @@ export function TraceDetail() {
     return (
       <div className="space-y-6">
         <PageHeader title="Trace Detail" subtitle="Missing trace ID" />
-        <div className="bg-red-50 border border-red-200 rounded-lg p-6 text-center">
-          <p className="text-sm text-red-600">No trace ID provided in URL.</p>
+        <div className={`${BAD_PANEL} rounded-lg p-6 text-center`}>
+          <p className="text-sm text-bad-text">No trace ID provided in URL.</p>
           <button
             onClick={() => navigate('/traces')}
             className="mt-4 px-4 py-2 text-sm rounded-md bg-primary-600 text-white hover:bg-primary-500"
@@ -40,9 +45,9 @@ export function TraceDetail() {
     return (
       <div className="space-y-6">
         <PageHeader title="Trace Detail" />
-        <div className="bg-red-50 border border-red-200 rounded-lg p-6 text-center">
-          <h3 className="text-lg font-medium text-red-800 mb-2">Failed to load trace</h3>
-          <p className="text-sm text-red-600 mb-4">
+        <div className={`${BAD_PANEL} rounded-lg p-6 text-center`}>
+          <h3 className="text-lg font-medium text-bad-text mb-2">Failed to load trace</h3>
+          <p className="text-sm text-bad-text mb-4">
             {trace.error instanceof Error ? trace.error.message : 'Unknown error'}
           </p>
           <div className="flex justify-center gap-3">
@@ -69,8 +74,8 @@ export function TraceDetail() {
     return (
       <div className="space-y-6">
         <PageHeader title="Trace Detail" />
-        <div className="bg-amber-50 border border-amber-200 rounded-lg p-6 text-center">
-          <p className="text-sm text-amber-700">Trace not found.</p>
+        <div className="bg-warn-soft border border-[color-mix(in_srgb,var(--warn)_30%,transparent)] rounded-lg p-6 text-center">
+          <p className="text-sm text-warn-text">Trace not found.</p>
           <button
             onClick={() => navigate('/traces')}
             className="mt-4 px-4 py-2 text-sm rounded-md bg-primary-600 text-white hover:bg-primary-500"
@@ -135,9 +140,15 @@ export function TraceDetail() {
         <SummaryCard label="Total Spans" value={String(summary.span_count)} />
         <SummaryCard
           label="Duration"
-          value={formatDuration(summary.total_duration_ms)}
+          value={formatMs(summary.total_duration_ms)}
         />
-        <div className={`rounded-lg border p-4 ${hasErrors ? 'border-red-200 bg-red-50' : 'border-green-200 bg-green-50'}`}>
+        <div
+          className={`rounded-lg border p-4 ${
+            hasErrors
+              ? 'border-[color-mix(in_srgb,var(--bad)_30%,transparent)] bg-bad-soft'
+              : 'border-[color-mix(in_srgb,var(--ok)_30%,transparent)] bg-ok-soft'
+          }`}
+        >
           <p className="text-xs text-surface-600 mb-1">Status</p>
           <StatusBadge variant={hasErrors ? 'error' : 'success'} label={hasErrors ? 'HAS ERRORS' : 'OK'} size="md" />
         </div>
@@ -145,7 +156,7 @@ export function TraceDetail() {
 
       {/* Call chain flow direction */}
       {callChain.length > 1 && (
-        <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4">
+        <div className="bg-surface rounded-lg border border-surface-200 shadow-card p-4">
           <h3 className="text-xs text-surface-500 uppercase tracking-wider font-medium mb-3">
             Call Flow
           </h3>
@@ -155,18 +166,18 @@ export function TraceDetail() {
 
       {/* Correlated backend trace */}
       {correlatedTraceId && (
-        <div className="bg-indigo-50 border border-indigo-200 rounded-lg p-4">
+        <div className="bg-accent-soft border border-[color-mix(in_srgb,var(--accent)_35%,transparent)] rounded-lg p-4">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-3">
-              <div className="flex items-center gap-1.5 text-indigo-700">
+              <div className="flex items-center gap-1.5 text-accent-text">
                 <LinkIcon className="w-4 h-4" />
                 <span className="text-sm font-medium">Correlated Backend Trace</span>
               </div>
-              <span className="font-mono text-xs text-indigo-600">{correlatedTraceId.slice(0, 24)}...</span>
+              <span className="font-mono text-xs text-accent-text">{correlatedTraceId.slice(0, 24)}...</span>
             </div>
             <button
               onClick={() => navigate(`/traces/${correlatedTraceId}`)}
-              className="px-3 py-1.5 text-xs font-medium rounded-md bg-indigo-600 text-white hover:bg-indigo-500 transition-colors"
+              className="px-3 py-1.5 text-xs font-medium rounded-md bg-primary-600 text-white hover:bg-primary-500 transition-colors"
             >
               View Backend Trace
             </button>
@@ -176,7 +187,7 @@ export function TraceDetail() {
 
       {/* Services involved */}
       {summary.services.length > 0 && (
-        <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4">
+        <div className="bg-surface rounded-lg border border-surface-200 shadow-card p-4">
           <h3 className="text-xs text-surface-500 uppercase tracking-wider font-medium mb-3">
             Services Involved ({summary.services.length})
           </h3>
@@ -186,12 +197,12 @@ export function TraceDetail() {
                 key={svc}
                 className={`inline-flex items-center gap-1.5 text-sm px-2.5 py-1 rounded-md border ${
                   isFrontendService(svc)
-                    ? 'bg-violet-50 text-violet-700 border-violet-200'
+                    ? `${FRONTEND_MARK.chip} ${FRONTEND_MARK.edge}`
                     : 'bg-primary-50 text-primary-700 border-primary-200'
                 }`}
               >
                 {isFrontendService(svc) && (
-                  <span className="text-[10px] font-semibold bg-violet-200 text-violet-800 px-1 py-0.5 rounded">
+                  <span className={`text-[10px] font-semibold ${FRONTEND_MARK.label} px-1 py-0.5 rounded`}>
                     FE
                   </span>
                 )}
@@ -203,7 +214,7 @@ export function TraceDetail() {
       )}
 
       {/* Waterfall chart */}
-      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4">
+      <div className="bg-surface rounded-lg border border-surface-200 shadow-card p-4">
         <h3 className="text-xs text-surface-500 uppercase tracking-wider font-medium mb-4">
           Span Waterfall
         </h3>
@@ -211,7 +222,7 @@ export function TraceDetail() {
       </div>
 
       {/* Span details table */}
-      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card overflow-hidden">
+      <div className="bg-surface rounded-lg border border-surface-200 shadow-card overflow-hidden">
         <div className="px-4 py-3 border-b border-surface-200">
           <h3 className="text-xs text-surface-500 uppercase tracking-wider font-medium">
             All Spans ({spans.length})
@@ -232,18 +243,25 @@ export function TraceDetail() {
               {spans.map(span => {
                 const isError = spanIsError(span)
                 const isFE = isFrontendService(span.service_name)
+                const isSelected = (span.span_id ?? span.id) === selectedSpan?.span_id
                 return (
                   <tr
                     key={span.span_id ?? span.id}
                     onClick={() => handleSpanClick(span)}
                     className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer ${
-                      isError ? 'bg-red-50/50' : ''
-                    } ${(span.span_id ?? span.id) === selectedSpan?.span_id ? 'bg-primary-50' : ''}`}
+                      // An error span keeps its tint when it's the one selected
+                      isError
+                        ? 'bg-[color-mix(in_srgb,var(--bad-soft)_50%,transparent)]'
+                        : isSelected ? 'bg-primary-50' : ''
+                    } ${
+                      // The selected span's accent edge, as the ui DataTable marks a row, so an error span shows it too
+                      isSelected ? '[&>td:first-child]:shadow-[inset_2px_0_0_var(--accent)]' : ''
+                    }`}
                   >
                     <td className="px-4 py-2.5">
                       <div className="flex items-center gap-1.5">
                         {isFE && (
-                          <span className="text-[9px] font-semibold bg-violet-200 text-violet-800 px-1 py-0.5 rounded shrink-0">
+                          <span className={`text-[9px] font-semibold ${FRONTEND_MARK.label} px-1 py-0.5 rounded shrink-0`}>
                             FE
                           </span>
                         )}
@@ -252,7 +270,7 @@ export function TraceDetail() {
                     </td>
                     <td className="px-4 py-2.5 text-surface-700 truncate max-w-[250px]">{span.operation_name}</td>
                     <td className="px-4 py-2.5 text-xs text-surface-500">{span.span_kind || 'INTERNAL'}</td>
-                    <td className="px-4 py-2.5 text-right font-mono text-xs">{formatDuration(span.duration_ms || 0)}</td>
+                    <td className="px-4 py-2.5 text-right font-mono text-xs">{formatMs(span.duration_ms)}</td>
                     <td className="px-4 py-2.5 text-center">
                       <StatusBadge
                         variant={isError ? 'error' : 'success'}
@@ -274,11 +292,6 @@ export function TraceDetail() {
       />
     </div>
   )
-}
-
-/** Check if a service name represents a frontend/browser service. */
-function isFrontendService(serviceName: string): boolean {
-  return serviceName.endsWith('-web') || serviceName.endsWith('-frontend') || serviceName.endsWith('-browser')
 }
 
 /** Find the backend trace ID correlated via AgentTel attributes. */
@@ -329,20 +342,20 @@ function CallChainFlow({
             <span
               className={`inline-flex items-center gap-1 text-xs font-medium px-2 py-1 rounded-md border ${
                 isRootCause
-                  ? 'bg-red-100 text-red-800 border-red-300 ring-1 ring-red-300'
+                  ? 'bg-bad-soft text-bad-text border-[color-mix(in_srgb,var(--bad)_45%,transparent)] ring-1 ring-[color-mix(in_srgb,var(--bad)_45%,transparent)]'
                   : hasError
-                  ? 'bg-red-50 text-red-700 border-red-200'
+                  ? 'bg-bad-soft text-bad-text border-[color-mix(in_srgb,var(--bad)_30%,transparent)]'
                   : isFE
-                  ? 'bg-violet-50 text-violet-700 border-violet-200'
+                  ? `${FRONTEND_MARK.chip} ${FRONTEND_MARK.edge}`
                   : 'bg-surface-100 text-surface-700 border-surface-200'
               }`}
             >
               {isFE && (
-                <span className="text-[8px] font-bold bg-violet-200 text-violet-800 px-0.5 rounded">FE</span>
+                <span className={`text-[8px] font-bold ${FRONTEND_MARK.label} px-0.5 rounded`}>FE</span>
               )}
               {svc}
               {isRootCause && (
-                <span className="text-[8px] font-bold bg-red-200 text-red-800 px-0.5 rounded ml-0.5">ROOT CAUSE</span>
+                <span className="text-[8px] font-bold bg-[color-mix(in_srgb,var(--bad)_20%,var(--surface))] text-bad-text px-0.5 rounded ml-0.5">ROOT CAUSE</span>
               )}
             </span>
           </div>
@@ -354,15 +367,9 @@ function CallChainFlow({
 
 function SummaryCard({ label, value, mono }: { label: string; value: string; mono?: boolean }) {
   return (
-    <div className="rounded-lg border border-surface-200 bg-[var(--color-card-bg,#ffffff)] p-4">
+    <div className="rounded-lg border border-surface-200 bg-surface p-4">
       <p className="text-xs text-surface-600 mb-1">{label}</p>
       <p className={`text-lg font-semibold text-surface-800 ${mono ? 'font-mono text-sm' : ''}`}>{value}</p>
     </div>
   )
-}
-
-function formatDuration(ms: number): string {
-  if (ms < 1) return '<1ms'
-  if (ms < 1000) return `${ms.toFixed(0)}ms`
-  return `${(ms / 1000).toFixed(2)}s`
 }

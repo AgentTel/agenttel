@@ -12,10 +12,7 @@
   "components/MetricCard.tsx": 8,
   "components/NotificationCenter.tsx": 5,
   "components/SavedViews.tsx": 4,
-  "components/SpanDetailPanel.tsx": 14,
-  "components/StatusBadge.tsx": 77,
   "components/Timeline.tsx": 6,
-  "components/WaterfallChart.tsx": 11,
   "components/agent-shared/AgentFeedCard.tsx": 2,
   "components/agent-shared/AgentHeader.tsx": 6,
   "components/agent-shared/AgentLogPanel.tsx": 4,
@@ -24,7 +21,5 @@
   "pages/Login.tsx": 6,
   "pages/Notifications.tsx": 23,
   "pages/Settings.tsx": 10,
-  "pages/Signup.tsx": 23,
-  "pages/TraceDetail.tsx": 42,
-  "pages/Traces.tsx": 16
+  "pages/Signup.tsx": 23
 }
