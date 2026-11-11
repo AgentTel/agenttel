@@ -1,11 +1,21 @@
-"""Trace summaries, shared by the stores that read raw spans."""
+"""What a trace's raw spans make: the summary the stores give, the span dict the trace API, agents
+and tools read, and each span's self and child time."""
 
 from __future__ import annotations
 
 from collections.abc import Sequence
+from datetime import datetime, timedelta
+from typing import NamedTuple
 
 from agenttel_server.models.telemetry_store import SpanRecord, TraceSummary
 from agenttel_server.platform.telemetry_store.series import to_utc
+
+
+class SelfAndChild(NamedTuple):
+    """A span's duration split in two, in ms: the two add up to its ``duration_ms``."""
+
+    self_ms: float
+    child_ms: float
 
 
 def summarize_trace(trace_id: str, spans: Sequence[SpanRecord]) -> TraceSummary:
@@ -26,6 +36,49 @@ def summarize_trace(trace_id: str, spans: Sequence[SpanRecord]) -> TraceSummary:
         root_service=root.service_name,
         root_operation=root.operation_name,
     )
+
+
+def self_and_child_times(spans: Sequence[SpanRecord]) -> dict[str, SelfAndChild]:
+    """Each span's self and child time, by span id.
+
+    Child time is how long the span had a direct child running: the union of its children's
+    [start, end], each clipped to the span's own, so children running side by side count once,
+    a child running past its parent counts only inside it, and clock skew can't make it negative.
+    It's at most ``duration_ms`` (which ingest can take apart from the two times), and self time
+    is the rest, so the two add up to ``duration_ms``. A grandchild counts for its own parent only.
+
+    Jaeger's self time (jaeger-ui ``utils/compute-span-self-time.ts``) and Datadog's active span,
+    one with "no direct child span at that time interval" (datadog-agent 7.20
+    ``pkg/trace/stats/sublayers.go``), are the same measure.
+    """
+    children: dict[str, dict[str, SpanRecord]] = {}
+    for span in spans:
+        if span.parent_span_id and span.parent_span_id != span.span_id:
+            # Keyed by id, so a copy of a child from a retried batch counts once.
+            children.setdefault(span.parent_span_id, {})[span.span_id] = span
+    times: dict[str, SelfAndChild] = {}
+    for span in spans:
+        lo, hi = to_utc(span.start_time), to_utc(span.end_time)
+        clipped = sorted(
+            (max(to_utc(c.start_time), lo), min(to_utc(c.end_time), hi))
+            for c in children.get(span.span_id, {}).values()
+        )
+        busy = timedelta(0)
+        run: tuple[datetime, datetime] | None = None  # the children's current stretch without a gap
+        for start, end in clipped:
+            if end <= start:  # no length, or wholly outside the span
+                continue
+            if run is not None and start <= run[1]:
+                run = (run[0], max(run[1], end))
+                continue
+            if run is not None:
+                busy += run[1] - run[0]
+            run = (start, end)
+        if run is not None:
+            busy += run[1] - run[0]
+        child = max(0.0, min(busy / timedelta(milliseconds=1), span.duration_ms))
+        times[span.span_id] = SelfAndChild(span.duration_ms - child, child)
+    return times
 
 
 def span_as_dict(span: SpanRecord) -> dict:

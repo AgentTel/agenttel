@@ -21,7 +21,7 @@ from agenttel_server.models.telemetry_store import SpanOrder, SpanQuery, TraceQu
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.base import MAX_LOOKUP_RANGE, MAX_TRACES
-from agenttel_server.platform.telemetry_store.traces import span_as_dict
+from agenttel_server.platform.telemetry_store.traces import self_and_child_times, span_as_dict
 from agenttel_server.platform.time_range import TimeRange
 
 logger = logging.getLogger(__name__)
@@ -134,6 +134,24 @@ def _find_root_cause_service(spans: list[dict]) -> str | None:
 async def _trace_spans(trace_id: str) -> list[dict]:
     spans = await telemetry_store.get_trace(get_tenant_id(), trace_id)
     return [span_as_dict(s) for s in spans]
+
+
+async def _trace_detail_spans(trace_id: str) -> list[dict]:
+    """A trace's spans, each with its ``self_time_ms`` and ``child_time_ms`` (see ``self_and_child_times``)."""
+    spans = await telemetry_store.get_trace(get_tenant_id(), trace_id)
+    times = self_and_child_times(spans)
+    # To the nanosecond, the grain of the duration_ms ingest takes from OTLP, so the two
+    # still add up to it (rounded to the microsecond, a 12.345678 ms span's two missed it
+    # by 0.0003 ms). Self time is rounded from its own figure, not taken off a rounded
+    # child time, so it's never below 0.
+    return [
+        {
+            **span_as_dict(s),
+            "self_time_ms": round(times[s.span_id].self_ms, 6),
+            "child_time_ms": round(times[s.span_id].child_ms, 6),
+        }
+        for s in spans
+    ]
 
 
 async def _spans_of(traces: list[TraceSummary]) -> list[list[dict]]:
@@ -271,10 +289,11 @@ async def list_error_traces(
 async def get_span_detail(trace_id: str, span_id: str):
     """Get full detail for a single span within a trace.
 
-    Returns the span with computed self_time_ms, child_time_ms, and
-    structured attributes, events, resource_attributes, and links.
+    Returns the span with its self_time_ms and child_time_ms, the same figures
+    ``GET /api/traces/{trace_id}`` gives it, and its attributes, events,
+    resource_attributes and links.
     """
-    spans = await _trace_spans(trace_id)
+    spans = await _trace_detail_spans(trace_id)
     if not spans:
         return {"data": None, "error": TRACE_NOT_FOUND}
 
@@ -282,25 +301,13 @@ async def get_span_detail(trace_id: str, span_id: str):
     if not target:
         return {"data": None, "error": "Span not found"}
 
-    total_ms = float(target.get("duration_ms", 0))
-    child_time_ms = sum(float(s.get("duration_ms", 0)) for s in spans if s.get("parent_span_id") == span_id)
-    self_time_ms = max(total_ms - child_time_ms, 0)
-
-    return {
-        "data": {
-            **target,
-            "self_time_ms": round(self_time_ms, 3),
-            "child_time_ms": round(child_time_ms, 3),
-            "links": target.get("links", []) or [],
-        },
-        "error": None,
-    }
+    return {"data": {**target, "links": target.get("links", []) or []}, "error": None}
 
 
 @router.get("/{trace_id}", response_model=TraceDetailResponse)
 async def get_trace(trace_id: str):
-    """Get all spans for a trace (waterfall data)."""
-    spans = await _trace_spans(trace_id)
+    """Get all spans for a trace (waterfall data), each with its self and child time."""
+    spans = await _trace_detail_spans(trace_id)
     if not spans:
         return {"data": None, "error": TRACE_NOT_FOUND}
 

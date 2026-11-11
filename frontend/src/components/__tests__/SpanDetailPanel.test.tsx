@@ -7,10 +7,12 @@ import { SpanDetailPanel, type SpanDetail } from '../SpanDetailPanel'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn(), info: vi.fn() } }))
 
+// The server's split of the 1300 ms: a child ran 8 ms of it
 const SPAN: SpanDetail = {
   span_id: 's1', trace_id: 't1', parent_span_id: null, service_name: 'checkout',
   operation_name: 'POST /pay', span_kind: 'SERVER',
   start_time: '2026-10-26T12:00:00Z', end_time: '2026-10-26T12:00:01.300Z', duration_ms: 1300,
+  self_time_ms: 1292, child_time_ms: 8,
   status_code: 2, status_message: '', is_error: true,
   attributes: { 'error.type': 'Timeout', 'http.route': '/pay' },
   events: [{ time: '2026-10-26T12:00:01Z', name: 'exception', attributes: { 'exception.type': 'Timeout', 'exception.message': 'upstream timed out' } }],
@@ -26,16 +28,51 @@ afterEach(() => {
 
 describe('SpanDetailPanel', () => {
   it('reads its durations with formatMs', () => {
-    render(<SpanDetailPanel span={SPAN} onClose={() => {}} childDurationMs={8} />)
+    render(<SpanDetailPanel span={SPAN} onClose={() => {}} />)
     expect(within(screen.getByRole('heading', { name: 'POST /pay' }).parentElement!.parentElement!).getByText('1.3 s')).toBeInTheDocument()
-    // Self time is the span less its children: 1300 - 8 = 1292 ms, which formatMs reads as 1.3 s
+    // Self time is the server's 1292 ms, which formatMs reads as 1.3 s
     expect(value('Self time')).toHaveTextContent(/^1\.3 s$/)
     expect(value('Child time')).toHaveTextContent(/^8 ms$/)
     expect(screen.queryByText('1300ms')).toBeNull()
   })
 
+  it("shows the server's child time, and the shares it makes", () => {
+    render(<SpanDetailPanel span={SPAN} onClose={() => {}} />)
+    expect(value('Child time')).toHaveTextContent(/^8 ms$/)
+    expect(screen.getByText('Self (99%)')).toBeInTheDocument()
+    expect(screen.getByText('Children (1%)')).toBeInTheDocument()
+  })
+
+  it('rounds the two shares once, so they add up to 100', () => {
+    // 99.5% self rounded on its own reads 100%, and its 0.5% of children 1%
+    const { unmount } = render(<SpanDetailPanel span={{ ...SPAN, duration_ms: 200, self_time_ms: 199, child_time_ms: 1 }} onClose={() => {}} />)
+    expect(screen.getByText('Self (100%)')).toBeInTheDocument()
+    expect(screen.getByText('Children (0%)')).toBeInTheDocument()
+    unmount()
+    render(<SpanDetailPanel span={{ ...SPAN, duration_ms: 200, self_time_ms: 99, child_time_ms: 101 }} onClose={() => {}} />)
+    expect(screen.getByText('Self (50%)')).toBeInTheDocument()
+    expect(screen.getByText('Children (50%)')).toBeInTheDocument()
+  })
+
+  it('reads a span without the split as all self, and no share past 100%', () => {
+    const missing = undefined as unknown as number
+    const { unmount } = render(<SpanDetailPanel span={{ ...SPAN, self_time_ms: missing, child_time_ms: missing }} onClose={() => {}} />)
+    expect(value('Self time')).toHaveTextContent(/^—$/)
+    expect(value('Child time')).toHaveTextContent(/^—$/)
+    expect(screen.getByText('Self (100%)')).toBeInTheDocument()
+    expect(screen.getByText('Children (0%)')).toBeInTheDocument()
+    expect(screen.getByTitle('Self: 100%').style.width).toBe('100%')
+    expect(screen.queryByText(/NaN/)).toBeNull()
+    unmount()
+    // More self time than the span lasted still fills the bar, and no more
+    render(<SpanDetailPanel span={{ ...SPAN, self_time_ms: 1400, child_time_ms: 0 }} onClose={() => {}} />)
+    expect(screen.getByText('Self (100%)')).toBeInTheDocument()
+    expect(screen.getByText('Children (0%)')).toBeInTheDocument()
+    expect(screen.getByTitle('Self: 100%').style.width).toBe('100%')
+  })
+
   it('reads a span under a millisecond, and none, in the same form', () => {
-    render(<SpanDetailPanel span={{ ...SPAN, duration_ms: 0.4 }} onClose={() => {}} />)
+    render(<SpanDetailPanel span={{ ...SPAN, duration_ms: 0.4, self_time_ms: 0.4, child_time_ms: 0 }} onClose={() => {}} />)
     expect(value('Self time')).toHaveTextContent(/^0\.4 ms$/)
     expect(value('Child time')).toHaveTextContent(/^0 ms$/)
   })
@@ -89,7 +126,7 @@ describe('SpanDetailPanel', () => {
   })
 
   it('writes its readings in text-3, not the faint decoration colour', () => {
-    render(<SpanDetailPanel span={SPAN} onClose={() => {}} childDurationMs={8} />)
+    render(<SpanDetailPanel span={SPAN} onClose={() => {}} />)
     const shares = screen.getByText(/^Self \(\d+%\)$/).parentElement!
     expect(shares.className).toContain('text-text-3')
     const stamp = stampOf('exception')

@@ -2024,9 +2024,19 @@ export interface SpanInfo {
   recorded_at?: string
 }
 
+/**
+ * A span as a trace's page gets it, with the server's split of its duration: child time is how
+ * long a direct child of it was running (children side by side count once), self time the rest.
+ * The two add up to duration_ms.
+ */
+export interface TraceSpan extends SpanInfo {
+  self_time_ms: number
+  child_time_ms: number
+}
+
 export interface TraceDetail {
   trace_id: string
-  spans: SpanInfo[]
+  spans: TraceSpan[]
   summary: {
     span_count: number
     total_duration_ms: number

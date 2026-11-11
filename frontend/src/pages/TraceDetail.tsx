@@ -7,7 +7,7 @@ import { ChartPageSkeleton } from '../components/Spinner'
 import { WaterfallChart } from '../components/WaterfallChart'
 import { SpanDetailPanel } from '../components/SpanDetailPanel'
 import type { SpanDetail } from '../components/SpanDetailPanel'
-import type { SpanInfo } from '../api/client'
+import type { SpanInfo, TraceSpan } from '../api/client'
 import { spanIsError } from '../lib/spans'
 import { formatMs } from '../lib/format'
 import { FRONTEND_MARK, isFrontendService } from '../lib/frontend-service'
@@ -94,7 +94,7 @@ export function TraceDetail() {
   const correlatedTraceId = findCorrelatedBackendTraceId(spans)
   const callChain = summary.call_chain ?? []
 
-  function handleSpanClick(span: SpanInfo) {
+  function handleSpanClick(span: TraceSpan) {
     const raw = span as unknown as Record<string, unknown>
     const detail: SpanDetail = {
       span_id: span.span_id ?? span.id ?? '',
@@ -106,6 +106,8 @@ export function TraceDetail() {
       start_time: span.start_time ?? '',
       end_time: span.end_time ?? '',
       duration_ms: span.duration_ms ?? 0,
+      self_time_ms: span.self_time_ms,
+      child_time_ms: span.child_time_ms,
       status_code: span.status_code ?? 0,
       is_error: span.is_error,
       status_message: (raw.status_message as string) ?? '',
