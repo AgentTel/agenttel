@@ -139,6 +139,16 @@ def _decided(actions: list, service: str) -> list:
     return [a for a in actions if a.action_type in BUDGET_DECISIONS and a.params.get("service") == service]
 
 
+def _carries_words(action) -> bool:
+    """Whether a decision carries the model's reasoning for its service: a freeze, a lift by itself, or a
+    warning on its budget. A lift the agent asks a person about, as what its SLOs count changed since the
+    freeze (lift_deploy_freeze), carries the agent's own sentence on why (ErrorBudgetAgent._lift), and a
+    warning about a deploy the deploy's (_deploy_warnings)."""
+    if action.action_type == "budget_warning":
+        return "deploy_correlation" not in action.params
+    return action.action_type in ("enforce_deployment_freeze", "lift_deployment_freeze")
+
+
 def _plain(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
@@ -208,7 +218,8 @@ def grade_budget_words(scenario: dict, analysis: dict, actions: list, answers: l
     (``answers``: what the agent's ``parse_and_validate`` returned) states ``needs_freeze`` and
     ``can_lift_freeze`` as the budgets decided them, as the prompt asks, so the agent keeps its reasoning
     and deployment recommendation rather than dropping them; and a freeze, lift or warning decided for it
-    carries that reasoning to the person who reads it.
+    carries that reasoning to the person who reads it, but for those that carry the agent's own words
+    (``_carries_words``: a lift it asks a person about, a warning about a deploy).
 
     The reasoning opens as the service's notices do (``_opening``): it names the service, gives the budget
     left exactly as the screens show it (``format_budget_left``: "4.2%", "0%" once spent) and the deploy
@@ -271,7 +282,7 @@ def grade_budget_words(scenario: dict, analysis: dict, actions: list, answers: l
         assert reasoning.lower().startswith(opening.lower()), (
             f"[{sid}] The reasoning for {service} doesn't open as its notices do, {opening!r}: {words.reasoning!r}"
         )
-        for action in _decided(actions, service):
+        for action in filter(_carries_words, _decided(actions, service)):
             assert action.params.get("reasoning") == words.reasoning, (
                 f"[{sid}] The {action.action_type} for {service} doesn't carry the model's reasoning"
             )

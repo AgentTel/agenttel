@@ -26,8 +26,9 @@ freeze: elsewhere it agrees.
 
 After the replay, the words check on answers built by hand: how it reads the budget left and the
 deploy advice (a frozen service's, a lift's, one back in green), a zone's colour wherever a person reads
-it, agreeing words that the agent didn't keep or that a freeze request doesn't carry, and the example
-answer in the agent's own prompt, which it passes.
+it, agreeing words that the agent didn't keep or that a freeze request doesn't carry, a lift the agent
+asks a person about, which carries its own words and passes, and the example answer in the agent's own
+prompt, which it passes.
 """
 
 from __future__ import annotations
@@ -37,7 +38,9 @@ import re
 
 import pytest
 
+from agenttel_server.agents.error_budget.agent import ErrorBudgetAgent
 from agenttel_server.agents.error_budget.prompts import BUDGET_ANALYSIS_PROMPT
+from agenttel_server.agents.error_budget.service_budgets import SetChange
 from agenttel_server.agents.schemas import (
     ErrorBudgetReallocation,
     ErrorBudgetReasonResponse,
@@ -265,11 +268,11 @@ def test_the_words_check_reads_the_budget_left_and_the_advice_as_the_notices_giv
 
 def _grade_one(
     service: str, zone: str, left: float, reasoning: str, *, frozen: bool = False, lifts: bool = False,
-    recommendation: str = "", summary: str = "", reallocation: str = "",
+    recommendation: str = "", summary: str = "", reallocation: str = "", decided: list | None = None,
 ) -> None:
     """``grade_budget_words`` on one service shown to the model, in ``zone`` with ``left`` of its budget
     left, ``frozen`` and whether its budgets ``lifts`` its freeze, for an answer that agrees with the
-    budgets and gives these words, all kept."""
+    budgets and gives these words, all kept, and what's ``decided`` for it."""
     needs_freeze = zone == "red" and not frozen
     scenario = {
         "id": "by hand",
@@ -291,7 +294,7 @@ def _grade_one(
     analysis = {"service_assessments": [{
         "service": service, "min_budget_remaining": left, "reasoning": reasoning, "deployment_recommendation": recommendation,
     }]}
-    grade_budget_words(scenario, analysis, [], [answer], 1)
+    grade_budget_words(scenario, analysis, decided or [], [answer], 1)
 
 
 _HELD = {"service": "billing-api", "zone": "yellow", "left": 0.4, "frozen": True}  # frozen, and stays frozen
@@ -359,3 +362,38 @@ def test_the_prompts_own_example_passes_the_words_check():
 def test_the_words_check_fails_agreeing_words_the_agent_didnt_keep(lost, fails_with):
     with pytest.raises(AssertionError, match=fails_with):
         _grade_red(**lost)
+
+
+_BACK_SAID = "orders-api's budget is back to 35.0% left: deploy with care."
+
+
+def _for_orders(action_type: str, reasoning: str, **params) -> AgentAction:
+    return AgentAction(
+        id=action_type, agent_id="error-budget-agent", tenant_id="test", action_type=action_type, description=action_type,
+        params={"service": "orders-api", "zone": "yellow", "budget_remaining": 0.35, "reasoning": reasoning, **params},
+    )
+
+
+def _lift_asked_of_a_person() -> AgentAction:
+    """The lift the agent asks a person about, as ErrorBudgetAgent._lift makes it when what orders-api's SLOs
+    count changed since its freeze: its reasoning is the agent's own sentence on why, not the model's."""
+    why = ErrorBudgetAgent._lift_ask_words("orders-api", 35.0, SetChange(stopped=("GET /orders",)), {})
+    assert why and why.startswith("Its budget reads 35.0% left, but GET /orders served no requests")
+    return _for_orders("lift_deploy_freeze", why, freeze_id="freeze-1", sli_sets={}, recorded_sli_sets={})
+
+
+@pytest.mark.parametrize(("decided", "fails_with"), [
+    (lambda: [_lift_asked_of_a_person(), _for_orders("budget_warning", _BACK_SAID)], None),
+    (lambda: [_lift_asked_of_a_person(), _for_orders("budget_warning", _HEURISTICS_SAID)], "budget_warning for orders-api doesn't carry"),
+    (lambda: [_for_orders("lift_deployment_freeze", _HEURISTICS_SAID)], "lift_deployment_freeze for orders-api doesn't carry"),
+    (lambda: [_for_orders("budget_warning", "Deploy correlation: burn rate went up", deploy_correlation={})], None),
+], ids=["a lift asked of a person", "beside a warning that lost them", "a lift by itself that lost them", "a warning about a deploy"])
+def test_only_what_carries_the_models_words_is_graded_for_them(decided, fails_with):
+    """A lift the agent asks a person about keeps its own words on why, as a warning about a deploy keeps
+    the deploy's, and the eval passes them. A freeze, a lift by itself or a warning on the budget that
+    loses the model's words still fails (a freeze's: the test above)."""
+    if fails_with is None:
+        _grade_one(**_BACK, reasoning=_BACK_SAID, decided=decided())
+    else:
+        with pytest.raises(AssertionError, match=fails_with):
+            _grade_one(**_BACK, reasoning=_BACK_SAID, decided=decided())
