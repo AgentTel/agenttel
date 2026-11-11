@@ -37,6 +37,12 @@ describe('WaterfallChart', () => {
     expect(screen.queryByText('<1ms')).toBeNull()
   })
 
+  it('keeps each axis label on one line, so "12 ms" never breaks before its unit', () => {
+    // A phone leaves the axis about 70px: on main "12ms" was one word, formatMs's "12 ms" is two
+    render(<WaterfallChart spans={SPANS} />)
+    expect(screen.getByText('325 ms').parentElement!.className).toContain('whitespace-nowrap')
+  })
+
   it('labels each bar, and a hovered span, with formatMs', () => {
     render(<WaterfallChart spans={SPANS} />)
     expect(screen.getByText('8 ms')).toBeInTheDocument()

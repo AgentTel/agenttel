@@ -198,8 +198,9 @@ export function WaterfallChart({ spans }: WaterfallChartProps) {
         )}
       </div>
 
-      {/* Time axis: text-3, since faint is for decoration and these are readings */}
-      <div className="flex justify-between text-[10px] text-text-3 mb-1 pl-[280px]">
+      {/* Time axis: text-3, since faint is for decoration and these are readings. No wrap: a
+          phone leaves it about 70px, and "12 ms" must not break before its unit. */}
+      <div className="flex justify-between whitespace-nowrap text-[10px] text-text-3 mb-1 pl-[280px]">
         <span>{formatMs(0)}</span>
         <span>{formatMs(totalDuration * 0.25)}</span>
         <span>{formatMs(totalDuration * 0.5)}</span>
