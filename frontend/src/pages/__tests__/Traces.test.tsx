@@ -31,10 +31,11 @@ let requests: URL[]
 let refuse: string | null
 let noSpans: boolean
 let down: boolean
+let traceRows: unknown[]
 
 function answer(url: URL) {
   if (url.pathname === '/api/services') return [{ name: 'checkout' }, { name: 'accounts' }]
-  if (url.pathname === '/api/traces') return []
+  if (url.pathname === '/api/traces') return traceRows
   if (noSpans) return []
   const service = url.searchParams.get('service_name')
   return SPANS.filter(s => !service || s.service_name === service)
@@ -79,6 +80,7 @@ beforeEach(() => {
   refuse = null
   noSpans = false
   down = false
+  traceRows = []
   vi.stubGlobal(
     'fetch',
     vi.fn(async (input: string) => {
@@ -159,7 +161,7 @@ describe('Traces time range', () => {
     renderAt('/traces')
     expect(await screen.findByText(/Nothing in this range: Last 1 hour\. Try a longer range\./)).toBeInTheDocument()
     await userEvent.click(tab(/Slow Traces/))
-    expect(await screen.findByText(/Nothing over 1000 ms in this range: Last 1 hour\./)).toBeInTheDocument()
+    expect(await screen.findByText(/Nothing over 1 s in this range: Last 1 hour\./)).toBeInTheDocument()
     await userEvent.click(tab(/Error Traces/))
     expect(await screen.findByText(/No error spans in this range: Last 1 hour\./)).toBeInTheDocument()
   })
@@ -341,5 +343,70 @@ describe('Traces service filter', () => {
     noSpans = true
     renderAt('/traces?tab=errors&service=accounts')
     expect(await screen.findByText(/No error spans from accounts in this range: Last 1 hour\./)).toBeInTheDocument()
+  })
+})
+
+describe('Traces words and durations', () => {
+  const trace = (traceId: string, ms: number | undefined, hasError = 0) => ({
+    trace_id: traceId,
+    start_time: '2026-10-29T14:00:00Z',
+    end_time: '2026-10-29T14:00:01Z',
+    span_count: 3,
+    root_duration_ms: ms,
+    services: ['storefront', 'checkout'],
+    has_error: hasError,
+    call_chain: ['storefront', 'checkout'],
+    root_cause_service: hasError ? 'checkout' : null,
+  })
+  const row = (prefix: RegExp) => screen.getByText(prefix).closest('tr')!
+  // Duration is the fourth column on every tab, so the whole cell is checked, not a substring
+  const duration = (prefix: RegExp) => row(prefix).querySelectorAll('td')[3]!
+
+  it('says where the traces come from, without the SDK name', async () => {
+    noSpans = true
+    renderAt('/traces')
+    expect(screen.getByText('Distributed traces from your services')).toBeInTheDocument()
+    expect(
+      await screen.findByText(/Try a longer range\. Traces appear when your services send span data\.$/),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/AgentTel-instrumented/)).toBeNull()
+  })
+
+  it('reads a trace\'s duration as the rest of the app does', async () => {
+    traceRows = [trace('slowtrace0000000', 1300, 1), trace('quicktrace000000', 8), trace('tinytrace0000000', 0.4), trace('nodurtrace000000', undefined)]
+    renderAt('/traces')
+    await screen.findByText(/^slowtrace/)
+    expect(duration(/^slowtrace/)).toHaveTextContent(/^1\.3 s$/)
+    expect(duration(/^quicktrace/)).toHaveTextContent(/^8 ms$/)
+    expect(duration(/^tinytrace/)).toHaveTextContent(/^0\.4 ms$/)
+    expect(duration(/^nodurtrace/)).toHaveTextContent(/^—$/)
+    expect(row(/^slowtrace/)).not.toHaveTextContent('1.30s')
+    // The words around them stay
+    expect(row(/^slowtrace/)).toHaveTextContent('ERROR')
+    expect(row(/^quicktrace/)).toHaveTextContent('OK')
+  })
+
+  it('reads a span\'s duration the same way on the Slow tab', async () => {
+    renderAt('/traces?tab=slow')
+    await screen.findByText(/^checkouttrace/)
+    expect(duration(/^checkouttrace/)).toHaveTextContent(/^1\.5 s$/)
+    expect(row(/^checkouttrace/)).not.toHaveTextContent('1.50s')
+  })
+
+  it('labels the threshold in the same form, its words unchanged', async () => {
+    renderAt('/traces?tab=slow')
+    expect(screen.getByText('Min Duration: 1 s')).toBeInTheDocument()
+    const slider = screen.getByRole('slider')
+    fireEvent.change(slider, { target: { value: '1300' } })
+    expect(screen.getByText('Min Duration: 1.3 s')).toBeInTheDocument()
+    fireEvent.change(slider, { target: { value: '500' } })
+    expect(screen.getByText('Min Duration: 500 ms')).toBeInTheDocument()
+    expect(screen.queryByText(/Min Duration: \d+ms/)).toBeNull()
+  })
+
+  it('keeps the error panel\'s words', async () => {
+    refuse = 'Traces can be listed over at most 7 days.'
+    renderAt('/traces?from=now-30d&to=now')
+    expect(await screen.findByText('Failed to load traces')).toBeInTheDocument()
   })
 })

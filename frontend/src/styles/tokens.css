@@ -50,6 +50,14 @@
   --nodata: #c9ced6;
   --hatch: #eef0f3;
 
+  /*
+   * Violet marks a kind, never a state: a frontend (browser) service on the trace
+   * pages, and the latency SLO type's badge. Fill, soft background, and text on either.
+   */
+  --fe: #8b5cf6;
+  --fe-soft: #f5f3ff;
+  --fe-text: #6d28d9;
+
   --tip: #14171c;
   --tip-text: #ffffff;
   --shadow-pop: 0 8px 24px rgba(20, 23, 28, 0.12), 0 1px 2px rgba(20, 23, 28, 0.06);
@@ -127,6 +135,10 @@
   --wu-text: #a9b5d1;
   --nodata: #3a404b;
   --hatch: #1f232a;
+
+  --fe: #a78bfa;
+  --fe-soft: #241f3a;
+  --fe-text: #c4b5fd;
 
   --tip: #e8eaee;
   --tip-text: #0f1115;

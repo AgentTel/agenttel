@@ -1,12 +1,18 @@
 import { useState, useMemo, useCallback } from 'react'
 import type { SpanInfo } from '../api/client'
 import { spanIsError } from '../lib/spans'
+import { formatMs } from '../lib/format'
+import { FRONTEND_MARK, isFrontendService } from '../lib/frontend-service'
 
 export interface WaterfallChartProps {
   spans: SpanInfo[]
 }
 
-/** Color palette for service names — cycles through distinguishable hues. */
+/**
+ * A categorical palette for service names, cycling through distinguishable hues. These
+ * mid-tone fills read on the light and the dark surface alike, and they mark a service,
+ * not a status, so they stay fixed in both themes. An error span is the bad token.
+ */
 const SERVICE_COLORS = [
   '#3b82f6', // blue
   '#8b5cf6', // violet
@@ -18,9 +24,9 @@ const SERVICE_COLORS = [
   '#14b8a6', // teal
   '#f97316', // orange
   '#84cc16', // lime
-]
+] as const
 
-const ERROR_COLOR = '#ef4444'
+const ERROR_COLOR = 'var(--bad)'
 
 interface TreeNode {
   span: SpanInfo
@@ -80,17 +86,6 @@ function flattenTree(roots: TreeNode[]): TreeNode[] {
   return result
 }
 
-function formatDuration(ms: number): string {
-  if (ms < 1) return '<1ms'
-  if (ms < 1000) return `${ms.toFixed(0)}ms`
-  return `${(ms / 1000).toFixed(2)}s`
-}
-
-/** Check if a service name represents a frontend/browser service. */
-function isFrontendService(serviceName: string): boolean {
-  return serviceName.endsWith('-web') || serviceName.endsWith('-frontend') || serviceName.endsWith('-browser')
-}
-
 /** Detect if a span transitions from one service to another (service boundary). */
 function isServiceBoundary(node: TreeNode, flatNodes: TreeNode[]): boolean {
   const idx = flatNodes.indexOf(node)
@@ -127,7 +122,7 @@ export function WaterfallChart({ spans }: WaterfallChartProps) {
   const serviceColorMap = useMemo(() => {
     const services = [...new Set(spans.map(s => s.service_name))]
     const map = new Map<string, string>()
-    services.forEach((svc, i) => map.set(svc, SERVICE_COLORS[i % SERVICE_COLORS.length] ?? '#3b82f6'))
+    services.forEach((svc, i) => map.set(svc, SERVICE_COLORS[i % SERVICE_COLORS.length] ?? SERVICE_COLORS[0]))
     return map
   }, [spans])
 
@@ -190,7 +185,7 @@ export function WaterfallChart({ spans }: WaterfallChartProps) {
             <span className="text-xs text-surface-700">
               {svc}
               {isFrontendService(svc) && (
-                <span className="ml-1 text-[9px] font-semibold text-violet-600">(FE)</span>
+                <span className={`ml-1 text-[9px] font-semibold ${FRONTEND_MARK.text}`}>(FE)</span>
               )}
             </span>
           </div>
@@ -198,18 +193,18 @@ export function WaterfallChart({ spans }: WaterfallChartProps) {
         {spans.some(spanIsError) && (
           <div className="flex items-center gap-1.5">
             <span className="w-3 h-3 rounded-sm" style={{ backgroundColor: ERROR_COLOR }} />
-            <span className="text-xs text-red-700">Error</span>
+            <span className="text-xs text-bad-text">Error</span>
           </div>
         )}
       </div>
 
-      {/* Time axis */}
-      <div className="flex justify-between text-[10px] text-surface-400 mb-1 pl-[280px]">
-        <span>0ms</span>
-        <span>{formatDuration(totalDuration * 0.25)}</span>
-        <span>{formatDuration(totalDuration * 0.5)}</span>
-        <span>{formatDuration(totalDuration * 0.75)}</span>
-        <span>{formatDuration(totalDuration)}</span>
+      {/* Time axis: text-3, since faint is for decoration and these are readings */}
+      <div className="flex justify-between text-[10px] text-text-3 mb-1 pl-[280px]">
+        <span>{formatMs(0)}</span>
+        <span>{formatMs(totalDuration * 0.25)}</span>
+        <span>{formatMs(totalDuration * 0.5)}</span>
+        <span>{formatMs(totalDuration * 0.75)}</span>
+        <span>{formatMs(totalDuration)}</span>
       </div>
 
       {/* Spans */}
@@ -242,7 +237,7 @@ export function WaterfallChart({ spans }: WaterfallChartProps) {
                       {group.service}
                     </span>
                     {isFrontendService(group.service) && (
-                      <span className="text-[8px] font-bold bg-violet-200 text-violet-800 px-1 py-0.5 rounded">FE</span>
+                      <span className={`text-[8px] font-bold ${FRONTEND_MARK.label} px-1 py-0.5 rounded`}>FE</span>
                     )}
                     <span className="text-[10px] text-surface-400">
                       ({group.count} span{group.count !== 1 ? 's' : ''})
@@ -255,8 +250,10 @@ export function WaterfallChart({ spans }: WaterfallChartProps) {
               <div
                 className={`flex items-center border-b border-surface-100 last:border-b-0 transition-colors ${
                   isError
-                    ? isHovered ? 'bg-red-100/60' : 'bg-red-50/40'
-                    : isHovered ? 'bg-surface-50' : 'bg-[var(--color-card-bg,#ffffff)]'
+                    ? isHovered
+                      ? 'bg-[color-mix(in_srgb,var(--bad-soft)_80%,transparent)]'
+                      : 'bg-[color-mix(in_srgb,var(--bad-soft)_40%,transparent)]'
+                    : isHovered ? 'bg-surface-50' : 'bg-surface'
                 } ${isBoundary && !showGroupLabel ? 'border-t border-t-surface-200' : ''}`}
                 onMouseEnter={() => setHoveredSpan(spanId)}
                 onMouseLeave={() => setHoveredSpan(null)}
@@ -271,7 +268,7 @@ export function WaterfallChart({ spans }: WaterfallChartProps) {
                       <span className="text-surface-300 text-xs shrink-0">&#x2514;</span>
                     )}
                     <span
-                      className={`w-2 h-2 rounded-full shrink-0 ${isError ? 'ring-1 ring-red-300' : ''}`}
+                      className={`w-2 h-2 rounded-full shrink-0 ${isError ? 'ring-1 ring-[color-mix(in_srgb,var(--bad)_45%,transparent)]' : ''}`}
                       style={{
                         backgroundColor: isError
                           ? ERROR_COLOR
@@ -279,13 +276,14 @@ export function WaterfallChart({ spans }: WaterfallChartProps) {
                       }}
                     />
                     {isFE && (
-                      <span className="text-[8px] font-bold bg-violet-200 text-violet-800 px-0.5 rounded shrink-0">FE</span>
+                      <span className={`text-[8px] font-bold ${FRONTEND_MARK.label} px-0.5 rounded shrink-0`}>FE</span>
                     )}
-                    <span className={`text-xs truncate ${isError ? 'text-red-700 font-medium' : 'text-surface-700'}`}>
+                    <span className={`text-xs truncate ${isError ? 'text-bad-text font-medium' : 'text-surface-700'}`}>
                       {span.operation_name || span.service_name}
                     </span>
                   </div>
-                  <p className="text-[10px] text-surface-400 truncate mt-0.5" style={{ paddingLeft: node.depth > 0 ? '22px' : '14px' }}>
+                  {/* The span's service and kind: text-3, which reads on an error row in both themes */}
+                  <p className="text-[10px] text-text-3 truncate mt-0.5" style={{ paddingLeft: node.depth > 0 ? '22px' : '14px' }}>
                     {span.service_name} {span.span_kind ? `(${span.span_kind})` : ''}
                   </p>
                 </div>
@@ -294,7 +292,7 @@ export function WaterfallChart({ spans }: WaterfallChartProps) {
                 <div className="flex-1 relative h-10 px-2">
                   <div
                     className={`absolute top-1/2 -translate-y-1/2 rounded-sm h-5 min-w-[2px] transition-opacity ${
-                      isError ? 'ring-1 ring-red-400' : ''
+                      isError ? 'ring-1 ring-[color-mix(in_srgb,var(--bad)_60%,transparent)]' : ''
                     }`}
                     style={{
                       ...barStyle,
@@ -302,16 +300,16 @@ export function WaterfallChart({ spans }: WaterfallChartProps) {
                     }}
                   >
                     <span className="absolute left-full ml-1 top-1/2 -translate-y-1/2 text-[10px] text-surface-600 whitespace-nowrap">
-                      {formatDuration(span.duration_ms || 0)}
+                      {formatMs(span.duration_ms)}
                     </span>
                   </div>
 
-                  {/* Tooltip */}
+                  {/* Tooltip: the tip tokens, dark on light and light on dark */}
                   {isHovered && (
-                    <div className="absolute z-50 left-1/2 -translate-x-1/2 bottom-full mb-1 bg-surface-800 text-white text-[11px] rounded-md px-3 py-2 shadow-lg whitespace-nowrap pointer-events-none">
+                    <div className="absolute z-50 left-1/2 -translate-x-1/2 bottom-full mb-1 bg-[var(--tip)] text-[var(--tip-text)] text-[11px] rounded-md px-3 py-2 shadow-lg whitespace-nowrap pointer-events-none">
                       <div className="font-medium mb-1">{span.operation_name || 'Unknown'}</div>
                       <div>Service: {span.service_name}</div>
-                      <div>Duration: {formatDuration(span.duration_ms || 0)}</div>
+                      <div>Duration: {formatMs(span.duration_ms)}</div>
                       {span.span_kind && <div>Kind: {span.span_kind}</div>}
                       <div>Status: {isError ? 'ERROR' : 'OK'}</div>
                       {span.parent_span_id && <div>Parent: {span.parent_span_id.slice(0, 12)}...</div>}

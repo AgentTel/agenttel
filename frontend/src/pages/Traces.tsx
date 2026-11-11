@@ -12,6 +12,8 @@ import { DEFAULT_FROM, MAX_TRACE_RANGE_MS, pagePreset, type PagePreset } from '.
 import { timeAgo } from '../utils'
 import type { TraceSummary, SpanInfo } from '../api/client'
 import { spanIsError } from '../lib/spans'
+import { formatMs } from '../lib/format'
+import { FRONTEND_MARK, isFrontendService } from '../lib/frontend-service'
 import { ArrowRight, AlertTriangle, Search } from 'lucide-react'
 
 type TabKey = 'all' | 'slow' | 'errors'
@@ -94,7 +96,7 @@ export function Traces() {
     <div className="space-y-6">
       <PageHeader
         title="Traces"
-        subtitle="Distributed traces from AgentTel-instrumented services"
+        subtitle="Distributed traces from your services"
       />
 
       {/* Tab bar */}
@@ -128,7 +130,7 @@ export function Traces() {
       </div>
 
       {/* Filters */}
-      <div className="flex flex-wrap items-end gap-4 bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card p-4">
+      <div className="flex flex-wrap items-end gap-4 bg-surface rounded-lg border border-surface-200 shadow-card p-4">
         <div className="flex flex-col gap-1">
           <label className="text-xs text-surface-500 font-medium">Search</label>
           <div className="relative">
@@ -160,7 +162,7 @@ export function Traces() {
         {activeTab === 'slow' && (
           <div className="flex flex-col gap-1">
             <label className="text-xs text-surface-500 font-medium">
-              Min Duration: {minDuration}ms
+              Min Duration: {formatMs(minDuration)}
             </label>
             <input
               type="range"
@@ -193,9 +195,9 @@ export function Traces() {
       {activeQuery.isLoading && <TablePageSkeleton rows={8} cols={6} />}
 
       {failed && (
-        <div className="bg-red-50 border border-red-200 rounded-lg p-6 text-center">
-          <h3 className="text-lg font-medium text-red-800 mb-2">Failed to load traces</h3>
-          <p className="text-sm text-red-600 mb-4">
+        <div className="bg-bad-soft border border-[color-mix(in_srgb,var(--bad)_30%,transparent)] rounded-lg p-6 text-center">
+          <h3 className="text-lg font-medium text-bad-text mb-2">Failed to load traces</h3>
+          <p className="text-sm text-bad-text mb-4">
             {errorText}
           </p>
           <button
@@ -225,9 +227,9 @@ export function Traces() {
           }
           description={
             activeTab === 'all'
-              ? `Nothing ${inScope} Try a longer range. Traces appear when AgentTel-instrumented services send span data.`
+              ? `Nothing ${inScope} Try a longer range. Traces appear when your services send span data.`
               : activeTab === 'slow'
-              ? `Nothing over ${minDuration} ms ${inScope} Try a longer range or a lower threshold.`
+              ? `Nothing over ${formatMs(minDuration)} ${inScope} Try a longer range or a lower threshold.`
               : `No error spans ${inScope} Try a longer range.`
           }
         />
@@ -261,11 +263,6 @@ function ChainArrow() {
   )
 }
 
-/** Check if a service name represents a frontend/browser service. */
-function isFrontendService(serviceName: string): boolean {
-  return serviceName.endsWith('-web') || serviceName.endsWith('-frontend') || serviceName.endsWith('-browser')
-}
-
 /** Visual call chain showing service flow as arrows. */
 function CallChain({ services, rootCauseService }: { services: string[]; rootCauseService?: string | null }) {
   if (services.length === 0) return <span className="text-surface-400 text-xs">--</span>
@@ -282,14 +279,14 @@ function CallChain({ services, rootCauseService }: { services: string[]; rootCau
             <span
               className={`inline-flex items-center gap-0.5 text-[11px] font-medium px-1.5 py-0.5 rounded ${
                 isRootCause
-                  ? 'bg-red-100 text-red-800 ring-1 ring-red-300'
+                  ? 'bg-bad-soft text-bad-text ring-1 ring-[color-mix(in_srgb,var(--bad)_45%,transparent)]'
                   : isFE
-                  ? 'bg-violet-50 text-violet-700'
+                  ? FRONTEND_MARK.chip
                   : 'bg-surface-100 text-surface-600'
               }`}
             >
               {isFE && (
-                <span className="text-[8px] font-bold text-violet-500">FE</span>
+                <span className={`text-[8px] font-bold ${FRONTEND_MARK.text}`}>FE</span>
               )}
               {svc}
             </span>
@@ -315,7 +312,7 @@ function Pagination({ page, totalPages, totalItems, label, onPageChange }: {
           <button
             onClick={() => onPageChange(Math.max(0, page - 1))}
             disabled={page === 0}
-            className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-[var(--color-card-bg,#ffffff)] hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+            className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-surface hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
           >
             Previous
           </button>
@@ -323,7 +320,7 @@ function Pagination({ page, totalPages, totalItems, label, onPageChange }: {
           <button
             onClick={() => onPageChange(Math.min(totalPages - 1, page + 1))}
             disabled={page >= totalPages - 1}
-            className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-[var(--color-card-bg,#ffffff)] hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
+            className="px-3 py-1.5 text-sm font-medium rounded-md border border-surface-200 text-surface-700 bg-surface hover:bg-surface-50 disabled:opacity-40 disabled:cursor-not-allowed transition-all"
           >
             Next
           </button>
@@ -361,7 +358,7 @@ function TraceTable({ traces, traceIdSearch, page, onPageChange, onSelect }: {
 
   return (
     <>
-      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card overflow-hidden" {...kbTableProps} ref={kbTableProps.ref as React.RefObject<HTMLDivElement>}>
+      <div className="bg-surface rounded-lg border border-surface-200 shadow-card overflow-hidden" {...kbTableProps} ref={kbTableProps.ref as React.RefObject<HTMLDivElement>}>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -405,7 +402,7 @@ function TraceTable({ traces, traceIdSearch, page, onPageChange, onSelect }: {
                       {trace.span_count}
                     </td>
                     <td className="px-4 py-3 text-right font-mono text-xs">
-                      {formatDurationMs(trace.root_duration_ms)}
+                      {formatMs(trace.root_duration_ms)}
                     </td>
                     <td className="px-4 py-3 text-center">
                       <StatusBadge
@@ -415,7 +412,7 @@ function TraceTable({ traces, traceIdSearch, page, onPageChange, onSelect }: {
                     </td>
                     <td className="px-4 py-3">
                       {hasError && rootCause ? (
-                        <span className="inline-flex items-center gap-1 text-xs font-medium text-red-700 bg-red-50 px-2 py-0.5 rounded border border-red-200">
+                        <span className="inline-flex items-center gap-1 text-xs font-medium text-bad-text bg-bad-soft px-2 py-0.5 rounded border border-[color-mix(in_srgb,var(--bad)_30%,transparent)]">
                           <AlertTriangle className="w-3 h-3" />
                           {rootCause}
                         </span>
@@ -473,7 +470,7 @@ function SpanTable({ spans, traceIdSearch, page, onPageChange, onSelect }: {
 
   return (
     <>
-      <div className="bg-[var(--color-card-bg,#ffffff)] rounded-lg border border-surface-200 shadow-card overflow-hidden" {...kbTableProps} ref={kbTableProps.ref as React.RefObject<HTMLDivElement>}>
+      <div className="bg-surface rounded-lg border border-surface-200 shadow-card overflow-hidden" {...kbTableProps} ref={kbTableProps.ref as React.RefObject<HTMLDivElement>}>
         <div className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>
@@ -496,7 +493,7 @@ function SpanTable({ spans, traceIdSearch, page, onPageChange, onSelect }: {
                     {...rowProps}
                     onClick={() => onSelect(span)}
                     className={`border-b border-surface-100 last:border-b-0 hover:bg-surface-50 cursor-pointer transition-colors ${
-                      isError ? 'bg-red-50/30' : ''
+                      isError ? 'bg-[color-mix(in_srgb,var(--bad-soft)_30%,transparent)]' : ''
                     } ${rowProps.className}`}
                   >
                     <td className="px-4 py-3">
@@ -505,14 +502,14 @@ function SpanTable({ spans, traceIdSearch, page, onPageChange, onSelect }: {
                     <td className="px-4 py-3">
                       <div className="flex items-center gap-1">
                         {isFrontendService(span.service_name) && (
-                          <span className="text-[8px] font-bold bg-violet-200 text-violet-800 px-0.5 rounded">FE</span>
+                          <span className={`text-[8px] font-bold ${FRONTEND_MARK.label} px-0.5 rounded`}>FE</span>
                         )}
                         <span className="text-surface-700">{span.service_name}</span>
                       </div>
                     </td>
                     <td className="px-4 py-3 text-surface-700 truncate max-w-[200px]">{span.operation_name}</td>
                     <td className="px-4 py-3 text-right font-mono text-xs">
-                      {formatDurationMs(span.duration_ms)}
+                      {formatMs(span.duration_ms)}
                     </td>
                     <td className="px-4 py-3 text-center">
                       <StatusBadge
@@ -540,11 +537,4 @@ function SpanTable({ spans, traceIdSearch, page, onPageChange, onSelect }: {
       <Pagination page={page} totalPages={totalPages} totalItems={filtered.length} label="spans" onPageChange={onPageChange} />
     </>
   )
-}
-
-function formatDurationMs(ms: number | undefined): string {
-  if (ms === undefined || ms === null) return '--'
-  if (ms < 1) return '<1ms'
-  if (ms < 1000) return `${ms.toFixed(0)}ms`
-  return `${(ms / 1000).toFixed(2)}s`
 }
