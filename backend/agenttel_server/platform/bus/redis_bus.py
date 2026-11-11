@@ -19,6 +19,9 @@ logger = logging.getLogger(__name__)
 
 # Key namespace
 STREAM_PREFIX = "agenttel:stream:"
+# How long one XREADGROUP waits for entries. Below the shared client's socket timeout
+# (redis_client.COMMAND_TIMEOUT_SECONDS), or every quiet read would time out.
+READ_BLOCK_MS = 2000
 
 
 class RedisBus(MessageBus):
@@ -209,7 +212,7 @@ class RedisBus(MessageBus):
                     self._consumer_name,
                     streams,
                     count=50,
-                    block=2000,
+                    block=READ_BLOCK_MS,
                 )
                 if not results:
                     continue
