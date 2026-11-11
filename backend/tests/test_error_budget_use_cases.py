@@ -9,6 +9,9 @@ proposals, approvals and freezes.
         ├─ yellow / orange ──────▶ budget_warning (on entering the zone)
         ├─ red, sustained ───────▶ enforce_deployment_freeze ──▶ approval (require-approval)
         └─ frozen, recovered ────▶ lift_deployment_freeze
+
+The window's edge tests measure the budget from spans each cycle, on a clock the test moves, with
+the store's own clock a few ms after the agent's.
 """
 
 from __future__ import annotations
@@ -26,6 +29,7 @@ from agenttel_server.models.approval import ApprovalDecision
 from agenttel_server.models.events import EventType
 from agenttel_server.models.slo import SloBudget, SloDefinition, SloType
 from agenttel_server.platform.approval import approval_workflow
+from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, floor_to
 from tests.sli_traffic import write_history, write_traffic
 
 
@@ -214,3 +218,90 @@ async def test_uc05_a_rejected_freeze_is_asked_again_after_the_reask_period(agen
 
     await _cycles(agent, slo, [0.0] * 3)
     assert len(await _pending_freezes("checkout")) == 1
+
+
+# --- The window's edge (EB-UC-01) ------------------------------------------------------------------
+
+
+class _Clock:
+    """The time the agent measures budgets as of, which the test moves."""
+
+    def __init__(self, at: datetime) -> None:
+        self.at = at
+
+
+@pytest.fixture
+def clocks(monkeypatch):
+    """The agent's clock, half past an hour ago, and an in-memory store whose own clock runs 5 ms after
+    it, as a store's does when it reads the time after the agent did. The agent measures every cycle."""
+    from agenttel_server.platform.slo import measure
+    from agenttel_server.platform.telemetry_store import telemetry_store
+    from agenttel_server.platform.telemetry_store.memory import MemoryTelemetryStore
+
+    # Mid-hour: a window read in whole hours would count failures minutes past its edge.
+    clock = _Clock(floor_to(datetime.now(timezone.utc), HOUR) - timedelta(minutes=30) + timedelta(seconds=15))
+
+    class AgentClock(datetime):
+        @classmethod
+        def now(cls, tz=None):
+            return clock.at
+
+    monkeypatch.setattr(measure, "datetime", AgentClock)
+    monkeypatch.setattr("agenttel_server.agents.error_budget.agent.BUDGET_MAX_AGE", timedelta(0))
+    store = MemoryTelemetryStore(now=lambda: clock.at + timedelta(milliseconds=5))
+    previous = telemetry_store.backend
+    telemetry_store.set_backend(store)
+    yield clock, store
+    telemetry_store.set_backend(previous)
+
+
+async def _seven_day_slo() -> SloDefinition:
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name="checkout-availability", service_name="checkout",
+        slo_type=SloType.AVAILABILITY, target=0.999, window_days=7,
+        created_at=datetime.now(timezone.utc) - timedelta(days=30),
+    )
+    await storage.save_slo(slo)
+    return slo
+
+
+async def _run(agent: ErrorBudgetAgent, slo: SloDefinition, cycles: int) -> float:
+    """The budget the agent measured on its last of ``cycles`` cycles."""
+    for _ in range(cycles):
+        await agent.run_cycle()
+    return (await storage.get_slo_budget(slo.id)).budget_remaining
+
+
+async def test_uc01_failures_just_past_a_7_day_window_leave_the_budget_zone_and_freeze_alone(agent, clocks):
+    """2,000 failures 2 minutes older than the window. Read in whole hours, they spent the whole
+    budget, turned the service red and asked for a freeze."""
+    clock, store = clocks
+    slo = await _seven_day_slo()
+    await write_traffic(store, "checkout", "", requests=100_000, at=clock.at - timedelta(days=3))
+    await write_traffic(store, "checkout", "", requests=2_000, errors=2_000, at=clock.at - timedelta(days=7, minutes=2))
+
+    assert await _run(agent, slo, 3) == 1.0
+    assert _zone_events() == []
+    assert await _pending_freezes("checkout") == []
+
+
+async def test_uc01_failures_just_inside_a_7_day_window_leave_within_a_minute_of_turning_7_days_old(agent, clocks):
+    """The same failures 30 s inside the window spend the budget and ask for a freeze. A minute after
+    they turn 7 days old they have left it, and the request closes: not at the next whole hour."""
+    clock, store = clocks
+    slo = await _seven_day_slo()
+    await write_traffic(store, "checkout", "", requests=100_000, at=clock.at - timedelta(days=3))
+    failed_at = clock.at - timedelta(days=7) + timedelta(seconds=30)
+    await write_traffic(store, "checkout", "", requests=2_000, errors=2_000, at=failed_at)
+
+    assert await _run(agent, slo, 3) == 0.0
+    assert len(await _pending_freezes("checkout")) == 1
+
+    clock.at = failed_at + timedelta(days=7) - timedelta(seconds=1)  # not 7 days old yet
+    assert await _run(agent, slo, 1) == 0.0
+
+    clock.at = failed_at + timedelta(days=7) + MINUTE
+    assert await _run(agent, slo, 1) == 1.0
+    assert await _pending_freezes("checkout") == []
+    assert _zone_events()[-1] == ("red", "green")
+

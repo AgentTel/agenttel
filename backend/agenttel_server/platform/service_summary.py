@@ -144,10 +144,10 @@ def traffic(bucket: SliBucket | None, end: datetime) -> Traffic:
 
 
 async def services_traffic(
-    tenant_id: str, names: Sequence[str], start: datetime, end: datetime, *, strict: bool = False,
+    tenant_id: str, names: Sequence[str], start: datetime, end: datetime, *, now: datetime, strict: bool = False,
 ) -> tuple[dict[str, Traffic], datetime | None]:
     """Each service's numbers over [start, end), in one batched read of whole-service series,
-    and the start of the window the store read.
+    and the start of the window the store read, planned against ``now``, the clock the range came from.
 
     The window starts at ``start`` floored to the store's resolution, or later when the
     store's history starts inside the range (the oldest time it covers); None when nothing
@@ -160,7 +160,7 @@ async def services_traffic(
         return dict.fromkeys(names, QUIET), None
     keys = [OperationKey(name, None) for name in names]
     try:
-        window = await sli_window(tenant_id, keys, start, end, with_p50=True, all_spans=True)  # a service's traffic, not an SLI
+        window = await sli_window(tenant_id, keys, start, end, now=now, with_p50=True, all_spans=True)  # a service's traffic, not an SLI
     except (TelemetryStoreUnavailableError, TelemetryQueryLimitError, TelemetryRequestError):
         if strict:
             raise
@@ -201,17 +201,17 @@ async def summaries_over(
     strict: bool = False,
 ) -> Summaries:
     """``summarize_services``, plus the start of the window the store read (the Report's
-    ``covered_from`` comes from it)."""
+    ``covered_from`` comes from it). ``now``: the clock the range was parsed against by default."""
     if not services:
         return Summaries(by_name={})
-    now = now or datetime.now(timezone.utc)
+    now = now or time_range.now or datetime.now(timezone.utc)
     names = [s.name for s in services]
     end = min(time_range.end, now)
     statuses = await service_statuses(names, slos=slos, budgets=budgets)
     if proposals is None:
         proposals = await storage.list_slo_proposals("pending")
     pending = Counter(p.service_name for p in proposals if p.status == "pending")
-    numbers, window_start = await services_traffic(get_tenant_id(), names, time_range.start, end, strict=strict)
+    numbers, window_start = await services_traffic(get_tenant_id(), names, time_range.start, end, now=now, strict=strict)
 
     summaries: dict[str, ServiceSummary] = {}
     for svc in services:
@@ -318,10 +318,11 @@ async def status_history(service: Service, time_range: TimeRange, slices: int) -
     (or TelemetryQueryLimitError) when the store can't answer.
     """
     start, end = time_range.start, time_range.end
+    now = time_range.now or datetime.now(timezone.utc)
     step = (end - start) / slices
     slos = await storage.list_slos(service.name)
     if slos:
-        series = await slo_series(get_tenant_id(), slos, start, end, step, with_p99=False)
+        series = await slo_series(get_tenant_id(), slos, start, end, step, now=now, with_p99=False)
     else:
         series = {}
     any_series = next(iter(series.values()), None)
@@ -329,7 +330,7 @@ async def status_history(service: Service, time_range: TimeRange, slices: int) -
         bucket_starts = [b.start for b in any_series.buckets]
         step = any_series.step
     else:
-        plan = plan_series(start, end, step)
+        plan = plan_series(start, end, step, now=now)
         bucket_starts, step = plan.bucket_starts(), plan.step
 
     warm_until: dict[str, datetime | None] = {}

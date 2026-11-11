@@ -193,7 +193,7 @@ async def test_a_strict_read_raises_when_the_store_cant_answer(memory_telemetry_
     service = await _service()
     end = _now()
 
-    numbers, start = await services_traffic(get_tenant_id(), [service], end - timedelta(hours=1), end, strict=True)
+    numbers, start = await services_traffic(get_tenant_id(), [service], end - timedelta(hours=1), end, now=end, strict=True)
     assert numbers[service].requests_per_second == 0 and start is not None
 
     async def down(*args, **kwargs):
@@ -201,8 +201,8 @@ async def test_a_strict_read_raises_when_the_store_cant_answer(memory_telemetry_
 
     monkeypatch.setattr(memory_telemetry_store, "sli_window", down)
     with pytest.raises(TelemetryStoreUnavailableError):
-        await services_traffic(get_tenant_id(), [service], end - timedelta(hours=1), end, strict=True)
-    numbers, start = await services_traffic(get_tenant_id(), [service], end - timedelta(hours=1), end)
+        await services_traffic(get_tenant_id(), [service], end - timedelta(hours=1), end, now=end, strict=True)
+    numbers, start = await services_traffic(get_tenant_id(), [service], end - timedelta(hours=1), end, now=end)
     assert (numbers[service].requests_per_second, start) == (None, None)
 
 

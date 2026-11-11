@@ -114,7 +114,7 @@ async def test_measure_slos(traffic):
 async def test_burn_series(traffic):
     slo = await _slo()
     now = _now()
-    points = (await burn_series(get_tenant_id(), [slo], now - timedelta(hours=2), now, HOUR))[slo.id]
+    points = (await burn_series(get_tenant_id(), [slo], now - timedelta(hours=2), now, HOUR, now=now))[slo.id]
     assert points and all(point["burn_rate"] == pytest.approx(0.5) for point in points if point["burn_rate"])
 
 
@@ -285,7 +285,7 @@ class _HeavyStore:
     def __getattr__(self, name: str):
         return getattr(self.inner, name)
 
-    async def sli_series(self, tenant_id, keys, start, end, step, *, with_p50=False, with_latency=False, with_p99=True):
+    async def sli_series(self, tenant_id, keys, start, end, step, *, with_p50=False, with_latency=False, with_p99=True, now=None):
         wants_histograms = with_p50 or with_latency or with_p99
         if wants_histograms:
             gc.collect()
@@ -340,7 +340,7 @@ async def test_a_long_read_holds_one_keys_histograms_at_a_time(memory_telemetry_
         now = _now()
         tracemalloc.start()
         points = await budget_series(get_tenant_id(), slos, now)
-        burns = await burn_series(get_tenant_id(), slos, now - timedelta(hours=24), now, HOUR)
+        burns = await burn_series(get_tenant_id(), slos, now - timedelta(hours=24), now, HOUR, now=now)
         _, peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
 
@@ -363,7 +363,7 @@ async def test_availability_slos_read_no_histograms_at_all_over_a_long_range(mem
     with _heavy_store(memory_telemetry_store) as heavy:
         now = _now()
         await budget_series(get_tenant_id(), slos, now)
-        await burn_series(get_tenant_id(), slos, now - timedelta(hours=24), now, HOUR)
+        await burn_series(get_tenant_id(), slos, now - timedelta(hours=24), now, HOUR, now=now)
     assert heavy.most_held == 0
 
 

@@ -342,7 +342,7 @@ async def service_burn_history(
 
     Raises ``TelemetryStoreUnavailableError`` when the store can't answer.
     """
-    burns = await burn_series(tenant_id, slos, now - timedelta(hours=hours), now, BURN_HISTORY_STEP)
+    burns = await burn_series(tenant_id, slos, now - timedelta(hours=hours), now, BURN_HISTORY_STEP, now=now)
     hourly = await budget_series(tenant_id, slos, now, hours)
     budget_at: dict[str, dict[str, float]] = {
         slo.id: {

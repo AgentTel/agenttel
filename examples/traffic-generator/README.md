@@ -2,8 +2,8 @@
 
 A small Python app that sends steady traffic from three services to AgentTel,
 using only the OpenTelemetry SDK (no AgentTel SDK). It gives a fresh install
-something for the agents to work on: SLO proposals within a few minutes, then
-error budgets and burn rates.
+something for the agents to work on: availability SLO proposals within a few
+minutes and latency ones about 5 hours in, then error budgets and burn rates.
 
 | Service | Operations |
 |---------|------------|

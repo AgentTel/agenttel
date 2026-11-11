@@ -19,8 +19,9 @@ SLOs in it need them (``needs_latency``).
                                                     (both have correction windows removed)
     sli_points(tenant, slo, start, end, step, now) ──▶ an SLO's status history, per step,
                                                        and the range the store counted
-    hourly_counts(tenant, slos, now)            ──▶ each SLO's window by the hour: what a
-                                                    forecast walks forward (windows.WindowWalk)
+    hourly_counts(tenant, slos, now)            ──▶ each SLO's window by the hour, from the part of
+                                                    an hour it starts in, adding up to the budget's
+                                                    counts: what a forecast walks forward (windows.WindowWalk)
     baseline_histories(tenant, keys, now)       ──▶ 14 days of hourly readings
     baseline_normals(tenant, keys, now)         ──▶ from the same read, each key's SLI baselines,
                                                     over the server's baseline week
@@ -29,6 +30,10 @@ SLOs in it need them (``needs_latency``).
     baseline_counts(tenant, keys, now)          ──▶ the same without histograms, with what the
                                                     corrections of the key's SLOs cover removed:
                                                     what an availability proposal's share reads
+
+Every store read here passes the caller's ``now``, the one its range was built from: the store
+plans the resolution and retention against it (telemetry_store/series.py), so "the last 7 days"
+reads whole minutes from 7 days back, never whole hours from the hour before that.
 """
 
 from __future__ import annotations
@@ -86,7 +91,7 @@ def counted_range(series: SliSeries | None, start: datetime, end: datetime, now:
 async def covered_from(start: datetime, now: datetime) -> datetime | None:
     """When retention (or the store's own start) begins after ``start``, the oldest time the
     store still holds; None when it holds everything from ``start`` on."""
-    held = await telemetry_store.sli_window_start(start, now)
+    held = await telemetry_store.sli_window_start(start, now, now=now)
     return held if is_cut_short(held, start) else None
 
 
@@ -102,19 +107,21 @@ def slo_key(slo: SloDefinition) -> OperationKey:
 
 
 async def _each_series(
-    tenant_id: str, slos: Sequence[SloDefinition], start: datetime, end: datetime, step: timedelta,
+    tenant_id: str, slos: Sequence[SloDefinition], start: datetime, end: datetime, step: timedelta, *, now: datetime,
 ) -> AsyncIterator[tuple[SloDefinition, SliSeries | None]]:
     """Every SLO's series over a long range, for a caller that turns each into counts and lets it
     go. SLOs that count without histograms come in one batch, reading none. Those that need them are
     read a key at a time, so one key's histograms are held at once: 31 keys of 90 days' hourly
     histograms together are more than a 1 GiB process has."""
     plain = [slo for slo in slos if not needs_latency([slo])]
-    series = await _series(tenant_id, [slo_key(slo) for slo in plain], start, end, step, with_p99=False)
+    series = await _series(tenant_id, [slo_key(slo) for slo in plain], start, end, step, now=now, with_p99=False)
     for slo in plain:
         yield slo, series.get(slo_key(slo))
     for slo in slos:
         if needs_latency([slo]):
-            found = (await _series(tenant_id, [slo_key(slo)], start, end, step, with_latency=True, with_p99=False)).get(slo_key(slo))
+            found = (await _series(
+                tenant_id, [slo_key(slo)], start, end, step, now=now, with_latency=True, with_p99=False,
+            )).get(slo_key(slo))
             yield slo, found
             del found
 
@@ -127,38 +134,44 @@ def _chunks(keys: Sequence[OperationKey]) -> Iterable[list[OperationKey]]:
 
 async def _series(
     tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, step: timedelta,
-    *, with_latency: bool = False, with_p99: bool = True,
+    *, now: datetime, with_latency: bool = False, with_p99: bool = True,
 ) -> dict[OperationKey, SliSeries]:
     result: dict[OperationKey, SliSeries] = {}
     for chunk in _chunks(keys):
-        result.update(await _series_splitting(tenant_id, chunk, start, end, step, with_latency=with_latency, with_p99=with_p99))
+        result.update(await _series_splitting(
+            tenant_id, chunk, start, end, step, now=now, with_latency=with_latency, with_p99=with_p99,
+        ))
     return result
 
 
 async def _series_splitting(
     tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime, step: timedelta,
-    *, with_latency: bool = False, with_p99: bool = True,
+    *, now: datetime, with_latency: bool = False, with_p99: bool = True,
 ) -> dict[OperationKey, SliSeries]:
     """One read; a batch over the store's limit on rows is halved and read again, so only a key
     that costs too much alone raises ``TelemetryQueryLimitError``."""
     try:
-        return await telemetry_store.sli_series(tenant_id, keys, start, end, step, with_latency=with_latency, with_p99=with_p99)
+        return await telemetry_store.sli_series(
+            tenant_id, keys, start, end, step, with_latency=with_latency, with_p99=with_p99, now=now,
+        )
     except TelemetryQueryLimitError:
         if len(keys) < 2:
             raise
     middle = len(keys) // 2
     return {
-        **await _series_splitting(tenant_id, keys[:middle], start, end, step, with_latency=with_latency, with_p99=with_p99),
-        **await _series_splitting(tenant_id, keys[middle:], start, end, step, with_latency=with_latency, with_p99=with_p99),
+        **await _series_splitting(tenant_id, keys[:middle], start, end, step, now=now, with_latency=with_latency, with_p99=with_p99),
+        **await _series_splitting(tenant_id, keys[middle:], start, end, step, now=now, with_latency=with_latency, with_p99=with_p99),
     }
 
 
 async def sli_window(
     tenant_id: str, keys: Sequence[OperationKey], start: datetime, end: datetime,
-    *, with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
+    *, now: datetime, with_p50: bool = False, with_latency: bool = False, with_p99: bool = True,
+    all_spans: bool = False,
 ) -> dict[OperationKey, SliBucket]:
     """One bucket per key over [start, end), in as few calls as the store allows. ``with_p99`` False,
-    with no other latency asked for, reads no histograms.
+    with no other latency asked for, reads no histograms. ``now``: the caller's, which the range was
+    built from; the store plans the window against it.
 
     Raises ``TelemetryStoreUnavailableError`` when the store can't answer:
     callers skip the run rather than treat it as zero traffic.
@@ -167,24 +180,25 @@ async def sli_window(
     for chunk in _chunks(keys):
         result.update(await telemetry_store.sli_window(
             tenant_id, chunk, start, end, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
-            all_spans=all_spans,
+            all_spans=all_spans, now=now,
         ))
     return result
 
 
 async def last_buckets(
     tenant_id: str, slos: Sequence[SloDefinition], start: datetime, end: datetime, step: timedelta,
+    *, now: datetime,
 ) -> dict[str, datetime | None]:
     """Each SLO's last bucket of ``step`` with requests over [start, end), corrections kept."""
     found: dict[OperationKey, datetime | None] = {}
     for chunk in _chunks([slo_key(slo) for slo in slos]):
-        found.update(await telemetry_store.sli_last_bucket(tenant_id, chunk, start, end, step))
+        found.update(await telemetry_store.sli_last_bucket(tenant_id, chunk, start, end, step, now=now))
     return {slo.id: found.get(slo_key(slo)) for slo in slos}
 
 
 async def slo_series(
     tenant_id: str, slos: Sequence[SloDefinition], start: datetime, end: datetime, step: timedelta,
-    *, with_p99: bool = True,
+    *, now: datetime, with_p99: bool = True,
 ) -> dict[str, SliSeries]:
     """Every SLO's SLI series over [start, end) in buckets of ``step`` (the store rounds the
     step up to its resolution and aligns the buckets to it), batched into as few calls as
@@ -194,8 +208,8 @@ async def slo_series(
     ``with_p99`` False is for a caller with no use for a p99: the others then read counts alone."""
     latency = [slo for slo in slos if needs_latency([slo])]
     others = [slo for slo in slos if not needs_latency([slo])]
-    plain = await _series(tenant_id, [slo_key(slo) for slo in others], start, end, step, with_p99=with_p99)
-    counted = await _series(tenant_id, [slo_key(slo) for slo in latency], start, end, step, with_latency=True)
+    plain = await _series(tenant_id, [slo_key(slo) for slo in others], start, end, step, now=now, with_p99=with_p99)
+    counted = await _series(tenant_id, [slo_key(slo) for slo in latency], start, end, step, now=now, with_latency=True)
     return {
         **{slo.id: found for slo in others if (found := plain.get(slo_key(slo))) is not None},
         **{slo.id: found for slo in latency if (found := counted.get(slo_key(slo))) is not None},
@@ -208,13 +222,15 @@ async def burn_series(
     start: datetime,
     end: datetime,
     step: timedelta,
+    *,
+    now: datetime,
 ) -> dict[str, list[dict[str, object]]]:
     """Burn rate per bucket for every SLO, oldest first: the burn history, sparklines and
     target forecasts read. Correction windows are removed, as they are from the budget.
     Buckets without requests are left out (no data is not a burn of zero)."""
-    excluded = await _parts_by_slo(tenant_id, slos, start, end)
+    excluded = await _parts_by_slo(tenant_id, slos, start, end, now=now)
     result: dict[str, list[dict[str, object]]] = {}
-    async for slo, found in _each_series(tenant_id, slos, start, end, step):
+    async for slo, found in _each_series(tenant_id, slos, start, end, step, now=now):
         points: list[dict[str, object]] = []
         for bucket in found.buckets if found else []:
             counts = _corrected_counts(slo, bucket, found.step, excluded.get(slo.id, []))
@@ -233,7 +249,8 @@ async def sli_points(
     step the store used (it may round up) and the range it counted (``counted_range``). Steps
     without requests are left out."""
     series = (await _series(
-        tenant_id, [slo_key(slo)], floor_to(start, step), end, step, with_latency=needs_latency([slo]), with_p99=False,
+        tenant_id, [slo_key(slo)], floor_to(start, step), end, step, now=now, with_latency=needs_latency([slo]),
+        with_p99=False,
     )).get(slo_key(slo))
     points: list[dict[str, object]] = []
     for b in series.buckets if series else []:
@@ -269,8 +286,8 @@ async def budget_series(
     for window_days, group in by_window.items():
         window_hours = window_days * 24
         start = first_point - (window_hours - 1) * hour
-        excluded = await _parts_by_slo(tenant_id, group, start, end)
-        async for slo, found in _each_series(tenant_id, group, start, end, hour):
+        excluded = await _parts_by_slo(tenant_id, group, start, end, now=now)
+        async for slo, found in _each_series(tenant_id, group, start, end, hour, now=now):
             if not found:
                 continue
             running = RunningCounts(slo, found.buckets)
@@ -300,30 +317,75 @@ async def hourly_counts(
     tenant_id: str, slos: Sequence[SloDefinition], now: datetime,
 ) -> dict[str, list[Counts]]:
     """Each SLO's own window by the hour, oldest first, with the budget's counts: ``sli_counts``,
-    correction windows removed. No percentile is read, and what a latency SLO needs a histogram for
-    is read a key at a time. Every hour is there, so an hour without requests holds nothing. Hours
-    retention has deleted aren't: the window rolls at what's held, and they'd read as quiet ones that
-    leave nothing behind. A store that only began recently deleted nothing, so its empty hours stay."""
+    correction windows removed. They add up to what the budget counts, so what leaves the window as
+    a forecast walks it forward is only what was in it.
+
+        window [now − W, now) as the store counts it
+        ├─ the part of an hour it starts in ─▶ from the window's own start (a 7-day one's whole
+        │                                      minutes, a 30-day one's whole hour) to the next
+        │                                      whole hour, read as the window is: held as that share,
+        │                                      and what leaves by then
+        └─ the whole hours after it ─────────▶ to now, the last held as far as it has run
+
+    No percentile is read, and what a latency SLO needs a histogram for is read a key at a time.
+    Every hour is there, so an hour without requests holds nothing. Hours retention has deleted
+    aren't: the window rolls at what's held, and they'd read as quiet ones that leave nothing behind.
+    A store that only began recently deleted nothing, so its empty hours stay, the first one too."""
     hour = timedelta(hours=1)
-    horizon = await telemetry_store.sli_retention_horizon()
+    horizon = await telemetry_store.sli_retention_horizon(now=now)
     by_window: dict[int, list[SloDefinition]] = {}
     for slo in slos:
         if slo_window(slo) is not None:
             by_window.setdefault(slo.window_days, []).append(slo)
     result: dict[str, list[Counts]] = {}
     for window_days, group in by_window.items():
-        start = floor_to(now - timedelta(days=window_days), hour)
-        if horizon is not None:
-            start = max(start, ceil_to(horizon, hour))
-        if start >= now:
-            result.update({slo.id: [] for slo in group})
+        start = now - timedelta(days=window_days)
+        held = max(start, horizon) if horizon is not None else start
+        result.update({slo.id: [] for slo in group})
+        if held >= now:
             continue
-        excluded = await _parts_by_slo(tenant_id, group, start, now)
-        async for slo, found in _each_series(tenant_id, group, start, now, hour):
+        hours_from = min(ceil_to(held, hour), now)
+        # The window's own start: the store plans this read from the same start and now as the
+        # budget's, so it starts where that does, and holds what that counts before hours_from.
+        firsts = await _starting_parts(tenant_id, group, start, hours_from, now=now) if start < hours_from else {}
+        counted_from = min((b.start for b in firsts.values()), default=hours_from)
+        excluded = await _parts_by_slo(tenant_id, group, counted_from, now, now=now)
+        for slo in group:
+            first = firsts.get(slo_key(slo))
+            if first is not None and first.start < hours_from:
+                result[slo.id].append(_part_of_hour(slo, first, hours_from, excluded.get(slo.id, [])))
+            elif start < hours_from and held == start:
+                # Empty as the store began after it, not as retention cut it: an empty hour that stays.
+                result[slo.id].append(Counts(0.0, 0.0, held=(hours_from - start) / hour))
+        if hours_from >= now:
+            continue
+        async for slo, found in _each_series(tenant_id, group, hours_from, now, hour, now=now):
             parts = excluded.get(slo.id, [])
-            result[slo.id] = [_so_far(_corrected_counts(slo, b, hour, parts), b.start, hour, now) for b in found.buckets] if found else []
+            if found:
+                result[slo.id] += [_so_far(_corrected_counts(slo, b, hour, parts), b.start, hour, now) for b in found.buckets]
             del found  # before the next read: this key's histograms go first
     return result
+
+
+async def _starting_parts(
+    tenant_id: str, slos: Sequence[SloDefinition], start: datetime, end: datetime, *, now: datetime,
+) -> dict[OperationKey, SliBucket]:
+    """Each SLO's window from ``start`` (now − its window) to ``end``, its first whole hour: one bucket
+    per key, whose ``start`` is where the store starts the window. Histograms only where an SLO counts
+    from them."""
+    plain = [slo_key(slo) for slo in slos if not needs_latency([slo])]
+    latency = [slo_key(slo) for slo in slos if needs_latency([slo])]
+    return {
+        **await sli_window(tenant_id, plain, start, end, now=now, with_p99=False),
+        **await sli_window(tenant_id, latency, start, end, now=now, with_latency=True, with_p99=False),
+    }
+
+
+def _part_of_hour(slo: SloDefinition, bucket: SliBucket, end: datetime, parts: Sequence[RunningCounts]) -> Counts:
+    """[bucket.start, end), the part of an hour a window starts in, held as that share of an hour."""
+    span = end - bucket.start
+    counts = _corrected_counts(slo, bucket, span, parts)
+    return replace(counts, held=counts.held * (span / timedelta(hours=1)))
 
 
 def _so_far(counts: Counts, start: datetime, step: timedelta, now: datetime) -> Counts:
@@ -352,11 +414,11 @@ def recent_volume(hours: Sequence[Counts]) -> float:
 
 
 async def supposing(tenant_id: str, slo: SloDefinition, now: datetime) -> Callable[[float], float | None]:
-    """Hours left at any burn being supposed, from what's in the SLO's window and its recent volume."""
+    """Hours left at any burn being supposed: the SLO's window as its budget counts it (``read_slos``),
+    walked forward by its hours (``hourly_counts``) at its recent volume, as a firing SLO's forecast is."""
+    window = (await read_slos(tenant_id, [slo], now, ()))[slo.id].slo_window
     leaving = (await hourly_counts(tenant_id, [slo], now)).get(slo.id, [])
-    walk = WindowWalk(
-        Counts(sum(c.total for c in leaving), sum(c.bad for c in leaving)), leaving, slo.objective,
-    )
+    walk = WindowWalk(window, leaving, slo.objective)
     volume = recent_volume(leaving)
     return lambda burn: walk.hours_left(burn, volume)
 
@@ -379,7 +441,7 @@ def _corrected_counts(
 
 
 async def _parts_by_slo(
-    tenant_id: str, slos: Sequence[SloDefinition], start: datetime, end: datetime,
+    tenant_id: str, slos: Sequence[SloDefinition], start: datetime, end: datetime, *, now: datetime,
 ) -> dict[str, list[RunningCounts]]:
     """What the SLOs' correction windows cover over [start, end): one query for the windows, one
     read per correction that overlaps."""
@@ -393,7 +455,7 @@ async def _parts_by_slo(
         if correction.slo_id in wanted:
             by_slo.setdefault(correction.slo_id, []).append(correction)
     return {
-        slo_id: await correction_parts(tenant_id, wanted[slo_id], own, start, end)
+        slo_id: await correction_parts(tenant_id, wanted[slo_id], own, start, end, now=now)
         for slo_id, own in by_slo.items()
     }
 
@@ -464,6 +526,7 @@ class RunningCounts:
 
 async def correction_parts(
     tenant_id: str, slo: SloDefinition, corrections: Iterable[CorrectionWindow], start: datetime, end: datetime,
+    *, now: datetime,
 ) -> list[RunningCounts]:
     """What the SLO's correction windows overlapping [start, end) cover, in one read per
     correction: whole minutes while they're held, then whole hours (``sli_inside``), so
@@ -487,7 +550,7 @@ async def correction_parts(
             merged.append((lo, hi))
     parts: list[RunningCounts] = []
     for lo, hi in merged:
-        found = await telemetry_store.sli_inside(tenant_id, [key], lo, hi, with_latency=needs_latency([slo]))
+        found = await telemetry_store.sli_inside(tenant_id, [key], lo, hi, with_latency=needs_latency([slo]), now=now)
         parts.append(RunningCounts(slo, found.get(key, []), span=(lo, hi)))
     return parts
 
@@ -508,14 +571,16 @@ async def without_corrections(
     corrections: Iterable[CorrectionWindow],
     start: datetime,
     end: datetime,
+    *,
+    now: datetime,
 ) -> tuple[Counts, int]:
-    """An SLO's counts over [start, end) (``whole``, read by the caller) with what its
-    correction windows cover in that span removed, and how many overlapped it.
+    """An SLO's counts over [start, end) (``whole``, read by the caller with the same ``now``) with
+    what its correction windows cover in that span removed, and how many overlapped it.
 
     One read per correction window that overlaps the span (usually none).
     """
     counted_from = whole.start if whole else start
-    parts = await correction_parts(tenant_id, slo, corrections, counted_from, end)
+    parts = await correction_parts(tenant_id, slo, corrections, counted_from, end, now=now)
     counted_end = ceil_to(end, MINUTE)
     counts = sli_counts(slo, whole) if whole else Counts(0.0, 0.0)
     return without(counts, [part.over(counted_from, counted_end) for part in parts]), len(parts)
@@ -528,13 +593,17 @@ async def read_slos(
     alert_windows: Iterable[timedelta],
     *,
     corrections: Sequence[CorrectionWindow] | None = None,
+    present: datetime | None = None,
 ) -> dict[str, SloReading]:
     """Counts for every SLO of a tenant: its SLO window, the last hour and each
-    alert window, in one batched call per distinct window, with its correction windows
-    removed, from one read per correction.
+    alert window, all ending at ``now``, in one batched call per distinct window, with its
+    correction windows removed, from one read per correction.
 
     ``corrections``: the correction windows ending after the start of the longest window
     read, when the caller has read them; read here otherwise (one query).
+    ``present``: the caller's clock when the windows end before it (the Report's, at a past
+    ``to``); the store plans every read against it. ``now`` otherwise, so a 7-day window
+    ending now reads whole minutes from exactly 7 days back.
     """
     from agenttel_server.platform.storage import storage
 
@@ -551,8 +620,11 @@ async def read_slos(
     keys = [slo_key(slo) for slo in slos]
     windows = alert_windows | {CURRENT} | {timedelta(days=slo.window_days) for slo in slos}
     with_latency = needs_latency(slos)
-    buckets = {w: await sli_window(tenant_id, keys, now - w, now, with_latency=with_latency) for w in sorted(windows)}
-    first_requests = await _first_requests(tenant_id, keys, now) if alert_windows else {}
+    present = present or now
+    buckets = {
+        w: await sli_window(tenant_id, keys, now - w, now, now=present, with_latency=with_latency) for w in sorted(windows)
+    }
+    first_requests = await _first_requests(tenant_id, keys, now, present=present) if alert_windows else {}
 
     # Correction windows of every SLO in one query, from the start of the longest window.
     if corrections is None:
@@ -572,7 +644,7 @@ async def read_slos(
         own = by_slo.get(slo.id, [])
         # One read per correction serves every window here: each subtracts its own part.
         parts = await correction_parts(
-            tenant_id, slo, own, min(counted_from, floor_to(now - longest_alert, MINUTE)), now,
+            tenant_id, slo, own, min(counted_from, floor_to(now - longest_alert, MINUTE)), now, now=present,
         )
         readings[slo.id] = SloReading(
             slo_window=_corrected(slo, whole, parts, counted_end),
@@ -607,11 +679,13 @@ def _covered_from(whole: SliBucket | None, first_request: datetime | None, windo
 
 
 async def _first_requests(
-    tenant_id: str, keys: Sequence[OperationKey], now: datetime,
+    tenant_id: str, keys: Sequence[OperationKey], now: datetime, *, present: datetime | None = None,
 ) -> dict[OperationKey, datetime | None]:
     found: dict[OperationKey, datetime | None] = {}
     for chunk in _chunks(keys):
-        found.update(await telemetry_store.sli_first_request(tenant_id, chunk, now - FIRST_REQUEST_LOOKBACK, now))
+        found.update(await telemetry_store.sli_first_request(
+            tenant_id, chunk, now - FIRST_REQUEST_LOOKBACK, now, now=present or now,
+        ))
     return found
 
 
@@ -666,7 +740,7 @@ async def _baseline_readings(
     normals: dict[OperationKey, dict[str, float]] = {}
     for key in wanted:
         # Up to now: the hour going on is in the server's baseline week, though not in a history.
-        s = (await _series(tenant_id, [key], end - timedelta(days=BASELINE_DAYS), now, hour)).get(key)
+        s = (await _series(tenant_id, [key], end - timedelta(days=BASELINE_DAYS), now, hour, now=now)).get(key)
         if s is None:
             continue
         histories[key] = [
@@ -694,7 +768,7 @@ async def baseline_windows(
     """One bucket per operation over the same 14 days, with its histogram: the share a latency
     proposal's threshold would have kept. Its ``start`` says what was really counted: the key's own
     first request, or when the store's holdings begin, if either is later than 14 days ago."""
-    found = await sli_window(tenant_id, keys, now - timedelta(days=BASELINE_DAYS), now, with_latency=True)
+    found = await sli_window(tenant_id, keys, now - timedelta(days=BASELINE_DAYS), now, now=now, with_latency=True)
     return await _from_first_requests(tenant_id, found, now)
 
 
@@ -709,7 +783,7 @@ async def baseline_counts(
     One query for the corrections, and one read per correction that overlaps (usually none).
     """
     start = now - timedelta(days=BASELINE_DAYS)
-    found = await sli_window(tenant_id, keys, start, now, with_p99=False)
+    found = await sli_window(tenant_id, keys, start, now, now=now, with_p99=False)
     corrections = await _corrections_by_key(set(found), start)
     counted: dict[OperationKey, SliBucket] = {}
     for key, bucket in found.items():
@@ -718,7 +792,7 @@ async def baseline_counts(
             # Read as one SLO's, so ones that overlap on two SLOs subtract once.
             slo = availability_on(key.service_name, key.operation_name)
             own = [correction.model_copy(update={"slo_id": slo.id}) for correction in corrections[key]]
-            counts, _ = await without_corrections(tenant_id, slo, bucket, own, start, now)
+            counts, _ = await without_corrections(tenant_id, slo, bucket, own, start, now, now=now)
             counted[key] = bucket.model_copy(update={"total": counts.total, "errors": counts.bad})
     return await _from_first_requests(tenant_id, counted, now)
 

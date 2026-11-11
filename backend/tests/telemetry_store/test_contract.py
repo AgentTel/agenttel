@@ -7,6 +7,9 @@ ids, so tests never see each other's data.
     store fixture ──▶ memory | postgres | clickhouse (testcontainers; CI: service containers)
     tenant ids ─────▶ test_<random> per test, A and B for isolation checks
     times ──────────▶ relative to now, minute-aligned (minute resolution)
+    late_store_clock ▶ the test's now, off the hour, and every store's clock a few ms after it, as a
+                       store's is when it reads it after the caller read the time its range was
+                       built from (store_clock moves the stores' clocks anywhere)
 """
 
 from __future__ import annotations
@@ -40,6 +43,7 @@ from agenttel_server.models.telemetry_store import (
 )
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.metrics import metrics_aggregator
+from agenttel_server.platform.report import build_report
 from agenttel_server.platform.service_summary import services_traffic
 from agenttel_server.platform.slo.charts import budget_history
 from agenttel_server.platform.slo.measure import measure_slos
@@ -51,17 +55,31 @@ from agenttel_server.platform.slo.reads import (
     burn_series,
     hourly_counts,
     read_slos,
+    recent_volume,
     sli_points,
+    supposing,
 )
-from agenttel_server.platform.slo.windows import Counts, budget_remaining
+from agenttel_server.platform.slo.windows import Counts, WindowWalk, budget_remaining
+from agenttel_server.platform.telemetry_store import base as base_module
 from agenttel_server.platform.telemetry_store import histogram, telemetry_store
+from agenttel_server.platform.telemetry_store import memory as memory_module
+from agenttel_server.platform.telemetry_store import postgres as postgres_module
+from agenttel_server.platform.telemetry_store import series as series_module
 from agenttel_server.platform.telemetry_store.base import (
     MAX_KEYS_PER_CALL,
     TelemetryStoreUnavailableError,
 )
+from agenttel_server.platform.telemetry_store.clickhouse import store as clickhouse_module
 from agenttel_server.platform.telemetry_store.memory import MemoryTelemetryStore
 from agenttel_server.platform.telemetry_store.postgres import PostgresTelemetryStore
-from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, floor_to
+from agenttel_server.platform.telemetry_store.series import (
+    HOUR,
+    MINUTE,
+    ceil_to,
+    floor_to,
+    plan_series,
+)
+from agenttel_server.platform.time_range import parse_time_range
 
 STORES = ["memory", "postgres", "clickhouse"]
 
@@ -368,6 +386,332 @@ async def test_a_window_reports_where_the_data_starts_after_retention(store):
     # The store holds 7 days, so a 30-day window starts at the first whole hour it still covers.
     assert now - timedelta(days=7) <= bucket.start <= now - timedelta(days=7) + HOUR
     assert bucket.total == 1.0
+
+
+# --- one read, one clock: a range is planned against the now it was built from ---------------------
+
+LATE = timedelta(milliseconds=5)
+
+
+class StoreClock:
+    """What every store's clock, and the shared plan's, reads (``store_clock``): the time, moved."""
+
+    def __init__(self) -> None:
+        self.offset = timedelta(0)
+
+    def run_from(self, at: datetime) -> None:
+        """The stores' clocks read ``at`` from here on, and run on from it."""
+        self.offset = at - datetime.now(timezone.utc)
+
+
+@pytest.fixture
+def store_clock(monkeypatch) -> StoreClock:
+    clock = StoreClock()
+    real = datetime
+
+    class Moved(real):
+        @classmethod
+        def now(cls, tz=None):
+            return real.now(tz) + clock.offset
+
+    for module in (base_module, memory_module, postgres_module, series_module, clickhouse_module):
+        monkeypatch.setattr(module, "datetime", Moved)
+    return clock
+
+
+OFF_THE_HOUR = timedelta(minutes=5)
+
+
+def _off_the_hour() -> datetime:
+    """Now, or a few minutes on, at least OFF_THE_HOUR from a whole hour: a 7-day window from it starts that
+    far from one, so a read in whole hours counts the minutes before it, and one starting at the next whole
+    hour leaves out those after it, whatever minute the test runs in. (At minute :00 or :01, a wall-clock now
+    hid both.) Never before now: ClickHouse's TTLs run on its own clock, and drop a day's part of a table
+    once all of it is past them, so a now in the past would see data at its 7-day edge go."""
+    now = datetime.now(timezone.utc)
+    hour = floor_to(now, HOUR)
+    if now - hour < OFF_THE_HOUR:
+        return hour + OFF_THE_HOUR + timedelta(seconds=15)
+    if now - hour > HOUR - OFF_THE_HOUR:
+        return hour + HOUR + OFF_THE_HOUR + timedelta(seconds=15)
+    return now
+
+
+@pytest.fixture
+def late_store_clock(store_clock) -> datetime:
+    """The test's now, off the hour, with every store's clock running from LATE after it. A store reading its
+    own clock after the caller built [now − 7 d, now) found the start just over 7 days back: whole hours."""
+    now = _off_the_hour()
+    store_clock.run_from(now + LATE)
+    return now
+
+
+def _at_the_edge(service: str, now: datetime, operation: str = "op") -> list[SpanRecord]:
+    """100 failures 2 minutes older than 7 days, 3 that are 2 minutes younger, 10 good requests a minute ago."""
+    edge = now - timedelta(days=7)
+    return [
+        _span(service, operation, edge - timedelta(minutes=2), error=True, weight=100.0),
+        _span(service, operation, edge + timedelta(minutes=2), error=True, weight=3.0),
+        _span(service, operation, now - timedelta(minutes=1), weight=10.0),
+    ]
+
+
+async def test_a_7_day_window_reads_minutes_from_7_days_before_the_callers_now(store, late_store_clock):
+    """Planned against the store's clock, a moment later, [now − 7 d, now) read whole hours from up to
+    59 minutes before it. Against the caller's now it reads minutes, from 7 days back."""
+    tenant, now = _tenant(), late_store_clock
+    edge, key = now - timedelta(days=7), OperationKey("svc", "op")
+    await store.write_spans(tenant, _at_the_edge("svc", now))
+
+    bucket = (await store.sli_window(tenant, [key], edge, now, now=now))[key]
+
+    assert bucket.start == floor_to(edge, MINUTE)
+    assert (bucket.total, bucket.errors) == (13.0, 3.0)  # not the 100 failures 2 minutes past it
+    assert await store.sli_window_start(edge, now, now=now) == bucket.start
+
+
+async def test_a_7_day_window_on_a_store_keeping_7_days_leaves_none_of_its_minutes_out(store, late_store_clock):
+    """Postgres keeps raw spans 7 days by default. Its horizon, a moment past the window's start, took
+    the window to the next whole hour, leaving up to 59 minutes of it out. As of the caller's now the
+    horizon is the window's start, and the window starts at the first whole minute after it."""
+    tenant, now = _tenant(), late_store_clock
+    edge, key = now - timedelta(days=7), OperationKey("svc", "op")
+    await store.write_spans(tenant, _at_the_edge("svc", now))
+    await store.apply_retention(RetentionSettings(raw_days=7, log_days=30, minute_rollup_days=7, hourly_rollup_days=7))
+
+    horizon = await store.sli_retention_horizon(now=now)
+    bucket = (await store.sli_window(tenant, [key], edge, now, now=now))[key]
+
+    if store.name == "memory":  # where its retention pass cut, a moment after the test's now
+        assert edge < horizon < edge + timedelta(seconds=5)
+    else:
+        assert horizon == edge
+    assert bucket.start == ceil_to(horizon, MINUTE) < edge + 2 * MINUTE
+    assert (bucket.total, bucket.errors) == (13.0, 3.0)
+    assert await store.sli_window_start(edge, now, now=now) == bucket.start
+
+
+async def test_a_30_day_window_still_counts_whole_hours_from_the_hour_it_starts_in(store, late_store_clock):
+    tenant, now = _tenant(), late_store_clock
+    start, key = now - timedelta(days=30), OperationKey("svc", "op")
+    hour = floor_to(start, HOUR)
+    await store.write_spans(tenant, [
+        _span("svc", "op", hour, error=True, weight=7.0),  # up to 59 minutes before the window, in its first hour
+        _span("svc", "op", hour - timedelta(seconds=1), error=True, weight=100.0),  # the hour before
+        _span("svc", "op", now - timedelta(minutes=1)),
+    ])
+
+    bucket = (await store.sli_window(tenant, [key], start, now, now=now))[key]
+
+    assert bucket.start == hour == await store.sli_window_start(start, now, now=now)
+    assert (bucket.total, bucket.errors) == (8.0, 7.0)
+
+
+async def test_series_last_buckets_and_metric_points_from_7_days_back_read_minutes(store, late_store_clock):
+    """sli_series, sli_last_bucket and metric_series plan as sli_window does, against the caller's now:
+    what ``plan_series(..., now=now)`` says, whatever the store's clock. Planned on the store's clock, a
+    moment later, they read hours. The requests read are at half past an hour, where their 10-minute
+    bucket is never the hour's start, so the two plans differ at whatever minute the test runs. (A minute
+    from now and 2 from the edge, they were in their hours' first 10 minutes in about 16 minutes of every
+    hour, and a read on the store's clock passed.)"""
+    tenant, now = _tenant(), late_store_clock
+    edge, key, step = now - timedelta(days=7), OperationKey("svc", "op"), timedelta(minutes=10)
+    spans = [
+        _span("svc", "op", edge - timedelta(minutes=2), error=True, weight=100.0),  # before the window
+        _span("svc", "op", ceil_to(edge, HOUR) + 30 * MINUTE, error=True, weight=3.0),  # in its first whole hour
+        _span("svc", "op", floor_to(now, HOUR) - 30 * MINUTE, weight=10.0),  # in the hour before now's
+    ]
+    await store.write_spans(tenant, spans)
+    points = [
+        MetricPoint(service_name="svc", operation_name="op", metric_name="m", timestamp=span.end_time, value=1.0)
+        for span in spans[1:]
+    ]
+    await store.write_metric_points(tenant, points)
+    plan = plan_series(edge, now, step, now=now)
+    on_the_stores_clock = plan_series(edge, now, step, now=now + LATE)
+    assert on_the_stores_clock.resolution == HOUR
+    assert all(on_the_stores_clock.bucket_of(s.end_time) != plan.bucket_of(s.end_time) for s in spans[1:])
+
+    series = (await store.sli_series(tenant, [key], edge, now, step, now=now))[key]
+    last = (await store.sli_last_bucket(tenant, [key], edge, now, step, now=now))[key]
+    metric = await store.metric_series(tenant, "svc", "op", "m", edge, now, step, now=now)
+
+    assert (plan.resolution, series.resolution, series.step, series.buckets[0].start) == (MINUTE, MINUTE, step, plan.start)
+    assert sum(b.total for b in series.buckets) == sum(s.sample_weight for s in spans if plan.bucket_of(s.end_time))
+    assert last == plan.bucket_of(spans[-1].end_time)
+    assert [b.start for b in metric] == [plan.bucket_of(p.timestamp) for p in points]
+
+
+async def test_a_7_day_budget_counts_what_its_window_holds(measured_on, late_store_clock):
+    """EB-UC-01 at the window's edge: 2,000 failures 2 minutes older than a 7-day window spent its whole
+    budget (0%, breached) when the store read the window in hours. They don't count; 30 two minutes
+    inside it do. The SLO page's last budget point is the same figure."""
+    now, service = late_store_clock, f"svc-{uuid.uuid4().hex[:8]}"
+    edge = now - timedelta(days=7)
+    await measured_on.write_spans(get_tenant_id(), [
+        _span(service, "op", edge - timedelta(minutes=2), error=True, weight=2_000.0),
+        _span(service, "op", edge + timedelta(minutes=2), error=True, weight=30.0),
+        _span(service, "op", edge + timedelta(minutes=2), weight=99_970.0),
+        _span(service, "op", now - timedelta(hours=1), error=True, weight=20.0),
+    ])
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name="n", service_name=service, operation_name="op",
+        slo_type=SloType.AVAILABILITY, target=0.999, window_days=7,
+    )
+    await storage.save_slo(slo)
+
+    budget = (await measure_slos(get_tenant_id(), [slo], now))[slo.id].budget
+    history = await budget_history(get_tenant_id(), slo, now)
+
+    assert (budget.total, budget.bad, budget.covered_from) == (100_020.0, 50.0, None)
+    assert budget.budget_remaining == history.points[-1].budget_remaining == round(1 - 50 / 100.02, 4)
+
+
+@pytest.mark.parametrize("kept_days", [None, 7], ids=["kept", "kept-7-days"])
+async def test_a_7_day_forecast_walks_the_window_its_budget_counts(measured_on, late_store_clock, kept_days):
+    """The hours a firing 7-day budget is walked forward by add up to the budget, the first holding just
+    the part of an hour the window starts in. Read from the start of that hour, 5,000 failures before the
+    window left the walk's first hour, though they were never in it: 49% left ran out in 145 hours, not 4,
+    and what-if, which summed those hours, said it was spent. On a store keeping 7 days, the hours began
+    at the next whole hour: the 50 failures in the window's first part-hour never left it."""
+    now, service = late_store_clock, f"svc-{uuid.uuid4().hex[:8]}"
+    edge = now - timedelta(days=7)
+    await storage.save_service(Service(name=service, first_seen=now - timedelta(days=60), last_seen=now))
+    spans = [_span(service, "op", now - timedelta(hours=h, minutes=10), weight=1_000.0) for h in range(1, 167)]
+    for i in range(12):  # the last hour, 3% failing: a burn of 30 fires the 14.4x row
+        at = now - timedelta(minutes=5 * i, seconds=30)
+        spans += [_span(service, "op", at, weight=97.0), _span(service, "op", at, error=True, weight=3.0)]
+    spans.append(_span(service, "op", floor_to(edge, HOUR), error=True, weight=5_000.0))  # before the window
+    spans.append(_span(service, "op", edge + 2 * MINUTE, error=True, weight=50.0))  # in its first part-hour
+    await measured_on.write_spans(get_tenant_id(), spans)
+    if kept_days:
+        await measured_on.apply_retention(RetentionSettings(
+            raw_days=kept_days, log_days=30, minute_rollup_days=kept_days, hourly_rollup_days=kept_days,
+        ))
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name="n", service_name=service, operation_name="op",
+        slo_type=SloType.AVAILABILITY, target=0.999, window_days=7, created_at=now - timedelta(days=30),
+    )
+    await storage.save_slo(slo)
+
+    budget = (await measure_slos(get_tenant_id(), [slo], now))[slo.id].budget
+    hours = (await hourly_counts(get_tenant_id(), [slo], now))[slo.id]
+    what_if = (await supposing(get_tenant_id(), slo, now))(30.0)
+    window_start = await measured_on.sli_window_start(edge, now, now=now)
+
+    assert (budget.total, budget.bad) == (167_250.0, 86.0)
+    assert (sum(c.total for c in hours), sum(c.bad for c in hours)) == (budget.total, budget.bad)
+    assert (hours[0].total, hours[0].bad) == (50.0, 50.0)
+    assert hours[0].held == pytest.approx((ceil_to(edge, HOUR) - window_start) / HOUR)
+    walk = WindowWalk(Counts(budget.total, budget.bad), hours, slo.objective)
+    assert budget.firing_alert is not None
+    assert budget.exhaustion_hours == pytest.approx(walk.hours_left(30.0, 1_200.0), abs=0.1)
+    assert budget.exhaustion_hours < 5
+    assert what_if == walk.hours_left(30.0, recent_volume(hours)) > 0
+
+
+async def test_a_7_day_report_counts_the_range_and_its_window_from_the_same_now(measured_on, late_store_clock):
+    """The Report's default range ends at the now it was parsed with; its counts (R1) and the window
+    budget at `to` (R4) are read as of that now, so neither counts what came before `from`."""
+    now, service = late_store_clock, f"svc-{uuid.uuid4().hex[:8]}"
+    edge = now - timedelta(days=7)
+    await storage.save_service(Service(name=service, first_seen=now - timedelta(days=60), last_seen=now))
+    await measured_on.write_spans(get_tenant_id(), [
+        _span(service, "op", edge - timedelta(minutes=2), error=True, weight=2_000.0),
+        _span(service, "op", edge + timedelta(minutes=2), weight=99_950.0),
+        _span(service, "op", now - timedelta(hours=1), error=True, weight=50.0),
+    ])
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name="n", service_name=service, operation_name="op",
+        slo_type=SloType.AVAILABILITY, target=0.999, window_days=7, created_at=now - timedelta(days=30),
+    )
+    await storage.save_slo(slo)
+
+    report = await build_report(parse_time_range(window="7d", now=now))
+
+    row = next(r for r in report.slos if r.slo_id == slo.id)
+    assert (row.requests, row.bad) == (100_000.0, 50.0)
+    assert row.budget_used_in_range == pytest.approx(50 / 100.0)
+    assert report.covered_from is None
+
+
+FAR = 2 * HOUR  # how far the store's clock is moved from the caller's now, either way
+
+
+async def _range_reads(store, tenant: str, key: OperationKey, now: datetime) -> dict[str, object]:
+    """Every read of the store that plans against a time, each given ``now``."""
+    edge = now - timedelta(days=7)
+    month = now - timedelta(days=30)
+    window = (await store.sli_window(tenant, [key], edge, now, now=now))[key]
+    month_window = (await store.sli_window(tenant, [key], month, now, now=now))[key]
+    series = (await store.sli_series(tenant, [key], edge, now, HOUR, now=now))[key]
+    month_series = (await store.sli_series(tenant, [key], month, now, HOUR, now=now))[key]
+    inside = (await store.sli_inside(tenant, [key], edge - 30 * MINUTE, edge + 150 * MINUTE, now=now))[key]
+    metric = await store.metric_series(tenant, key.service_name, key.operation_name, "m", edge, now, HOUR, now=now)
+    return {
+        "sli_window": (window.start, window.total, window.errors, window.sli_set, window.entry_lookback_days),
+        "sli_window (30 d)": (month_window.start, month_window.total, month_window.errors),
+        "sli_window_start": await store.sli_window_start(edge, now, now=now),
+        "sli_series": (series.resolution, [(b.start, b.total, b.errors) for b in series.buckets if b.total]),
+        "sli_series (30 d)": (month_series.resolution, [(b.start, b.total) for b in month_series.buckets if b.total]),
+        "sli_inside": [(b.start, b.total) for b in inside],
+        "sli_first_request": (await store.sli_first_request(tenant, [key], now - timedelta(days=90), now, now=now))[key],
+        "sli_last_bucket": (await store.sli_last_bucket(tenant, [key], edge, now, HOUR, now=now))[key],
+        "sli_retention_horizon": await store.sli_retention_horizon(now=now),
+        "metric_series": [(b.start, b.count) for b in metric],
+        "history_start": await store.history_start(tenant, now=now),
+    }
+
+
+@pytest.mark.parametrize("kept_days", [None, 7], ids=["kept", "kept-7-days"])
+async def test_a_read_given_now_answers_the_same_whatever_the_stores_clock(store, store_clock, kept_days):
+    """Every read that plans against a time plans against the ``now`` it's given alone: its resolution,
+    the retention horizon, the entry lookback and the history horizon. With the store's clock at the
+    caller's now, then FAR ahead and FAR behind, each answers the same. The data sits an hour inside each
+    horizon, where one moved FAR on would leave it out, and an hour outside, where one moved FAR back would
+    take in what a lazy TTL still holds. A call out older than the key's first SERVER span is its first
+    request only if a lookback moved past that span says the key counts every span."""
+    tenant, now = _tenant(), _off_the_hour()
+    store_clock.run_from(now)
+    lookback = timedelta(days=kept_days or 90)  # a key's deciding spans: 90 days, or what retention keeps
+    history = timedelta(days=kept_days or 395)  # ClickHouse's hourly rollup keeps 395 days by default
+    edge, service = now - timedelta(days=7), "svc"
+    key = OperationKey(service, "op")
+    server = _span(service, "op", now - lookback + HOUR, weight=1.0, kind="SERVER")
+    await store.write_spans(tenant, [
+        _span(service, "op", now - history - HOUR, weight=128.0),
+        _span(service, "op", now - history + HOUR, weight=64.0),
+        server,
+        _span(service, "op", now - lookback + MINUTE, weight=512.0, kind="CLIENT", parent=server.span_id),
+        _span(service, "op", edge - 30 * MINUTE, weight=8.0),
+        _span(service, "op", edge + 30 * MINUTE, weight=1.0),
+        _span(service, "op", edge + 30 * MINUTE, weight=1000.0, kind="CLIENT", parent=server.span_id),
+        _span(service, "op", edge + 90 * MINUTE, weight=2.0, error=True),
+        _span(service, "op", now - 10 * MINUTE, weight=4.0),
+        _span(service, "op", now - 10 * MINUTE, weight=1000.0, kind="CLIENT", parent=server.span_id),
+    ])
+    await store.write_metric_points(tenant, [
+        MetricPoint(service_name=service, operation_name="op", metric_name="m", timestamp=at, value=1.0)
+        for at in (edge - 30 * MINUTE, edge + 30 * MINUTE, edge + 90 * MINUTE, now - 10 * MINUTE)
+    ])
+    if kept_days:
+        await store.apply_retention(RetentionSettings(
+            raw_days=kept_days, log_days=30, minute_rollup_days=kept_days, hourly_rollup_days=kept_days,
+        ))
+
+    answers = {}
+    for clock, offset in (("the caller's", timedelta(0)), ("ahead", FAR), ("behind", -FAR)):
+        store_clock.run_from(now + offset)
+        answers[clock] = await _range_reads(store, tenant, key, now)
+
+    same = answers["the caller's"]
+    # What it served, from the window's first whole minute: the 1,000 calls out under it don't count.
+    in_window = 7.0 + (64.0 + 1.0 if kept_days else 0.0)  # at 7 days, the oldest span and the SERVER one are in it
+    assert same["sli_window"] == (floor_to(edge, MINUTE) if not kept_days else same["sli_window_start"], in_window, 2.0, SliSet.SERVED, lookback.days)
+    assert same["sli_first_request"] is not None and same["sli_first_request"] >= floor_to(now - lookback, HOUR)
+    for clock in ("ahead", "behind"):
+        moved = {read: (answer, same[read]) for read, answer in answers[clock].items() if answer != same[read]}
+        assert not moved, f"with the store's clock {clock}, these reads answered (moved, at the caller's): {moved}"
 
 
 async def test_a_tenant_with_no_spans_has_no_history(store):
@@ -2003,7 +2347,7 @@ async def test_every_sli_reader_counts_only_what_the_operation_served(measured_o
     assert (budget.total, budget.bad, budget.budget_remaining) == (200.0, 0.0, 1.0)
     assert (await budget_history(tenant, slo, now)).points[-1].budget_remaining == 1.0
 
-    burns = (await burn_series(tenant, [slo], now - timedelta(days=4), now, HOUR))[slo.id]
+    burns = (await burn_series(tenant, [slo], now - timedelta(days=4), now, HOUR, now=now))[slo.id]
     assert len(burns) == 2 and sum(p["bad"] for p in burns) == 0.0
     budgets = (await budget_series(tenant, [slo], now))[slo.id]
     assert budgets and all(p["budget_remaining"] == 1.0 and p["burn_rate"] == 0.0 for p in budgets)
@@ -2080,7 +2424,7 @@ async def test_readers_that_are_no_slis_stay_as_they_are(measured_on):
         _child(service, "compute", at, 30.0, kind="INTERNAL"),
     ])
 
-    numbers, covered = await services_traffic(tenant, [service], now - timedelta(hours=1), now)
+    numbers, covered = await services_traffic(tenant, [service], now - timedelta(hours=1), now, now=now)
     rates = await metrics_aggregator.query_timeseries(service, OP, "error_rate", now - timedelta(hours=1), now)
 
     assert numbers[service].requests_per_second == pytest.approx(150.0 / (now - covered).total_seconds())
