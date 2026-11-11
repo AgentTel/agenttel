@@ -11,7 +11,9 @@ import json
 import logging
 import re
 
+from agenttel_server.agents.error_budget.handlers import DEPLOY_ADVICE
 from agenttel_server.platform.llm.base import get_provider
+from agenttel_server.platform.slo.windows import format_budget_left
 
 logger = logging.getLogger(__name__)
 
@@ -141,46 +143,39 @@ def _plain(text: str) -> str:
     return re.sub(r"[^a-z0-9]", "", text.lower())
 
 
-# A percentage is a budget's share left beside one of these words, and its share spent beside the others.
-_LEFT_WORDS = frozenset({"left", "remain", "remains", "remaining", "leaving", "leaves", "unspent"})
-_SPENT_WORDS = frozenset({
-    "spent", "spend", "spends", "spending", "consumed", "consuming", "used", "burned", "burnt", "exhausted", "depleted", "gone",
-})
-_NEAR = 8  # words a figure's word can be from it, in its sentence
-_FIGURE = re.compile(r"(\d+(?:\.\d+)?)\s*(?:%|percent\b)", re.IGNORECASE)
-_SENTENCE_END = re.compile(r"[.!?;](?:\s|$)")
-_WORD = re.compile(r"[a-z0-9]+(?:['\u2019-][a-z0-9]+)*")  # "checkout-api's" is one
+def _opening(service: str, left: str, zone: str, *, frozen: bool, lifts: bool) -> tuple[str, str | None]:
+    """What the reasoning for ``service`` opens with, as its notices word it (agents/error_budget/handlers.py),
+    and the deploy advice in it: its budget ``left`` as the screens show it, then the agent page's advice for
+    the zone the budgets decided, a frozen service's being to hold deploys. One whose freeze the budgets lift
+    is back to its budget, with the advice of the zone it's back in, and back in green none, as a warning
+    there ends with its budget alone."""
+    if lifts:
+        budget, advice = f"{service}'s budget is back to {left} left", DEPLOY_ADVICE.get(zone)
+    else:
+        budget, advice = f"{service}'s budget is down to {left} left", DEPLOY_ADVICE.get("red" if frozen else zone)
+    return (f"{budget}: {advice}." if advice else f"{budget}."), advice
 
 
-def _budget_figures(text: str) -> list[tuple[float, str]]:
-    """Each percentage in ``text`` that gives a budget's share ``"left"`` or ``"spent"``, by the nearest of
-    those words in its sentence: at most ``_NEAR`` words away, with no other percentage between, after it
-    first on a tie. "5% of its error budget left", "remaining budget: 5%" and "has consumed 95%" are; "a
-    45.6% error rate" and "78% of budget consumption" have neither word near, so aren't."""
-    figures = list(_FIGURE.finditer(text))
-    found = []
-    for i, figure in enumerate(figures):
-        start = figures[i - 1].end() if i else 0
-        end = figures[i + 1].start() if i + 1 < len(figures) else len(text)
-        after = _WORD.findall(_SENTENCE_END.split(text[figure.end():end])[0].lower())[:_NEAR]
-        before = _WORD.findall(_SENTENCE_END.split(text[start:figure.start()])[-1].lower())[::-1][:_NEAR]
-        nearest = [
-            (distance, "left" if word in _LEFT_WORDS else "spent")
-            for side in (after, before)
-            for distance, word in enumerate(side) if word in _LEFT_WORDS or word in _SPENT_WORDS
-        ]
-        if nearest:
-            found.append((float(figure.group(1)), min(nearest, key=lambda n: n[0])[1]))
-    return found
+_ZONE_COLOUR = re.compile(r"\b(?:green|yellow|orange|red)\b", re.IGNORECASE)
 
 
-def _names_budget_left(text: str, left: float) -> bool:
-    """Whether ``text`` gives a budget with ``left`` of it left (a fraction), as a percentage within half a
-    point: the share left ("5% of its error budget left", "5 percent remaining") or the share spent ("has
-    consumed 95%"). A figure counts only as its word says (``_budget_figures``), so one given backwards,
-    "95% left" for 5%, doesn't."""
-    want = left * 100
-    return any(abs((figure if word == "left" else 100 - figure) - want) <= 0.5 for figure, word in _budget_figures(text))
+def _zone_colour(text: str, names: set[str]) -> str | None:
+    """The first zone colour ``text`` names, as a whole word, any case, once the services' own ``names`` are
+    taken out of it: "the red zone" names one, "orders-red-api" and "reduced" don't."""
+    for name in sorted(names, key=len, reverse=True):
+        text = re.sub(re.escape(name), " ", text, flags=re.IGNORECASE)
+    found = _ZONE_COLOUR.search(text)
+    return found.group(0) if found else None
+
+
+def _read_by_a_person(answer) -> list[str]:
+    """The words of an answer a person can read: each service's reasoning (a freeze's or lift's "Why") and
+    deployment recommendation (after the deploy advice in a warning), the overall summary (the budget
+    report's line) and each reallocation's reasoning (its line). The schema reads nothing else."""
+    return [
+        *(text for a in answer.service_assessments for text in (a.reasoning, a.deployment_recommendation)),
+        answer.overall_summary, *(r.reasoning for r in answer.reallocation_recommendations),
+    ]
 
 
 def grade_budget_decisions(scenario: dict, analysis: dict, actions: list) -> None:
@@ -206,14 +201,23 @@ def grade_budget_decisions(scenario: dict, analysis: dict, actions: list) -> Non
 
 
 def grade_budget_words(scenario: dict, analysis: dict, actions: list, answers: list, calls: int) -> None:
-    """Assert the model's words in an Error Budget scenario are its own and kept. The agent asks the
-    model ``expected.model_calls`` times (never when every service is green) and shows it each
-    service that isn't green, with the budgets' decisions. For each of those, its answer (``answers``:
-    what the agent's ``parse_and_validate`` returned) states ``needs_freeze`` and ``can_lift_freeze`` as
-    the budgets decided them, as the prompt asks, so the agent keeps its reasoning and deployment
-    recommendation rather than dropping them; the reasoning names the service and the budget it has
-    left; and a freeze, lift or warning decided for it carries that reasoning to the person who reads
-    it. An answer that didn't parse fails here, as it does at the eval's guard.
+    """Assert the model's words in an Error Budget scenario are its own, kept, and open as the service's
+    notices do. The agent asks the model ``expected.model_calls`` times (never when every service is
+    green) and shows it each service that isn't green (``shown`` says otherwise for a case built by hand),
+    with the budgets' decisions and the words its reasoning opens with. For each of those, its answer
+    (``answers``: what the agent's ``parse_and_validate`` returned) states ``needs_freeze`` and
+    ``can_lift_freeze`` as the budgets decided them, as the prompt asks, so the agent keeps its reasoning
+    and deployment recommendation rather than dropping them; and a freeze, lift or warning decided for it
+    carries that reasoning to the person who reads it.
+
+    The reasoning opens as the service's notices do (``_opening``): it names the service, gives the budget
+    left exactly as the screens show it (``format_budget_left``: "4.2%", "0%" once spent) and the deploy
+    advice of the zone the budgets decided (``DEPLOY_ADVICE``), "hold deploys" for a service frozen
+    (``seed.deploy_freezes``). One whose freeze the budgets lift is "back to" its budget, with the advice of
+    the zone it's back in, and none back in green. Case and a curly apostrophe aside, it opens with exactly
+    those words. And no word of the answer a person reads (``_read_by_a_person``) names a zone by its
+    colour, as a whole word, the services' own names aside ("orders-red-api"). An answer that didn't parse
+    fails here, as it does at the eval's guard.
 
     The prose itself isn't read for what it argues: words that argue for the other decision pass when
     the flags agree. Only a judge reading them could catch that."""
@@ -227,8 +231,9 @@ def grade_budget_words(scenario: dict, analysis: dict, actions: list, answers: l
     assert answer is not None, f"[{sid}] The model's answer didn't parse, so the agent used its heuristics' words"
     said = {a.service: a for a in answer.service_assessments}
     assessed = _assessed(analysis)
+    frozen = {str(f["service"]) for f in scenario.get("seed", {}).get("deploy_freezes", [])}
     for service, want in expected["services"].items():
-        if want["zone"] == "green":
+        if not want.get("shown", want["zone"] != "green"):
             continue  # not shown to the model
         words = said.get(service)
         assert words is not None, f"[{sid}] The model wrote nothing for {service}, only for {sorted(said)}"
@@ -249,14 +254,31 @@ def grade_budget_words(scenario: dict, analysis: dict, actions: list, answers: l
             assert assessment["deployment_recommendation"] == words.deployment_recommendation, (
                 f"[{sid}] The agent didn't keep the model's deployment recommendation for {service}"
             )
-        assert _plain(service) in _plain(words.reasoning), f"[{sid}] The reasoning doesn't name {service}: {words.reasoning!r}"
-        assert _names_budget_left(words.reasoning, want["budget_left"]), (
-            f"[{sid}] The reasoning doesn't give {service}'s budget left, {want['budget_left'] * 100:g}%: {words.reasoning!r}"
+        reasoning = " ".join(words.reasoning.replace("\u2019", "'").split())
+        assert _plain(service) in _plain(reasoning), f"[{sid}] The reasoning doesn't name {service}: {words.reasoning!r}"
+        left = format_budget_left(float(assessment["min_budget_remaining"]))
+        assert re.search(rf"(?<![\d.]){re.escape(left)} left\b", reasoning), (
+            f"[{sid}] The reasoning doesn't give {service}'s budget left as the screens do, {left}: {words.reasoning!r}"
+        )
+        lifts = bool(want["can_lift_freeze"])
+        opening, advice = _opening(service, left, want["zone"], frozen=service in frozen, lifts=lifts)
+        if advice:
+            assert advice in reasoning.lower(), f"[{sid}] The reasoning doesn't give {service}'s deploy advice, {advice!r}: {words.reasoning!r}"
+        if lifts:
+            assert f"back to {left} left" in reasoning.lower(), (
+                f"[{sid}] The reasoning doesn't say {service}'s budget is back to {left} left, as a lift's notice does: {words.reasoning!r}"
+            )
+        assert reasoning.lower().startswith(opening.lower()), (
+            f"[{sid}] The reasoning for {service} doesn't open as its notices do, {opening!r}: {words.reasoning!r}"
         )
         for action in _decided(actions, service):
             assert action.params.get("reasoning") == words.reasoning, (
                 f"[{sid}] The {action.action_type} for {service} doesn't carry the model's reasoning"
             )
+    names = set(expected["services"]) | set(said)
+    for text in _read_by_a_person(answer):
+        colour = _zone_colour(text, names)
+        assert colour is None, f"[{sid}] The words a person reads name a zone by its colour, {colour!r}: {text!r}"
 
 
 async def llm_judge(

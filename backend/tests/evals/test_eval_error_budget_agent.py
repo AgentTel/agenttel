@@ -9,7 +9,10 @@ model can change, structurally, against budgets measured from seeded traffic:
     the answer parsed, with no fallback to the heuristics ──▶ the eval's guard (conftest.LlmWatch)
     it states the freeze and lift as the budgets did, ─────┐
       so its words are kept                                │
-    the reasoning names the service and its budget left ───┼▶ grading.grade_budget_words
+    the reasoning opens as the service's notices do: ──────┤
+      its name, its budget left as the screens show it,    │
+      the deploy advice of its zone                        ├▶ grading.grade_budget_words
+    no word a person reads names a zone's colour ──────────┤
     a freeze, lift or warning carries those words ─────────┘
     zones, freezes and lifts are the budgets', whatever it said ▶ grading.grade_budget_decisions
 
