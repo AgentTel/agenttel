@@ -422,6 +422,18 @@ def reset_ingest_key_cache():
 
 
 @pytest.fixture(autouse=True)
+def fresh_ws_tickets():
+    """Each test's WebSocket tickets start with none, in this process's memory: tests/test_ws_tickets.py
+    tests the Redis store on a client of its own. Picked by Redis being up, it would depend on which
+    test last connected the shared client."""
+    from agenttel_server.auth import ws_tickets
+
+    ws_tickets.use_ticket_store(ws_tickets.MemoryTicketStore())
+    yield
+    ws_tickets.use_ticket_store(None)
+
+
+@pytest.fixture(autouse=True)
 def reset_llm_killswitch():
     """Reset LLM killswitch between tests so state does not leak."""
     from agenttel_server.platform.llm.killswitch import get_killswitch

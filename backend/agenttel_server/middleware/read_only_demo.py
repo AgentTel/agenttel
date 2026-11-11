@@ -3,6 +3,8 @@
     GET, HEAD, OPTIONS ──────────────────────────▶ through
     POST /api/auth/login, /api/auth/logout ──────▶ through: signing in changes nothing shared
                                                    (signing out is the browser dropping its token today)
+    POST /api/auth/ws-ticket ────────────────────▶ through: a signed-in visitor's socket needs one,
+                                                   and it is theirs alone for 30 seconds
     ingest (/v1/*, /api/ingest/spans) ───────────▶ through: the route checks the ingest key,
                                                    so the demo's traffic generator keeps sending
     any other method on any path ────────────────▶ 403 read_only_demo, before the body is read
@@ -27,7 +29,7 @@ from agenttel_server.middleware.load_shedding import INGEST_PATH_PREFIXES
 
 READ_ONLY_DEMO_MESSAGE = "This is a read-only demo"
 READ_METHODS = frozenset({"GET", "HEAD", "OPTIONS"})
-ALLOWED_PATHS = frozenset({"/api/auth/login", "/api/auth/logout"})
+ALLOWED_PATHS = frozenset({"/api/auth/login", "/api/auth/logout", "/api/auth/ws-ticket"})
 
 _REFUSED_BODY = json.dumps(coded_error(READ_ONLY_DEMO, READ_ONLY_DEMO_MESSAGE)).encode()
 

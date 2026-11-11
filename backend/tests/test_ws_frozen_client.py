@@ -25,6 +25,7 @@ from fastapi import FastAPI, WebSocket
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed
 
+from agenttel_server.auth import ws_tickets
 from agenttel_server.auth.jwt import JWTManager
 from agenttel_server.auth.models import Role, UserCreate
 from agenttel_server.auth.storage import auth_storage
@@ -132,8 +133,15 @@ def _tenant() -> str:
     return f"t-{uuid.uuid4().hex[:8]}"
 
 
+async def _ticket_for(token: str) -> str:
+    """The socket's one-time ticket for this login, as POST /api/auth/ws-ticket issues it."""
+    login = JWTManager(settings.jwt_secret_key).verify_token(token)
+    return await ws_tickets.issue_ticket(login["sub"], login["tid"], float(login["exp"]))
+
+
 async def _silent_client(port: int, token: str, path: str = "/ws/events") -> socket.socket:
     """A socket through the handshake that reads nothing more until a test says so, with little room to read into."""
+    ticket = await _ticket_for(token)
     sock = socket.socket()
     sock.setblocking(False)
     sock.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 2048)
@@ -141,7 +149,7 @@ async def _silent_client(port: int, token: str, path: str = "/ws/events") -> soc
     await loop.sock_connect(sock, ("127.0.0.1", port))
     key = base64.b64encode(os.urandom(16)).decode()
     await loop.sock_sendall(sock, (
-        f"GET {path}?token={token} HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
+        f"GET {path}?ticket={ticket} HTTP/1.1\r\nHost: test\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
         f"Sec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n\r\n"
     ).encode())
     answer = b""
@@ -302,7 +310,7 @@ async def test_a_client_that_reads_but_never_answers_the_close_loses_its_connect
 async def test_a_client_that_answers_the_close_gets_4001(site):
     tenant = _tenant()
     user_id, token = await _user(tenant)
-    async with connect(f"ws://127.0.0.1:{site.port}/ws/events?token={token}") as client:
+    async with connect(f"ws://127.0.0.1:{site.port}/ws/events?ticket={await _ticket_for(token)}") as client:
         await asyncio.wait_for(_bus_holds(tenant, 1), MARGIN)
         event_bus.close_user(user_id)
         with pytest.raises(ConnectionClosed) as closed:
@@ -429,13 +437,13 @@ async def test_another_workers_deactivation_ends_a_connection_that_never_reads(s
     """The tick finds it, with the client's buffer full. The tick is held until then, or it could get to the ping first."""
     monkeypatch.setattr(ws_events, "SEND_WAIT_SECONDS", 60.0, raising=False)
     monkeypatch.setattr(endpoint, "PING_INTERVAL_SECONDS", 0.1)
-    plain_check, ready = endpoint._token_still_good, asyncio.Event()
+    plain_check, ready = endpoint._login_still_good, asyncio.Event()
 
-    async def check_when_ready(token: str, tenant_id: str) -> bool:
+    async def check_when_ready(login) -> bool:
         await ready.wait()
-        return await plain_check(token, tenant_id)
+        return await plain_check(login)
 
-    monkeypatch.setattr(endpoint, "_token_still_good", check_when_ready)
+    monkeypatch.setattr(endpoint, "_login_still_good", check_when_ready)
     tenant = _tenant()
     user_id, token = await _user(tenant)
     frozen = await _silent_client(site.port, token)
