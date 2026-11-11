@@ -1520,17 +1520,24 @@ export interface BurnSparklinePoint {
   timestamp: string
 }
 
+/** A target recommendation, or a risk warning (`direction` loosen), as the SLO agent keeps it. */
 export interface TargetRecommendation {
   slo_id: string
   service: string
   operation: string
   slo_type: string
-  old_target?: number
+  /** The target it was made against: a fraction, or a latency threshold in ms. Null if it had none. */
+  old_target?: number | null
+  /** With it, the SLO's objective; null in one stored before it was kept. */
+  old_objective?: number | null
   /** Null past the threshold cap. */
   new_target?: number | null
   current_target?: number
   direction: 'tighten' | 'loosen'
   change_pct: number
+  /** The notice's title and body as it was sent; null in one stored before they were kept, which shows no note. */
+  title?: string | null
+  body?: string | null
   created_at: string
 }
 

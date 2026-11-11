@@ -7,6 +7,7 @@ import logging
 from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query
+from pydantic import ValidationError
 from ulid import ULID
 
 from agenttel_server.agents.base import BaseAgent
@@ -19,6 +20,7 @@ from agenttel_server.api.insights_schemas import (
 from agenttel_server.api.insights_schemas import (
     SloAgentInsights as SloInsightsSchema,
 )
+from agenttel_server.api.insights_schemas import TargetRecommendationEntry
 from agenttel_server.api.schemas import AgentDetailEnvelope, AgentListEnvelope, AgentStatusEnvelope
 from agenttel_server.auth.dependencies import require_operator, require_role
 from agenttel_server.auth.models import Role, UserResponse
@@ -271,6 +273,22 @@ def _coverage_slo(slo_id: str, statement_short: str, budget: SloBudget | None) -
     }
 
 
+def _kept_recommendations(entries: list) -> list[dict]:
+    """The SLO agent's suggestions as it keeps them, with the notice's title and body for the SLO page's note. An
+    entry that isn't a record, or has a field of the wrong type, is left out, so one odd entry fails nothing else."""
+    kept = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        try:
+            TargetRecommendationEntry.model_validate(entry)
+        except ValidationError:
+            logger.warning("Left out an SLO agent recommendation that doesn't read as one: %s", entry.get("slo_id"))
+            continue
+        kept.append(entry)
+    return kept
+
+
 async def _slo_agent_insights(agent: object) -> dict:
     """Assemble SLO agent insights: coverage, proposals, budgets, benchmarks."""
     # 1) Coverage map
@@ -402,7 +420,7 @@ async def _slo_agent_insights(agent: object) -> dict:
 
     if hasattr(agent, "memory"):
         alerts = agent.memory.get("active_alerts", []) or []
-        recommendations = agent.memory.get("recommendations", []) or []
+        recommendations = _kept_recommendations(agent.memory.get("recommendations", []) or [])
         incident_correlations = agent.memory.get("incident_correlations", []) or []
         latest_report = agent.memory.get("latest_report")
         report_history = agent.memory.get("report_history", []) or []

@@ -1,9 +1,9 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
-import { api, ResponseError, type BurnWindow, type CorrectionWindowInfo, type SloBudgetInfo, type SloInfo, type SloPreview, type SloRules, type SloSeries, type StatusHistoryResponse } from '@/api/client'
+import { api, ResponseError, type BurnWindow, type CorrectionWindowInfo, type SloAgentInsights, type SloBudgetInfo, type SloInfo, type SloPreview, type SloRules, type SloSeries, type StatusHistoryResponse, type TargetRecommendation } from '@/api/client'
 import { formatAt, formatAtSpan } from '@/lib/format'
 import { WriteAccessProvider } from '@/ui'
 
@@ -57,6 +57,9 @@ const historyRange = vi.fn()
 let seriesQuery: { data?: unknown; error?: Error | null }
 let burnDownQuery: { data?: unknown; error?: Error | null }
 let historyQuery: { data?: unknown; isError?: boolean }
+// What GET /api/agents/slo-agent/insights answers: the SLO agent's suggestions, and its params
+let recommendations: TargetRecommendation[]
+let agentParams: Record<string, string | number | boolean>
 
 vi.mock('@/hooks/useSlos', () => ({
   useSloBudget: () => budgetResult,
@@ -138,7 +141,7 @@ function Where() {
 
 function renderPage({ url = '/slos/slo-1', role = 'operator' }: { url?: string; role?: string } = {}) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  const rendered = render(
     <QueryClientProvider client={client}>
       <WriteAccessProvider readOnlyDemo={false} role={role}>
         <MemoryRouter initialEntries={[url]}>
@@ -150,10 +153,14 @@ function renderPage({ url = '/slos/slo-1', role = 'operator' }: { url?: string; 
       </WriteAccessProvider>
     </QueryClientProvider>,
   )
+  return { ...rendered, client }
 }
 
 beforeEach(() => {
   vi.restoreAllMocks()
+  recommendations = []
+  agentParams = {}
+  vi.spyOn(api, 'getAgentInsights').mockImplementation(async () => ({ agent: { config: { params: agentParams } }, recommendations }) as unknown as SloAgentInsights)
   toastDone.mockClear()
   toastFailed.mockClear()
   mutate.mockClear()
@@ -1098,5 +1105,251 @@ describe('SLO page', () => {
     budgetResult = { isLoading: true, isError: false, refetch: vi.fn() }
     renderPage()
     expect(screen.getByLabelText('Loading the SLO')).toHaveAttribute('aria-busy', 'true')
+  })
+
+  describe("the SLO agent's suggestion", () => {
+    // The page reads the SLO agent's suggestions from its insights route, and shows the newest open one
+    // for this SLO in the words of the notice it sent. These are the approved design's samples.
+    const DAY = 24 * H
+    const catalog: SloInfo = {
+      ...checkout,
+      name: 'shop-availability',
+      service_name: 'shop',
+      operation_name: 'GET /catalog',
+      target: 0.995,
+      objective: 0.995,
+      statement: '99.5% availability',
+      statement_short: '99.5%',
+    }
+    const exportLatency: SloInfo = {
+      ...latencySlo,
+      name: 'shop-latency',
+      service_name: 'shop',
+      operation_name: 'GET /export',
+      target: 400,
+      objective: 0.99,
+      threshold_ms: 400,
+      statement: '99% of requests under 400 ms',
+      statement_short: '99% under 400 ms',
+    }
+    const TIGHTER = 'GET /catalog on shop could hold a tighter availability target'
+    const TIGHTER_BODY =
+      'Suggested target: 99.7% in place of 99.5%. Its hourly error rate fell to an average of 0.10% over the last 7 days, from 0.50% the 7 days before.'
+    const AT_RISK = 'GET /catalog on shop may not hold its availability target'
+    const AT_RISK_BODY =
+      'Suggested target: 98.8% in place of 99%. Its hourly error rate rose to an average of 0.40% over the last 7 days, from 0.25% the 7 days before. Its target allows 1%.'
+    const PAST_CAP = 'GET /export on shop may not hold its latency target'
+    const PAST_CAP_BODY =
+      '0.9% of requests over the last 14 days take about 900 ms, so 99% under 400 ms leaves 10% of the budget. Leaving half would take about 950 ms, over twice the normal p99 of 300 ms, so no new threshold is suggested.'
+    const LINE = 'Nothing changes until you use Modify target.'
+    const INSIGHTS = ['agent-insights', 'slo', 'slo-agent']
+
+    const suggestion = (over: Partial<TargetRecommendation> = {}): TargetRecommendation => ({
+      slo_id: 'slo-1',
+      service: 'shop',
+      operation: 'GET /catalog',
+      slo_type: 'availability',
+      old_target: 0.995,
+      old_objective: 0.995,
+      new_target: 0.997,
+      direction: 'tighten',
+      change_pct: 80,
+      title: TIGHTER,
+      body: TIGHTER_BODY,
+      created_at: new Date(NOW - 2 * DAY).toISOString(),
+      ...over,
+    })
+    const pastCap = (over: Partial<TargetRecommendation> = {}): TargetRecommendation =>
+      suggestion({
+        operation: 'GET /export',
+        slo_type: 'latency',
+        old_target: 400,
+        old_objective: 0.99,
+        current_target: 400,
+        new_target: null,
+        direction: 'loosen',
+        change_pct: 200,
+        title: PAST_CAP,
+        body: PAST_CAP_BODY,
+        created_at: new Date(NOW - 26 * H).toISOString(),
+        ...over,
+      })
+    const healthy = { budget_remaining: 0.801, burn_rate: 0.2, sli: 0.999, status: 'healthy' as const, status_reason: 'within_target' as const }
+    /** A local clock time on NOW's day, so a day-old suggestion's calendar day is the same wherever the tests run. */
+    const today = (hours: number, minutes = 0) => new Date(NOW).setHours(hours, minutes, 0, 0)
+    const lines = (note: HTMLElement) => Array.from(note.querySelectorAll('p'), p => p.textContent)
+
+    /** Nothing shows once the page has the route's answer: no note, no empty box, no heading. */
+    async function expectNoNote(client: QueryClient) {
+      // The route has answered, or failed...
+      await waitFor(() => expect(['success', 'error']).toContain(client.getQueryState(INSIGHTS)?.status))
+      // ...and the page has it: the query tells the page on a timer it queued then, which runs before this one
+      await act(() => new Promise(resolve => setTimeout(resolve, 0)))
+      expect(screen.queryByRole('note')).not.toBeInTheDocument()
+      expect(screen.queryByText(/^SLO agent ·/)).not.toBeInTheDocument()
+      expect(screen.queryByText(LINE)).not.toBeInTheDocument()
+    }
+
+    // The clock stands still at NOW, so each age reads the same however long the run takes
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'], now: NOW })
+      withBudget(healthy, catalog)
+    })
+    afterEach(() => vi.useRealTimers())
+
+    it("shows a tighter target under the status, in its notice's words, and that it changes nothing", async () => {
+      recommendations = [suggestion()]
+      renderPage()
+      const note = await screen.findByRole('note')
+      expect(lines(note)).toEqual(['SLO agent · 2 days ago', TIGHTER, TIGHTER_BODY, LINE])
+      expect(within(note).getByText('2 days ago')).toHaveAttribute('datetime', suggestion().created_at)
+      // Read-only: no button, no Apply, no link
+      expect(within(note).queryByRole('button')).not.toBeInTheDocument()
+      expect(within(note).queryByRole('link')).not.toBeInTheDocument()
+      // Under the four status cells, before the range line
+      const answer = screen.getByRole('region', { name: 'Answer' })
+      expect(answer.compareDocumentPosition(note) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(note.compareDocumentPosition(screen.getByText('Charts and status follow the top-bar range:')) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it('shows a risk warning the same way, with what its target allows', async () => {
+      withBudget({ ...healthy, budget_remaining: 0.618, burn_rate: 0.4, sli: 0.9962 }, { ...catalog, target: 0.99, objective: 0.99 })
+      recommendations = [
+        suggestion({
+          old_target: 0.99, old_objective: 0.99, current_target: 0.99, new_target: 0.988, direction: 'loosen', change_pct: 60,
+          title: AT_RISK, body: AT_RISK_BODY, created_at: new Date(NOW - 5 * H).toISOString(),
+        }),
+      ]
+      renderPage()
+      const note = await screen.findByRole('note')
+      expect(lines(note)).toEqual(['SLO agent · 5 hours ago', AT_RISK, AT_RISK_BODY, LINE])
+      expect(within(note).queryByRole('button')).not.toBeInTheDocument()
+    })
+
+    it("shows a latency warning past the cap with the agent's reason for a body, a day old as the bell reads it", async () => {
+      withBudget({ ...healthy, budget_remaining: 0.096, burn_rate: 1.1, sli: 0.9909, status: 'at_risk' }, exportLatency)
+      recommendations = [pastCap()]
+      renderPage()
+      const note = await screen.findByRole('note')
+      expect(lines(note)).toEqual(['SLO agent · a day ago', PAST_CAP, PAST_CAP_BODY, LINE])
+      expect(within(note).queryByRole('button')).not.toBeInTheDocument()
+    })
+
+    it.each([
+      ['made earlier today', 23, 30, 22],
+      ['made the day before', 12, 0, 26],
+      ['made two days back', 8, 0, 34],
+    ])("says when in the bell's words, 'a day ago' for about a day old whatever day it was made (%s)", async (_, hour, minute, age) => {
+      // 01:30 today seen at 23:30, 10:00 the day before seen at noon, 22:00 two days back seen at 08:00
+      const clock = today(hour, minute)
+      vi.setSystemTime(clock)
+      recommendations = [suggestion({ created_at: new Date(clock - age * H).toISOString() })]
+      renderPage()
+      const note = await screen.findByRole('note')
+      expect(lines(note)[0]).toBe('SLO agent · a day ago')
+    })
+
+    it('reads the time as the agent writes it, with microseconds and an offset', async () => {
+      const written = new Date(NOW - 5 * H).toISOString().replace('Z', '123+00:00') // e.g. 2026-11-11T05:00:00.123123+00:00
+      recommendations = [suggestion({ created_at: written })]
+      renderPage()
+      const note = await screen.findByRole('note')
+      expect(lines(note)[0]).toBe('SLO agent · 5 hours ago')
+      expect(within(note).getByText('5 hours ago')).toHaveAttribute('datetime', written)
+    })
+
+    it('shows one just under the age limit, the 7-day repeat window', async () => {
+      recommendations = [suggestion({ created_at: new Date(NOW - 7 * DAY + 60_000).toISOString() })]
+      renderPage()
+      expect(await screen.findByRole('note')).toHaveTextContent(TIGHTER)
+    })
+
+    it('shows nothing once it is 7 days old', async () => {
+      recommendations = [suggestion({ created_at: new Date(NOW - 7 * DAY).toISOString() })]
+      const { client } = renderPage()
+      await expectNoNote(client)
+    })
+
+    it("reads the SLO agent's own repeat window when it is set", async () => {
+      agentParams = { recommendation_repeat_hours: 24 }
+      recommendations = [suggestion()]
+      const { client, unmount } = renderPage()
+      await expectNoNote(client)
+      unmount()
+      recommendations = [suggestion({ created_at: new Date(NOW - 5 * H).toISOString() })]
+      renderPage()
+      expect(await screen.findByRole('note')).toHaveTextContent('SLO agent · 5 hours ago')
+    })
+
+    it.each([
+      ['to another value', 0.99],
+      ['to the suggested value', 0.997],
+    ])('ends when the target changes %s', async (_, target) => {
+      withBudget(healthy, { ...catalog, target, objective: target })
+      recommendations = [suggestion()]
+      const { client } = renderPage()
+      await expectNoNote(client)
+    })
+
+    it.each([
+      ['threshold', { target: 450, threshold_ms: 450 }],
+      ['objective', { objective: 0.995 }],
+    ])("ends when a latency SLO's %s changes", async (_, change) => {
+      withBudget(healthy, { ...exportLatency, ...change })
+      recommendations = [pastCap()]
+      const { client } = renderPage()
+      await expectNoNote(client)
+    })
+
+    it('holds for the same target saved with float noise', async () => {
+      withBudget(healthy, { ...catalog, target: 0.9990000000000001, objective: 0.9990000000000001 })
+      recommendations = [suggestion({ old_target: 0.999, old_objective: 0.999 })]
+      renderPage()
+      expect(await screen.findByRole('note')).toHaveTextContent(TIGHTER)
+    })
+
+    it("shows nothing for another SLO's suggestion", async () => {
+      recommendations = [suggestion({ slo_id: 'slo-2' })]
+      const { client } = renderPage()
+      await expectNoNote(client)
+    })
+
+    it.each([
+      ['without a title or body', { title: undefined, body: undefined }],
+      ['with them null', { title: null, body: null }],
+    ])('shows nothing for one stored before its words were kept (%s)', async (_, words) => {
+      recommendations = [suggestion(words)]
+      const { client } = renderPage()
+      await expectNoNote(client)
+    })
+
+    it('shows only the newest for the SLO', async () => {
+      recommendations = [
+        suggestion({ title: 'The older suggestion', created_at: new Date(NOW - 3 * DAY).toISOString() }),
+        suggestion({ slo_id: 'slo-2', title: "Another SLO's", created_at: new Date(NOW - H).toISOString() }),
+        suggestion({ created_at: new Date(NOW - DAY - 2 * H).toISOString() }),
+      ]
+      renderPage()
+      const note = await screen.findByRole('note')
+      expect(note).toHaveTextContent(TIGHTER)
+      expect(screen.queryByText('The older suggestion')).not.toBeInTheDocument()
+      expect(screen.queryByText("Another SLO's")).not.toBeInTheDocument()
+    })
+
+    it('brings back no older one when the newest has ended', async () => {
+      recommendations = [
+        suggestion({ title: 'The older suggestion', created_at: new Date(NOW - 3 * DAY).toISOString() }),
+        suggestion({ old_target: 0.99, old_objective: 0.99, created_at: new Date(NOW - DAY).toISOString() }),
+      ]
+      const { client } = renderPage()
+      await expectNoNote(client)
+    })
+
+    it("shows nothing when the SLO agent's suggestions can't be read", async () => {
+      vi.mocked(api.getAgentInsights).mockRejectedValue(new Error('API error: 503'))
+      recommendations = [suggestion()]
+      const { client } = renderPage()
+      await expectNoNote(client)
+    })
   })
 })

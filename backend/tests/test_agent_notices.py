@@ -1271,11 +1271,15 @@ async def test_an_availability_warning_says_what_its_target_allows(client, heuri
         before={"error_rate": 0.0025}, after={"error_rate": 0.004},
     )
 
-    assert await _notices(AT_RISK) == [(AT_RISK, (
+    body = (
         "Suggested target: 98.8% in place of 99%. "
         "Its hourly error rate rose to an average of 0.40% over the last 7 days, from 0.25% the 7 days before. "
         "Its target allows 1%."
-    ))]
+    )
+    assert await _notices(AT_RISK) == [(AT_RISK, body)]
+    # The warning keeps the words it was sent with, for the SLO page's note
+    [rec] = heuristic_slo_agent.memory.get("recommendations")
+    assert (rec["title"], rec["body"]) == (AT_RISK, body)
     line = "Suggested 98.8% in place of 99% for POST /pay availability."
     assert await _home_and_service_page(client, "slo_risk_warning") == ([(WARNED, line)], [(WARNED, line)])
     action = _made(actions, "slo_risk_warning")
@@ -1464,6 +1468,9 @@ async def test_a_warning_past_the_cap_says_why_it_suggests_no_target(modes, body
     )
 
     assert await _notices(AT_RISK_LATENCY) == [(AT_RISK_LATENCY, body)]
+    # The warning keeps the agent's reason it was sent with, for the SLO page's note, and suggests no target
+    [rec] = heuristic_slo_agent.memory.get("recommendations")
+    assert (rec["title"], rec["body"]) == (AT_RISK_LATENCY, body) and rec["new_target"] is None
     line = "No new target suggested for POST /pay latency."
     assert await _home_and_service_page(client, "slo_risk_warning") == ([(WARNED, line)], [(WARNED, line)])
     assert action.result == "SLO risk warning for POST /pay on checkout: baseline degraded 25.0%"
