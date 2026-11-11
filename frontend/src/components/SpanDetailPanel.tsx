@@ -8,7 +8,8 @@ import { copyWithToast } from '../lib/clipboard'
 // --- Types ---
 
 export interface SpanEvent {
-  timestamp: string
+  /** ISO 8601 in UTC, as ingest stores it; '' when the event had no time. */
+  time: string
   name: string
   attributes: Record<string, string>
 }
@@ -29,6 +30,9 @@ export interface SpanDetail {
   start_time: string
   end_time: string
   duration_ms: number
+  /** The server's split of duration_ms (GET /api/traces/{id}): the two add up to it. */
+  self_time_ms: number
+  child_time_ms: number
   status_code: number
   /** Server-side error flag; see spanIsError. */
   is_error?: boolean
@@ -43,7 +47,6 @@ export interface SpanDetailPanelProps {
   span: SpanDetail | null
   onClose: () => void
   traceStartTime?: string
-  childDurationMs?: number
   className?: string
 }
 
@@ -53,7 +56,6 @@ export function SpanDetailPanel({
   span,
   onClose,
   traceStartTime: _traceStartTime,
-  childDurationMs = 0,
   className = '',
 }: SpanDetailPanelProps) {
   const [showJson, setShowJson] = useState(false)
@@ -61,8 +63,13 @@ export function SpanDetailPanel({
   if (!span) return null
 
   const isError = spanIsError(span)
-  const selfTime = Math.max(0, span.duration_ms - childDurationMs)
-  const selfPct = span.duration_ms > 0 ? (selfTime / span.duration_ms) * 100 : 100
+  const selfTime = span.self_time_ms
+  const childTime = span.child_time_ms
+  const selfPct = span.duration_ms > 0 && Number.isFinite(selfTime)
+    ? Math.min(100, Math.max(0, (selfTime / span.duration_ms) * 100))
+    : 100
+  // Rounded once, so the two shares add up to 100: 99.5% would read 100% and 1% rounded apart
+  const selfShare = Math.round(selfPct)
 
   return (
     <div
@@ -106,17 +113,17 @@ export function SpanDetailPanel({
           <KVRow label="Start" value={formatTimestampFull(span.start_time)} mono />
           <KVRow label="End" value={formatTimestampFull(span.end_time)} mono />
           <KVRow label="Self time" value={formatMs(selfTime)} mono />
-          <KVRow label="Child time" value={formatMs(childDurationMs)} mono />
+          <KVRow label="Child time" value={formatMs(childTime)} mono />
           <div className="mt-2 h-2 rounded-full bg-surface-100 overflow-hidden">
             <div
               className="h-full bg-primary-500 rounded-full"
               style={{ width: `${selfPct}%` }}
-              title={`Self: ${selfPct.toFixed(0)}%`}
+              title={`Self: ${selfShare}%`}
             />
           </div>
           <div className="flex justify-between text-[10px] text-text-3 mt-0.5">
-            <span>Self ({selfPct.toFixed(0)}%)</span>
-            <span>Children ({(100 - selfPct).toFixed(0)}%)</span>
+            <span>Self ({selfShare}%)</span>
+            <span>Children ({100 - selfShare}%)</span>
           </div>
         </SpanSection>
 
@@ -237,11 +244,14 @@ function EventItem({ event }: { event: SpanEvent }) {
 
   return (
     <div className={`py-1.5 ${isException ? 'bg-[color-mix(in_srgb,var(--bad-soft)_50%,transparent)] -mx-4 px-4 rounded' : ''}`}>
-      <div className="flex items-center gap-2">
-        <span className="text-[10px] text-text-3 font-mono tabular-nums shrink-0">
-          {formatTimestampFull(event.timestamp)}
+      {/* Baseline, as log lists align: a name that wraps keeps its time on its first line */}
+      <div className="flex items-baseline gap-2">
+        {/* As wide as the longest time, "Nov 10, 12:00:01 PM" (19 characters), so a "—" keeps the slot and every name lines up */}
+        <span className="w-[19ch] whitespace-nowrap text-[10px] text-text-3 font-mono tabular-nums shrink-0">
+          {formatTimestampFull(event.time)}
         </span>
-        <span className={`text-xs font-medium ${isException ? 'text-bad-text' : 'text-surface-700'}`}>
+        {/* min-w-0 lets a long name wrap inside its column, even one with no spaces, so it never runs past the row */}
+        <span className={`min-w-0 break-words text-xs font-medium ${isException ? 'text-bad-text' : 'text-surface-700'}`}>
           {event.name}
         </span>
       </div>

@@ -17,21 +17,21 @@ const TRACE: TraceDetailData = {
     {
       id: 'root', span_id: 'root', trace_id: 'trace-abc', parent_span_id: null,
       service_name: 'storefront', operation_name: 'GET /checkout', span_kind: 'SERVER',
-      status_code: 0, is_error: false, duration_ms: 1300,
+      status_code: 0, is_error: false, duration_ms: 1300, self_time_ms: 1291.6, child_time_ms: 8.4,
       start_time: '2026-10-26T12:00:00.000Z', end_time: '2026-10-26T12:00:01.300Z',
       attributes: {}, events: [],
     },
     {
       id: 'pay', span_id: 'pay', trace_id: 'trace-abc', parent_span_id: 'root',
       service_name: 'checkout', operation_name: 'POST /pay', span_kind: 'SERVER',
-      status_code: 2, is_error: true, duration_ms: 8,
+      status_code: 2, is_error: true, duration_ms: 8, self_time_ms: 8, child_time_ms: 0,
       start_time: '2026-10-26T12:00:00.100Z', end_time: '2026-10-26T12:00:00.108Z',
       attributes: {}, events: [],
     },
     {
       id: 'paint', span_id: 'paint', trace_id: 'trace-abc', parent_span_id: 'root',
       service_name: 'storefront-web', operation_name: 'render', span_kind: 'INTERNAL',
-      status_code: 0, is_error: false, duration_ms: 0.4,
+      status_code: 0, is_error: false, duration_ms: 0.4, self_time_ms: 0.4, child_time_ms: 0,
       start_time: '2026-10-26T12:00:00.200Z', end_time: '2026-10-26T12:00:00.2004Z',
       attributes: {}, events: [],
     },
@@ -107,6 +107,16 @@ describe('Trace detail', () => {
     const panel = screen.getByRole('button', { name: 'Close span detail' }).closest('div.fixed') as HTMLElement
     expect(within(panel).getByText('Self time').nextSibling).toHaveTextContent(/^0\.4 ms$/)
     expect(within(panel).getByText('Child time').nextSibling).toHaveTextContent(/^0 ms$/)
+  })
+
+  it("opens a span with children in the panel, with the server's child time", async () => {
+    renderAt('/traces/trace-abc')
+    await screen.findByText('Span Waterfall')
+    // GET /checkout's two children ran 8 ms and 0.4 ms of its 1300 ms
+    fireEvent.click(spanRow('GET /checkout'))
+    const panel = screen.getByRole('button', { name: 'Close span detail' }).closest('div.fixed') as HTMLElement
+    expect(within(panel).getByText('Child time').nextSibling).toHaveTextContent(/^8\.4 ms$/)
+    expect(within(panel).getByText('Self time').nextSibling).toHaveTextContent(/^1\.3 s$/)
   })
 
   it('draws its colours from the tokens, so dark mode follows', async () => {

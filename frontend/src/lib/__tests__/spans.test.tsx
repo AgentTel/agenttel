@@ -11,6 +11,7 @@ const SERVER_ERROR: SpanDetail = {
   span_id: 's1', trace_id: 't1', parent_span_id: null, service_name: 'checkout',
   operation_name: 'POST /pay', span_kind: 'SERVER',
   start_time: '2026-10-26T12:00:00Z', end_time: '2026-10-26T12:00:00.120Z', duration_ms: 120,
+  self_time_ms: 120, child_time_ms: 0,
   status_code: 0, status_message: '', is_error: true,
   attributes: { 'http.response.status_code': 503 }, events: [], resource_attributes: {}, links: [],
 }

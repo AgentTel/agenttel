@@ -20,10 +20,10 @@ export function Tooltip({ content, children, side = 'top', delayDuration = 300 }
         <RadixTooltip.Content
           side={side}
           sideOffset={4}
-          className="z-[300] px-2.5 py-1.5 bg-surface-900 text-white text-xs rounded-md shadow-lg max-w-xs animate-fade-in"
+          className="z-[300] px-2.5 py-1.5 bg-[var(--tip)] text-[var(--tip-text)] text-xs rounded-md shadow-lg max-w-xs animate-fade-in"
         >
           {content}
-          <RadixTooltip.Arrow className="fill-surface-900" />
+          <RadixTooltip.Arrow className="fill-[var(--tip)]" />
         </RadixTooltip.Content>
       </RadixTooltip.Portal>
     </RadixTooltip.Root>
