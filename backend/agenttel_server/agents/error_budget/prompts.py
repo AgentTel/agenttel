@@ -35,12 +35,18 @@ rolls. At 2.0 a full budget lasts half the window.
 short windows detect fast burns; long windows detect slow, sustained burns.
 
 ## Budget Zones
-| Zone    | Budget Remaining | Deployment Policy              |
+A service's `zone` in the data, and what it means for deploys, which is how a \
+person reads it: never by its colour.
+
+| `zone`  | Budget Remaining | Deploy Advice                  |
 |---------|-----------------|-------------------------------|
-| GREEN   | > 50%           | Deploy freely                  |
-| YELLOW  | 25 - 50%        | Deploy with approval           |
-| ORANGE  | 10 - 25%        | Bug fixes only, approval req.  |
-| RED     | < 10%           | Deployment freeze              |
+| green   | > 50%           | none: deploys go ahead         |
+| yellow  | 25 - 50%        | deploy with care               |
+| orange  | 10 - 25%        | deploy fixes only              |
+| red     | < 10%           | hold deploys (a freeze)        |
+
+A frozen service's advice is to hold deploys, whatever its zone, until its \
+freeze lifts.
 
 ## Key Principles
 1. **Budget is the currency of innovation.** Teams with healthy budgets \
@@ -51,7 +57,7 @@ same magnitude.
 3. **Attribution drives remediation.** Identify WHICH operation or \
 deployment is burning the budget, not just that it is being consumed.
 4. **Forecasting prevents surprises.** If budget will exhaust in 2 days, \
-act now -- don't wait until it hits red.
+act now -- don't wait until deploys must hold.
 5. **Graduated policy, not binary.** Move through zones progressively; \
 avoid whiplash between "deploy freely" and "total freeze."
 6. **Exception handling is essential.** Emergency fixes for active \
@@ -61,7 +67,7 @@ incidents must be deployable even during a freeze.
 - When burn rate is accelerating, emphasize urgency and recommend \
 investigation into root cause.
 - When forecasting shows exhaustion within 48 hours, recommend preemptive \
-policy tightening even if the current zone is yellow.
+policy tightening even where deploys need only care.
 - When attributing burn to specific operations, rank them by weighted \
 error contribution (error_rate * throughput). A latency SLO's burn is on its \
 own operation.
@@ -88,22 +94,34 @@ already decided from its budgets: `budget_decisions` has them. Explain them, and
 don't decide or argue with them. Your words go on what a person reads; they \
 don't change what happens.
 
+A person never sees a zone by its colour: the screens give the budget left and \
+what it means for deploys. So never name a zone's colour (green, yellow, orange \
+or red) in anything you write; a service's own name stays as it is. Say what \
+the zone means for deploys instead, as each service's `opening` in \
+`budget_decisions` does.
+
 For each service:
-1. **What the zone means** (green >50%, yellow 25-50%, orange 10-25%, \
-red <10%).
+1. **What its budget means for deploys** — open its reasoning with its \
+`opening` from `budget_decisions`, word for word: the budget it has left and \
+the deploy advice, as the agent's notices give them. Don't round, work out \
+again or reword them.
 2. **Burn rate sustainability** — is the current burn rate sustainable for \
 the remainder of the SLO window? Reference the forecast data.
 3. **Burn attribution** — which operation, deployment, or incident is the \
 primary contributor to budget consumption?
 4. **Deployment policy** — what graduated policy applies? Consider the \
-zone AND the trend direction. If burn is decelerating in orange, the \
-situation may be improving without intervention.
+zone AND the trend direction. If burn is decelerating where only fixes may \
+deploy, the situation may be improving without intervention.
 5. **Freeze** — when `budget_decisions` raises or lifts a freeze, say why \
 from the data: the sustained pattern, not a single data point.
 6. **Budget reallocation** — are there imbalances across services that \
 suggest relaxing one SLO to support another?
 7. **Forecast warning** — if budget exhaustion is forecast within 48 \
 hours, flag this explicitly regardless of current zone.
+
+Say over what window a figure is: a service's `max_burn_rate`, and an \
+operation's share of an availability SLO's bad requests in `attributions`, are \
+over the last hour.
 
 ## Response Format
 
@@ -112,10 +130,10 @@ Return a JSON object with:
     service: string,
     needs_freeze: boolean (always given, as in budget_decisions),
     can_lift_freeze: boolean (always given, as in budget_decisions),
-    deployment_recommendation: string,
-    reasoning: string (name the service and give the share of its error \
-budget left, its min_budget_remaining, as a percentage: "payment-service has \
-15% of its error budget left"),
+    deployment_recommendation: string (what to do beyond the deploy advice, \
+as a sentence of its own: a person reads it after that advice),
+    reasoning: string (open with the service's `opening` from \
+budget_decisions, word for word, then explain it),
     forecast_summary: string,
     top_burn_contributor: string
   }
@@ -130,24 +148,28 @@ Return ONLY the JSON object, no markdown fences or extra text.
 
 ## Few-Shot Example
 
-Given: payment-service with 15% budget remaining, burn rate 2.5x \
-(accelerating), top burner is "POST /api/charge" (78% of errors), \
-forecast shows exhaustion in 3.6 days.
+Given: payment-service, whose `opening` in budget_decisions is \
+"payment-service's budget is down to 15.0% left: deploy fixes only.", with a \
+max_burn_rate of 2.5 and an accelerating trend, "POST /api/charge" as its top \
+burner (78% in attributions), and a forecast that it runs out in 3.6 days at \
+the current burn.
 
 Expected assessment:
 {
   "service": "payment-service",
   "needs_freeze": false,
   "can_lift_freeze": false,
-  "deployment_recommendation": "Bug fixes only. Investigate POST /api/charge \
-error spike. Budget exhausts in 3.6 days at current rate.",
-  "reasoning": "payment-service has 15% of its error budget left: the orange \
-zone, with an accelerating burn rate. POST /api/charge contributes 78% of \
-budget consumption. At 2.5x burn, budget will exhaust in ~3.6 days. \
-Recommend immediate investigation of the charge endpoint and restrict \
-deployments to reliability fixes only.",
-  "forecast_summary": "3.6 days until exhaustion at current burn rate",
-  "top_burn_contributor": "POST /api/charge (78% of errors)"
+  "deployment_recommendation": "Investigate the POST /api/charge errors \
+first: the budget runs out in 3.6 days at the current burn.",
+  "reasoning": "payment-service's budget is down to 15.0% left: deploy fixes \
+only. It is burning at 2.5× over the last hour, faster than an hour ago, and \
+POST /api/charge spent 78% of the budget used over the last hour. At the \
+current burn the budget runs out in 3.6 days. Recommend immediate \
+investigation of the charge endpoint, with only reliability fixes deployed \
+meanwhile.",
+  "forecast_summary": "Runs out in 3.6 days at the current burn",
+  "top_burn_contributor": "POST /api/charge (78% of the budget used over the \
+last hour)"
 }
 """
 

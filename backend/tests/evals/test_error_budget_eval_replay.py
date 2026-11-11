@@ -229,7 +229,7 @@ def test_the_words_check_passes_agreeing_words_the_agent_kept():
 def test_the_prompts_own_example_passes_the_words_check():
     """The answer the agent's prompt shows a model is one the eval passes: it states the freeze and
     lift, and its reasoning names the service and gives the 15% its budget has left."""
-    assert "payment-service with 15% budget remaining" in BUDGET_ANALYSIS_PROMPT
+    assert "payment-service, whose `opening` in budget_decisions is \"payment-service's budget is down to 15.0% left" in BUDGET_ANALYSIS_PROMPT
     example = ErrorBudgetServiceAssessment.model_validate_json(BUDGET_ANALYSIS_PROMPT.split("Expected assessment:", 1)[1].strip())
     scenario = {"id": "the prompt's example", "expected": {"model_calls": 1, "services": {example.service: {
         "zone": "orange", "budget_left": 0.15, "needs_freeze": False, "can_lift_freeze": False,
