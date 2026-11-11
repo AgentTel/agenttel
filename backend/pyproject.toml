@@ -23,7 +23,8 @@ dependencies = [
     "asyncpg>=0.29.0",
     "clickhouse-connect[async]>=1.11,<2",
     "prometheus-client>=0.21,<1",
-    "redis[hiredis]>=5.0.0",
+    # 8.x's reconnect settings (platform/redis_client.py); same pin in requirements.txt.
+    "redis[hiredis]>=8.1,<9",
     "python-jose[cryptography]>=3.3.0",
     "bcrypt>=4.0.0",
     "ddsketch[serialization]>=2.0",

@@ -18,7 +18,9 @@ asyncpg>=0.29.0
 clickhouse-connect[async]>=1.11,<2
 # Platform metrics on /metrics (ingest, background passes; no tenant labels).
 prometheus-client>=0.21,<1
-redis[hiredis]>=5.0.0
+# The shared client's reconnect settings are 8.x's (platform/redis_client.py, checked by
+# tests/test_redis_reconnect.py): bump the major on purpose. Same pin in pyproject.toml.
+redis[hiredis]>=8.1,<9
 boto3>=1.34.0
 numpy>=1.26.0
 testcontainers[postgres,redis]>=4.0.0
