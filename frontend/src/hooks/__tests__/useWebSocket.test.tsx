@@ -34,7 +34,7 @@ function setup() {
   const qc = new QueryClient()
   const invalidate = vi.spyOn(qc, 'invalidateQueries')
   const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={qc}>{children}</QueryClientProvider>
-  return { invalidate, ...renderHook(() => useWebSocket(), { wrapper }) }
+  return { qc, invalidate, ...renderHook(() => useWebSocket(), { wrapper }) }
 }
 
 describe('useWebSocket', () => {
@@ -202,6 +202,35 @@ describe('useWebSocket', () => {
       last().open()
 
       expect(keys(invalidate)).toContainEqual(['slos'])
+    })
+  })
+
+  describe("an agent's new row", () => {
+    const send = (type: string) => act(() => last().onmessage?.({ data: JSON.stringify({ type, data: {}, timestamp: '' }) }))
+    const page = { data: [], meta: { total: 12, limit: 10, offset: 0, has_more: true, next_cursor: 'c1' } }
+
+    it('refreshes the audit queries, but not a list read past its first page or loading its next one', () => {
+      const { qc } = setup()
+      const recent = ['audit', 'recent', 20]
+      const firstPage = ['audit', 'log', { limit: 50 }]
+      const pagedOn = ['audit', 'log', { service: 'checkout', limit: 10 }]
+      const loadingNext = ['audit', 'activity', 'slo-agent', '7d']
+      qc.setQueryData(recent, page)
+      qc.setQueryData(firstPage, { pages: [page], pageParams: [null] })
+      qc.setQueryData(pagedOn, { pages: [page, page], pageParams: [null, 'c1'] })
+      qc.setQueryData(loadingNext, { pages: [page], pageParams: [null] })
+      // What fetchNextPage leaves on the query while the page loads
+      qc.getQueryCache().find({ queryKey: loadingNext })!.setState({ fetchStatus: 'fetching', fetchMeta: { fetchMore: { direction: 'forward' } } })
+      last().open()
+
+      send('action_executed')
+
+      const invalidated = (queryKey: unknown[]) => qc.getQueryState(queryKey)?.isInvalidated
+      expect(invalidated(recent)).toBe(true)
+      expect(invalidated(firstPage)).toBe(true)
+      // A refresh would move the top under someone reading further back, or cancel the page they asked for
+      expect(invalidated(pagedOn)).toBe(false)
+      expect(invalidated(loadingNext)).toBe(false)
     })
   })
 

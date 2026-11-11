@@ -1,5 +1,6 @@
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
-import { api, type AuditListParams } from '../api/client'
+import { useEffect } from 'react'
+import { hashKey, useInfiniteQuery, useQuery, useQueryClient, type InfiniteData, type Query } from '@tanstack/react-query'
+import { api, type AuditListParams, type AuditPage } from '../api/client'
 
 export function useAudit(agentId?: string, options?: { refetchInterval?: number }) {
   return useQuery({
@@ -31,17 +32,61 @@ export function useRecentActions(limit = 20) {
   })
 }
 
+/** The pages a query has loaded: 0 for one that isn't paged (an array, a summary). */
+function pagesLoaded(query: Pick<Query, 'state'>): number {
+  return (query.state.data as { pages?: unknown[] } | undefined)?.pages?.length ?? 0
+}
+
+/**
+ * An audit list someone has read past its first page, or is reading the next page of now: an
+ * agent's new row leaves it as it is (useWebSocket). A refresh re-reads every loaded page, so
+ * the top would move under someone reading further back, and one that lands while a page
+ * loads cancels that page.
+ */
+export function readingFurtherBack(query: Pick<Query, 'state'>): boolean {
+  return pagesLoaded(query) > 1 || (query.state.fetchStatus === 'fetching' && query.state.fetchMeta?.fetchMore != null)
+}
+
 /**
  * The audit log a page at a time, newest first: each page asks for the one after the last.
- * It refreshes only while one page is loaded: a refetch re-reads every loaded page, and
- * someone reading further back doesn't need the top to move.
+ * Its timer (every 30 s unless `refetchInterval` says otherwise), the window coming back into
+ * focus and an agent's new row refresh it only while one page is loaded: a refetch re-reads
+ * every loaded page, and someone reading further back doesn't need the top to move. Left, or
+ * swapped for other params, it comes back at its first page, refreshing again.
  */
-export function useAuditLog(params: Omit<AuditListParams, 'cursor'>) {
-  return useInfiniteQuery({
-    queryKey: ['audit', 'log', params],
+export function useAuditLog(params: Omit<AuditListParams, 'cursor'>, options?: { refetchInterval?: number }) {
+  const qc = useQueryClient()
+  const queryKey = ['audit', 'log', params]
+  const every = options?.refetchInterval ?? 30_000
+  const log = useInfiniteQuery({
+    queryKey,
     queryFn: ({ pageParam }) => api.listAuditPage({ ...params, cursor: pageParam ?? undefined }),
     initialPageParam: null as string | null,
     getNextPageParam: last => last.meta.next_cursor,
-    refetchInterval: query => ((query.state.data?.pages.length ?? 0) <= 1 ? 30_000 : false),
+    refetchInterval: query => (pagesLoaded(query) <= 1 ? every : false),
+    refetchOnWindowFocus: query => pagesLoaded(query) <= 1,
   })
+
+  const hash = hashKey(queryKey)
+  useEffect(
+    () => () => {
+      const cached = qc.getQueryCache().get(hash)
+      if (!cached || !readingFurtherBack(cached)) return
+      const { queryKey: key } = cached
+      // A fetch still running is dropped first, put back as it was: a next page would land on
+      // every page it started from
+      void qc.cancelQueries({ queryKey: key, exact: true })
+      const state = qc.getQueryState<InfiniteData<AuditPage, string | null>>(key)
+      const data = state?.data
+      if (!data || data.pages.length <= 1) return
+      // Read when it was, so the first page refreshes on the way back if it's stale
+      qc.setQueryData<InfiniteData<AuditPage, string | null>>(
+        key,
+        { pages: data.pages.slice(0, 1), pageParams: data.pageParams.slice(0, 1) },
+        { updatedAt: state.dataUpdatedAt },
+      )
+    },
+    [qc, hash],
+  )
+  return log
 }
