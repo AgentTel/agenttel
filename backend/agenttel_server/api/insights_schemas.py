@@ -99,6 +99,25 @@ class BudgetHealthEntry(_Base):
     warming_up: bool = False  # under 24 h of history: shown, but no zones, warnings or freezes
 
 
+class TargetRecommendationEntry(_Base):
+    """A target recommendation or risk warning, as the SLO agent keeps it (``direction`` loosen for a warning).
+    The SLO page shows the newest for its SLO as a note while it's open."""
+
+    slo_id: str = ""
+    service: str = ""
+    operation: str = ""
+    slo_type: str = ""
+    old_target: float | None = None  # the target it was made against: a fraction, or a latency threshold in ms
+    old_objective: float | None = None  # with it, the objective; None in one stored before it was kept
+    new_target: float | None = None  # None: a warning past the cap suggests none
+    direction: str = ""
+    change_pct: float = 0.0
+    # The notice's title and body as it was sent; None in one stored before they were kept.
+    title: str | None = None
+    body: str | None = None
+    created_at: str = ""
+
+
 class ServiceCoverageEntry(_Base):
     """Coverage data for a single service."""
 
@@ -119,7 +138,7 @@ class SloAgentInsights(_Base):
     benchmarks: Any = {}
     alerts: list[BurnAlertEntry] = []
     burn_sparklines: dict[str, list[BurnSparklinePoint]] = {}
-    recommendations: list = []
+    recommendations: list[TargetRecommendationEntry] = []
     incident_correlations: list[dict] = []
     latest_report: dict | None = None
     report_history: list[dict] = []

@@ -1744,6 +1744,8 @@ class SloAgent(BaseAgent):
                     "operation": shift["operation"],
                     "slo_type": slo_type,
                     "old_target": existing.target,
+                    # A latency target's other half: the SLO page reads a suggestion as open while both hold.
+                    "old_objective": existing.objective,
                     "old_target_statement": _short_statement(existing, existing.target),
                     "new_target_statement": _short_statement(existing, new_target),
                     "new_target": new_target,
@@ -1787,6 +1789,7 @@ class SloAgent(BaseAgent):
                     "operation": shift["operation"],
                     "slo_type": slo_type,
                     "current_target": existing.target,
+                    "current_objective": existing.objective,
                     "current_target_statement": _short_statement(existing, existing.target),
                     "suggested_target_statement": None if past_cap else _short_statement(existing, suggested),
                     "suggested_target": None if past_cap else suggested,

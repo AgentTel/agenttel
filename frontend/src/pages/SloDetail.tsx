@@ -9,6 +9,7 @@ import { AddCorrectionDialog, RemoveCorrectionDialog } from '@/components/slo/Co
 import { CreateSloDialog } from '@/components/slo/CreateSloDialog'
 import { ModifyTargetDialog } from '@/components/slo/ModifyTargetDialog'
 import { RemoveSloDialog } from '@/components/slo/RemoveSloDialog'
+import { SuggestionNote } from '@/components/slo/SuggestionNote'
 import {
   budgetHistoryNote,
   burnLinesText,
@@ -231,6 +232,8 @@ function SloPage({
       </header>
 
       <AnswerRow slo={slo} budget={budget} status={status} />
+      {/* The SLO agent's open suggestion, in its notice's words; nothing while none is open */}
+      <SuggestionNote slo={slo} />
 
       {unmeasurable ? (
         <Card className="flex flex-wrap items-start justify-between gap-x-6 gap-y-3 border-l-[3px] border-l-nodata">

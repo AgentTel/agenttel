@@ -605,6 +605,9 @@ async def execute_target_recommendation(
             "change_pct": action.params.get("change_pct", 0),
         },
     )
+    # The notice's words, kept with the recommendation for the SLO page's note: None if they couldn't be made.
+    title: str | None = None
+    body: str | None = None
     try:
         title, body = suggestion_notice(action.params, tighter=True)
         await notification_service.send(
@@ -631,10 +634,13 @@ async def execute_target_recommendation(
             "operation": action.params.get("operation", ""),
             "slo_type": action.params.get("slo_type", ""),
             "old_target": action.params.get("old_target"),
+            "old_objective": action.params.get("old_objective"),
             "new_target": action.params.get("new_target"),
             "direction": action.params.get("direction", ""),
             "change_pct": action.params.get("change_pct", 0),
             "reasoning": action.params.get("reasoning", ""),
+            "title": title,
+            "body": body,
             "created_at": datetime.now(timezone.utc).isoformat(),
         },
         max_items=50,
@@ -675,6 +681,9 @@ async def execute_risk_warning(
             "change_pct": action.params.get("change_pct", 0),
         },
     )
+    # The notice's words, kept with the warning for the SLO page's note: None if they couldn't be made.
+    title: str | None = None
+    body: str | None = None
     try:
         title, body = suggestion_notice(action.params, tighter=False)
         await notification_service.send(
@@ -702,10 +711,13 @@ async def execute_risk_warning(
             "slo_type": action.params.get("slo_type", ""),
             "current_target": action.params.get("current_target"),
             "old_target": action.params.get("current_target"),
+            "old_objective": action.params.get("current_objective"),
             "new_target": action.params.get("suggested_target"),
             "direction": "loosen",
             "change_pct": action.params.get("change_pct", 0),
             "reasoning": action.params.get("reasoning", ""),
+            "title": title,
+            "body": body,
             "created_at": datetime.now(timezone.utc).isoformat(),
         },
         max_items=50,
