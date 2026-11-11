@@ -1,5 +1,5 @@
-import { describe, it, expect } from 'vitest'
-import { asSentence, formatCountOf, formatNames, localInputToIso } from '../format'
+import { afterEach, describe, it, expect, vi } from 'vitest'
+import { asSentence, formatCountOf, formatNames, formatTimestampFull, localInputToIso } from '../format'
 
 describe('localInputToIso', () => {
   it('turns a datetime-local value (local time) into a UTC timestamp', () => {
@@ -23,6 +23,32 @@ describe('formatDayHeading', () => {
     expect(formatDayHeading(new Date(2026, 9, 26, 1, 0).toISOString(), now)).toBe('Mon 26 Oct')
     expect(formatDayHeading(new Date(2025, 9, 26, 1, 0).toISOString(), now)).toBe('Sun 26 Oct 2025')
     expect(formatDayHeading(null, now)).toBe('—')
+  })
+})
+
+describe('formatTimestampFull', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('shows a dash for no time, never the current one', () => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-11-11T13:00:00Z'))
+    // dayjs(undefined) is now, and dayjs('') "Invalid Date"
+    expect(formatTimestampFull(undefined)).toBe('—')
+    expect(formatTimestampFull(null)).toBe('—')
+    expect(formatTimestampFull('')).toBe('—')
+    expect(formatTimestampFull('not a time')).toBe('—')
+  })
+
+  it('reads the times ingest writes, to the microsecond or the nanosecond, as the same moment', () => {
+    // Built in local time and read back in it, so this passes in any time zone
+    const at = new Date('2026-11-10T09:00:01.500Z')
+    const local = `${at.toLocaleString('en-US', { month: 'short' })} ${at.getDate()}, ${at.getHours() % 12 || 12}:${String(at.getMinutes()).padStart(2, '0')}:01 ${at.getHours() < 12 ? 'AM' : 'PM'}`
+    expect(formatTimestampFull('2026-11-10T09:00:01.500Z')).toBe(local)
+    expect(formatTimestampFull('2026-11-10T09:00:01.500000+00:00')).toBe(local)
+    expect(formatTimestampFull('2026-11-10T09:00:01.500000123+00:00')).toBe(local)
+    expect(formatTimestampFull('2026-11-10T09:00:01+00:00')).toBe(local)
   })
 })
 

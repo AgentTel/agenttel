@@ -158,7 +158,11 @@ async def test_spans_round_trip_with_read_back_types(store):
         attributes={"s": "x", "b": False, "i": 500, "f": 1.5, "arr": [1, 2], "none": None},
         resource={"service.version": "1.2.3"},
     )
-    span.events = [{"name": "exception", "attributes": {"exception.message": "boom"}}]
+    # An event's time comes back as the string ingest wrote: the span panel reads it.
+    span.events = [{
+        "name": "exception", "time": "2026-11-10T09:00:01.500000+00:00",
+        "attributes": {"exception.message": "boom"},
+    }]
     span.status_message = "payment failed"
     await store.write_spans(tenant, [span])
 

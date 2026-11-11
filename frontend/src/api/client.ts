@@ -2514,7 +2514,8 @@ export interface SpanDetail {
   self_time_ms: number
   child_time_ms: number
   attributes: Record<string, unknown>
-  events: { name: string; timestamp: string; attributes: Record<string, unknown> }[]
+  /** time is ISO 8601 in UTC, or '' when the event had no time. */
+  events: { name: string; time: string; attributes: Record<string, unknown> }[]
   resource_attributes: Record<string, unknown>
   links: { trace_id: string; span_id: string; attributes: Record<string, unknown> }[]
 }

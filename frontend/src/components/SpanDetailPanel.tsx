@@ -8,7 +8,8 @@ import { copyWithToast } from '../lib/clipboard'
 // --- Types ---
 
 export interface SpanEvent {
-  timestamp: string
+  /** ISO 8601 in UTC, as ingest stores it; '' when the event had no time. */
+  time: string
   name: string
   attributes: Record<string, string>
 }
@@ -238,10 +239,12 @@ function EventItem({ event }: { event: SpanEvent }) {
   return (
     <div className={`py-1.5 ${isException ? 'bg-[color-mix(in_srgb,var(--bad-soft)_50%,transparent)] -mx-4 px-4 rounded' : ''}`}>
       <div className="flex items-center gap-2">
-        <span className="text-[10px] text-text-3 font-mono tabular-nums shrink-0">
-          {formatTimestampFull(event.timestamp)}
+        {/* As wide as the longest time, "Nov 10, 12:00:01 PM" (19 characters), so a "—" keeps the slot and every name lines up */}
+        <span className="w-[19ch] whitespace-nowrap text-[10px] text-text-3 font-mono tabular-nums shrink-0">
+          {formatTimestampFull(event.time)}
         </span>
-        <span className={`text-xs font-medium ${isException ? 'text-bad-text' : 'text-surface-700'}`}>
+        {/* min-w-0 lets a long name wrap inside its column, even one with no spaces, so it never runs past the row */}
+        <span className={`min-w-0 break-words text-xs font-medium ${isException ? 'text-bad-text' : 'text-surface-700'}`}>
           {event.name}
         </span>
       </div>
