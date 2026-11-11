@@ -38,7 +38,7 @@ REFUSED = {
 }
 WRITE_METHODS = ("post", "put", "patch", "delete")
 # The changes a demo still takes: signing in, and telemetry with an ingest key.
-ALLOWED_ROUTES = {"/api/auth/login", "/api/ingest/spans", "/v1/traces", "/v1/logs", "/v1/metrics"}
+ALLOWED_ROUTES = {"/api/auth/login", "/api/auth/ws-ticket", "/api/ingest/spans", "/v1/traces", "/v1/logs", "/v1/metrics"}
 ADMIN_ONLY_READS = {
     "/api/auth/users", "/api/team/users", "/api/onboarding/first-app-key",
     "/api/admin/stats", "/api/admin/tenants", "/api/tenants",

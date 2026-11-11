@@ -17,6 +17,8 @@ export interface LongRequest extends RequestInit {
   timeoutMs?: number
   /** How many times to try again after a 5xx or a network failure. A GET tries twice more, a write not at all. */
   retries?: number
+  /** Whether a 401 goes to sign in (the default), or is only thrown, for a caller that decides: the live socket's ticket. */
+  signInOn401?: boolean
 }
 
 const LONG_REQUEST = { retries: 0 }
@@ -41,7 +43,7 @@ function defaultRetries(options: LongRequest): number {
 const NO_ANSWER = 'The server didn’t answer in time. It may still be working on this.'
 
 async function fetchWithRetry(url: string, options: LongRequest = {}, retries = options.retries ?? defaultRetries(options)): Promise<Response> {
-  const { timeoutMs = 15000, retries: _retries, ...init } = options
+  const { timeoutMs = 15000, retries: _retries, signInOn401: _signInOn401, ...init } = options
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), timeoutMs)
 
@@ -165,7 +167,7 @@ export async function request<T>(path: string, options?: LongRequest): Promise<T
   })
 
   if (!response.ok) {
-    if (response.status === 401) {
+    if (response.status === 401 && options?.signInOn401 !== false) {
       sendToSignIn()
     }
     throw await responseError(response)
@@ -477,6 +479,12 @@ export const api = {
   // Notification Channels
   /** Who is signed in. With sign-in off, the server's default admin. */
   getMe: () => requestPlain<AuthMe>('/auth/me'),
+  /**
+   * A one-time ticket to open the live socket with, good for `expires_in` seconds: no login goes in its URL.
+   * A 401 is thrown and not taken to sign in: useWebSocket handles it as the socket's 4001.
+   */
+  wsTicket: () =>
+    request<{ ticket: string; expires_in: number }>('/auth/ws-ticket', { method: 'POST', signInOn401: false }),
   listChannels: () => request<NotificationChannel[]>('/notifications/channels'),
   /** email_available: the server's own mail can be used here. False doesn't stop a channel with its own smtp_host. */
   getNotificationCapabilities: () => request<{ email_available: boolean }>('/notifications/capabilities'),
