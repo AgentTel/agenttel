@@ -244,7 +244,8 @@ function EventItem({ event }: { event: SpanEvent }) {
 
   return (
     <div className={`py-1.5 ${isException ? 'bg-[color-mix(in_srgb,var(--bad-soft)_50%,transparent)] -mx-4 px-4 rounded' : ''}`}>
-      <div className="flex items-center gap-2">
+      {/* Baseline, as log lists align: a name that wraps keeps its time on its first line */}
+      <div className="flex items-baseline gap-2">
         {/* As wide as the longest time, "Nov 10, 12:00:01 PM" (19 characters), so a "—" keeps the slot and every name lines up */}
         <span className="w-[19ch] whitespace-nowrap text-[10px] text-text-3 font-mono tabular-nums shrink-0">
           {formatTimestampFull(event.time)}

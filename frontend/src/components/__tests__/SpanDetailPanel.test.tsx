@@ -115,6 +115,8 @@ describe('SpanDetailPanel', () => {
       expect(stampOf(name).className).toContain('shrink-0')
       expect(screen.getByText(name).className).toContain('min-w-0')
       expect(screen.getByText(name).className).toContain('break-words')
+      // A wrapped name keeps its time on its first line
+      expect(stampOf(name).parentElement?.className).toContain('items-baseline')
     }
   })
 
