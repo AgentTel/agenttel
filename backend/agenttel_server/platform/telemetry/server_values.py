@@ -9,6 +9,9 @@ only server values; SDK users see no change until the server has data.
 The latency pipeline writes 0 to mean "no spans in the window", so a zero computed
 p50 or p99 counts as absent. A zero error rate is a real measurement.
 
+``server_first`` is what a reader asks when it shows a value or decides on one: the
+server's, else the SDK's, else None for no figure, never a 0 that reads as a measurement.
+
 Pure functions, no imports from the rest of the platform: storage repositories
 and agents can both use them.
 """
@@ -21,12 +24,15 @@ from collections.abc import Mapping
 SERVER_METRICS: dict[str, str] = {
     "error_rate": "computed_error_rate",
     "latency_p50_ms": "computed_latency_p50_ms",
+    "latency_p95_ms": "computed_latency_p95_ms",
     "latency_p99_ms": "computed_latency_p99_ms",
     "throughput_rpm": "computed_throughput_rpm",
     "baseline_error_rate": "computed_baseline_error_rate",
     "baseline_latency_p99_ms": "computed_baseline_latency_p99_ms",
 }
-_ZERO_MEANS_ABSENT = frozenset({"computed_latency_p50_ms", "computed_latency_p99_ms"})
+_ZERO_MEANS_ABSENT = frozenset({"computed_latency_p50_ms", "computed_latency_p95_ms", "computed_latency_p99_ms"})
+# No request takes 0 ms: a latency percentile of 0, from the SDK or a stored row, is no figure.
+LATENCIES = frozenset({"latency_p50_ms", "latency_p95_ms", "latency_p99_ms"})
 
 
 def _server_value(metrics: Mapping[str, float], name: str) -> float | None:
@@ -39,15 +45,32 @@ def _server_value(metrics: Mapping[str, float], name: str) -> float | None:
     return float(value)
 
 
-def prefer_server(metrics: Mapping[str, float] | None, name: str, default: float = 0.0) -> float:
-    """``name``'s server-computed value if present, else the SDK's, else ``default``."""
+def server_first(metrics: Mapping[str, float] | None, name: str) -> float | None:
+    """``name``'s server-computed value if present, else the SDK's, else None: no figure.
+
+    A latency percentile of 0 is no figure from either source.
+    """
     if not metrics:
-        return default
+        return None
     server = _server_value(metrics, name)
     if server is not None:
         return server
     value = metrics.get(name)
-    return default if value is None else float(value)
+    if value is None or (name in LATENCIES and value == 0):
+        return None
+    return float(value)
+
+
+def operation_figure(operation: object, name: str) -> float | None:
+    """``name`` of an operation as ``storage.get_operations`` gives it, which has put the server's
+    figure first already, or None: a latency it holds as 0 is one it never had."""
+    return server_first({name: getattr(operation, name)}, name)
+
+
+def prefer_server(metrics: Mapping[str, float] | None, name: str, default: float = 0.0) -> float:
+    """``server_first``, with ``default`` for no figure."""
+    value = server_first(metrics, name)
+    return default if value is None else value
 
 
 def with_server_values(metrics: Mapping[str, float] | None) -> dict[str, float] | None:

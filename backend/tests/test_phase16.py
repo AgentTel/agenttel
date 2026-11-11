@@ -375,6 +375,102 @@ class TestTracesAPI:
             assert len(data["spans"]) == 3
             assert data["summary"]["span_count"] == 3
 
+    # POST /checkout: GET /stock and GET /price overlap by 0.8 s, then POST /charge, which calls SELECT cards.
+    # Span, parent, operation, start and end in ms after T0. Postgres keys a span by its id alone,
+    # so each test's trace has ids of its own: "<trace>-<span>".
+    SHOT_TRACE = (
+        ("checkout", None, "POST /checkout", 0, 4000),
+        ("stock", "checkout", "GET /stock", 0, 1200),
+        ("price", "checkout", "GET /price", 400, 1600),
+        ("charge", "checkout", "POST /charge", 2800, 3600),
+        ("cards", "charge", "SELECT cards", 3000, 3400),
+    )
+    SHOT_TIMES = {  # self, child: children side by side count once
+        "checkout": (1600.0, 2400.0),
+        "stock": (1200.0, 0.0),
+        "price": (1200.0, 0.0),
+        "charge": (400.0, 400.0),
+        "cards": (400.0, 0.0),
+    }
+
+    async def _save_shot_trace(self, trace_id: str) -> None:
+        # Relative to now, so a store that reads only recent traces still finds it
+        t0 = NOW - timedelta(minutes=10)
+        for span, parent, operation, start, end in self.SHOT_TRACE:
+            await _save_span(_make_span(
+                span_id=f"{trace_id}-{span}", trace_id=trace_id,
+                parent_span_id=f"{trace_id}-{parent}" if parent else None, operation_name=operation,
+                start_time=(t0 + timedelta(milliseconds=start)).isoformat(),
+                end_time=(t0 + timedelta(milliseconds=end)).isoformat(),
+                duration_ms=float(end - start),
+            ))
+
+    async def test_traces_api_get_gives_each_span_its_self_and_child_time(self, isolated_test_tenant: str):
+        await self._save_shot_trace("span-times")
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test",
+            headers={"X-Test-Tenant": isolated_test_tenant},
+        ) as client:
+            spans = (await client.get("/api/traces/span-times")).json()["data"]["spans"]
+        assert {
+            s["span_id"].removeprefix("span-times-"): (s["self_time_ms"], s["child_time_ms"]) for s in spans
+        } == self.SHOT_TIMES
+
+    async def test_traces_api_span_detail_counts_side_by_side_children_once(self, isolated_test_tenant: str):
+        await self._save_shot_trace("span-detail")
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test",
+            headers={"X-Test-Tenant": isolated_test_tenant},
+        ) as client:
+            body = (await client.get("/api/traces/span-detail/spans/span-detail-checkout")).json()
+            assert body["error"] is None
+            # Adding up the children's durations said 800 ms of self time and 3200 ms of child time
+            assert (body["data"]["self_time_ms"], body["data"]["child_time_ms"]) == (1600.0, 2400.0)
+            assert body["data"]["links"] == []
+            missing = (await client.get("/api/traces/span-detail/spans/no-such-span")).json()
+            assert missing == {"data": None, "error": "Span not found"}
+
+    async def test_traces_api_both_routes_give_a_span_the_same_times(self, isolated_test_tenant: str):
+        await self._save_shot_trace("span-same")
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test",
+            headers={"X-Test-Tenant": isolated_test_tenant},
+        ) as client:
+            spans = (await client.get("/api/traces/span-same")).json()["data"]["spans"]
+            assert len(spans) == len(self.SHOT_TRACE)
+            for span in spans:
+                one = (await client.get(f"/api/traces/span-same/spans/{span['span_id']}")).json()["data"]
+                assert (one["self_time_ms"], one["child_time_ms"]) == (span["self_time_ms"], span["child_time_ms"])
+                assert one["self_time_ms"] + one["child_time_ms"] == pytest.approx(one["duration_ms"])
+
+    async def test_traces_api_self_and_child_time_add_up_to_a_nanosecond_duration(self, isolated_test_tenant: str):
+        # OTLP durations carry nanoseconds: ingest takes 12.345678 ms off the two nano times, and
+        # the times themselves to the microsecond. The child ran 10.347 ms of it.
+        t0 = NOW - timedelta(minutes=10)
+        for span, parent, start_us, end_us, duration_ms in (
+            ("root", None, 0, 12_345, 12.345678),
+            ("call", "root", 1_000, 11_347, 10.347),
+        ):
+            await _save_span(_make_span(
+                span_id=f"span-ns-{span}", trace_id="span-ns",
+                parent_span_id=f"span-ns-{parent}" if parent else None,
+                start_time=(t0 + timedelta(microseconds=start_us)).isoformat(),
+                end_time=(t0 + timedelta(microseconds=end_us)).isoformat(),
+                duration_ms=duration_ms,
+            ))
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://test",
+            headers={"X-Test-Tenant": isolated_test_tenant},
+        ) as client:
+            spans = (await client.get("/api/traces/span-ns")).json()["data"]["spans"]
+            one = (await client.get("/api/traces/span-ns/spans/span-ns-root")).json()["data"]
+        root = next(s for s in spans if s["span_id"] == "span-ns-root")
+        assert (one["self_time_ms"], one["child_time_ms"]) == (root["self_time_ms"], root["child_time_ms"])
+        assert root["child_time_ms"] == pytest.approx(10.347, abs=1e-6)
+        # Each rounded to the microsecond, they added up to 12.346, not the span's 12.345678
+        assert root["self_time_ms"] + root["child_time_ms"] == pytest.approx(root["duration_ms"], rel=0, abs=1e-6)
+        assert all(s["self_time_ms"] >= 0 and s["child_time_ms"] >= 0 for s in spans)
+
     async def test_traces_api_get_not_found(self, isolated_test_tenant: str):
         """GET /api/traces/{trace_id} for missing trace returns error."""
         async with AsyncClient(

@@ -7,6 +7,7 @@ import logging
 import math
 from collections.abc import Mapping
 from datetime import datetime, timedelta, timezone
+from decimal import ROUND_HALF_UP, Decimal
 
 from ulid import ULID
 
@@ -29,12 +30,15 @@ from agenttel_server.agents.error_budget.handlers import (
     execute_freeze,
     execute_lift_freeze,
     execute_reallocation,
+    freeze_budget,
+    lift_budget,
+    warning_notice,
 )
 from agenttel_server.agents.error_budget.learning import (
     summarize_error_budget_learning,
     track_budget_event,
 )
-from agenttel_server.agents.error_budget.policy import get_deployment_policy
+from agenttel_server.agents.error_budget.policy import get_deployment_policy, zone_recommendation
 from agenttel_server.agents.error_budget.prompts import BUDGET_ANALYSIS_PROMPT, ERROR_BUDGET_SYSTEM
 from agenttel_server.agents.error_budget.service_budgets import (
     SetChange,
@@ -91,10 +95,17 @@ NEEDS_OPERATION_REASON = "This SLO covers a whole service, so it sets no budget.
 BUDGET_MAX_AGE = timedelta(minutes=5)
 
 # A lift that rests on a change in what the service's SLOs count goes to a person: its title, and why,
-# when they now count only what it serves, or every span again. {left} as the lift's own description
-# has it. The SLOs that changed are named by what they're on, unless every SLO of the service now counts
-# only what it serves. Once a sentence names an operation, it ends with the service's name, not "it".
+# when they now count only what it serves, or every span again. {left} to one decimal, as the lift's
+# notice has it. The SLOs that changed are named by what they're on, unless every SLO of the service now
+# counts only what it serves. Once a sentence names an operation, it ends with the service's name, not "it".
+# The agent's own lift is decided with the same question; lifted, its row reads its notice, and only recorded,
+# refused by its policy, or run once the freeze had ended, the budget it was decided on (lift_budget).
 LIFT_ASK_TITLE = "Lift the deployment freeze on {service}?"
+# The agent asks before it records a freeze (the default policy), as it does before such a lift: its card in
+# Decisions and the bell read the question. Recorded, the freeze's row reads its notice instead, and only
+# recorded, refused by its policy, or run on a service already frozen, the budget it was decided on
+# (freeze_budget).
+FREEZE_ASK_TITLE = "Record a deployment freeze on {service}?"
 LIFT_ASK_SERVED = (
     "Its budget reads {left}% left, but since the freeze its SLOs count only the requests {service} serves, "
     "so the {left}% may leave out the failures that froze it."
@@ -158,8 +169,9 @@ def _days(n: int) -> str:
 
 
 def _percent(fraction: float) -> str:
-    """A threshold as the agent's page shows it: 0.15 as "15%", 0.125 as "12.5%"."""
-    return f"{fraction * 100:g}%"
+    """A threshold as the agent's page shows it: to a whole percent, a half rounding up as Math.round does
+    there. 0.15 reads "15%", 0.125 "13%"."""
+    return f"{Decimal(fraction * 100).to_integral_value(rounding=ROUND_HALF_UP)}%"
 
 
 def _json_safe(forecast: dict[str, object]) -> dict[str, object]:
@@ -208,7 +220,7 @@ async def _operations_counted(keys: list[OperationKey]) -> list[dict[str, object
         return []
     now = datetime.now(timezone.utc)
     try:
-        counted = await sli_window(get_tenant_id(), keys, now - CURRENT, now)
+        counted = await sli_window(get_tenant_id(), keys, now - CURRENT, now, now=now)
     except (TelemetryStoreUnavailableError, TelemetryQueryLimitError):
         logger.warning("Telemetry store can't answer: no burn attribution this run")
         return []
@@ -239,6 +251,19 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         "lift_deploy_freeze": ("service",),  # a lift that goes to a person, on a change in what SLOs count
         "close_freeze_request": ("service", "approval_id"),
         "close_lift_request": ("service", "approval_id"),
+    }
+    # What each action can't run without (BaseAgent.action_needs)
+    action_needs = {
+        "enforce_deployment_freeze": ("service",),
+        "enforce_deploy_freeze": ("service",),  # a request saved before the tool raised enforce_deployment_freeze
+        "lift_deployment_freeze": ("service",),
+        "lift_deploy_freeze": ("service",),  # its own ask names the freeze too; one without is the tool's lift
+        "override_deployment_freeze": ("service",),
+        "budget_warning": ("service",),
+        "recommend_budget_reallocation": ("from_service", "to_service"),
+        "generate_budget_report": ("summary",),
+        "close_freeze_request": ("service", "closed_reason"),
+        "close_lift_request": ("approval_id", "closed_reason"),
     }
 
     def __init__(self, runtime=None) -> None:
@@ -677,15 +702,10 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             # prevent flip-flopping when budget hovers near the boundary.
             can_lift = svc in active_freezes and zone != "red" and min_remaining > self._freeze_lift_threshold()
 
-            # Use graduated deployment policy
-            policy = get_deployment_policy(zone)
-            recommendation = str(policy.get("description", ""))
-
-            # Enrich recommendation with forecast context: what runs out soonest, named
+            # The graduated deployment policy, with forecast context: what runs out soonest, named
             fc = service_forecast(summary)
             forecast_summary = str(fc.get("summary", ""))
-            if fc.get("is_critical"):
-                recommendation += f". CRITICAL: {forecast_summary}"
+            recommendation = zone_recommendation(zone, fc)
 
             assessments.append({
                 "service": svc,
@@ -798,9 +818,8 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             # Graduated policy for this zone
             policy = get_deployment_policy(zone)
 
-            # Forecast context for enriched descriptions
+            # The forecast rides in a freeze's or warning's params, and a critical one raises a warning's severity
             svc_forecast = forecasts.get(svc, {})
-            forecast_summary = str(svc_forecast.get("summary", ""))
             is_critical_forecast = bool(svc_forecast.get("is_critical", False))
 
             # Trend context
@@ -820,16 +839,14 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 await self.memory.set(freeze_key, count)
 
                 if count >= int(self._param("freeze_sustained_cycles", 2)):
-                    forecast_note = f". {forecast_summary}" if svc_forecast.get("exhaustion_date") else ""
                     actions.append(AgentAction(
                         id=str(ULID()),
                         agent_id=self.id,
                         action_type="enforce_deployment_freeze",
-                        description=(
-                            f"Enforce deployment freeze on {svc}: budget at "
-                            f"{min_remaining * 100:.1f}% (burn rate {burn_words(max_burn, 2)}) "
-                            f"for {count} consecutive cycles{forecast_note}"
-                        ),
+                        # Its request's title in Decisions and the bell; recorded, its row reads its notice,
+                        # and only recorded, refused by its policy, or run on a service already frozen, the
+                        # budget it was decided on (freeze_budget)
+                        description=FREEZE_ASK_TITLE.format(service=svc),
                         params={
                             "service": svc,
                             "zone": zone,
@@ -881,31 +898,25 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                     # Escalate severity if forecast is critical
                     if is_critical_forecast and severity == "medium":
                         severity = "high"
-                    forecast_note = (
-                        f" {forecast_summary}."
-                        if svc_forecast.get("exhaustion_date") else ""
-                    )
+                    warning = {
+                        "service": svc,
+                        "zone": zone,
+                        "severity": severity,
+                        "budget_remaining": min_remaining,
+                        "burn_rate": max_burn,
+                        "recommendation": recommendation,
+                        "reasoning": reasoning,
+                        "forecast": svc_forecast,
+                        "trend": trend_direction,
+                        "policy": policy,
+                    }
                     actions.append(AgentAction(
                         id=str(ULID()),
                         agent_id=self.id,
                         action_type="budget_warning",
-                        description=(
-                            f"Budget warning for {svc}: {zone} zone with "
-                            f"{min_remaining * 100:.1f}% remaining. "
-                            f"{recommendation}.{forecast_note}"
-                        ),
-                        params={
-                            "service": svc,
-                            "zone": zone,
-                            "severity": severity,
-                            "budget_remaining": min_remaining,
-                            "burn_rate": max_burn,
-                            "recommendation": recommendation,
-                            "reasoning": reasoning,
-                            "forecast": svc_forecast,
-                            "trend": trend_direction,
-                            "policy": policy,
-                        },
+                        # Its line in the activity is its notice's body (sent, it's read again from the freezes)
+                        description=warning_notice(warning, frozen=svc in active_freezes)[1],
+                        params=warning,
                         tenant_id=get_tenant_id(),
                     ))
                     # Under record-only a stamp of its own: a warning only recorded wasn't sent.
@@ -1053,6 +1064,11 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         """The margin over the red line: lifting, closing a request and a new would-have episode wait for it."""
         return self._param("freeze_lift_threshold", self._param("zone_orange_threshold", 0.10) + 0.05)
 
+    def _lift_line(self, service: str) -> float:
+        """The line ``service``'s freeze lifts over by itself: the lift threshold, or the service's own red
+        line where that's higher, since a red budget never lifts."""
+        return max(self._freeze_lift_threshold(), self._zone_thresholds(service)[2])
+
     @staticmethod
     def _budgets_say_red(analysis: Mapping[str, object], service: str, assessed_zone: str) -> bool:
         """A service's zone is red, from the budgets (``service_zones``) when reason() set them, else
@@ -1082,7 +1098,10 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 id=str(ULID()),
                 agent_id=self.id,
                 action_type="lift_deployment_freeze",
-                description=f"Lift deployment freeze on {svc}: budget recovered to {left:.1f}% remaining",
+                # The question, as a freeze is decided. Lifted, its row reads its notice (_execute_lift_freeze);
+                # only recorded, refused by its policy, or run once the freeze had ended, the budget it was
+                # decided on (lift_budget), never that deploys can go ahead.
+                description=LIFT_ASK_TITLE.format(service=svc),
                 params=params,
                 tenant_id=get_tenant_id(),
             )
@@ -1356,6 +1375,21 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
     # act: route through PolicyEngine, execute actions
     # ------------------------------------------------------------------
 
+    def not_done_description(self, action: AgentAction) -> str:
+        """Its own freeze or lift that didn't happen, only recorded or refused by its policy, reads the budget
+        it was decided on, its notice's first sentence, as one run on a service already frozen, or no longer
+        frozen, does (execute_freeze, execute_lift_freeze): nobody was asked the question it's decided with,
+        which drops why, and the notice's second sentence says what it would have done. Every other action
+        keeps its words: a lift it asks a person about, its question, and an override, its own. Its own
+        freeze and lift always carry a budget, so falling back to their words is only a guard: a freeze
+        asked for through a tool, which read none, is recorded, or sent to a person, by the action gate,
+        never here."""
+        if action.action_type in ("enforce_deployment_freeze", "enforce_deploy_freeze"):
+            return freeze_budget(action.params) or action.description
+        if action.action_type == "lift_deployment_freeze":
+            return lift_budget(action.params) or action.description
+        return super().not_done_description(action)
+
     async def act(self, action: AgentAction) -> AgentAction:
         """Execute action through policy engine and approval workflow."""
         decision = policy_engine.evaluate(action, self.config.policy)
@@ -1369,7 +1403,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             await audit_logger.log_action(
                 agent_id=self.id,
                 action_type=action.action_type,
-                description=action.description,
+                description=self.not_done_description(action),
                 input_data=action.params,
                 status="denied",
             )
@@ -1471,12 +1505,12 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             return action
 
     async def _execute_freeze(self, action: AgentAction) -> AgentAction:
-        """Enforce a deployment freeze on a service."""
-        return await execute_freeze(self.id, action)
+        """Enforce a deployment freeze on a service. Its notice says the line it lifts over by itself."""
+        return await execute_freeze(self.id, action, lift=_percent(self._lift_line(str(action.params.get("service", "")))))
 
     async def _execute_lift_freeze(self, action: AgentAction) -> AgentAction:
-        """Lift a deployment freeze on a service."""
-        return await execute_lift_freeze(self.id, action)
+        """Lift a deployment freeze on a service: lifted, its row reads its notice's body."""
+        return await execute_lift_freeze(self.id, action, reads_notice=True)
 
     async def _execute_asked_lift(self, action: AgentAction) -> AgentAction:
         """A lift this agent asked a person about (``_lift``), approved: the freeze it asked about, if
@@ -1491,7 +1525,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         freeze = await storage.get_active_deploy_freeze(svc)
         if freeze is None or freeze.id != action.params.get("freeze_id"):
             return await self._lift_refused(action, LIFT_ASK_FREEZE_ENDED.format(service=svc))
-        line = max(self._freeze_lift_threshold(), self._zone_thresholds(svc)[2])
+        line = self._lift_line(svc)
         slos = await storage.list_slos(service_name=svc)
         now = summarize(slos, await self._current_budgets(slos)).get(svc)
         if now is not None and now.min_budget_remaining <= line:

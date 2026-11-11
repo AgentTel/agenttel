@@ -45,6 +45,7 @@ VIEWER_MAY: dict[str, str] = {
     "POST /api/auth/login": "how anyone gets a token",
     "POST /api/auth/signup": "public, off by default, and makes the caller's own new tenant",
     "POST /api/auth/password": "the caller's own password; the current one is required",
+    "POST /api/auth/ws-ticket": "a one-time ticket for the caller's own live socket, which sees what they can read",
     "POST /api/auth/api-keys": "the caller's own key, which can't outrank them; a person only, a key can't make one",
     "DELETE /api/auth/api-keys/{key_id}": "only the caller's own keys, and never with a key ranking below the target",
     "POST /api/notifications/{notification_id}/read": "the caller's own inbox",

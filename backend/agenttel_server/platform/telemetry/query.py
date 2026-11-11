@@ -8,7 +8,12 @@ from agenttel_server.data.storage import storage
 from agenttel_server.models.service import Operation, Service
 from agenttel_server.models.telemetry_store import TraceQuery
 from agenttel_server.platform.context import get_tenant_id
-from agenttel_server.platform.telemetry.server_values import prefer_server, with_server_values
+from agenttel_server.platform.telemetry.server_values import (
+    operation_figure,
+    prefer_server,
+    server_first,
+    with_server_values,
+)
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.base import MAX_TRACES
 from agenttel_server.platform.telemetry_store.traces import span_as_dict
@@ -34,18 +39,23 @@ class QueryEngine:
         return with_server_values(await storage.get_metrics(service_name, operation_name))
 
     async def get_service_health(self, service_name: str) -> dict[str, object]:
-        """Aggregate health across all operations for a service."""
+        """Aggregate health across all operations for a service.
+
+        ``max_p99_ms`` is the highest of the operations' p99s as ``get_operations`` gives
+        them (the server's figure, else the SDK's, else the last one stored), so it agrees
+        with the operations listed beside it; None when none of them has one.
+        """
         ops = await storage.get_operations(service_name)
         if not ops:
             return {"status": "unknown", "operations": 0}
 
         total_error = 0.0
-        max_p99 = 0.0
         for op in ops:
             metrics = await storage.get_metrics(service_name, op.name)
             if metrics:
                 total_error += prefer_server(metrics, "error_rate")
-                max_p99 = max(max_p99, prefer_server(metrics, "latency_p99_ms"))
+        p99s = [p99 for op in ops if (p99 := operation_figure(op, "latency_p99_ms")) is not None]
+        max_p99 = max(p99s) if p99s else None
 
         avg_error = total_error / len(ops) if ops else 0
 
@@ -60,7 +70,7 @@ class QueryEngine:
             "status": status,
             "operations": len(ops),
             "avg_error_rate": round(avg_error, 4),
-            "max_p99_ms": round(max_p99, 1),
+            "max_p99_ms": round(max_p99, 1) if max_p99 is not None else None,
         }
 
     async def get_trace_data(self, service: str, time_range=None) -> dict:
@@ -143,11 +153,16 @@ class QueryEngine:
                 metrics = await storage.get_metrics(service, op.name)
                 if not metrics:
                     continue
-                value = metrics.get(storage_field)
+                # The server's figure first, as everywhere else: a plain OpenTelemetry app has no other
+                value = server_first(metrics, storage_field)
+                if value is None and storage_field not in field_map.values():
+                    # A metric that isn't tracked: the operation's p99, else its error rate
+                    value = server_first(metrics, "latency_p99_ms")
+                    if value is None:
+                        value = server_first(metrics, "error_rate")
                 if value is None:
-                    # Fall back to any numeric metric if the requested one isn't tracked
-                    value = metrics.get("latency_p99_ms") or metrics.get("error_rate") or 0
-                traffic = metrics.get("throughput_rpm", 0) or 1.0  # avoid zero weight
+                    continue  # no figure: left out, never read as 0
+                traffic = server_first(metrics, "throughput_rpm") or 1.0  # avoid zero weight
                 per_op.append((op.name, float(value), float(traffic)))
                 total_traffic += float(traffic)
 

@@ -17,6 +17,8 @@ export interface LongRequest extends RequestInit {
   timeoutMs?: number
   /** How many times to try again after a 5xx or a network failure. A GET tries twice more, a write not at all. */
   retries?: number
+  /** Whether a 401 goes to sign in (the default), or is only thrown, for a caller that decides: the live socket's ticket. */
+  signInOn401?: boolean
 }
 
 const LONG_REQUEST = { retries: 0 }
@@ -41,7 +43,7 @@ function defaultRetries(options: LongRequest): number {
 const NO_ANSWER = 'The server didn’t answer in time. It may still be working on this.'
 
 async function fetchWithRetry(url: string, options: LongRequest = {}, retries = options.retries ?? defaultRetries(options)): Promise<Response> {
-  const { timeoutMs = 15000, retries: _retries, ...init } = options
+  const { timeoutMs = 15000, retries: _retries, signInOn401: _signInOn401, ...init } = options
   const controller = new AbortController()
   const timeout = setTimeout(() => controller.abort(), timeoutMs)
 
@@ -165,7 +167,7 @@ export async function request<T>(path: string, options?: LongRequest): Promise<T
   })
 
   if (!response.ok) {
-    if (response.status === 401) {
+    if (response.status === 401 && options?.signInOn401 !== false) {
       sendToSignIn()
     }
     throw await responseError(response)
@@ -477,6 +479,12 @@ export const api = {
   // Notification Channels
   /** Who is signed in. With sign-in off, the server's default admin. */
   getMe: () => requestPlain<AuthMe>('/auth/me'),
+  /**
+   * A one-time ticket to open the live socket with, good for `expires_in` seconds: no login goes in its URL.
+   * A 401 is thrown and not taken to sign in: useWebSocket handles it as the socket's 4001.
+   */
+  wsTicket: () =>
+    request<{ ticket: string; expires_in: number }>('/auth/ws-ticket', { method: 'POST', signInOn401: false }),
   listChannels: () => request<NotificationChannel[]>('/notifications/channels'),
   /** email_available: the server's own mail can be used here. False doesn't stop a channel with its own smtp_host. */
   getNotificationCapabilities: () => request<{ email_available: boolean }>('/notifications/capabilities'),
@@ -1520,17 +1528,24 @@ export interface BurnSparklinePoint {
   timestamp: string
 }
 
+/** A target recommendation, or a risk warning (`direction` loosen), as the SLO agent keeps it. */
 export interface TargetRecommendation {
   slo_id: string
   service: string
   operation: string
   slo_type: string
-  old_target?: number
+  /** The target it was made against: a fraction, or a latency threshold in ms. Null if it had none. */
+  old_target?: number | null
+  /** With it, the SLO's objective; null in one stored before it was kept. */
+  old_objective?: number | null
   /** Null past the threshold cap. */
   new_target?: number | null
   current_target?: number
   direction: 'tighten' | 'loosen'
   change_pct: number
+  /** The notice's title and body as it was sent; null in one stored before they were kept, which shows no note. */
+  title?: string | null
+  body?: string | null
   created_at: string
 }
 
@@ -2009,9 +2024,19 @@ export interface SpanInfo {
   recorded_at?: string
 }
 
+/**
+ * A span as a trace's page gets it, with the server's split of its duration: child time is how
+ * long a direct child of it was running (children side by side count once), self time the rest.
+ * The two add up to duration_ms.
+ */
+export interface TraceSpan extends SpanInfo {
+  self_time_ms: number
+  child_time_ms: number
+}
+
 export interface TraceDetail {
   trace_id: string
-  spans: SpanInfo[]
+  spans: TraceSpan[]
   summary: {
     span_count: number
     total_duration_ms: number
@@ -2499,7 +2524,8 @@ export interface SpanDetail {
   self_time_ms: number
   child_time_ms: number
   attributes: Record<string, unknown>
-  events: { name: string; timestamp: string; attributes: Record<string, unknown> }[]
+  /** time is ISO 8601 in UTC, or '' when the event had no time. */
+  events: { name: string; time: string; attributes: Record<string, unknown> }[]
   resource_attributes: Record<string, unknown>
   links: { trace_id: string; span_id: string; attributes: Record<string, unknown> }[]
 }

@@ -1,64 +1,88 @@
+/*
+ * The badge's colours are design tokens (tokens.css), so dark mode follows: a soft fill,
+ * its text and an edge, and the dot for dot mode. Orange (high) has no token: it mixes
+ * warn and bad, the two states a high severity sits between. Violet (latency) is the
+ * --fe violet, a kind rather than a state.
+ */
+const OK = {
+  badge: 'bg-ok-soft text-ok-text border-[color-mix(in_srgb,var(--ok)_30%,transparent)]',
+  dot: 'bg-ok-text',
+}
+const WARN = {
+  badge: 'bg-warn-soft text-warn-text border-[color-mix(in_srgb,var(--warn)_30%,transparent)]',
+  dot: 'bg-warn-text',
+}
+const BAD = {
+  badge: 'bg-bad-soft text-bad-text border-[color-mix(in_srgb,var(--bad)_30%,transparent)]',
+  dot: 'bg-bad-text',
+}
+const ORANGE = {
+  badge:
+    'bg-[color-mix(in_srgb,var(--warn-soft)_50%,var(--bad-soft))] text-[color-mix(in_srgb,var(--warn-text)_50%,var(--bad-text))] border-[color-mix(in_srgb,var(--warn)_15%,var(--bad)_15%)]',
+  dot: 'bg-[color-mix(in_srgb,var(--warn-text)_50%,var(--bad-text))]',
+}
+const INFO = {
+  badge: 'bg-accent-soft text-accent-text border-[color-mix(in_srgb,var(--accent)_30%,transparent)]',
+  dot: 'bg-accent-text',
+}
+const VIOLET = {
+  badge: 'bg-fe-soft text-fe-text border-[color-mix(in_srgb,var(--fe)_20%,transparent)]',
+  dot: 'bg-fe-text',
+}
+const NEUTRAL = {
+  badge: 'bg-surface-100 text-surface-600 border-surface-200',
+  dot: 'bg-surface-600',
+}
+
 const variants = {
   // Agent status
-  running: 'bg-green-50 text-green-700 border-green-200',
-  idle: 'bg-amber-50 text-amber-700 border-amber-200',
-  stopped: 'bg-surface-100 text-surface-600 border-surface-200',
-  error: 'bg-red-50 text-red-700 border-red-200',
+  running: OK,
+  idle: WARN,
+  stopped: NEUTRAL,
+  error: BAD,
 
   // Severity
-  critical: 'bg-red-50 text-red-700 border-red-200',
-  high: 'bg-orange-50 text-orange-700 border-orange-200',
-  medium: 'bg-amber-50 text-amber-700 border-amber-200',
-  low: 'bg-blue-50 text-blue-700 border-blue-200',
+  critical: BAD,
+  high: ORANGE,
+  medium: WARN,
+  low: INFO,
 
   // Approval / SLO
-  pending: 'bg-amber-50 text-amber-700 border-amber-200',
-  approved: 'bg-green-50 text-green-700 border-green-200',
-  rejected: 'bg-red-50 text-red-700 border-red-200',
+  pending: WARN,
+  approved: OK,
+  rejected: BAD,
 
   // Incident status
-  active: 'bg-red-50 text-red-700 border-red-200',
-  mitigated: 'bg-amber-50 text-amber-700 border-amber-200',
-  resolved: 'bg-green-50 text-green-700 border-green-200',
+  active: BAD,
+  mitigated: WARN,
+  resolved: OK,
 
   // Health
-  healthy: 'bg-green-50 text-green-700 border-green-200',
-  warning: 'bg-amber-50 text-amber-700 border-amber-200',
-  degraded: 'bg-red-50 text-red-700 border-red-200',
-  unknown: 'bg-surface-100 text-surface-600 border-surface-200',
+  healthy: OK,
+  warning: WARN,
+  degraded: BAD,
+  unknown: NEUTRAL,
 
-  // One status for SLOs and services, served by the API (platform/slo/status.py),
-  // in the design tokens (tokens.css) so dark mode follows
-  at_risk: 'bg-warn-soft text-warn-text border-warn-soft',
-  breached: 'bg-bad-soft text-bad-text border-bad-soft',
-  stale: 'bg-surface-100 text-surface-600 border-surface-200',
-  warming_up: 'bg-surface-100 text-surface-600 border-surface-200',
-  no_data: 'bg-surface-100 text-surface-600 border-surface-200',
-  no_slo: 'bg-surface-100 text-surface-600 border-surface-200',
+  // One status for SLOs and services, served by the API (platform/slo/status.py)
+  at_risk: { badge: 'bg-warn-soft text-warn-text border-warn-soft', dot: 'bg-warn-text' },
+  breached: { badge: 'bg-bad-soft text-bad-text border-bad-soft', dot: 'bg-bad-text' },
+  stale: NEUTRAL,
+  warming_up: NEUTRAL,
+  no_data: NEUTRAL,
+  no_slo: NEUTRAL,
 
   // Generic
-  info: 'bg-blue-50 text-blue-700 border-blue-200',
-  success: 'bg-green-50 text-green-700 border-green-200',
+  info: INFO,
+  success: OK,
 
   // Service tiers
-  background: 'bg-surface-100 text-surface-600 border-surface-200',
-  standard: 'bg-blue-50 text-blue-700 border-blue-200',
+  background: NEUTRAL,
+  standard: INFO,
 
   // SLO types
-  availability: 'bg-emerald-50 text-emerald-700 border-emerald-200',
-  latency: 'bg-violet-50 text-violet-700 border-violet-200',
+  availability: OK,
+  latency: VIOLET,
 } as const
-
-const dotColorMap: Record<string, string> = {
-  'text-green-700': 'bg-green-700',
-  'text-amber-700': 'bg-amber-700',
-  'text-surface-600': 'bg-surface-600',
-  'text-red-700': 'bg-red-700',
-  'text-orange-700': 'bg-orange-700',
-  'text-blue-700': 'bg-blue-700',
-  'text-emerald-700': 'bg-emerald-700',
-  'text-violet-700': 'bg-violet-700',
-}
 
 const sizeClasses = {
   sm: { badge: 'px-2 py-0.5 text-xs', text: 'text-xs' },
@@ -84,15 +108,13 @@ const STATUS_LABELS: Record<string, string> = {
 }
 
 export function StatusBadge({ variant, label, dot = false, size = 'sm' }: StatusBadgeProps) {
-  const classes = variants[variant as Variant] ?? variants.unknown
+  const tone = variants[variant as Variant] ?? variants.unknown
   const text = label ?? STATUS_LABELS[variant] ?? variant
 
   if (dot) {
-    const textClass = classes.split(' ').find(c => c.startsWith('text-')) ?? 'text-surface-600'
-    const dotColor = dotColorMap[textClass] ?? 'bg-surface-400'
     return (
       <span className="inline-flex items-center gap-1.5" aria-label={`Status: ${variant}`}>
-        <span className={`w-2 h-2 rounded-full ${dotColor}`} aria-hidden="true" />
+        <span className={`w-2 h-2 rounded-full ${tone.dot}`} aria-hidden="true" />
         <span className={`${sizeClasses[size].text} text-surface-700`}>{text}</span>
       </span>
     )
@@ -103,7 +125,7 @@ export function StatusBadge({ variant, label, dot = false, size = 'sm' }: Status
       className={`
         inline-flex items-center border rounded-md font-medium
         ${sizeClasses[size].badge}
-        ${classes}
+        ${tone.badge}
       `}
       aria-label={`Status: ${variant}`}
     >

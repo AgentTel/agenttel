@@ -167,6 +167,33 @@ async def test_sampled_spans_count_by_their_weight(client: AsyncClient, isolated
     assert (bucket.total, bucket.errors) == (2.0, 2.0)  # half were sampled out: each kept span counts twice
 
 
+async def test_a_span_events_time_reaches_the_trace_route_as_iso_utc(client: AsyncClient):
+    """The span panel shows an event's ``time``; ``""`` when the span sent none."""
+    start = (time.time_ns() // 1_000_000_000 - 60) * 1_000_000_000  # a whole second
+    trace_id = uuid.uuid4().hex
+    response = await client.post("/v1/traces", json={"resourceSpans": [{
+        "resource": {"attributes": [{"key": "service.name", "value": {"stringValue": _service()}}]},
+        "scopeSpans": [{"spans": [{
+            "name": "POST /checkout", "traceId": trace_id, "spanId": uuid.uuid4().hex[:16],
+            "startTimeUnixNano": start, "endTimeUnixNano": start + 4_000_000_000,
+            "events": [
+                {"name": "cache.miss", "timeUnixNano": str(start + 1_500_000_000),
+                 "attributes": [{"key": "cache.key", "value": {"stringValue": "cart:42"}}]},
+                {"name": "cart.loaded"},
+            ],
+        }]}],
+    }]})
+    assert response.status_code == 200
+
+    [span] = (await client.get(f"/api/traces/{trace_id}")).json()["data"]["spans"]
+    at = datetime.fromtimestamp(start // 1_000_000_000, tz=timezone.utc) + timedelta(seconds=1.5)
+    assert span["events"] == [
+        {"name": "cache.miss", "time": at.isoformat(), "attributes": {"cache.key": "cart:42"}},
+        {"name": "cart.loaded", "time": "", "attributes": {}},
+    ]
+    assert at.isoformat().endswith(".500000+00:00")
+
+
 async def test_one_bad_attribute_value_does_not_fail_ingest_or_derive(isolated_test_tenant):
     service = _service()
     outcome = await telemetry_ingestion.ingest([_span(

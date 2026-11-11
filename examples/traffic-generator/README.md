@@ -2,8 +2,8 @@
 
 A small Python app that sends steady traffic from three services to AgentTel,
 using only the OpenTelemetry SDK (no AgentTel SDK). It gives a fresh install
-something for the agents to work on: SLO proposals within a few minutes, then
-error budgets and burn rates.
+something for the agents to work on: availability SLO proposals within a few
+minutes and latency ones about 5 hours in, then error budgets and burn rates.
 
 | Service | Operations |
 |---------|------------|
@@ -15,8 +15,8 @@ Each operation gets about 1 to 3 requests per second with a small error rate.
 Some errors are HTTP 5xx responses, some are spans with an `ERROR` status, the
 two ways real apps report them.
 
-Requests make calls, so the traces have several spans and the Topology page has
-edges: `storefront` and `checkout` call `accounts` (a `CLIENT` span whose
+Requests make calls, so the traces have several spans and the map under Services
+has edges: `storefront` and `checkout` call `accounts` (a `CLIENT` span whose
 `SERVER` child `accounts` exports, as a separate app would), and the services
 call PostgreSQL (`catalog`, `orders`, `users`), Redis and an external payment
 provider (`CLIENT` spans with `db.*` and `peer.service` attributes). A called
@@ -29,7 +29,7 @@ after that, `POST /payments` fails a quarter of its requests for 3 minutes.
 From the repository root:
 
 ```bash
-docker compose --profile demo up -d
+docker compose --profile demo up -d --build
 ```
 
 The backend writes an ingest key for the generator to the shared `agenttel-data`
@@ -44,10 +44,12 @@ docker compose --profile demo stop traffic-generator
 
 The demo services and any SLOs you approved for them stay in AgentTel. There is
 no way to delete a service yet, so to start clean, remove the volumes (this
-deletes all AgentTel data) and start again:
+deletes the data they hold, but not the database dumps in `./backups`, which you
+delete by hand; on Linux that may need `sudo`) and start again:
 
 ```bash
 docker compose --profile demo down -v
+rm backups/agenttel-*.sql.gz
 ```
 
 ## Run it against another AgentTel
@@ -56,7 +58,7 @@ docker compose --profile demo down -v
 pip install -r requirements.txt
 export OTEL_EXPORTER_OTLP_ENDPOINT=http://localhost:4318
 export OTEL_EXPORTER_OTLP_PROTOCOL=http/protobuf
-export AGENTTEL_INGEST_KEY=<an ingest key from Data Sources>
+export AGENTTEL_INGEST_KEY=<an ingest key from Settings → Connect your app>
 python app.py
 ```
 

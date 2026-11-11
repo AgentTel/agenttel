@@ -411,7 +411,7 @@ async def get_edge_detail(source: str, target: str) -> dict:
         # once at least half the hours have traffic.
         key = OperationKey(source, None)
         series = (await telemetry_store.sli_series(
-            get_tenant_id(), [key], since, now, timedelta(hours=1), all_spans=True,  # a service's traffic, not an SLI
+            get_tenant_id(), [key], since, now, timedelta(hours=1), all_spans=True, now=now,  # a service's traffic, not an SLI
         ))[key]
         hours = series.buckets[-24:]
         if sum(1 for b in hours if b.total > 0) >= 12:

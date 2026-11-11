@@ -155,12 +155,19 @@ def test_a_wide_slow_mode_isnt_said_to_go_unseen():
     assert strip_floor_note(kept["reasoning"]) == "Latency SLO based on normal p99 of 114 ms."
 
 
-def test_a_threshold_already_over_the_cap_stays_and_says_so():
+def test_a_threshold_already_over_the_cap_comes_down_to_it_and_says_so():
+    """Whoever wrote it: an outage or a slow tail past twice the normal p99 doesn't become the promise."""
     kept = with_threshold_floor(
         {"type": "latency", "target": 300.0, "baseline": 100.0, "reasoning": "r"}, _bimodal(0.008, 800.0), _hours(100.0), NOW,
     )
-    assert kept["target"] == 300.0 and "Raised from" not in kept["reasoning"]
-    assert "so 300 ms leaves 20% of the budget." in kept["reasoning"]
+    assert kept["target"] == 200.0 and "Raised from" not in kept["reasoning"]
+    assert "so 200 ms leaves 20% of the budget." in kept["reasoning"]
+
+    # With nothing over the floor to raise it to, or no histogram at all, it still comes down, and says so.
+    for window in (_bimodal(0.003, 150.0), None):
+        lowered = with_threshold_floor({"type": "latency", "target": 300.0, "baseline": 100.0, "reasoning": "r"}, window, _hours(100.0), NOW)
+        assert lowered["target"] == 200.0 and "at_cap" not in lowered
+        assert lowered["reasoning"] == "Latency SLO based on normal p99 of 100 ms. Lowered from 300 ms to 200 ms, twice the normal p99."
 
 
 def test_a_long_slowdown_doesnt_read_as_normal_with_a_baseline_known():
@@ -213,6 +220,31 @@ def test_the_normal_p99_is_the_median_of_the_hours_so_an_outage_doesnt_move_it()
     assert normal_p99(hours) == 100.0
     assert raise_cap(hours) == 200.0
     assert raise_cap([]) is None
+
+
+def test_fewer_than_5_hours_are_no_normal_without_a_baseline():
+    """A median of a few hours is a slow start's as easily as the normal: none, and no cap, until 5 hours
+    have a p99, or a baseline stands in (test_slo_latency_first_hours)."""
+    slow_start = _hours(602.0, hours=1)
+    assert normal_p99(slow_start) is None and raise_cap(slow_start) is None
+    assert normal_p99(slow_start + _hours(100.0, hours=3)) is None
+    assert normal_p99(slow_start + _hours(100.0, hours=4)) == 100.0
+    assert normal_p99(slow_start + [{"latency_p99_ms": 0.0}] * 4) is None  # hours without a p99 don't count
+    assert normal_p99(slow_start, 100.0) == 100.0 and raise_cap(slow_start, 100.0) == 200.0
+    assert normal_p99([], 100.0) == 100.0
+
+
+def test_every_hour_with_a_p99_counts():
+    """A slow first 60 minutes from :30 is 2 readings, all of one clock hour and half the next, so it can
+    be the median of 4 and can't be of 5. A first hour that's part of one counts, and so does an hour
+    days before, such as a smoke test's. With a baseline the median is of every hour, as before."""
+    straddle = _hours(602.0, hours=2) + _hours(100.0, hours=3)
+    assert normal_p99(straddle[:4]) is None
+    assert normal_p99(straddle) == 100.0 and raise_cap(straddle) == 200.0
+    smoke_test = _hours(100.0, hours=1)
+    assert normal_p99(smoke_test + straddle[:3]) is None
+    assert normal_p99(smoke_test + straddle[:4]) == 100.0
+    assert normal_p99(_hours(50.0, hours=1) + _hours(100.0, hours=1), 100.0) == 75.0
 
 
 def test_nothing_to_read_normal_from_means_no_raise():
@@ -688,14 +720,15 @@ async def test_a_p99_shift_doesnt_warn_while_the_budget_is_fine(heuristic_slo_ag
 
 async def test_a_warning_says_it_in_statements_when_the_budget_is_short(heuristic_slo_agent, memory_telemetry_store):
     [warning] = await _shift(heuristic_slo_agent, memory_telemetry_store, "loosen", 110.0, slow=0.009)
-    assert "Target 99% under 110 ms no longer fits; 99% under " in warning.description
+    assert warning.description.startswith("Suggested 99% under ")
+    assert warning.description.endswith(f" in place of 99% under 110 ms for {OPERATION} latency.")
     assert warning.params["suggested_target"] > 790  # at or above the floor, not p99 x 1.35
 
 
 async def test_a_tightening_never_goes_under_the_floor(heuristic_slo_agent, memory_telemetry_store):
     [advice] = await _shift(heuristic_slo_agent, memory_telemetry_store, "tighten", 2000.0, slow=0.008)
     assert advice.params["new_target"] > 790  # 135 ms would leave 20% on this traffic
-    assert "Old target 99% under 2000 ms" in advice.description
+    assert advice.description.endswith(f" in place of 99% under 2000 ms for {OPERATION} latency.")
 
 
 async def test_a_warning_past_the_cap_has_no_number(heuristic_slo_agent, memory_telemetry_store):
@@ -710,9 +743,10 @@ async def test_a_warning_past_the_cap_has_no_number(heuristic_slo_agent, memory_
         "previous_avg": 80.0, "current_avg": 100.0, "change_pct": 25.0, "reasoning": "r",
     }])
 
-    assert warning.description == (
-        f"WARNING: latency SLO for {OPERATION} on {SERVICE}: 0.9% of requests over the last 3 days take about 800 ms, "
-        "so 99% under 150 ms leaves 10% of the budget. Raising it far enough to leave half would mean the SLO no longer sees those requests."
+    assert warning.description == f"No new target suggested for {OPERATION} latency."
+    assert warning.params["past_cap"] == (
+        "0.9% of requests over the last 3 days take about 800 ms, so 99% under 150 ms leaves 10% of the budget. "
+        "Raising it far enough to leave half would mean the SLO no longer sees those requests."
     )
     assert warning.params["suggested_target"] is None and warning.params["suggested_target_statement"] is None
 

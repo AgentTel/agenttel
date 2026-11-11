@@ -1,9 +1,17 @@
 import { afterEach, describe, it, expect, vi, beforeEach } from 'vitest'
-import { render, screen, within } from '@testing-library/react'
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
-import type { ServiceDetail as ServiceDetailInfo, SloInfo, SpanInfo, TopologyData } from '@/api/client'
+import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query'
+import { MemoryRouter, Route, Routes, useLocation, useNavigate } from 'react-router-dom'
+import type {
+  AuditEntryInfo,
+  AuditListParams,
+  AuditPage,
+  ServiceDetail as ServiceDetailInfo,
+  SloInfo,
+  SpanInfo,
+  TopologyData,
+} from '@/api/client'
 
 // A service's page: status from its SLOs and since when, a verdict, the health
 // score as a neutral number with its breakdown, numbers over the range, then the tabs.
@@ -83,9 +91,7 @@ vi.mock('@/api/client', async importOriginal => {
     ...mod,
     api: {
       ...mod.api,
-      listAudit: vi.fn(async () => [
-        { id: 'a1', agent_id: 'slo-agent', actor_label: 'SLO agent', action_label: 'Raised a burn-rate alert', description: 'POST /payments at 6.2×', status: 'executed', timestamp: new Date(NOW - 47 * 60_000).toISOString() },
-      ]),
+      listAuditPage: vi.fn(),
       listErrorTraces: vi.fn(async () => errorSpans),
       listSlowTraces: vi.fn(async () => []),
     },
@@ -111,11 +117,58 @@ function Where() {
   return <span data-testid="where">{pathname + search}</span>
 }
 
+/** Goes somewhere else in the app, as the top bar's time control does. */
+let go: (to: string) => void = () => {}
+function Go() {
+  const navigate = useNavigate()
+  go = to => act(() => void navigate(to))
+  return null
+}
+
+/** A row of what the agents did, as GET /api/audit serves it. */
+function auditRow(over: Partial<AuditEntryInfo> & Pick<AuditEntryInfo, 'id'>): AuditEntryInfo {
+  return {
+    agent_id: 'slo-agent',
+    action_type: 'propose_slo',
+    description: '',
+    status: 'executed',
+    timestamp: new Date(NOW - 47 * 60_000).toISOString(),
+    actor_kind: 'agent',
+    actor_label: 'SLO agent',
+    action_label: 'Proposed an SLO',
+    service: 'checkout',
+    ...over,
+  }
+}
+
+/** One page of GET /api/audit: `next` is the cursor for the one after it, null on the last. */
+function auditPage(data: AuditEntryInfo[], next: string | null = null, total = data.length): AuditPage {
+  return { data, meta: { total, limit: 10, offset: 0, has_more: next != null, next_cursor: next } }
+}
+
+const BURN_ALERT = auditRow({ id: 'a1', action_type: 'burn_rate_alert', action_label: 'Raised a burn-rate alert', description: 'POST /payments at 6.2×' })
+
+/** The newest 10 of 12 rows, then the 2 before them: a cycle's proposals above the notices it wrote first. */
+const PROPOSALS = Array.from({ length: 10 }, (_, i) => auditRow({ id: `p${i}`, description: `GET /op${i}` }))
+const NOTICES = [
+  auditRow({ id: 'n0', action_type: 'recommend_target', action_label: 'Recommended a new SLO target', description: 'Suggested 99.7% in place of 99.5% for POST /payments availability.' }),
+  auditRow({ id: 'n1', action_type: 'recommend_target', action_label: 'Recommended a new SLO target', description: 'Suggested 99.9% in place of 99.5% for POST /cart availability.' }),
+]
+const pagedAudit = async (params?: AuditListParams) =>
+  params?.cursor === 'c1' ? auditPage(NOTICES, null, 12) : auditPage(PROPOSALS, 'c1', 12)
+
+const auditCalls = () => vi.mocked(api.listAuditPage).mock.calls.map(([params]) => params)
+const rowsOf = (list: HTMLElement) => within(list).getAllByRole('listitem').map(li => li.querySelector('span')!.textContent)
+/** "What the agents did here", and what it reads out (its role=status, which shows nothing). */
+const activity = () => screen.getByRole('heading', { name: 'What the agents did here' }).closest('.rounded-token') as HTMLElement
+const saidIn = () => within(activity()).getByRole('status')
+
 function renderAt(url = '/services/checkout') {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-  return render(
+  const view = render(
     <QueryClientProvider client={client}>
       <MemoryRouter initialEntries={[url]}>
+        <Go />
         <Routes>
           <Route path="/services/:serviceName" element={<><ServiceDetail /><Where /></>} />
           <Route path="*" element={<Where />} />
@@ -123,10 +176,12 @@ function renderAt(url = '/services/checkout') {
       </MemoryRouter>
     </QueryClientProvider>,
   )
+  return { ...view, client }
 }
 
 afterEach(() => {
   vi.useRealTimers()
+  focusManager.setFocused(undefined)
 })
 
 beforeEach(() => {
@@ -135,6 +190,7 @@ beforeEach(() => {
   slosResult = { data: SLOS, isLoading: false, isError: false, refetch: vi.fn() }
   proposalsResult = { data: [{ id: 'p', status: 'pending', service_name: 'checkout' }], isLoading: false, isError: false }
   topology = { nodes: [], edges: [], summary: {} as TopologyData['summary'] }
+  vi.mocked(api.listAuditPage).mockReset().mockResolvedValue(auditPage([BURN_ALERT]))
 })
 
 describe('Service page', () => {
@@ -180,7 +236,7 @@ describe('Service page', () => {
   })
 
   it("gives a person's decision by its label alone in what the agents did; other rows keep their description", async () => {
-    vi.mocked(api.listAudit).mockResolvedValueOnce([...ONE_ASK_THREE_WAYS, ...STORED_AS_THE_AGENTS])
+    vi.mocked(api.listAuditPage).mockResolvedValueOnce(auditPage([...ONE_ASK_THREE_WAYS, ...STORED_AS_THE_AGENTS]))
     renderAt()
     const list = (await screen.findByText(/Asked to lift a freeze/)).closest('ul')!
     expect(within(list).getAllByRole('listitem').map(li => li.querySelector('span')!.textContent)).toEqual([
@@ -191,6 +247,236 @@ describe('Service page', () => {
       'Error Budget agent · Rejected a request to lift a freeze',
       'priya · Approved a request to lift a freeze',
     ])
+  })
+
+  it('offers Show 10 more in what the agents did only while the server has a next page', async () => {
+    vi.mocked(api.listAuditPage).mockResolvedValue(auditPage(PROPOSALS, 'c1', 12))
+    const { unmount } = renderAt()
+    expect(await screen.findByRole('button', { name: 'Show 10 more' })).toBeInTheDocument()
+    unmount()
+    vi.mocked(api.listAuditPage).mockResolvedValue(auditPage(PROPOSALS, null))
+    renderAt()
+    await screen.findByText(/GET \/op9/)
+    expect(screen.queryByRole('button', { name: /more/ })).not.toBeInTheDocument()
+  })
+
+  it('reads the next 10 rows with the cursor, the same service and range, below the first, and focuses the first new row', async () => {
+    vi.mocked(api.listAuditPage).mockImplementation(pagedAudit)
+    renderAt('/services/checkout?from=now-6h&to=now')
+    await userEvent.click(await screen.findByRole('button', { name: 'Show 10 more' }))
+    await screen.findByText(/POST \/cart availability/)
+
+    const first = { service: 'checkout', from: 'now-6h', to: 'now', limit: 10 }
+    expect(auditCalls()).toEqual([first, { ...first, cursor: 'c1' }])
+    const list = screen.getByText(/GET \/op0/).closest('ul')!
+    expect(rowsOf(list)).toEqual([
+      ...PROPOSALS.map(p => `SLO agent · Proposed an SLO: ${p.description}`),
+      'SLO agent · Recommended a new SLO target: Suggested 99.7% in place of 99.5% for POST /payments availability.',
+      'SLO agent · Recommended a new SLO target: Suggested 99.9% in place of 99.5% for POST /cart availability.',
+    ])
+    // Focus isn't left on a button that's gone: it's on the first row added, and then the count is read out
+    await waitFor(() => expect(within(list).getAllByRole('listitem')[10]).toHaveFocus())
+    expect(screen.queryByRole('button', { name: /more/ })).not.toBeInTheDocument()
+    await waitFor(() => expect(saidIn()).toHaveTextContent(/^Showing 12 of 12$/))
+  })
+
+  it('says Loading… while the next page loads, and keeps focus on the button until it is in', async () => {
+    let release: (page: AuditPage) => void = () => {}
+    vi.mocked(api.listAuditPage).mockImplementation(params =>
+      params?.cursor ? new Promise<AuditPage>(resolve => (release = resolve)) : pagedAudit(params),
+    )
+    renderAt()
+    const button = await screen.findByRole('button', { name: 'Show 10 more' })
+    button.focus()
+    await userEvent.keyboard('{Enter}')
+
+    expect(await screen.findByRole('button', { name: 'Loading…' })).toBe(button)
+    expect(button).toHaveAttribute('aria-disabled', 'true')
+    expect(button).toHaveFocus()
+    expect(saidIn()).toHaveTextContent(/^$/) // nothing read out until the rows are in
+    await userEvent.click(button) // a second press while it loads asks for nothing more
+    expect(auditCalls()).toHaveLength(2)
+
+    release(auditPage(NOTICES, 'c2', 12))
+    const list = (await screen.findByText(/POST \/cart availability/)).closest('ul')!
+    await waitFor(() => expect(within(list).getAllByRole('listitem')[10]).toHaveFocus())
+    expect(screen.getByRole('button', { name: 'Show 10 more' })).toHaveAttribute('aria-disabled', 'false')
+    await waitFor(() => expect(saidIn()).toHaveTextContent(/^Showing 12 of 12$/))
+  })
+
+  it('moves focus to the last row when the next page comes back empty and the button goes', async () => {
+    // Rows aged out of a range like "the last hour" between the two reads
+    vi.mocked(api.listAuditPage).mockImplementation(async params =>
+      params?.cursor ? auditPage([], null, 12) : auditPage(PROPOSALS, 'c1', 12),
+    )
+    renderAt()
+    await userEvent.click(await screen.findByRole('button', { name: 'Show 10 more' }))
+    await waitFor(() => expect(screen.queryByRole('button', { name: /more/ })).not.toBeInTheDocument())
+    const list = screen.getByText(/GET \/op0/).closest('ul')!
+    await waitFor(() => expect(within(list).getAllByRole('listitem')[9]).toHaveFocus())
+    expect(saidIn()).toHaveTextContent(/^Showing 10 of 12$/)
+  })
+
+  it('reads out what a press brought, not a refresh that changes the total', async () => {
+    vi.mocked(api.listAuditPage).mockImplementation(async params =>
+      params?.cursor ? auditPage(NOTICES, 'c2', 12) : auditPage(PROPOSALS, 'c1', 12),
+    )
+    const { client } = renderAt()
+    await userEvent.click(await screen.findByRole('button', { name: 'Show 10 more' }))
+    await waitFor(() => expect(saidIn()).toHaveTextContent(/^Showing 12 of 12$/))
+
+    // A person's decision elsewhere on the page reads every loaded page again: a new row, and the server now has 38
+    const fresh = [auditRow({ id: 'new', description: 'GET /new' }), ...PROPOSALS.slice(0, 9)]
+    vi.mocked(api.listAuditPage).mockImplementation(async params =>
+      params?.cursor ? auditPage(NOTICES, 'c2', 38) : auditPage(fresh, 'c1', 38),
+    )
+    const calls = auditCalls().length
+    await act(() => client.invalidateQueries({ queryKey: ['audit'] }))
+    await screen.findByText(/GET \/new/)
+    expect(auditCalls()).toHaveLength(calls + 2)
+    expect(saidIn()).toHaveTextContent(/^Showing 12 of 12$/)
+  })
+
+  it('keeps the rows when the next page fails, says so under them and out loud, and offers it again', async () => {
+    let fail: (error: Error) => void = () => {}
+    vi.mocked(api.listAuditPage).mockImplementation(params =>
+      params?.cursor ? new Promise<AuditPage>((_, reject) => (fail = reject)) : pagedAudit(params),
+    )
+    renderAt()
+    const button = await screen.findByRole('button', { name: 'Show 10 more' })
+    await userEvent.click(button)
+    await waitFor(() => expect(auditCalls()).toHaveLength(2))
+    fail(new Error('API error: 500'))
+
+    const line = await screen.findByText("Couldn't load the audit log.", { selector: 'p' })
+    expect(saidIn()).toHaveTextContent(/^Couldn't load the audit log\.$/)
+    expect(screen.getByText(/GET \/op9/)).toBeInTheDocument()
+    expect(button).toHaveFocus()
+
+    // Pressed again: the line goes while it tries, and a second failure is read out again
+    await userEvent.click(button)
+    await waitFor(() => expect(line).not.toBeInTheDocument())
+    expect(saidIn()).toHaveTextContent(/^$/)
+    await waitFor(() => expect(auditCalls()).toHaveLength(3))
+    fail(new Error('API error: 500'))
+    await waitFor(() => expect(saidIn()).toHaveTextContent(/^Couldn't load the audit log\.$/))
+    expect(screen.getByText("Couldn't load the audit log.", { selector: 'p' })).toBeInTheDocument()
+
+    vi.mocked(api.listAuditPage).mockImplementation(pagedAudit)
+    await userEvent.click(button)
+    expect(await screen.findByText(/POST \/cart availability/)).toBeInTheDocument()
+    expect(screen.queryByText("Couldn't load the audit log.")).not.toBeInTheDocument()
+    await waitFor(() => expect(saidIn()).toHaveTextContent(/^Showing 12 of 12$/))
+  })
+
+  it('keeps the rows and the focused button through the refresh after a next page failed', async () => {
+    vi.mocked(api.listAuditPage).mockImplementation(async params => {
+      if (params?.cursor) throw new Error('API error: 500')
+      return pagedAudit(params)
+    })
+    const { client } = renderAt()
+    const button = await screen.findByRole('button', { name: 'Show 10 more' })
+    await userEvent.click(button)
+    await screen.findByText("Couldn't load the audit log.", { selector: 'p' })
+    expect(button).toHaveFocus()
+
+    // The minute's refresh, an agent's new row or the window's focus: with one page loaded, it reads page 1 again
+    let release: (page: AuditPage) => void = () => {}
+    vi.mocked(api.listAuditPage).mockImplementation(() => new Promise<AuditPage>(resolve => (release = resolve)))
+    act(() => void client.invalidateQueries({ queryKey: ['audit'] }))
+    await waitFor(() => expect(auditCalls()).toHaveLength(3))
+    expect(auditCalls()[2]?.cursor).toBeUndefined()
+
+    // While it reads: the rows, the same button and focus stay, and the line waits for the answer
+    await waitFor(() => expect(screen.queryByText("Couldn't load the audit log.")).not.toBeInTheDocument())
+    expect(screen.getByText(/GET \/op9/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Show 10 more' })).toBe(button)
+    expect(button).toHaveFocus()
+
+    await act(async () => release(auditPage(PROPOSALS, 'c1', 12)))
+    await waitFor(() => expect(client.isFetching()).toBe(0))
+    expect(screen.getByText(/GET \/op9/)).toBeInTheDocument()
+    expect(button).toHaveFocus()
+    expect(screen.queryByText("Couldn't load the audit log.")).not.toBeInTheDocument()
+  })
+
+  it('refreshes what the agents did every minute while 10 rows are loaded, and stops once you read further back', async () => {
+    // Every timer this time, not the Date alone: an install already in place is kept, so drop it first
+    vi.useRealTimers()
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW })
+    vi.mocked(api.listAuditPage).mockImplementation(async params =>
+      params?.cursor ? auditPage(NOTICES, null, 12) : auditPage(PROPOSALS, 'c1', 12),
+    )
+    renderAt()
+    await screen.findByRole('button', { name: 'Show 10 more' })
+    await vi.advanceTimersByTimeAsync(30_000)
+    expect(auditCalls()).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(30_000)
+    await vi.waitFor(() => expect(auditCalls()).toHaveLength(2))
+
+    fireEvent.click(screen.getByRole('button', { name: 'Show 10 more' }))
+    await screen.findByText(/POST \/cart availability/)
+    const paged = auditCalls().length
+    await vi.advanceTimersByTimeAsync(180_000)
+    expect(auditCalls()).toHaveLength(paged)
+    // Nor when the window comes back into focus
+    act(() => {
+      focusManager.setFocused(false)
+      focusManager.setFocused(true)
+    })
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(auditCalls()).toHaveLength(paged)
+  })
+
+  it('comes back from another tab at its first 10 rows, read again, and refreshing every minute again', async () => {
+    vi.useRealTimers()
+    vi.useFakeTimers({ shouldAdvanceTime: true, now: NOW })
+    vi.mocked(api.listAuditPage).mockImplementation(async params =>
+      params?.cursor ? auditPage(NOTICES, null, 12) : auditPage(PROPOSALS, 'c1', 12),
+    )
+    renderAt()
+    fireEvent.click(await screen.findByRole('button', { name: 'Show 10 more' }))
+    await screen.findByText(/POST \/cart availability/)
+
+    fireEvent.click(screen.getByRole('tab', { name: /Operations/ }))
+    fireEvent.click(screen.getByRole('tab', { name: /Overview/ }))
+    const list = (await screen.findByText(/GET \/op0/)).closest('ul')!
+    expect(rowsOf(list)).toHaveLength(10)
+    expect(screen.queryByText(/POST \/cart availability/)).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Show 10 more' })).toBeInTheDocument()
+    // Page 1 alone, with no cursor: not every page it had
+    await vi.waitFor(() => expect(auditCalls()).toHaveLength(3))
+    expect(auditCalls()[2]?.cursor).toBeUndefined()
+
+    await vi.advanceTimersByTimeAsync(60_000)
+    await vi.waitFor(() => expect(auditCalls()).toHaveLength(4))
+    expect(auditCalls()[3]?.cursor).toBeUndefined()
+  })
+
+  it('starts a new range at its first 10 rows with nothing read out, and an earlier one again too', async () => {
+    vi.mocked(api.listAuditPage).mockImplementation(pagedAudit)
+    renderAt()
+    await userEvent.click(await screen.findByRole('button', { name: 'Show 10 more' }))
+    await waitFor(() => expect(saidIn()).toHaveTextContent(/^Showing 12 of 12$/))
+    const paged = auditCalls().length
+
+    go('/services/checkout?from=now-24h&to=now')
+    await waitFor(() => expect(auditCalls()).toHaveLength(paged + 1))
+    expect(auditCalls()[paged]).toEqual({ service: 'checkout', from: 'now-24h', to: 'now', limit: 10 })
+    expect(auditCalls()[paged]?.cursor).toBeUndefined()
+    let list = (await screen.findByText(/GET \/op0/)).closest('ul')!
+    expect(rowsOf(list)).toHaveLength(10)
+    expect(screen.getByRole('button', { name: 'Show 10 more' })).toBeInTheDocument()
+    expect(saidIn()).toHaveTextContent(/^$/)
+
+    // Back to the hour it read 2 pages of: its first page, read again
+    go('/services/checkout')
+    await waitFor(() => expect(auditCalls()).toHaveLength(paged + 2))
+    expect(auditCalls()[paged + 1]).toEqual(auditCalls()[0])
+    expect(auditCalls()[paged + 1]?.cursor).toBeUndefined()
+    list = (await screen.findByText(/GET \/op0/)).closest('ul')!
+    expect(rowsOf(list)).toHaveLength(10)
+    expect(saidIn()).toHaveTextContent(/^$/)
   })
 
   it('keeps the tab in the URL, and the Operations tab joins each operation to its SLO', async () => {
@@ -308,6 +594,23 @@ describe('Service page', () => {
     expect(within(row).queryByText('0 ms')).not.toBeInTheDocument()
     expect(within(row).getAllByText('—').length).toBeGreaterThanOrEqual(3)
     expect(within(row).getByText(/2 h ago/)).toBeInTheDocument()
+  })
+
+  it('shows a busy operation the server has no p99 for as —, not 0 ms', async () => {
+    // A plain OpenTelemetry app whose requests the live p99 hasn't measured: the API sends 0
+    serviceResult = {
+      data: { ...checkout, operations: [{ ...checkout.operations[0]!, latency_p50_ms: 0, latency_p99_ms: 0 }] },
+      isLoading: false, isError: false, refetch: vi.fn(),
+    }
+    renderAt('/services/checkout?tab=operations')
+    const table = screen.getByRole('table', { name: 'checkout operations' })
+    const headers = within(table).getAllByRole('columnheader').map(h => h.textContent ?? '')
+    const row = within(table).getByText('POST /payments').closest('tr')!
+    const cell = (name: string) => within(row).getAllByRole('cell')[headers.findIndex(h => h.startsWith(name))]!
+    expect(cell('Requests')).not.toHaveTextContent('—') // it's serving: the dash is the p50 and p99 alone
+    expect(cell('P50')).toHaveTextContent(/^—$/)
+    expect(cell('P99')).toHaveTextContent(/^—$/)
+    expect(within(row).queryByText('0 ms')).not.toBeInTheDocument()
   })
 
   it('keeps the range on See on the map', () => {

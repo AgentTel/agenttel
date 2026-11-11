@@ -91,9 +91,14 @@ export function formatTimestamp(iso: string): string {
   return dayjs(iso).format('MMM D, h:mm A')
 }
 
-/** Full timestamp with seconds: "Mar 24, 2:15:30 PM" */
-export function formatTimestampFull(iso: string): string {
-  return dayjs(iso).format('MMM D, h:mm:ss A')
+/**
+ * Full timestamp with seconds: "Mar 24, 2:15:30 PM"; a dash when there's no valid time,
+ * never the current one (dayjs(undefined) is now).
+ */
+export function formatTimestampFull(iso: string | null | undefined): string {
+  if (!iso) return '—'
+  const at = dayjs(iso)
+  return at.isValid() ? at.format('MMM D, h:mm:ss A') : '—'
 }
 
 /** Short time only: "2:15 PM" */
@@ -331,9 +336,9 @@ export interface CoverageLine {
 }
 
 /**
- * The coverage line (Q-COV) for a budget measured over less than its window,
- * because the telemetry store's history starts inside it (`covered_from`).
- * Null when the history covers the whole window.
+ * The coverage line for a budget measured over less than its window, because
+ * the telemetry store's history starts inside it (`covered_from`). Null when
+ * the history covers the whole window.
  */
 export function formatCoverage(
   coveredFromIso: string | null | undefined,

@@ -102,11 +102,13 @@ class MetricsAggregator:
         tenant_id = get_tenant_id()
         operation = operation_name if operation_name and operation_name != "all" else None
         step = _step(start, end, resolution)
+        now = datetime.now(timezone.utc)  # both reads below plan against one clock
 
         if metric_name in SLI_METRICS:
             key = OperationKey(service_name, operation)
             series = (await telemetry_store.sli_series(
                 tenant_id, [key], start, end, step, with_p50=metric_name == "latency_p50_ms", all_spans=True,  # not an SLI
+                now=now,
             ))[key]
             if any(b.total > 0 for b in series.buckets):
                 points = []
@@ -117,7 +119,7 @@ class MetricsAggregator:
                 return points
 
         buckets = await telemetry_store.metric_series(
-            tenant_id, service_name, operation, metric_name, start, end, step,
+            tenant_id, service_name, operation, metric_name, start, end, step, now=now,
         )
         return [
             {
@@ -147,7 +149,7 @@ class MetricsAggregator:
         for i in range(0, len(names), MAX_KEYS_PER_CALL):
             keys = [OperationKey(service_name, name) for name in names[i:i + MAX_KEYS_PER_CALL]]
             series = await telemetry_store.sli_series(
-                tenant_id, keys, start, end, _SUMMARY_STEP, with_p50=True, all_spans=True,  # not an SLI
+                tenant_id, keys, start, end, _SUMMARY_STEP, with_p50=True, all_spans=True, now=end,  # not an SLI
             )
             for key, result in series.items():
                 stats: dict[str, dict] = {}

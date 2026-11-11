@@ -1,12 +1,12 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../api/client'
 
-export function useAgentInsights(agentId: string) {
+export function useAgentInsights(agentId: string, options?: { refetchInterval?: number }) {
   return useQuery({
     queryKey: ['agent-insights', 'slo', agentId],
     queryFn: () => api.getAgentInsights(agentId),
     enabled: !!agentId,
-    refetchInterval: 15_000,
+    refetchInterval: options?.refetchInterval ?? 15_000,
   })
 }
 

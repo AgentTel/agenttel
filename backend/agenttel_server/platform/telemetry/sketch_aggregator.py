@@ -330,14 +330,17 @@ class SketchAggregator:
         by_tenant: dict[str, list[OperationKey]] = {}
         for tenant_id, svc, op in tuples:
             by_tenant.setdefault(tenant_id, []).append(OperationKey(svc, op))
-        start, end = baseline_window(datetime.now(timezone.utc))
+        now = datetime.now(timezone.utc)
+        start, end = baseline_window(now)
         for tenant_id, keys in by_tenant.items():
             try:
                 for i in range(0, len(keys), MAX_KEYS_PER_CALL):
                     chunk = sorted(keys)[i:i + MAX_KEYS_PER_CALL]
                     # All spans, as the current values these baselines are compared with are. A
                     # proposal's normal is the SLI's, over the same hours (reads.baseline_normals).
-                    series = await telemetry_store.sli_series(tenant_id, chunk, start, end, timedelta(hours=1), all_spans=True)
+                    series = await telemetry_store.sli_series(
+                        tenant_id, chunk, start, end, timedelta(hours=1), all_spans=True, now=now,
+                    )
                     for key, result in series.items():
                         await self._write_baselines(tenant_id, key, result.buckets, end)
             except Exception:

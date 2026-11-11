@@ -8,6 +8,9 @@ from datetime import datetime, timedelta, timezone
 
 from agenttel_server.agents.slo.formatting import format_ms, format_pct
 
+# A baseline shift compares the last this many days of hourly readings with as many days before them.
+SHIFT_DAYS = 7
+
 
 def compute_percentile_baselines(history: list[dict]) -> dict:
     """Compute P50/P90/P95/P99 baselines from metric history.
@@ -327,13 +330,13 @@ def analyze_baseline_shifts(
 
     ``histories`` are hourly readings from the SLI series
     (``sli_reads.baseline_histories``). Compares the most recent 7 days
-    against the previous 7 days to detect improvements (tighten) or
-    degradations (loosen).
+    (``SHIFT_DAYS``) against the previous 7 days to detect improvements
+    (tighten) or degradations (loosen).
     """
     shifts: list[dict] = []
     now = now or datetime.now(timezone.utc)
-    current_start = now - timedelta(days=7)
-    previous_start = now - timedelta(days=14)
+    current_start = now - timedelta(days=SHIFT_DAYS)
+    previous_start = now - timedelta(days=2 * SHIFT_DAYS)
 
     for (service, op), history in histories.items():
         operation = op or ""
@@ -381,6 +384,9 @@ def analyze_baseline_shifts(
                     "direction": "tighten",
                     "previous_avg": round(previous_avg, 6),
                     "current_avg": round(current_avg, 6),
+                    # As measured, for a notice's words: to 6 places an error rate under 0.00005% is none.
+                    "previous_mean": previous_avg,
+                    "current_mean": current_avg,
                     "change_pct": change_pct,
                     "reasoning": (
                         f"{metric} improved {abs(change_pct)}% "
@@ -398,6 +404,9 @@ def analyze_baseline_shifts(
                     "direction": "loosen",
                     "previous_avg": round(previous_avg, 6),
                     "current_avg": round(current_avg, 6),
+                    # As measured, for a notice's words: to 6 places an error rate under 0.00005% is none.
+                    "previous_mean": previous_avg,
+                    "current_mean": current_avg,
                     "change_pct": change_pct,
                     "reasoning": (
                         f"{metric} degraded {change_pct}% "

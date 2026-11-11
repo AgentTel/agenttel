@@ -32,7 +32,7 @@ function ratio(a: string, b: string): number {
 const WHITE = '#ffffff'
 const PAIRS: [fg: string, bg: string, min: number][] = [
   ...['text', 'text-2', 'text-3'].flatMap(t => ['bg', 'surface', 'surface-2'].map(s => [t, s, 4.5] as [string, string, number])),
-  ...['ok', 'warn', 'bad', 'wu'].flatMap(k => [[`${k}-text`, `${k}-soft`, 4.5], [`${k}-text`, 'surface', 4.5], [k, 'surface', 3]] as [string, string, number][]),
+  ...['ok', 'warn', 'bad', 'wu', 'fe'].flatMap(k => [[`${k}-text`, `${k}-soft`, 4.5], [`${k}-text`, 'surface', 4.5], [k, 'surface', 3]] as [string, string, number][]),
   ['accent-text', 'surface', 4.5],
   ['accent-text', 'bg', 4.5],
   ['accent-text', 'accent-soft', 4.5],

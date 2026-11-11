@@ -3,27 +3,78 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Collection
+import math
+from collections.abc import Collection, Mapping
 from datetime import datetime, timezone
 
 from ulid import ULID
 
 from agenttel_server.agents.memory import AgentMemory
-from agenttel_server.agents.slo.formatting import format_slo_target
+from agenttel_server.agents.slo.baselines import SHIFT_DAYS
+from agenttel_server.agents.slo.formatting import format_error_rate, format_p99, format_slo_target
 from agenttel_server.agents.slo.recheck import apply_update, still_waiting
 from agenttel_server.core.audit import audit_logger
 from agenttel_server.core.notifications import notification_service
 from agenttel_server.data.storage import storage
 from agenttel_server.models.agent import AgentAction
-from agenttel_server.models.slo import ProposalRisk, SloProposal, SloType, slo_subject
+from agenttel_server.models.slo import (
+    ProposalRisk,
+    SloProposal,
+    SloType,
+    format_objective,
+    slo_subject,
+)
 from agenttel_server.platform.notifications import inbox_severity
-from agenttel_server.platform.slo.windows import burn_or_none, burn_words
+from agenttel_server.platform.slo.windows import (
+    burn_or_none,
+    burn_words,
+    format_budget_left,
+    format_burn,
+    format_window,
+)
 from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
 
 # How many of the SLOs in one alert its notification names.
 ALERT_NAMES_LISTED = 10
+# From this many SLOs burning on a service, the alert's title counts them rather than naming the worst.
+ALERT_COUNTED_FROM = 3
+
+# The burn-rate alert, in the bell and on Slack: the title says what's burning, the line under it how
+# fast, what's left and how bad. An SLO is named as the screens name it, by its operation on its service
+# and its type, never by its stored name. {burn} is the burn over the long window of the alert that fired,
+# the window the SLO page names its row by ("72 h / 6 h alert"), and {window} that window ("hour", "72
+# hours"): a window that fires always has requests.
+ALERT_TITLE = "{operation} on {service} is burning its {kind} budget"
+ALERT_TITLE_SERVICE = "{service} is burning its {kind} budget"
+ALERT_TITLE_COUNTED = "{count} SLOs on {service} are burning their budgets"
+ALERT_BODY = "Burning at {burn} over the last {window}, with {left} of its budget left. Severity: {severity}."
+# The body naming the SLO its figures are for, as "Also burning" names the others: under a title that counts
+# them, and as every alert's line in the activity on Home and on the service page, which has no title.
+ALERT_NAMED = "{name} is burning at {burn} over the last {window}, with {left} of its budget left. Severity: {severity}."
+ALERT_ALSO = " Also burning: {names}"
+
+# The target recommendation (a tighter target would fit) and the risk warning (the target may not hold), in the
+# bell: the title names the SLO as the burn-rate alert's does, and the body opens with the suggested target, the
+# promise as the SLO page shows it ("99.7%", "99% under 250 ms"), then the figures behind it over the two weeks the
+# agent compares, as the services page shows them. Each is the average of a week's hourly readings (an hour's
+# error rate, or its p99), not a figure over the week's requests, and the words say so. An availability warning
+# says what its target allows, so one that's still met reads as met. A latency warning past the cap suggests no
+# target: its body is the agent's words for that (``past_cap``).
+TIGHTER_TITLE = "{operation} on {service} could hold a tighter {kind} target"
+TIGHTER_TITLE_SERVICE = "{service} could hold a tighter {kind} target"
+AT_RISK_TITLE = "{operation} on {service} may not hold its {kind} target"
+AT_RISK_TITLE_SERVICE = "{service} may not hold its {kind} target"
+SUGGESTED_BODY = "Suggested target: {new} in place of {old}."
+ERRORS_MOVED = (
+    "Its hourly error rate {moved} to an average of {current} over the last {days} days, from {previous} the {days} days before."
+)
+P99_MOVED = "Its hourly p99 {moved} to an average of {current} over the last {days} days, from {previous} the {days} days before."
+TARGET_ALLOWS = "Its target allows {allowed}."
+# Its line in the activity on Home and on the service page, which has no title: the suggestion and the SLO by name.
+SUGGESTED_LINE = "Suggested {new} in place of {old} for {name}."
+NONE_SUGGESTED_LINE = "No new target suggested for {name}."
 
 
 def _format_target(action: AgentAction, key: str) -> str:
@@ -245,6 +296,181 @@ def _burn_clause(burn_rate: float | None) -> str:
     return burn_words(None) if burn_rate is None else f"{burn_rate:.1f}x burn rate"
 
 
+def _on(entry: Mapping[str, object]) -> tuple[str, str | None]:
+    """What an alert's SLO is on, as the screens take it: its service, and its operation unless it has none
+    or it's named as its service, which is the whole service."""
+    service = str(entry.get("service") or "")
+    operation = str(entry.get("operation") or "")
+    return service, operation if operation and operation != service else None
+
+
+async def _stored_kinds(entries: list[dict[str, object]]) -> dict[str, str]:
+    """The type of each SLO whose entry doesn't carry one, as an alert decided before it did, from the SLO."""
+    kinds: dict[str, str] = {}
+    for slo_id in {str(e["slo_id"]) for e in entries if not e.get("slo_type") and e.get("slo_id")}:
+        slo = await storage.get_slo(slo_id)
+        if slo is not None:
+            kinds[slo_id] = slo.slo_type.value
+    return kinds
+
+
+def _kind(entry: Mapping[str, object], stored_kinds: Mapping[str, str] | None) -> str:
+    """An alert's SLO's type, from its entry, else from the SLO (``stored_kinds``)."""
+    slo_type = entry.get("slo_type") or (stored_kinds or {}).get(str(entry.get("slo_id", "")))
+    return SloType.LATENCY.value if slo_type == SloType.LATENCY.value else SloType.AVAILABILITY.value
+
+
+def _named(entry: Mapping[str, object], stored_kinds: Mapping[str, str] | None) -> str:
+    """An alert's SLO as the screens name it: "GET /cart latency", or "checkout latency" for the whole service."""
+    service, operation = _on(entry)
+    return f"{operation or service} {_kind(entry, stored_kinds)}"
+
+
+def _figures(entry: Mapping[str, object], severity: str) -> dict[str, str]:
+    """The figures an alert's line gives for its worst SLO: the burn over the long window of the alert that
+    fired, that window, the budget left and the severity. An entry decided before it carried its window has
+    the last hour's burn."""
+    fired = entry.get("alert_window")
+    fired = fired if isinstance(fired, Mapping) else {}
+    hours, rate = fired.get("long_window_hours"), fired.get("long_avg_burn_rate")
+    if hours is None or rate is None:
+        hours, rate = 1, entry.get("burn_rate")
+    return {
+        "burn": format_burn(float(rate) if rate is not None else math.nan),  # type: ignore[arg-type]
+        "window": format_window(float(hours)),  # type: ignore[arg-type]
+        "left": format_budget_left(float(entry.get("budget_remaining", 0))),  # type: ignore[arg-type]
+        "severity": severity,
+    }
+
+
+def _also_burning(entries: list[dict[str, object]], stored_kinds: Mapping[str, str] | None) -> str:
+    """The SLOs after the worst, up to the cap of names: " Also burning: GET /cart latency, checkout
+    availability.", or "… and 2 more." past it; "" for one SLO."""
+    if len(entries) < 2:
+        return ""
+    names = [_named(entry, stored_kinds) for entry in entries[1:ALERT_NAMES_LISTED]]
+    rest = len(entries) - ALERT_NAMES_LISTED
+    return ALERT_ALSO.format(names=", ".join(names)) + (f" and {rest} more." if rest > 0 else ".")
+
+
+def burn_alert_notice(
+    entries: list[dict[str, object]], severity: str, stored_kinds: Mapping[str, str] | None = None,
+) -> tuple[str, str]:
+    """A burn-rate alert's title and body, from the SLOs that fired on one service, the worst first: its
+    figures, then the others by name. Under a title that counts them, the body names the worst.
+    ``stored_kinds``: the type of an SLO whose entry has none."""
+    worst = entries[0]
+    service, operation = _on(worst)
+    figures = _figures(worst, severity)
+    if len(entries) >= ALERT_COUNTED_FROM:
+        title = ALERT_TITLE_COUNTED.format(count=len(entries), service=service)
+        body = ALERT_NAMED.format(name=_named(worst, stored_kinds), **figures)
+    else:
+        kind = _kind(worst, stored_kinds)
+        title = (
+            ALERT_TITLE.format(operation=operation, service=service, kind=kind) if operation
+            else ALERT_TITLE_SERVICE.format(service=service, kind=kind)
+        )
+        body = ALERT_BODY.format(**figures)
+    return title, body + _also_burning(entries, stored_kinds)
+
+
+def burn_alert_line(
+    entries: list[dict[str, object]], severity: str, stored_kinds: Mapping[str, str] | None = None,
+) -> str:
+    """A burn-rate alert's description, its line in the activity on Home and on the service page: the body
+    naming its worst SLO, however many fired, since the line has no title. "POST /pay availability is
+    burning at 15× over the last hour, with 62.0% of its budget left. Severity: critical." """
+    worst = entries[0]
+    line = ALERT_NAMED.format(name=_named(worst, stored_kinds), **_figures(worst, severity))
+    return line + _also_burning(entries, stored_kinds)
+
+
+def _target_words(params: Mapping[str, object], key: str) -> str | None:
+    """A target from a recommendation's params as the SLO page states it ("99.7%", "99% under 250 ms"), else in
+    its unit; None for no target (a warning past the cap)."""
+    statement = params.get(f"{key}_statement")
+    if statement:
+        return str(statement)
+    value = params.get(key)
+    if value is None:
+        return None
+    try:
+        return format_slo_target(str(params.get("slo_type", "")), float(value))  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return str(value)
+
+
+def _suggested(params: Mapping[str, object], tighter: bool) -> tuple[str | None, str]:
+    """The target a recommendation or warning suggests (None for none) and the one it would replace ("—" if
+    the params have none)."""
+    new_key, old_key = ("new_target", "old_target") if tighter else ("suggested_target", "current_target")
+    return _target_words(params, new_key), _target_words(params, old_key) or "—"
+
+
+def _mean(params: Mapping[str, object], week: str) -> float:
+    """A week's mean of its hourly readings behind a suggestion, as measured; to 6 places (``{week}_avg``) in
+    params without it."""
+    value = params.get(f"{week}_mean")
+    return float(params[f"{week}_avg"] if value is None else value)  # type: ignore[arg-type]
+
+
+def _moved(params: Mapping[str, object], tighter: bool) -> str:
+    """The figures behind a suggestion: the average hourly error rate or p99 over the last days the agent compares,
+    from the days before, as the services page shows them. "" without them."""
+    try:
+        current, previous = _mean(params, "current"), _mean(params, "previous")
+    except (KeyError, TypeError, ValueError):
+        return ""
+    latency = _kind(params, None) == SloType.LATENCY.value
+    shown = format_p99 if latency else format_error_rate
+    return (P99_MOVED if latency else ERRORS_MOVED).format(
+        moved="fell" if tighter else "rose", current=shown(current), previous=shown(previous), days=SHIFT_DAYS,
+    )
+
+
+def _allows(params: Mapping[str, object]) -> str:
+    """What an availability SLO's current target lets fail: "Its target allows 1%." at 99%. "" for latency."""
+    if _kind(params, None) != SloType.AVAILABILITY.value:
+        return ""
+    try:
+        target = float(params["current_target"])  # type: ignore[arg-type]
+    except (KeyError, TypeError, ValueError):
+        return ""
+    return TARGET_ALLOWS.format(allowed=format_objective(round(1.0 - target, 10)))
+
+
+def suggestion_notice(params: Mapping[str, object], *, tighter: bool) -> tuple[str, str]:
+    """A target recommendation's (``tighter``) or risk warning's title and body, from its action's params.
+    "POST /pay on checkout could hold a tighter availability target" over "Suggested target: 99.7% in place of
+    99.5%. Its hourly error rate fell to an average of 0.10% over the last 7 days, from 0.50% the 7 days before."
+    A warning past the cap has the agent's words for that (``past_cap``) for its body."""
+    service, operation = _on(params)
+    kind = _kind(params, None)
+    if operation:
+        title = (TIGHTER_TITLE if tighter else AT_RISK_TITLE).format(operation=operation, service=service, kind=kind)
+    else:
+        title = (TIGHTER_TITLE_SERVICE if tighter else AT_RISK_TITLE_SERVICE).format(service=service, kind=kind)
+    new, old = _suggested(params, tighter)
+    if new is None and params.get("past_cap"):
+        return title, str(params["past_cap"])
+    sentences = (
+        SUGGESTED_BODY.format(new=new, old=old) if new is not None else "",
+        _moved(params, tighter),
+        "" if tighter else _allows(params),
+    )
+    return title, " ".join(sentence for sentence in sentences if sentence)
+
+
+def suggestion_line(params: Mapping[str, object], *, tighter: bool) -> str:
+    """A target recommendation's (``tighter``) or risk warning's description, its line in the activity on Home
+    and on the service page, which has no title: "Suggested 99.7% in place of 99.5% for POST /pay
+    availability.", or "No new target suggested for POST /pay latency." past the cap."""
+    new, old = _suggested(params, tighter)
+    name = _named(params, None)
+    return NONE_SUGGESTED_LINE.format(name=name) if new is None else SUGGESTED_LINE.format(new=new, old=old, name=name)
+
+
 async def execute_burn_rate_alert(
     agent_id: str,
     memory: AgentMemory,
@@ -266,6 +492,13 @@ async def execute_burn_rate_alert(
         f"{float(action.params.get('budget_remaining', 0)) * 100:.1f}% "
         f"budget remaining"
     )
+    try:
+        kinds = await _stored_kinds(entries)
+    except Exception:
+        logger.warning("Failed to read the SLO types for the burn rate alert on %s", action.params.get("service", ""))
+        kinds = {}
+    # Its row says what its notice says, of the SLOs it alerts on now: one removed meanwhile is gone from both.
+    action.description = burn_alert_line(entries, severity, kinds)
     await audit_logger.log_action(
         agent_id=agent_id,
         action_type=action.action_type,
@@ -292,13 +525,6 @@ async def execute_burn_rate_alert(
     # Severity-based notification channel
     channel = "slack" if severity in ("critical", "high") else "in_app"
     slo_name = action.params.get("slo_name", "unknown")
-    budget_remaining = float(action.params.get("budget_remaining", 0)) * 100
-    subject_name = f"{len(entries)} SLOs on {action.params.get('service', '')}" if len(entries) > 1 else slo_name
-    also = ""
-    if len(entries) > 1:
-        names = [str(entry.get("slo_name", "unknown")) for entry in entries[1:ALERT_NAMES_LISTED]]
-        rest = len(entries) - ALERT_NAMES_LISTED
-        also = f" Also burning: {', '.join(names)}" + (f" and {rest} more." if rest > 0 else ".")
 
     async def try_again() -> None:
         """A page that didn't get out holds nothing back: its stamps also stop the rows below it (see
@@ -307,16 +533,12 @@ async def execute_burn_rate_alert(
             await memory.set(key, None)
 
     try:
+        title, body = burn_alert_notice(entries, severity, kinds)
         await notification_service.send_later(
             channel_type=channel,
             recipient="ops-team",
-            subject=f"SLO Budget Alert [{severity.upper()}]: {subject_name}",
-            body=(
-                f"SLO '{slo_name}': {_burn_clause(burn_rate)}. "
-                f"Budget remaining: {budget_remaining:.1f}%. "
-                f"Service: {action.params.get('service', '')}, "
-                f"operation: {action.params.get('operation', '')}.{also}"
-            ),
+            subject=title,
+            body=body,
             event_type="slo_alert",
             severity=inbox_severity(severity),
             link=_slo_link(action),
@@ -383,15 +605,16 @@ async def execute_target_recommendation(
             "change_pct": action.params.get("change_pct", 0),
         },
     )
+    # The notice's words, kept with the recommendation for the SLO page's note: None if they couldn't be made.
+    title: str | None = None
+    body: str | None = None
     try:
+        title, body = suggestion_notice(action.params, tighter=True)
         await notification_service.send(
             channel_type="in_app",
             recipient="ops-team",
-            subject=(
-                f"SLO Target Recommendation: {action.params.get('operation', '')} "
-                f"on {action.params.get('service', '')}"
-            ),
-            body=str(action.params.get("reasoning", action.description)),
+            subject=title,
+            body=body,
             event_type="agent_action",
             severity="info",
             link=_slo_link(action),
@@ -411,10 +634,13 @@ async def execute_target_recommendation(
             "operation": action.params.get("operation", ""),
             "slo_type": action.params.get("slo_type", ""),
             "old_target": action.params.get("old_target"),
+            "old_objective": action.params.get("old_objective"),
             "new_target": action.params.get("new_target"),
             "direction": action.params.get("direction", ""),
             "change_pct": action.params.get("change_pct", 0),
             "reasoning": action.params.get("reasoning", ""),
+            "title": title,
+            "body": body,
             "created_at": datetime.now(timezone.utc).isoformat(),
         },
         max_items=50,
@@ -455,15 +681,16 @@ async def execute_risk_warning(
             "change_pct": action.params.get("change_pct", 0),
         },
     )
+    # The notice's words, kept with the warning for the SLO page's note: None if they couldn't be made.
+    title: str | None = None
+    body: str | None = None
     try:
+        title, body = suggestion_notice(action.params, tighter=False)
         await notification_service.send(
             channel_type="in_app",
             recipient="ops-team",
-            subject=(
-                f"SLO Risk Warning: {action.params.get('operation', '')} "
-                f"on {action.params.get('service', '')}"
-            ),
-            body=str(action.params.get("reasoning", action.description)),
+            subject=title,
+            body=body,
             event_type="slo_alert",
             severity="medium",
             link=_slo_link(action),
@@ -484,10 +711,13 @@ async def execute_risk_warning(
             "slo_type": action.params.get("slo_type", ""),
             "current_target": action.params.get("current_target"),
             "old_target": action.params.get("current_target"),
+            "old_objective": action.params.get("current_objective"),
             "new_target": action.params.get("suggested_target"),
             "direction": "loosen",
             "change_pct": action.params.get("change_pct", 0),
             "reasoning": action.params.get("reasoning", ""),
+            "title": title,
+            "body": body,
             "created_at": datetime.now(timezone.utc).isoformat(),
         },
         max_items=50,

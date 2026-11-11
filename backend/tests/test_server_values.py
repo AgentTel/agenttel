@@ -10,7 +10,12 @@ from agenttel_server.agents.slo.agent import SloAgent
 from agenttel_server.data.storage import storage
 from agenttel_server.models.service import Operation
 from agenttel_server.platform.telemetry.query import query_engine
-from agenttel_server.platform.telemetry.server_values import prefer_server, with_server_values
+from agenttel_server.platform.telemetry.server_values import (
+    operation_figure,
+    prefer_server,
+    server_first,
+    with_server_values,
+)
 
 SDK_METRICS = {  # what an AgentTel-SDK span writes (baseline attributes)
     "error_rate": 0.002,
@@ -46,6 +51,30 @@ SERVER_METRICS = {  # what the streaming pipeline writes for a plain OTel app
 ])
 def test_prefer_server(metrics, name, expected):
     assert prefer_server(metrics, name) == pytest.approx(expected)
+
+
+@pytest.mark.parametrize(("metrics", "name", "expected"), [
+    ({"computed_latency_p99_ms": 420.0, "latency_p99_ms": 90.0}, "latency_p99_ms", 420.0),
+    ({"computed_latency_p99_ms": 0.0, "latency_p99_ms": 90.0}, "latency_p99_ms", 90.0),
+    ({"computed_latency_p99_ms": 0.0}, "latency_p99_ms", None),  # an empty window: no figure, not 0 ms
+    ({"latency_p99_ms": 0.0}, "latency_p99_ms", None),  # nor a 0 from the SDK
+    ({"computed_latency_p95_ms": 300.0, "latency_p95_ms": 80.0}, "latency_p95_ms", 300.0),
+    ({"computed_error_rate": 0.0}, "error_rate", 0.0),  # zero errors is a figure
+    ({"computed_throughput_rpm": 12.0, "throughput_rpm": 600.0}, "throughput_rpm", 12.0),
+    ({"computed_error_rate": 0.02}, "latency_p99_ms", None),
+    ({}, "latency_p99_ms", None),
+    (None, "latency_p99_ms", None),
+])
+def test_server_first_says_when_there_is_no_figure(metrics, name, expected):
+    assert server_first(metrics, name) == (pytest.approx(expected) if expected is not None else None)
+
+
+def test_operation_figure_reads_a_stored_0_as_none():
+    now = datetime.now(timezone.utc)
+    assert operation_figure(Operation(name="op", service_name="svc", last_seen=now), "latency_p99_ms") is None
+    measured = Operation(name="op", service_name="svc", latency_p99_ms=180.0, error_rate=0.0, last_seen=now)
+    assert operation_figure(measured, "latency_p99_ms") == pytest.approx(180.0)
+    assert operation_figure(measured, "error_rate") == 0.0
 
 
 def test_with_server_values_overlays_plain_names_only():

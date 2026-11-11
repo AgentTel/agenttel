@@ -8,7 +8,8 @@
         ▼
     one flush + aggregate pass → computed_error_rate, computed_latency_p99_ms
         ▼
-    SLO agent, heuristic path (LLM unavailable) → availability + latency proposals
+    SLO agent, heuristic path (LLM unavailable) → availability proposals; latency waits for 5 hours
+                                                   with requests, and says why
 
 uvicorn shares the test's event loop (lifespan off), so it uses the storage the
 test fixtures already set up; the SDK exports from a worker thread meanwhile.
@@ -128,6 +129,10 @@ async def test_plain_otel_app_gets_real_error_rates_and_sane_slos(client: AsyncC
     agent = SloAgent()
     reasoned = await agent.reason(await agent.observe())
     proposals = {(p["service"], p["operation"], p["type"]): p for p in reasoned["proposals"]}
+    waiting = {
+        (s["service"], s["operation"]): (s["target"], s["hourly_readings"] <= 1)
+        for s in reasoned["skipped_proposals"] if s["slo_type"] == "latency"
+    }
 
     for svc, op, _, every in OPERATIONS:
         availability = proposals.get((svc, op, "availability"))
@@ -136,7 +141,10 @@ async def test_plain_otel_app_gets_real_error_rates_and_sane_slos(client: AsyncC
         assert availability["target"] <= 0.999  # the standard tier ceiling
         if every:
             assert availability["baseline"] == pytest.approx(1 - 1 / every, abs=0.005)
-        assert (svc, op, "latency") in proposals
+        # Half a second of requests (in this hour, or across its top) and no baseline: no normal p99 to
+        # cap a latency target at yet.
+        assert (svc, op, "latency") not in proposals
+        assert waiting[(svc, op)] == (None, True)
         # Minutes of data, no baseline yet: provisional (a flag, not a note in the reasoning).
         assert availability["confidence"] <= 0.6
         assert availability["provisional"] is True

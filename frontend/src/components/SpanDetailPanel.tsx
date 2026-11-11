@@ -1,14 +1,15 @@
 import { useState } from 'react'
 import { X, Copy, ChevronDown, ChevronRight } from 'lucide-react'
 import { StatusBadge } from './StatusBadge'
-import { formatTimestampFull } from '../lib/format'
+import { formatMs, formatTimestampFull } from '../lib/format'
 import { spanIsError } from '../lib/spans'
 import { copyWithToast } from '../lib/clipboard'
 
 // --- Types ---
 
 export interface SpanEvent {
-  timestamp: string
+  /** ISO 8601 in UTC, as ingest stores it; '' when the event had no time. */
+  time: string
   name: string
   attributes: Record<string, string>
 }
@@ -29,6 +30,9 @@ export interface SpanDetail {
   start_time: string
   end_time: string
   duration_ms: number
+  /** The server's split of duration_ms (GET /api/traces/{id}): the two add up to it. */
+  self_time_ms: number
+  child_time_ms: number
   status_code: number
   /** Server-side error flag; see spanIsError. */
   is_error?: boolean
@@ -43,7 +47,6 @@ export interface SpanDetailPanelProps {
   span: SpanDetail | null
   onClose: () => void
   traceStartTime?: string
-  childDurationMs?: number
   className?: string
 }
 
@@ -53,7 +56,6 @@ export function SpanDetailPanel({
   span,
   onClose,
   traceStartTime: _traceStartTime,
-  childDurationMs = 0,
   className = '',
 }: SpanDetailPanelProps) {
   const [showJson, setShowJson] = useState(false)
@@ -61,13 +63,18 @@ export function SpanDetailPanel({
   if (!span) return null
 
   const isError = spanIsError(span)
-  const selfTime = Math.max(0, span.duration_ms - childDurationMs)
-  const selfPct = span.duration_ms > 0 ? (selfTime / span.duration_ms) * 100 : 100
+  const selfTime = span.self_time_ms
+  const childTime = span.child_time_ms
+  const selfPct = span.duration_ms > 0 && Number.isFinite(selfTime)
+    ? Math.min(100, Math.max(0, (selfTime / span.duration_ms) * 100))
+    : 100
+  // Rounded once, so the two shares add up to 100: 99.5% would read 100% and 1% rounded apart
+  const selfShare = Math.round(selfPct)
 
   return (
     <div
       className={`fixed top-12 right-0 bottom-0 w-[420px] z-30 flex flex-col
-        bg-[var(--color-card-bg,#ffffff)] border-l border-[var(--color-border-primary,#e5e7eb)]
+        bg-surface border-l border-line
         shadow-xl overflow-hidden ${className}
       `}
     >
@@ -88,8 +95,8 @@ export function SpanDetailPanel({
         <div className="flex items-center gap-2">
           <span className="text-sm text-surface-600">{span.service_name}</span>
           <span className="text-surface-300">|</span>
-          <span className={`text-sm font-mono tabular-nums font-semibold ${isError ? 'text-red-600 dark:text-red-400' : 'text-surface-800'}`}>
-            {span.duration_ms.toFixed(0)}ms
+          <span className={`text-sm font-mono tabular-nums font-semibold ${isError ? 'text-bad-text' : 'text-surface-800'}`}>
+            {formatMs(span.duration_ms)}
           </span>
           <StatusBadge
             variant={isError ? 'error' : 'success'}
@@ -105,18 +112,18 @@ export function SpanDetailPanel({
         <SpanSection title="Timing">
           <KVRow label="Start" value={formatTimestampFull(span.start_time)} mono />
           <KVRow label="End" value={formatTimestampFull(span.end_time)} mono />
-          <KVRow label="Self time" value={`${selfTime.toFixed(0)}ms`} mono />
-          <KVRow label="Child time" value={`${childDurationMs.toFixed(0)}ms`} mono />
+          <KVRow label="Self time" value={formatMs(selfTime)} mono />
+          <KVRow label="Child time" value={formatMs(childTime)} mono />
           <div className="mt-2 h-2 rounded-full bg-surface-100 overflow-hidden">
             <div
               className="h-full bg-primary-500 rounded-full"
               style={{ width: `${selfPct}%` }}
-              title={`Self: ${selfPct.toFixed(0)}%`}
+              title={`Self: ${selfShare}%`}
             />
           </div>
-          <div className="flex justify-between text-[10px] text-surface-400 mt-0.5">
-            <span>Self ({selfPct.toFixed(0)}%)</span>
-            <span>Children ({(100 - selfPct).toFixed(0)}%)</span>
+          <div className="flex justify-between text-[10px] text-text-3 mt-0.5">
+            <span>Self ({selfShare}%)</span>
+            <span>Children ({100 - selfShare}%)</span>
           </div>
         </SpanSection>
 
@@ -214,11 +221,11 @@ function AttributeTable({ attributes }: { attributes: Record<string, string | nu
         const isError = key.startsWith('error')
         return (
           <div key={key} className="flex items-start gap-2 py-0.5 text-xs">
-            <span className={`text-surface-500 shrink-0 ${isError ? 'text-red-600 dark:text-red-400' : ''}`}>
+            <span className="text-surface-500 shrink-0">
               {key}:
             </span>
             <span
-              className={`font-mono break-all ${isError ? 'text-red-700 dark:text-red-400' : 'text-surface-700'}`}
+              className={`font-mono break-all ${isError ? 'text-bad-text' : 'text-surface-700'}`}
               title={String(value)}
             >
               {String(value).length > 100 ? `${String(value).substring(0, 100)}...` : String(value)}
@@ -236,22 +243,25 @@ function EventItem({ event }: { event: SpanEvent }) {
   const stacktrace = event.attributes?.['exception.stacktrace']
 
   return (
-    <div className={`py-1.5 ${isException ? 'bg-red-50/50 dark:bg-red-900/20 -mx-4 px-4 rounded' : ''}`}>
-      <div className="flex items-center gap-2">
-        <span className="text-[10px] text-surface-400 font-mono tabular-nums shrink-0">
-          {formatTimestampFull(event.timestamp)}
+    <div className={`py-1.5 ${isException ? 'bg-[color-mix(in_srgb,var(--bad-soft)_50%,transparent)] -mx-4 px-4 rounded' : ''}`}>
+      {/* Baseline, as log lists align: a name that wraps keeps its time on its first line */}
+      <div className="flex items-baseline gap-2">
+        {/* As wide as the longest time, "Nov 10, 12:00:01 PM" (19 characters), so a "—" keeps the slot and every name lines up */}
+        <span className="w-[19ch] whitespace-nowrap text-[10px] text-text-3 font-mono tabular-nums shrink-0">
+          {formatTimestampFull(event.time)}
         </span>
-        <span className={`text-xs font-medium ${isException ? 'text-red-700 dark:text-red-400' : 'text-surface-700'}`}>
+        {/* min-w-0 lets a long name wrap inside its column, even one with no spaces, so it never runs past the row */}
+        <span className={`min-w-0 break-words text-xs font-medium ${isException ? 'text-bad-text' : 'text-surface-700'}`}>
           {event.name}
         </span>
       </div>
       {isException && (
         <div className="mt-1 space-y-0.5 text-xs">
           {event.attributes?.['exception.type'] && (
-            <p className="text-red-700 dark:text-red-400 font-medium">{event.attributes['exception.type']}</p>
+            <p className="text-bad-text font-medium">{event.attributes['exception.type']}</p>
           )}
           {event.attributes?.['exception.message'] && (
-            <p className="text-red-600 dark:text-red-400">{event.attributes['exception.message']}</p>
+            <p className="text-bad-text">{event.attributes['exception.message']}</p>
           )}
           {stacktrace && (
             <button

@@ -15,6 +15,7 @@ import gc
 import tracemalloc
 import uuid
 import weakref
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 
 import pytest
@@ -113,7 +114,7 @@ async def test_measure_slos(traffic):
 async def test_burn_series(traffic):
     slo = await _slo()
     now = _now()
-    points = (await burn_series(get_tenant_id(), [slo], now - timedelta(hours=2), now, HOUR))[slo.id]
+    points = (await burn_series(get_tenant_id(), [slo], now - timedelta(hours=2), now, HOUR, now=now))[slo.id]
     assert points and all(point["burn_rate"] == pytest.approx(0.5) for point in points if point["burn_rate"])
 
 
@@ -284,7 +285,7 @@ class _HeavyStore:
     def __getattr__(self, name: str):
         return getattr(self.inner, name)
 
-    async def sli_series(self, tenant_id, keys, start, end, step, *, with_p50=False, with_latency=False, with_p99=True):
+    async def sli_series(self, tenant_id, keys, start, end, step, *, with_p50=False, with_latency=False, with_p99=True, now=None):
         wants_histograms = with_p50 or with_latency or with_p99
         if wants_histograms:
             gc.collect()
@@ -307,6 +308,22 @@ class _HeavyStore:
         return found
 
 
+@contextmanager
+def _heavy_store(inner, buckets_per_histogram: int = 40):
+    """A _HeavyStore as the backend for the block. What's alive before it is frozen out of the
+    collector, so each read's collection walks only what the block makes: late in a full run, 31
+    collections over the whole suite's heap took a read past CI's 30 s."""
+    heavy = _HeavyStore(inner, buckets_per_histogram)
+    gc.collect()
+    gc.freeze()
+    telemetry_store.set_backend(heavy)
+    try:
+        yield heavy
+    finally:
+        telemetry_store.set_backend(inner)
+        gc.unfreeze()
+
+
 @pytest.mark.timeout(180)  # millions of objects under tracemalloc: 4 s on a laptop, over 30 s on CI
 async def test_a_long_read_holds_one_keys_histograms_at_a_time(memory_telemetry_store):
     """31 latency SLOs on 90-day windows ran a 1 GiB backend out of memory on every Error Budget
@@ -319,17 +336,13 @@ async def test_a_long_read_holds_one_keys_histograms_at_a_time(memory_telemetry_
         )
         for i in range(31)
     ]
-    heavy = _HeavyStore(memory_telemetry_store)
-    telemetry_store.set_backend(heavy)
-    try:
+    with _heavy_store(memory_telemetry_store) as heavy:
         now = _now()
         tracemalloc.start()
         points = await budget_series(get_tenant_id(), slos, now)
-        burns = await burn_series(get_tenant_id(), slos, now - timedelta(hours=24), now, HOUR)
+        burns = await burn_series(get_tenant_id(), slos, now - timedelta(hours=24), now, HOUR, now=now)
         _, peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
-    finally:
-        telemetry_store.set_backend(memory_telemetry_store)
 
     assert heavy.most_held == 1
     assert all(points[slo.id] and burns[slo.id] for slo in slos)
@@ -347,14 +360,10 @@ async def test_availability_slos_read_no_histograms_at_all_over_a_long_range(mem
         )
         for i in range(31)
     ]
-    heavy = _HeavyStore(memory_telemetry_store)
-    telemetry_store.set_backend(heavy)
-    try:
+    with _heavy_store(memory_telemetry_store) as heavy:
         now = _now()
         await budget_series(get_tenant_id(), slos, now)
-        await burn_series(get_tenant_id(), slos, now - timedelta(hours=24), now, HOUR)
-    finally:
-        telemetry_store.set_backend(memory_telemetry_store)
+        await burn_series(get_tenant_id(), slos, now - timedelta(hours=24), now, HOUR, now=now)
     assert heavy.most_held == 0
 
 
@@ -369,16 +378,12 @@ async def test_a_90_day_report_on_31_slos_stays_small(memory_telemetry_store, sl
             target=0.999 if slo_type == SloType.AVAILABILITY else 300.0, window_days=90,
             created_at=_now() - timedelta(days=100),
         ))
-    heavy = _HeavyStore(memory_telemetry_store, buckets_per_histogram=60)
-    telemetry_store.set_backend(heavy)
-    try:
+    with _heavy_store(memory_telemetry_store, buckets_per_histogram=60):
         now = floor_to(_now(), HOUR)
         tracemalloc.start()
         report = await build_report(parse_time_range((now - timedelta(days=90)).isoformat(), now.isoformat(), None, now=now))
         _, peak = tracemalloc.get_traced_memory()
         tracemalloc.stop()
-    finally:
-        telemetry_store.set_backend(memory_telemetry_store)
 
     assert len(report.slos) == 31
     # With R2 holding its histograms this is over 400 MB: 31 x 2,160 x 60 buckets.
@@ -388,11 +393,7 @@ async def test_a_90_day_report_on_31_slos_stays_small(memory_telemetry_store, sl
 async def test_baselines_read_a_key_at_a_time(memory_telemetry_store, monkeypatch):
     monkeypatch.setattr(reads, "_baseline_cache", {})
     keys = [OperationKey(SERVICE, f"GET /{i}") for i in range(31)]
-    heavy = _HeavyStore(memory_telemetry_store)
-    telemetry_store.set_backend(heavy)
-    try:
+    with _heavy_store(memory_telemetry_store) as heavy:
         histories = await baseline_histories(get_tenant_id(), keys, _now())
-    finally:
-        telemetry_store.set_backend(memory_telemetry_store)
     assert heavy.most_held == 1
     assert all(histories[key] for key in keys)

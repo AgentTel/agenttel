@@ -34,9 +34,11 @@ row has one exception, for a real outage in a window that's only partly held (``
 
 from __future__ import annotations
 
+import math
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
+from decimal import ROUND_HALF_UP, Decimal
 from typing import Protocol
 
 
@@ -105,10 +107,32 @@ def burn_or_none(value: object) -> float | None:
 
 
 def format_burn(rate: float) -> str:
-    """A burn rate for a sentence, close to the screens' figure, with the digits that matter near 1:
-    1.03×, 8.3×, 14×."""
+    """A burn rate for a sentence, as the screens show it (formatBurn): fewer decimals as it grows, with
+    the digits that matter near 1, and no trailing zeros: "0.17×", "1.03×", "1.5×", "6.2×", "5×", "14×".
+    "0×" for none, "<0.01×" under 0.005, and a half rounds up, as there; a dash for no figure."""
+    if not math.isfinite(rate) or rate < 0:
+        return "—"
+    if rate == 0:
+        return "0×"
+    if rate < 0.005:
+        return "<0.01×"
     digits = 2 if rate < 2 else 1 if rate < 9.95 else 0
-    return f"{rate:.{digits}f}×"
+    shown = str(Decimal(rate).quantize(Decimal(1).scaleb(-digits), rounding=ROUND_HALF_UP))
+    return f"{shown.rstrip('0').rstrip('.') if '.' in shown else shown}×"
+
+
+def format_budget_left(fraction: float) -> str:
+    """The budget left, from a 0 to 1 fraction, as the screens show it (formatBudgetLeft): "74.9%",
+    and "0%" once it's spent, as an overspent budget is still 0% left. A half rounds up, as there."""
+    if fraction <= 0:
+        return "0%"
+    return f"{Decimal(min(fraction, 1.0) * 100).quantize(Decimal('0.1'), rounding=ROUND_HALF_UP)}%"
+
+
+def format_window(hours: float) -> str:
+    """A burn window's length for "over the last …": "hour" for one hour, else "6 hours", "72 hours", as the
+    SLO page's burn rows name them by their long window ("72 h / 6 h alert")."""
+    return "hour" if hours == 1 else f"{hours:g} hours"
 
 
 def burn_words(rate: float | None, digits: int | None = None, *, served_none: bool = False) -> str:

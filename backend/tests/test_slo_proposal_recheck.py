@@ -145,7 +145,9 @@ async def test_a_target_a_person_set_is_kept(client, heuristic_slo_agent, memory
 async def test_a_new_proposal_carries_its_evidence(heuristic_slo_agent, memory_telemetry_store):
     await seed_operation(history=False)
     await storage.record_metrics(SERVICE, OPERATION, {"computed_span_count": 600.0})  # enough to propose
-    await _hourly_traffic(memory_telemetry_store, hours=3)
+    # 5 hours and the one going on: with no baseline, latency waits for 5 hourly readings
+    # (test_slo_latency_first_hours).
+    await _hourly_traffic(memory_telemetry_store, hours=6)
 
     await heuristic_slo_agent.run_cycle()
 
@@ -153,7 +155,7 @@ async def test_a_new_proposal_carries_its_evidence(heuristic_slo_agent, memory_t
     assert {p.slo_type for p in proposals} == {SloType.AVAILABILITY, SloType.LATENCY}
     for p in proposals:
         assert p.provisional is True
-        assert 1 < p.data_hours < 4
+        assert 4 < p.data_hours < 7
         assert p.met_pct == 100.0
         assert p.risk == ProposalRisk.RISKY  # under a day of data
         assert "provisional" not in p.reasoning.lower()

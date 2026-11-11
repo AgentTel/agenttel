@@ -3,6 +3,8 @@ evaluates exception requests, and computes downstream freeze impact."""
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+
 # ---------------------------------------------------------------------------
 # Policy definitions per budget zone (Google SRE-inspired)
 # ---------------------------------------------------------------------------
@@ -46,6 +48,13 @@ def get_deployment_policy(zone: str) -> dict[str, object]:
         ``fixes_only``, and ``description`` keys.
     """
     return dict(DEPLOYMENT_POLICIES.get(zone, DEPLOYMENT_POLICIES["red"]))
+
+
+def zone_recommendation(zone: str, forecast: Mapping[str, object]) -> str:
+    """The deployment recommendation the agent's heuristics give a service in ``zone``: its policy, with
+    its forecast when that's critical (``forecasting.service_forecast``)."""
+    policy = str(get_deployment_policy(zone)["description"])
+    return f"{policy}. CRITICAL: {forecast.get('summary', '')}" if forecast.get("is_critical") else policy
 
 
 def evaluate_exception_request(
