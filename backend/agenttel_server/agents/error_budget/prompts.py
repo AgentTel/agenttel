@@ -160,11 +160,11 @@ Expected assessment:
   "needs_freeze": false,
   "can_lift_freeze": false,
   "deployment_recommendation": "Investigate the POST /api/charge errors \
-first: the budget runs out in 3.6 days at the current burn.",
+first: the budget runs out in about 3.6 days at this burn.",
   "reasoning": "payment-service's budget is down to 15.0% left: deploy fixes \
 only. It is burning at 2.5× over the last hour, faster than an hour ago, and \
-POST /api/charge spent 78% of the budget used over the last hour. At the \
-current burn the budget runs out in 3.6 days. Recommend immediate \
+POST /api/charge spent 78% of the budget used over the last hour. It runs out \
+in about 3.6 days at this burn. Recommend immediate \
 investigation of the charge endpoint, with only reliability fixes deployed \
 meanwhile.",
   "forecast_summary": "Runs out in 3.6 days at the current burn",
