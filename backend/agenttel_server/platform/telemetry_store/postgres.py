@@ -634,6 +634,7 @@ class PostgresTelemetryStore(TelemetryStore):
         with_p99: bool = True,
         all_spans: bool = False,
         resolution: timedelta | None = None,
+        lookup: bool = False,
         now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
         check_keys(keys)
@@ -643,7 +644,7 @@ class PostgresTelemetryStore(TelemetryStore):
             return {}
         return await self._series(
             tenant_id, keys, plan, now, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
-            all_spans=all_spans,
+            all_spans=all_spans, lookup=lookup,
         )
 
     async def _entry_rule(self, conn: Any, tenant_id: str, keys: Sequence[OperationKey], now: datetime) -> EntryRule:
@@ -713,8 +714,11 @@ class PostgresTelemetryStore(TelemetryStore):
     async def _series(
         self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, now: datetime, *,
         with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
+        lookup: bool = False,
     ) -> dict[OperationKey, SliSeries]:
-        async with self._conn() as conn:
+        # A drill-down's read under the lookup limit, as sli_breakdown's: someone waiting on a panel can give
+        # up, and a read they moved past would otherwise run on, holding a connection every route shares.
+        async with self._lookup_conn() if lookup else self._conn() as conn:
             cells = await self._cells(
                 conn, tenant_id, keys, plan, now, with_histograms=with_p50 or with_latency or with_p99,
             )

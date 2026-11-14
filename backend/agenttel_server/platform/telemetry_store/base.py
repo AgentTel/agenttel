@@ -14,7 +14,8 @@ Rules every implementation keeps:
                       store's own clock, read once for the call
     sli_series ─────▶ dense buckets, epoch-aligned, [start, end), resolution
                       by age (minutes within 7 days, hours beyond), or the caller's pin:
-                      one of a chart's buckets reads as the chart read it
+                      one of a chart's buckets reads as the chart read it; a drill-down's
+                      (lookup=True) under the store's lookup limit, as sli_breakdown
     held ───────────▶ sli_held_from: the first whole bucket a series at a resolution counts;
                       span_retention_horizon: the oldest raw span kept; both as of the caller's now
     sli_breakdown ──▶ one key's sli_series, planned and held as it is, split by operation: each
@@ -201,6 +202,7 @@ class TelemetryStore(ABC):
         with_p99: bool = True,
         all_spans: bool = False,
         resolution: timedelta | None = None,
+        lookup: bool = False,
         now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
         """Total, errors and latency per bucket for every key, in one call. ``with_p99`` False is for
@@ -208,7 +210,10 @@ class TelemetryStore(ABC):
         which on a long range over many keys is most of the read's memory. ``now``: the caller's,
         which the resolution and retention are measured back from (see the rules above).
         ``resolution``: MINUTE or HOUR, read at instead of what the range's age says
-        (``series.plan_series``); retention still cuts where ``sli_held_from`` says for it."""
+        (``series.plan_series``); retention still cuts where ``sli_held_from`` says for it.
+        ``lookup``: a read someone waiting on a panel may give up on (a drill-down's), which runs under
+        the store's lookup limit, as ``sli_breakdown`` always does, and past it raises
+        TelemetryQueryLimitError; what it counts is the same."""
 
     @abstractmethod
     async def sli_breakdown(

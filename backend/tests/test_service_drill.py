@@ -444,6 +444,27 @@ async def test_nothing_to_list_reads_no_stored_spans(client, memory_telemetry_st
     assert (empty["matched"], empty["traces_link"]["min_duration"]) == (0.0, None)
 
 
+async def test_every_series_read_of_a_drill_down_is_a_lookup(client, memory_telemetry_store, clock, monkeypatch):
+    """By time's minutes inside the 30-day chart's hours, and each list's cells, are read as lookups: under
+    the store's lookup limit, as the breakdown's own read is."""
+    await _service()
+    await _traffic(memory_telemetry_store, clock.at)
+    chart = await _chart(client, "error_rate", clock.at - 30 * DAY, clock.at, "6h")
+    pin = _pin(chart["meta"], floor_to(clock.at - 15 * DAY, 6 * HOUR))
+    real, lookups = memory_telemetry_store.sli_series, []
+
+    async def recorded(*args, **kwargs):
+        lookups.append(kwargs.get("lookup", False))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(memory_telemetry_store, "sli_series", recorded)
+    assert (await _drill(client, pin, rank="errors"))["by_time"]["bar_seconds"] == 900
+    for match in ("errors", "slow", "all"):
+        await _requests(client, pin, match)
+
+    assert len(lookups) >= 4 and all(lookups)
+
+
 @pytest.fixture
 def gate(monkeypatch):
     """A gate of its own, waiting 50 ms rather than 2 s."""

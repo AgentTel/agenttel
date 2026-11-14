@@ -13,7 +13,8 @@ requests behind them (GET /api/slos/{id}/bad-requests).
       └─▶ traces, activity_from: what the request list and the audit log still hold, on the request's clock
 
 Every section comes from read 1's cells, so each adds up to ``figures.bad`` by construction, within
-float order (``drill.same_count``). What's bad, how operations rank and what the bad requests are
+float order (``drill.same_count``). Every rollup read here is a lookup (sli_breakdown, and sli_series with
+``lookup=True``): whoever waits on the panel can move on, and the store stops it at its lookup limit. What's bad, how operations rank and what the bad requests are
 grouped by come from ``definition``: nothing here asks what kind of SLO it has. By status isn't here:
 status codes are only on stored spans, so it comes with the request list.
 
@@ -192,7 +193,7 @@ async def by_time_cells(
         return cells, bars
     found = (await telemetry_store.sli_series(
         tenant_id, [key], pin.start, pin.end, finer.cell, with_latency=True, all_spans=all_spans, resolution=MINUTE,
-        now=pin.as_of,
+        lookup=True, now=pin.as_of,
     )).get(key)
     minutes = found.buckets if found is not None else []
     in_minutes = merge_buckets(minutes, pin.start)
@@ -314,7 +315,7 @@ async def _list_cells(
     if operation is None:
         found = (await telemetry_store.sli_series(
             tenant_id, [key], pin.start, pin.end, bars.cell, with_latency=histograms, with_p99=False,
-            resolution=pin.resolution, now=pin.as_of,
+            resolution=pin.resolution, lookup=True, now=pin.as_of,
         )).get(key)
         return key, found.buckets if found is not None else []
     if key.operation_name is not None:

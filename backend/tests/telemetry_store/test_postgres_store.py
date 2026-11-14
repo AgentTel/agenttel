@@ -76,6 +76,30 @@ async def test_trace_and_span_lookups_run_under_the_time_limit(_pg_storage, find
     assert seen == [(find, timeout_ms)]
 
 
+@pytest.mark.parametrize("lookup", [True, False], ids=["a drill-down's", "a chart's or an agent's"])
+async def test_a_drill_downs_series_read_runs_under_the_lookup_limit(_pg_storage, monkeypatch, lookup):
+    """A drill-down's sli_series (lookup=True) reads its cells under the lookup limit, as sli_breakdown
+    does; the charts' and the agents' reads keep the pool's own."""
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    limits: list[str] = []
+    original = store._cells
+
+    async def cells(conn, *args, **kwargs):
+        limits.append(await conn.fetchval("SHOW statement_timeout"))
+        return await original(conn, *args, **kwargs)
+
+    monkeypatch.setattr(store, "_cells", cells)
+    now = datetime.now(timezone.utc)
+
+    await store.sli_series(
+        "no-such-tenant", [OperationKey("svc", None)], now - HOUR, now, MINUTE, lookup=lookup, now=now,
+    )
+
+    assert limits == [f"{LOOKUP_TIMEOUT_MS // 1000}s" if lookup else "0"]
+    async with _pg_storage.pool.acquire() as conn:
+        assert await conn.fetchval("SHOW statement_timeout") == "0"
+
+
 async def test_the_sli_index_is_built_once_and_rebuilt_when_invalid(_pg_storage):
     store = PostgresTelemetryStore(_pg_storage, build_index=False)
     await store.ensure_sli_index()

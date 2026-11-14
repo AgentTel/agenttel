@@ -2770,6 +2770,26 @@ async def test_with_no_percentile_asked_for_the_counts_are_the_same_and_no_p99_c
     assert window.latency_p99_ms is None and whole.latency_p99_ms is not None
 
 
+async def test_a_drill_downs_lookup_series_counts_what_any_series_does(store):
+    """lookup=True bounds only how long a drill-down's read may take: for an operation and its whole service,
+    as an SLI and every span, it counts what the same read without it does."""
+    tenant, now, base = _tenant(), datetime.now(timezone.utc), _base()
+    server = _span("lookup", "GET /lookup", base + timedelta(minutes=50), kind="SERVER")
+    await store.write_spans(tenant, [
+        server,
+        *(_span("lookup", "GET /lookup", base + timedelta(minutes=i), 100.0 + i, error=i % 3 == 0, kind="SERVER")
+          for i in range(10)),
+        _span("lookup", "GET /lookup", base + timedelta(minutes=5), 30.0, weight=4.0, kind="CLIENT", parent=server.span_id),
+    ])
+    for key in (OperationKey("lookup", "GET /lookup"), OperationKey("lookup", None)):
+        for all_spans in (False, True):
+            asked = {"with_latency": True, "all_spans": all_spans, "resolution": MINUTE, "now": now}
+            plain = await store.sli_series(tenant, [key], base, base + HOUR, 15 * MINUTE, **asked)
+            looked_up = await store.sli_series(tenant, [key], base, base + HOUR, 15 * MINUTE, lookup=True, **asked)
+            assert looked_up == plain, (key, all_spans)
+            assert sum(b.total for b in plain[key].buckets) == (15.0 if all_spans else 11.0), (key, all_spans)
+
+
 # --- what an SLI counts ------------------------------------------------------------
 #
 # A key with a deciding span (a SERVER, CONSUMER or unknown kind, with a parent or without) counts its

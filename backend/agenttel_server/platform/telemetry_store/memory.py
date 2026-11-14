@@ -170,6 +170,7 @@ class MemoryTelemetryStore(TelemetryStore):
         with_p99: bool = True,
         all_spans: bool = False,
         resolution: timedelta | None = None,
+        lookup: bool = False,  # no lookup limit: nothing here outlives its caller
         now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
         self._check()

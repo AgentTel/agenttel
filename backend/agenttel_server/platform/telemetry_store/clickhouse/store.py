@@ -542,6 +542,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         with_p99: bool = True,
         all_spans: bool = False,
         resolution: timedelta | None = None,
+        lookup: bool = False,  # the reader profile's time limit holds every read already, sli_breakdown's too
         now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
         check_keys(keys)

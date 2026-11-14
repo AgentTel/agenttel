@@ -232,7 +232,7 @@ async def service_requests(
     found = (await telemetry_store.sli_series(
         tenant_id, [key], pin.start, pin.end, bars_for(pin, pin.resolution).cell,
         with_latency=match == "slow" or order == SpanOrder.SLOWEST, with_p99=False, all_spans=True,
-        resolution=pin.resolution, now=pin.as_of,
+        resolution=pin.resolution, lookup=True, now=pin.as_of,
     )).get(key)
     cells = found.buckets if found is not None else []
     whole = merge_buckets(cells, pin.start)

@@ -635,6 +635,33 @@ async def test_an_empty_operation_lists_the_slos_own_key(client, memory_telemetr
     assert data["traces_link"]["operation"] == operation
 
 
+async def test_every_series_read_of_a_drill_down_is_a_lookup(client, memory_telemetry_store, clock, monkeypatch):
+    """By time's minutes inside the 30-day chart's hours, and a list's cells, are read as lookups: under the
+    store's lookup limit, as the breakdown's own read is (on Postgres, its statement timeout), since whoever
+    waits on the panel can move on before they finish."""
+    slo = await _slo(operation=None)
+    start = floor_to(clock.at - 2 * DAY, 6 * HOUR)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        _request(start + i * 10 * MINUTE + SECOND, error=True) for i in range(30)
+    ])
+    chart = await _chart(client, slo, "now-30d")
+    pin = _pin(chart, _index(chart, start))
+    real, lookups = memory_telemetry_store.sli_series, []
+
+    async def recorded(*args, **kwargs):
+        lookups.append(kwargs.get("lookup", False))
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(memory_telemetry_store, "sli_series", recorded)
+    resp = await client.get(f"/api/slos/{slo.id}/breakdown", params=pin)
+    assert resp.json()["data"]["by_time"]["bar_seconds"] == 900  # minutes, read again inside the chart's hours
+    for order in ("newest", "slowest"):
+        data, _ = await _requests(client, slo, pin, order=order)
+        assert data["matched"] == 30.0
+
+    assert len(lookups) >= 3 and all(lookups)
+
+
 # --- the page ------------------------------------------------------------------------------------------
 
 
