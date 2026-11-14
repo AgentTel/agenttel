@@ -1830,5 +1830,10 @@ class PostgresStorage(StorageBackend):
     async def list_correction_windows_ending_after(self, ending_after: datetime) -> list[CorrectionWindow]:
         return await self._correction_windows.list_ending_after(self.db, get_tenant_id(), ending_after)
 
+    async def list_correction_windows_overlapping(
+        self, slo_id: str, start: datetime, end: datetime,
+    ) -> list[CorrectionWindow]:
+        return await self._correction_windows.list_overlapping(self.db, get_tenant_id(), slo_id, start, end)
+
     async def correction_window_overlaps(self, slo_id: str, start: datetime, end: datetime) -> bool:
         return await self._correction_windows.overlaps(self.db, get_tenant_id(), slo_id, start, end)

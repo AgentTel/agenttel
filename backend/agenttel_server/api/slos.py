@@ -85,7 +85,12 @@ from agenttel_server.platform.telemetry_store import (
     TelemetryStoreUnavailableError,
 )
 from agenttel_server.platform.telemetry_store.series import HOUR
-from agenttel_server.platform.time_range import TimeRange, TimeRangeError, parse_time_range
+from agenttel_server.platform.time_range import (
+    TimeRange,
+    TimeRangeError,
+    parse_time,
+    parse_time_range,
+)
 from agenttel_server.ws.events import event_bus
 
 logger = logging.getLogger(__name__)
@@ -1445,25 +1450,57 @@ async def remove_correction_window(
     return {"data": window.model_dump(), "error": None}
 
 
+def _overlap_range(from_: str | None, to: str | None, period: str | None) -> tuple[datetime, datetime] | None:
+    """The [from, to) a correction list asks about, in the grammar of every time range; None when it names
+    none. Raises 422 for one it can't read. Unlike a telemetry range it has no 90-day cap: a drill-down
+    reaches back 90 days and a step, and the hour before that, and an SLO has few corrections to read."""
+    if from_ is None and to is None:
+        return None
+    if period is not None:
+        raise HTTPException(status_code=422, detail="give either period or from and to, not both")
+    if from_ is None or to is None:
+        raise HTTPException(status_code=422, detail="give from and to together")
+    now = datetime.now(timezone.utc)
+    try:
+        start, end = parse_time(from_, now), parse_time(to, now)
+    except TimeRangeError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from None
+    if start >= end:
+        raise HTTPException(status_code=422, detail="from must be before to")
+    return start, end
+
+
 @router.get(
     "/{slo_id}/correction-windows",
     summary="List correction windows",
     description="The SLO's correction windows that ended inside `period`, oldest first. With no period, "
     "inside the SLO's own window, or 30 days if that's shorter: every one that still counts in its budget, "
-    "so every one that can still be removed by a screen reading this list. A bad period is a 400.",
+    "so every one that can still be removed by a screen reading this list. A bad period is a 400. "
+    "With `from` and `to` instead, those overlapping [from, to), however long ago they ended: each starts "
+    "before `to` and ends after `from`, as a drill-down's What changed lists them. `from` and `to` go "
+    "together and can't be combined with `period`; a range it can't read is a 422.",
 )
 async def list_correction_windows(
     slo_id: str,
     period: str | None = Query(None, description="7d, 28d, 30d or 90d. Default: the SLO's window, or 30 days if that's shorter."),
+    from_: str | None = Query(
+        None, alias="from", description="With `to`: the start of a range to list the windows overlapping. "
+        "ISO 8601 or now-<n><m|h|d>.",
+    ),
+    to: str | None = Query(None, description="With `from`: the range's end (exclusive). ISO 8601, now or now-<n><m|h|d>."),
 ) -> dict:
     _check_period(period)
+    overlapping = _overlap_range(from_, to, period)
     slo = await storage.get_slo(slo_id)
     if slo is None:
         raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
 
-    shortest = timedelta(days=VALID_PERIODS[DEFAULT_PERIOD])
-    back = timedelta(days=VALID_PERIODS[period]) if period else max(slo_window(slo) or shortest, shortest)
-    windows = await storage.list_correction_windows(slo_id, ending_after=datetime.now(timezone.utc) - back)
+    if overlapping is not None:
+        windows = await storage.list_correction_windows_overlapping(slo_id, *overlapping)
+    else:
+        shortest = timedelta(days=VALID_PERIODS[DEFAULT_PERIOD])
+        back = timedelta(days=VALID_PERIODS[period]) if period else max(slo_window(slo) or shortest, shortest)
+        windows = await storage.list_correction_windows(slo_id, ending_after=datetime.now(timezone.utc) - back)
     return {"data": [w.model_dump() for w in windows], "error": None}
 
 

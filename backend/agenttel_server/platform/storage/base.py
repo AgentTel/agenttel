@@ -855,6 +855,13 @@ class StorageBackend(abc.ABC):
     async def list_correction_windows_ending_after(self, ending_after: datetime) -> list[CorrectionWindow]: ...
 
     @abc.abstractmethod
+    async def list_correction_windows_overlapping(
+        self, slo_id: str, start: datetime, end: datetime,
+    ) -> list[CorrectionWindow]:
+        """The SLO's windows overlapping [start, end): starting before ``end`` and ending after
+        ``start``, however long ago. Oldest first."""
+
+    @abc.abstractmethod
     async def create_correction_window_if_free(self, window: CorrectionWindow) -> bool:
         """Save it unless it overlaps one of its SLO's, atomically: of two at once only one is
         saved. False, with nothing saved, when it overlaps."""
