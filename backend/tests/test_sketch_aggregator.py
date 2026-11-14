@@ -65,7 +65,7 @@ async def _redis_clean():
 
 
 def test_imports_clean() -> None:
-    """OVERRIDE #2 — round-trip helpers exist with the expected names."""
+    """The round-trip helpers exist with the expected names."""
     assert callable(_serialize_sketch)
     assert callable(_deserialize_sketch)
     assert sketch_aggregator is not None
