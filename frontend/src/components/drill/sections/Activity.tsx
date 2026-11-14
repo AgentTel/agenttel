@@ -1,5 +1,5 @@
-import { isDecision, type AuditEntryInfo, type SloInfo } from '@/api/client'
-import type { SloDrill } from '@/hooks/useSloDrill'
+import { isDecision, type AuditEntryInfo } from '@/api/client'
+import type { DrillActivity, DrillChanges } from '@/hooks/useDrillContext'
 import { clockText, spanEnds } from '@/lib/drill'
 import {
   AGENTS_HEADING,
@@ -17,6 +17,7 @@ import {
   olderActivityNone,
   raisedBefore,
   rangeLength,
+  type SelectionUnit,
 } from '@/lib/drillWords'
 import { spansDays } from '@/ui/timeBuckets'
 import { DrillSection, EmptyLine, FailedLine, PendingLine, TimedRow } from './parts'
@@ -37,12 +38,22 @@ function AuditText({ entry }: { entry: AuditEntryInfo }) {
 
 /**
  * What the agents did, from the selection's start to an hour after its end (or now, before that hour is
- * over): the audit log's rows for the SLO's service that name this SLO or none, oldest first. A burn-rate
- * alert raised before the selection and still in its long window comes first, with a line saying so,
- * since it isn't raised again inside that window.
+ * over): the audit log's rows for the chart's service (on an SLO's chart, those that name this SLO or none),
+ * oldest first. A burn-rate alert raised before the selection and still in its long window comes first, with
+ * a line saying so, since it isn't raised again inside that window. `keptFrom` is where the audit log starts,
+ * when it doesn't reach back to the selection.
  */
-export function Activity({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
-  const { activity, unit } = drill
+export function Activity({
+  activity,
+  unit,
+  service,
+  keptFrom,
+}: {
+  activity: DrillActivity
+  unit: SelectionUnit
+  service: string
+  keptFrom: string | null | undefined
+}) {
   const now = Date.now()
   const toNow = activity.to > now
   const [fromText, toText] = spanEnds(activity.from, toNow ? now : activity.to)
@@ -67,7 +78,6 @@ export function Activity({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   }
 
   // The audit log may not reach back to the selection's start
-  const keptFrom = drill.breakdown.data?.activity_from
   const keptAt = keptFrom ? Date.parse(keptFrom) : null
   const notKept =
     keptAt == null || !(keptAt > activity.from)
@@ -82,7 +92,7 @@ export function Activity({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
     <DrillSection title={AGENTS_HEADING} description={description}>
       {notKept && <EmptyLine className={empty ? undefined : 'mb-1'}>{notKept}</EmptyLine>}
       {empty ? (
-        !notKept && <EmptyLine>{nothingRecorded(slo.service_name, fromText, toNow ? 'now' : toText)}</EmptyLine>
+        !notKept && <EmptyLine>{nothingRecorded(service, fromText, toNow ? 'now' : toText)}</EmptyLine>
       ) : (
         <ul role="list">
           {alert && (
@@ -103,11 +113,10 @@ export function Activity({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
 }
 
 /**
- * What changed, from an hour before the selection to its end: deploys of the SLO's service, and the SLO's
- * corrections that overlap it, in time order.
+ * What changed, from an hour before the selection to its end: deploys of the chart's service, and on an SLO's
+ * chart the SLO's corrections that overlap it, in time order.
  */
-export function Changes({ drill }: { drill: SloDrill }) {
-  const { changes, unit } = drill
+export function Changes({ changes, unit }: { changes: DrillChanges; unit: SelectionUnit }) {
   const [fromText, toText] = spanEnds(changes.from, changes.to)
   const description = changesSpan(fromText, toText, unit)
   const selectionFrom = changes.from + HOUR

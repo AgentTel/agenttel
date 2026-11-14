@@ -607,21 +607,33 @@ function ChartsSection({
   const docked = useDock(panel != null, DRILL_PANEL_WIDTH)
   const dockedWidth = useDockedWidth()
   const touch = useMediaQuery('(pointer: coarse)')
-  const badCard = useRef<HTMLDivElement>(null)
-  const badChart = useRef<HTMLDivElement>(null)
   const band = panel ? { from: panel.from, to: panel.to } : null
+
+  // The cards of the charts that open a panel, by the chart's name in the URL: the open panel's card is
+  // outlined and kept in view, and focus goes back to its chart when the panel closes
+  const panelCards = useRef(new Map<string, HTMLDivElement>())
+  const cardRef = useCallback(
+    (chart: string) => (el: HTMLDivElement | null) => {
+      if (el) panelCards.current.set(chart, el)
+      else panelCards.current.delete(chart)
+    },
+    [],
+  )
+  const panelCardRef = useMemo(() => cardRef(panelChart), [cardRef, panelChart])
+  const openChart = panel?.chart
 
   // The page narrows beside the docked panel and its charts go to one column: keep the picked chart's card in
   // view, its time axis too. In the frame after the page has made room, since that moves the card again
   useEffect(() => {
-    if (!docked || typeof window.requestAnimationFrame !== 'function') return
-    const frame = window.requestAnimationFrame(() => badCard.current?.scrollIntoView?.({ block: 'nearest' }))
+    if (!docked || openChart == null || typeof window.requestAnimationFrame !== 'function') return
+    const frame = window.requestAnimationFrame(() => panelCards.current.get(openChart)?.scrollIntoView?.({ block: 'nearest' }))
     return () => window.cancelAnimationFrame(frame)
-  }, [docked, dockedWidth])
+  }, [docked, dockedWidth, openChart])
 
-  const pick = (from: Date, to: Date) => {
+  /** A pick on a chart opens that chart's panel on its whole buckets, or moves the open one there. */
+  const pickOn = (chart: string) => (from: Date, to: Date) => {
     const picked = snapSelection(pickable, from.getTime(), to.getTime())
-    if (picked) drillState.show(panelChart, picked.from, picked.to)
+    if (picked) drillState.show(chart, picked.from, picked.to)
   }
   // What the chart's live region reads after the time: "897 errors", "1 error"
   const describeBad = (from: Date, to: Date) => {
@@ -669,30 +681,28 @@ function ChartsSection({
         />
       </ChartCard>
       <ChartCard
-        ref={badCard}
+        ref={panelCardRef}
         title={badTitle}
         description={
           measured.length
             ? `${step} · ${badShort(badTotal)} in ${formatCount(requestTotal)} requests · ${touch ? TAP_FOR_DETAILS : CLICK_FOR_DETAILS}`
             : step
         }
-        selected={panel != null}
+        selected={openChart === panelChart}
         className="scroll-mt-14"
         {...state}
       >
-        <div ref={badChart}>
-          <TimeChart
-            {...common}
-            label={`${badTitle} of ${sloTitle(slo)}, ${range.label}`}
-            series={[{ name: badTitle, points: line(b => b.bad), tone: 'text-3' }]}
-            formatValue={formatCount}
-            yMin={0}
-            yWhole
-            onSelect={pick}
-            selection={band}
-            describeSelection={describeBad}
-          />
-        </div>
+        <TimeChart
+          {...common}
+          label={`${badTitle} of ${sloTitle(slo)}, ${range.label}`}
+          series={[{ name: badTitle, points: line(b => b.bad), tone: 'text-3' }]}
+          formatValue={formatCount}
+          yMin={0}
+          yWhole
+          onSelect={pickOn(panelChart)}
+          selection={band}
+          describeSelection={describeBad}
+        />
       </ChartCard>
       {latency && (
         // To read alongside: no target line, because it decides nothing. Beside the docked panel the grid has
@@ -726,12 +736,12 @@ function ChartsSection({
             // Against the frozen chart's own now: its last bucket was filling up then
             inProgress: panel.to > Date.parse(series.as_of),
             docked,
-            onEarlier: earlier ? () => drillState.show(panelChart, earlier.from, earlier.to) : undefined,
-            onLater: later ? () => drillState.show(panelChart, later.from, later.to) : undefined,
+            onEarlier: earlier ? () => drillState.show(panel.chart, earlier.from, earlier.to) : undefined,
+            onLater: later ? () => drillState.show(panel.chart, later.from, later.to) : undefined,
             onClose: drillState.close,
             onZoom: () => drillState.zoom(panel.from, panel.to),
             onCopyLink: () => void copyDrillLink(drillState.link({ from: range.from, to: range.to }, new Date(chartTo))),
-            returnFocus: () => badChart.current?.querySelector<HTMLElement>('[role="application"]') ?? null,
+            returnFocus: () => panelCards.current.get(panel.chart)?.querySelector<HTMLElement>('[role="application"]') ?? null,
           }}
         />
       )}

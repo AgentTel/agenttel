@@ -7,7 +7,7 @@ import dayjs from 'dayjs'
 import type { SloInfo, SloSeries } from '@/api/client'
 import type { SloBreakdown } from '@/api/drill'
 import { sloTitle } from '@/components/slo/sloText'
-import type { PageDeploys } from '@/hooks/useSloDrill'
+import type { PageDeploys } from '@/hooks/useDrillContext'
 import { selectionLength, selectionText } from '@/ui/timeBuckets'
 import { failed, ok, refused, stubApi, type ApiStub } from '@/test/apiStub'
 import {
