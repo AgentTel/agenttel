@@ -732,6 +732,33 @@ describe('when the stored traces can’t reach every request', () => {
     expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 289', '504 Gateway Timeout 86', '500 Internal Server Error 23', 'No trace kept 4'])
   })
 
+  it('a bucket still filling up: By status rows its scan found more or fewer of are shown as found, never scaled', async () => {
+    const last = at(12, 16)
+    const filling = breakdown({
+      from: iso(last),
+      to: iso(AS_OF),
+      in_progress: true,
+      figures: { total: 830, errors: 40, bad: 40, sli: 0.9518, burn_rate: 9.6, p99_ms: 300 },
+      by_time: { bar_seconds: 60, anchored: 'epoch', bars: bars(last, 60, [12, 14, 14]) },
+    })
+    const scan = (rows: { code: number; weight: number }[]) =>
+      requestPage({
+        spans: newestErrors(AS_OF, 4),
+        groups: { by: 'status', rows: rows.map(r => ({ scheme: 'http', spans: r.weight, ...r })), unattributed: null },
+      })
+    // The scan found 30 of the 40: the rest have no trace kept yet
+    serveDrill(api, { [last]: { breakdown: filling, requests: scan([{ code: 502, weight: 25 }, { code: 504, weight: 5 }]) } })
+    const { move } = open({ from: last, to: last + Q })
+    await screen.findByText('All 40 errors')
+    expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 25', '504 Gateway Timeout 5', 'No trace kept 10'])
+    expect(within(region('By status')).getByText('No trace kept')).toHaveClass('text-text-3')
+
+    // It found 50, more than the figure counted: shown as found, not cut to 40
+    serveDrill(api, { [last - Q]: { breakdown: { ...filling, from: iso(last - Q) }, requests: scan([{ code: 502, weight: 30 }, { code: 504, weight: 20 }]) } })
+    move({ from: last - Q, to: last })
+    await waitFor(() => expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 30', '504 Gateway Timeout 20']))
+  })
+
   it('I: too many to count in time: By status says so, the list shows what it found', async () => {
     serveDrill(api, {
       [from]: {

@@ -166,7 +166,8 @@ export function selectionUnit(from: number, to: number, stepMs: number): Selecti
 /**
  * Whole numbers for `values` that add up to `total` exactly, each as near its share as it can be: the
  * largest remainders round up. Sampled weights are fractional, and a breakdown's rows still add up to the
- * figure it's of. All zeros without a positive value.
+ * figure it's of. For values that come to `total` give or take rounding: others are scaled to it. All zeros
+ * without a positive value.
  */
 export function apportion(values: readonly number[], total: number): number[] {
   const weights = values.map(v => (Number.isFinite(v) && v > 0 ? v : 0))

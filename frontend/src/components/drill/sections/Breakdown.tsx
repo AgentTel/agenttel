@@ -2,7 +2,7 @@ import { ResponseError, type SloInfo } from '@/api/client'
 import type { DrillRequestPage, SloBreakdown } from '@/api/drill'
 import { thresholdText } from '@/components/slo/sloText'
 import type { SloDrill } from '@/hooks/useSloDrill'
-import { apportion } from '@/lib/drill'
+import { apportion, sameCount } from '@/lib/drill'
 import {
   BY_DURATION,
   BY_OPERATION,
@@ -25,13 +25,25 @@ export function tooCostly(error: unknown): boolean {
   return error instanceof ResponseError && error.status === 422 && typeof error.body?.error === 'string'
 }
 
-/** Rows whose whole-number counts add up to the figure they're of, the largest remainders rounding up. */
-function counted(rows: Omit<BreakdownRow, 'count'>[], bad: number): BreakdownRow[] {
-  const counts = apportion(
-    rows.map(r => r.weight),
-    bad,
-  )
-  return rows.map((r, i) => ({ ...r, count: formatWhole(counts[i] ?? 0) }))
+/**
+ * Rows in whole numbers. When the rows come to the figure they're of (sampled weights are fractional), their
+ * counts add up to it, the largest remainders rounding up. Rows that come to more or less were counted apart
+ * from the figure, such as By status's scan of a bucket still filling up: scaling them would make requests up or
+ * hide some, so each is rounded as it is, and what they don't reach of the figure is a grey row named `rest`, when
+ * the breakdown has a name for it.
+ */
+function counted(rows: Omit<BreakdownRow, 'count'>[], bad: number, rest?: string): BreakdownRow[] {
+  const sum = rows.reduce((total, r) => total + Math.max(0, r.weight), 0)
+  if (sameCount(sum, bad)) {
+    const counts = apportion(
+      rows.map(r => r.weight),
+      bad,
+    )
+    return rows.map((r, i) => ({ ...r, count: formatWhole(counts[i] ?? 0) }))
+  }
+  const own = rows.map(r => ({ ...r, count: formatWhole(Math.max(0, r.weight)) }))
+  const short = Math.round(bad) - own.reduce((total, r) => total + Math.round(Math.max(0, r.weight)), 0)
+  return rest && short > 0 ? [...own, { key: 'short', label: rest, weight: short, count: formatWhole(short), rest: true }] : own
 }
 
 function operationRows(b: SloBreakdown): BreakdownRow[] {
@@ -63,7 +75,8 @@ function statusRows(page: DrillRequestPage, bad: number): BreakdownRow[] {
     rest && rest.weight > 0
       ? [{ key: 'rest', label: rest.reason === 'expired_before' ? TRACES_EXPIRED_ROW : NO_TRACE_KEPT_ROW, weight: rest.weight, rest: true }]
       : []
-  return counted([...rows, ...restRow], bad)
+  // Requests the scan didn't find, with no remainder of the server's to say why, have no trace kept (yet)
+  return counted([...rows, ...restRow], bad, restRow.length ? undefined : NO_TRACE_KEPT_ROW)
 }
 
 /**
