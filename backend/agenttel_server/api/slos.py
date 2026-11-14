@@ -16,6 +16,7 @@ from agenttel_server.agents.memory import memory_for
 from agenttel_server.agents.slo.budget import compute_composite_budget, compute_status_history
 from agenttel_server.agents.slo.handlers import forget_removed_slos
 from agenttel_server.api.schemas import (
+    SloBreakdownEnvelope,
     SloBudgetEnvelope,
     SloBudgetHistoryEnvelope,
     SloDetailEnvelope,
@@ -48,6 +49,7 @@ from agenttel_server.models.slo import (
 from agenttel_server.models.telemetry_store import OperationKey
 from agenttel_server.platform.approval import FREEZE_CLOSED_SLO_CHANGED, close_freeze_requests
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.drill import parse_pin
 from agenttel_server.platform.slo.charts import budget_history, chart_series, chart_step
 from agenttel_server.platform.slo.definition import (
     SloDefinitionError,
@@ -56,6 +58,7 @@ from agenttel_server.platform.slo.definition import (
     check_window,
     with_definition,
 )
+from agenttel_server.platform.slo.drill import slo_breakdown
 from agenttel_server.platform.slo.measure import SloStatus, measure_slos
 from agenttel_server.platform.slo.proposals import (
     enough_to_judge,
@@ -443,6 +446,21 @@ async def preview_slo(body: SloPreviewRequest) -> dict:
     return {"data": _preview_of(slo, status).model_dump(), "error": None}
 
 
+async def _missing(slo_id: str) -> JSONResponse:
+    """The 404 for an SLO id that isn't live. A removed SLO says when and by whom beside ``detail``,
+    so an old link can say so; an unknown id, another tenant's included, is a plain 404."""
+    removed = await storage.get_removed_slo(slo_id)
+    if removed is not None:
+        return JSONResponse(status_code=404, content={
+            "detail": f"SLO {removed.name} was removed",
+            "removed_at": removed.removed_at.isoformat(),
+            "removed_by": removed.removed_by,
+            "name": removed.name,
+            "statement": removed.statement,
+        })
+    raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+
+
 @router.get(
     "/{slo_id}/budget",
     response_model=SloBudgetEnvelope,
@@ -473,16 +491,7 @@ async def preview_slo(body: SloPreviewRequest) -> dict:
 async def get_budget(slo_id: str) -> dict | JSONResponse:
     slo = await storage.get_slo(slo_id)
     if slo is None:
-        removed = await storage.get_removed_slo(slo_id)
-        if removed is not None:
-            return JSONResponse(status_code=404, content={
-                "detail": f"SLO {removed.name} was removed",
-                "removed_at": removed.removed_at.isoformat(),
-                "removed_by": removed.removed_by,
-                "name": removed.name,
-                "statement": removed.statement,
-            })
-        raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
+        return await _missing(slo_id)
 
     budget = await storage.get_slo_budget(slo_id)
     return {
@@ -1039,6 +1048,59 @@ async def get_slo_budget_history(slo_id: str) -> dict:
     except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
         raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
     return {"data": history.model_dump(), "error": None}
+
+
+# ── Drill-down: a selection of a chart's bars ──
+
+
+@router.get(
+    "/{slo_id}/breakdown",
+    response_model=SloBreakdownEnvelope,
+    summary="Break down a selection of an SLO chart's bars",
+    description="What the selected bars of an SLO chart counted, and how it splits, from one read of the "
+    "chart's rollups planned as the chart's was. The query is the pin, taken from the chart's response: "
+    "`from` (the first selected bucket's start), `to` (the last one's end, never past the chart's `to`), "
+    "`step` and `resolution` (the chart's `step_seconds` and `resolution_seconds`) and `as_of`. "
+    "`figures` are the selected bars added up: for one bucket every field of that bucket, `p99_ms` from "
+    "the merged histogram. `by_time` has at most 60 bars that add up to them, `bar_seconds` wide; "
+    "`anchored` is `from` for a drag of more than 60 buckets, whose bars start at the selection's start, "
+    "the last one shorter. `group_by` says how the bad requests are grouped: `operation` for a whole "
+    "service's availability SLO (`operations`: the top 50 by bad, the rest in `others`, adding up to "
+    "the figures; an operation the SLO doesn't count is 0), `duration` for a latency SLO (`durations`: "
+    "the slow requests by band, round labels, counts cut at the histogram edges above them), `status` "
+    "for an operation's availability SLO, which GET /bad-requests gives from the stored traces. With "
+    "nothing bad, `operations.rows` and `durations` are empty. `in_progress`: the last bucket was still "
+    "filling at `as_of`, so the figures are so far and can pass the bar; `settling`: it closed under 5 "
+    "minutes before. `traces` says which stored traces a request list can still read, and "
+    "`activity_from` where the audit log starts when that's after `from`. `slo_updated_at`: when the "
+    "SLO was last saved, as this read saw it. 404 for an unknown SLO (a removed one adds `removed_at`); "
+    "422 for a pin no chart sent or one planned over an hour ago (\"the chart is out of date\": load it "
+    "again), or when the telemetry store refuses the read as too costly; 503 when it can't answer.",
+    responses={
+        404: {"description": "No such SLO"},
+        422: {"description": "A pin no chart sent, a chart out of date, or a read too costly for the telemetry store"},
+        503: {"description": "Telemetry store unavailable"},
+    },
+)
+async def get_slo_breakdown(
+    slo_id: str,
+    from_: str = Query(..., alias="from", description="The first selected bucket's start, as the chart gave it"),
+    to: str = Query(..., description="The last selected bucket's end: its start + step, never past the chart's to"),
+    step: int = Query(..., description="The chart's step_seconds"),
+    resolution: int = Query(..., description="The chart's resolution_seconds: 60 or 3600"),
+    as_of: str = Query(..., description="The chart's as_of, as it gave it"),
+) -> dict | JSONResponse:
+    now = datetime.now(timezone.utc)
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        return await _missing(slo_id)
+    pin = parse_pin(from_, to, step, resolution, as_of, now=now)
+    breakdown = await slo_breakdown(get_tenant_id(), slo, pin, now=now)
+    return {
+        "data": breakdown.model_dump(by_alias=True),
+        "error": None,
+        "meta": {"timestamp": datetime.now(timezone.utc).isoformat()},
+    }
 
 
 # ── Status History Endpoint ──

@@ -12,6 +12,7 @@ from typing import Any, Generic, Literal, TypeVar, Union
 from pydantic import BaseModel, ConfigDict, Field
 
 from agenttel_server.models.audit import ActivityGroup, AuditOutcome, AuditSummaryMeta
+from agenttel_server.models.drill import SloBreakdown
 from agenttel_server.models.report import Report
 from agenttel_server.models.slo import SloBudgetHistory, SloPreview, SloSeries
 
@@ -479,6 +480,21 @@ class SloSeriesEnvelope(ApiResponse[SloSeries]):
 class SloBudgetHistoryEnvelope(ApiResponse[SloBudgetHistory]):
     """An SLO's budget over its window."""
     pass
+
+
+class ResponseMeta(BaseModel):
+    """The envelope's meta on a response with no paging: when it was answered (the middleware adds
+    request_id)."""
+
+    model_config = ConfigDict(extra="allow")
+
+    timestamp: Timestamp
+
+
+class SloBreakdownEnvelope(ApiResponse[SloBreakdown]):
+    """A selection of an SLO chart's bars, broken down."""
+
+    meta: ResponseMeta
 
 
 class SloProposalListResponse(PaginatedApiResponse[SloProposalResponse]):

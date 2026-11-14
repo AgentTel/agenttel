@@ -74,7 +74,10 @@ def chart_step(duration: timedelta) -> timedelta:
     return DAY
 
 
-def _series_bucket(slo: SloDefinition, bucket: SliBucket) -> SloSeriesBucket:
+def series_bucket(slo: SloDefinition, bucket: SliBucket) -> SloSeriesBucket:
+    """A bucket as the SLO's charts draw it: its counts, what's bad by ``sli_counts``, the SLI and burn
+    rate rounded, and the p99 to read (none for an SLO that can't be measured). A drill-down's figures
+    and bars are their buckets through this too, so they read as the chart's bars do."""
     counts = sli_counts(slo, bucket)
     ratio = bad_ratio(counts)
     burn = bucket_burn(slo, bucket)
@@ -114,7 +117,7 @@ async def chart_series(tenant_id: str, slo: SloDefinition, time_range: TimeRange
         as_of=now,
         slo_updated_at=slo.updated_at,
         covered_from=await covered_from(counted_from, now),
-        buckets=[_series_bucket(slo, b) for b in found.buckets] if found else [],
+        buckets=[series_bucket(slo, b) for b in found.buckets] if found else [],
     )
 
 

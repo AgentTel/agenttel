@@ -1,7 +1,10 @@
-"""What a chart drill-down says about the raw spans behind a selection (platform/drill.py).
+"""What a chart drill-down answers (platform/drill.py, platform/slo/drill.py).
 
 Times are UTC. A selection is whole buckets of a chart, [from, to); its rollup figures always
-equal the bars, and these shapes say how much of them the stored spans can show.
+equal the bars, and the raw-span shapes say how much of them the stored spans can show.
+
+    GET /api/slos/{id}/breakdown ──▶ SloBreakdown: figures, By time, By operation or By duration,
+                                     each adding up to figures.bad
 """
 
 from __future__ import annotations
@@ -9,11 +12,18 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Literal, get_args
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
+
+from agenttel_server.models.slo import SloSeriesBucket
+from agenttel_server.models.telemetry_store import SliSet
 
 # Where By time's bars start: on the epoch's grid (each a cell of the read), or at the selection's
 # start (a drag over more than 60 buckets, regrouped, the last one shorter).
 Anchored = Literal["epoch", "from"]
+
+# What an SLO's bad requests are grouped by: status code on an operation's availability SLO (from the
+# stored spans, in the request list), operation on a whole service's, duration band on a latency SLO.
+DrillGroup = Literal["operation", "status", "duration"]
 
 # Why a request list can't cover every request its bars count, in the order a panel words them.
 LimitedBy = Literal[
@@ -49,3 +59,101 @@ class StoredSpans(BaseModel):
     spans: int | None
     weight: float | None
     capped: bool = False
+
+
+# -- the SLO breakdown ------------------------------------------------------------------
+
+
+class SloFigures(BaseModel):
+    """A selection's counts for an SLO, as its chart counts a bucket: for one bucket, every field of
+    that bucket; for more, the bars added up, with the p99 of their merged histogram."""
+
+    total: float  # sum of span sampling weights
+    errors: float  # failed requests, whatever the SLO counts as bad
+    bad: float  # what counts against the SLO: failed requests, or those over the threshold
+    sli: float | None  # the share of good requests; None without requests
+    burn_rate: float | None  # bad ratio ÷ allowed ratio; None without requests
+    p99_ms: float | None  # from the merged histogram; None without requests
+
+
+class SloDrillBar(SloSeriesBucket):
+    """One of By time's bars: [start, end), counted as the chart counts a bucket."""
+
+    end: datetime  # the next bar's start, or the selection's to for the last
+
+
+class DrillByTime(BaseModel):
+    """The selection a step finer: at most 60 bars, adding up to the figures."""
+
+    bar_seconds: int  # 60 is "By minute", 900 "By 15 minutes"
+    anchored: Anchored
+    bars: list[SloDrillBar]
+
+
+class DrillRule(BaseModel):
+    """What the figures counted, beside what the SLO page already shows of the SLO."""
+
+    slow_over_ms: float | None  # a latency SLO's slow: over the top of its threshold's histogram bucket
+    sli_set: SliSet  # which of the key's spans its SLI counts
+    entry_lookback_days: int | None  # how far back the store looked to decide it
+
+
+class OperationRow(BaseModel):
+    """One operation of a whole service's SLO, counted by the SLO's rule: one that only calls out is 0."""
+
+    operation: str
+    total: float
+    bad: float
+    sli: float | None  # None without requests
+
+
+class OtherOperations(BaseModel):
+    """Every operation past the named rows, added up."""
+
+    operations: int  # how many
+    total: float
+    bad: float
+
+
+class DrillOperations(BaseModel):
+    """By operation: the top 50 by bad, the rest in ``others``; rows and others add up to the figures."""
+
+    rows: list[OperationRow]
+    others: OtherOperations | None
+
+
+class DurationBand(BaseModel):
+    """By duration: a latency SLO's slow requests in one band. The labels are round values; the counts
+    are cut at the histogram edges just above them, as the bar counts slow. The bands add up to bad."""
+
+    label_from_ms: float
+    label_to_ms: float | None  # None: the last band, "over"
+    from_ms: float
+    to_ms: float | None
+    bad: float
+
+
+class SloBreakdown(BaseModel):
+    """A selection of an SLO chart's bars (GET /api/slos/{id}/breakdown), from one read of the chart's
+    rollups with the chart's plan: figures, By time, and By operation or By duration, every section
+    adding up to ``figures.bad``. By status comes with the request list, from the stored spans."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    slo_id: str
+    from_: datetime = Field(alias="from")
+    to: datetime
+    as_of: datetime  # the chart's: what the figures were planned against
+    in_progress: bool  # the last bucket was still filling at as_of: the figures are so far
+    settling: bool  # it closed so lately that late spans can still land in it
+    figures: SloFigures
+    rule: DrillRule
+    by_time: DrillByTime
+    group_by: DrillGroup
+    operations: DrillOperations | None  # with group_by "operation"
+    durations: list[DurationBand] | None  # with group_by "duration"
+    traces: DrillTraces
+    # The oldest audit time the tenant keeps, when after from: an empty "What the agents did" there
+    # isn't "did nothing". None when the audit log reaches back to from.
+    activity_from: datetime | None
+    slo_updated_at: datetime | None  # when the SLO was last saved, as this read saw it

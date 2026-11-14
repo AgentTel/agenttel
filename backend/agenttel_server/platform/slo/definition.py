@@ -21,8 +21,8 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
-from typing import Literal
 
+from agenttel_server.models.drill import DrillGroup
 from agenttel_server.models.slo import SloDefinition, SloType
 from agenttel_server.models.telemetry_store import SliBucket, SliRank, SpanOrder, SpanRecord
 from agenttel_server.platform.benchmarks import SLO_RULES
@@ -98,9 +98,6 @@ def bad_spans(slo: SloDefinition) -> BadSpans | None:
         threshold = _latency_threshold(slo)
         return None if threshold is None else BadSpans(over_bucket=bucket_index(threshold))
     raise ValueError(f"Unknown SLO type: {slo.slo_type}")
-
-
-DrillGroup = Literal["operation", "status", "duration"]
 
 
 @dataclass(frozen=True)

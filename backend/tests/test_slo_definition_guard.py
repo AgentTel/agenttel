@@ -23,7 +23,10 @@ from agenttel_server.platform.slo.windows import alert_windows
 PACKAGE = Path(__file__).resolve().parents[1] / "agenttel_server"
 
 # No .target at all, and no kind branch.
-MEASURING = ["platform/slo/windows.py", "platform/slo/reads.py", "platform/slo/measure.py", "platform/slo/charts.py", "platform/slo/status.py"]
+MEASURING = [
+    "platform/slo/windows.py", "platform/slo/reads.py", "platform/slo/measure.py", "platform/slo/charts.py",
+    "platform/slo/status.py", "platform/slo/drill.py",
+]
 # These read the target to show it, but neither do its maths nor branch on the kind.
 SHOWING = ["platform/report.py", "platform/service_summary.py", "agents/slo/budget.py"]
 # This has its own business with kinds (a tool's text and refusals), but does no maths on a target.
