@@ -162,7 +162,8 @@ def parse_pin(
     Raises DrillRequestError for a pin plan_series couldn't have planned for a chart, and for one
     planned more than PIN_FRESH_FOR before ``now`` (the request's): "the chart is out of date".
 
-        resolution 60 or 3600; step a whole number of them, at most 7 days
+        resolution 60 or 3600; step a whole number of them, at most 7 days, and at most a day in minutes,
+        the widest step of any chart that reads minutes (a timeseries' 1d)
         as_of within [now − 1 h, now + CLOCK_SKEW]
         from no earlier than 1970, as a chart's range (and before flooring it, which past the
         calendar's start can't be done)
@@ -180,6 +181,8 @@ def parse_pin(
         raise DrillRequestError("resolution must be 60 or 3600 seconds, as the chart's response says")
     if not 0 < step_seconds <= MAX_STEP.total_seconds() or step_seconds % resolution_seconds:
         raise DrillRequestError("step must be a whole number of the resolution, at most 7 days")
+    if resolution_seconds == MINUTE.total_seconds() and step_seconds > DAY.total_seconds():
+        raise DrillRequestError("a chart reads whole minutes at a step of at most a day")
     start, end, planned = _instant("from", from_), _instant("to", to), _planned(as_of, now)
     step, resolution = timedelta(seconds=step_seconds), timedelta(seconds=resolution_seconds)
     if start < _EPOCH:

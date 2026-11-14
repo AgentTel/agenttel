@@ -117,6 +117,9 @@ def test_a_charts_bucket_pins_as_its_response_says():
     (("2026-08-14T00:00:00Z", "2026-11-12T00:00:00Z", 21600, 60, AS_OF), "whole minutes only within 7 days"),
     # The hour before the 7-day chart's first bucket.
     (("2026-11-05T15:00:00Z", "2026-11-05T16:00:00Z", 3600, 60, AS_OF), "whole minutes only within 7 days"),
+    # Minutes at a step no chart reading them has: their reads would scan up to 14 days of minute rollups.
+    (("2026-11-05T00:00:00Z", "2026-11-12T00:00:00Z", 604800, 60, AS_OF), "whole minutes at a step of at most a day"),
+    (("2026-11-11T00:00:00Z", AS_OF.isoformat(), 172800, 60, AS_OF), "whole minutes at a step of at most a day"),
 ])
 def test_a_pin_no_chart_could_send_is_refused(args, says):
     *times, as_of = args
@@ -141,6 +144,8 @@ def test_a_pin_no_chart_could_send_is_refused(args, says):
     ("2026-11-05T16:00:00Z", AS_OF.isoformat(), 3600, 60, AS_OF),
     # A step that isn't on the ladder: a status bar's 168-minute slices.
     ("2026-11-12T11:12:00Z", "2026-11-12T14:00:00Z", 10080, 60, AS_OF),
+    # A day in minutes: a service chart over 7 days asked at 1d, its first bucket starting before 7 days back.
+    ("2026-11-05T00:00:00Z", "2026-11-06T00:00:00Z", 86400, 60, AS_OF),
     # The 7-day chart's first bucket, which starts before 7 days back: the chart read it in minutes.
     ("2026-11-05T16:00:00Z", "2026-11-05T17:00:00Z", 3600, 60, AS_OF),
     # A chart from 1970 on, in hours.
