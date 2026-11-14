@@ -862,6 +862,28 @@ describe('picking a bucket or a range', () => {
     expect(picked(onSelect)[1]).toEqual([local(14, 45), local(15, 15)])
   })
 
+  it('labels the band while Shift and an arrow build a range, as a drag does, step by step', () => {
+    const { chart, band } = renderChart()
+    act(() => chart.focus())
+    press(chart, 'Home')
+    press(chart, 'ArrowRight')
+    // One bucket isn't a range yet
+    expect(band('label')).toBeNull()
+    press(chart, 'ArrowRight', true)
+    expect(band('label')).toHaveTextContent('14:15 – 14:45 · 30 min')
+    // The live region reads the range out; the label is for the eye
+    expect(band('label')).toHaveAttribute('aria-hidden', 'true')
+    press(chart, 'ArrowRight', true)
+    expect(band('label')).toHaveTextContent('14:15 – 15:00 · 45 min')
+    press(chart, 'End', true)
+    expect(band('label')).toHaveTextContent('14:15 – 16:00 · 105 min')
+    // Past its start the other way, and back onto it: one bucket again
+    press(chart, 'Home', true)
+    expect(band('label')).toHaveTextContent('14:00 – 14:30 · 30 min')
+    press(chart, 'ArrowRight', true)
+    expect(band('label')).toBeNull()
+  })
+
   it('reads the figures the page gives for a bucket or a range', () => {
     const sum = (from: Date, to: Date) =>
       ERRORS.reduce((n, v, i) => (FROM + i * Q >= from.getTime() && FROM + i * Q < to.getTime() ? n + v : n), 0)
