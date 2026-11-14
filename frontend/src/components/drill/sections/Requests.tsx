@@ -3,7 +3,7 @@ import { Link } from 'react-router-dom'
 import type { SloInfo } from '@/api/client'
 import { MAX_REQUESTS, REQUEST_PAGE, type DrillLimit, type DrillRequestPage, type DrillSpan, type SloBreakdown } from '@/api/drill'
 import { thresholdText } from '@/components/slo/sloText'
-import { serviceWide, type SloDrill } from '@/hooks/useSloDrill'
+import type { SloDrill } from '@/hooks/useSloDrill'
 import { clockText } from '@/lib/drill'
 import {
   NEEDS_UX_GRPC_ROW,
@@ -159,6 +159,8 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const loadingMore = query.isPlaceholderData
   const more = query.data.hasMore && !loadingMore
   const dated = spansDays(drill.from, drill.to)
+  // Its requests come from many operations when the breakdown is by operation: each row names its own
+  const wide = b.group_by === 'operation'
   return (
     <DrillSection title={words.list} description={showing(formatWhole(rows), formatWhole(b.figures.bad), page.order)} busy={loadingMore}>
       {limitLines(page, b, words).map(line => (
@@ -167,7 +169,7 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
       {rows > 0 && (
         <ul ref={list} role="list">
           {page.spans.map(span => (
-            <RequestRow key={`${span.trace_id}:${span.span_id}`} span={span} latency={latency} wide={serviceWide(slo)} dated={dated} />
+            <RequestRow key={`${span.trace_id}:${span.span_id}`} span={span} latency={latency} wide={wide} dated={dated} />
           ))}
         </ul>
       )}

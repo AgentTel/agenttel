@@ -9,9 +9,12 @@ import { DRILL_READ, useDrillActivity, useDrillChanges, type PageDeploys } from 
 /** After the selection moves, the reads of stored traces wait this long, so stepping through buckets doesn't queue them. */
 export const RAW_READ_WAIT_MS = 300
 
-/** An SLO saved on a whole service: its errors come from many operations. */
-export function serviceWide(slo: Pick<SloInfo, 'operation_name' | 'service_name'>): boolean {
-  return !slo.operation_name || slo.operation_name === slo.service_name
+/**
+ * An SLO saved on a whole service: its errors come from many operations. As the server keys it, one with no
+ * operation; an operation named as its service is still one operation.
+ */
+function serviceWide(slo: Pick<SloInfo, 'operation_name'>): boolean {
+  return !slo.operation_name
 }
 
 /** What the SLO's breakdown groups by before the breakdown says so: status on an operation, else operation; duration for latency. */

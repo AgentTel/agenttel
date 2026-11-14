@@ -569,6 +569,16 @@ describe('the same panel in other cases', () => {
     expect(api.callsTo('GET /api/slos/:id/bad-requests')[0]?.query.get('group')).toBeNull()
   })
 
+  it('an operation named as its service is one operation’s SLO: By status, read once, rows without the operation', async () => {
+    const from = at(12, 14, 30)
+    const sameName: SloInfo = { ...paymentsSlo, id: 'slo-same', operation_name: 'checkout' }
+    serveDrill(api, { [from]: {} })
+    open({ slo: sameName, from, to: from + Q })
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    expect(api.callsTo('GET /api/slos/:id/bad-requests').map(c => c.query.get('group'))).toEqual(['status'])
+    expect(requestLinks('The errors')[0]).toHaveTextContent('14:44:58 502 1.2 s payment-gateway: upstream timed out')
+  })
+
   it('E: the operations past the named ones are one grey row', async () => {
     const from = at(12, 14, 30)
     serveDrill(api, {
