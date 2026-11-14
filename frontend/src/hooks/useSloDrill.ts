@@ -41,8 +41,9 @@ export interface SloDrillInput {
  * changed. Every read sends the chart's pin, so the panel counts what the picked bars counted.
  *
  * The chart is frozen while the panel is open. A closed bucket whose figures differ from its bar (spans
- * that came late), or an SLO edited after the chart was read, reads the chart again once, and the panel
- * follows it. The reads of stored traces wait a moment after the selection moves.
+ * that came late), or an SLO edited after the chart was read (on any bucket, the one still filling up
+ * included), reads the chart again once, and the panel follows it. The reads of stored traces wait a moment
+ * after the selection moves.
  */
 export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }: SloDrillInput) {
   const latency = sloKind(slo) === 'latency'
@@ -92,10 +93,12 @@ export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }
     }
     if (readAgain.current) return
     const b = breakdown.data
-    if (!b || b.in_progress) return
-    const bars = pickedBars(series.buckets, from, to)
+    if (!b) return
     const edited = !sameTime(b.slo_updated_at, series.slo_updated_at)
-    if (edited || !sameCount(b.figures.bad, bars.bad) || !sameCount(b.figures.total, bars.total)) {
+    // A bucket still filling up counts more than its bar as it goes, so only an edit reads the chart again for it
+    const bars = b.in_progress ? null : pickedBars(series.buckets, from, to)
+    const moved = bars != null && (!sameCount(b.figures.bad, bars.bad) || !sameCount(b.figures.total, bars.total))
+    if (edited || moved) {
       readAgain.current = true
       refetchChart()
     }

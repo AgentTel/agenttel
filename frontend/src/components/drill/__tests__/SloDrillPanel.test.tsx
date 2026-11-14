@@ -1251,6 +1251,40 @@ describe('the one reading of the chart again', () => {
     expect(SLO_UPDATED).not.toBe('2026-11-12T15:30:00Z')
   })
 
+  it('reads the chart once when the SLO was edited after the chart loaded, on the bucket still filling up too', async () => {
+    vi.useFakeTimers({ now: AS_OF + 40_000, toFake: ['Date'] })
+    const live = at(12, 16)
+    const later = AS_OF + 30_000
+    serveDrill(api, {
+      [live]: {
+        // Each read counts more of the bucket than its bar, as a bucket filling up does
+        breakdown: req => {
+          const total = req.query.get('as_of') === iso(later) ? 845 : 830
+          return ok(
+            breakdown({
+              from: iso(live),
+              to: req.query.get('as_of') as string,
+              as_of: req.query.get('as_of') as string,
+              in_progress: true,
+              slo_updated_at: '2026-11-12T15:30:00Z',
+              figures: { total, errors: 4, bad: 4, sli: 1 - 4 / total, burn_rate: 4 / total / 0.005, p99_ms: 300 },
+              by_time: { bar_seconds: 60, anchored: 'epoch', bars: bars(live, 60, [1, 2, 1]) },
+            }),
+          )
+        },
+      },
+    })
+    const { move } = open({ from: live, to: live + Q })
+    await waitFor(() => expect(refetchChart).toHaveBeenCalledTimes(1))
+    // The page hands the panel the chart read again. Were it still to predate the edit, and with the bucket past
+    // its bar, nothing reads the chart a second time
+    move({ series: chartSeries({ as_of: iso(later), to: iso(later) }), from: live, to: live + Q })
+    await waitFor(() => expect(cells()[0]).toBe('Errors · 4 · of 845 requests so far'))
+    expect(api.callsTo('GET /api/slos/:id/breakdown').map(c => c.query.get('as_of'))).toEqual([iso(AS_OF), iso(later)])
+    await act(async () => {})
+    expect(refetchChart).toHaveBeenCalledTimes(1)
+  })
+
   it('reads the chart once for a bucket closed so lately that late spans still land in it', async () => {
     // Closed at 16:00, two minutes before the chart was read: late spans moving its figures are what this read is for
     const closed = at(12, 15, 45)
