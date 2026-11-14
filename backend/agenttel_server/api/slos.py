@@ -1089,8 +1089,10 @@ def _check_readable_window(slo: SloDefinition) -> None:
     "for an operation's availability SLO, which GET /bad-requests gives from the stored traces. With "
     "nothing bad, `operations.rows` and `durations` are empty. `in_progress`: the last bucket was still "
     "filling at `as_of`, so the figures are so far and can pass the bar; `settling`: it closed under 5 "
-    "minutes before. `traces` says which stored traces a request list can still read, and "
-    "`activity_from` where the audit log starts when that's after `from`. `slo_updated_at`: when the "
+    "minutes before. `traces` says which stored traces a request list can still read (from `held_from`) "
+    "and, in `cut_by`, why it starts after where the bars began: `kept`, raw retention (`kept_days`, null "
+    "while no spans are deleted), or `reach`, the `reach_days` (7) one list reads back; null when neither. "
+    "`activity_from` is where the audit log starts when that's after `from`. `slo_updated_at`: when the "
     "SLO was last saved, as this read saw it. 404 for an unknown SLO (a removed one adds `removed_at`); "
     "422 for a pin no chart sent or one planned over an hour ago (\"the chart is out of date\": load it "
     "again), or when the telemetry store refuses the read as too costly; 503 when it can't answer.",

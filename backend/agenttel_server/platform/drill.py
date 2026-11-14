@@ -47,6 +47,7 @@ from agenttel_server.config import settings
 from agenttel_server.models.drill import (
     LIMITED_BY,
     Anchored,
+    CutBy,
     DrillSpan,
     DrillStatusGroups,
     DrillTraces,
@@ -386,24 +387,33 @@ def held_traces(pin: Pin, horizon: datetime | None, *, counted_from: datetime | 
     whole hour, up to 55 minutes after the horizon and its margin: the list starts there too, and
     nothing the bars counted is expired. Expired is only what the bars counted and the list can't read.
 
-    ``kept_days`` is how far back from a selection's end its list reaches, for the panel's "kept for N
-    days": raw retention, at most a lookup's 7 days; 7 while nothing deletes spans, when only that reach
-    can leave part of a selection unlisted.
+    Why the list starts later than the bars began counting (``cut_by``), for the panel's words: "kept"
+    when retention binds, its horizon plus the margin at or after ``raw_end`` less the reach (a tie is
+    "kept"); "reach" when only the reach does; None when the list starts where the bars began. On
+    Postgres or ClickHouse keeping 7 days retention always binds: their horizon is the request's now less
+    7 days, and ``raw_end`` is never after as_of. (The memory store's is where its last pass cut, which
+    can be older, and spans after it are still there to read.) ``kept_days`` is RETENTION_RAW_DAYS while
+    a horizon deletes spans, None while none does, and ``reach_days`` the reach's days.
     """
     end = raw_end(pin)
-    held_from = ceil_to(end - MAX_LOOKUP_RANGE, MINUTE)
-    if horizon is not None:
-        held_from = max(held_from, ceil_to(to_utc(horizon) + OPEN_MARGIN, MINUTE))
-    counted = pin.start
+    reach_from = end - MAX_LOOKUP_RANGE
+    kept_from = to_utc(horizon) + OPEN_MARGIN if horizon is not None else None
+    kept_binds = kept_from is not None and kept_from >= reach_from
+    cut = ceil_to(kept_from if kept_binds else reach_from, MINUTE)
+    held_from, counted = cut, pin.start
     if counted_from is not None:
         held_from = max(held_from, to_utc(counted_from))
         counted = max(counted, to_utc(counted_from))
-    reach = MAX_LOOKUP_RANGE.days
+    cut_by: CutBy | None = None
+    if cut > counted:
+        cut_by = "kept" if kept_binds else "reach"
     return DrillTraces(
-        kept_days=min(settings.retention_raw_days, reach) if horizon is not None else reach,
+        kept_days=settings.retention_raw_days if horizon is not None else None,
+        reach_days=MAX_LOOKUP_RANGE.days,
         held_from=held_from,
         expired=end <= held_from,
         partly_expired=counted < held_from < end,
+        cut_by=cut_by,
     )
 
 

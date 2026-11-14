@@ -485,7 +485,8 @@ def test_the_held_clock_starts_the_list_after_retention_with_a_margin():
     # 16:02:14.418 seven days back, OPEN_MARGIN on, to the next whole minute.
     assert timedelta(minutes=5) == OPEN_MARGIN
     assert traces == DrillTraces(
-        kept_days=settings.retention_raw_days, held_from=_t("2026-11-05T16:08:00Z"), expired=False, partly_expired=False,
+        kept_days=settings.retention_raw_days, reach_days=7, held_from=_t("2026-11-05T16:08:00Z"), expired=False,
+        partly_expired=False, cut_by=None,
     )
     assert raw_window(pin, traces) == (pin.start, pin.end)
 
@@ -495,26 +496,69 @@ def test_a_store_keeping_every_span_still_lists_at_most_a_lookups_reach():
 
     traces = held_traces(pin, None, counted_from=None)
 
-    assert traces.kept_days == 7 and traces.held_from == pin.end - MAX_LOOKUP_RANGE
+    assert (traces.kept_days, traces.reach_days, traces.cut_by) == (None, 7, None)
+    assert traces.held_from == pin.end - MAX_LOOKUP_RANGE
     assert not traces.expired and not traces.partly_expired
 
 
-@pytest.mark.parametrize(("raw_days", "horizon", "kept_days"), [
-    (7, NOW - timedelta(days=7), 7),
-    (3, NOW - timedelta(days=3), 3),
-    (30, NOW - timedelta(days=30), 7),  # kept longer than one list reads: it reaches 7 days back
-    (7, None, 7),  # nothing deleted yet
+@pytest.mark.parametrize(("raw_days", "horizon", "kept_days", "cut_by", "held_from"), [
+    (7, NOW - timedelta(days=7), 7, "kept", "2026-11-05T16:08:00Z"),
+    (3, NOW - timedelta(days=3), 3, "kept", "2026-11-09T16:08:00Z"),
+    # Kept longer than one list reads: the 7 days it reaches back from the selection's end start it.
+    (30, NOW - timedelta(days=30), 30, "reach", "2026-11-05T12:00:00Z"),
+    (7, None, None, "reach", "2026-11-05T12:00:00Z"),  # nothing deleted yet
 ], ids=["7 days", "3 days", "30 days", "nothing deleted"])
-def test_kept_days_is_how_far_back_a_list_reaches(monkeypatch, raw_days, horizon, kept_days):
-    """The panel's "Traces are kept for N days" explains held_from: what a list reaches back to from the
-    selection's end. A drag past it is expired_before whether retention or a lookup's 7 days cut it."""
+def test_a_list_says_which_limit_starts_it_late(monkeypatch, raw_days, horizon, kept_days, cut_by, held_from):
+    """A 10-day drag of the 30-day chart, on four installs. The panel says why its list starts at held_from:
+    "Traces are kept for N days" only when retention cut it there, kept_days being the install's own retention;
+    otherwise the 7 days one list reaches back did. kept_days is null while nothing deletes spans."""
     monkeypatch.setattr(settings, "retention_raw_days", raw_days)
     ten_days = _pin("2026-11-02T12:00:00Z", "2026-11-12T12:00:00Z", 21600, 3600)
 
     traces = held_traces(ten_days, horizon, counted_from=None)
 
-    assert traces.kept_days == kept_days and traces.partly_expired
-    assert raw_end(ten_days) - traces.held_from <= timedelta(days=kept_days)
+    assert (traces.kept_days, traces.reach_days, traces.cut_by) == (kept_days, 7, cut_by)
+    assert (traces.held_from, traces.partly_expired, traces.expired) == (_t(held_from), True, False)
+    assert raw_end(ten_days) - traces.held_from <= timedelta(days=traces.reach_days)
+    if cut_by == "kept":
+        assert raw_end(ten_days) - traces.held_from <= timedelta(days=kept_days)
+
+
+def test_retention_wins_a_tie_with_the_reach():
+    """Retention's horizon and margin at the very time the reach starts, the selection's end less 7 days:
+    "kept". A second earlier, the reach is what starts the list, at the same minute."""
+    ten_days = _pin("2026-11-02T12:00:00Z", "2026-11-12T12:00:00Z", 21600, 3600)
+    reach_from = raw_end(ten_days) - MAX_LOOKUP_RANGE
+
+    tie = held_traces(ten_days, reach_from - OPEN_MARGIN, counted_from=None)
+    earlier = held_traces(ten_days, reach_from - OPEN_MARGIN - timedelta(seconds=1), counted_from=None)
+
+    assert (tie.cut_by, tie.held_from) == ("kept", reach_from)
+    assert (earlier.cut_by, earlier.held_from) == ("reach", reach_from)
+
+
+def test_on_a_7_day_install_the_reason_is_always_kept():
+    """Postgres's and ClickHouse's horizon is the request's now less 7 days, and its margin puts it after the
+    reach's start, as_of less 7 days at the latest, whatever the selection: keeping 7 days, they only ever say
+    "kept"."""
+    rng = random.Random(3)
+    reasons = set()
+    for _ in range(2000):
+        step = timedelta(seconds=rng.choice(STEPS))
+        resolution = HOUR if not step % HOUR else MINUTE
+        as_of = AS_OF - timedelta(seconds=rng.randrange(0, 3600))
+        now = as_of + timedelta(seconds=rng.randrange(0, 3600))
+        start = floor_to(as_of - timedelta(seconds=rng.randrange(0, 12 * 86400)), step)
+        end = min(start + rng.randrange(1, 60) * step, as_of)
+        if end <= start:
+            continue
+        pin = Pin(start=start, end=end, step=step, resolution=resolution, as_of=as_of)
+        for counted_from in (None, ceil_to(as_of - timedelta(days=7), resolution), ceil_to(as_of - timedelta(days=395), HOUR)):
+            traces = held_traces(pin, now - timedelta(days=7), counted_from=counted_from)
+            reasons.add(traces.cut_by)
+            assert traces.cut_by in (None, "kept"), (pin, now, counted_from)
+            assert (traces.cut_by is None) == (traces.held_from <= max(start, counted_from or start))
+    assert reasons == {None, "kept"}
 
 
 def test_a_bucket_older_than_the_held_spans_has_expired():
@@ -522,6 +566,7 @@ def test_a_bucket_older_than_the_held_spans_has_expired():
     traces = held_traces(first_hour, NOW - timedelta(days=7), counted_from=KEPT_MINUTES)
 
     assert traces.expired and not traces.partly_expired
+    assert traces.cut_by == "kept"  # an expired list is only ever retention's: the reach leaves 7 days
     assert raw_window(first_hour, traces) is None
 
 
@@ -529,7 +574,7 @@ def test_a_bucket_the_horizon_cuts_through_is_partly_expired():
     second_hour = _pin("2026-11-05T16:00:00Z", "2026-11-05T17:00:00Z", 3600, 60)
     traces = held_traces(second_hour, NOW - timedelta(days=7), counted_from=KEPT_MINUTES)
 
-    assert traces.partly_expired and not traces.expired
+    assert traces.partly_expired and not traces.expired and traces.cut_by == "kept"
     assert raw_window(second_hour, traces) == (_t("2026-11-05T16:08:00Z"), second_hour.end)
 
 
@@ -542,9 +587,10 @@ def test_the_held_clock_is_the_requests_own_not_the_charts():
     as_of_the_chart = held_traces(bucket, AS_OF - timedelta(days=7), counted_from=KEPT_MINUTES)
     as_of_the_click = held_traces(bucket, later - timedelta(days=7), counted_from=KEPT_MINUTES)
 
-    assert not as_of_the_chart.partly_expired
+    assert not as_of_the_chart.partly_expired and as_of_the_chart.cut_by is None
     # 17:02:13.418 seven days back, OPEN_MARGIN on, to the next whole minute.
     assert as_of_the_click.partly_expired and as_of_the_click.held_from == _t("2026-11-05T17:08:00Z")
+    assert as_of_the_click.cut_by == "kept"
 
 
 def test_a_bars_spans_run_to_the_end_of_tos_minute_or_hour_but_never_past_as_of():
@@ -599,28 +645,29 @@ def test_a_live_buckets_list_reads_up_to_as_of():
     assert traces.held_from == _t("2026-11-05T16:03:00Z") == ceil_to(AS_OF - MAX_LOOKUP_RANGE, MINUTE)
 
 
-@pytest.mark.parametrize(("horizon", "counted_from", "partly"), [
-    (None, None, True),  # a store holding everything: a lookup's 7 days are the most it lists
-    (NOW - timedelta(days=7), ROLLUP_HOURS, True),  # ClickHouse: the bars counted all 8 days
-    (NOW - timedelta(days=7), KEPT_HOURS, False),  # Postgres or memory: the bars counted the 7 days it lists
+@pytest.mark.parametrize(("horizon", "counted_from", "partly", "cut_by"), [
+    (None, None, True, "reach"),  # a store holding everything: a lookup's 7 days are the most it lists
+    (NOW - timedelta(days=7), ROLLUP_HOURS, True, "kept"),  # ClickHouse: the bars counted all 8 days
+    (NOW - timedelta(days=7), KEPT_HOURS, False, None),  # Postgres or memory: the bars counted the 7 days it lists
 ], ids=["kept", "rollups kept longer", "kept 7 days"])
-def test_a_raw_read_never_covers_more_than_a_lookup(horizon, counted_from, partly):
+def test_a_raw_read_never_covers_more_than_a_lookup(horizon, counted_from, partly, cut_by):
     # Eight days of the 30-day chart up to its last bucket, still filling: raw_end is as_of.
     drag = _pin("2026-11-04T12:00:00Z", AS_OF.isoformat(), 21600, 3600)
     traces = held_traces(drag, horizon, counted_from=counted_from)
     start, end = raw_window(drag, traces)
-    assert traces.partly_expired == partly and not traces.expired
+    assert (traces.partly_expired, traces.expired, traces.cut_by) == (partly, False, cut_by)
     assert end == AS_OF and end - start <= MAX_LOOKUP_RANGE
     assert start == traces.held_from >= ceil_to(AS_OF - MAX_LOOKUP_RANGE, MINUTE)
 
 
-@pytest.mark.parametrize(("counted_from", "held_from", "partly"), [
-    # Postgres or memory, as of the chart: its hours start at 17:00, past the horizon's 16:08, and so does the list.
-    (KEPT_HOURS, _t("2026-11-05T17:00:00Z"), False),
+@pytest.mark.parametrize(("counted_from", "held_from", "partly", "cut_by"), [
+    # Postgres or memory, as of the chart: its hours start at 17:00, past the horizon's 16:08, and so does the
+    # list: where the bars began, so no limit cut it.
+    (KEPT_HOURS, _t("2026-11-05T17:00:00Z"), False, None),
     # ClickHouse: its hourly rollups count the whole bucket, its raw spans only from 16:08.
-    (ROLLUP_HOURS, _t("2026-11-05T16:08:00Z"), True),
+    (ROLLUP_HOURS, _t("2026-11-05T16:08:00Z"), True, "kept"),
 ], ids=["kept 7 days", "rollups kept longer"])
-def test_a_list_never_starts_before_its_hourly_bar_does(counted_from, held_from, partly):
+def test_a_list_never_starts_before_its_hourly_bar_does(counted_from, held_from, partly, cut_by):
     """The 30-day chart's 6-hour bucket the 7-day horizon cuts through. Its bar counts whole hours from the
     first one the store holds as of the chart, so a list from the horizon's next minute would hold up to 55
     minutes of spans the bar never counted: By status adding up to more than the bar."""
@@ -628,7 +675,7 @@ def test_a_list_never_starts_before_its_hourly_bar_does(counted_from, held_from,
 
     traces = held_traces(six_hours, NOW - timedelta(days=7), counted_from=counted_from)
 
-    assert (traces.held_from, traces.partly_expired, traces.expired) == (held_from, partly, False)
+    assert (traces.held_from, traces.partly_expired, traces.expired, traces.cut_by) == (held_from, partly, False, cut_by)
     assert raw_window(six_hours, traces) == (held_from, six_hours.end)
 
 
@@ -641,6 +688,8 @@ def test_a_bar_that_counted_none_of_its_selection_lists_nothing():
     traces = held_traces(hour, NOW - timedelta(days=7), counted_from=KEPT_HOURS)
 
     assert traces.expired and not traces.partly_expired and raw_window(hour, traces) is None
+    # Neither limit starts the list after where the bar began, its end: there's nothing for a reason to explain.
+    assert traces.cut_by is None
 
 
 # -- the raw spans: where the guided reads look ------------------------------------------
@@ -753,7 +802,10 @@ def test_the_slowest_list_above_that_bucket_is_its_own():
 
 
 def _traces(*, expired: bool = False, partly: bool = False) -> DrillTraces:
-    return DrillTraces(kept_days=7, held_from=_t("2026-11-05T16:08:00Z"), expired=expired, partly_expired=partly)
+    return DrillTraces(
+        kept_days=7, reach_days=7, held_from=_t("2026-11-05T16:08:00Z"), expired=expired, partly_expired=partly,
+        cut_by="kept" if expired or partly else None,
+    )
 
 
 def test_the_reasons_come_in_the_panels_order():

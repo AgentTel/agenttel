@@ -212,8 +212,9 @@ async def test_every_request_the_bar_counts_is_listed_newest_first_and_by_status
     assert reset["error"] == "ConnectionResetError"
     assert by_id[errors[0].span_id]["error"] is None
 
-    assert data["traces"] == {  # a store deleting nothing: a list reaches 7 days back
-        "kept_days": 7, "held_from": data["traces"]["held_from"], "expired": False, "partly_expired": False,
+    assert data["traces"] == {  # a store deleting nothing: kept_days null, and a list reaches 7 days back
+        "kept_days": None, "reach_days": 7, "held_from": data["traces"]["held_from"], "expired": False,
+        "partly_expired": False, "cut_by": None,
     }
     assert data["traces_link"] == {
         "service": SERVICE, "operation": OPERATION, "entry": "served", "tab": "errors", "min_duration": None,
@@ -415,7 +416,7 @@ async def test_a_bucket_the_traces_horizon_cuts_through_lists_what_is_kept(clien
     data, _ = await _requests(client, slo, pin, group="status")
 
     assert data["traces"]["partly_expired"] is True and data["traces"]["expired"] is False
-    assert data["traces"]["kept_days"] == settings.retention_raw_days
+    assert (data["traces"]["kept_days"], data["traces"]["cut_by"]) == (settings.retention_raw_days, "kept")
     assert data["matched"] == 8.0
     assert data["stored"] == {"spans": 5, "weight": 5.0, "capped": False}
     assert data["limited_by"] == ["expired_before"]
@@ -490,6 +491,8 @@ async def test_open_in_traces_over_a_drag_past_7_days_opens_the_days_the_list_re
 
     link = data["traces_link"]
     assert data["limited_by"] == ["expired_before"]
+    # Nothing deletes spans here: the 7 days one list reaches back start it, not retention.
+    assert (data["traces"]["kept_days"], data["traces"]["reach_days"], data["traces"]["cut_by"]) == (None, 7, "reach")
     assert (_time(link["from"]), _time(link["to"])) == (_time(data["traces"]["held_from"]), _time(pin["to"]))
     assert _time(link["to"]) - _time(link["from"]) == 7 * DAY
     opened = await _open_in_traces(client, data)
@@ -864,7 +867,9 @@ async def test_the_answer_is_in_the_envelope(client, memory_telemetry_store, clo
     assert set(body["data"]) == {
         "from", "to", "as_of", "order", "matched", "spans", "stored", "groups", "traces", "limited_by", "traces_link",
     }
-    assert set(body["data"]["traces"]) == {"kept_days", "held_from", "expired", "partly_expired"}
+    assert set(body["data"]["traces"]) == {
+        "kept_days", "reach_days", "held_from", "expired", "partly_expired", "cut_by",
+    }
     assert set(body["data"]["traces_link"]) == {"service", "operation", "entry", "tab", "min_duration", "from", "to"}
     assert set(body["data"]["spans"][0]) == {
         "trace_id", "span_id", "operation", "span_kind", "start_time", "end_time", "duration_ms", "status",

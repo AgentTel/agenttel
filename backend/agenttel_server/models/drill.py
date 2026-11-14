@@ -51,20 +51,30 @@ ServiceRank = Literal["errors", "total"]
 RequestMatch = Literal["errors", "slow", "all"]
 
 
+# Which of a request list's two limits starts it after where the bars began counting: the install's
+# raw retention ("kept"), or the most days one list reads back from the selection's end ("reach").
+CutBy = Literal["kept", "reach"]
+
+
 class DrillTraces(BaseModel):
     """The raw spans a selection's request list reads, as of the request's own clock.
 
     ``held_from`` is the first minute the list reads: where raw retention leaves spans, plus a
     margin so a listed trace still opens, never before the first bucket the bars counted, and
-    never more than a lookup's 7 days before the selection's end. ``kept_days`` is how many days
-    back from the selection's end the list reaches, the panel's "kept for N days": the install's raw
-    retention, at most those 7, and 7 while the store deletes no spans.
+    never more than ``reach_days`` before the selection's end. ``cut_by`` says which limit made it
+    later than where the bars began counting, for the panel's reason: "kept" ("Traces are kept for
+    ``kept_days`` days") when retention's horizon and margin are at or after the reach's start, a tie
+    included; "reach" when only the reach is; None when neither did. On Postgres or ClickHouse keeping
+    7 days it's always "kept", and a selection that expired with anything counted is only ever "kept":
+    the reach always leaves 7 days before its end.
     """
 
-    kept_days: int
+    kept_days: int | None  # the install's raw retention in days; None while the store deletes no spans
+    reach_days: int  # the most days one list reads back from the selection's end: 7
     held_from: datetime
     expired: bool  # nothing of the selection is held
     partly_expired: bool  # held_from falls inside what the bars counted of it
+    cut_by: CutBy | None  # which limit made held_from later than where the bars began; None: neither
 
 
 class StoredSpans(BaseModel):

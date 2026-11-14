@@ -194,8 +194,9 @@ _OPERATION = (
     "`operations` has the top 50 by `rank` (`errors` for the Errors chart, `total` for Requests and "
     "Latency), ties by name, and the rest in `others`; rows and others add up to the figures. "
     "`in_progress`: the last bucket was still filling at `as_of`; `settling`: it closed under 5 minutes "
-    "before. `traces` says which stored traces a request list can still read, and `activity_from` where "
-    "the audit log starts when that's after `from`. 404 for a service this tenant hasn't; 422 for a chart "
+    "before. `traces` says which stored traces a request list can still read, and why it starts late "
+    "(`cut_by`), as on an SLO's breakdown; `activity_from` where the audit log starts when that's after "
+    "`from`. 404 for a service this tenant hasn't; 422 for a chart "
     "drawn from metric points, a pin no chart sent or one planned over an hour ago (\"the chart is out of "
     "date\": load it again), or a read too costly for the telemetry store; 503 when it can't answer.",
     responses={

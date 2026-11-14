@@ -489,6 +489,7 @@ async def test_open_in_traces_over_a_drag_past_7_days_starts_where_the_list_read
 
     link = data["traces_link"]
     assert data["limited_by"] == ["expired_before"]
+    assert (data["traces"]["kept_days"], data["traces"]["reach_days"], data["traces"]["cut_by"]) == (None, 7, "reach")
     assert (_time(link["from"]), _time(link["to"])) == (_time(data["traces"]["held_from"]), _time(pin["to"]))
     tab = await client.get("/api/traces/errors", params={
         "service_name": link["service"], "from": link["from"], "to": link["to"], "limit": 100,
@@ -591,7 +592,9 @@ async def test_the_answers_are_in_the_envelope(client, memory_telemetry_store, c
     }
     assert set(body["data"]["operations"]) == {"rank", "rows", "others"}
     assert set(body["data"]["operations"]["rows"][0]) == {"operation", "total", "errors", "error_rate", "latency_p99_ms"}
-    assert set(body["data"]["traces"]) == {"kept_days", "held_from", "expired", "partly_expired"}
+    assert set(body["data"]["traces"]) == {
+        "kept_days", "reach_days", "held_from", "expired", "partly_expired", "cut_by",
+    }
 
     body = (await client.get(f"/api/services/{SERVICE}/requests", params={**pin, "match": "errors"})).json()
     assert set(body) == {"data", "error", "meta"}

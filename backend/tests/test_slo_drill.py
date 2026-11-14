@@ -306,7 +306,7 @@ async def test_the_7_day_charts_first_bucket_reads_as_its_bar_with_retention_and
         assert (data["traces"]["expired"], data["traces"]["partly_expired"]) == (False, True)
     else:  # the horizon moves with the clock, past the bucket's end
         assert (data["traces"]["expired"], data["traces"]["partly_expired"]) == (True, False)
-    assert data["traces"]["kept_days"] == settings.retention_raw_days
+    assert (data["traces"]["kept_days"], data["traces"]["cut_by"]) == (settings.retention_raw_days, "kept")
 
 
 # --- a drag, and By time ---------------------------------------------------------------------
@@ -516,7 +516,9 @@ async def test_the_answer_is_in_the_envelope(client, memory_telemetry_store, clo
         "slo_id", "from", "to", "as_of", "in_progress", "settling", "figures", "rule", "by_time", "group_by",
         "operations", "durations", "traces", "activity_from", "slo_updated_at",
     }
-    assert set(body["data"]["traces"]) == {"kept_days", "held_from", "expired", "partly_expired"}
+    assert set(body["data"]["traces"]) == {
+        "kept_days", "reach_days", "held_from", "expired", "partly_expired", "cut_by",
+    }
 
 
 # --- refusals ----------------------------------------------------------------------------------
