@@ -689,7 +689,8 @@ function ChartsSection({
             : step
         }
         selected={openChart === panelChart}
-        className="scroll-mt-14"
+        // Scrolled in under the top bar, and with room below for its outline
+        className="scroll-mb-2 scroll-mt-14"
         {...state}
       >
         <TimeChart
