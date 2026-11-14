@@ -467,6 +467,16 @@ describe('Open in Traces', () => {
     expect(trigger()).toHaveAccessibleName(/, paused$/)
   })
 
+  it('takes a link that ends after this browser’s clock, inside the minute the page allows, as the link gives it', async () => {
+    const now = Date.now()
+    // The chart's as_of half a minute ahead of this clock, as when the browser runs a little behind the server
+    const link = { ...ERRORS, from: new Date(now - 90_000).toISOString(), to: new Date(now + 30_000).toISOString() }
+    const href = tracesHref(link)
+    expect(new URL(href, 'http://x').searchParams.get('to')).toBe(link.to)
+    renderAt(href)
+    await asked('/api/traces/errors', { from: link.from, to: link.to, operation: 'POST /payments' })
+  })
+
   it('shows the filters only on the tabs they narrow, and the URL keeps them for those tabs', async () => {
     renderAt(tracesHref(ERRORS))
     await userEvent.click(tab(/All Traces/))
