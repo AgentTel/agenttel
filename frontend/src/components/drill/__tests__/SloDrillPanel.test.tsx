@@ -167,7 +167,7 @@ describe('frame 1: one bucket open', () => {
     // The agents: the bucket and the hour after; an alert raised before it; what changed: the hour before
     const audit = api.callsTo('GET /api/audit')
     expect(audit.find(c => !c.query.get('action'))?.query.toString()).toBe(
-      new URLSearchParams({ service: 'checkout', from: b?.query.get('from') as string, to: iso(to + HOUR).replace('.000Z', 'Z'), limit: '50' }).toString(),
+      new URLSearchParams({ service: 'checkout', from: b?.query.get('from') as string, to: iso(to + HOUR).replace('.000Z', 'Z'), limit: '200' }).toString(),
     )
     expect(audit.find(c => c.query.get('action'))?.query.get('to')).toBe(b?.query.get('from'))
     expect(api.callsTo('GET /api/deployments')[0]?.query.get('from')).toBe(iso(from - HOUR).replace('.000Z', 'Z'))
@@ -847,6 +847,53 @@ describe('agents and changes, at their edges', () => {
     move({ from: from - Q, to: from })
     expect(await screen.findByText("Older activity isn't kept, so there's none for this bucket.")).toBeInTheDocument()
     expect(screen.queryByText(/Nothing recorded/)).not.toBeInTheDocument()
+  })
+
+  it('reads the audit log on, a page at a time, so a busy hour after the bucket can’t push its own rows out', async () => {
+    const from = at(12, 14, 30)
+    // Newest first: the hour after fills the first page, and the bucket's own alert is on the second
+    const busy = Array.from({ length: 200 }, (_, i) =>
+      auditRow(`after-${i}`, at(12, 15, 40) - i * 9000, { description: 'GET /cart availability is burning.', input_data: { slo_id: 'slo-cart' } }),
+    )
+    serveDrill(api, {
+      [from]: {
+        activity: req =>
+          req.query.get('cursor') === 'page-2'
+            ? ok([auditRow('a-alert', at(12, 14, 38))], { next_cursor: null })
+            : ok(busy, { next_cursor: 'page-2' }),
+      },
+    })
+    open({ from, to: from + Q })
+    expect(await within(await findRegion('What the agents did')).findByText(/Raised a burn-rate alert/)).toBeInTheDocument()
+    expect(timedRows('What the agents did')).toEqual([
+      '14:38 | SLO agent · Raised a burn-rate alert: POST /payments availability is burning at 25.1× over the last hour, with 88.4% of its budget left. Severity: page.',
+    ])
+    const pages = api.callsTo('GET /api/audit').filter(c => !c.query.get('action'))
+    expect(pages.map(c => c.query.get('cursor'))).toEqual([null, 'page-2'])
+    // Every page reads the same range
+    expect(new Set(pages.map(c => `${c.query.get('from')} ${c.query.get('to')} ${c.query.get('limit')}`)).size).toBe(1)
+  })
+
+  it('says where the list starts when a long range has more activity than the panel reads', async () => {
+    const from = at(12, 14, 30)
+    let page = 0
+    serveDrill(api, {
+      [from]: {
+        activity: () => {
+          page++
+          const rows = Array.from({ length: 200 }, (_, i) => auditRow(`p${page}-${i}`, at(12, 15, 30) - (page - 1) * 200 * 1000 - i * 1000))
+          return ok(rows, { next_cursor: `page-${page + 1}` })
+        },
+      },
+    })
+    open({ from, to: from + Q })
+    const oldest = dayjs(at(12, 15, 30) - 999 * 1000).format('D MMM HH:mm')
+    expect(
+      await within(await findRegion('What the agents did')).findByText(
+        `Too much activity to list for this range, so this starts at ${oldest}. Pick a shorter one.`,
+      ),
+    ).toBeInTheDocument()
+    expect(api.callsTo('GET /api/audit').filter(c => !c.query.get('action'))).toHaveLength(5)
   })
 
   it('uses the page’s own deploys when the window is inside what it read', async () => {

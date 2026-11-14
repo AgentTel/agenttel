@@ -5,6 +5,7 @@ import {
   AGENTS_HEADING,
   CHANGES_HEADING,
   CORRECTION,
+  NEEDS_UX_ACTIVITY_CUT,
   agentsSpan,
   agentsSpanToNow,
   changesSpan,
@@ -77,14 +78,16 @@ export function Activity({
     )
   }
 
-  // The audit log may not reach back to the selection's start
+  // The audit log may not reach back to the selection's start; or a long range has more of it than the panel reads
   const keptAt = keptFrom ? Date.parse(keptFrom) : null
   const notKept =
-    keptAt == null || !(keptAt > activity.from)
-      ? null
-      : keptAt >= end
-        ? olderActivityNone(unit)
-        : olderActivityFrom(clockText(keptAt, { withDate: true }))
+    activity.cutAt != null
+      ? NEEDS_UX_ACTIVITY_CUT(clockText(activity.cutAt, { withDate: true }))
+      : keptAt == null || !(keptAt > activity.from)
+        ? null
+        : keptAt >= end
+          ? olderActivityNone(unit)
+          : olderActivityFrom(clockText(keptAt, { withDate: true }))
   const alert = activity.earlierAlert
   const empty = !alert && activity.rows.length === 0
 

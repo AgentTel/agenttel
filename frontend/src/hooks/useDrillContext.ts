@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { api, ResponseError, type AuditEntryInfo, type Deployment } from '@/api/client'
+import { api, ResponseError, type AuditEntryInfo, type AuditPage, type Deployment } from '@/api/client'
 import { drillApi } from '@/api/drill'
 import { drillTime } from '@/lib/drill'
 
@@ -12,6 +12,13 @@ import { drillTime } from '@/lib/drill'
 const HOUR = 3_600_000
 /** The most deploys a page asks for: a page list this long may have left some out. */
 const PAGE_DEPLOYS = 100
+/**
+ * The audit log comes newest first, a page at a time: the panel reads on until it reaches the selection's start,
+ * so a busy hour after it can't push the selection's own rows out. The most the API gives a page, and the most
+ * pages read.
+ */
+export const AUDIT_PAGE = 200
+export const AUDIT_PAGES = 5
 
 /**
  * What every drill read shares. A drill counts what the frozen chart counted, so nothing refreshes while
@@ -70,7 +77,19 @@ export function useDrillActivity({ service, sloId, from, to, readAt }: DrillSubj
   const activityTo = to + HOUR
   const activity = useQuery({
     queryKey: ['drill', 'activity', service, from, to, readAt],
-    queryFn: () => api.listAudit({ service, from: drillTime(from), to: drillTime(Math.min(activityTo, Date.now())), limit: 50 }),
+    queryFn: async () => {
+      // One range for every page, as its cursor asks
+      const range = { service, from: drillTime(from), to: drillTime(Math.min(activityTo, Date.now())), limit: AUDIT_PAGE }
+      const rows: AuditEntryInfo[] = []
+      let cursor: string | null = null
+      for (let page = 0; page < AUDIT_PAGES; page++) {
+        const read: AuditPage = await api.listAuditPage(cursor ? { ...range, cursor } : range)
+        rows.push(...read.data)
+        cursor = read.meta.next_cursor
+        if (!cursor) return { rows, complete: true }
+      }
+      return { rows, complete: false }
+    },
     ...DRILL_READ,
   })
   const alerts = useQuery({
@@ -79,7 +98,8 @@ export function useDrillActivity({ service, sloId, from, to, readAt }: DrillSubj
     enabled: sloId != null,
     ...DRILL_READ,
   })
-  const named = (activity.data ?? []).filter(e => {
+  const read = activity.data?.rows ?? []
+  const named = read.filter(e => {
     if (sloId == null) return true
     const ids = sloIdsOf(e)
     return ids.length === 0 || ids.includes(sloId)
@@ -96,8 +116,11 @@ export function useDrillActivity({ service, sloId, from, to, readAt }: DrillSubj
   const earlierAlert =
     earlier && earlierHours != null && from - Date.parse(earlier.timestamp) < earlierHours * HOUR ? { entry: earlier, hours: earlierHours } : null
   const asked = sloId != null ? [activity, alerts] : [activity]
+  // Too many rows for the pages read: the oldest one read is where the list starts
+  const cutAt = activity.data && !activity.data.complete && read.length ? Math.min(...read.map(e => Date.parse(e.timestamp))) : null
   return {
     rows: [...named].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp)),
+    cutAt,
     earlierAlert,
     pending: asked.some(q => q.isPending),
     failed: asked.some(q => q.isError),
