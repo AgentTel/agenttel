@@ -9,7 +9,7 @@ filled in once here, so the templates are fixed strings.
 from __future__ import annotations
 
 from agenttel_server.platform.telemetry_store.edges import LEAF_NAME_KEYS
-from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE
+from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, RANK_STEPS
 
 # What an insert sends, and a span read selects after tenant_id. The columns migration 0005 materializes
 # are computed by ClickHouse, so they're never sent.
@@ -125,8 +125,10 @@ SLI_LAST = {
 # One key's cells by operation (sli_breakdown): its operations ranked over the whole read, each counted by
 # the key's rule (only_entries, from store._entry_rule), as series.rank_value ranks them, ties by name. The
 # first max_operations keep their name and every other is summed under named = 0, so a service with
-# thousands of operations is still at most max_operations + 1 rows a bucket. How many operations the read
-# holds is one more scan of the same rows. Plain equality on the key, so each scan stays on its sorting key.
+# thousands of operations is still at most max_operations + 1 rows a bucket. Ranks compare to a thousandth of
+# a request, as series.rank_key does, so a sum added in another order ties as it does there. How many
+# operations the read holds is one more scan of the same rows. Plain equality on the key, so each scan stays
+# on its sorting key.
 _BREAKDOWN_COUNTED = "NOT {only_entries:Bool} OR entry_class != 2"
 _BREAKDOWN_RANKS = {
     "errors": f"sumIf(errors, {_BREAKDOWN_COUNTED})",
@@ -149,7 +151,7 @@ def _breakdown(table: str, key: str, rank: str) -> str:
             FROM {table}
             WHERE {where}
             GROUP BY operation_name
-            ORDER BY {rank} DESC, operation_name
+            ORDER BY floor({rank} * {RANK_STEPS} + 0.5) DESC, operation_name
             LIMIT {{max_operations:UInt32}})
         SELECT operation_name IN (SELECT operation_name FROM ranked) AS named, if(named, operation_name, '') AS op,
                {_STEP_BUCKET} AS step_bucket, {_COUNTS}, {_HISTOGRAMS},

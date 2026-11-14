@@ -1196,6 +1196,25 @@ async def test_sixty_operations_come_back_as_fifty_and_others(store, all_spans):
     assert alone.operation == "op30" and sum(b.total for b in alone.buckets) == counted["op30"]["total"]
 
 
+async def test_ranks_equal_but_for_the_order_they_were_added_in_tie_and_go_by_name(store):
+    """0.1 and 0.2 add up to 0.30000000000000004, a last bit over 0.3, and in another order, as ClickHouse adds in
+    parallel, a sum can land either side. Ranks compare to a thousandth of a request, so "z" and "a" tie by every
+    rank, on every store, and the one named is "a"."""
+    tenant, base, now = _tenant(), _base(), datetime.now(timezone.utc)
+    await store.write_spans(tenant, [
+        _span("svc", operation, base + timedelta(seconds=seconds), 1000.0, error=True, weight=weight, kind="SERVER")
+        for operation, seconds, weight in (("z", 10, 0.1), ("z", 20, 0.2), ("a", 30, 0.3))
+    ])
+
+    for rank in RANKS:
+        breakdown = await store.sli_breakdown(
+            tenant, OperationKey("svc", None), base, base + MINUTE, MINUTE, resolution=MINUTE, rank=rank,
+            max_operations=1, now=now,
+        )
+        assert ([row.operation for row in breakdown.operations], breakdown.other_operations) == (["a"], 1), rank.by
+        _assert_adds_up(breakdown)
+
+
 async def test_a_breakdown_reads_a_charts_bucket_in_its_bars(store):
     """By time and By duration come from the one read. A 15-minute bucket read in minutes is 15 bars that add
     up to the bar the chart drew, histogram included, so its slow weight is the bar's. Three buckets dragged
@@ -1239,6 +1258,10 @@ async def test_a_breakdown_is_refused_over_its_limits(store):
             )
     with pytest.raises(ValueError):
         await store.sli_breakdown(_tenant(), key, now - HOUR, now, HOUR, resolution=5 * MINUTE, rank=rank, now=now)
+    for over_bucket in (-(2**15) - 1, 2**15):  # the stores keep a bucket in 16 bits: past them, a bad request
+        with pytest.raises(ValueError):
+            SliRank(by="slow", over_bucket=over_bucket)
+    assert SliRank(by="slow", over_bucket=2**15 - 1).over_bucket == 2**15 - 1
 
 
 async def test_a_breakdown_stays_in_the_tenant(store):

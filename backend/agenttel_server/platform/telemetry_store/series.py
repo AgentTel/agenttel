@@ -84,6 +84,8 @@ RESOLUTIONS = (MINUTE, HOUR)
 MINUTE_HORIZON = timedelta(days=7)
 # How far back a key's deciding spans are looked for: the longest window an SLO can be created with.
 ENTRY_LOOKBACK = timedelta(days=90)
+# A breakdown compares ranks in thousandths of a request (rank_key).
+RANK_STEPS = 1000
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
@@ -376,6 +378,14 @@ def rank_value(rank: SliRank, total: float, errors: float, latency: Mapping[int,
     return histogram.weight_above_bucket(latency, rank.over_bucket)
 
 
+def rank_key(value: float) -> float:
+    """A rank as a breakdown compares it: to the nearest thousandth of a request (RANK_STEPS). A sum of
+    fractional weights differs in its last bits by the order it was added in, and ClickHouse adds in parallel,
+    so two ranks equal within that would otherwise split the 50th place differently by store. Equal here, they
+    go by name. floor(x × RANK_STEPS + 0.5), the same IEEE arithmetic queries.SLI_BREAKDOWN does in SQL."""
+    return math.floor(value * RANK_STEPS + 0.5)
+
+
 def _summed(start: datetime, parts: Sequence[SliBucket], key: OperationKey, rule: EntryRule) -> SliBucket:
     """Some rows' buckets at one start added up, in order, as a breakdown's series has them."""
     return _as_bucket(
@@ -402,7 +412,8 @@ def assemble_breakdown(
 ) -> SliBreakdown:
     """``sli_breakdown``'s answer from per-operation cells, every operation counted as the key counts it.
 
-        the key's operations ───────▶ ranked by ``rank`` over the whole read (``rank_value``), ties by name
+        the key's operations ───────▶ ranked by ``rank`` over the whole read (``rank_value``), compared to a
+                                      thousandth of a request (``rank_key``), ties by name
         the first max_operations ───▶ operations: a dense series each, histograms and no percentiles
         the rest ───────────────────▶ others: their cells summed, a dense series, the same
         series ─────────────────────▶ operations, then others, added up bucket by bucket, with percentiles
@@ -419,7 +430,7 @@ def assemble_breakdown(
 
     def place(operation: str) -> tuple[float, str]:
         total, errors, latency, _ = _counted(list(by_operation[operation].values()), only_entries)
-        return -rank_value(rank, total, errors, latency), operation
+        return -rank_key(rank_value(rank, total, errors, latency)), operation
 
     def dense(parts: Mapping[datetime, Sequence[SliCell]]) -> list[SliBucket]:
         # Histograms and no percentiles: a caller adds a row's buckets up and reads one from what they merge

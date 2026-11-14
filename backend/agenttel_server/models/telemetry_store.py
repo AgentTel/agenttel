@@ -114,7 +114,8 @@ class SliRank(BaseModel):
     operation name."""
 
     by: Literal["errors", "total", "slow"]
-    over_bucket: int | None = None  # slow: weight in histogram buckets above this one
+    # slow: weight in histogram buckets above this one; the stores keep a bucket in 16 bits, as SpanQuery's
+    over_bucket: int | None = Field(default=None, ge=-32768, le=32767)
 
     @model_validator(mode="after")
     def _a_slow_rank_has_its_bucket(self) -> SliRank:
