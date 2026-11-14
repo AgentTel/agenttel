@@ -1,5 +1,5 @@
 import type { AuditEntryInfo, CorrectionWindowInfo, Deployment, SloInfo, SloSeries } from '@/api/client'
-import type { DrillRequestPage, DrillSpan, DrillTraces, SloBreakdown, SloDrillBar } from '@/api/drill'
+import type { DrillRequestPage, DrillSpan, DrillTraces, DrillTracesLink, SloBreakdown, SloDrillBar } from '@/api/drill'
 import { ok, type ApiStub, type StubHandler, type StubRequest } from './apiStub'
 
 /**
@@ -184,10 +184,12 @@ export function newestErrors(end: number, n: number): DrillSpan[] {
 /**
  * Frame 1's list: 20 of 402, newest first, and By status. `matched` is the list's own count of what the bars
  * count, which a closed bucket's figures must equal (or the panel reads the chart again): a test whose breakdown
- * counts another number gives its list that number too. Its `from` and `to` are where it reads (a bucket still
- * filling up's ends at the chart's as_of), and Open in Traces starts and ends there, as the API's link does.
+ * counts another number gives its list that number too. Its `from` and `to` are the selection's pin, as the API
+ * gives them. Where the list reads is its link's (`traces_link`), and Open in Traces starts and ends there: the
+ * pin's ends unless `link` says otherwise, as when the list starts at the traces still held. A bucket still
+ * filling up's pin ends at the chart's `to`, its as_of, and so does its link.
  */
-export function requestPage(overrides: Partial<DrillRequestPage> = {}): DrillRequestPage {
+export function requestPage({ link, ...overrides }: Partial<DrillRequestPage> & { link?: Partial<DrillTracesLink> } = {}): DrillRequestPage {
   const from = overrides.from ?? iso(at(12, 14, 30))
   const to = overrides.to ?? iso(at(12, 14, 45))
   return {
@@ -217,6 +219,7 @@ export function requestPage(overrides: Partial<DrillRequestPage> = {}): DrillReq
       min_duration: null,
       from,
       to,
+      ...link,
     },
     ...overrides,
   }

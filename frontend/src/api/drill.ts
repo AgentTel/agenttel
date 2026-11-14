@@ -168,7 +168,10 @@ export interface DrillTracesLink {
 
 /** GET /slos/{id}/bad-requests: the newest (or slowest) stored requests behind the bar, and By status. */
 export interface DrillRequestPage {
-  /** Where the list reads, as `traces_link` has it. */
+  /**
+   * The selection's pin, as sent. Where the list reads is `traces_link.from` and `.to`: later than `from` when the
+   * traces still held start later, and no later than the chart's as_of.
+   */
   from: string
   to: string
   as_of: string

@@ -838,6 +838,7 @@ describe('when the stored traces can’t reach every request', () => {
         requests: requestPage({
           limited_by: ['expired_before'],
           traces: heldTraces({ cut_by: 'kept', held_from: iso(at(12, 14, 38)), partly_expired: true }),
+          link: { from: iso(at(12, 14, 38)) },
           stored: { spans: 240, weight: 240, capped: false },
           groups: {
             by: 'status',
@@ -856,6 +857,9 @@ describe('when the stored traces can’t reach every request', () => {
     ).toBeInTheDocument()
     expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 180', '504 Gateway Timeout 60', 'Traces expired 162'])
     expect(within(region('By status')).getByText('Traces expired')).toHaveClass('text-text-3')
+    // Open in Traces starts where the list does, at the traces still held, not at the bucket's start
+    const traces = new URL(within(panel()).getByRole('link', { name: 'Open in Traces' }).getAttribute('href') as string, 'http://x')
+    expect([traces.searchParams.get('from'), traces.searchParams.get('to')]).toEqual([iso(at(12, 14, 38)), iso(to)])
   })
 
   describe('H: a drag past the 7 days one list reaches, by what cut it', () => {
@@ -871,9 +875,11 @@ describe('when the stored traces can’t reach every request', () => {
     })
     const answers = (traces: ReturnType<typeof heldTraces>) => ({
       breakdown: breakdown({ from: iso(drag), to: iso(end), figures, by_time: { bar_seconds: 21_600, anchored: 'epoch', bars: [] }, traces }),
+      // The page's ends are the selection's; where the list reads, the traces still held on, is its link's
       requests: requestPage({
-        from: traces.held_from,
+        from: iso(drag),
         to: iso(end),
+        link: { from: traces.held_from },
         matched: 4906,
         spans: newestErrors(end, 20),
         stored: { spans: 3860, weight: 3860, capped: false },
@@ -900,6 +906,9 @@ describe('when the stored traces can’t reach every request', () => {
         ),
       ).toBeInTheDocument()
       expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 2,861', '504 Gateway Timeout 902', '500 Internal Server Error 97', 'Traces expired 1,046'])
+      // Open in Traces starts where the list does, the link's start, not the drag's
+      const traces = new URL(within(panel()).getByRole('link', { name: 'Open in Traces' }).getAttribute('href') as string, 'http://x')
+      expect([traces.searchParams.get('from'), traces.searchParams.get('to')]).toEqual([iso(at(5, 16, 8)), iso(end)])
     })
 
     it('nothing deleted, the list’s reach cut it: the reach’s line, and By status’s rest is Not listed', async () => {
