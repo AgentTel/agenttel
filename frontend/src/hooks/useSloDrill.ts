@@ -75,23 +75,28 @@ export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }
   const activity = useDrillActivity(subject)
   const changes = useDrillChanges(subject, pageDeploys)
 
-  // ── The one reading of the chart again: late spans in a closed bucket, or an SLO edited since the chart was read
+  // ── Reading the chart again. Late spans in a closed bucket, or an SLO edited since the chart was read: once a
+  // panel. A pin the server refuses as out of date (a panel left open past the hour): once for each chart read,
+  // however often that happens, since nothing pinned to it can be read until the chart is
   const readAgain = useRef(false)
+  const staleFor = useRef<string | null>(null)
   useEffect(() => {
+    if (outOfDate(breakdown.error, series.as_of) || outOfDate(requests.error, series.as_of)) {
+      if (staleFor.current === series.as_of) return
+      staleFor.current = series.as_of
+      refetchChart()
+      return
+    }
     if (readAgain.current) return
     const b = breakdown.data
-    const stale = breakdown.error instanceof ResponseError && breakdown.error.status === 422 && /out of date/i.test(breakdown.error.message)
-    let moved = false
-    if (b && !b.in_progress) {
-      const bars = pickedBars(series.buckets, from, to)
-      const edited = !sameTime(b.slo_updated_at, series.slo_updated_at)
-      moved = edited || !sameCount(b.figures.bad, bars.bad) || !sameCount(b.figures.total, bars.total)
-    }
-    if (moved || stale) {
+    if (!b || b.in_progress) return
+    const bars = pickedBars(series.buckets, from, to)
+    const edited = !sameTime(b.slo_updated_at, series.slo_updated_at)
+    if (edited || !sameCount(b.figures.bad, bars.bad) || !sameCount(b.figures.total, bars.total)) {
       readAgain.current = true
       refetchChart()
     }
-  }, [breakdown.data, breakdown.error, series, from, to, refetchChart])
+  }, [breakdown.data, breakdown.error, requests.error, series, from, to, refetchChart])
 
   return {
     pin,
@@ -108,6 +113,20 @@ export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }
 }
 
 export type SloDrill = ReturnType<typeof useSloDrill>
+
+/** The server refuses a pin its chart planned longer ago than this. */
+const PIN_FRESH_MS = 3_600_000
+
+/**
+ * A read refused because the chart it pins is out of date. The server says so in its refusal's words alone,
+ * with no code to match: its words are matched, and a pin older than the hour the server allows counts too, so
+ * that other words for it still read the chart again. A read refused as too costly answers in the envelope, not
+ * as a refusal, and never counts.
+ */
+function outOfDate(error: unknown, asOf: string): boolean {
+  if (!(error instanceof ResponseError) || error.status !== 422 || typeof error.body?.detail !== 'string') return false
+  return /out of date/i.test(error.message) || Date.now() - Date.parse(asOf) >= PIN_FRESH_MS
+}
 
 /** Whether two times are the same instant, or both missing. */
 function sameTime(a: string | null, b: string | null): boolean {

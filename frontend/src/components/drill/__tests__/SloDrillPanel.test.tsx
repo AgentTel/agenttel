@@ -1079,9 +1079,53 @@ describe('the one reading of the chart again', () => {
   })
 
   it('reads the chart again when the server says its pin is out of date', async () => {
-    serveDrill(api, { [from]: { breakdown: () => refused(422, 'The chart is out of date: read it again') } })
+    serveDrill(api, { [from]: { breakdown: () => refused(422, 'the chart is out of date: load it again and drill from it') } })
     open({ from, to })
     await waitFor(() => expect(refetchChart).toHaveBeenCalledTimes(1))
+  })
+
+  it('an out-of-date pin reads the chart again even after late spans did, once for each chart read', async () => {
+    const stale = () => refused(422, 'the chart is out of date: load it again and drill from it')
+    serveDrill(api, {
+      // Late spans: the bar the chart drew is two errors short
+      [from]: { breakdown: req => ok(breakdown({ as_of: req.query.get('as_of') as string, figures: { ...breakdown().figures, errors: 404, bad: 404 } })) },
+      [from - Q]: { breakdown: stale },
+    })
+    const { move } = open({ from, to })
+    await waitFor(() => expect(refetchChart).toHaveBeenCalledTimes(1))
+    // The page hands over the chart read again; the panel is left open past the hour and moved
+    const later = chartSeries({ as_of: iso(AS_OF + 30_000), to: iso(AS_OF + 30_000) })
+    move({ series: later, from, to })
+    move({ series: later, from: from - Q, to: from })
+    await waitFor(() => expect(refetchChart).toHaveBeenCalledTimes(2))
+    // Try again on the same pin before the chart is in doesn't ask for it twice
+    const failedLines = await within(panel()).findAllByRole('button', { name: 'Try again' })
+    await userEvent.setup().click(failedLines[0] as HTMLElement)
+    await waitFor(() => expect(api.callsTo('GET /api/slos/:id/breakdown').filter(c => c.query.get('as_of') === later.as_of)).toHaveLength(3))
+    expect(refetchChart).toHaveBeenCalledTimes(2)
+    // The chart read again: a pin that's fresh, read at once
+    const fresh = chartSeries({ as_of: iso(AS_OF + 60_000), to: iso(AS_OF + 60_000) })
+    serveDrill(api, { [from - Q]: { breakdown: breakdown({ from: iso(from - Q), figures: { total: 1790, errors: 118, bad: 118, sli: 0.934, burn_rate: 13.2, p99_ms: 900 } }) } })
+    move({ series: fresh, from: from - Q, to: from })
+    expect(await screen.findByText('All 118 errors')).toBeInTheDocument()
+    expect(refetchChart).toHaveBeenCalledTimes(2)
+  })
+
+  it('an out-of-date pin on the request list reads the chart again too; one too costly doesn’t', async () => {
+    serveDrill(api, { [from]: { requests: () => refused(422, 'the chart is out of date: load it again and drill from it') } })
+    const { move } = open({ from, to })
+    await waitFor(() => expect(refetchChart).toHaveBeenCalledTimes(1))
+    refetchChart.mockReset()
+    serveDrill(api, {
+      [from - Q]: {
+        // As the bar has it, so only the list's refusal could read the chart again
+        breakdown: breakdown({ from: iso(from - Q), figures: { total: 1790, errors: 118, bad: 118, sli: 0.934, burn_rate: 13.2, p99_ms: 900 } }),
+        requests: () => failed(422, 'The read is too costly: narrow it'),
+      },
+    })
+    move({ from: from - Q, to: from })
+    expect(await screen.findByText('Too many errors to list for this range. Pick a shorter one.')).toBeInTheDocument()
+    expect(refetchChart).not.toHaveBeenCalled()
   })
 })
 
