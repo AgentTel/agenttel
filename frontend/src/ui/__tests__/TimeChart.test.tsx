@@ -643,11 +643,13 @@ describe('picking a bucket or a range', () => {
   }
   const press = (el: HTMLElement, key: string, shiftKey = false) => fireEvent.keyDown(el, { key, shiftKey })
 
-  it('is one tab stop, named by its label and how its keys work', () => {
+  it('is one tab stop, named by its label and how its keys work, with a pointer that says it picks', () => {
     const { chart } = renderChart()
     expect(chart).toHaveAttribute('role', 'application')
     expect(chart).toHaveAccessibleName(`Errors of POST /payments availability, last 2 hours. ${KEYS}`)
     expect(chart).toHaveAttribute('tabindex', '0')
+    // Over ECharts' own inline cursor too
+    expect(chart).toHaveClass('cursor-pointer', '[&_div]:!cursor-pointer')
   })
 
   it('stays a picture without onSelect: no tab stop, no live region, no band', () => {
@@ -655,6 +657,7 @@ describe('picking a bucket or a range', () => {
     expect(chart).toHaveAttribute('role', 'img')
     expect(chart).toHaveAccessibleName('Errors of POST /payments availability, last 2 hours')
     expect(chart).not.toHaveAttribute('tabindex')
+    expect(chart).not.toHaveClass('cursor-pointer')
     expect(live()).toBeNull()
     expect(band('fill')).toBeNull()
   })

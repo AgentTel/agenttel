@@ -1187,6 +1187,9 @@ export function TimeChart({
         pick.banded && 'relative',
         pick.picking &&
           'rounded-token-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
+        // A chart that picks says so under the pointer. ECharts sets its own cursor on the element it draws in,
+        // inline, as the pointer moves: this rule wins over that
+        pick.picking && 'cursor-pointer [&_div]:!cursor-pointer',
         className,
       )}
     >
