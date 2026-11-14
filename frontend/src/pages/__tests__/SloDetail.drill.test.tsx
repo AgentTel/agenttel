@@ -460,6 +460,17 @@ describe('the SLO page’s drill-down', () => {
       budget = { ...budget, data: { ...budget.data, slo: latencySlo } }
     })
 
+    it('with the panel closed p99 spans both columns; beside the docked panel every chart has the one column', () => {
+      const { unmount } = renderPage()
+      const p99Card = () => figure(/^p99 of /).closest('.grid > *') as HTMLElement
+      expect(p99Card()).toHaveClass('lg:col-span-2')
+      unmount()
+      const { container } = renderPage(drillUrl(local(15), local(15, 15), 'slow'))
+      expect(screen.getByRole('complementary')).toBeInTheDocument()
+      expect(p99Card()).not.toHaveClass('lg:col-span-2')
+      expect(container.querySelector('.lg\\:col-span-2')).toBeNull()
+    })
+
     it('opens its Slow requests panel, with the band on p99 too', () => {
       renderPage(drillUrl(local(15), local(15, 15), 'slow'))
       expect(screen.getByRole('complementary', { name: 'Slow requests, 12 Nov 15:00 – 15:15' })).toBeInTheDocument()

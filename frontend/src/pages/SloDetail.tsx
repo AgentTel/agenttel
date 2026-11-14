@@ -672,8 +672,9 @@ function ChartsSection({
         </div>
       </ChartCard>
       {latency && (
-        // To read alongside: no target line, because it decides nothing
-        <div className="lg:col-span-2">
+        // To read alongside: no target line, because it decides nothing. Beside the docked panel the grid has
+        // one column, and a span of two would add a second
+        <div className={cn(!docked && 'lg:col-span-2')}>
           <ChartCard title="p99 latency" description={`${step} · to read alongside; the SLO counts slow requests, not this line`} {...state}>
             <TimeChart
               {...common}
