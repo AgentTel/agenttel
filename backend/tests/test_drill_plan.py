@@ -1,0 +1,677 @@
+"""A chart drill-down's plan, in platform/drill.py: the pin, By time's bars, the two clocks and the
+gate on raw reads.
+
+    chart response ─▶ parse_pin ─▶ Pin (from, to, step, resolution, as_of)
+                                    ├─ bars_for / minute_bars / regroup: ≤ 60 bars adding up to the selection
+                                    ├─ held_traces (the request's own now) ─▶ raw_window, newest_range,
+                                    │  slowest_bucket, limited_by
+                                    └─ raw_slot: 2 a tenant, 4 a process, 429 past them
+
+Nothing here reads a store: the reads that use the plan come with the routes, and are tested there.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import random
+from datetime import datetime, timedelta, timezone
+from weakref import WeakKeyDictionary
+
+import pytest
+from fastapi import FastAPI
+from httpx import ASGITransport, AsyncClient
+from pydantic import ValidationError
+
+from agenttel_server.api.telemetry_errors import register_telemetry_error_handlers
+from agenttel_server.config import Settings, settings
+from agenttel_server.models.drill import LIMITED_BY, DrillTraces, StoredSpans
+from agenttel_server.models.telemetry_store import SliBucket, SliSet
+from agenttel_server.platform import drill
+from agenttel_server.platform.drill import (
+    LADDER,
+    OPEN_MARGIN,
+    SETTLE,
+    BarPlan,
+    DrillBusyError,
+    DrillRequestError,
+    Pin,
+    bars_for,
+    held_traces,
+    limited_by,
+    merge_buckets,
+    minute_bars,
+    newest_range,
+    parse_pin,
+    raw_end,
+    raw_window,
+    regroup,
+    same_count,
+    slowest_bucket,
+)
+from agenttel_server.platform.slo.charts import RANGE_STEPS
+from agenttel_server.platform.telemetry_store import histogram
+from agenttel_server.platform.telemetry_store.base import MAX_BUCKETS_PER_KEY, MAX_LOOKUP_RANGE
+from agenttel_server.platform.telemetry_store.series import DAY, MINUTE, floor_to
+
+UTC = timezone.utc
+AS_OF = datetime(2026, 11, 12, 16, 2, 13, 418000, tzinfo=UTC)
+NOW = AS_OF + timedelta(seconds=1)  # the drill request, a second after the chart's read
+
+
+def _t(text: str) -> datetime:
+    return datetime.fromisoformat(text.replace("Z", "+00:00"))
+
+
+def _pin(start: str, end: str, step: int, resolution: int, as_of: datetime = AS_OF) -> Pin:
+    return Pin(
+        start=_t(start), end=_t(end), step=timedelta(seconds=step), resolution=timedelta(seconds=resolution), as_of=as_of,
+    )
+
+
+# -- the pin ---------------------------------------------------------------------------
+
+
+def test_a_charts_bucket_pins_as_its_response_says():
+    pin = parse_pin("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60, "2026-11-12T16:02:13.418Z", now=NOW)
+
+    assert pin == Pin(
+        start=_t("2026-11-12T14:30:00Z"), end=_t("2026-11-12T14:45:00Z"), step=timedelta(minutes=15),
+        resolution=MINUTE, as_of=AS_OF,
+    )
+    assert pin.buckets == 1 and not pin.in_progress and not pin.settling
+
+
+@pytest.mark.parametrize(("args", "says"), [
+    (("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 300, AS_OF), "resolution must be 60 or 3600"),
+    (("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 0, AS_OF), "resolution must be 60 or 3600"),
+    (("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 0, 60, AS_OF), "step must be"),
+    (("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", -900, 60, AS_OF), "step must be"),
+    (("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 90, 60, AS_OF), "step must be"),
+    (("2026-11-12T14:00:00Z", "2026-11-12T14:30:00Z", 1800, 3600, AS_OF), "step must be"),
+    (("2026-11-12T00:00:00Z", "2026-11-12T14:00:00Z", 8 * 86400, 3600, AS_OF), "step must be"),
+    (("2026-11-12T14:31:00Z", "2026-11-12T14:46:00Z", 900, 60, AS_OF), "from must be the start of one of the chart's buckets"),
+    (("2026-11-12T14:30:00Z", "2026-11-12T14:30:00Z", 900, 60, AS_OF), "to must be after from"),
+    (("2026-11-12T14:30:00Z", "2026-11-12T14:15:00Z", 900, 60, AS_OF), "to must be after from"),
+    (("2026-11-12T16:00:00Z", "2026-11-12T16:04:00Z", 900, 60, AS_OF), "to can't be after the chart's as_of"),
+    (("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60, NOW - timedelta(hours=1, seconds=1)), "the chart is out of date"),
+    (("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60, NOW + timedelta(minutes=2)), "as_of is in the future"),
+    (("2026-08-12T00:00:00Z", "2026-11-12T00:00:00Z", 86400, 3600, AS_OF), "a selection covers at most 90 days"),
+    (("2026-11-05T16:00:00Z", "2026-11-12T16:01:00Z", 60, 60, AS_OF), f"at most {MAX_BUCKETS_PER_KEY}"),
+    (("now-1h", "2026-11-12T14:45:00Z", 900, 60, AS_OF), "from must be an ISO 8601 time"),
+    (("2026-11-12T14:30:00Z", "soon", 900, 60, AS_OF), "to must be an ISO 8601 time"),
+    (("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60, "now"), "as_of must be an ISO 8601 time"),
+    (("2026-11-12T14:30:00Z", "9999-12-31T23:59:59-23:00", 900, 60, AS_OF), "to must be an ISO 8601 time"),
+])
+def test_a_pin_no_chart_could_send_is_refused(args, says):
+    *times, as_of = args
+    as_of = as_of.isoformat() if isinstance(as_of, datetime) else as_of
+
+    with pytest.raises(DrillRequestError, match=says):
+        parse_pin(*times, as_of, now=NOW)
+
+
+@pytest.mark.parametrize(("from_", "to", "step", "resolution", "as_of"), [
+    # The 90-day chart dragged whole: its first bucket starts up to a day before the page's from.
+    ("2026-08-14T00:00:00Z", AS_OF.isoformat(), 86400, 3600, AS_OF),
+    # 90 days and a step, as a client a minute off asked for its 90 days.
+    ("2026-08-13T00:00:00Z", "2026-11-12T00:00:00Z", 86400, 3600, AS_OF),
+    # A to a little after as_of, from a clock a little off.
+    ("2026-11-12T16:00:00Z", (AS_OF + timedelta(seconds=30)).isoformat(), 900, 60, AS_OF),
+    # A chart read an hour ago, to the second.
+    ("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60, NOW - timedelta(hours=1)),
+    # Every minute of a 7-day chart, the most buckets a series has.
+    ("2026-11-05T16:00:00Z", "2026-11-12T16:00:00Z", 60, 60, AS_OF),
+    # A step that isn't on the ladder: a status bar's 168-minute slices.
+    ("2026-11-12T11:12:00Z", "2026-11-12T14:00:00Z", 10080, 60, AS_OF),
+])
+def test_a_pin_a_chart_could_send_is_taken(from_, to, step, resolution, as_of):
+    pin = parse_pin(from_, to, step, resolution, as_of.isoformat(), now=NOW)
+
+    assert (pin.start, pin.end, pin.as_of) == (_t(from_), _t(to), as_of)
+
+
+def test_pin_times_are_utc_and_a_naive_one_is_utc():
+    pin = parse_pin("2026-11-12T15:30:00+01:00", "2026-11-12T14:45:00", 900, 60, "2026-11-12T17:02:13.418+01:00", now=NOW)
+
+    assert pin.start == _t("2026-11-12T14:30:00Z") and pin.end == _t("2026-11-12T14:45:00Z") and pin.as_of == AS_OF
+    assert pin.start.tzinfo == UTC and pin.end.tzinfo == UTC
+
+
+@pytest.mark.parametrize(("start", "end", "step", "as_of", "in_progress", "settling"), [
+    # The chart's last bucket, cut at its as_of: still filling.
+    ("2026-11-12T16:00:00Z", AS_OF.isoformat(), 900, AS_OF, True, False),
+    # A drag ending on it.
+    ("2026-11-12T15:30:00Z", AS_OF.isoformat(), 900, AS_OF, True, False),
+    # Closed 2 min 13 s before the chart read it: late spans can still land.
+    ("2026-11-12T15:45:00Z", "2026-11-12T16:00:00Z", 900, AS_OF, False, True),
+    # Closed as the chart read it.
+    ("2026-11-12T15:45:00Z", "2026-11-12T16:00:00Z", 900, _t("2026-11-12T16:00:00Z"), False, True),
+    # Closed SETTLE before: settled.
+    ("2026-11-12T15:45:00Z", "2026-11-12T16:00:00Z", 900, _t("2026-11-12T16:00:00Z") + SETTLE, False, False),
+    ("2026-11-12T15:30:00Z", "2026-11-12T15:45:00Z", 900, AS_OF, False, False),
+    # An hourly chart's last bucket: its nominal end is 17:00.
+    ("2026-11-12T16:00:00Z", AS_OF.isoformat(), 3600, AS_OF, True, False),
+])
+def test_a_selection_is_in_progress_settling_or_settled(start, end, step, as_of, in_progress, settling):
+    pin = _pin(start, end, step, 60, as_of)
+
+    assert (pin.in_progress, pin.settling) == (in_progress, settling)
+
+
+def test_same_count_is_equal_within_float_order():
+    assert same_count(0.1 + 0.2, 0.3)
+    assert same_count(402.0, 402.4) and not same_count(402.0, 402.6)
+    assert same_count(1e12, 1e12 + 900) and not same_count(1e12, 1e12 + 1100)
+    assert same_count(sum([0.1] * 10), 1.0) and not same_count(0.0, 1.0)
+
+
+# -- By time ---------------------------------------------------------------------------
+
+
+def test_the_bar_ladder_is_the_charts_steps_each_dividing_the_next():
+    assert set(LADDER) == set(RANGE_STEPS.values())
+    assert list(LADDER) == sorted(LADDER)
+    assert all(not bigger % smaller for smaller, bigger in zip(LADDER, LADDER[1:]))
+
+
+BARS = [
+    # (selection, from, to, step, resolution, finest) -> (bar width, cell, anchored, bars)
+    ("a 15-minute bucket", "2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60, 60, (60, 60, "epoch", 15)),
+    ("a 6-hour bucket, 30-day chart, in minutes", "2026-11-12T06:00:00Z", "2026-11-12T12:00:00Z", 21600, 3600, 60,
+     (900, 900, "epoch", 24)),
+    ("a 6-hour bucket, 30-day chart, in hours", "2026-11-12T06:00:00Z", "2026-11-12T12:00:00Z", 21600, 3600, 3600,
+     (3600, 3600, "epoch", 6)),
+    ("a 1-day bucket", "2026-11-11T00:00:00Z", "2026-11-12T00:00:00Z", 86400, 3600, 3600, (3600, 3600, "epoch", 24)),
+    ("a 1-hour bucket, 7-day chart", "2026-11-12T10:00:00Z", "2026-11-12T11:00:00Z", 3600, 60, 60, (60, 60, "epoch", 60)),
+    ("a 45-minute drag, 15-minute chart", "2026-11-12T14:15:00Z", "2026-11-12T15:00:00Z", 900, 60, 60,
+     (60, 60, "epoch", 45)),
+    ("90 daily buckets", "2026-08-14T00:00:00Z", "2026-11-12T00:00:00Z", 86400, 3600, 3600,
+     (2 * 86400, 86400, "from", 45)),
+    ("the 90-day chart, its last bucket filling", "2026-08-14T00:00:00Z", AS_OF.isoformat(), 86400, 3600, 3600,
+     (2 * 86400, 86400, "from", 46)),
+    ("a 1-minute bucket", "2026-11-12T14:30:00Z", "2026-11-12T14:31:00Z", 60, 60, 60, (60, 60, "epoch", 1)),
+    ("the last 15-minute bucket, cut at as_of", "2026-11-12T16:00:00Z", AS_OF.isoformat(), 900, 60, 60,
+     (60, 60, "epoch", 3)),
+    ("a service chart's 6-minute bucket", "2026-11-12T14:30:00Z", "2026-11-12T14:36:00Z", 360, 60, 60,
+     (60, 60, "epoch", 6)),
+    ("a 168-minute status slice", "2026-11-12T11:12:00Z", "2026-11-12T14:00:00Z", 10080, 60, 60,
+     (10080, 10080, "epoch", 1)),
+    ("61 one-minute buckets", "2026-11-12T14:00:00Z", "2026-11-12T15:01:00Z", 60, 60, 60, (120, 60, "from", 31)),
+]
+
+
+@pytest.mark.parametrize(("start", "end", "step", "resolution", "finest", "expected"),
+                         [case[1:] for case in BARS], ids=[case[0] for case in BARS])
+def test_by_time_bars(start, end, step, resolution, finest, expected):
+    pin = _pin(start, end, step, resolution)
+    width, cell, anchored, count = expected
+
+    bars = bars_for(pin, timedelta(seconds=finest))
+
+    assert bars == BarPlan(width=timedelta(seconds=width), cell=timedelta(seconds=cell), anchored=anchored)
+    assert bars.count(pin) == count
+
+
+@pytest.mark.parametrize("step", [60, 300, 360, 900, 1440, 3600, 10080, 21600, 86400])
+def test_bars_never_pass_sixty_and_tile_the_selection(step):
+    resolution = 3600 if step % 3600 == 0 else 60
+    start = floor_to(_t("2026-11-01T00:00:00Z"), timedelta(seconds=step))
+    for buckets in (*range(1, 66), 89, 90, 91, 119, 120, 121, 129):
+        for cut in (timedelta(0), timedelta(seconds=step // 3)):  # a last bucket cut short, as at as_of
+            end = start + buckets * timedelta(seconds=step) - cut
+            pin = Pin(start=start, end=end, step=timedelta(seconds=step), resolution=timedelta(seconds=resolution),
+                      as_of=end)
+            for finest in {pin.resolution, MINUTE}:
+                bars = bars_for(pin, finest)
+                assert 1 <= bars.count(pin) <= 60
+                assert bars.width >= finest
+                if bars.anchored == "epoch":
+                    assert bars.cell == bars.width and not pin.step % bars.width
+                else:
+                    assert bars.cell == pin.step and not bars.width % pin.step
+                drawn = regroup([_cell(t) for t in _starts(pin, bars.cell)], pin, bars)
+                assert drawn[0].start == pin.start and drawn[-1].end == pin.end
+                assert all(a.end == b.start for a, b in zip(drawn, drawn[1:]))
+
+
+def test_minutes_inside_an_hourly_charts_bucket():
+    six_hours = _pin("2026-11-12T06:00:00Z", "2026-11-12T12:00:00Z", 21600, 3600)
+
+    assert minute_bars(six_hours, None) == BarPlan(width=15 * MINUTE, cell=15 * MINUTE, anchored="epoch")
+    assert minute_bars(six_hours, _t("2026-11-05T16:03:00Z")) == bars_for(six_hours, MINUTE)
+    # The store no longer holds its first minutes.
+    assert minute_bars(six_hours, _t("2026-11-12T06:01:00Z")) is None
+    # Still filling: it ends at as_of, not on the hour.
+    assert minute_bars(_pin("2026-11-12T12:00:00Z", AS_OF.isoformat(), 21600, 3600), None) is None
+    # Two 6-hour buckets: 48 bars of 15 minutes.
+    two = _pin("2026-11-11T00:00:00Z", "2026-11-11T12:00:00Z", 21600, 3600)
+    assert minute_bars(two, None) == BarPlan(width=15 * MINUTE, cell=15 * MINUTE, anchored="epoch")
+    assert minute_bars(two, None).count(two) == 48
+    # Hours are already as fine as 60 bars allow: a day, or three days of 6-hour buckets.
+    assert minute_bars(_pin("2026-11-11T00:00:00Z", "2026-11-12T00:00:00Z", 86400, 3600), None) is None
+    assert minute_bars(_pin("2026-11-09T00:00:00Z", "2026-11-12T00:00:00Z", 21600, 3600), None) is None
+    # A chart read in minutes needs no second read.
+    assert minute_bars(_pin("2026-11-12T10:00:00Z", "2026-11-12T11:00:00Z", 3600, 60), None) is None
+
+
+def _starts(pin: Pin, step: timedelta) -> list[datetime]:
+    starts, current = [], pin.start
+    while current < pin.end:
+        starts.append(current)
+        current += step
+    return starts
+
+
+def _cell(start: datetime, total: float = 0.0, errors: float = 0.0, latency: dict[int, float] | None = None) -> SliBucket:
+    return SliBucket(
+        start=start, total=total, errors=errors, latency_p99_ms=None, latency=latency if latency is not None else {},
+        sli_set=SliSet.SERVED, entry_lookback_days=90,
+    )
+
+
+def test_a_long_drag_regroups_the_charts_buckets_from_its_start():
+    pin = _pin("2026-08-14T00:00:00Z", AS_OF.isoformat(), 86400, 3600)  # the 90-day chart, all 91 buckets
+    rng = random.Random(7)
+    cells = [
+        _cell(start, total=rng.choice([0, 3.5, 120, 9000.25]), errors=rng.choice([0, 0.5, 7]),
+              latency={rng.randrange(150, 350): rng.choice([1.0, 2.5])})
+        for start in _starts(pin, DAY)
+    ]
+    plan = bars_for(pin, pin.resolution)
+
+    bars = regroup(cells, pin, plan)
+
+    assert len(bars) == 46 and plan.anchored == "from"
+    assert [bar.start for bar in bars] == [pin.start + i * 2 * DAY for i in range(46)]
+    assert bars[-1].start == _t("2026-11-12T00:00:00Z") and bars[-1].end == AS_OF  # one day, cut at as_of
+    assert sum(bar.bucket.total for bar in bars) == pytest.approx(sum(cell.total for cell in cells))
+    assert sum(bar.bucket.errors for bar in bars) == pytest.approx(sum(cell.errors for cell in cells))
+    whole = histogram.merge(cell.latency for cell in cells)
+    assert histogram.merge(bar.bucket.latency for bar in bars) == pytest.approx(whole)
+    first = histogram.merge([cells[0].latency, cells[1].latency])
+    assert bars[0].bucket.latency == pytest.approx(first)
+    assert bars[0].bucket.latency_p99_ms == (histogram.quantile(first, 0.99) if bars[0].bucket.total else None)
+    assert {bar.bucket.sli_set for bar in bars} == {SliSet.SERVED}
+
+
+def test_cells_on_the_epochs_grid_are_the_bars():
+    pin = _pin("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60)
+    cells = [_cell(start, total=i + 1, errors=i % 3, latency={200 + i: 1.0}) for i, start in enumerate(_starts(pin, MINUTE))]
+
+    bars = regroup(cells, pin, bars_for(pin, MINUTE))
+
+    assert [(b.start, b.end - b.start, b.bucket.total, b.bucket.errors) for b in bars] == [
+        (c.start, MINUTE, c.total, c.errors) for c in cells
+    ]
+
+
+def test_a_cell_outside_the_selection_is_never_dropped():
+    pin = _pin("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60)
+
+    with pytest.raises(ValueError, match="outside the selection"):
+        regroup([_cell(_t("2026-11-12T14:45:00Z"), total=3)], pin, bars_for(pin, MINUTE))
+    with pytest.raises(ValueError, match="outside the selection"):
+        regroup([_cell(_t("2026-11-12T14:29:00Z"), total=3)], pin, bars_for(pin, MINUTE))
+
+
+def test_merged_percentiles_come_from_the_merged_histogram():
+    a = _cell(_t("2026-11-12T14:30:00Z"), total=99, latency={100: 99.0})
+    b = _cell(_t("2026-11-12T14:31:00Z"), total=2, latency={400: 2.0})
+
+    merged = merge_buckets([a, b], a.start)
+
+    assert merged.total == 101 and merged.latency == {100: 99.0, 400: 2.0}
+    assert merged.latency_p99_ms == histogram.bucket_value(400)
+    assert merged.latency_p50_ms == histogram.bucket_value(100)
+    # Without histograms there's no percentile to read, never one from the parts' own.
+    no_latency = merge_buckets([a, b.model_copy(update={"latency": None, "latency_p99_ms": 5000.0})], a.start)
+    assert no_latency.latency is None and no_latency.latency_p99_ms is None
+    empty = merge_buckets([], a.start)
+    assert (empty.total, empty.errors, empty.latency_p99_ms) == (0.0, 0.0, None)
+
+
+# -- the raw spans: the held clock ------------------------------------------------------
+
+
+def test_the_held_clock_starts_the_list_after_retention_with_a_margin():
+    pin = _pin("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60)
+
+    traces = held_traces(pin, NOW - timedelta(days=7))
+
+    # 16:02:14.418 seven days back, OPEN_MARGIN on, to the next whole minute.
+    assert timedelta(minutes=5) == OPEN_MARGIN
+    assert traces == DrillTraces(
+        kept_days=settings.retention_raw_days, held_from=_t("2026-11-05T16:08:00Z"), expired=False, partly_expired=False,
+    )
+    assert raw_window(pin, traces) == (pin.start, pin.end)
+
+
+def test_a_store_keeping_every_span_still_lists_at_most_a_lookups_reach():
+    pin = _pin("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60)
+
+    traces = held_traces(pin, None)
+
+    assert traces.kept_days is None and traces.held_from == pin.end - MAX_LOOKUP_RANGE
+    assert not traces.expired and not traces.partly_expired
+
+
+def test_a_bucket_older_than_the_held_spans_has_expired():
+    first_hour = _pin("2026-11-05T15:00:00Z", "2026-11-05T16:00:00Z", 3600, 60)  # the 7-day chart's first bucket
+    traces = held_traces(first_hour, NOW - timedelta(days=7))
+
+    assert traces.expired and not traces.partly_expired
+    assert raw_window(first_hour, traces) is None
+
+
+def test_a_bucket_the_horizon_cuts_through_is_partly_expired():
+    second_hour = _pin("2026-11-05T16:00:00Z", "2026-11-05T17:00:00Z", 3600, 60)
+    traces = held_traces(second_hour, NOW - timedelta(days=7))
+
+    assert traces.partly_expired and not traces.expired
+    assert raw_window(second_hour, traces) == (_t("2026-11-05T16:08:00Z"), second_hour.end)
+
+
+def test_the_held_clock_is_the_requests_own_not_the_charts():
+    """A retention pass between the chart and the click deletes spans its bars counted: the list says so
+    in its own place, on the request's clock, while the figures still read as the chart did."""
+    bucket = _pin("2026-11-05T17:00:00Z", "2026-11-05T18:00:00Z", 3600, 60)
+    later = AS_OF + timedelta(hours=1)
+
+    as_of_the_chart = held_traces(bucket, AS_OF - timedelta(days=7))
+    as_of_the_click = held_traces(bucket, later - timedelta(days=7))
+
+    assert not as_of_the_chart.partly_expired
+    # 17:02:13.418 seven days back, OPEN_MARGIN on, to the next whole minute.
+    assert as_of_the_click.partly_expired and as_of_the_click.held_from == _t("2026-11-05T17:08:00Z")
+
+
+def test_a_bars_spans_run_to_the_end_of_tos_minute_or_hour():
+    # The hourly chart's last bucket counts every span whose end, floored to the hour, is before as_of.
+    last_hour = _pin("2026-11-12T16:00:00Z", AS_OF.isoformat(), 3600, 3600)
+    assert raw_end(last_hour) == _t("2026-11-12T17:00:00Z")
+    assert raw_end(_pin("2026-11-12T16:00:00Z", AS_OF.isoformat(), 900, 60)) == _t("2026-11-12T16:03:00Z")
+    assert raw_end(_pin("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60)) == _t("2026-11-12T14:45:00Z")
+
+
+def test_a_raw_read_never_covers_more_than_a_lookup():
+    # Eight days of the 30-day chart up to its last bucket: raw_end is the next whole hour after as_of.
+    drag = _pin("2026-11-04T12:00:00Z", AS_OF.isoformat(), 21600, 3600)
+    for horizon in (None, NOW - timedelta(days=7)):
+        traces = held_traces(drag, horizon)
+        start, end = raw_window(drag, traces)
+        assert traces.partly_expired
+        assert end == _t("2026-11-12T17:00:00Z") and end - start == MAX_LOOKUP_RANGE
+
+
+# -- the raw spans: where the guided reads look ------------------------------------------
+
+
+def test_the_newest_list_starts_where_the_cells_bad_weight_reaches_its_limit():
+    pin = _pin("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60)
+    bad = [0] * 10 + [5, 0, 10, 3, 4]  # the newest minute last
+    cells = list(zip(_starts(pin, MINUTE), bad))
+    window = (pin.start, pin.end)
+
+    assert newest_range(window, cells, 20) == (_t("2026-11-12T14:40:00Z"), pin.end)
+    assert newest_range(window, cells, 7) == (_t("2026-11-12T14:43:00Z"), pin.end)
+    assert newest_range(window, cells, 23) == window  # the cells hold 22
+    # A window starting later (held from 14:42) is never widened.
+    assert newest_range((_t("2026-11-12T14:42:00Z"), pin.end), cells, 20) == (_t("2026-11-12T14:42:00Z"), pin.end)
+
+
+def test_the_newest_list_from_there_is_the_windows_own():
+    rng = random.Random(11)
+    pin = _pin("2026-11-12T13:00:00Z", "2026-11-12T14:00:00Z", 3600, 60)
+    spans = sorted(  # (end time, bad)
+        (pin.start + timedelta(seconds=rng.uniform(0, 3599.999)), rng.random() < 0.05) for _ in range(3000)
+    )
+    cells: dict[datetime, float] = {}
+    for end, is_bad in spans:
+        cells[floor_to(end, MINUTE)] = cells.get(floor_to(end, MINUTE), 0.0) + is_bad
+    for limit in (1, 20, 60, 100, 1000):
+        start, end = newest_range((pin.start, pin.end), list(cells.items()), limit)
+        newest = [t for t, is_bad in reversed(spans) if is_bad][:limit]
+        found = [t for t, is_bad in reversed(spans) if is_bad and start <= t < end][:limit]
+        assert found == newest
+
+
+def test_the_slowest_list_reads_above_the_bucket_its_limit_needs():
+    assert slowest_bucket({10: 5.0, 20: 30.0}, 20) == 19
+    assert slowest_bucket({10: 5.0, 20: 10.0, 30: 10.0}, 20) == 19
+    assert slowest_bucket({10: 5.0, 20: 10.0, 30: 10.0}, 20, over_bucket=25) == 25  # fewer than 20 above it
+    # Needing every span it chooses from: its own bucket, not one below the lowest.
+    assert slowest_bucket({10: 15.0, 20: 10.0}, 20, over_bucket=5) == 5
+    assert slowest_bucket({10: 15.0, 20: 10.0}, 20) is None
+    assert slowest_bucket({histogram.ZERO_BUCKET: 30.0}, 20) is None
+    assert slowest_bucket({}, 20, over_bucket=5) == 5
+
+
+def test_the_slowest_list_above_that_bucket_is_its_own():
+    rng = random.Random(5)
+    durations = [rng.lognormvariate(5, 1.2) for _ in range(5000)]
+    over = histogram.bucket_index(300.0)
+    latency: dict[int, float] = {}
+    for duration in durations:
+        if histogram.bucket_index(duration) > over:
+            histogram.add(latency, duration)
+    slow = sorted((d for d in durations if histogram.bucket_index(d) > over), reverse=True)
+    for limit in (1, 20, 100, len(slow), len(slow) + 1):
+        above = slowest_bucket(latency, limit, over_bucket=over)
+        assert above is not None and above >= over
+        kept = [d for d in slow if histogram.bucket_index(d) > above]
+        assert kept[:limit] == slow[:limit]
+
+
+# -- what the list says about its coverage ----------------------------------------------
+
+
+def _traces(*, expired: bool = False, partly: bool = False) -> DrillTraces:
+    return DrillTraces(kept_days=7, held_from=_t("2026-11-05T16:08:00Z"), expired=expired, partly_expired=partly)
+
+
+def test_the_reasons_come_in_the_panels_order():
+    assert LIMITED_BY == ("expired", "expired_before", "uncounted", "capped", "sampled", "not_kept")
+
+
+@pytest.mark.parametrize(("traces", "stored", "matched", "in_progress", "reasons"), [
+    # Every request the bars count is stored.
+    (_traces(), StoredSpans(spans=402, weight=402.0), 402.0, False, []),
+    (_traces(), StoredSpans(spans=0, weight=0.0), 0.0, False, []),
+    (_traces(), StoredSpans(spans=402, weight=402.3), 402.0, False, []),  # float order, not a request
+    (_traces(expired=True), StoredSpans(spans=0, weight=0.0), 402.0, False, ["expired"]),
+    (_traces(partly=True), StoredSpans(spans=300, weight=300.0), 402.0, False, ["expired_before"]),
+    (_traces(), StoredSpans(spans=None, weight=None), 402.0, False, ["uncounted"]),
+    (_traces(partly=True), StoredSpans(spans=None, weight=None), 402.0, False, ["expired_before", "uncounted"]),
+    (_traces(), StoredSpans(spans=10_000, weight=10_000.0, capped=True), 25_000.0, False, ["capped"]),
+    (_traces(), StoredSpans(spans=40, weight=402.0), 402.0, False, ["sampled"]),
+    (_traces(partly=True), StoredSpans(spans=10_000, weight=40_000.0, capped=True), 90_000.0, False,
+     ["expired_before", "capped", "sampled"]),
+    (_traces(), StoredSpans(spans=398, weight=398.0), 402.0, False, ["not_kept"]),
+    # Spans can arrive between the rollup read and the count while the bucket fills.
+    (_traces(), StoredSpans(spans=398, weight=398.0), 402.0, True, []),
+    # A list short for a reason above isn't not_kept as well.
+    (_traces(), StoredSpans(spans=30, weight=300.0), 402.0, False, ["sampled"]),
+])
+def test_what_a_list_cant_cover_and_why(traces, stored, matched, in_progress, reasons):
+    assert limited_by(traces, stored, matched, in_progress=in_progress) == reasons
+
+
+# -- the gate ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def gate(monkeypatch):
+    """A gate of its own, waiting 50 ms rather than 2 s."""
+    monkeypatch.setattr(drill, "_raw_gates", WeakKeyDictionary())
+    monkeypatch.setattr(drill, "RAW_SLOT_WAIT", timedelta(milliseconds=50))
+    return drill
+
+
+async def _settle() -> None:
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+async def _hold(tenant: str, release: asyncio.Event, inside: list[str]) -> None:
+    async with drill.raw_slot(tenant):
+        inside.append(tenant)
+        await release.wait()
+
+
+async def _read(tenant: str) -> str:
+    async with drill.raw_slot(tenant):
+        return tenant
+
+
+def _left_behind() -> tuple[dict, dict]:
+    gate = drill._raw_gate()
+    return dict(gate.tenants), dict(gate.readers)
+
+
+async def test_a_tenant_reads_raw_two_at_a_time(gate):
+    release, inside = asyncio.Event(), []
+    holding = [asyncio.create_task(_hold("a", release, inside)) for _ in range(2)]
+    await _settle()
+
+    with pytest.raises(DrillBusyError):
+        await _read("a")
+    assert await _read("b") == "b"  # another tenant still reads
+
+    release.set()
+    await asyncio.gather(*holding)
+    assert inside == ["a", "a"] and _left_behind() == ({}, {})
+    assert await _read("a") == "a"
+
+
+async def test_a_process_reads_raw_four_at_a_time(gate):
+    release, inside = asyncio.Event(), []
+    holding = [asyncio.create_task(_hold(tenant, release, inside)) for tenant in "abcd"]
+    await _settle()
+
+    with pytest.raises(DrillBusyError):
+        await _read("e")
+
+    release.set()
+    await asyncio.gather(*holding)
+    assert sorted(inside) == list("abcd") and _left_behind() == ({}, {})
+
+
+async def test_reads_waiting_on_their_tenant_hold_none_of_the_processs_turns(gate):
+    release, inside = asyncio.Event(), []
+    holding = [asyncio.create_task(_hold("a", release, inside)) for _ in range(2)]
+    await _settle()
+    waiting = [asyncio.create_task(_read("a")) for _ in range(3)]
+    await _settle()
+
+    others = [asyncio.create_task(_hold(tenant, release, inside)) for tenant in "bc"]
+    await _settle()
+    assert sorted(inside) == ["a", "a", "b", "c"]  # the process's four turns
+    assert all(isinstance(e, DrillBusyError) for e in await asyncio.gather(*waiting, return_exceptions=True))
+
+    release.set()
+    await asyncio.gather(*holding, *others)
+    assert _left_behind() == ({}, {})
+
+
+async def test_a_turn_given_back_goes_to_one_in_line(gate, monkeypatch):
+    monkeypatch.setattr(drill, "RAW_SLOT_WAIT", timedelta(seconds=5))
+    first, second, inside = asyncio.Event(), asyncio.Event(), []
+    holding = [asyncio.create_task(_hold("a", first, inside)), asyncio.create_task(_hold("a", second, inside))]
+    await _settle()
+    in_line = asyncio.create_task(_read("a"))
+    await _settle()
+    assert not in_line.done()
+
+    first.set()
+    assert await asyncio.wait_for(in_line, timeout=1) == "a"
+
+    second.set()
+    await asyncio.gather(*holding)
+    assert _left_behind() == ({}, {})
+
+
+async def test_a_read_that_fails_or_is_cancelled_gives_its_turn_back(gate):
+    for _ in range(5):
+        with pytest.raises(RuntimeError):
+            async with drill.raw_slot("a"):
+                raise RuntimeError("the store went away")
+
+    release, inside = asyncio.Event(), []
+    holding = [asyncio.create_task(_hold("a", release, inside)) for _ in range(2)]
+    await _settle()
+    in_line = asyncio.create_task(_read("a"))
+    await _settle()
+    in_line.cancel()
+    await asyncio.gather(in_line, return_exceptions=True)
+    assert _left_behind()[1] == {"a": 2}
+
+    release.set()
+    await asyncio.gather(*holding)
+    assert _left_behind() == ({}, {})
+
+
+async def test_the_gate_is_sized_by_the_settings(gate, monkeypatch):
+    assert Settings.model_fields["drill_raw_reads_per_tenant"].default == 2
+    assert Settings.model_fields["drill_raw_reads_per_process"].default == 4
+    monkeypatch.setattr(settings, "drill_raw_reads_per_tenant", 1)
+    monkeypatch.setattr(settings, "drill_raw_reads_per_process", 1)
+    release, inside = asyncio.Event(), []
+    holding = asyncio.create_task(_hold("a", release, inside))
+    await _settle()
+
+    for tenant in "ab":
+        with pytest.raises(DrillBusyError):
+            await _read(tenant)
+
+    release.set()
+    await holding
+
+
+@pytest.mark.parametrize("setting", ["drill_raw_reads_per_tenant", "drill_raw_reads_per_process"])
+def test_a_gate_with_no_turns_is_refused(setting):
+    with pytest.raises(ValidationError, match=setting):
+        Settings(**{setting: 0})
+
+
+def _drill_app() -> FastAPI:
+    app = FastAPI()
+    register_telemetry_error_handlers(app)
+
+    @app.get("/api/drill/{tenant}")
+    async def read(tenant: str):
+        async with drill.raw_slot(tenant):
+            return {"data": tenant, "error": None}
+
+    @app.get("/api/pin")
+    async def pin(from_: str, to: str, step: int, resolution: int, as_of: str):
+        parse_pin(from_, to, step, resolution, as_of)
+        return {"data": None, "error": None}
+
+    return app
+
+
+async def test_full_slots_answer_429_with_retry_after(gate):
+    release, inside = asyncio.Event(), []
+    holding = [asyncio.create_task(_hold("t", release, inside)) for _ in range(2)]
+    await _settle()
+
+    async with AsyncClient(transport=ASGITransport(app=_drill_app()), base_url="http://t") as client:
+        busy = await client.get("/api/drill/t")
+        assert busy.status_code == 429 and busy.headers["retry-after"] == "2"
+        assert busy.json() == {"data": None, "error": "Too many drill-down reads at once; try again shortly"}
+        assert (await client.get("/api/drill/u")).status_code == 200
+
+        release.set()
+        await asyncio.gather(*holding)
+        assert (await client.get("/api/drill/t")).json()["data"] == "t"
+
+
+async def test_a_bad_pin_answers_422():
+    async with AsyncClient(transport=ASGITransport(app=_drill_app()), base_url="http://t") as client:
+        stale = (datetime.now(UTC) - timedelta(hours=2)).isoformat()
+        resp = await client.get("/api/pin", params={
+            "from_": "2026-11-12T14:30:00Z", "to": "2026-11-12T14:45:00Z", "step": 900, "resolution": 60, "as_of": stale,
+        })
+
+    assert resp.status_code == 422
+    assert resp.json() == {"detail": "the chart is out of date: load it again and drill from it"}

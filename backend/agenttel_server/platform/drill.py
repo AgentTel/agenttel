@@ -1,0 +1,436 @@
+"""A chart drill-down's plan: the pin a chart sends back, By time's bars, the two clocks, and the
+gate on raw reads. Nothing here reads the store or knows a kind of SLO.
+
+    chart response ──▶ as_of, step_seconds, resolution_seconds, and the selected buckets' from, to
+          │
+          ▼  parse_pin: a pin plan_series could have planned for that chart, from a chart still fresh
+    Pin [from, to) · step · resolution · as_of
+          │
+          ├─▶ rollup reads: now=as_of, resolution=resolution, so the chart's resolution, held start and
+          │   entry rule: their figures are the selected bars added up
+          ├─▶ bars_for, minute_bars, regroup: By time, at most MAX_BARS bars that add up to those figures
+          └─▶ held_traces ──▶ raw_window, newest_range, slowest_bucket, limited_by: which stored spans a
+              request list reads, and why it can't cover every request the bars count
+
+Two clocks, named:
+
+    plan   pin.as_of           resolution, held start, entry rule, in_progress: what the bars counted
+    held   the request's now   which raw spans are still kept: span_retention_horizon(now), plus
+                               OPEN_MARGIN, since opening a listed trace reads the store's own clock
+
+Equal means equal within float order (``same_count``): weights can be fractional, and a sum depends on
+its order. Raw reads take a turn at the gate (``raw_slot``): DRILL_RAW_READS_PER_TENANT and
+DRILL_RAW_READS_PER_PROCESS at once, then up to RAW_SLOT_WAIT in line, then DrillBusyError (429).
+Rollup reads take no turn.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from collections import Counter
+from collections.abc import AsyncIterator, Mapping, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
+from weakref import WeakKeyDictionary
+
+from agenttel_server.config import settings
+from agenttel_server.models.drill import LIMITED_BY, Anchored, DrillTraces, LimitedBy, StoredSpans
+from agenttel_server.models.telemetry_store import SliBucket, SliSet
+from agenttel_server.platform.telemetry_store import histogram
+from agenttel_server.platform.telemetry_store.base import MAX_BUCKETS_PER_KEY, MAX_LOOKUP_RANGE
+from agenttel_server.platform.telemetry_store.series import (
+    DAY,
+    HOUR,
+    MINUTE,
+    RESOLUTIONS,
+    ceil_to,
+    floor_to,
+    to_utc,
+)
+from agenttel_server.platform.time_range import CLOCK_SKEW, MAX_RANGE
+
+MAX_STEP = timedelta(days=7)
+# A pin planned longer ago than this is from a chart out of date: the page loads it again and drills again.
+PIN_FRESH_FOR = HOUR
+# Late spans (export batching, retries) can still land in a bucket that closed this recently.
+SETTLE = timedelta(minutes=5)
+# A listed trace still opens this long after the list was read, though opening it reads the store's clock.
+OPEN_MARGIN = timedelta(minutes=5)
+# By time's bar widths: the time control's chart steps (charts.RANGE_STEPS), each dividing the next.
+LADDER = (MINUTE, 5 * MINUTE, 15 * MINUTE, HOUR, 6 * HOUR, DAY)
+MAX_BARS = 60
+RAW_SLOT_WAIT = timedelta(seconds=2)
+RETRY_AFTER_SECONDS = 2
+_RESOLUTION_SECONDS = frozenset(int(r.total_seconds()) for r in RESOLUTIONS)
+
+
+class DrillRequestError(ValueError):
+    """A pin no chart could have sent, or one from a chart gone stale: the API answers 422."""
+
+
+class DrillBusyError(Exception):
+    """No turn at a raw read within RAW_SLOT_WAIT: the API answers 429, to try again after ``retry_after`` s."""
+
+    retry_after = RETRY_AFTER_SECONDS
+
+
+# -- the pin ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class Pin:
+    """A selection on a chart, and the plan the chart read it with.
+
+    [start, end) is the selected buckets (``from``, ``to``): start is a bucket's, end a bucket's end or
+    the chart's own ``to`` for its last one, which can be inside that bucket. Reads plan with
+    ``now=as_of`` and ``resolution=resolution``, as the chart's did, so a span counts when its end,
+    floored to the resolution, is in [start, end).
+    """
+
+    start: datetime
+    end: datetime
+    step: timedelta
+    resolution: timedelta
+    as_of: datetime
+
+    @property
+    def buckets(self) -> int:
+        """How many of the chart's buckets the selection holds."""
+        return -((self.start - self.end) // self.step)
+
+    @property
+    def closes(self) -> datetime:
+        """When the last selected bucket closes: its nominal end, after ``end`` for a chart's last bucket."""
+        return self.start + self.buckets * self.step
+
+    @property
+    def in_progress(self) -> bool:
+        """The last selected bucket was still filling as of the chart: the figures are so far, and can pass
+        the bar the chart drew."""
+        return self.closes > self.as_of
+
+    @property
+    def settling(self) -> bool:
+        """It closed less than SETTLE before the chart's as_of: late spans can still land in it."""
+        return not self.in_progress and self.as_of - self.closes < SETTLE
+
+
+def _instant(name: str, value: str) -> datetime:
+    """An ISO 8601 time as a chart's response gives it (naive means UTC). A pin names no relative time."""
+    try:
+        return to_utc(datetime.fromisoformat(value.strip().replace("Z", "+00:00")))
+    except (ValueError, OverflowError):
+        raise DrillRequestError(f"{name} must be an ISO 8601 time from the chart's response") from None
+
+
+def parse_pin(
+    from_: str, to: str, step_seconds: int, resolution_seconds: int, as_of: str, *, now: datetime | None = None,
+) -> Pin:
+    """The pin a drill-down sends: the selected buckets' ``from`` and ``to``, and the clicked chart's
+    ``step_seconds``, ``resolution_seconds`` and ``as_of``, each as its response gave it.
+
+    Raises DrillRequestError for a pin plan_series couldn't have planned for a chart, and for one
+    planned more than PIN_FRESH_FOR before ``now`` (the request's): "the chart is out of date".
+
+        resolution 60 or 3600; step a whole number of them, at most 7 days
+        as_of within [now − 1 h, now + CLOCK_SKEW]
+        from on the step's grid (the plan's aligned start is then from, as the chart's was for that bucket)
+        from < to ≤ as_of + CLOCK_SKEW (to can be inside the last bucket: the chart's own to)
+        to − from ≤ MAX_RANGE + CLOCK_SKEW + step (a 90-day chart's first bucket starts before its from),
+        and no more buckets than a series has
+    """
+    now = to_utc(now) if now is not None else datetime.now(timezone.utc)
+    if resolution_seconds not in _RESOLUTION_SECONDS:
+        raise DrillRequestError("resolution must be 60 or 3600 seconds, as the chart's response says")
+    if not 0 < step_seconds <= MAX_STEP.total_seconds() or step_seconds % resolution_seconds:
+        raise DrillRequestError("step must be a whole number of the resolution, at most 7 days")
+    start, end, planned = _instant("from", from_), _instant("to", to), _instant("as_of", as_of)
+    step, resolution = timedelta(seconds=step_seconds), timedelta(seconds=resolution_seconds)
+    if planned > now + CLOCK_SKEW:
+        raise DrillRequestError("as_of is in the future")
+    if planned < now - PIN_FRESH_FOR:
+        raise DrillRequestError("the chart is out of date: load it again and drill from it")
+    if floor_to(start, step) != start:
+        raise DrillRequestError("from must be the start of one of the chart's buckets")
+    if end <= start:
+        raise DrillRequestError("to must be after from")
+    if end > planned + CLOCK_SKEW:
+        raise DrillRequestError("to can't be after the chart's as_of")
+    if end - start > MAX_RANGE + CLOCK_SKEW + step:
+        raise DrillRequestError("a selection covers at most 90 days")
+    pin = Pin(start=start, end=end, step=step, resolution=resolution, as_of=planned)
+    if pin.buckets > MAX_BUCKETS_PER_KEY:
+        raise DrillRequestError(f"a selection holds at most {MAX_BUCKETS_PER_KEY} of a chart's buckets")
+    return pin
+
+
+def same_count(a: float, b: float) -> bool:
+    """Two counts of requests agree within float order: under half a request apart (less than half a
+    request is not a request), or a billionth of the larger, whichever is more."""
+    return abs(a - b) <= max(0.5, 1e-9 * max(abs(a), abs(b)))
+
+
+# -- By time ---------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class BarPlan:
+    """How By time splits a selection: bars ``width`` wide, from cells read at ``cell``."""
+
+    width: timedelta
+    cell: timedelta
+    anchored: Anchored
+
+    def count(self, pin: Pin) -> int:
+        return -((pin.start - pin.end) // self.width)
+
+
+def bars_for(pin: Pin, finest: timedelta) -> BarPlan:
+    """By time's bars for a selection: at most MAX_BARS, adding up to it exactly.
+
+        more than 60 buckets ──▶ k of the chart's buckets a bar, k = ceil(n / 60), from the selection's
+                                 start; the cells are the chart's buckets, and the last bar is shorter
+        otherwise ─────────────▶ the finest LADDER step that keeps it to 60 bars, divides the chart's step
+                                 and is no finer than ``finest``: one bar a cell, on the epoch's grid
+        no such step ──────────▶ one bar a bucket
+
+    A width dividing the step tiles the selection, whose start is on the step's grid. ``finest`` is the
+    chart's resolution, or minutes inside an hourly chart's selection (``minute_bars``). One bar means
+    the selection is already the finest step.
+    """
+    buckets = pin.buckets
+    if buckets > MAX_BARS:
+        return BarPlan(width=pin.step * -(-buckets // MAX_BARS), cell=pin.step, anchored="from")
+    for width in LADDER:
+        if width >= finest and width * MAX_BARS >= pin.end - pin.start and not pin.step % width:
+            return BarPlan(width=width, cell=width, anchored="epoch")
+    return BarPlan(width=pin.step, cell=pin.step, anchored="epoch")
+
+
+def minute_bars(pin: Pin, minutes_held_from: datetime | None) -> BarPlan | None:
+    """By time in bars finer than an hourly chart's, from a second read in minutes, when that read counts
+    what the chart's hours did: the store holds minutes for the whole selection (``minutes_held_from``,
+    the store's ``sli_held_from(MINUTE, now=pin.as_of)``), and it ends on the hour, which a bucket still
+    filling doesn't. Over whole hours, minutes and hours count the same spans (telemetry_store/series.py).
+
+    None: By time stays at the chart's resolution (``bars_for(pin, pin.resolution)``). The caller still
+    checks the second read's sum against the figures (``same_count``) and keeps the chart's cells if not.
+    """
+    if ceil_to(pin.end, pin.resolution) != pin.end:
+        return None
+    if minutes_held_from is not None and pin.start < to_utc(minutes_held_from):
+        return None
+    bars = bars_for(pin, MINUTE)
+    return bars if bars.width < pin.resolution else None
+
+
+@dataclass(frozen=True)
+class Bar:
+    """One of By time's bars: [start, end), and the cells inside it added up."""
+
+    start: datetime
+    end: datetime
+    bucket: SliBucket
+
+
+def merge_buckets(buckets: Sequence[SliBucket], start: datetime) -> SliBucket:
+    """Buckets of one read added up as one at ``start``: weights summed, histograms merged, and the p99
+    and p50 read from the merged histogram, never from the parts' own (None without histograms or
+    requests). The parts share their read's ``sli_set`` and lookback."""
+    total = sum((b.total for b in buckets), 0.0)
+    latency = None if any(b.latency is None for b in buckets) else histogram.merge(b.latency or {} for b in buckets)
+    first = buckets[0] if buckets else None
+    return SliBucket(
+        start=start,
+        total=total,
+        errors=sum((b.errors for b in buckets), 0.0),
+        uncounted=sum((b.uncounted for b in buckets), 0.0),
+        latency_p99_ms=histogram.quantile(latency, 0.99) if latency and total > 0 else None,
+        latency_p50_ms=histogram.quantile(latency, 0.5) if latency and total > 0 else None,
+        latency=latency,
+        sli_set=first.sli_set if first else SliSet.ALL,
+        entry_lookback_days=first.entry_lookback_days if first else None,
+    )
+
+
+def regroup(buckets: Sequence[SliBucket], pin: Pin, bars: BarPlan) -> list[Bar]:
+    """A read's cells (at ``bars.cell``, over the pin) as By time's bars, every one there, oldest first:
+    each the cells inside it added up (``merge_buckets``), the last ending at the selection's end. The
+    bars add up to the cells; a cell outside the selection is an error, never dropped."""
+    parts: list[list[SliBucket]] = [[] for _ in range(bars.count(pin))]
+    for bucket in buckets:
+        index = (to_utc(bucket.start) - pin.start) // bars.width
+        if not 0 <= index < len(parts):
+            raise ValueError(f"a cell at {bucket.start.isoformat()} is outside the selection")
+        parts[index].append(bucket)
+    result = []
+    for index, cells in enumerate(parts):
+        start = pin.start + index * bars.width
+        result.append(Bar(start=start, end=min(start + bars.width, pin.end), bucket=merge_buckets(cells, start)))
+    return result
+
+
+# -- the raw spans (the held clock) -----------------------------------------------------
+
+
+def raw_end(pin: Pin) -> datetime:
+    """Where a selection's spans end, by end time: a bar counts a span whose end, floored to the
+    resolution, is before ``to``, so through the rest of ``to``'s minute or hour."""
+    return ceil_to(pin.end, pin.resolution)
+
+
+def held_traces(pin: Pin, horizon: datetime | None) -> DrillTraces:
+    """What a request list for the selection can read, on the held clock.
+
+    ``horizon`` is the store's ``span_retention_horizon`` as of the request's own now, not the pin's
+    as_of: a retention pass since the chart loaded can have deleted spans its bars counted. The list
+    reads from the first whole minute OPEN_MARGIN after it, so a listed trace still opens a while later,
+    and never more than MAX_LOOKUP_RANGE before ``raw_end``, the most one raw read covers.
+    """
+    end = raw_end(pin)
+    held_from = end - MAX_LOOKUP_RANGE
+    if horizon is not None:
+        held_from = max(held_from, ceil_to(to_utc(horizon) + OPEN_MARGIN, MINUTE))
+    return DrillTraces(
+        kept_days=settings.retention_raw_days if horizon is not None else None,
+        held_from=held_from,
+        expired=end <= held_from,
+        partly_expired=pin.start < held_from < end,
+    )
+
+
+def raw_window(pin: Pin, traces: DrillTraces) -> tuple[datetime, datetime] | None:
+    """The span end times a request list reads, [max(from, held_from), raw_end); None when none are held."""
+    if traces.expired:
+        return None
+    return max(pin.start, traces.held_from), raw_end(pin)
+
+
+def newest_range(
+    window: tuple[datetime, datetime], cells: Sequence[tuple[datetime, float]], limit: int,
+) -> tuple[datetime, datetime]:
+    """Where a newest-first list of ``limit`` bad spans looks inside ``window``.
+
+    ``cells`` are the rollup read's (start, bad weight). Added up newest first, the bad weight reaches
+    ``limit`` in some cell: every newer bad span is after that cell's start, so the newest ``limit``
+    from there are the window's own. The whole window when the cells hold less. Sampled spans weigh
+    more than one, so a read from there can come up short, and is then made over the whole window.
+    """
+    start, end = window
+    reached = 0.0
+    for cell_start, bad in sorted(cells, key=lambda cell: cell[0], reverse=True):
+        reached += bad
+        if reached >= limit:
+            return max(start, to_utc(cell_start)), end
+    return window
+
+
+def slowest_bucket(latency: Mapping[int, float], limit: int, over_bucket: int | None = None) -> int | None:
+    """The histogram bucket a slowest-first list of ``limit`` spans reads above, from the merged histogram
+    of the spans it chooses from (those above ``over_bucket``, all of them when None).
+
+    The highest bucket k whose weight at or above it reaches ``limit`` gives k − 1: every span below k
+    is faster than all of those, so the slowest ``limit`` above k − 1 are the list's own. ``over_bucket``
+    when the list needs every span it chooses from. Sampled spans weigh more than one, so a read above
+    k − 1 can come up short, and is then made above ``over_bucket``.
+    """
+    weights = sorted(
+        ((index, weight) for index, weight in latency.items() if over_bucket is None or index > over_bucket),
+        reverse=True,
+    )
+    reached = 0.0
+    for position, (index, weight) in enumerate(weights):
+        reached += weight
+        if reached >= limit:
+            # The lowest bucket the list chooses from: it needs them all (and k − 1 of the zero bucket isn't one).
+            return over_bucket if position == len(weights) - 1 else index - 1
+    return over_bucket
+
+
+def limited_by(traces: DrillTraces, stored: StoredSpans, matched: float, *, in_progress: bool) -> list[LimitedBy]:
+    """Every reason a request list can't cover what its bars count, in LIMITED_BY's order.
+
+    ``matched`` is the rollup's count of the list's population, ``stored`` what the count found among
+    the stored spans. ``not_kept`` is for none of the others, and never while the last bucket is still
+    filling, when spans arrive between the two reads. Empty: every request the bars count is there.
+    """
+    reasons: set[LimitedBy] = set()
+    if traces.expired:
+        reasons.add("expired")
+    if traces.partly_expired:
+        reasons.add("expired_before")
+    if stored.spans is None or stored.weight is None:
+        reasons.add("uncounted")
+    else:
+        if stored.capped:
+            reasons.add("capped")
+        if stored.weight > stored.spans and not same_count(stored.weight, stored.spans):
+            reasons.add("sampled")
+        if not reasons and not in_progress and stored.weight < matched and not same_count(stored.weight, matched):
+            reasons.add("not_kept")
+    return [reason for reason in LIMITED_BY if reason in reasons]
+
+
+# -- the gate ---------------------------------------------------------------------------
+
+
+class _RawGate:
+    """One event loop's turns at raw reads: the process's, and each tenant's while one of its reads
+    holds or waits for one (then dropped, so the tenants seen don't pile up)."""
+
+    def __init__(self) -> None:
+        self.process = asyncio.Semaphore(settings.drill_raw_reads_per_process)
+        self.per_tenant = settings.drill_raw_reads_per_tenant
+        self.tenants: dict[str, asyncio.Semaphore] = {}
+        self.readers: Counter[str] = Counter()
+
+
+# A semaphore belongs to one event loop: a gate per loop, sized from the settings when it's first used.
+_raw_gates: WeakKeyDictionary[asyncio.AbstractEventLoop, _RawGate] = WeakKeyDictionary()
+
+
+def _raw_gate() -> _RawGate:
+    loop = asyncio.get_running_loop()
+    gate = _raw_gates.get(loop)
+    if gate is None:
+        gate = _raw_gates[loop] = _RawGate()
+    return gate
+
+
+async def _take(turns: asyncio.Semaphore, deadline: float) -> None:
+    if not turns.locked():
+        await turns.acquire()  # free: taken at once, however little of the wait is left
+        return
+    try:
+        await asyncio.wait_for(turns.acquire(), timeout=deadline - asyncio.get_running_loop().time())
+    except asyncio.TimeoutError:
+        raise DrillBusyError("Too many drill-down reads at once; try again shortly") from None
+
+
+@asynccontextmanager
+async def raw_slot(tenant_id: str) -> AsyncIterator[None]:
+    """A turn at a raw read: one of the tenant's, then one of the process's, within RAW_SLOT_WAIT in all,
+    else DrillBusyError. The tenant's comes first, so reads waiting on their own tenant hold none of the
+    process's turns. The rate limiter counts requests, not their cost: this keeps a crowd on one tenant
+    from taking the store from the built-in agents' reads."""
+    gate = _raw_gate()
+    deadline = asyncio.get_running_loop().time() + RAW_SLOT_WAIT.total_seconds()
+    turns = gate.tenants.get(tenant_id)
+    if turns is None:
+        turns = gate.tenants[tenant_id] = asyncio.Semaphore(gate.per_tenant)
+    gate.readers[tenant_id] += 1
+    try:
+        await _take(turns, deadline)
+        try:
+            await _take(gate.process, deadline)
+            try:
+                yield
+            finally:
+                gate.process.release()
+        finally:
+            turns.release()
+    finally:
+        gate.readers[tenant_id] -= 1
+        if not gate.readers[tenant_id]:
+            del gate.readers[tenant_id], gate.tenants[tenant_id]
