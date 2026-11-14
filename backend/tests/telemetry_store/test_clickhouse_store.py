@@ -6,6 +6,7 @@ The shared behavior is in test_contract.py, which runs against this store too.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import math
 import random
 import re
@@ -85,7 +86,8 @@ def _span(service: str, operation: str, end: datetime, duration_ms: float = 10.0
 # --- the SQL matches the Python -------------------------------------------------------
 
 
-async def test_the_bucket_function_matches_the_python_helper_on_10000_values(_clickhouse, clickhouse_store):
+def _durations() -> list[float]:
+    """About 10,000 durations: the bucket edges, the zero bucket and SLO thresholds with the floats either side."""
     rng = random.Random(7)
     values = [rng.lognormvariate(3, 2.5) for _ in range(9_900)]
     values += [0.0, 0.0005, 0.001, 0.0010001, 1.0, 2.0, 4.0, 1024.0, 2 ** (1 / 32), 2 ** (5 / 32)]
@@ -93,6 +95,11 @@ async def test_the_bucket_function_matches_the_python_helper_on_10000_values(_cl
     # Thresholds people set, and the floats either side: weight_above finds their bucket in Python.
     for threshold in (10.0, 50.0, 100.0, 200.0, 250.0, 300.0, 400.0, 500.0, 750.0, 1000.0, 1500.0, 2000.0, 5000.0):
         values += [math.nextafter(threshold, 0.0), threshold, math.nextafter(threshold, math.inf)]
+    return values
+
+
+async def test_the_bucket_function_matches_the_python_helper_on_10000_values(_clickhouse, clickhouse_store):
+    values = _durations()
     admin = await _admin(_clickhouse)
     indexes: list[int] = []
     try:
@@ -224,11 +231,16 @@ async def test_migrations_rerun_cleanly_and_concurrently(_clickhouse, _pg_storag
         # One worker applied each file, the other found it done.
         assert sorted(first + second) == [
             "0001_init.sql", "0002_metric_points_dedup.sql", "0003_op_latest_without_capacity.sql",
-            "0004_sli_entry_class.sql",
+            "0004_sli_entry_class.sql", "0005_span_drill_columns.sql",
         ]
         assert await run_migrations(admin, _pg_storage.pool, **kwargs) == []
         rows = (await admin.query(f"SELECT version FROM {database}.schema_migrations ORDER BY version")).result_rows
-        assert rows == [(1,), (2,), (3,), (4,)]
+        assert rows == [(1,), (2,), (3,), (4,), (5,)]
+        materialized = (await admin.query(
+            "SELECT name, type FROM system.columns WHERE database = {db:String} AND table = 'spans' "
+            "AND default_kind = 'MATERIALIZED' ORDER BY position", parameters={"db": database},
+        )).result_rows
+        assert materialized == DRILL_COLUMNS
     finally:
         await admin.command(f"DROP DATABASE IF EXISTS {database}")
         await admin.close()
@@ -488,12 +500,13 @@ def test_the_migration_says_what_models_service_says():
     assert sql.count(entry_class) == 2  # sli_minute, sli_hour
     assert len(re.findall(r"span_kind NOT IN", sql)) == 3  # and no other
 
-
-    def entry_class(kind: str, parent: str) -> int:
-        return 1 if is_deciding_span(kind) else 3 if is_entry_span(kind, parent) else 2
-
     spans = [("SERVER", ""), ("CONSUMER", "p"), ("", "p"), ("INTERNAL", ""), ("INTERNAL", "p"), ("CLIENT", ""), ("PRODUCER", "")]
-    assert [entry_class(kind, parent) for kind, parent in spans] == [1, 1, 1, 3, 2, 2, 2]
+    assert [_entry_class(kind, parent) for kind, parent in spans] == [1, 1, 1, 3, 2, 2, 2]
+
+
+def _entry_class(kind: str, parent: str) -> int:
+    """The rollups' class in Python: 1 deciding, 3 an INTERNAL root, 2 any other span."""
+    return 1 if is_deciding_span(kind) else 3 if is_entry_span(kind, parent) else 2
 
 
 async def test_only_a_deciding_span_says_an_operation_has_entry_spans(_clickhouse, clickhouse_store):
@@ -542,14 +555,14 @@ async def test_a_rollup_keeps_the_classes_apart_after_a_merge(_clickhouse, click
     assert rows == [(1, 101.0), (2, 30.0), (3, 4.0)]
 
 
-async def _store_before_the_split(clickhouse, pg, monkeypatch):
-    """A store on its own database with the migrations before 0004, started long enough ago that
-    its windows reach what a test writes. ``upgrade()`` applies 0004 as a worker's next start does."""
+async def _store_through(clickhouse, pg, monkeypatch, last: str):
+    """A store on its own database with the migrations up to ``last``, started long enough ago that
+    its windows reach what a test writes. ``upgrade()`` applies the rest as a worker's next start does."""
     url, password = clickhouse
     database = f"agenttel_old_{uuid.uuid4().hex[:6]}"
     files = migrate.migration_files()
-    assert [path.name for _, path in files[3:]] == ["0004_sli_entry_class.sql"]
-    monkeypatch.setattr(migrate, "migration_files", lambda: files[:3])
+    names = [path.name for _, path in files]
+    monkeypatch.setattr(migrate, "migration_files", lambda: files[:names.index(last) + 1])
     store = make_clickhouse_store(pg, url, password, database=database)
     await store.initialize()
     admin = await _admin(clickhouse, database)
@@ -572,7 +585,9 @@ async def _store_before_the_split(clickhouse, pg, monkeypatch):
 async def test_rows_from_before_the_split_read_as_they_did_and_decide_nothing(_clickhouse, _pg_storage, clickhouse_store, monkeypatch):
     """Their spans' kinds were never kept, so they count as an unknown kind does. Never as no data
     or a full budget: 100 good and 20 failed of one name read 120 and 20, 0% left at 95%, as before."""
-    store, database, upgrade = await _store_before_the_split(_clickhouse, _pg_storage, monkeypatch)
+    store, database, upgrade = await _store_through(
+        _clickhouse, _pg_storage, monkeypatch, "0003_op_latest_without_capacity.sql",
+    )
     tenant, now = _tenant(), datetime.now(timezone.utc)
     before = floor_to(now - timedelta(minutes=30), MINUTE)
     mixed, quiet, calls = (OperationKey("svc", name) for name in ("POST /pay", "GET /quiet", "GET inventory"))
@@ -632,3 +647,211 @@ async def test_the_migration_reruns_on_a_database_it_already_changed(_clickhouse
         await admin.close()
     await clickhouse_store.write_spans(tenant, [_span("svc", "op", base, sample_weight=2.0, span_kind="SERVER")])
     assert (await clickhouse_store.sli_window(tenant, [key], base, base + HOUR))[key].total == 7.0
+
+
+# --- the drill-down columns on spans (0005) ------------------------------------------------
+
+DRILL_COLUMNS = [
+    ("entry_class", "UInt8"), ("latency_bucket", "Int16"), ("http_status", "UInt16"), ("grpc_status", "Int16"),
+    ("service_version", "LowCardinality(String)"),
+]
+
+# A span's (http_status, grpc_status) for the attributes it was sent with; 0 and -1 are no status. A
+# status is the first of its keys holding a whole number in the column's range, as a number or as text.
+STATUS_CASES = [
+    ({"http.response.status_code": 503}, (503, -1)),
+    ({"http.response.status_code": 503.0}, (503, -1)),
+    ({"http.response.status_code": "503"}, (503, -1)),
+    ({"http.response.status_code": "503.0"}, (503, -1)),
+    ({"http.status_code": 503}, (503, -1)),
+    ({"http.status_code": 503.0}, (503, -1)),
+    ({"http.status_code": "503"}, (503, -1)),
+    ({"http.status_code": "503.0"}, (503, -1)),
+    ({"http.response.status_code": "502", "http.status_code": 500}, (502, -1)),  # the newer key, whatever its type
+    ({"http.response.status_code": "unknown", "http.status_code": 500}, (500, -1)),
+    ({"http.response.status_code": True, "http.status_code": "500"}, (500, -1)),
+    ({"http.response.status_code": "unknown"}, (0, -1)),
+    ({"http.response.status_code": "503 Service Unavailable"}, (0, -1)),
+    ({"http.response.status_code": " 503"}, (0, -1)),
+    ({"http.response.status_code": "-503"}, (0, -1)),
+    ({"http.response.status_code": "5e2"}, (0, -1)),
+    ({"http.response.status_code": 503.5}, (0, -1)),
+    ({"http.response.status_code": -1}, (0, -1)),
+    ({"http.response.status_code": 70_000}, (0, -1)),
+    ({"http.response.status_code": True}, (0, -1)),
+    ({"rpc.grpc.status_code": 14}, (0, 14)),
+    ({"rpc.grpc.status_code": "14"}, (0, 14)),
+    ({"rpc.grpc.status_code": 0}, (0, 0)),  # OK is a status
+    ({"rpc.grpc.status_code": "UNAVAILABLE"}, (0, -1)),
+    ({"rpc.grpc.status_code": -1}, (0, -1)),
+    ({"http.response.status_code": 200, "rpc.grpc.status_code": 0}, (200, 0)),
+    ({"http.method": "GET"}, (0, -1)),
+]
+
+_KINDS = [
+    (kind, parent) for parent in ("p", "")
+    for kind in ("SERVER", "CONSUMER", "UNSPECIFIED", "", "SOMETHING", "CLIENT", "PRODUCER", "INTERNAL")
+]
+# The zero bucket (an instant span, and one whose clocks disagree) and its edge, a bucket edge, and a
+# 300 ms threshold's bucket with the floats either side.
+_DRILL_DURATIONS = [0.0, -1.0, 0.001, 0.0010001, 1.0, 12.5, math.nextafter(300.0, 0.0), 300.0,
+                    math.nextafter(300.0, math.inf), 304.0, 305.0, 2.0**20]
+
+
+def _drill_spans(end: datetime) -> tuple[list[SpanRecord], dict[str, tuple]]:
+    """Every kind, with a parent and without, at each duration, each under its own operation, with the
+    status cases and versions spread among them; and by operation, the columns 0005 should give it."""
+    spans, expected = [], {}
+    for i, ((kind, parent), duration) in enumerate(itertools.product(_KINDS, _DRILL_DURATIONS)):
+        attributes, (http, grpc) = STATUS_CASES[i % len(STATUS_CASES)]
+        version = f"1.{i}" if i % 3 else ""
+        operation = f"op-{i:03d}"
+        spans.append(_span(
+            "svc", operation, end, duration, span_kind=kind, parent_span_id=parent, attributes=attributes,
+            resource_attributes={"service.version": version} if version else {},
+        ))
+        expected[operation] = (_entry_class(kind, parent), histogram.bucket_index(duration), http, grpc, version)
+    return spans, expected
+
+
+async def _drill_columns(admin, tenant: str) -> dict[str, tuple]:
+    rows = (await admin.query(
+        "SELECT operation_name, entry_class, latency_bucket, http_status, grpc_status, service_version "
+        "FROM spans WHERE tenant_id = {t:String}",
+        parameters={"t": tenant},
+    )).result_rows
+    return {operation: tuple(columns) for operation, *columns in rows}
+
+
+def test_the_drill_columns_are_the_rollups_rules_written_out():
+    """A column can't call models.service or histogram, and doesn't call the function: its class is 0004's
+    views' expression, character for character, and its bucket the function's formula, converted to Int16
+    once, outside the if. The tests below check both against the rollups and Python."""
+    sql = (migrate.MIGRATIONS_DIR / "0005_span_drill_columns.sql").read_text()
+    [alter] = migrate.statements(sql, database="db", admin_user="admin")
+    added = re.findall(
+        r"ADD COLUMN IF NOT EXISTS (\w+) (\S+) MATERIALIZED\s+(.*?)(?=,\s*ADD COLUMN|\Z)", alter, re.DOTALL,
+    )
+    assert [(name, type_) for name, type_, _ in added] == DRILL_COLUMNS
+    written = {name: " ".join(expression.split()) for name, _, expression in added}
+
+    views = (migrate.MIGRATIONS_DIR / "0004_sli_entry_class.sql").read_text()
+    [view_class] = set(re.findall(r"(toUInt8\(multiIf\(.*\)\)) AS entry_class", views))
+    assert written["entry_class"] == view_class
+    init = (migrate.MIGRATIONS_DIR / "0001_init.sql").read_text()
+    [body] = re.findall(r"agenttel_latency_bucket AS \(d\) ->\s*(.*?);", init, re.DOTALL)
+    branches = re.fullmatch(
+        r"if\(([^,]*), toInt16\(([^,]*)\), toInt16\((.*)\)\)", re.sub(r"\bd\b", "duration_ms", " ".join(body.split())),
+    )
+    assert branches is not None, body
+    assert written["latency_bucket"] == "toInt16(if({}, {}, {}))".format(*branches.groups())
+    assert "agenttel_latency_bucket" not in alter
+
+
+async def test_a_spans_class_and_bucket_are_what_its_rollup_rows_counted(_clickhouse, clickhouse_store):
+    """Each span alone under its operation: the one class and bucket its minute and its hour rows hold
+    are its columns', and both are what models.service and histogram say."""
+    tenant = _tenant()
+    spans, expected = _drill_spans(datetime.now(timezone.utc) - timedelta(minutes=1))
+    await clickhouse_store.write_spans(tenant, spans)
+    admin = await _admin(_clickhouse)
+    try:
+        columns = await _drill_columns(admin, tenant)
+        rollups = [
+            (await admin.query(
+                "SELECT operation_name, entry_class, mapKeys(sumMap(latency_buckets)) FROM " + table
+                + " WHERE tenant_id = {t:String} GROUP BY operation_name, entry_class",
+                parameters={"t": tenant},
+            )).result_rows
+            for table in ("sli_minute", "sli_hour")
+        ]
+    finally:
+        await admin.close()
+    assert columns == expected
+    for rows in rollups:
+        assert len(rows) == len(spans)
+        assert {op: (entry_class, keys) for op, entry_class, keys in rows} == {
+            op: (entry_class, [bucket]) for op, (entry_class, bucket, *_) in columns.items()
+        }
+
+
+async def test_latency_bucket_matches_the_function_and_the_python_helper_on_10000_values(_clickhouse, clickhouse_store):
+    tenant, end, values = _tenant(), datetime.now(timezone.utc) - timedelta(minutes=1), _durations()
+    await clickhouse_store.write_spans(tenant, [_span("svc", "op", end, value) for value in values])
+    admin = await _admin(_clickhouse)
+    try:
+        rows = (await admin.query(
+            "SELECT duration_ms, latency_bucket, agenttel_latency_bucket(duration_ms) FROM spans "
+            "WHERE tenant_id = {t:String}",
+            parameters={"t": tenant},
+        )).result_rows
+    finally:
+        await admin.close()
+    assert sorted(row[0] for row in rows) == sorted(values)
+    mismatches = [row for row in rows if not row[1] == row[2] == histogram.bucket_index(row[0])]
+    assert not mismatches, mismatches[:5]
+
+
+async def test_the_status_columns_read_the_first_key_that_holds_a_code(_clickhouse, clickhouse_store):
+    tenant, end = _tenant(), datetime.now(timezone.utc) - timedelta(minutes=1)
+    await clickhouse_store.write_spans(tenant, [
+        _span("svc", f"case-{i:02d}", end, attributes=attributes) for i, (attributes, _) in enumerate(STATUS_CASES)
+    ])
+    admin = await _admin(_clickhouse)
+    try:
+        rows = (await admin.query(
+            "SELECT operation_name, http_status, grpc_status FROM spans WHERE tenant_id = {t:String}",
+            parameters={"t": tenant},
+        )).result_rows
+    finally:
+        await admin.close()
+    assert {op: (http, grpc) for op, http, grpc in rows} == {
+        f"case-{i:02d}": codes for i, (_, codes) in enumerate(STATUS_CASES)
+    }
+
+
+async def test_spans_stored_before_0005_read_the_columns_new_spans_get(_clickhouse, _pg_storage, clickhouse_store, monkeypatch):
+    """0005 rewrites nothing. Spans stored before it compute the columns when read, and their part gets
+    them written at its next merge, with the values a span written after it gets on insert. The file
+    reruns on a database that has them."""
+    store, database, upgrade = await _store_through(_clickhouse, _pg_storage, monkeypatch, "0004_sli_entry_class.sql")
+    old, new, end = _tenant(), _tenant(), datetime.now(timezone.utc) - timedelta(minutes=1)
+    spans, expected = _drill_spans(end)
+    admin = await _admin(_clickhouse, database)
+
+    async def parts_with_the_columns() -> set[int]:
+        rows = (await admin.query(
+            "SELECT name, has(groupArray(column), 'latency_bucket') FROM system.parts_columns "
+            "WHERE database = {db:String} AND table = 'spans' AND active GROUP BY name",
+            parameters={"db": database},
+        )).result_rows
+        return {int(has) for _, has in rows}
+
+    try:
+        await admin.command("SYSTEM STOP MERGES spans")  # the parts from before 0005 stay as they were
+        await store.write_spans(old, spans)
+        await upgrade()
+        await store.write_spans(new, _drill_spans(end)[0])
+        mutations = (await admin.query(
+            "SELECT count() FROM system.mutations WHERE database = {db:String} AND table = 'spans'",
+            parameters={"db": database},
+        )).result_rows
+        assert mutations == [(0,)]
+        assert await parts_with_the_columns() == {0, 1}  # the old part computes them on read
+        assert await _drill_columns(admin, old) == expected == await _drill_columns(admin, new)
+
+        await admin.command("SYSTEM START MERGES spans")
+        await admin.command("OPTIMIZE TABLE spans FINAL")
+        assert await parts_with_the_columns() == {1}
+        assert await _drill_columns(admin, old) == expected == await _drill_columns(admin, new)
+
+        path = migrate.MIGRATIONS_DIR / "0005_span_drill_columns.sql"
+        for statement in migrate.statements(path.read_text(), database=database, admin_user=ADMIN_USER):
+            await admin.command(statement)
+        assert await _drill_columns(admin, old) == expected
+    finally:
+        await admin.close()
+        admin = await _admin(_clickhouse, None)
+        await admin.command(f"DROP DATABASE IF EXISTS {database}")
+        await admin.close()
+        await store.close()

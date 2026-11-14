@@ -11,6 +11,8 @@ from __future__ import annotations
 from agenttel_server.platform.telemetry_store.edges import LEAF_NAME_KEYS
 from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE
 
+# What an insert sends, and a span read selects after tenant_id. The columns migration 0005 materializes
+# are computed by ClickHouse, so they're never sent.
 SPAN_COLUMNS = (
     "tenant_id", "timestamp", "start_time", "trace_id", "span_id", "parent_span_id",
     "service_name", "operation_name", "span_kind", "status_code", "is_error", "status_message",
