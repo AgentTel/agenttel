@@ -548,6 +548,28 @@ async def test_an_operation_by_operation_doesnt_name_is_a_422(client, memory_tel
     assert resp.status_code == 422
     assert "single operation" in resp.json()["detail"]
 
+    # Longer than any name an operation can be saved with: refused before the breakdown is read for it.
+    resp = await client.get(f"/api/slos/{slo.id}/bad-requests", params={**pin, "operation": "x" * 513})
+    assert resp.status_code == 422
+    assert [error["type"] for error in resp.json()["detail"]] == ["string_too_long"]
+
+
+@pytest.mark.parametrize("operation", [OPERATION, None], ids=["an operation's SLO", "a whole service's"])
+async def test_an_empty_operation_lists_the_slos_own_key(client, memory_telemetry_store, clock, operation):
+    """An empty operation= is no operation, as the page's query templates send it: the SLO's own list, on an
+    SLO on one operation too, where naming one is a 422."""
+    slo = await _slo(operation=operation)
+    start = _quarter(clock)
+    errors = await _errors_each_minute(memory_telemetry_store, start)
+    pin = await _pinned(client, slo, start)
+
+    data, _ = await _requests(client, slo, pin, operation="", group="status")
+
+    assert data == (await _requests(client, slo, pin, group="status"))[0]
+    assert (data["matched"], data["limited_by"]) == (30.0, [])
+    assert _ids(data) == _newest(errors, 20)
+    assert data["traces_link"]["operation"] == operation
+
 
 # --- the page ------------------------------------------------------------------------------------------
 

@@ -1137,7 +1137,7 @@ async def get_slo_breakdown(
     "more than one request), `not_kept`; empty, every request the bars count is in the list's "
     "population. `group=status` adds By status from the same scan as the count: its rows and "
     "`unattributed` (the rest, under the first reason) add up to `matched`. `operation` lists one "
-    "named row of a whole service's SLO's By operation. `traces_link` holds the Traces page's "
+    "named row of a whole service's SLO's By operation; empty is the SLO's own key. `traces_link` holds the Traces page's "
     "parameters for the same population; `min_duration` is the histogram edge at full precision. "
     "`meta.has_more`: a longer list would show more. 404 for an unknown SLO (a removed one adds "
     "`removed_at`); 422 for a pin no chart sent or one out of date, a `limit`, `order` or `group` "
@@ -1160,7 +1160,10 @@ async def get_slo_bad_requests(
     as_of: str = Query(..., description="The chart's as_of, as it gave it"),
     order: SpanOrder | None = Query(None, description="newest or slowest; the SLO's own by default"),
     limit: int = Query(REQUEST_PAGE, description="20, 40, 60, 80 or 100: Show 20 more adds 20"),
-    operation: str | None = Query(None, description="A named row of a whole service's SLO's By operation"),
+    operation: str | None = Query(
+        None, max_length=MAX_NAME_LENGTH,
+        description="A named row of a whole service's SLO's By operation; empty is the SLO's own key, as none",
+    ),
     group: Literal["status"] | None = Query(None, description="status: By status too, from the same scan"),
 ) -> dict | JSONResponse:
     now = datetime.now(timezone.utc)
@@ -1169,7 +1172,8 @@ async def get_slo_bad_requests(
         return await _missing(slo_id)
     pin = parse_pin(from_, to, step, resolution, as_of, now=now)
     page = await slo_bad_requests(
-        get_tenant_id(), slo, pin, now=now, order=order, limit=limit, operation=operation, by_status=group == "status",
+        get_tenant_id(), slo, pin, now=now, order=order, limit=limit, operation=operation or None,
+        by_status=group == "status",
     )
     return {
         "data": page.model_dump(by_alias=True),

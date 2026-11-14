@@ -33,6 +33,7 @@ from agenttel_server.models.service import Service
 from agenttel_server.models.telemetry_store import SpanOrder
 from agenttel_server.platform.context import get_tenant_id
 from agenttel_server.platform.drill import REQUEST_PAGE, Pin, more_listed, parse_pin
+from agenttel_server.platform.metrics import chart_operation
 from agenttel_server.platform.service_drill import service_breakdown, service_requests
 from agenttel_server.platform.service_summary import status_history, summarize_services
 from agenttel_server.platform.telemetry_store import (
@@ -167,7 +168,10 @@ _STEP = "The chart's meta.step_seconds"
 _RESOLUTION = "The chart's meta.resolution_seconds: 60 or 3600"
 _AS_OF = "The chart's meta.as_of, as it gave it"
 _SOURCE = "The chart's meta.source: metric_points is a 422"
-_OPERATION = "The chart's operation, or a named row of By operation; the whole service by default"
+_OPERATION = (
+    "The chart's operation, or a named row of By operation; empty or `all` is the whole service, as the chart "
+    "reads them, and so is none"
+)
 
 
 @router.get(
@@ -206,12 +210,14 @@ async def get_service_breakdown(
     resolution: int = Query(..., description=_RESOLUTION),
     as_of: str = Query(..., description=_AS_OF),
     rank: ServiceRank = Query(..., description="errors for the Errors chart; total for Requests and Latency"),
-    operation: str | None = Query(None, min_length=1, description=_OPERATION),
+    operation: str | None = Query(None, description=_OPERATION),
     source: TimeseriesSource = Query("spans", description=_SOURCE),
 ) -> dict:
     now = datetime.now(timezone.utc)
     service, pin = await _pinned(service_name, from_, to, step, resolution, as_of, source, now)
-    breakdown = await service_breakdown(get_tenant_id(), service.name, pin, rank=rank, now=now, operation=operation)
+    breakdown = await service_breakdown(
+        get_tenant_id(), service.name, pin, rank=rank, now=now, operation=chart_operation(operation),
+    )
     return {
         "data": breakdown.model_dump(by_alias=True),
         "error": None,
@@ -251,7 +257,7 @@ async def get_service_requests(
     resolution: int = Query(..., description=_RESOLUTION),
     as_of: str = Query(..., description=_AS_OF),
     match: RequestMatch = Query(..., description="errors (the Errors chart), slow (Latency) or all (Requests)"),
-    operation: str | None = Query(None, min_length=1, description=_OPERATION),
+    operation: str | None = Query(None, description=_OPERATION),
     order: SpanOrder | None = Query(None, description="newest or slowest; slowest for match=slow, else newest"),
     limit: int = Query(REQUEST_PAGE, description="20, 40, 60, 80 or 100: Show 20 more adds 20"),
     source: TimeseriesSource = Query("spans", description=_SOURCE),
@@ -259,7 +265,8 @@ async def get_service_requests(
     now = datetime.now(timezone.utc)
     service, pin = await _pinned(service_name, from_, to, step, resolution, as_of, source, now)
     page = await service_requests(
-        get_tenant_id(), service.name, pin, match=match, now=now, operation=operation, order=order, limit=limit,
+        get_tenant_id(), service.name, pin, match=match, now=now, operation=chart_operation(operation), order=order,
+        limit=limit,
     )
     return {
         "data": page.model_dump(by_alias=True),

@@ -79,6 +79,12 @@ def _step(start: datetime, end: datetime, resolution: str | None) -> timedelta:
     return timedelta(seconds=seconds)
 
 
+def chart_operation(operation: str | None) -> str | None:
+    """The operation a service chart reads: an empty or ``all`` one is the whole service (None), as the page
+    asks for its charts. A drill-down into one of them reads the same key (api/services.py)."""
+    return operation if operation and operation != "all" else None
+
+
 def sli_value(bucket: SliBucket, metric: str, step: timedelta) -> float | None:
     """A span chart's value for one bucket ``step`` long: its requests a minute over the whole step (the
     one still filling too), or its error rate, p50 or p99, None without requests. A drill-down's figures
@@ -119,7 +125,7 @@ class MetricsAggregator:
         the whole service.
         """
         tenant_id = get_tenant_id()
-        operation = operation_name if operation_name and operation_name != "all" else None
+        operation = chart_operation(operation_name)
         step = _step(start, end, resolution)
         now = datetime.now(timezone.utc)  # both reads below plan against one clock
 

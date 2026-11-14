@@ -304,7 +304,11 @@ async def _list_cells(
 ) -> tuple[OperationKey, Sequence[SliBucket]]:
     """The cells a request list counts and is guided by, at read 1's cell, with the chart's plan: the SLO
     key's, or one named operation's of a whole service's SLO, counted by the service's rule as its By
-    operation row is. Histograms only where the bad count or a slowest-first list needs them."""
+    operation row is. Histograms only where the bad count or a slowest-first list needs them.
+
+    Whether an operation is a named row only read 1 can say, so a named row's list (each "Show 20 more"
+    too), and an operation it doesn't name, cost that rollup read again: one key's cells at most 51 rows a
+    cell, and no turn at the gate."""
     key = slo_key(slo)
     bars = bars_for(pin, pin.resolution)
     if operation is None:

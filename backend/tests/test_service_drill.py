@@ -191,6 +191,27 @@ async def test_an_operations_chart_reads_as_its_bar(client, memory_telemetry_sto
     assert [row["operation"] for row in data["operations"]["rows"]] == [CALL_OUT]
 
 
+@pytest.mark.parametrize("operation", ["", "all"], ids=["empty", "all"])
+async def test_a_drill_reads_the_operation_its_chart_was_asked_with(client, memory_telemetry_store, clock, operation):
+    """The service page asks its charts with operation='' for the whole service, and the timeseries reads
+    'all' the same: drilled with the chart's own value, the figures are its bar's and the list is the whole
+    service's."""
+    await _service()
+    await _traffic(memory_telemetry_store, clock.at)
+    chart = await _chart(client, "throughput_rpm", clock.at - DAY, clock.at, "15m", operation=operation)
+    start = floor_to(clock.at - DAY / 2, QUARTER)
+    pin = {**_pin(chart["meta"], start), "operation": operation}
+
+    data = await _drill(client, pin)
+    every, _ = await _requests(client, pin, "all")
+
+    assert data["figures"]["throughput_rpm"] == pytest.approx(_value(chart, start), rel=1e-12)
+    assert {row["operation"] for row in data["operations"]["rows"]} == {OPERATION, CALL_OUT}
+    assert every["matched"] == data["figures"]["total"] > 0
+    assert {row["operation"] for row in every["spans"]} == {OPERATION, CALL_OUT}
+    assert every["traces_link"]["operation"] is None
+
+
 # --- a drag ----------------------------------------------------------------------------------
 
 
@@ -493,7 +514,6 @@ async def test_a_pin_no_chart_sent_or_a_list_no_page_has_is_a_422(client, memory
     for route, params in (
         ("breakdown", {}),  # no rank
         ("breakdown", {"rank": "slow"}),
-        ("breakdown", {"rank": "total", "operation": ""}),
         ("requests", {}),  # no match
         ("requests", {"match": "errors", "limit": 30}),
         ("requests", {"match": "errors", "order": "oldest"}),
