@@ -60,6 +60,7 @@ from agenttel_server.platform.slo.charts import RANGE_STEPS
 from agenttel_server.platform.telemetry_store import histogram
 from agenttel_server.platform.telemetry_store.base import MAX_BREAKDOWN_BUCKETS, MAX_LOOKUP_RANGE
 from agenttel_server.platform.telemetry_store.series import DAY, HOUR, MINUTE, ceil_to, floor_to
+from agenttel_server.platform.time_range import CLOCK_SKEW
 
 UTC = timezone.utc
 AS_OF = datetime(2026, 11, 12, 16, 2, 13, 418000, tzinfo=UTC)
@@ -543,24 +544,27 @@ def test_retention_wins_a_tie_with_the_reach():
 def test_on_a_7_day_install_the_reason_is_always_kept():
     """Postgres's and ClickHouse's horizon is the request's now less 7 days, and its margin puts it after the
     reach's start, as_of less 7 days at the latest, whatever the selection: keeping 7 days, they only ever say
-    "kept"."""
+    "kept". A chart's as_of can be up to CLOCK_SKEW after the request's now (parse_pin), and a pin's to up to
+    CLOCK_SKEW after as_of: it holds there too because OPEN_MARGIN is longer than that skew."""
     rng = random.Random(3)
     reasons = set()
+    skew = int(CLOCK_SKEW.total_seconds())
     for _ in range(2000):
         step = timedelta(seconds=rng.choice(STEPS))
         resolution = HOUR if not step % HOUR else MINUTE
         as_of = AS_OF - timedelta(seconds=rng.randrange(0, 3600))
-        now = as_of + timedelta(seconds=rng.randrange(0, 3600))
         start = floor_to(as_of - timedelta(seconds=rng.randrange(0, 12 * 86400)), step)
-        end = min(start + rng.randrange(1, 60) * step, as_of)
+        end = min(start + rng.randrange(1, 60) * step, as_of + rng.choice((timedelta(0), CLOCK_SKEW)))
         if end <= start:
             continue
         pin = Pin(start=start, end=end, step=step, resolution=resolution, as_of=as_of)
-        for counted_from in (None, ceil_to(as_of - timedelta(days=7), resolution), ceil_to(as_of - timedelta(days=395), HOUR)):
-            traces = held_traces(pin, now - timedelta(days=7), counted_from=counted_from)
-            reasons.add(traces.cut_by)
-            assert traces.cut_by in (None, "kept"), (pin, now, counted_from)
-            assert (traces.cut_by is None) == (traces.held_from <= max(start, counted_from or start))
+        # The request's now: CLOCK_SKEW before as_of, the earliest parse_pin takes, and any time from there on.
+        for now in (as_of - CLOCK_SKEW, as_of + timedelta(seconds=rng.randrange(-skew, 3600))):
+            for counted_from in (None, ceil_to(as_of - timedelta(days=7), resolution), ceil_to(as_of - timedelta(days=395), HOUR)):
+                traces = held_traces(pin, now - timedelta(days=7), counted_from=counted_from)
+                reasons.add(traces.cut_by)
+                assert traces.cut_by in (None, "kept"), (pin, now, counted_from)
+                assert (traces.cut_by is None) == (traces.held_from <= max(start, counted_from or start))
     assert reasons == {None, "kept"}
 
 
