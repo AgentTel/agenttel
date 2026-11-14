@@ -17,7 +17,7 @@ import {
   type TimeChartProps,
   tickCount,
 } from '../TimeChart'
-import { bucketAt, bucketsIn, chartBuckets, formatBucket, rangeLabel, selectionText, spanText } from '../timeBuckets'
+import { bucketAt, bucketsIn, chartBuckets, formatBucket, rangeLabel, selectionLength, selectionText, spanText } from '../timeBuckets'
 
 // The chart itself draws on a canvas jsdom doesn't have: capture the option instead, and hand the
 // component a stand-in for the ECharts instance whose plot is 40 to 520 px across, 12 to 160 px down
@@ -1073,13 +1073,18 @@ describe('bucket and range words', () => {
     expect(rangeLabel(days[0]!, days[2]!, DAY)).toBe('12 Nov – 15 Nov · 3 days')
   })
 
-  it('give a panel’s selection as the tooltip gives a bucket, and a range with its length', () => {
+  it('give a panel’s selection as the tooltip gives a bucket, and a range by its ends with its length beside', () => {
     expect(selectionText(local(14, 30), local(14, 45), Q)).toBe('12 Nov 14:30 – 14:45')
-    expect(selectionText(local(14, 15), local(15), Q)).toBe('12 Nov 14:15 – 15:00 · 45 min')
-    expect(selectionText(local(22), local(26), 60 * MIN)).toBe('12 Nov 22:00 – 13 Nov 02:00 · 4 h')
+    expect(selectionLength(local(14, 30), local(14, 45), Q)).toBeNull()
+    expect(selectionText(local(14, 15), local(15), Q)).toBe('12 Nov 14:15 – 15:00')
+    expect(selectionLength(local(14, 15), local(15), Q)).toBe('45 min')
+    expect(selectionText(local(22), local(26), 60 * MIN)).toBe('12 Nov 22:00 – 13 Nov 02:00')
+    expect(selectionLength(local(22), local(26), 60 * MIN)).toBe('4 h')
     const DAY = 24 * 60 * MIN
     expect(selectionText(local(0), local(0) + DAY, DAY)).toBe('12 Nov')
-    expect(selectionText(local(0), local(0) + 3 * DAY, DAY)).toBe('12 Nov – 15 Nov · 3 days')
+    expect(selectionLength(local(0), local(0) + DAY, DAY)).toBeNull()
+    expect(selectionText(local(0), local(0) + 3 * DAY, DAY)).toBe('12 Nov – 15 Nov')
+    expect(selectionLength(local(0), local(0) + 3 * DAY, DAY)).toBe('3 days')
   })
 
   it('measure a length in days from two, then hours, then minutes', () => {

@@ -123,16 +123,21 @@ export function spanText(first: ChartBucket, last: ChartBucket, bucketMs: number
 
 /**
  * Whole buckets [from, to), to the last one's own end, as a panel's header gives them: one bucket as the
- * tooltip does ("12 Nov 14:30 – 14:45"), and a range with its length ("12 Nov 14:15 – 15:00 · 45 min").
+ * tooltip does ("12 Nov 14:30 – 14:45"), and a range by its ends ("12 Nov 14:15 – 15:00"), its length
+ * beside it (selectionLength).
  */
 export function selectionText(from: number, to: number, bucketMs: number): string {
   const step = bucketMs > 0 ? bucketMs : to - from
   const first: ChartBucket = { from, to: from + step, at: from, end: from + step }
   if (to - from <= step) return spanText(first, first, step)
   const last: ChartBucket = { from: to - step, to, at: to - step, end: to }
-  const length = rangeLength(to - from)
-  const span = spanText(first, last, step)
-  return length ? `${span} · ${length}` : span
+  return spanText(first, last, step)
+}
+
+/** A range of whole buckets' length, which a panel's header gives after its ends: "45 min". Null for one bucket. */
+export function selectionLength(from: number, to: number, bucketMs: number): string | null {
+  const step = bucketMs > 0 ? bucketMs : to - from
+  return to - from > step ? rangeLength(to - from) : null
 }
 
 /** The label above a range while it's picked, and its length: "14:15 – 15:00 · 45 min". */

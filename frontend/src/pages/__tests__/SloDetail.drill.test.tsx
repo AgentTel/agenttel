@@ -390,7 +390,8 @@ describe('the SLO page’s drill-down', () => {
 
   it('a link opens the panel once the chart is in', () => {
     renderPage(drillUrl(local(14, 15), local(15)))
-    expect(screen.getByRole('complementary', { name: 'Errors, 12 Nov 14:15 – 15:00 · 45 min' })).toBeInTheDocument()
+    expect(screen.getByRole('complementary', { name: 'Errors, 12 Nov 14:15 – 15:00' })).toBeInTheDocument()
+    expect(screen.getByRole('heading', { level: 2, name: '12 Nov 14:15 – 15:00 · 45 min' })).toBeInTheDocument()
     expect(bandLeft(figure(/^Burn rate of /))).toBe(xAt(local(14, 15)))
   })
 

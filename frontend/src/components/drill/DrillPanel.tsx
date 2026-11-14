@@ -26,8 +26,10 @@ export interface DrillPanelProps {
   chart: string
   /** What the chart is of: "POST /payments availability". */
   subject: string
-  /** The bucket or range: "12 Nov 14:30 – 14:45", or "12 Nov 14:15 – 15:00 · 45 min". */
+  /** The bucket or range: "12 Nov 14:30 – 14:45", or "12 Nov 14:15 – 15:00". */
   when: string
+  /** A range's length, read after it as "in progress" is: "· 45 min". Not part of the panel's name. */
+  length?: string | null
   /** The last bucket picked is still filling up. */
   inProgress?: boolean
   /** Docked on the right beside the page; otherwise a sheet from the bottom, the page dimmed behind it. */
@@ -178,6 +180,9 @@ const STEP_BUTTON =
   'aria-disabled:hover:bg-surface aria-disabled:hover:text-text-3 ' +
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
 
+/** What follows the heading's time, quieter than it: a range's length, "in progress". */
+const AFTER_WHEN = 'text-[13px] font-normal text-text-3'
+
 const CLOSE_BUTTON =
   'grid h-control w-control flex-none place-items-center rounded-lg text-text-3 hover:bg-surface-2 hover:text-text ' +
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent'
@@ -186,6 +191,7 @@ function PanelHeader({
   chart,
   subject,
   when,
+  length,
   inProgress,
   onEarlier,
   onLater,
@@ -196,10 +202,11 @@ function PanelHeader({
   const title = (
     <h2 ref={heading} tabIndex={-1} className="mt-px break-words text-base font-semibold text-text outline-none">
       {when}
-      {inProgress && <span className="text-[13px] font-normal text-text-3"> · {IN_PROGRESS}</span>}
+      {length && <span className={AFTER_WHEN}> · {length}</span>}
+      {inProgress && <span className={AFTER_WHEN}> · {IN_PROGRESS}</span>}
     </h2>
   )
-  const moved = useMoveAnnouncement([when, inProgress ? IN_PROGRESS : null].filter(Boolean).join(' · '))
+  const moved = useMoveAnnouncement([when, length, inProgress ? IN_PROGRESS : null].filter(Boolean).join(' · '))
   return (
     <div className={cn('flex items-start gap-2 border-b border-line px-4 pb-2.5', sheet ? 'pt-2' : 'pt-3')}>
       <div className="min-w-0 flex-1">

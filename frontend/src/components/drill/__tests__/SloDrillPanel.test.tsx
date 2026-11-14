@@ -8,7 +8,7 @@ import type { SloInfo, SloSeries } from '@/api/client'
 import type { SloBreakdown } from '@/api/drill'
 import { sloTitle } from '@/components/slo/sloText'
 import type { PageDeploys } from '@/hooks/useSloDrill'
-import { selectionText } from '@/ui/timeBuckets'
+import { selectionLength, selectionText } from '@/ui/timeBuckets'
 import { failed, ok, refused, stubApi, type ApiStub } from '@/test/apiStub'
 import {
   AS_OF,
@@ -69,6 +69,7 @@ function panelFor({ slo = paymentsSlo, series = chartSeries(), from, to, pageDep
         chart: latency ? 'Slow requests' : 'Errors',
         subject: sloTitle(slo),
         when: selectionText(from, to, series.step_seconds * 1000),
+        length: selectionLength(from, to, series.step_seconds * 1000),
         inProgress: to > Date.parse(series.as_of),
         docked,
         onClose: vi.fn(),
@@ -288,7 +289,8 @@ describe('frame 1b: a range', () => {
   it('adds up the picked bars and words every section for the range', async () => {
     open({ from, to })
     await screen.findByText('Showing 20 of 897 · newest first · each opens its trace')
-    expect(screen.getByRole('complementary', { name: 'Errors, 12 Nov 14:15 – 15:00 · 45 min' })).toBeInTheDocument()
+    expect(screen.getByRole('complementary', { name: 'Errors, 12 Nov 14:15 – 15:00' })).toBeInTheDocument()
+    expect(within(panel()).getByRole('heading', { level: 2 })).toHaveTextContent('12 Nov 14:15 – 15:00 · 45 min')
     expect(cells()).toEqual(['Errors · 897 · of 5,407 requests', 'SLI · 83.41% · vs 99.50%', 'Burn · 33× · in this range'])
     expect(screen.getByText('most at 14:27: 30 errors')).toBeInTheDocument()
     expect(panel().querySelectorAll('[data-bar]')).toHaveLength(45)

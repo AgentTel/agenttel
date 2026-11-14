@@ -68,7 +68,7 @@ import {
   type StatusBarSegment,
   type TimeChartDeploy,
 } from '@/ui'
-import { NO_DATA, chartBuckets, selectionText, toMs } from '@/ui/timeBuckets'
+import { NO_DATA, chartBuckets, selectionLength, selectionText, toMs } from '@/ui/timeBuckets'
 
 /** The levels drawn on the burn chart: the sustainable rate and the two fastest alerts. */
 const BURN_LINES = [1, 6, 14.4]
@@ -699,6 +699,7 @@ function ChartsSection({
             chart: badTitle,
             subject: sloTitle(slo),
             when: selectionText(panel.from, panel.to, common.bucketMs),
+            length: selectionLength(panel.from, panel.to, common.bucketMs),
             // Against the frozen chart's own now: its last bucket was filling up then
             inProgress: panel.to > Date.parse(series.as_of),
             docked,
