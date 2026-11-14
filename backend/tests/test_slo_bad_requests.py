@@ -366,6 +366,64 @@ async def test_a_slowest_list_past_7_days_reads_above_what_its_held_days_need(
     assert len(finds) == 1
 
 
+async def _live_hours(client, store, clock, slo: SloDefinition, held: list[SpanRecord], after: list[SpanRecord]) -> dict:
+    """The 30-day chart's last three 6-hour buckets, the last still filling, whose cells are hours: ``held``
+    stored before the chart, ``after`` (ending after as_of, in its hour) by the click, 15 minutes on."""
+    as_of = clock.at
+    await store.write_spans(get_tenant_id(), held)
+    chart = await _chart(client, slo, "now-30d")
+    last = len(chart["buckets"]) - 1
+    pin = _pin(chart, last - 2, last)
+    assert _time(pin["to"]) == as_of and all(as_of <= s.end_time < floor_to(as_of, HOUR) + HOUR for s in after)
+    await store.write_spans(get_tenant_id(), after)
+    clock.at = as_of + 15 * MINUTE
+    return pin
+
+
+@pytest.mark.parametrize(("operation", "first"), [(OPERATION, 0 * MINUTE), (None, 40 * MINUTE)],
+                         ids=["an operation's SLO", "a whole service's, to the minute"])
+async def test_a_live_buckets_newest_list_reads_once_though_its_hour_holds_more_after_the_chart(
+    client, memory_telemetry_store, clock, monkeypatch, operation, first,
+):
+    """The live hour holds 5 failures before as_of and 20 after it: its cell alone reaches the page's 20, but
+    the list stops at as_of. Only cells whose every span the list's window holds guide it, so the first read
+    starts in the hour where the 4 before the live one reach 20 (a whole service's at the minute they do), and
+    finds the newest 20 at once."""
+    slo = await _slo(operation=operation)
+    hour = floor_to(clock.at, HOUR)
+    before = [_request(hour + (i + 1) * MINUTE, error=True, http=502) for i in range(5)]
+    older = [_request(hour - h * HOUR + 10 * MINUTE * i, error=True, http=502) for h in range(1, 17) for i in range(6)]
+    after = [_request(clock.at + (10 + 30 * i) * SECOND, error=True, http=503) for i in range(20)]
+    pin = await _live_hours(client, memory_telemetry_store, clock, slo, [*before, *older], after)
+    finds = _finds(memory_telemetry_store, monkeypatch)
+
+    data, _ = await _requests(client, slo, pin)
+
+    assert _ids(data) == _newest([*before, *older], 20)
+    assert [query.start for query in finds] == [hour - 4 * HOUR + first]
+
+
+async def test_a_live_buckets_slowest_list_reads_once_though_its_hour_holds_slower_after_the_chart(
+    client, memory_telemetry_store, clock, monkeypatch,
+):
+    """A latency SLO: the 20 slowest requests of the live hour end after as_of. The first read reads above the
+    histogram bucket the hours the window wholly holds need, so it finds the slowest 20 the list holds at once,
+    where one above the late ones' found none."""
+    slo = await _slo(SloType.LATENCY, 300.0)
+    hour = floor_to(clock.at, HOUR)
+    before = [_request(hour + (i + 1) * MINUTE, ms=900.0 + i) for i in range(5)]
+    older = [_request(hour - h * HOUR + 10 * MINUTE * i, ms=400.0 + 10 * (6 * h + i)) for h in range(1, 5) for i in range(6)]
+    after = [_request(clock.at + (10 + 30 * i) * SECOND, ms=5000.0) for i in range(20)]
+    pin = await _live_hours(client, memory_telemetry_store, clock, slo, [*before, *older], after)
+    finds = _finds(memory_telemetry_store, monkeypatch)
+
+    data, _ = await _requests(client, slo, pin)
+
+    assert data["order"] == "slowest"
+    assert _ids(data) == [s.span_id for s in sorted([*before, *older], key=lambda s: s.duration_ms, reverse=True)[:20]]
+    assert len(finds) == 1
+
+
 # --- what the stored spans can't cover --------------------------------------------------------------
 
 

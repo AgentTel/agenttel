@@ -450,9 +450,10 @@ def newest_range(
 ) -> tuple[datetime, datetime]:
     """Where a newest-first list of ``limit`` bad spans looks inside ``window``.
 
-    ``cells`` are the rollup read's (start, bad weight). Added up newest first, the bad weight reaches
-    ``limit`` in some cell (``newest_cell``): every newer bad span is after that cell's start, so the
-    newest ``limit`` from there are the window's own. The whole window when the cells hold less. Sampled
+    ``cells`` are the rollup read's (start, bad weight), weighing only spans the window holds (a live
+    bucket's last cell, which also counts spans after as_of, weighs nothing). Added up newest first, the bad
+    weight reaches ``limit`` in some cell (``newest_cell``): every newer bad span is after that cell's
+    start, so the newest ``limit`` from there are the window's own. The whole window when the cells hold less. Sampled
     spans weigh more than one, so a read from there can come up short, and is then made over the whole
     window.
     """

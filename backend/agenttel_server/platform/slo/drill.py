@@ -383,16 +383,26 @@ async def guide(
                  their spans are the window's, so that many lie above it. With no such cell, above the
                  list's own bucket: one read of the whole window
 
+    In a bucket still filling, the last cell counts spans that ended after as_of (``drill.after_as_of``),
+    which the window doesn't hold: it weighs nothing for newest, and isn't wholly inside for slowest, so the
+    cells never promise more than the window holds.
+
     A failures list slowest first is guided by every request's histogram, as the rollups keep none of the
     failures alone: where the failures aren't among the slowest requests, its first read comes up short,
     a read above a high bucket, and the whole window is read after it.
     """
+    width, late = bars_for(pin, pin.resolution).cell, after_as_of(pin)
+
+    def ends_inside(cell: SliBucket) -> bool:
+        """Every span the cell counts ended by the window's end: all but a live bucket's last cell."""
+        return late is None or to_utc(cell.start) + width <= window[1]
+
     if query.order == SpanOrder.SLOWEST:
-        held = [cell for cell in cells if to_utc(cell.start) >= window[0]]
+        held = [cell for cell in cells if to_utc(cell.start) >= window[0] and ends_inside(cell)]
         above = slowest_bucket(merge_buckets(held, window[0]).latency or {}, query.limit, query.over_bucket)
         return query.model_copy(update={"over_bucket": above})
-    weighed = [(to_utc(cell.start), weigh(cell)) for cell in cells]
-    reached, width = newest_cell(weighed, query.limit), bars_for(pin, pin.resolution).cell
+    weighed = [(to_utc(cell.start), weigh(cell) if ends_inside(cell) else 0.0) for cell in cells]
+    reached = newest_cell(weighed, query.limit)
     if reached is not None and key.operation_name is None and width > MINUTE:
         start, end = max(reached, window[0]), min(reached + width, pin.end)
         if start < end:
