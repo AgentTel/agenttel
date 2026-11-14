@@ -319,7 +319,11 @@ describe('the SLO page’s drill-down', () => {
     await user.click(within(panel).getByRole('button', { name: 'Earlier' }))
     await user.click(within(panel).getByRole('button', { name: 'Earlier' }))
     expect(within(panel).getByRole('heading', { level: 2 })).toHaveTextContent('12 Nov 14:00 – 14:45 · 45 min')
-    expect(within(panel).getByRole('button', { name: 'Earlier' })).toBeDisabled()
+    // Off at the chart's start, and focus stays on it rather than dropping to the page
+    const earlier = within(panel).getByRole('button', { name: 'Earlier' })
+    expect(earlier).toHaveAttribute('aria-disabled', 'true')
+    expect(earlier).toHaveFocus()
+    expect(panel.querySelector('[aria-live="polite"]')).toHaveTextContent('12 Nov 14:00 – 14:45 · 45 min')
   })
 
   it('the last bucket reads in progress, and Later is off on it', () => {
@@ -327,7 +331,7 @@ describe('the SLO page’s drill-down', () => {
     pickWithKeys(0)
     const panel = screen.getByRole('complementary', { name: 'Errors, 12 Nov 16:00 – 16:15 · in progress' })
     expect(within(panel).getByRole('heading', { level: 2 })).toHaveTextContent('12 Nov 16:00 – 16:15 · in progress')
-    expect(within(panel).getByRole('button', { name: 'Later' })).toBeDisabled()
+    expect(within(panel).getByRole('button', { name: 'Later' })).toHaveAttribute('aria-disabled', 'true')
     expect(Date.parse(search().get('dto') as string)).toBe(local(16, 15))
   })
 

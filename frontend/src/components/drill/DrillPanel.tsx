@@ -3,6 +3,7 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useState,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
   type RefObject,
@@ -31,7 +32,7 @@ export interface DrillPanelProps {
   inProgress?: boolean
   /** Docked on the right beside the page; otherwise a sheet from the bottom, the page dimmed behind it. */
   docked: boolean
-  /** Move the selection back or on by its own length. Left out where it can't go: Later on the last bucket. */
+  /** Move the selection back or on by its own length. Left out where it can't go (Later on the last bucket): its button stays, off. */
   onEarlier?: () => void
   onLater?: () => void
   onClose: () => void
@@ -169,9 +170,12 @@ function SheetPanel(props: DrillPanelProps) {
   )
 }
 
+// aria-disabled, not disabled, where the selection can't go further: a disabled button would drop keyboard focus
+// to the page as Later reached the last bucket
 const STEP_BUTTON =
   'grid h-control w-control flex-none place-items-center rounded-lg border border-line bg-surface text-text-3 transition-colors ' +
-  'enabled:hover:bg-surface-2 enabled:hover:text-text disabled:cursor-not-allowed disabled:opacity-[.45] ' +
+  'hover:bg-surface-2 hover:text-text aria-disabled:cursor-not-allowed aria-disabled:opacity-[.45] ' +
+  'aria-disabled:hover:bg-surface aria-disabled:hover:text-text-3 ' +
   'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
 
 const CLOSE_BUTTON =
@@ -195,23 +199,48 @@ function PanelHeader({
       {inProgress && <span className="text-[13px] font-normal text-text-3"> · {IN_PROGRESS}</span>}
     </h2>
   )
+  const moved = useMoveAnnouncement([when, inProgress ? IN_PROGRESS : null].filter(Boolean).join(' · '))
   return (
     <div className={cn('flex items-start gap-2 border-b border-line px-4 pb-2.5', sheet ? 'pt-2' : 'pt-3')}>
       <div className="min-w-0 flex-1">
         <p className="text-xs text-text-3">{panelTitle(chart, subject)}</p>
         {sheet ? <RadixDialog.Title asChild>{title}</RadixDialog.Title> : title}
+        {/* Earlier and Later, or another bucket picked, change the heading where focus isn't: say it */}
+        <p aria-live="polite" className="sr-only">
+          {moved}
+        </p>
       </div>
-      <button type="button" aria-label={EARLIER} title={EARLIER} disabled={!onEarlier} onClick={onEarlier} className={STEP_BUTTON}>
+      <StepButton label={EARLIER} onStep={onEarlier}>
         <ChevronLeft size={16} aria-hidden="true" />
-      </button>
-      <button type="button" aria-label={LATER} title={LATER} disabled={!onLater} onClick={onLater} className={STEP_BUTTON}>
+      </StepButton>
+      <StepButton label={LATER} onStep={onLater}>
         <ChevronRight size={16} aria-hidden="true" />
-      </button>
+      </StepButton>
       <button type="button" aria-label={CLOSE} title={CLOSE} onClick={onClose} className={CLOSE_BUTTON}>
         <X size={16} aria-hidden="true" />
       </button>
     </div>
   )
+}
+
+/** Earlier or Later: off where the selection can't go, and still focusable there. */
+function StepButton({ label, onStep, children }: { label: string; onStep?: () => void; children: ReactNode }) {
+  return (
+    <button type="button" aria-label={label} title={label} aria-disabled={!onStep || undefined} onClick={onStep} className={STEP_BUTTON}>
+      {children}
+    </button>
+  )
+}
+
+/**
+ * The header's words once the panel has moved, for its live region; nothing until then, since opening puts
+ * focus on the heading, which reads them.
+ */
+function useMoveAnnouncement(text: string): string {
+  const [opened] = useState(text)
+  const [moved, setMoved] = useState(false)
+  if (!moved && text !== opened) setMoved(true)
+  return moved ? text : ''
 }
 
 function PanelBody({ children }: { children?: ReactNode }) {

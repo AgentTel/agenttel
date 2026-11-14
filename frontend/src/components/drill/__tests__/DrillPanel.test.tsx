@@ -70,7 +70,7 @@ describe('DrillPanel, docked', () => {
     expect(within(panel).getByText('Errors · POST /payments availability')).toBeInTheDocument()
     expect(within(panel).getByRole('heading', { level: 2, name: '12 Nov 14:30 – 14:45' })).toBeInTheDocument()
     for (const name of ['Earlier', 'Later', 'Close']) {
-      expect(within(panel).getByRole('button', { name })).toBeEnabled()
+      expect(within(panel).getByRole('button', { name })).not.toHaveAttribute('aria-disabled')
     }
     expect(within(panel).getByText('The sections')).toBeInTheDocument()
     expect(panel).toHaveStyle({ width: '420px' })
@@ -87,13 +87,16 @@ describe('DrillPanel, docked', () => {
     const panel = screen.getByRole('complementary', { name: 'Errors, 12 Nov 15:15 – 16:00 · 45 min · in progress' })
     expect(within(panel).getByRole('heading', { name: '12 Nov 15:15 – 16:00 · 45 min · in progress' })).toBeInTheDocument()
     // Later is off on the last bucket
-    expect(within(panel).getByRole('button', { name: 'Later' })).toBeDisabled()
-    expect(within(panel).getByRole('button', { name: 'Earlier' })).toBeEnabled()
+    expect(within(panel).getByRole('button', { name: 'Later' })).toHaveAttribute('aria-disabled', 'true')
+    expect(within(panel).getByRole('button', { name: 'Earlier' })).not.toHaveAttribute('aria-disabled')
   })
 
-  it('Earlier and Later move it, and focus stays where it was', async () => {
+  it('Earlier and Later move it, focus stays where it was, and the move is read out', async () => {
     const user = userEvent.setup()
     const { onEarlier, onLater, rerender, Page } = setup()
+    const live = screen.getByRole('complementary').querySelector('[aria-live="polite"]')
+    // Opening reads the heading, which has focus: nothing more to say
+    expect(live).toHaveTextContent('')
     await user.click(screen.getByRole('button', { name: 'Later' }))
     await user.click(screen.getByRole('button', { name: 'Earlier' }))
     expect(onLater).toHaveBeenCalledTimes(1)
@@ -101,6 +104,26 @@ describe('DrillPanel, docked', () => {
     rerender(<Page when="12 Nov 14:45 – 15:00" />)
     expect(screen.getByRole('heading', { level: 2, name: '12 Nov 14:45 – 15:00' })).toBeInTheDocument()
     expect(screen.getByRole('button', { name: 'Earlier' })).toHaveFocus()
+    expect(live).toHaveTextContent('12 Nov 14:45 – 15:00')
+    // Back where it opened, it still says so
+    rerender(<Page when="12 Nov 14:30 – 14:45" />)
+    expect(live).toHaveTextContent('12 Nov 14:30 – 14:45')
+    rerender(<Page when="12 Nov 15:45 – 16:00" inProgress />)
+    expect(live).toHaveTextContent('12 Nov 15:45 – 16:00 · in progress')
+  })
+
+  it('Later on to the last bucket keeps focus on Later, which is then off', async () => {
+    const user = userEvent.setup()
+    const { onLater, rerender, Page } = setup()
+    const later = screen.getByRole('button', { name: 'Later' })
+    await user.click(later)
+    rerender(<Page when="12 Nov 15:45 – 16:00" inProgress onLater={undefined} />)
+    expect(later).toHaveFocus()
+    expect(later).toHaveAttribute('aria-disabled', 'true')
+    await user.click(later)
+    await user.keyboard('{Enter}')
+    expect(onLater).toHaveBeenCalledTimes(1)
+    expect(later).toHaveFocus()
   })
 
   it('the footer has Zoom page to this and Copy link, and Open in Traces once there is a list to open', async () => {
