@@ -119,11 +119,11 @@ class TracesLink(BaseModel):
     model_config = ConfigDict(populate_by_name=True)
 
     service: str
-    operation: str | None  # None: the whole service
+    operation: str | None  # None: the whole service, as the all tab always is (it keeps no operation)
     entry: Literal["served"] | None  # served: only the requests the service served (its entry spans)
     tab: Literal["all", "errors", "slow"]  # all: a service chart's list of every request (match=all)
     min_duration: float | None  # the slow tab's histogram edge, at full precision
-    from_: datetime = Field(alias="from")
+    from_: datetime = Field(alias="from")  # where the list reads: the selection's start, or traces.held_from
     to: datetime
 
 

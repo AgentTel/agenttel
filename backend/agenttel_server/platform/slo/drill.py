@@ -295,7 +295,7 @@ async def slo_bad_requests(
         groups=status_groups(count.groups if count is not None else None, matched, reasons) if by_status else None,
         traces=traces,
         limited_by=reasons,
-        traces_link=_traces_link(key, pin, whole.sli_set, bad),
+        traces_link=_traces_link(key, pin, window, whole.sli_set, bad),
     )
 
 
@@ -372,16 +372,26 @@ async def list_stored(
     return await telemetry_store.find_spans(tenant_id, query, now=now, budget=left)
 
 
-def _traces_link(key: OperationKey, pin: Pin, sli_set: SliSet, bad: BadSpans | None) -> TracesLink:
+def _traces_link(
+    key: OperationKey, pin: Pin, window: tuple[datetime, datetime] | None, sli_set: SliSet, bad: BadSpans | None,
+) -> TracesLink:
     """Open in Traces on the list's own population: the errors tab, or the slow tab over the top of the
     threshold's histogram bucket at full precision, so its >= differs from the bars' > only at exact
-    equality. An SLO that can't be measured counts nothing bad, and the panel offers no link for it."""
+    equality, from where the list reads (``link_from``). An SLO that can't be measured counts nothing bad,
+    and the panel offers no link for it."""
     return TracesLink(
         service=key.service_name,
         operation=key.operation_name,
         entry="served" if sli_set == SliSet.SERVED else None,
         tab="slow" if bad is not None and bad.over_bucket is not None else "errors",
         min_duration=bad.slow_over_ms if bad is not None else None,
-        from_=pin.start,
+        from_=link_from(pin, window),
         to=pin.end,
     )
+
+
+def link_from(pin: Pin, window: tuple[datetime, datetime] | None) -> datetime:
+    """Where Open in Traces starts: where the list reads (``drill.raw_window``), so the Traces tab holds no
+    span the bars didn't count, before an hourly bar's first held hour, and never asks for more than the 7
+    days it lists. The selection's start when nothing of it is held, and the panel offers no link."""
+    return window[0] if window is not None else pin.start

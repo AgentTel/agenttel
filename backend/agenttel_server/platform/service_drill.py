@@ -78,6 +78,7 @@ from agenttel_server.platform.retention import retention_policy
 from agenttel_server.platform.slo.drill import (
     by_time_cells,
     count_stored,
+    link_from,
     list_stored,
     stored_spans,
     traces_held,
@@ -267,13 +268,15 @@ async def service_requests(
         limited_by=reasons,
         traces_link=TracesLink(
             service=service,
-            operation=operation,
+            # The Traces page's all tab lists a whole service's traces, with no operation to keep (GET
+            # /api/traces): its link says so, rather than name an operation the tab would leave out.
+            operation=operation if match != "all" else None,
             entry=None,
             tab=match,
             # The top of the p99's histogram bucket at full precision: the slow tab's >= differs from the
             # list's > only at exact equality.
             min_duration=histogram.bucket_upper(over) if over is not None else None,
-            from_=pin.start,
+            from_=link_from(pin, window),
             to=pin.end,
         ),
     )

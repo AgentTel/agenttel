@@ -380,6 +380,34 @@ async def test_an_operations_list_holds_its_own(client, memory_telemetry_store, 
     assert _ids(data) == _newest(ours)
     assert data["traces_link"]["operation"] == OPERATION
 
+    # The Traces page's all tab keeps no operation (GET /api/traces): the link says it opens the whole service.
+    every, _ = await _requests(client, pin, "all", operation=OPERATION)
+    assert (every["matched"], _ids(every)) == (figures["total"], _newest(ours))
+    assert (every["traces_link"]["tab"], every["traces_link"]["operation"]) == ("all", None)
+
+
+async def test_open_in_traces_over_a_drag_past_7_days_starts_where_the_list_reads(client, memory_telemetry_store, clock):
+    """Ten days of the 30-day Errors chart: the list reads the last 7, and so does Open in Traces, which the
+    errors tab then takes (from the selection's start it was a 422, "at most 7 days")."""
+    await _service()
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        _span(clock.at - k * 6 * HOUR - 2 * HOUR, error=True) for k in range(60)
+    ])
+    chart = await _chart(client, "throughput_rpm", clock.at - 30 * DAY, clock.at, "6h")
+    last = floor_to(clock.at, 6 * HOUR) - 6 * HOUR  # closed
+    pin = _pin(chart["meta"], last - 39 * 6 * HOUR, last)
+
+    data, _ = await _requests(client, pin, "errors")
+
+    link = data["traces_link"]
+    assert data["limited_by"] == ["expired_before"]
+    assert (_time(link["from"]), _time(link["to"])) == (_time(data["traces"]["held_from"]), _time(pin["to"]))
+    tab = await client.get("/api/traces/errors", params={
+        "service_name": link["service"], "from": link["from"], "to": link["to"], "limit": 100,
+    })
+    assert tab.status_code == 200, tab.text
+    assert len(tab.json()["data"]) == data["stored"]["spans"] == 28
+
 
 async def test_nothing_to_list_reads_no_stored_spans(client, memory_telemetry_store, clock, monkeypatch):
     await _service()

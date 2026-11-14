@@ -394,6 +394,70 @@ async def test_a_list_over_an_hourly_bar_the_horizon_cuts_through_weighs_what_th
     }
 
 
+def _opened(link: dict) -> dict:
+    """The Traces tab's query Open in Traces builds from a list's traces_link."""
+    params = {"service_name": link["service"], "from": link["from"], "to": link["to"], "limit": 100}
+    for name, value in (("operation", link["operation"]), ("entry", link["entry"]), ("min_duration_ms", link["min_duration"])):
+        if value is not None:
+            params[name] = value
+    return params
+
+
+async def _open_in_traces(client, data: dict) -> list[str]:
+    link = data["traces_link"]
+    resp = await client.get(f"/api/traces/{link['tab']}", params=_opened(link))
+    assert resp.status_code == 200, resp.text
+    return sorted(row["span_id"] for row in resp.json()["data"])
+
+
+async def test_open_in_traces_over_a_drag_past_7_days_opens_the_days_the_list_reads(client, memory_telemetry_store, clock):
+    """Ten days of the 30-day chart: the list reads the last 7 (expired_before), and Open in Traces starts
+    where it does, so the Traces tab takes the link (from the selection's start it was a 422, "at most 7
+    days") and holds the list's population."""
+    slo = await _slo()
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        _request(clock.at - k * 6 * HOUR - 2 * HOUR, error=True, http=502) for k in range(60)
+    ])
+    chart = await _chart(client, slo, "now-30d")
+    last = len(chart["buckets"]) - 2  # closed
+    pin = _pin(chart, last - 39, last)  # 40 six-hour buckets: 10 days
+
+    data, _ = await _requests(client, slo, pin)
+
+    link = data["traces_link"]
+    assert data["limited_by"] == ["expired_before"]
+    assert (_time(link["from"]), _time(link["to"])) == (_time(data["traces"]["held_from"]), _time(pin["to"]))
+    assert _time(link["to"]) - _time(link["from"]) == 7 * DAY
+    opened = await _open_in_traces(client, data)
+    assert len(opened) == data["stored"]["spans"] == 28
+    assert set(_ids(data)) < set(opened)
+
+
+async def test_open_in_traces_on_an_hourly_bar_the_horizon_cuts_through_opens_what_the_bar_counted(client, clock):
+    """A store keeping 7 days, after a retention pass: the 30-day chart's 6-hour bar the horizon cuts through
+    counts whole hours from the first one held, and the list starts there. Open in Traces starts there too,
+    so the Traces tab doesn't hold the failures of the 40 minutes before it, which the bar left out."""
+    now = clock.at = floor_to(clock.at, 6 * HOUR) - 6 * HOUR + 80 * MINUTE + 15 * SECOND
+    bucket_start = floor_to(now - 7 * DAY, 6 * HOUR)
+    store = MemoryTelemetryStore(now=lambda: clock.at)
+    telemetry_store.set_backend(store)
+    slo = await _slo()
+    left_out = [_request(now - 7 * DAY + 20 * MINUTE + i * SECOND, error=True, http=500) for i in range(3)]
+    counted = [_request(bucket_start + 150 * MINUTE + i * SECOND, error=True, http=502) for i in range(5)]
+    await store.write_spans(get_tenant_id(), [*left_out, *counted, _request(bucket_start + 4 * HOUR)])
+    await store.apply_retention(RetentionSettings(raw_days=7, minute_rollup_days=7, hourly_rollup_days=7))
+    chart = await _chart(client, slo, "now-30d")
+    pin = _pin(chart, _index(chart, bucket_start))
+    assert chart["buckets"][_index(chart, bucket_start)]["bad"] == 5.0
+
+    clock.at = now + 2 * MINUTE
+    data, _ = await _requests(client, slo, pin)
+
+    assert (data["matched"], data["limited_by"]) == (5.0, [])
+    assert _time(data["traces_link"]["from"]) == _time(data["traces"]["held_from"]) == bucket_start + 2 * HOUR
+    assert await _open_in_traces(client, data) == sorted(_ids(data)) == sorted(s.span_id for s in counted)
+
+
 async def test_a_bucket_older_than_the_traces_kept_lists_none_of_it(client, clock, _pg_storage):
     """Postgres keeping 7 days, half an hour after the 7-day chart loaded: its first bucket's bar still counts
     (the pin plans as the chart did), but no trace of it is held. Nothing is read, and By status's rest is
