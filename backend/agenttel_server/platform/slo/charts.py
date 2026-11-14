@@ -189,9 +189,11 @@ async def budget_step(tenant_id: str, slo: SloDefinition, at: datetime, as_of: d
     The point as of now (``at`` == ``as_of``) is GET /budget's reading, from another read: its step
     runs from the point before it to ``as_of``, and nothing is said to leave (``leaving`` None).
 
-    Raises DrillRequestError when ``at`` is none of the history's points, and
-    ``TelemetryStoreUnavailableError`` when the store can't answer.
+    Raises DrillRequestError when ``at`` is none of the history's points, before any read when it can't be
+    one (``_could_be_a_point``), and ``TelemetryStoreUnavailableError`` when the store can't answer.
     """
+    if not _could_be_a_point(slo, at, as_of):
+        raise DrillRequestError("at must be one of the budget history's points, as its response gave it")
     reads = await _budget_reads(tenant_id, slo, as_of)
     past = _past_points(slo, reads)
     last = at == as_of
@@ -227,6 +229,17 @@ async def budget_step(tenant_id: str, slo: SloDefinition, at: datetime, as_of: d
         ),
         leaving=BudgetCounts(total=leaving.total, bad=leaving.bad) if leaving is not None else None,
     )
+
+
+def _could_be_a_point(slo: SloDefinition, at: datetime, as_of: datetime) -> bool:
+    """Whether ``at`` can be one of the burndown's points as of ``as_of``, without reading anything: the last
+    one, at ``as_of``, or a past one inside the window on its step's grid. A readable window's step is whole
+    hours (1 h, 6 h or 1 d), which the history's hourly read keeps as it is, so no point is refused here;
+    the reads still say which of these the history has."""
+    if at == as_of:
+        return True
+    window = timedelta(days=slo.window_days)
+    return as_of - window < at < as_of and floor_to(at, chart_step(window)) == at
 
 
 @dataclass(frozen=True)

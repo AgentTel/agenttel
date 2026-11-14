@@ -392,6 +392,25 @@ async def test_a_point_the_history_doesnt_have_or_an_old_one_is_a_422(client, me
     assert resp.status_code == 422
 
 
+async def test_an_at_that_cant_be_a_point_is_refused_before_any_read(client, memory_telemetry_store, clock, monkeypatch):
+    """An at off the history's step, or outside its window, can't be one of its points: the 422 comes before
+    the history's reads (the series over two windows, each correction window's, and the budget's own),
+    which the route has no turn at the gate to hold back."""
+    slo = await _slo()
+    history = await _history(client, slo)
+    at, as_of = _time(history["points"][-2]["at"]), history["as_of"]
+
+    async def unread(*args, **kwargs):
+        raise AssertionError("read the telemetry for an at that can't be a point")
+
+    for read in ("sli_series", "sli_window", "sli_inside", "sli_window_start"):
+        monkeypatch.setattr(memory_telemetry_store, read, unread)
+    for off in (at + MINUTE, at - HOUR / 2, at - 7 * DAY, _time(as_of) - 7 * DAY):
+        resp = await client.get(f"/api/slos/{slo.id}/budget-step", params={"at": _iso(off), "as_of": as_of})
+        assert resp.status_code == 422, (off, resp.text)
+        assert resp.json()["detail"] == "at must be one of the budget history's points, as its response gave it"
+
+
 async def test_a_window_that_cant_be_read_is_a_422(client, memory_telemetry_store, clock):
     slo = await _slo(window_days=500)
 
