@@ -320,10 +320,11 @@ describe('the SLO page’s drill-down', () => {
     expect(band(figure(/^Error budget left of /))).toBeNull()
   })
 
-  it('the chart’s live region reads the bucket and its errors', () => {
+  it('the chart’s live region reads the bucket and its errors, counted as the panel counts them', () => {
     renderPage()
     const chart = errorsChart()
     act(() => chart.focus())
+    expect(chart.querySelector('[aria-live]')).toHaveTextContent('12 Nov 16:00 – 16:15, 1 error')
     press(chart, 'ArrowLeft')
     expect(chart.querySelector('[aria-live]')).toHaveTextContent('12 Nov 15:45 – 16:00, 4 errors')
     press(chart, 'ArrowLeft', true)

@@ -38,7 +38,7 @@ import { useSloCorrectionWindows } from '@/hooks/useSloAgent'
 import { useSloBudget, useSloBudgetHistory, useSloSeries, useSloStatusHistoryInRange } from '@/hooks/useSlos'
 import { copyWithToast } from '@/lib/clipboard'
 import { copyDrillLink, moveSelection, snapSelection } from '@/lib/drill'
-import { CLICK_FOR_DETAILS, TAP_FOR_DETAILS } from '@/lib/drillWords'
+import { CLICK_FOR_DETAILS, TAP_FOR_DETAILS, badWords } from '@/lib/drillWords'
 import {
   formatAt,
   formatBudgetLeft,
@@ -581,7 +581,9 @@ function ChartsSection({
   // The drill-down: the buckets a reader can pick, the panel on the picked ones, and their band on every
   // chart that shares the time axis (the budget burn-down has its own)
   const badTitle = latency ? 'Slow requests' : 'Errors'
-  const badWords = (n: number) => `${formatCount(n)} ${latency ? `over ${thresholdText(slo)}` : 'errors'}`
+  // The description counts in short ("1.1k errors"); the live region in full, as the panel does ("1,146 errors", "1 error")
+  const badShort = (n: number) => `${formatCount(n)} ${latency ? `over ${thresholdText(slo)}` : 'errors'}`
+  const badInFull = badWords(latency, thresholdText(slo)).count
   const chartFrom = toMs(common.from)
   const chartTo = toMs(common.to)
   const pickable = useMemo(
@@ -608,13 +610,13 @@ function ChartsSection({
     const picked = snapSelection(pickable, from.getTime(), to.getTime())
     if (picked) drillState.show(panelChart, picked.from, picked.to)
   }
-  // What the chart's live region reads after the time: "897 errors"
+  // What the chart's live region reads after the time: "897 errors", "1 error"
   const describeBad = (from: Date, to: Date) => {
     const inside = measured.filter(b => {
       const at = Date.parse(b.start)
       return at >= from.getTime() && at < to.getTime()
     })
-    return inside.length ? badWords(inside.reduce((sum, b) => sum + b.bad, 0)) : NO_DATA
+    return inside.length ? badInFull(inside.reduce((sum, b) => sum + b.bad, 0)) : NO_DATA
   }
   // The panel reads the chart again once, when a closed bucket's figures moved or the SLO was edited
   const { refetch: refetchQuery } = query
@@ -658,7 +660,7 @@ function ChartsSection({
         title={badTitle}
         description={
           measured.length
-            ? `${step} · ${badWords(badTotal)} in ${formatCount(requestTotal)} requests · ${touch ? TAP_FOR_DETAILS : CLICK_FOR_DETAILS}`
+            ? `${step} · ${badShort(badTotal)} in ${formatCount(requestTotal)} requests · ${touch ? TAP_FOR_DETAILS : CLICK_FOR_DETAILS}`
             : step
         }
         selected={panel != null}
