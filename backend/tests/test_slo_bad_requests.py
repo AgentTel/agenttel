@@ -301,6 +301,70 @@ async def test_failed_requests_can_come_slowest_first(client, memory_telemetry_s
     assert _ids(data) == [s.span_id for s in sorted(failed, key=lambda s: s.duration_ms, reverse=True)[:20]]
 
 
+# --- where the first read looks --------------------------------------------------------------------
+
+
+def _finds(store, monkeypatch) -> list:
+    """The queries the list's reads of stored spans ask, in order."""
+    real, asked = store.find_spans, []
+
+    async def recorded(tenant_id, query, **kwargs):
+        asked.append(query)
+        return await real(tenant_id, query, **kwargs)
+
+    monkeypatch.setattr(store, "find_spans", recorded)
+    return asked
+
+
+async def test_a_whole_services_newest_list_reads_from_the_minute_its_limit_needs(
+    client, memory_telemetry_store, clock, monkeypatch,
+):
+    """A whole service's spans can't be read in time order across its operations, so the newest list's
+    first read reads from the minute the rollups say, not the hour: a failure every 5 minutes over the
+    30-day chart's 6-hour bucket, whose cells are hours. The newest 20 are the last hour's 12 and 8 of the
+    hour before, from its 20th minute on."""
+    slo = await _slo(operation=None)
+    start = floor_to(clock.at - 2 * DAY, 6 * HOUR)
+    errors = [
+        _request(start + i * 5 * MINUTE + 30 * SECOND, operation=("POST /payments", "GET /cart")[i % 2], error=True)
+        for i in range(72)
+    ]
+    await memory_telemetry_store.write_spans(get_tenant_id(), errors)
+    chart = await _chart(client, slo, "now-30d")
+    pin = _pin(chart, _index(chart, start))
+    finds = _finds(memory_telemetry_store, monkeypatch)
+
+    data, _ = await _requests(client, slo, pin)
+
+    assert _ids(data) == _newest(errors, 20)
+    assert [query.start for query in finds] == [start + 4 * HOUR + 20 * MINUTE]
+
+
+async def test_a_slowest_list_past_7_days_reads_above_what_its_held_days_need(
+    client, memory_telemetry_store, clock, monkeypatch,
+):
+    """Ten days of the 30-day chart on a latency SLO: the slowest requests are 9 days back, outside the 7 the
+    list reads. Its first read reads above the histogram bucket the 7 days' own slow requests need, and
+    finds the 20 slowest of them at once, where one above the 9-day-old ones' found none."""
+    slo = await _slo(SloType.LATENCY, 300.0)
+    chart = await _chart(client, slo, "now-30d")
+    last = len(chart["buckets"]) - 2  # closed
+    pin = _pin(chart, last - 39, last)  # 40 six-hour buckets: 10 days
+    end = _time(pin["to"])
+    old = [_request(end - 9 * DAY + i * MINUTE, ms=5000.0) for i in range(30)]
+    held = [_request(end - 2 * DAY + i * MINUTE, ms=400.0 + 20 * i) for i in range(25)]
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        *old, *held, *(_request(end - 2 * DAY + i * MINUTE + SECOND, ms=50.0) for i in range(25)),
+    ])
+    finds = _finds(memory_telemetry_store, monkeypatch)
+
+    data, _ = await _requests(client, slo, pin)
+
+    assert (data["matched"], data["limited_by"]) == (55.0, ["expired_before"])
+    assert _ids(data) == [s.span_id for s in sorted(held, key=lambda s: s.duration_ms, reverse=True)[:20]]
+    assert len(finds) == 1
+
+
 # --- what the stored spans can't cover --------------------------------------------------------------
 
 

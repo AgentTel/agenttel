@@ -3,8 +3,8 @@ gate on raw reads.
 
     chart response ─▶ parse_pin ─▶ Pin (from, to, step, resolution, as_of)
                                     ├─ bars_for / minute_bars / regroup: ≤ 60 bars adding up to the selection
-                                    ├─ held_traces (the request's own now) ─▶ raw_window, newest_range,
-                                    │  slowest_bucket, limited_by
+                                    ├─ held_traces (the request's own now) ─▶ raw_window, newest_range
+                                    │  (newest_cell, split_cell), slowest_bucket, limited_by
                                     └─ raw_slot: 2 a tenant, 4 a process, 429 past them
 
 Nothing here reads a store: the reads that use the plan come with the routes, and are tested there.
@@ -40,6 +40,7 @@ from agenttel_server.platform.drill import (
     limited_by,
     merge_buckets,
     minute_bars,
+    newest_cell,
     newest_range,
     parse_pin,
     raw_end,
@@ -47,6 +48,7 @@ from agenttel_server.platform.drill import (
     regroup,
     same_count,
     slowest_bucket,
+    split_cell,
 )
 from agenttel_server.platform.slo.charts import RANGE_STEPS
 from agenttel_server.platform.telemetry_store import histogram
@@ -483,6 +485,53 @@ def test_the_newest_list_from_there_is_the_windows_own():
         cells[floor_to(end, MINUTE)] = cells.get(floor_to(end, MINUTE), 0.0) + is_bad
     for limit in (1, 20, 60, 100, 1000):
         start, end = newest_range((pin.start, pin.end), list(cells.items()), limit)
+        newest = [t for t, is_bad in reversed(spans) if is_bad][:limit]
+        found = [t for t, is_bad in reversed(spans) if is_bad and start <= t < end][:limit]
+        assert found == newest
+
+
+def test_a_cell_read_in_minutes_starts_the_newest_list_at_its_minute():
+    """A whole service's hourly cells: the newest 20 bad are in the last hour and the one before, and its
+    minutes say from which minute. Minutes holding less than their hour leave the rest at the hour's start,
+    so the list never starts earlier than the hours say."""
+    pin = _pin("2026-11-12T10:00:00Z", "2026-11-12T13:00:00Z", 10800, 3600)
+    window = (pin.start, pin.end)
+    hours = [(_t("2026-11-12T10:00:00Z"), 5.0), (_t("2026-11-12T11:00:00Z"), 30.0), (_t("2026-11-12T12:00:00Z"), 4.0)]
+    eleven = _t("2026-11-12T11:00:00Z")
+    assert newest_cell(hours, 20) == eleven and newest_cell(hours, 40) is None
+    assert newest_range(window, hours, 20) == (eleven, pin.end)
+
+    minutes = [(_t("2026-11-12T11:40:00Z"), 12.0), (_t("2026-11-12T11:58:00Z"), 10.0), (_t("2026-11-12T11:59:00Z"), 8.0)]
+    split = split_cell(hours, eleven, minutes)
+    assert newest_range(window, split, 20) == (_t("2026-11-12T11:58:00Z"), pin.end)
+    assert newest_range(window, split, 23) == (_t("2026-11-12T11:40:00Z"), pin.end)
+    assert newest_range(window, split, 39) == (pin.start, pin.end)  # the hours' own answer, no earlier
+
+    short = split_cell(hours, eleven, minutes[1:])  # 18 of the hour's 30
+    assert newest_range(window, short, 20) == (_t("2026-11-12T11:58:00Z"), pin.end)
+    assert newest_range(window, short, 23) == (eleven, pin.end)
+    assert newest_range(window, split_cell(hours, eleven, []), 20) == (eleven, pin.end)
+
+
+def test_the_newest_list_from_a_cells_minute_is_the_windows_own():
+    rng = random.Random(23)
+    pin = _pin("2026-11-12T00:00:00Z", "2026-11-12T06:00:00Z", 21600, 3600)
+    spans = sorted(  # (end time, bad)
+        (pin.start + timedelta(seconds=rng.uniform(0, 21599.999)), rng.random() < 0.05) for _ in range(5000)
+    )
+
+    def cells(width: timedelta) -> list[tuple[datetime, float]]:
+        added: dict[datetime, float] = {}
+        for end, is_bad in spans:
+            added[floor_to(end, width)] = added.get(floor_to(end, width), 0.0) + is_bad
+        return list(added.items())
+
+    hours, minutes = cells(HOUR), cells(MINUTE)
+    for limit in (1, 20, 60, 100):
+        reached = newest_cell(hours, limit)
+        inside = [(start, bad) for start, bad in minutes if reached <= start < reached + HOUR]
+        start, end = newest_range((pin.start, pin.end), split_cell(hours, reached, inside), limit)
+        assert floor_to(start, MINUTE) == start and reached <= start
         newest = [t for t, is_bad in reversed(spans) if is_bad][:limit]
         found = [t for t, is_bad in reversed(spans) if is_bad and start <= t < end][:limit]
         assert found == newest

@@ -24,7 +24,7 @@ to read, and the API refuses it before this.
       │  match, the errors, the requests above the selection's p99 bucket, or every request
       ├─▶ the stored spans by the same rule (any kind, nothing that weighs 0) over drill.raw_window
       ├─▶ one turn at the gate (drill.raw_slot): count_spans, then find_spans where the cells say the
-      │   newest or slowest are (slo/drill.list_stored)
+      │   newest or slowest are (slo/drill.guide, list_stored)
       └─▶ limited_by: why the stored spans can't cover matched, as on an SLO's list
 
 Every section of the breakdown comes from read 1's cells, so each adds up to the figures by
@@ -78,6 +78,7 @@ from agenttel_server.platform.retention import retention_policy
 from agenttel_server.platform.slo.drill import (
     by_time_cells,
     count_stored,
+    guide,
     link_from,
     list_stored,
     stored_spans,
@@ -249,9 +250,12 @@ async def service_requests(
             service_name=service, operation_name=operation, start=window[0], end=window[1],
             errors_only=match == "errors", over_bucket=over, weighted_only=True, order=order, limit=limit,
         )
+        guided = await guide(
+            tenant_id, key, query, window, cells, pin, weigh=weigh, all_spans=True, with_latency=match == "slow",
+        )
         async with raw_slot(tenant_id):
             count = await count_stored(tenant_id, query, now=now)
-            listed = await list_stored(tenant_id, query, window, cells, whole, weigh=weigh, now=now)
+            listed = await list_stored(tenant_id, query, guided, now=now)
     stored = stored_spans(count)
     # Nothing to list: there's nothing for the list to cover, however long ago it was.
     reasons = limited_by(traces, stored, matched, in_progress=pin.in_progress) if matched > 0 else []

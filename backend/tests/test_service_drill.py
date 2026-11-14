@@ -404,6 +404,34 @@ async def test_an_operations_list_holds_its_own(client, memory_telemetry_store, 
     assert (every["traces_link"]["tab"], every["traces_link"]["operation"]) == ("all", None)
 
 
+async def test_a_whole_services_newest_list_reads_from_the_minute_its_limit_needs(
+    client, memory_telemetry_store, clock, monkeypatch,
+):
+    """A whole service's spans can't be read in time order across its operations, so the Errors list's first
+    read reads from the minute the rollups say, not from the 30-day chart's hourly cell: a failure every 5
+    minutes, a call out every other one, and the newest 20 from the 20th minute of the bucket's fifth hour."""
+    await _service()
+    start = floor_to(clock.at - 2 * DAY, 6 * HOUR)
+    failed = [
+        _span(start + i * 5 * MINUTE + 30 * SECOND, operation=(OPERATION, CALL_OUT)[i % 2],
+              kind=("SERVER", "CLIENT")[i % 2], error=True)
+        for i in range(72)
+    ]
+    await memory_telemetry_store.write_spans(get_tenant_id(), [*failed, _span(start + HOUR)])
+    pin = _pin((await _chart(client, "error_rate", clock.at - 30 * DAY, clock.at, "6h"))["meta"], start)
+    real, finds = memory_telemetry_store.find_spans, []
+
+    async def recorded(tenant_id, query, **kwargs):
+        finds.append(query)
+        return await real(tenant_id, query, **kwargs)
+
+    monkeypatch.setattr(memory_telemetry_store, "find_spans", recorded)
+    data, _ = await _requests(client, pin, "errors")
+
+    assert _ids(data) == _newest(failed)[:20]
+    assert [query.start for query in finds] == [start + 4 * HOUR + 20 * MINUTE]
+
+
 async def test_open_in_traces_over_a_drag_past_7_days_starts_where_the_list_reads(client, memory_telemetry_store, clock):
     """Ten days of the 30-day Errors chart: the list reads the last 7, and so does Open in Traces, which the
     errors tab then takes (from the selection's start it was a 422, "at most 7 days")."""

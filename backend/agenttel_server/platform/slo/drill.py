@@ -24,12 +24,14 @@ status codes are only on stored spans, so it comes with the request list.
       │  operation= on a whole service's SLO; matched is their bad, what the bars (or that row) count
       ├─▶ the stored spans, by the bars' own rule (definition.bad_spans, the read's sli_set), over
       │   drill.raw_window: held since the bars began counting and on the request's clock
+      ├─▶ guide: where the cells say the newest or slowest are (a whole service's newest, to the minute),
+      │   from rollup reads only
       ├─▶ one turn at the gate (drill.raw_slot): count_spans, by status with group=status, then find_spans
-      │   where the cells say the newest or slowest are, and once more over the whole window if short
+      │   where the guide says, and once more over the whole window if short
       └─▶ limited_by: why the stored spans can't cover matched; By status's rest goes under the first reason
 
 The service page's breakdown and request list (platform/service_drill.py) read through the same
-helpers, each told by its caller what it counts: by_time_cells, traces_held, count_stored and
+helpers, each told by its caller what it counts: by_time_cells, traces_held, guide, count_stored and
 list_stored.
 """
 
@@ -80,6 +82,7 @@ from agenttel_server.platform.drill import (
     limited_by,
     merge_buckets,
     minute_bars,
+    newest_cell,
     newest_range,
     raw_slot,
     raw_window,
@@ -87,6 +90,7 @@ from agenttel_server.platform.drill import (
     request_row,
     same_count,
     slowest_bucket,
+    split_cell,
     status_groups,
 )
 from agenttel_server.platform.retention import retention_policy
@@ -102,7 +106,7 @@ from agenttel_server.platform.slo.definition import (
 from agenttel_server.platform.slo.reads import slo_key
 from agenttel_server.platform.telemetry_store import TelemetryQueryLimitError, telemetry_store
 from agenttel_server.platform.telemetry_store.base import DRILL_SPANS_SECONDS
-from agenttel_server.platform.telemetry_store.series import MINUTE
+from agenttel_server.platform.telemetry_store.series import MINUTE, to_utc
 
 logger = logging.getLogger(__name__)
 
@@ -277,11 +281,13 @@ async def slo_bad_requests(
             entry_only=whole.sli_set == SliSet.SERVED, start=window[0], end=window[1],
             errors_only=bad.errors_only, over_bucket=bad.over_bucket, weighted_only=True, order=order, limit=limit,
         )
+        guided = await guide(
+            tenant_id, key, query, window, cells, pin, weigh=lambda cell: sli_counts(slo, cell).bad,
+            with_latency=needs_latency([slo]),
+        )
         async with raw_slot(tenant_id):
             count = await count_stored(tenant_id, query, by_status=by_status, now=now)
-            found = await list_stored(
-                tenant_id, query, window, cells, whole, weigh=lambda cell: sli_counts(slo, cell).bad, now=now,
-            )
+            found = await list_stored(tenant_id, query, guided, now=now)
     stored = stored_spans(count)
     # Nothing bad: there's nothing for the list to cover, however long ago it was.
     reasons = limited_by(traces, stored, matched, in_progress=pin.in_progress) if matched > 0 else []
@@ -347,23 +353,53 @@ def stored_spans(count: SpanCount | None) -> StoredSpans:
     return StoredSpans(spans=count.spans, weight=count.weight, capped=count.capped)
 
 
-async def list_stored(
-    tenant_id: str, query: SpanQuery, window: tuple[datetime, datetime], cells: Sequence[SliBucket],
-    whole: SliBucket, *, weigh: Callable[[SliBucket], float], now: datetime,
-) -> list[SpanRecord]:
-    """The newest or slowest ``query.limit`` stored spans of ``window``, read first where the rollup says
-    they are (``drill.newest_range`` over each cell's ``weigh``, the list's population in it, and
-    ``drill.slowest_bucket`` over the cells' merged histogram, ``whole``): that many found there are the
-    window's own. Sampled spans weigh more than one, and a span the bars counted may not be stored, so a
-    read that comes up short is made once more over the whole window, on what's left of DRILL_SPANS_SECONDS."""
+async def guide(
+    tenant_id: str, key: OperationKey, query: SpanQuery, window: tuple[datetime, datetime], cells: Sequence[SliBucket],
+    pin: Pin, *, weigh: Callable[[SliBucket], float], all_spans: bool = False, with_latency: bool = False,
+) -> SpanQuery:
+    """Where a list's first read looks: ``query``, over ``window``, narrowed to where the rollup's cells of
+    ``key``, at By time's cell, say its newest or slowest ``limit`` are, so that many found there are the
+    window's own (``list_stored``). Rollup reads only, as lookups, so it takes no turn at the gate.
+
+        newest   from the cell where ``weigh`` (the list's population in a cell), added up newest first,
+                 reaches the limit (``drill.newest_range``). A whole service's spans can't be read in time
+                 order across its operations, so where that cell is wider than a minute, its minutes are
+                 read too (counts only, unless ``weigh`` needs histograms: ``with_latency``), and the list
+                 reads from the minute they say (``drill.split_cell``), not from the cell's hour or day
+        slowest  above the histogram bucket the cells wholly inside the window need (``drill.slowest_bucket``):
+                 their spans are the window's, so that many lie above it. With no such cell, above the
+                 list's own bucket: one read of the whole window
+
+    A failures list slowest first is guided by every request's histogram, as the rollups keep none of the
+    failures alone: where the failures aren't among the slowest requests, its first read comes up short,
+    a read above a high bucket, and the whole window is read after it.
+    """
+    if query.order == SpanOrder.SLOWEST:
+        held = [cell for cell in cells if to_utc(cell.start) >= window[0]]
+        above = slowest_bucket(merge_buckets(held, window[0]).latency or {}, query.limit, query.over_bucket)
+        return query.model_copy(update={"over_bucket": above})
+    weighed = [(to_utc(cell.start), weigh(cell)) for cell in cells]
+    reached, width = newest_cell(weighed, query.limit), bars_for(pin, pin.resolution).cell
+    if reached is not None and key.operation_name is None and width > MINUTE:
+        start, end = max(reached, window[0]), min(reached + width, pin.end)
+        if start < end:
+            found = (await telemetry_store.sli_series(
+                tenant_id, [key], start, end, MINUTE, with_latency=with_latency, with_p99=False, all_spans=all_spans,
+                resolution=MINUTE, lookup=True, now=pin.as_of,
+            )).get(key)
+            minutes = [(bucket.start, weigh(bucket)) for bucket in (found.buckets if found is not None else [])]
+            weighed = split_cell(weighed, reached, minutes)
+    start, _ = newest_range(window, weighed, query.limit)
+    return query.model_copy(update={"start": start})
+
+
+async def list_stored(tenant_id: str, query: SpanQuery, guided: SpanQuery, *, now: datetime) -> list[SpanRecord]:
+    """The newest or slowest ``query.limit`` stored spans of ``query``'s window, read first where ``guide``
+    says they are (``guided``): that many found there are the window's own. Sampled spans weigh more than
+    one, and a span the bars counted may not be stored, so a read that comes up short is made once more over
+    the whole window, on what's left of DRILL_SPANS_SECONDS."""
     clock = asyncio.get_running_loop()
     deadline = clock.time() + DRILL_SPANS_SECONDS
-    if query.order == SpanOrder.SLOWEST:
-        above = slowest_bucket(whole.latency or {}, query.limit, query.over_bucket)
-        guided = query.model_copy(update={"over_bucket": above})
-    else:
-        start, end = newest_range(window, [(cell.start, weigh(cell)) for cell in cells], query.limit)
-        guided = query.model_copy(update={"start": start, "end": end})
     found = await telemetry_store.find_spans(tenant_id, guided, now=now, budget=DRILL_SPANS_SECONDS)
     if len(found) >= query.limit or guided == query:
         return found

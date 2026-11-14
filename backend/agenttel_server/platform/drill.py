@@ -10,9 +10,9 @@ gate on raw reads. Nothing here reads the store or knows a kind of SLO.
           │   entry rule: their figures are the selected bars added up (but for a key's first deciding
           │   span since the chart: the entry rule looks back from as_of with no end, series.py)
           ├─▶ bars_for, minute_bars, regroup: By time, at most MAX_BARS bars that add up to those figures
-          └─▶ held_traces ──▶ raw_window, newest_range, slowest_bucket, limited_by: which stored spans a
-              request list reads, and why it can't cover every request the bars count; check_page,
-              request_row, status_groups, more_listed: the page it answers with
+          └─▶ held_traces ──▶ raw_window, newest_range (newest_cell, split_cell), slowest_bucket,
+              limited_by: which stored spans a request list reads, and why it can't cover every request
+              the bars count; check_page, request_row, status_groups, more_listed: the page it answers with
 
 A click on a budget burndown point also sends the point's ``at`` with the history's ``as_of``
 (``parse_point``, as fresh as a pin), for how the budget came to it (``charts.budget_step``).
@@ -374,28 +374,50 @@ def raw_window(pin: Pin, traces: DrillTraces) -> tuple[datetime, datetime] | Non
     return max(pin.start, traces.held_from), raw_end(pin)
 
 
+def newest_cell(cells: Sequence[tuple[datetime, float]], limit: int) -> datetime | None:
+    """The start of the cell where the rollup read's (start, bad weight) cells, added up newest first,
+    reach ``limit``; None when they hold less."""
+    reached = 0.0
+    for cell_start, bad in sorted(cells, key=lambda cell: cell[0], reverse=True):
+        reached += bad
+        if reached >= limit:
+            return to_utc(cell_start)
+    return None
+
+
 def newest_range(
     window: tuple[datetime, datetime], cells: Sequence[tuple[datetime, float]], limit: int,
 ) -> tuple[datetime, datetime]:
     """Where a newest-first list of ``limit`` bad spans looks inside ``window``.
 
     ``cells`` are the rollup read's (start, bad weight). Added up newest first, the bad weight reaches
-    ``limit`` in some cell: every newer bad span is after that cell's start, so the newest ``limit``
-    from there are the window's own. The whole window when the cells hold less. Sampled spans weigh
-    more than one, so a read from there can come up short, and is then made over the whole window.
+    ``limit`` in some cell (``newest_cell``): every newer bad span is after that cell's start, so the
+    newest ``limit`` from there are the window's own. The whole window when the cells hold less. Sampled
+    spans weigh more than one, so a read from there can come up short, and is then made over the whole
+    window.
     """
-    start, end = window
-    reached = 0.0
-    for cell_start, bad in sorted(cells, key=lambda cell: cell[0], reverse=True):
-        reached += bad
-        if reached >= limit:
-            return max(start, to_utc(cell_start)), end
-    return window
+    found = newest_cell(cells, limit)
+    return (max(window[0], found), window[1]) if found is not None else window
+
+
+def split_cell(
+    cells: Sequence[tuple[datetime, float]], start: datetime, finer: Sequence[tuple[datetime, float]],
+) -> list[tuple[datetime, float]]:
+    """``cells`` with the one at ``start`` read finer: its bad weight as ``finer`` has it (the same cell in
+    minutes), and whatever of it they don't hold left at its start. ``newest_range`` over them then starts
+    no earlier than over ``cells``, and inside that cell where the minutes say: a whole service's read can't
+    walk its spans in time order, so it reads a minute of them, not the cell's hour or day."""
+    start = to_utc(start)
+    whole = sum(bad for cell_start, bad in cells if to_utc(cell_start) == start)
+    split = [(to_utc(cell_start), bad) for cell_start, bad in finer]
+    rest = max(0.0, whole - math.fsum(bad for _, bad in split))
+    return [*((s, bad) for s, bad in cells if to_utc(s) != start), *split, (start, rest)]
 
 
 def slowest_bucket(latency: Mapping[int, float], limit: int, over_bucket: int | None = None) -> int | None:
     """The histogram bucket a slowest-first list of ``limit`` spans reads above, from the merged histogram
-    of the spans it chooses from (those above ``over_bucket``, all of them when None).
+    of spans it chooses from (those above ``over_bucket``, all of them when None): all of them, or only
+    some (the cells wholly inside its window), never any it doesn't.
 
     The highest bucket k whose weight at or above it reaches ``limit`` gives k − 1: every span below k
     is faster than all of those, so the slowest ``limit`` above k − 1 are the list's own. ``over_bucket``
