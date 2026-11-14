@@ -84,6 +84,7 @@ from agenttel_server.platform.drill import (
     minute_bars,
     newest_cell,
     newest_range,
+    raw_end,
     raw_slot,
     raw_window,
     regroup,
@@ -423,7 +424,7 @@ def _traces_link(
         tab="slow" if bad is not None and bad.over_bucket is not None else "errors",
         min_duration=bad.slow_over_ms if bad is not None else None,
         from_=link_from(pin, window),
-        to=pin.end,
+        to=link_to(pin),
     )
 
 
@@ -432,3 +433,10 @@ def link_from(pin: Pin, window: tuple[datetime, datetime] | None) -> datetime:
     span the bars didn't count, before an hourly bar's first held hour, and never asks for more than the 7
     days it lists. The selection's start when nothing of it is held, and the panel offers no link."""
     return window[0] if window is not None else pin.start
+
+
+def link_to(pin: Pin) -> datetime:
+    """Where Open in Traces ends: where the list stops reading (``drill.raw_end``), never past the chart's
+    as_of, so the Traces tab holds no span that ended after a bucket still filling was drawn, and with
+    ``link_from`` exactly the spans the list reads."""
+    return raw_end(pin)

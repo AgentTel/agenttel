@@ -360,9 +360,14 @@ def regroup(buckets: Sequence[SliBucket], pin: Pin, bars: BarPlan) -> list[Bar]:
 
 
 def raw_end(pin: Pin) -> datetime:
-    """Where a selection's spans end, by end time: a bar counts a span whose end, floored to the
-    resolution, is before ``to``, so through the rest of ``to``'s minute or hour."""
-    return ceil_to(pin.end, pin.resolution)
+    """Where a selection's stored spans end, by end time: a bar counts a span whose end, floored to the
+    resolution, is before ``to``, so through the rest of ``to``'s minute or hour, but never past the chart's
+    as_of. A bucket still filling at as_of counted only what had ended by then: on an hourly chart its list
+    stops there, not at the end of the hour, and holds no span that ended after the bar was drawn.
+
+    A closed bucket is unchanged by that: its end is on the step's grid, so on the resolution's, and at or
+    before as_of, and ``to``, at or before it, rounds up to no later. Only a bucket in progress is cut."""
+    return min(ceil_to(pin.end, pin.resolution), pin.as_of)
 
 
 def held_traces(pin: Pin, horizon: datetime | None, *, counted_from: datetime | None) -> DrillTraces:
@@ -371,7 +376,8 @@ def held_traces(pin: Pin, horizon: datetime | None, *, counted_from: datetime | 
     ``horizon`` is the store's ``span_retention_horizon`` as of the request's own now, not the pin's
     as_of: a retention pass since the chart loaded can have deleted spans its bars counted. The list
     reads from the first whole minute OPEN_MARGIN after it, so a listed trace still opens a while later,
-    and never more than MAX_LOOKUP_RANGE before ``raw_end``, the most one raw read covers.
+    and from no earlier than the first whole minute MAX_LOOKUP_RANGE before ``raw_end``, the most one raw
+    read covers (``raw_end`` is as_of for a bucket still filling, off the minute).
 
     ``counted_from`` is where the bars began counting: the store's ``sli_held_from(pin.resolution,
     now=pin.as_of)``, the chart's own cut, None while it holds everything. The list never starts before
@@ -385,7 +391,7 @@ def held_traces(pin: Pin, horizon: datetime | None, *, counted_from: datetime | 
     can leave part of a selection unlisted.
     """
     end = raw_end(pin)
-    held_from = end - MAX_LOOKUP_RANGE
+    held_from = ceil_to(end - MAX_LOOKUP_RANGE, MINUTE)
     if horizon is not None:
         held_from = max(held_from, ceil_to(to_utc(horizon) + OPEN_MARGIN, MINUTE))
     counted = pin.start
@@ -544,7 +550,8 @@ def request_row(span: SpanRecord) -> DrillSpan:
 def status_groups(groups: Sequence[SpanGroup] | None, matched: float, reasons: Sequence[LimitedBy]) -> DrillStatusGroups:
     """By status: the count's groups (none when it ran out of time), and, when the list can't cover what
     the bars count, the rest of ``matched`` under the first reason why, never below 0. The rows and the
-    rest add up to ``matched``, but for spans landing in a bucket still filling."""
+    rest add up to ``matched``, but in a bucket still filling: spans land in it between the reads, and its
+    rollups count spans that ended after as_of in its minute or hour, which the list stops before."""
     rows = list(groups or [])
     unattributed = None
     if reasons:

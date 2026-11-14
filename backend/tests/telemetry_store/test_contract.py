@@ -942,6 +942,52 @@ async def test_a_list_over_an_hourly_bar_the_horizon_cuts_through_weighs_what_th
     assert limited_by(traces, stored, counted, in_progress=pin.in_progress) == []
 
 
+@pytest.mark.parametrize(("step", "resolution"), [(15 * MINUTE, MINUTE), (HOUR, HOUR)], ids=["in minutes", "in hours"])
+async def test_a_live_buckets_list_holds_no_span_that_ended_after_the_chart(store, step, resolution):
+    """A chart's last bucket, still filling at its as_of. Its list reads up to as_of, not to the end of as_of's
+    minute or hour: a span that ended after the chart was drawn, stored by the time of the click two minutes
+    later, is neither counted nor listed, failed or slow, newest or slowest first, nor in By status."""
+    as_of = floor_to(datetime.now(timezone.utc), HOUR) - HOUR + 37 * MINUTE + timedelta(seconds=29.5)
+    asked = as_of + 2 * MINUTE
+    tenant, start = _tenant(), floor_to(as_of, step)
+    drawn = [
+        _span("svc", "pay", as_of - timedelta(seconds=5 + 7 * i), 400.0 + i, error=i % 2 == 0, kind="SERVER")
+        for i in range(8)
+    ] + [_span("svc", "pay", as_of - timedelta(milliseconds=1), 650.0, error=True, kind="SERVER")]
+    after = [  # in as_of's own minute, and later in its hour
+        _span("svc", "pay", as_of + timedelta(milliseconds=1), 900.0, error=True, kind="SERVER"),
+        _span("svc", "pay", as_of + timedelta(seconds=20), 30.0, error=True, kind="SERVER"),
+        _span("svc", "pay", as_of + 20 * MINUTE, 1200.0, error=True, kind="SERVER"),
+    ]
+    await store.write_spans(tenant, [*drawn, *after])
+    pin = Pin(start=start, end=as_of, step=step, resolution=resolution, as_of=as_of)
+    traces = held_traces(
+        pin, await store.span_retention_horizon(now=asked), counted_from=await store.sli_held_from(resolution, now=as_of),
+    )
+    window = raw_window(pin, traces)
+    assert pin.in_progress and window == (start, as_of)
+
+    slow = histogram.bucket_index(300.0)
+    for errors_only, over_bucket, order in (
+        (True, None, SpanOrder.NEWEST), (True, None, SpanOrder.SLOWEST), (False, slow, SpanOrder.SLOWEST),
+        (False, slow, SpanOrder.NEWEST),
+    ):
+        query = SpanQuery(
+            service_name="svc", operation_name="pay", entry_only=True, start=window[0], end=window[1],
+            errors_only=errors_only, over_bucket=over_bucket, weighted_only=True, order=order, limit=100,
+        )
+        expected = sorted(
+            span.span_id for span in drawn
+            if (span.is_error if errors_only else histogram.bucket_index(span.duration_ms) > slow)
+        )
+        count = await store.count_spans(tenant, query, by=SpanGroupBy.STATUS, now=asked)
+        found = await store.find_spans(tenant, query, now=asked)
+
+        assert sorted(span.span_id for span in found) == expected, (errors_only, order)
+        assert (count.spans, count.weight) == (len(expected), pytest.approx(len(expected)))
+        assert sum(group.spans for group in count.groups) == len(expected)
+
+
 async def test_a_read_at_a_resolution_no_store_keeps_is_refused(store):
     now, key = datetime.now(timezone.utc), OperationKey("svc", "op")
     with pytest.raises(ValueError):

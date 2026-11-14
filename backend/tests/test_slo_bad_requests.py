@@ -620,6 +620,64 @@ async def test_requests_the_bar_counted_with_no_stored_span_are_not_kept(
         assert data["groups"]["unattributed"] is None
 
 
+@pytest.mark.parametrize("since", ["now-24h", "now-30d"], ids=["15 minutes in minutes", "6 hours in hours"])
+@pytest.mark.parametrize("slo_type", [SloType.AVAILABILITY, SloType.LATENCY])
+async def test_a_live_buckets_list_holds_no_request_that_ended_after_the_chart(
+    client, memory_telemetry_store, clock, since, slo_type,
+):
+    """The chart's last bucket, still filling at its as_of. Three failed, slow requests end after it, in as_of's
+    own minute and later in its hour, and are stored by the click two minutes on: the bar never counted them,
+    and the list neither lists nor counts them, nor puts them in By status, so a page of exactly the 20 it drew
+    has no more. Open in Traces ends at as_of too. The rollups count by the minute or hour, so the figures
+    and matched, so far, hold the ones in as_of's minute (its hour, on an hourly chart)."""
+    slo = await _slo(slo_type, target=0.995 if slo_type == SloType.AVAILABILITY else 300.0)
+    as_of = clock.at
+    drawn = [_request(as_of - (5 + 5 * n) * SECOND, error=True, ms=900.0, http=502) for n in range(20)]
+    fine = [_request(as_of - (7 + 5 * n) * SECOND) for n in range(10)]
+    await memory_telemetry_store.write_spans(get_tenant_id(), [*drawn, *fine])
+    chart = await _chart(client, slo, since)
+    last = len(chart["buckets"]) - 1
+    pin = _pin(chart, last)
+    assert _time(chart["as_of"]) == as_of and _time(pin["to"]) == as_of
+    assert chart["buckets"][last]["bad"] == 20.0
+    after = [
+        _request(as_of + 10 * SECOND, error=True, ms=900.0, http=503),
+        _request(as_of + 20 * SECOND, error=True, ms=900.0, http=504),
+        _request(as_of + 20 * MINUTE, error=True, ms=900.0, http=500),
+    ]
+    await memory_telemetry_store.write_spans(get_tenant_id(), after)
+    clock.at = as_of + 2 * MINUTE
+
+    figures = await _figures(client, slo, pin)
+    data, meta = await _requests(client, slo, pin, group="status")
+
+    assert _ids(data) == _newest(drawn, 20)
+    assert data["stored"] == {"spans": 20, "weight": 20.0, "capped": False}
+    assert meta["has_more"] is False
+    assert data["groups"]["rows"] == [{"scheme": "http", "code": 502, "spans": 20, "weight": 20.0}]
+    assert (data["limited_by"], data["groups"]["unattributed"]) == ([], None)
+    assert _time(data["traces_link"]["to"]) == as_of
+    in_the_bar = 2 if since == "now-24h" else 3
+    assert data["matched"] == figures["bad"] == 20.0 + in_the_bar
+    longer, _ = await _requests(client, slo, pin, limit=40)
+    assert _ids(longer) == _newest(drawn, 20)
+
+
+async def test_a_settled_buckets_list_reads_to_the_end_of_its_last_minute_as_before(client, memory_telemetry_store, clock):
+    """A closed bucket's list still reads through its last minute: a request ending in it is the bar's, and
+    listed, whenever the chart was read."""
+    slo = await _slo()
+    start = _quarter(clock)
+    errors = [_request(start + QUARTER - (1 + 3 * n) * SECOND, error=True, http=502) for n in range(5)]
+    await memory_telemetry_store.write_spans(get_tenant_id(), errors)
+    pin = await _pinned(client, slo, start)
+
+    data, _ = await _requests(client, slo, pin)
+
+    assert _ids(data) == _newest(errors, 20) and data["matched"] == 5.0
+    assert _time(data["traces_link"]["to"]) == _time(pin["to"]) == start + QUARTER
+
+
 # --- an operation of a whole service's SLO ------------------------------------------------------------
 
 

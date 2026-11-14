@@ -80,6 +80,7 @@ from agenttel_server.platform.slo.drill import (
     count_stored,
     guide,
     link_from,
+    link_to,
     list_stored,
     stored_spans,
     traces_held,
@@ -281,6 +282,6 @@ async def service_requests(
             # list's > only at exact equality.
             min_duration=histogram.bucket_upper(over) if over is not None else None,
             from_=link_from(pin, window),
-            to=pin.end,
+            to=link_to(pin),
         ),
     )

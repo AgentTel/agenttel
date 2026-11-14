@@ -106,8 +106,9 @@ class Unattributed(BaseModel):
 
 class DrillStatusGroups(BaseModel):
     """By status, from the same scan as the count: its rows, heaviest first, and ``unattributed`` add up to
-    what the bars count. While the last bucket fills, spans landing after the rollup read can make the rows
-    count more."""
+    what the bars count. While the last bucket fills they can differ: a span landing after the rollup read
+    can make the rows count more, and the rollups' count can hold spans that ended after as_of in its minute
+    or hour, which the list leaves out."""
 
     by: Literal["status"]
     rows: list[SpanGroup]  # scheme and code None: no status code
@@ -126,7 +127,7 @@ class TracesLink(BaseModel):
     tab: Literal["all", "errors", "slow"]  # all: a service chart's list of every request (match=all)
     min_duration: float | None  # the slow tab's histogram edge, at full precision
     from_: datetime = Field(alias="from")  # where the list reads: the selection's start, or traces.held_from
-    to: datetime
+    to: datetime  # where it stops: the end of to's minute or hour, never past the chart's as_of
 
 
 class RequestPage(BaseModel):

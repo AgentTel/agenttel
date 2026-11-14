@@ -547,12 +547,56 @@ def test_the_held_clock_is_the_requests_own_not_the_charts():
     assert as_of_the_click.partly_expired and as_of_the_click.held_from == _t("2026-11-05T17:08:00Z")
 
 
-def test_a_bars_spans_run_to_the_end_of_tos_minute_or_hour():
-    # The hourly chart's last bucket counts every span whose end, floored to the hour, is before as_of.
-    last_hour = _pin("2026-11-12T16:00:00Z", AS_OF.isoformat(), 3600, 3600)
-    assert raw_end(last_hour) == _t("2026-11-12T17:00:00Z")
-    assert raw_end(_pin("2026-11-12T16:00:00Z", AS_OF.isoformat(), 900, 60)) == _t("2026-11-12T16:03:00Z")
+def test_a_bars_spans_run_to_the_end_of_tos_minute_or_hour_but_never_past_as_of():
+    # A closed bucket: through the rest of to's minute or hour, a past range's to inside its last bucket too.
     assert raw_end(_pin("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60)) == _t("2026-11-12T14:45:00Z")
+    assert raw_end(_pin("2026-11-12T14:30:00Z", "2026-11-12T14:44:30Z", 900, 60)) == _t("2026-11-12T14:45:00Z")
+    assert raw_end(_pin("2026-11-12T12:00:00Z", "2026-11-12T14:20:00Z", 21600, 3600)) == _t("2026-11-12T15:00:00Z")
+    # A bucket still filling: the bar was drawn at as_of, and a span ending after it isn't the bar's, though
+    # its end floored to the minute or hour is before to.
+    last_hour = _pin("2026-11-12T16:00:00Z", AS_OF.isoformat(), 3600, 3600)
+    assert last_hour.in_progress and raw_end(last_hour) == AS_OF
+    assert raw_end(_pin("2026-11-12T16:00:00Z", AS_OF.isoformat(), 900, 60)) == AS_OF
+    assert raw_end(_pin("2026-11-12T12:00:00Z", AS_OF.isoformat(), 21600, 3600)) == AS_OF
+    # A to a little after as_of, from a clock a little off, still stops at as_of.
+    ahead = _pin("2026-11-12T16:00:00Z", (AS_OF + timedelta(seconds=30)).isoformat(), 900, 60)
+    assert raw_end(ahead) == AS_OF
+
+
+@pytest.mark.parametrize("step", [60, 300, 900, 3600, 21600, 86400, 360, 10080])
+def test_a_settled_buckets_spans_end_where_they_always_did(step):
+    """Only a bucket still filling at as_of is cut there: a closed one's end is on the resolution's grid, at or
+    before as_of, so it reads through to's minute or hour as before, its list, its count and its link alike."""
+    chart_step = timedelta(seconds=step)
+    resolution = HOUR if not chart_step % HOUR else MINUTE
+    first = floor_to(AS_OF - 30 * DAY, chart_step)
+    for buckets in (1, 2, 7, 60, 61):
+        for back in range(0, 4):  # the chart's last bucket, and the ones before it
+            start = floor_to(AS_OF, chart_step) - (back + buckets - 1) * chart_step
+            if start < first:
+                continue
+            closes = start + buckets * chart_step
+            for end in {min(closes, AS_OF), closes - resolution // 2, closes - chart_step // 3}:
+                if end <= start + (buckets - 1) * chart_step:
+                    continue
+                pin = Pin(start=start, end=end, step=chart_step, resolution=resolution, as_of=AS_OF)
+                if pin.in_progress:
+                    assert raw_end(pin) == min(ceil_to(end, resolution), AS_OF) <= AS_OF
+                else:
+                    assert raw_end(pin) == ceil_to(end, resolution) <= AS_OF
+                    traces = held_traces(pin, None, counted_from=None)
+                    assert raw_window(pin, traces)[1] == ceil_to(end, resolution)
+
+
+def test_a_live_buckets_list_reads_up_to_as_of():
+    """The 30-day chart's last 6-hour bucket, read 2 minutes after the chart: its list reads [12:00, as_of),
+    not to 17:00, and the 7 days one list reaches are counted back from as_of, to the next whole minute."""
+    live = _pin("2026-11-12T12:00:00Z", AS_OF.isoformat(), 21600, 3600)
+
+    traces = held_traces(live, None, counted_from=None)
+
+    assert raw_window(live, traces) == (live.start, AS_OF)
+    assert traces.held_from == _t("2026-11-05T16:03:00Z") == ceil_to(AS_OF - MAX_LOOKUP_RANGE, MINUTE)
 
 
 @pytest.mark.parametrize(("horizon", "counted_from", "partly"), [
@@ -561,12 +605,13 @@ def test_a_bars_spans_run_to_the_end_of_tos_minute_or_hour():
     (NOW - timedelta(days=7), KEPT_HOURS, False),  # Postgres or memory: the bars counted the 7 days it lists
 ], ids=["kept", "rollups kept longer", "kept 7 days"])
 def test_a_raw_read_never_covers_more_than_a_lookup(horizon, counted_from, partly):
-    # Eight days of the 30-day chart up to its last bucket: raw_end is the next whole hour after as_of.
+    # Eight days of the 30-day chart up to its last bucket, still filling: raw_end is as_of.
     drag = _pin("2026-11-04T12:00:00Z", AS_OF.isoformat(), 21600, 3600)
     traces = held_traces(drag, horizon, counted_from=counted_from)
     start, end = raw_window(drag, traces)
     assert traces.partly_expired == partly and not traces.expired
-    assert end == _t("2026-11-12T17:00:00Z") and end - start == MAX_LOOKUP_RANGE
+    assert end == AS_OF and end - start <= MAX_LOOKUP_RANGE
+    assert start == traces.held_from >= ceil_to(AS_OF - MAX_LOOKUP_RANGE, MINUTE)
 
 
 @pytest.mark.parametrize(("counted_from", "held_from", "partly"), [

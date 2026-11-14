@@ -381,6 +381,48 @@ async def test_the_errors_and_all_lists_hold_every_span_the_bars_count(client, m
     assert every["traces_link"]["tab"] == "all"
 
 
+@pytest.mark.parametrize(("length", "resolution"), [(DAY, "15m"), (30 * DAY, "6h")], ids=["in minutes", "in hours"])
+@pytest.mark.parametrize("match", ["errors", "slow"])
+async def test_a_live_buckets_list_holds_no_request_that_ended_after_the_chart(
+    client, memory_telemetry_store, clock, length, resolution, match,
+):
+    """The chart's last bucket, still filling at its as_of. Slow failed requests that end after it, in as_of's
+    own minute and later in its hour, are stored by the click two minutes on: the bar never counted them, and
+    neither the Errors nor the Latency list lists or counts them, so a page of what it drew has no more. Open in
+    Traces ends at as_of too. The p99's bucket (450 ms) stays where it was with them or without."""
+    await _service()
+    as_of = clock.at
+    failed = [_span(as_of - (5 + n) * SECOND, ms=2000.0, error=True) for n in range(4)]
+    failed += [_span(as_of - (10 + n) * SECOND, ms=50.0, error=True) for n in range(3)]
+    slow = [_span(as_of - (20 + n) * SECOND, ms=900.0) for n in range(5)] + failed[:4]
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        _span(as_of - 40 * SECOND, ms=50.0, weight=2000.0), *(_span(as_of - (50 + n) * SECOND, ms=450.0) for n in range(15)),
+        *failed, *slow[:5],
+    ])
+    chart = await _chart(client, "latency_p99_ms" if match == "slow" else "error_rate", as_of - length, as_of, resolution)
+    pin = _pin(chart["meta"], _time(chart["data"][-1]["timestamp"]))
+    assert _time(chart["meta"]["as_of"]) == _time(pin["to"]) == as_of
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        _span(as_of + 10 * SECOND, ms=3000.0, error=True),
+        _span(as_of + 20 * SECOND, ms=3000.0, error=True),
+        _span(as_of + 20 * MINUTE, ms=3000.0, error=True),
+    ])
+    clock.at = as_of + 2 * MINUTE
+
+    figures = (await _drill(client, pin, rank="errors" if match == "errors" else "total"))["figures"]
+    data, meta = await _requests(client, pin, match)
+
+    expected = failed if match == "errors" else slow
+    assert sorted(_ids(data)) == sorted(span.span_id for span in expected)
+    assert data["stored"] == {"spans": len(expected), "weight": float(len(expected)), "capped": False}
+    assert (data["limited_by"], meta["has_more"]) == ([], False)
+    assert _time(data["traces_link"]["to"]) == as_of
+    if match == "slow":
+        assert data["traces_link"]["min_duration"] == histogram.bucket_upper(histogram.bucket_index(450.0))
+    in_the_bar = 2 if resolution == "15m" else 3
+    assert data["matched"] == figures["errors" if match == "errors" else "over_p99"] == len(expected) + in_the_bar
+
+
 async def test_an_operations_list_holds_its_own(client, memory_telemetry_store, clock):
     await _service()
     at = clock.at - 10 * MINUTE
