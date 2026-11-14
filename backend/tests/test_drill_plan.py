@@ -24,8 +24,8 @@ from pydantic import ValidationError
 
 from agenttel_server.api.telemetry_errors import register_telemetry_error_handlers
 from agenttel_server.config import Settings, settings
-from agenttel_server.models.drill import LIMITED_BY, DrillTraces, StoredSpans
-from agenttel_server.models.telemetry_store import SliBucket, SliSet
+from agenttel_server.models.drill import LIMITED_BY, DrillTraces, StoredSpans, Unattributed
+from agenttel_server.models.telemetry_store import SliBucket, SliSet, SpanGroup, SpanRecord
 from agenttel_server.platform import drill
 from agenttel_server.platform.drill import (
     LADDER,
@@ -40,15 +40,18 @@ from agenttel_server.platform.drill import (
     limited_by,
     merge_buckets,
     minute_bars,
+    more_listed,
     newest_cell,
     newest_range,
     parse_pin,
     raw_end,
     raw_window,
     regroup,
+    request_row,
     same_count,
     slowest_bucket,
     split_cell,
+    status_groups,
 )
 from agenttel_server.platform.slo.charts import RANGE_STEPS
 from agenttel_server.platform.telemetry_store import histogram
@@ -619,6 +622,55 @@ def test_the_reasons_come_in_the_panels_order():
 ])
 def test_what_a_list_cant_cover_and_why(traces, stored, matched, in_progress, reasons):
     assert limited_by(traces, stored, matched, in_progress=in_progress) == reasons
+
+
+def test_by_status_puts_the_rest_under_the_first_reason():
+    """Part of a drag expired and the rest sampled: the rows weigh what's held, and the rest of matched goes
+    under expired_before, the reason the panel words first."""
+    rows = [SpanGroup(scheme="http", code=502, spans=40, weight=100.0), SpanGroup(scheme=None, code=None, spans=8, weight=20.0)]
+    reasons = limited_by(
+        _traces(partly=True), StoredSpans(spans=48, weight=120.0), 402.0, in_progress=False,
+    )
+
+    groups = status_groups(rows, 402.0, reasons)
+
+    assert reasons == ["expired_before", "sampled"]
+    assert groups.unattributed == Unattributed(weight=282.0, reason="expired_before")
+    assert groups.rows == rows
+    assert status_groups(rows, 120.0, []).unattributed is None
+
+
+@pytest.mark.parametrize(("stored", "listed", "limit", "more"), [
+    (StoredSpans(spans=21, weight=21.0), 20, 20, True),
+    (StoredSpans(spans=20, weight=20.0), 20, 20, False),  # exactly a page: Show 20 more would show none
+    (StoredSpans(spans=40, weight=90.0), 20, 20, True),
+    (StoredSpans(spans=None, weight=None), 20, 20, True),  # uncounted, and the page came back full
+    (StoredSpans(spans=None, weight=None), 12, 20, False),
+    (StoredSpans(spans=10_000, weight=10_000.0, capped=True), 100, 100, True),
+], ids=["one more", "exactly a page", "more, sampled", "uncounted, full", "uncounted, short", "capped"])
+def test_has_more_when_a_longer_list_would_show_more(stored, listed, limit, more):
+    assert more_listed(stored, listed, limit) is more
+
+
+def _stored(*, error: bool, status_code: int) -> SpanRecord:
+    end = _t("2026-11-12T14:44:58.012Z")
+    return SpanRecord(
+        trace_id="4bf92f3577b34da6a3ce929d0e0e4736", span_id="00f067aa0ba902b7", service_name="checkout",
+        operation_name="POST /payments", span_kind="SERVER", start_time=end - timedelta(milliseconds=12.5),
+        end_time=end, duration_ms=12.5, status_code=status_code, is_error=error,
+    )
+
+
+@pytest.mark.parametrize(("error", "status_code", "status"), [
+    (True, 2, "error"),
+    (True, 1, "error"),  # failed by an ingest rule (an HTTP 5xx), whatever the span's own status said
+    (False, 1, "ok"),
+    (False, 0, "unset"),
+], ids=["error", "failed by a rule", "ok", "unset"])
+def test_a_rows_status_is_whether_the_sli_counted_it_failed_then_its_own(error, status_code, status):
+    row = request_row(_stored(error=error, status_code=status_code))
+
+    assert (row.status, row.weight, row.version, row.error) == (status, 1.0, None, None)
 
 
 # -- the gate ---------------------------------------------------------------------------
