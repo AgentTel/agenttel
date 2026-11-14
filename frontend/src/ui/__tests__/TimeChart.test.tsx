@@ -26,6 +26,9 @@ const charts = vi.hoisted(() => {
     options: [] as unknown[],
     actions: [] as { type: string; x?: number; y?: number }[],
     finished: [] as (() => void)[],
+    resizes: 0,
+    // What the chart was drawn with, beside its option
+    props: {} as Record<string, unknown>,
     plot: { left: 40, right: 520, top: 12, bottom: 160 },
     fake(height: number) {
       const axis = () => (state.options[state.options.length - 1] as { xAxis: { min: number; max: number } }).xAxis
@@ -36,6 +39,7 @@ const charts = vi.hoisted(() => {
         convertToPixel: (_: unknown, v: number) => plot().left + ((v - axis().min) / (axis().max - axis().min)) * (plot().right - plot().left),
         containPixel: (_: unknown, [x, y]: number[]) => x! >= plot().left && x! <= plot().right && y! >= plot().top && y! <= plot().bottom,
         dispatchAction: (action: { type: string }) => state.actions.push(action),
+        resize: () => state.resizes++,
         on: (_: string, cb: () => void) => state.finished.push(cb),
         off: (_: string, cb: () => void) => (state.finished = state.finished.filter(f => f !== cb)),
       }
@@ -45,8 +49,10 @@ const charts = vi.hoisted(() => {
 })
 vi.mock('echarts-for-react/lib/core', async () => {
   const { useEffect } = await import('react')
-  function EChartsStandIn({ option, style, onChartReady }: { option: unknown; style: CSSProperties; onChartReady?: (chart: unknown) => void }) {
+  function EChartsStandIn(props: { option: unknown; style: CSSProperties; onChartReady?: (chart: unknown) => void }) {
+    const { option, style, onChartReady } = props
     charts.options.push(option)
+    charts.props = props
     useEffect(() => onChartReady?.(charts.fake(Number(style.height))), [onChartReady, style.height])
     return <div data-testid="echarts" style={style} />
   }
@@ -386,6 +392,50 @@ describe('TimeChart', () => {
     expect(screen.getByTestId('echarts')).toHaveStyle({ width: '100%', height: '180px' })
     const option = last(charts.options)
     expect(option.xAxis).toMatchObject({ min: at(0), max: at(24) })
+  })
+
+  it('draws at once, not lazily: ECharts says it has finished only after a draw with no update pending', () => {
+    render(
+      <ThemeProvider>
+        <TimeChart label="Checkout availability, last day" series={SERIES} from={at(0)} to={at(24)} bucketMs={H} now={at(30)} />
+      </ThemeProvider>,
+    )
+    expect(charts.props).toMatchObject({ notMerge: true })
+    expect(charts.props.lazyUpdate).toBeUndefined()
+  })
+
+  it('fits the chart to its width when it is handed over, and again when its width changes', () => {
+    const realObserver = window.ResizeObserver
+    const observers: ((width: number) => void)[] = []
+    window.ResizeObserver = class {
+      callback: ResizeObserverCallback
+      constructor(callback: ResizeObserverCallback) {
+        this.callback = callback
+      }
+      observe() {
+        observers.push(width => this.callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver))
+      }
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+    try {
+      charts.resizes = 0
+      render(
+        <ThemeProvider>
+          <TimeChart label="Checkout availability, last day" series={SERIES} from={at(0)} to={at(24)} bucketMs={H} now={at(30)} />
+        </ThemeProvider>,
+      )
+      const handedOver = charts.resizes
+      expect(handedOver).toBeGreaterThan(0)
+      // The card changes width, as when the page's charts go to one column
+      act(() => observers.forEach(o => o(716)))
+      expect(charts.resizes).toBe(handedOver + 1)
+      // Under 20 px of change is left to ECharts' own sensor
+      act(() => observers.forEach(o => o(712)))
+      expect(charts.resizes).toBe(handedOver + 1)
+    } finally {
+      window.ResizeObserver = realObserver
+    }
   })
 
   it('shows "No data in this range" instead of an empty chart', () => {

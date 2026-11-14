@@ -984,6 +984,7 @@ function usePicking({
   return {
     picking,
     banded,
+    chart,
     setChart,
     figureProps,
     band,
@@ -1047,6 +1048,13 @@ export function TimeChart({
     selection,
     describeSelection,
   })
+  // echarts-for-react follows the chart's width, but skips the first change it sees and creates the chart
+  // at a fixed size: a chart drawn just before its card changes width would keep its old one. 'auto'
+  // sizes it to its box again, as echarts-for-react's own resize does.
+  const { chart } = pick
+  useEffect(() => {
+    if (chart && !chart.isDisposed()) chart.resize({ width: 'auto', height: 'auto' })
+  }, [chart, widthPx])
   const empty = useMemo(() => !hasChartData({ series, from, to, bucketMs }), [series, from, to, bucketMs])
   const option = useMemo(
     () =>
@@ -1092,11 +1100,15 @@ export function TimeChart({
           style={{ left: band.left, width: band.width, top: band.top, height: band.bottom - band.top }}
         />
       )}
+      {/*
+        Not lazyUpdate: ECharts says it has finished only after a draw with no update pending, and
+        echarts-for-react waits for that before it hands the chart over (onChartReady) and follows
+        the chart's width
+      */}
       <ReactEChartsCore
         echarts={echarts}
         option={option}
         notMerge
-        lazyUpdate
         style={{ width: '100%', height }}
         onChartReady={pick.setChart}
       />
