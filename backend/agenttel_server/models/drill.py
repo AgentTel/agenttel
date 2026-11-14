@@ -1,4 +1,4 @@
-"""What a chart drill-down answers (platform/drill.py, platform/slo/drill.py).
+"""What a chart drill-down answers (platform/drill.py, platform/slo/drill.py, platform/service_drill.py).
 
 Times are UTC. A selection is whole buckets of a chart, [from, to); its rollup figures always
 equal the bars, and the raw-span shapes say how much of them the stored spans can show.
@@ -7,6 +7,9 @@ equal the bars, and the raw-span shapes say how much of them the stored spans ca
                                      each adding up to figures.bad
     GET /api/slos/{id}/bad-requests ─▶ RequestPage: the stored requests behind the bars, By status from
                                        the same scan, and why the stored spans can't cover them all
+    GET /api/services/{name}/breakdown ─▶ ServiceBreakdown: a service chart's figures, By time and By
+                                          operation, adding up to its requests and errors
+    GET /api/services/{name}/requests ──▶ RequestPage, without By status
 """
 
 from __future__ import annotations
@@ -37,6 +40,14 @@ LimitedBy = Literal[
     "not_kept",  # none of the above, and fewer requests are stored than the bars count
 ]
 LIMITED_BY: tuple[LimitedBy, ...] = get_args(LimitedBy)
+
+# How a service breakdown ranks its operations: by errors for the Errors chart, by requests for the
+# Requests and Latency charts.
+ServiceRank = Literal["errors", "total"]
+
+# Which stored requests a service chart's list shows: the failed ones (Errors), those slower than the
+# selection's p99 bucket (Latency), or every one (Requests).
+RequestMatch = Literal["errors", "slow", "all"]
 
 
 class DrillTraces(BaseModel):
@@ -110,7 +121,7 @@ class TracesLink(BaseModel):
     service: str
     operation: str | None  # None: the whole service
     entry: Literal["served"] | None  # served: only the requests the service served (its entry spans)
-    tab: Literal["errors", "slow"]
+    tab: Literal["all", "errors", "slow"]  # all: a service chart's list of every request (match=all)
     min_duration: float | None  # the slow tab's histogram edge, at full precision
     from_: datetime = Field(alias="from")
     to: datetime
@@ -118,8 +129,8 @@ class TracesLink(BaseModel):
 
 class RequestPage(BaseModel):
     """The stored requests behind a selection of a chart's bars, newest or slowest first (GET
-    /api/slos/{id}/bad-requests). The panel's "of N" is the breakdown's figures; ``matched`` is the same
-    count, read here for ``limited_by`` and never printed."""
+    /api/slos/{id}/bad-requests, GET /api/services/{name}/requests). The panel's "of N" is the
+    breakdown's figures; ``matched`` is the same count, read here for ``limited_by`` and never printed."""
 
     model_config = ConfigDict(populate_by_name=True)
 
@@ -130,7 +141,7 @@ class RequestPage(BaseModel):
     matched: float  # the rollups' count of the list's population, as the bars count it
     spans: list[DrillSpan]
     stored: StoredSpans  # how many stored spans the list chooses from
-    groups: DrillStatusGroups | None  # with group=status
+    groups: DrillStatusGroups | None  # with group=status (an SLO's list only)
     traces: DrillTraces
     limited_by: list[LimitedBy]  # empty: every request the bars count is in the list's population
     traces_link: TracesLink
@@ -232,3 +243,89 @@ class SloBreakdown(BaseModel):
     # isn't "did nothing". None when the audit log reaches back to from.
     activity_from: datetime | None
     slo_updated_at: datetime | None  # when the SLO was last saved, as this read saw it
+
+
+# -- the service page ---------------------------------------------------------------------
+
+
+class ServiceFigures(BaseModel):
+    """A selection of a service chart's bars, read as the charts read a bucket (metrics.sli_value): for one
+    bucket, each chart's value there; for more, the bars added up, with the percentiles of their merged
+    histogram and the mean rate over them."""
+
+    total: float  # sum of span sampling weights: every span of the key, as the charts count
+    errors: float
+    error_rate: float | None  # None without requests
+    throughput_rpm: float  # total ÷ (buckets × step minutes): the Requests bar for one bucket, the last one too
+    latency_p50_ms: float | None  # None without requests
+    latency_p99_ms: float | None
+    over_p99: float  # requests above the p99's histogram bucket: the Latency list's "of N"
+
+
+class ServiceDrillBar(BaseModel):
+    """One of By time's bars: [start, end), read as the charts read a bucket, its rate over the whole bar."""
+
+    start: datetime
+    end: datetime  # the next bar's start, or the selection's to for the last
+    total: float
+    errors: float
+    error_rate: float | None
+    throughput_rpm: float
+    latency_p50_ms: float | None
+    latency_p99_ms: float | None
+
+
+class ServiceByTime(BaseModel):
+    """The selection a step finer: at most 60 bars, adding up to the figures' requests and errors."""
+
+    bar_seconds: int
+    anchored: Anchored
+    bars: list[ServiceDrillBar]
+
+
+class ServiceOperationRow(BaseModel):
+    """One operation of the chart's key: every span of it, as the charts count."""
+
+    operation: str
+    total: float
+    errors: float
+    error_rate: float | None  # None without requests
+    latency_p99_ms: float | None  # from its merged histogram; the Latency panel orders the rows by it
+
+
+class ServiceOtherOperations(BaseModel):
+    """Every operation past the named rows, added up."""
+
+    operations: int  # how many
+    total: float
+    errors: float
+
+
+class ServiceOperations(BaseModel):
+    """By operation: the top 50 by ``rank``, ties by name, the rest in ``others``; rows and others add up
+    to the figures' requests and errors."""
+
+    rank: ServiceRank
+    rows: list[ServiceOperationRow]
+    others: ServiceOtherOperations | None
+
+
+class ServiceBreakdown(BaseModel):
+    """A selection of a service chart's bars (GET /api/services/{name}/breakdown), from one read of the
+    chart's rollups with the chart's plan, counting every span as the charts do: figures, By time and By
+    operation. The service page has no By status."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    service: str
+    from_: datetime = Field(alias="from")
+    to: datetime
+    as_of: datetime  # the chart's: what the figures were planned against
+    in_progress: bool  # the last bucket was still filling at as_of: the figures are so far
+    settling: bool  # it closed so lately that late spans can still land in it
+    figures: ServiceFigures
+    by_time: ServiceByTime
+    operations: ServiceOperations
+    traces: DrillTraces
+    # The oldest audit time the tenant keeps, when after from; None when the audit log reaches back to from.
+    activity_from: datetime | None

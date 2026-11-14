@@ -79,7 +79,10 @@ def _step(start: datetime, end: datetime, resolution: str | None) -> timedelta:
     return timedelta(seconds=seconds)
 
 
-def _sli_value(bucket: SliBucket, metric: str, step: timedelta) -> float | None:
+def sli_value(bucket: SliBucket, metric: str, step: timedelta) -> float | None:
+    """A span chart's value for one bucket ``step`` long: its requests a minute over the whole step (the
+    one still filling too), or its error rate, p50 or p99, None without requests. A drill-down's figures
+    read their selection with it (platform/service_drill.py), so they are the bar's."""
     if metric == "throughput_rpm":
         return bucket.total / (step.total_seconds() / 60.0)
     if bucket.total <= 0:
@@ -129,7 +132,7 @@ class MetricsAggregator:
             if any(b.total > 0 for b in series.buckets):
                 points = []
                 for bucket in series.buckets:
-                    value = _sli_value(bucket, metric_name, series.step)
+                    value = sli_value(bucket, metric_name, series.step)
                     if value is not None:
                         points.append({"timestamp": bucket.start.isoformat(), "value": value})
                 # The store's own plan: its buckets are dense, from the start it aligned.
@@ -183,7 +186,7 @@ class MetricsAggregator:
                 for metric in sorted(SLI_METRICS):
                     values = [
                         v for b in result.buckets if b.total > 0
-                        for v in [_sli_value(b, metric, result.step)] if v is not None
+                        for v in [sli_value(b, metric, result.step)] if v is not None
                     ]
                     if values:
                         stats[metric] = {

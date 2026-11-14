@@ -12,7 +12,7 @@ from typing import Any, Generic, Literal, TypeVar, Union
 from pydantic import BaseModel, ConfigDict, Field
 
 from agenttel_server.models.audit import ActivityGroup, AuditOutcome, AuditSummaryMeta
-from agenttel_server.models.drill import RequestPage, SloBreakdown
+from agenttel_server.models.drill import RequestPage, ServiceBreakdown, SloBreakdown
 from agenttel_server.models.report import Report
 from agenttel_server.models.slo import SloBudgetHistory, SloBudgetStep, SloPreview, SloSeries
 
@@ -512,6 +512,18 @@ class RequestPageMeta(ResponseMeta):
 
 class SloBadRequestsEnvelope(ApiResponse[RequestPage]):
     """The stored requests behind a selection of an SLO chart's bars."""
+
+    meta: RequestPageMeta
+
+
+class ServiceBreakdownEnvelope(ApiResponse[ServiceBreakdown]):
+    """A selection of a service chart's bars, broken down."""
+
+    meta: ResponseMeta
+
+
+class ServiceRequestsEnvelope(ApiResponse[RequestPage]):
+    """The stored requests behind a selection of a service chart's bars."""
 
     meta: RequestPageMeta
 

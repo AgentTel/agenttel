@@ -26,13 +26,17 @@ status codes are only on stored spans, so it comes with the request list.
       ├─▶ one turn at the gate (drill.raw_slot): count_spans, by status with group=status, then find_spans
       │   where the cells say the newest or slowest are, and once more over the whole window if short
       └─▶ limited_by: why the stored spans can't cover matched; By status's rest goes under the first reason
+
+The service page's breakdown and request list (platform/service_drill.py) read through the same
+helpers, each told by its caller what it counts: by_time_cells, traces_held, count_stored and
+list_stored.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import asdict
 from datetime import datetime
 
@@ -110,7 +114,7 @@ async def _read_one(tenant_id: str, key: OperationKey, pin: Pin, bars: BarPlan, 
     )
 
 
-async def _held(pin: Pin, now: datetime) -> DrillTraces:
+async def traces_held(pin: Pin, now: datetime) -> DrillTraces:
     """The stored spans a request list reads, on the request's clock, from where the bars began counting."""
     return held_traces(
         pin,
@@ -136,7 +140,10 @@ async def slo_breakdown(tenant_id: str, slo: SloDefinition, pin: Pin, *, now: da
     whole = merge_buckets(read.series.buckets, pin.start)
     figures = series_bucket(slo, whole)
     any_bad = figures.bad > 0
-    cells, bars = await _by_time_cells(tenant_id, slo, key, pin, read.series.buckets, bars, whole)
+    cells, bars = await by_time_cells(
+        tenant_id, key, pin, read.series.buckets, bars, whole,
+        bad=lambda bucket: sli_counts(slo, bucket).bad, what=f"SLO {slo.id}",
+    )
     bad = bad_spans(slo)
     kept_from = await retention_policy.audit_kept_from(tenant_id, now)
     return SloBreakdown(
@@ -163,39 +170,38 @@ async def slo_breakdown(tenant_id: str, slo: SloDefinition, pin: Pin, *, now: da
         group_by=defaults.group,
         operations=_operations(slo, read, pin, any_bad=any_bad) if defaults.group == "operation" else None,
         durations=_durations(slo, whole, any_bad=any_bad) if defaults.group == "duration" else None,
-        traces=await _held(pin, now),
+        traces=await traces_held(pin, now),
         activity_from=kept_from if kept_from is not None and kept_from > pin.start else None,
         slo_updated_at=slo.updated_at,
     )
 
 
-async def _by_time_cells(
-    tenant_id: str, slo: SloDefinition, key: OperationKey, pin: Pin, cells: Sequence[SliBucket], bars: BarPlan,
-    whole: SliBucket,
+async def by_time_cells(
+    tenant_id: str, key: OperationKey, pin: Pin, cells: Sequence[SliBucket], bars: BarPlan, whole: SliBucket, *,
+    bad: Callable[[SliBucket], float], all_spans: bool = False, what: str,
 ) -> tuple[Sequence[SliBucket], BarPlan]:
     """By time's cells and the bars they make: read 1's, or, inside an hourly chart's selection, minutes
     from a second read where the store holds them for the whole selection and it ends on the hour
-    (``drill.minute_bars``). Those count what the chart's hours did, and are kept only if they add up to
-    the figures; else By time stays in hours, and the difference is logged."""
+    (``drill.minute_bars``). Those count what the chart's hours did, and are kept only if their requests,
+    errors and ``bad`` add up to the figures (``whole``); else By time stays in hours, and the difference
+    is logged under ``what``. ``all_spans``: the key counts every span, as a chart that isn't an SLI's."""
     if pin.resolution == MINUTE:
         return cells, bars
     finer = minute_bars(pin, await telemetry_store.sli_held_from(MINUTE, now=pin.as_of))
     if finer is None:
         return cells, bars
     found = (await telemetry_store.sli_series(
-        tenant_id, [key], pin.start, pin.end, finer.cell, with_latency=True, resolution=MINUTE, now=pin.as_of,
+        tenant_id, [key], pin.start, pin.end, finer.cell, with_latency=True, all_spans=all_spans, resolution=MINUTE,
+        now=pin.as_of,
     )).get(key)
     minutes = found.buckets if found is not None else []
     in_minutes = merge_buckets(minutes, pin.start)
-    pairs = (
-        (in_minutes.total, whole.total), (in_minutes.errors, whole.errors),
-        (sli_counts(slo, in_minutes).bad, sli_counts(slo, whole).bad),
-    )
+    pairs = ((in_minutes.total, whole.total), (in_minutes.errors, whole.errors), (bad(in_minutes), bad(whole)))
     if all(same_count(a, b) for a, b in pairs):
         return minutes, finer
     logger.warning(
-        "SLO %s: minutes over [%s, %s) counted (requests, errors, bad) %s, its hours %s: By time stays in hours",
-        slo.id, pin.start.isoformat(), pin.end.isoformat(), [a for a, _ in pairs], [b for _, b in pairs],
+        "%s: minutes over [%s, %s) counted (requests, errors, bad) %s, its hours %s: By time stays in hours",
+        what, pin.start.isoformat(), pin.end.isoformat(), [a for a, _ in pairs], [b for _, b in pairs],
     )
     return cells, bars
 
@@ -259,7 +265,7 @@ async def slo_bad_requests(
     )
     whole = merge_buckets(cells, pin.start)
     matched = sli_counts(slo, whole).bad
-    traces = await _held(pin, now)
+    traces = await traces_held(pin, now)
     window = raw_window(pin, traces)
 
     found: list[SpanRecord] = []
@@ -271,12 +277,11 @@ async def slo_bad_requests(
             errors_only=bad.errors_only, over_bucket=bad.over_bucket, weighted_only=True, order=order, limit=limit,
         )
         async with raw_slot(tenant_id):
-            count = await _counted(tenant_id, query, by_status=by_status, now=now)
-            found = await _listed(tenant_id, slo, query, window, cells, whole, now=now)
-    stored = (
-        StoredSpans(spans=count.spans, weight=count.weight, capped=count.capped)
-        if count is not None else StoredSpans(spans=None, weight=None)
-    )
+            count = await count_stored(tenant_id, query, by_status=by_status, now=now)
+            found = await list_stored(
+                tenant_id, query, window, cells, whole, weigh=lambda cell: sli_counts(slo, cell).bad, now=now,
+            )
+    stored = stored_spans(count)
     # Nothing bad: there's nothing for the list to cover, however long ago it was.
     reasons = limited_by(traces, stored, matched, in_progress=pin.in_progress) if matched > 0 else []
     return RequestPage(
@@ -317,7 +322,9 @@ async def _list_cells(
     return OperationKey(key.service_name, operation), named.buckets
 
 
-async def _counted(tenant_id: str, query: SpanQuery, *, by_status: bool, now: datetime) -> SpanCount | None:
+async def count_stored(
+    tenant_id: str, query: SpanQuery, *, by_status: bool = False, now: datetime,
+) -> SpanCount | None:
     """The stored spans the list chooses from, by status with ``by_status``; None when the count ran out of
     its time, which is ``uncounted``, not a failed request: the list still shows what it finds."""
     try:
@@ -328,21 +335,29 @@ async def _counted(tenant_id: str, query: SpanQuery, *, by_status: bool, now: da
         return None
 
 
-async def _listed(
-    tenant_id: str, slo: SloDefinition, query: SpanQuery, window: tuple[datetime, datetime],
-    cells: Sequence[SliBucket], whole: SliBucket, *, now: datetime,
+def stored_spans(count: SpanCount | None) -> StoredSpans:
+    """What the count found, as a request list says it: both None when it ran out of its time."""
+    if count is None:
+        return StoredSpans(spans=None, weight=None)
+    return StoredSpans(spans=count.spans, weight=count.weight, capped=count.capped)
+
+
+async def list_stored(
+    tenant_id: str, query: SpanQuery, window: tuple[datetime, datetime], cells: Sequence[SliBucket],
+    whole: SliBucket, *, weigh: Callable[[SliBucket], float], now: datetime,
 ) -> list[SpanRecord]:
     """The newest or slowest ``query.limit`` stored spans of ``window``, read first where the rollup says
-    they are (``drill.newest_range``, ``drill.slowest_bucket``): that many found there are the window's
-    own. Sampled spans weigh more than one, and a span the bars counted may not be stored, so a read that
-    comes up short is made once more over the whole window, on what's left of DRILL_SPANS_SECONDS."""
+    they are (``drill.newest_range`` over each cell's ``weigh``, the list's population in it, and
+    ``drill.slowest_bucket`` over the cells' merged histogram, ``whole``): that many found there are the
+    window's own. Sampled spans weigh more than one, and a span the bars counted may not be stored, so a
+    read that comes up short is made once more over the whole window, on what's left of DRILL_SPANS_SECONDS."""
     clock = asyncio.get_running_loop()
     deadline = clock.time() + DRILL_SPANS_SECONDS
     if query.order == SpanOrder.SLOWEST:
         above = slowest_bucket(whole.latency or {}, query.limit, query.over_bucket)
         guided = query.model_copy(update={"over_bucket": above})
     else:
-        start, end = newest_range(window, [(cell.start, sli_counts(slo, cell).bad) for cell in cells], query.limit)
+        start, end = newest_range(window, [(cell.start, weigh(cell)) for cell in cells], query.limit)
         guided = query.model_copy(update={"start": start, "end": end})
     found = await telemetry_store.find_spans(tenant_id, guided, now=now, budget=DRILL_SPANS_SECONDS)
     if len(found) >= query.limit or guided == query:
