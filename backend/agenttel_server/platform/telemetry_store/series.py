@@ -403,9 +403,9 @@ def assemble_breakdown(
     """``sli_breakdown``'s answer from per-operation cells, every operation counted as the key counts it.
 
         the key's operations ───────▶ ranked by ``rank`` over the whole read (``rank_value``), ties by name
-        the first max_operations ───▶ operations: a dense series each
-        the rest ───────────────────▶ others: their cells summed, a dense series
-        series ─────────────────────▶ operations, then others, added up bucket by bucket
+        the first max_operations ───▶ operations: a dense series each, histograms and no percentiles
+        the rest ───────────────────▶ others: their cells summed, a dense series, the same
+        series ─────────────────────▶ operations, then others, added up bucket by bucket, with percentiles
 
     ``folded``: a store that ranked and folded in its query (ClickHouse) passes only the named operations'
     cells, and the others' cells by bucket, with how many operations they sum.
@@ -422,10 +422,12 @@ def assemble_breakdown(
         return -rank_value(rank, total, errors, latency), operation
 
     def dense(parts: Mapping[datetime, Sequence[SliCell]]) -> list[SliBucket]:
+        # Histograms and no percentiles: a caller adds a row's buckets up and reads one from what they merge
+        # to, and up to 51 rows of MAX_BREAKDOWN_BUCKETS would be two sorts of every histogram for nothing.
         return [
             _as_bucket(
                 start, _counted(parts.get(start, ()), only_entries), key, rule,
-                with_p50=True, with_latency=True, with_p99=True,
+                with_p50=False, with_latency=True, with_p99=False,
             )
             for start in starts
         ]

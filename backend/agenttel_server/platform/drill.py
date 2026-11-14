@@ -39,7 +39,7 @@ from agenttel_server.config import settings
 from agenttel_server.models.drill import LIMITED_BY, Anchored, DrillTraces, LimitedBy, StoredSpans
 from agenttel_server.models.telemetry_store import SliBucket, SliSet
 from agenttel_server.platform.telemetry_store import histogram
-from agenttel_server.platform.telemetry_store.base import MAX_BUCKETS_PER_KEY, MAX_LOOKUP_RANGE
+from agenttel_server.platform.telemetry_store.base import MAX_BREAKDOWN_BUCKETS, MAX_LOOKUP_RANGE
 from agenttel_server.platform.telemetry_store.series import (
     DAY,
     HOUR,
@@ -139,7 +139,8 @@ def parse_pin(
         from on the step's grid (the plan's aligned start is then from, as the chart's was for that bucket)
         from < to ≤ as_of + CLOCK_SKEW (to can be inside the last bucket: the chart's own to)
         to − from ≤ MAX_RANGE + CLOCK_SKEW + step (a 90-day chart's first bucket starts before its from),
-        and no more buckets than a series has
+        and no more buckets than a chart has (MAX_BREAKDOWN_BUCKETS: its reads are breakdowns, refused
+        over that with a 400 after the pin was taken)
     """
     now = to_utc(now) if now is not None else datetime.now(timezone.utc)
     if resolution_seconds not in _RESOLUTION_SECONDS:
@@ -161,8 +162,8 @@ def parse_pin(
     if end - start > MAX_RANGE + CLOCK_SKEW + step:
         raise DrillRequestError("a selection covers at most 90 days")
     pin = Pin(start=start, end=end, step=step, resolution=resolution, as_of=planned)
-    if pin.buckets > MAX_BUCKETS_PER_KEY:
-        raise DrillRequestError(f"a selection holds at most {MAX_BUCKETS_PER_KEY} of a chart's buckets")
+    if pin.buckets > MAX_BREAKDOWN_BUCKETS:
+        raise DrillRequestError(f"a selection holds at most {MAX_BREAKDOWN_BUCKETS} of a chart's buckets")
     return pin
 
 

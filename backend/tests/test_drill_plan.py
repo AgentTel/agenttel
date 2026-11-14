@@ -50,7 +50,7 @@ from agenttel_server.platform.drill import (
 )
 from agenttel_server.platform.slo.charts import RANGE_STEPS
 from agenttel_server.platform.telemetry_store import histogram
-from agenttel_server.platform.telemetry_store.base import MAX_BUCKETS_PER_KEY, MAX_LOOKUP_RANGE
+from agenttel_server.platform.telemetry_store.base import MAX_BREAKDOWN_BUCKETS, MAX_LOOKUP_RANGE
 from agenttel_server.platform.telemetry_store.series import DAY, HOUR, MINUTE, ceil_to, floor_to
 
 UTC = timezone.utc
@@ -100,7 +100,10 @@ def test_a_charts_bucket_pins_as_its_response_says():
     (("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60, NOW - timedelta(hours=1, seconds=1)), "the chart is out of date"),
     (("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60, NOW + timedelta(minutes=2)), "as_of is in the future"),
     (("2026-08-12T00:00:00Z", "2026-11-12T00:00:00Z", 86400, 3600, AS_OF), "a selection covers at most 90 days"),
-    (("2026-11-05T16:00:00Z", "2026-11-12T16:01:00Z", 60, 60, AS_OF), f"at most {MAX_BUCKETS_PER_KEY}"),
+    (("2026-11-05T16:00:00Z", "2026-11-12T16:01:00Z", 60, 60, AS_OF), f"at most {MAX_BREAKDOWN_BUCKETS}"),
+    # Every minute of a 7-day chart is more buckets than any chart draws, and than a breakdown reads.
+    (("2026-11-05T16:00:00Z", "2026-11-12T16:00:00Z", 60, 60, AS_OF), f"at most {MAX_BREAKDOWN_BUCKETS}"),
+    (("2026-11-12T09:20:00Z", "2026-11-12T16:02:00Z", 60, 60, AS_OF), f"at most {MAX_BREAKDOWN_BUCKETS}"),
     (("now-1h", "2026-11-12T14:45:00Z", 900, 60, AS_OF), "from must be an ISO 8601 time"),
     (("2026-11-12T14:30:00Z", "soon", 900, 60, AS_OF), "to must be an ISO 8601 time"),
     (("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60, "now"), "as_of must be an ISO 8601 time"),
@@ -123,8 +126,10 @@ def test_a_pin_no_chart_could_send_is_refused(args, says):
     ("2026-11-12T16:00:00Z", (AS_OF + timedelta(seconds=30)).isoformat(), 900, 60, AS_OF),
     # A chart read an hour ago, to the second.
     ("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60, NOW - timedelta(hours=1)),
-    # Every minute of a 7-day chart, the most buckets a series has.
-    ("2026-11-05T16:00:00Z", "2026-11-12T16:00:00Z", 60, 60, AS_OF),
+    # A custom range's 400 minutes, and one more for its start off the minute: the most buckets a chart has.
+    ("2026-11-12T09:21:00Z", "2026-11-12T16:02:00Z", 60, 60, AS_OF),
+    # The 7-day chart dragged whole: 169 hours.
+    ("2026-11-05T16:00:00Z", AS_OF.isoformat(), 3600, 60, AS_OF),
     # A step that isn't on the ladder: a status bar's 168-minute slices.
     ("2026-11-12T11:12:00Z", "2026-11-12T14:00:00Z", 10080, 60, AS_OF),
 ])

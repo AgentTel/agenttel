@@ -75,10 +75,12 @@ from agenttel_server.models.telemetry_store import (
 # Limits. Callers with more SLO keys split them into chunks.
 MAX_KEYS_PER_CALL = 1000
 MAX_BUCKETS_PER_KEY = 10_080  # 7 days of minutes
-# A breakdown is a row per bucket for each operation it names and one for the others: at most 51 × 1,440,
-# under the 100,000 rows the ClickHouse reader returns. A day of minutes, and more than any chart's buckets.
+# A breakdown reads one chart's buckets, or finer cells of a few of them (platform/drill.bars_for): a chart
+# has at most 400 (slo/charts.MAX_BUCKETS), and one more when its start isn't on its step. Each is a row
+# for every operation it names and one for the others: at most 51 × 401, a fifth of the 100,000 rows the
+# ClickHouse reader returns, and the cells a request builds stay a few thousand.
 MAX_BREAKDOWN_OPERATIONS = 50
-MAX_BREAKDOWN_BUCKETS = 1_440
+MAX_BREAKDOWN_BUCKETS = 401
 MAX_TRACES = 100
 MAX_SPANS = 100
 # A count of raw spans stops at this many, and at this many seconds raises TelemetryQueryLimitError: a drill-down
@@ -220,8 +222,10 @@ class TelemetryStore(ABC):
         """``sli_series`` for one key, planned and held exactly as it is with this ``now`` and ``resolution``,
         with its operations apart: each counted by the key's rule, ranked by ``rank`` over the whole read, the
         first ``max_operations`` named and the rest summed as ``others``, in the store, so a service with
-        thousands of operations still returns ``max_operations`` + 1 rows a bucket. Always with histograms.
-        Its operations and others add up to its series, bucket by bucket (``series.assemble_breakdown``).
+        thousands of operations still returns ``max_operations`` + 1 rows a bucket. Always with histograms;
+        percentiles on its series only, since a caller adds an operation's buckets up and reads its
+        percentiles from their merged histogram. Its operations and others add up to its series, bucket by
+        bucket (``series.assemble_breakdown``).
         Raises TelemetryRequestError over MAX_BREAKDOWN_BUCKETS buckets or MAX_BREAKDOWN_OPERATIONS named."""
 
     @abstractmethod

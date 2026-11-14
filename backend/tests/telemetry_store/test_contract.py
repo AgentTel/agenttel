@@ -1103,6 +1103,9 @@ async def test_a_breakdown_adds_up_to_its_series(store, all_spans):
                 at = (key, rank.by, max_operations)
                 assert breakdown.series == expected, at
                 _assert_adds_up(breakdown)
+                # A row's percentiles come from what its buckets merge to, so a store works out none per bucket.
+                assert all(b.latency is not None and (b.latency_p99_ms, b.latency_p50_ms) == (None, None)
+                           for row in _rows(breakdown) for b in row.buckets), at
                 assert len(breakdown.operations) == min(max_operations, held), at
                 assert breakdown.other_operations == held - len(breakdown.operations), at
                 assert (breakdown.others is None) == (breakdown.other_operations == 0), at
@@ -1219,13 +1222,15 @@ async def test_a_breakdown_reads_a_charts_bucket_in_its_bars(store):
 
 
 async def test_a_breakdown_is_refused_over_its_limits(store):
-    """At most a day of minutes, between 1 and 50 operations named, at whole minutes or hours."""
+    """At most a chart's buckets (400, and one for a start off the step), between 1 and 50 operations named, at
+    whole minutes or hours."""
     now, key, rank = floor_to(datetime.now(timezone.utc), MINUTE), OperationKey("svc", None), SliRank(by="errors")
-    day = MAX_BREAKDOWN_BUCKETS * MINUTE
+    most = MAX_BREAKDOWN_BUCKETS * MINUTE
 
-    assert (await store.sli_breakdown(_tenant(), key, now - day, now, MINUTE, resolution=MINUTE, rank=rank, now=now)).series.buckets[-1].start == now - MINUTE
+    assert MAX_BREAKDOWN_BUCKETS == 401
+    assert (await store.sli_breakdown(_tenant(), key, now - most, now, MINUTE, resolution=MINUTE, rank=rank, now=now)).series.buckets[-1].start == now - MINUTE
     with pytest.raises(ValueError):
-        await store.sli_breakdown(_tenant(), key, now - day - MINUTE, now, MINUTE, resolution=MINUTE, rank=rank, now=now)
+        await store.sli_breakdown(_tenant(), key, now - most - MINUTE, now, MINUTE, resolution=MINUTE, rank=rank, now=now)
     for max_operations in (0, MAX_BREAKDOWN_OPERATIONS + 1):
         with pytest.raises(ValueError):
             await store.sli_breakdown(

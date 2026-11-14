@@ -125,7 +125,8 @@ class SliRank(BaseModel):
 
 class OperationSeries(BaseModel):
     """One operation of a key's breakdown: dense over the read, oldest first, counted by the key's rule
-    (a served key's calls out are its ``uncounted``), with histograms."""
+    (a served key's calls out are its ``uncounted``), with histograms and no percentiles: a caller adds
+    buckets up and reads a percentile from the histogram they merge to."""
 
     operation: str  # "" for a breakdown's others
     buckets: list[SliBucket]
