@@ -34,6 +34,13 @@ export const DRILL_READ = {
   retryDelay: 2000,
 } as const
 
+/**
+ * The reads around the selection hold still while the panel is open, moving back to a selection included, and
+ * aren't read again when the chart is (they don't count from it). A panel opened again reads them again: the
+ * hour after a recent bucket may have more in it by then.
+ */
+const AROUND_READ = { ...DRILL_READ, refetchOnMount: 'always' } as const
+
 /** The selection a panel is on, and whose chart it is. */
 export interface DrillSubject {
   service: string
@@ -42,8 +49,6 @@ export interface DrillSubject {
   /** The picked buckets [from, to), `to` the last one's own end. */
   from: number
   to: number
-  /** The chart read the panel is on: a panel opened again on a chart read since reads these again. */
-  readAt: string
 }
 
 /** The SLOs an audit row names in its input: one, or a list of them. */
@@ -73,10 +78,10 @@ function longWindowHours(entry: AuditEntryInfo, sloId: string): number | null {
  * (up to now), oldest first; on an SLO's chart, those that name this SLO or none. An SLO's burn-rate alert raised
  * before the selection, and still inside its long window, comes with them, since it isn't raised again there.
  */
-export function useDrillActivity({ service, sloId, from, to, readAt }: DrillSubject) {
+export function useDrillActivity({ service, sloId, from, to }: DrillSubject) {
   const activityTo = to + HOUR
   const activity = useQuery({
-    queryKey: ['drill', 'activity', service, from, to, readAt],
+    queryKey: ['drill', 'activity', service, from, to],
     queryFn: async () => {
       // One range for every page, as its cursor asks
       const range = { service, from: drillTime(from), to: drillTime(Math.min(activityTo, Date.now())), limit: AUDIT_PAGE }
@@ -90,13 +95,13 @@ export function useDrillActivity({ service, sloId, from, to, readAt }: DrillSubj
       }
       return { rows, complete: false }
     },
-    ...DRILL_READ,
+    ...AROUND_READ,
   })
   const alerts = useQuery({
-    queryKey: ['drill', 'alert', service, sloId, from, readAt],
+    queryKey: ['drill', 'alert', service, sloId, from],
     queryFn: () => api.listAudit({ service, action: 'burn_rate_alert', to: drillTime(from), limit: 10 }),
     enabled: sloId != null,
-    ...DRILL_READ,
+    ...AROUND_READ,
   })
   const read = activity.data?.rows ?? []
   const named = read.filter(e => {
@@ -142,6 +147,8 @@ export type ChangeRow =
 /** The page's own deploys, and the range they cover, so a panel inside it doesn't ask again. */
 export interface PageDeploys {
   data: Deployment[] | undefined
+  /** Still being read: whether the panel needs its own read waits for them. */
+  pending: boolean
   from: number
   to: number
   /** When the page read them: none after this is in them. */
@@ -152,24 +159,25 @@ export interface PageDeploys {
  * What changed, from an hour before the selection to its end: the service's deploys, from the page's own list
  * when it covers that, and on an SLO's chart the SLO's corrections that overlap it, in time order.
  */
-export function useDrillChanges({ service, sloId, from, to, readAt }: DrillSubject, pageDeploys: PageDeploys) {
+export function useDrillChanges({ service, sloId, from, to }: DrillSubject, pageDeploys: PageDeploys) {
   const changesFrom = from - HOUR
   const fromPage =
     pageDeploys.data != null &&
     pageDeploys.data.length < PAGE_DEPLOYS &&
     changesFrom >= pageDeploys.from &&
     Math.min(to, Date.now()) <= Math.min(pageDeploys.to, pageDeploys.readAt)
+  // A link opened cold has the page's deploys still coming: wait for them rather than read the same ones
   const deploys = useQuery({
-    queryKey: ['drill', 'deploys', service, changesFrom, to, readAt],
+    queryKey: ['drill', 'deploys', service, changesFrom, to],
     queryFn: () => api.listDeployments({ service, from: drillTime(changesFrom), to: drillTime(Math.min(to, Date.now())) }),
-    enabled: !fromPage,
-    ...DRILL_READ,
+    enabled: !fromPage && !pageDeploys.pending,
+    ...AROUND_READ,
   })
   const corrections = useQuery({
-    queryKey: ['drill', 'corrections', sloId, changesFrom, to, readAt],
+    queryKey: ['drill', 'corrections', sloId, changesFrom, to],
     queryFn: () => drillApi.getSloCorrectionWindowsIn(sloId as string, drillTime(changesFrom), drillTime(Math.min(to, Date.now()))),
     enabled: sloId != null,
-    ...DRILL_READ,
+    ...AROUND_READ,
   })
   const deployList = fromPage ? pageDeploys.data : deploys.data
   const rows: ChangeRow[] = [
@@ -185,7 +193,7 @@ export function useDrillChanges({ service, sloId, from, to, readAt }: DrillSubje
   const asked = [...(fromPage ? [] : [deploys]), ...(sloId != null ? [corrections] : [])]
   return {
     rows,
-    pending: asked.some(q => q.isPending),
+    pending: pageDeploys.pending || asked.some(q => q.isPending),
     failed: asked.some(q => q.isError),
     hasDeploys: rows.some(r => r.kind === 'deploy'),
     retry: () => {

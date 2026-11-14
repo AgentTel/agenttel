@@ -71,7 +71,7 @@ export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }
   const showMore = () => setMore({ key, limit: Math.min(limit + REQUEST_PAGE, MAX_REQUESTS) })
 
   // ── What the agents did and what changed: the chart's service and this SLO, around the selection
-  const subject = { service: slo.service_name, sloId: slo.id, from, to, readAt: series.as_of }
+  const subject = { service: slo.service_name, sloId: slo.id, from, to }
   const activity = useDrillActivity(subject)
   const changes = useDrillChanges(subject, pageDeploys)
 

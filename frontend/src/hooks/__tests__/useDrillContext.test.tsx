@@ -3,14 +3,14 @@ import { renderHook, waitFor } from '@testing-library/react'
 import type { ReactNode } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { stubApi, type ApiStub } from '@/test/apiStub'
-import { AS_OF, HOUR, OUTAGE_ACTIVITY, OUTAGE_CORRECTION, OUTAGE_DEPLOY, Q, at, iso, paymentsSlo, serveDrill } from '@/test/drillFixtures'
+import { HOUR, OUTAGE_ACTIVITY, OUTAGE_CORRECTION, OUTAGE_DEPLOY, Q, at, paymentsSlo, serveDrill } from '@/test/drillFixtures'
 import { useDrillActivity, useDrillChanges, type DrillSubject, type PageDeploys } from '../useDrillContext'
 
 // What any chart's panel shows beside its own figures, keyed by the service and the selection: on an SLO's
 // chart this SLO's rows and corrections, on a service's chart every row of the service and its deploys.
 
 const from = at(12, 14, 30)
-const NO_PAGE_DEPLOYS: PageDeploys = { data: undefined, from: 0, to: 0, readAt: 0 }
+const NO_PAGE_DEPLOYS: PageDeploys = { data: undefined, pending: false, from: 0, to: 0, readAt: 0 }
 
 let api: ApiStub
 
@@ -34,7 +34,7 @@ afterEach(() => {
 
 describe('useDrillActivity and useDrillChanges', () => {
   it('on an SLO’s chart: the rows that name this SLO or none, and its corrections', async () => {
-    const { result } = both({ service: 'checkout', sloId: paymentsSlo.id, from, to: from + Q, readAt: iso(AS_OF) })
+    const { result } = both({ service: 'checkout', sloId: paymentsSlo.id, from, to: from + Q })
     await waitFor(() => expect(result.current.activity.pending || result.current.changes.pending).toBe(false))
     expect(result.current.activity.rows.map(r => r.id)).toEqual(['a-alert', 'a-correction'])
     expect(result.current.activity.to).toBe(from + Q + HOUR)
@@ -43,7 +43,7 @@ describe('useDrillActivity and useDrillChanges', () => {
   })
 
   it('on a service’s chart: every row of the service and its deploys; no SLO’s alert or corrections are read', async () => {
-    const { result } = both({ service: 'checkout', from, to: from + Q, readAt: iso(AS_OF) })
+    const { result } = both({ service: 'checkout', from, to: from + Q })
     await waitFor(() => expect(result.current.activity.pending || result.current.changes.pending).toBe(false))
     expect(result.current.activity.rows.map(r => r.id)).toEqual(['a-alert', 'a-other', 'a-correction'])
     expect(result.current.activity.earlierAlert).toBeNull()

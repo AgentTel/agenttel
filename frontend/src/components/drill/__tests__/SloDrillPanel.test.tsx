@@ -3,6 +3,7 @@ import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter } from 'react-router-dom'
+import type { ReactNode } from 'react'
 import dayjs from 'dayjs'
 import type { SloInfo, SloSeries } from '@/api/client'
 import type { SloBreakdown } from '@/api/drill'
@@ -41,7 +42,7 @@ import { SloDrillPanel } from '../SloDrillPanel'
 // frame 1 (one bucket) and 1b (a range), its states A to F, and the limits the API can meet (coverage, the
 // list's length, labels). Every count the panel prints is the breakdown's, and the sections add up to it.
 
-const NO_PAGE_DEPLOYS: PageDeploys = { data: undefined, from: 0, to: 0, readAt: 0 }
+const NO_PAGE_DEPLOYS: PageDeploys = { data: undefined, pending: false, from: 0, to: 0, readAt: 0 }
 
 interface Opened {
   slo?: SloInfo
@@ -88,14 +89,20 @@ function open(opened: Opened) {
       <MemoryRouter>{panelFor(opened)}</MemoryRouter>
     </QueryClientProvider>,
   )
+  const show = (panel: ReactNode) =>
+    view.rerender(
+      <QueryClientProvider client={client}>
+        <MemoryRouter>{panel}</MemoryRouter>
+      </QueryClientProvider>,
+    )
   return {
     /** Moves the panel, or hands it the chart read again, as the page does. */
-    move: (next: Opened) =>
-      view.rerender(
-        <QueryClientProvider client={client}>
-          <MemoryRouter>{panelFor(next)}</MemoryRouter>
-        </QueryClientProvider>,
-      ),
+    move: (next: Opened) => show(panelFor(next)),
+    /** Closes the panel and opens it again, with what the page has read still held. */
+    reopen: (next: Opened) => {
+      show(null)
+      show(panelFor(next))
+    },
   }
 }
 
@@ -896,13 +903,48 @@ describe('agents and changes, at their edges', () => {
     expect(api.callsTo('GET /api/audit').filter(c => !c.query.get('action'))).toHaveLength(5)
   })
 
+  it('a panel opened again reads what happened around the bucket again; moving back to a bucket doesn’t', async () => {
+    const from = at(12, 14, 30)
+    serveDrill(api, { [from]: { activity: OUTAGE_ACTIVITY }, [from - Q]: {} })
+    const { move, reopen } = open({ from, to: from + Q })
+    await within(await findRegion('What the agents did')).findByText(/Raised a burn-rate alert/)
+    const around = () =>
+      ['GET /api/audit', 'GET /api/deployments', 'GET /api/slos/:id/correction-windows'].map(r => api.callsTo(r).length).join(' ')
+    expect(around()).toBe('2 1 1')
+    move({ from: from - Q, to: from })
+    await waitFor(() => expect(around()).toBe('4 2 2'))
+    move({ from, to: from + Q })
+    await within(await findRegion('What the agents did')).findByText(/Raised a burn-rate alert/)
+    expect(around()).toBe('4 2 2')
+    reopen({ from, to: from + Q })
+    await waitFor(() => expect(around()).toBe('6 3 3'))
+  })
+
+  it('waits for the page’s own deploys while they load, rather than read them again', async () => {
+    const from = at(12, 14, 30)
+    serveDrill(api, { [from]: {} })
+    const loading: PageDeploys = { data: undefined, pending: true, from: at(11, 16), to: AS_OF, readAt: 0 }
+    const { move } = open({ from, to: from + Q, pageDeploys: loading })
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    expect(sectionOf(within(panel()).getByRole('heading', { level: 3, name: 'What changed' }))).toHaveAttribute('aria-busy', 'true')
+    move({ from, to: from + Q, pageDeploys: { ...loading, data: [OUTAGE_DEPLOY], pending: false, readAt: AS_OF } })
+    expect(await within(region('What changed')).findByText(/Deployed v2.3.1/)).toBeInTheDocument()
+    expect(api.callsTo('GET /api/deployments')).toEqual([])
+  })
+
   it('uses the page’s own deploys when the window is inside what it read', async () => {
     const from = at(12, 14, 30)
     serveDrill(api, { [from]: {} })
     open({
       from,
       to: from + Q,
-      pageDeploys: { data: [OUTAGE_DEPLOY, { ...OUTAGE_DEPLOY, id: 'at-end', version: 'v2.3.2', deployed_at: iso(from + Q) }], from: at(11, 16), to: AS_OF, readAt: AS_OF },
+      pageDeploys: {
+        data: [OUTAGE_DEPLOY, { ...OUTAGE_DEPLOY, id: 'at-end', version: 'v2.3.2', deployed_at: iso(from + Q) }],
+        pending: false,
+        from: at(11, 16),
+        to: AS_OF,
+        readAt: AS_OF,
+      },
     })
     expect(await within(await findRegion('What changed')).findByText(/Deployed v2.3.1/)).toBeInTheDocument()
     // A deploy at the selection's end is the next bucket's
@@ -1004,6 +1046,10 @@ describe('the one reading of the chart again', () => {
     // Still a span off: the panel shows its own figures, which every section adds up to, and reads no more
     expect(refetchChart).toHaveBeenCalledTimes(1)
     expect(cells()[0]).toBe('Errors · 404 · of 1,814 requests')
+    // What happened around the bucket doesn't count from the chart: it isn't read again with it
+    expect(api.callsTo('GET /api/audit')).toHaveLength(2)
+    expect(api.callsTo('GET /api/deployments')).toHaveLength(1)
+    expect(api.callsTo('GET /api/slos/:id/correction-windows')).toHaveLength(1)
   })
 
   it('reads the chart once when the SLO was edited after the chart loaded', async () => {

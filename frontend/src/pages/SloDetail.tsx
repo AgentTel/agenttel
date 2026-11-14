@@ -726,7 +726,13 @@ function ChartsSection({
           series={series}
           from={panel.from}
           to={panel.to}
-          pageDeploys={{ data: deploysQuery.data, from: range.start.getTime(), to: range.end.getTime(), readAt: deploysQuery.dataUpdatedAt }}
+          pageDeploys={{
+            data: deploysQuery.data,
+            pending: deploysQuery.isPending,
+            from: range.start.getTime(),
+            to: range.end.getTime(),
+            readAt: deploysQuery.dataUpdatedAt,
+          }}
           refetchChart={refetchSeries}
           panel={{
             chart: badTitle,
