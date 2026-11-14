@@ -131,7 +131,9 @@ class TracesLink(BaseModel):
 class RequestPage(BaseModel):
     """The stored requests behind a selection of a chart's bars, newest or slowest first (GET
     /api/slos/{id}/bad-requests, GET /api/services/{name}/requests). The panel's "of N" is the
-    breakdown's figures; ``matched`` is the same count, read here for ``limited_by`` and never printed."""
+    breakdown's figures; ``matched`` is the same count, read here for ``limited_by`` and never printed.
+    The panel compares the two (``drill.same_count``): a closed bucket's differ when a span landed between
+    the reads, and it then refetches the chart once, as for late spans."""
 
     model_config = ConfigDict(populate_by_name=True)
 
