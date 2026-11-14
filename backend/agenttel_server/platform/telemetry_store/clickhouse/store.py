@@ -130,11 +130,12 @@ RECONNECT_BACKOFF_SEC = (1, 2, 5, 10, 30)
 # reader's: a large insert or a migration can rightly take longer than any read.
 READER_SEND_RECEIVE_TIMEOUT_SEC = 35
 # Per-query settings, under the reader profile's caps. The SLI reads the built-in agents and the charts make
-# go first: ClickHouse pauses a query of a higher number while one of a lower is running. A raw-span read
-# (find_spans, count_spans) can scan days of spans on a click, so it runs behind them, on less time and
-# memory than the profile allows, and many at once can't hold the agents' reads up.
+# go first: ClickHouse pauses a query of a higher number while one of a lower is running. A drill-down's
+# raw-span read (count_spans, and find_spans on a budget) can scan days of spans on a click, so it runs behind
+# them, on less memory than the profile allows and on its own time, and many at once can't hold the agents'
+# reads up. A find_spans without a budget (the Traces pages') keeps the profile's settings, as it always has.
 SLI_SETTINGS: dict[str, Any] = {"priority": 1}
-RAW_SPAN_SETTINGS: dict[str, Any] = {"priority": 10, "max_execution_time": 5, "max_memory_usage": 128 * 1024 * 1024}
+RAW_SPAN_SETTINGS: dict[str, Any] = {"priority": 10, "max_memory_usage": 128 * 1024 * 1024}
 
 # A key's first request closer than this to the end of the read is read to the minute.
 _EXACT_FIRST_REQUEST = timedelta(hours=73)
@@ -811,19 +812,32 @@ class ClickHouseTelemetryStore(TelemetryStore):
         return (start, end) if start < end else None
 
     async def find_spans(
-        self, tenant_id: str, query: SpanQuery, *, now: datetime | None = None,
+        self, tenant_id: str, query: SpanQuery, *, now: datetime | None = None, budget: float | None = None,
     ) -> list[SpanRecord]:
         check_limit(query.limit, MAX_SPANS)
         window = self._span_window(query, now)
         if window is None:
             return []
         shape, key = _span_key(query)
+        clock = asyncio.get_running_loop()
+        deadline = clock.time() + budget if budget is not None else None
+
+        def settings() -> dict[str, Any] | None:
+            """The next read's: the profile's without a budget; on one, behind the SLI reads, with what's left
+            of it, so both reads together keep to it."""
+            if deadline is None:
+                return None
+            left = deadline - clock.time()
+            if left < 0.001:
+                raise TelemetryQueryLimitError("the span lookup ran out of its time between its two reads")
+            return {**RAW_SPAN_SETTINGS, "max_execution_time": round(left, 3), "timeout_overflow_mode": "throw"}
+
         # The keys first, newest or slowest, from narrow columns; twice the limit, for a retried batch's
         # duplicates, dropped here. Each row ends with the span's service, operation, time, trace id and span id.
         rows = await self._query(queries.FIND_SPAN_KEYS[(query.order.value, shape)], {
             "tenant_id": tenant_id, **key, "start": _ts(window[0]), "end": _ts(window[1]), **_span_filters(query),
             "limit": query.limit * 2,
-        }, settings=RAW_SPAN_SETTINGS)
+        }, settings=settings())
         places: dict[tuple[str, str], tuple[str, str, datetime]] = {}
         for *_, service, operation, when, trace_id, span_id in rows:
             places.setdefault((trace_id, span_id), (service, operation, to_utc(when)))
@@ -836,7 +850,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
             "tenant_id": tenant_id, **key, "oldest": _ts(min(times)), "newest": _ts(max(times)),
             "places": sorted({(service, operation, _ts(when)) for service, operation, when in (places[p] for p in chosen)}),
             "spans": chosen,
-        }, settings=RAW_SPAN_SETTINGS)
+        }, settings=settings())
         spans = {(span.trace_id, span.span_id): span for span in map(_span_from_row, found)}
         return [spans[pair] for pair in chosen if pair in spans]
 

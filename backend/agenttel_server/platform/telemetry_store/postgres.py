@@ -982,14 +982,15 @@ class PostgresTelemetryStore(TelemetryStore):
         return (start, end) if start < end else None
 
     async def find_spans(
-        self, tenant_id: str, query: SpanQuery, *, now: datetime | None = None,
+        self, tenant_id: str, query: SpanQuery, *, now: datetime | None = None, budget: float | None = None,
     ) -> list[SpanRecord]:
         check_limit(query.limit, MAX_SPANS)
         window = self._span_window(query, now)
         if window is None:
             return []
         sql, params = _find_spans_sql(tenant_id, query, *window)
-        async with self._lookup_conn() as conn:
+        # One statement, on the caller's budget when it gives one: past it Postgres cancels it, a limit error.
+        async with self._lookup_conn(round(budget * 1000) if budget is not None else None) as conn:
             rows = await conn.fetch(sql, *params)
         return [_span_from_row(row) for row in rows]
 

@@ -77,6 +77,7 @@ from agenttel_server.platform.telemetry_store import memory as memory_module
 from agenttel_server.platform.telemetry_store import postgres as postgres_module
 from agenttel_server.platform.telemetry_store import series as series_module
 from agenttel_server.platform.telemetry_store.base import (
+    DRILL_SPANS_SECONDS,
     MAX_BREAKDOWN_BUCKETS,
     MAX_BREAKDOWN_OPERATIONS,
     MAX_KEYS_PER_CALL,
@@ -1714,6 +1715,8 @@ async def test_raw_span_reads_plan_against_the_callers_now(store, late_store_clo
     await store.write_spans(tenant, [inside, after])
 
     assert _ids(await store.find_spans(tenant, SpanQuery(service_name="svc"), now=now)) == [inside.span_id]
+    on_a_budget = await store.find_spans(tenant, SpanQuery(service_name="svc"), now=now, budget=DRILL_SPANS_SECONDS)
+    assert _ids(on_a_budget) == [inside.span_id]
     assert (await store.count_spans(tenant, SpanQuery(service_name="svc"), now=now)).spans == 1
 
 
@@ -1807,6 +1810,46 @@ async def test_a_count_over_its_time_is_a_limit_error(store, monkeypatch):
         with pytest.raises(TelemetryQueryLimitError):
             await store.count_spans(tenant, SpanQuery(service_name="svc"), by=by)
         assert time.perf_counter() - started < 4, by
+
+
+@pytest.mark.parametrize("store", ["postgres", "clickhouse"], indirect=True)
+async def test_a_lookup_on_a_budget_keeps_to_it_over_all_its_reads(store, monkeypatch):
+    """A drill-down's lookup runs within the seconds it's given, all its reads together, and past them says so
+    rather than return part of a list. On ClickHouse each of its two reads fits the budget alone, and the
+    second runs out of what the first left. Made slow here with sleeps beside its reads."""
+    found = []
+    if isinstance(store, PostgresTelemetryStore):
+        budget, real = 0.3, postgres_module._find_spans_sql
+
+        def slowed(*args):
+            sql, params = real(*args)
+            return f"SELECT q.* FROM ({sql}) AS q, (SELECT pg_sleep(1)) AS slow", params
+
+        monkeypatch.setattr(postgres_module, "_find_spans_sql", slowed)
+    else:
+        budget = 1.5
+        for templates, rows in ((clickhouse_queries.FIND_SPAN_KEYS, 2), (clickhouse_queries.FIND_SPAN_ROWS, 4)):
+            for shape, sql in list(templates.items()):
+                slowed = (f"SELECT q.* FROM ({sql}) AS q, "
+                          f"(SELECT sum(sleepEachRow(0.3)) FROM numbers({rows}) SETTINGS max_block_size = 1) AS slow")
+                monkeypatch.setitem(templates, shape, slowed)
+        real_query = store._query
+
+        async def reading(sql, params, *, settings=None):
+            rows = await real_query(sql, params, settings=settings)
+            found.append(len(rows))
+            return rows
+
+        monkeypatch.setattr(store, "_query", reading)
+    tenant = _tenant()
+    await store.write_spans(tenant, [_span("svc", "op", datetime.now(timezone.utc) - MINUTE)])
+
+    started = time.perf_counter()
+    with pytest.raises(TelemetryQueryLimitError):
+        await store.find_spans(tenant, SpanQuery(service_name="svc"), budget=budget)
+    assert time.perf_counter() - started < budget + 1.5
+    if not isinstance(store, PostgresTelemetryStore):
+        assert found == [1]  # the first read fitted; the second ran out of what it left
 
 
 async def test_status_codes_group_alike(store):

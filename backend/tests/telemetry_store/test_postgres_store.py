@@ -49,19 +49,24 @@ async def test_a_lookup_stops_at_its_time_limit_and_leaves_the_connection_as_it_
         assert await conn.fetchval("SHOW statement_timeout") == "0"
 
 
-@pytest.mark.parametrize(("find", "query"), [("find_traces", TraceQuery()), ("find_spans", SpanQuery())])
-async def test_trace_and_span_lookups_run_under_the_time_limit(_pg_storage, find, query):
+@pytest.mark.parametrize(("find", "query", "budget", "timeout_ms"), [
+    ("find_traces", TraceQuery(), None, None),
+    ("find_spans", SpanQuery(), None, None),
+    ("find_spans", SpanQuery(), 5, 5000),  # a drill-down's: its own budget, not the lookup limit
+])
+async def test_trace_and_span_lookups_run_under_the_time_limit(_pg_storage, find, query, budget, timeout_ms):
     store = PostgresTelemetryStore(_pg_storage, build_index=False)
-    seen: list[str] = []
+    seen: list[tuple[str, int | None]] = []
     original = store._lookup_conn
 
-    def spying():
-        seen.append(find)
-        return original()
+    def spying(timeout_ms=None):
+        seen.append((find, timeout_ms))
+        return original(timeout_ms)
 
     store._lookup_conn = spying
-    assert await getattr(store, find)("no-such-tenant", query) == []
-    assert seen == [find]
+    asked = {"budget": budget} if budget is not None else {}
+    assert await getattr(store, find)("no-such-tenant", query, **asked) == []
+    assert seen == [(find, timeout_ms)]
 
 
 async def test_the_sli_index_is_built_once_and_rebuilt_when_invalid(_pg_storage):

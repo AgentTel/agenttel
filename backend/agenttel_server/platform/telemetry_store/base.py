@@ -31,7 +31,9 @@ Rules every implementation keeps:
                       rules where it asks (an entry span, a histogram bucket), never from before
                       span_retention_horizon as of the caller's now, which its default range
                       ends at too; ties on time by (trace_id, span_id); a count is bounded in
-                      rows (MAX_SPAN_COUNT) and time (SPAN_COUNT_SECONDS)
+                      rows (MAX_SPAN_COUNT) and time (SPAN_COUNT_SECONDS); a lookup on its caller's
+                      budget (a drill-down's, DRILL_SPANS_SECONDS) runs within it, every read of it
+                      together, behind the SLI reads; one without keeps the store's lookup limit
     what counts ────▶ a key's entry spans if it has a deciding one (SERVER, CONSUMER, unknown
                       kind), else all its spans, whatever range is read (series.py);
                       all_spans=True is for a caller that isn't reading an SLI, and asks what an
@@ -87,6 +89,10 @@ MAX_SPANS = 100
 # shows "of N" from the rollups, and asks the raw spans only whether they cover them.
 MAX_SPAN_COUNT = 10_000
 SPAN_COUNT_SECONDS = 3
+# A drill-down's list of raw spans, on a click: its find_spans runs within this many seconds in all, behind the
+# SLI reads the built-in agents and the charts make, then raises TelemetryQueryLimitError. The Traces pages'
+# lookups pass no budget and keep the store's own limit.
+DRILL_SPANS_SECONDS = 5
 MAX_LOGS = 500
 DEFAULT_LOOKUP_RANGE = timedelta(hours=1)
 MAX_LOOKUP_RANGE = timedelta(days=7)
@@ -332,14 +338,16 @@ class TelemetryStore(ABC):
 
     @abstractmethod
     async def find_spans(
-        self, tenant_id: str, query: SpanQuery, *, now: datetime | None = None,
+        self, tenant_id: str, query: SpanQuery, *, now: datetime | None = None, budget: float | None = None,
     ) -> list[SpanRecord]:
         """Spans in [start, end) by when they ended, each filtered on its own service, operation,
         kind, status, duration, histogram bucket and weight. Newest or slowest first, ties on time
         by (trace_id, span_id) descending, a retried batch's duplicate once. No other span of their
         traces is read, so its cost doesn't depend on how big the traces are. ``now``: the caller's,
         which the default range ends at and the retention horizon is measured back from: nothing
-        from before ``span_retention_horizon(now=now)`` is read.
+        from before ``span_retention_horizon(now=now)`` is read. ``budget``: seconds the caller gives
+        the whole lookup (a drill-down's DRILL_SPANS_SECONDS), which then runs behind the SLI reads,
+        on less memory, and past it raises TelemetryQueryLimitError; None, the store's lookup limit.
         """
 
     @abstractmethod

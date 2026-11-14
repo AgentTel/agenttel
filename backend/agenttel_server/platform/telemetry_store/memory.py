@@ -425,8 +425,9 @@ class MemoryTelemetryStore(TelemetryStore):
             yield span
 
     async def find_spans(
-        self, tenant_id: str, query: SpanQuery, *, now: datetime | None = None,
+        self, tenant_id: str, query: SpanQuery, *, now: datetime | None = None, budget: float | None = None,
     ) -> list[SpanRecord]:
+        # In memory a lookup takes no time worth a budget.
         self._check()
         check_limit(query.limit, MAX_SPANS)
         window = self._span_window(query, now)

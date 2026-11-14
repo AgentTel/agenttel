@@ -33,6 +33,8 @@ from agenttel_server.platform.telemetry_store import histogram
 from agenttel_server.platform.telemetry_store.base import (
     DERIVE_PREFIXES,
     DERIVE_RESOURCE_KEYS,
+    DRILL_SPANS_SECONDS,
+    SPAN_COUNT_SECONDS,
     TelemetryQueryLimitError,
     TelemetryStoreUnavailableError,
 )
@@ -329,8 +331,10 @@ async def test_a_span_lookup_reads_its_rows_by_their_place_in_the_sorting_key(cl
 
 
 async def test_raw_span_reads_run_behind_the_sli_reads(clickhouse_store, monkeypatch):
-    """A raw-span read runs on its own budget, at a lower priority than the SLI reads the agents and the
-    charts make, which ClickHouse runs first: many drill-downs at once can't hold the agents up."""
+    """A drill-down's raw-span read runs on its own time and memory, at a lower priority than the SLI reads the
+    agents and the charts make, which ClickHouse runs first: many drill-downs at once can't hold the agents up.
+    Its lookup's second read gets what the first left of the budget. A lookup without a budget, as the Traces
+    pages make, keeps the reader profile's settings."""
     tenant, now = _tenant(), datetime.now(timezone.utc)
     await clickhouse_store.write_spans(tenant, [_span("svc", "op", now - timedelta(minutes=1), is_error=True)])
     asked: list[tuple[str, dict | None]] = []
@@ -341,16 +345,28 @@ async def test_raw_span_reads_run_behind_the_sli_reads(clickhouse_store, monkeyp
         return await real(sql, params, settings=settings)
 
     monkeypatch.setattr(clickhouse_store, "_query", spying)
-    key = OperationKey("svc", "op")
+    key, query = OperationKey("svc", "op"), SpanQuery(service_name="svc", errors_only=True)
     await clickhouse_store.sli_series(tenant, [key], now - timedelta(hours=1), now, MINUTE, now=now)
     await clickhouse_store.sli_window(tenant, [key], now - timedelta(hours=1), now, now=now)
-    found = await clickhouse_store.find_spans(tenant, SpanQuery(service_name="svc", errors_only=True), now=now)
+    sli = [settings for sql, settings in asked]
+    asked.clear()
+    assert len(await clickhouse_store.find_spans(tenant, query, now=now)) == 1
+    plain = [settings for sql, settings in asked]
+    asked.clear()
+    assert len(await clickhouse_store.find_spans(tenant, query, now=now, budget=DRILL_SPANS_SECONDS)) == 1
+    budgeted = [settings for sql, settings in asked]
+    asked.clear()
+    assert (await clickhouse_store.count_spans(tenant, query, now=now)).spans == 1
+    [counted] = [settings for sql, settings in asked]
 
-    assert len(found) == 1
-    sli = [settings for sql, settings in asked if "FROM spans" not in sql]
-    raw = [settings for sql, settings in asked if "FROM spans" in sql]
     assert len(sli) == 4 and all(settings == ch_store.SLI_SETTINGS for settings in sli)
-    assert len(raw) == 2 and all(settings == ch_store.RAW_SPAN_SETTINGS for settings in raw)
+    assert plain == [None, None]
+    first, second = budgeted
+    for settings in (first, second, counted):
+        assert {k: v for k, v in settings.items() if k in ch_store.RAW_SPAN_SETTINGS} == ch_store.RAW_SPAN_SETTINGS
+        assert settings["timeout_overflow_mode"] == "throw"
+    assert 0 < second["max_execution_time"] <= first["max_execution_time"] <= DRILL_SPANS_SECONDS
+    assert counted["max_execution_time"] == SPAN_COUNT_SECONDS
     assert ch_store.SLI_SETTINGS["priority"] < ch_store.RAW_SPAN_SETTINGS["priority"]
 
 
