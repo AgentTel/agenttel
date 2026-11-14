@@ -678,6 +678,10 @@ async def _range_reads(store, tenant: str, key: OperationKey, now: datetime) -> 
         "sli_retention_horizon": await store.sli_retention_horizon(now=now),
         "sli_held_from": [await store.sli_held_from(resolution, now=now) for resolution in (MINUTE, HOUR)],
         "span_retention_horizon": await store.span_retention_horizon(now=now),
+        "find_spans": _ids(await store.find_spans(
+            tenant, SpanQuery(service_name=key.service_name, start=edge, end=now, limit=100), now=now,
+        )),
+        "find_spans (the last hour)": _ids(await store.find_spans(tenant, SpanQuery(service_name=key.service_name), now=now)),
         "metric_series": [(b.start, b.count) for b in metric],
         "history_start": await store.history_start(tenant, now=now),
     }
@@ -729,6 +733,8 @@ async def test_a_read_given_now_answers_the_same_whatever_the_stores_clock(store
     in_window = 7.0 + (64.0 + 1.0 if kept_days else 0.0)  # at 7 days, the oldest span and the SERVER one are in it
     assert same["sli_window"] == (floor_to(edge, MINUTE) if not kept_days else same["sli_window_start"], in_window, 2.0, SliSet.SERVED, lookback.days)
     assert same["sli_first_request"] is not None and same["sli_first_request"] >= floor_to(now - lookback, HOUR)
+    # The raw spans of the 7 days, and of the last hour: at 7 days the oldest span, the SERVER one and its call out too.
+    assert (len(same["find_spans"]), len(same["find_spans (the last hour)"])) == (8 if kept_days else 5, 2)
     for clock in ("ahead", "behind"):
         moved = {read: (answer, same[read]) for read, answer in answers[clock].items() if answer != same[read]}
         assert not moved, f"with the store's clock {clock}, these reads answered (moved, at the caller's): {moved}"
@@ -1453,15 +1459,25 @@ async def test_find_spans_keeps_the_slowest_or_newest_of_all_of_them(store):
     assert _ids(newest) == _ids([spans[29], spans[28], spans[27]])
 
 
+def _ids_by(trace: int, span: int, prefix: str) -> dict[str, str]:
+    """A trace id and a span id that sort by ``trace`` and ``span``, after a prefix of the test's own:
+    Postgres keys spans by the span id alone."""
+    return {"trace_id": f"{prefix}{trace:020x}", "span_id": f"{prefix}{span:04x}"}
+
+
 async def test_find_spans_breaks_ties_the_same_way(store):
-    tenant, base = _tenant(), _base()
+    """Spans that ended at once go by trace id, then span id, both descending, newest or slowest."""
+    tenant, base, prefix = _tenant(), _base(), uuid.uuid4().hex[:12]
     end = base + timedelta(minutes=1)
-    spans = [_span("svc", "op", end, 100.0, span_id=f"{n:016x}") for n in range(5)]
+    spans = [
+        _span("svc", "op", end, 100.0, **_ids_by(trace, span, prefix))
+        for trace, span in ((1, 0), (1, 5), (2, 3), (0, 9), (2, 1))
+    ]
     await store.write_spans(tenant, spans)
     window = {"start": base, "end": end + timedelta(seconds=1)}
     for order in SpanOrder:
-        found = await store.find_spans(tenant, SpanQuery(order=order, limit=2, **window))
-        assert _ids(found) == [f"{4:016x}", f"{3:016x}"], order
+        found = await store.find_spans(tenant, SpanQuery(order=order, limit=4, **window))
+        assert _ids(found) == [spans[2].span_id, spans[4].span_id, spans[1].span_id, spans[0].span_id], order
 
 
 async def test_find_spans_reads_start_to_end_by_when_a_span_ended(store):
@@ -1483,7 +1499,12 @@ async def test_find_spans_stays_in_the_tenant(store):
     await store.write_spans(tenant_a, [mine])
     await store.write_spans(tenant_b, [theirs])
     window = {"start": base, "end": base + timedelta(minutes=2)}
-    for query in (SpanQuery(**window), SpanQuery(service_name="svc", errors_only=True, **window)):
+    for query in (
+        SpanQuery(**window),
+        SpanQuery(service_name="svc", errors_only=True, **window),
+        SpanQuery(service_name="svc", operation_name="op", entry_only=True, weighted_only=True, **window),
+        SpanQuery(service_name="svc", operation_name="op", over_bucket=SLOW_OVER - 64, order=SpanOrder.SLOWEST, **window),
+    ):
         assert _ids(await store.find_spans(tenant_a, query)) == _ids([mine])
         assert _ids(await store.find_spans(tenant_b, query)) == _ids([theirs])
 
@@ -1517,6 +1538,100 @@ async def test_find_spans_holds_the_limits_of_a_lookup(store):
         await store.find_spans(tenant, SpanQuery(limit=0))
     with pytest.raises(ValueError):
         await store.find_spans(tenant, SpanQuery(start=base - timedelta(days=8), end=base))
+    with pytest.raises(ValueError):
+        SpanQuery(operation_name="op")  # an operation is one of a service's
+    with pytest.raises(ValueError):
+        SpanQuery(service_name="svc", over_bucket=2**15)  # the stores keep a bucket in 16 bits
+
+
+# --- raw spans by an SLI's own rules: what a chart's bar counted, span by span -------------------------
+
+
+async def test_find_spans_by_operation_and_entry_only(store):
+    """One operation of a service, and of its spans only what a served key counts: a SERVER, CONSUMER or
+    unknown-kind span with a parent or without, or an INTERNAL root (series.py); never a call out or an
+    INTERNAL child. The same name in another service, and another operation, are other keys."""
+    tenant, base = _tenant(), _base()
+    end = base + timedelta(minutes=1)
+    spans = [
+        _span("svc", "pay", end - timedelta(seconds=i), kind=kind, parent=parent)
+        for i, (kind, parent) in enumerate(
+            (kind, parent) for kind in ("SERVER", "CONSUMER", "", "SOMETHING", "INTERNAL", "CLIENT", "PRODUCER")
+            for parent in ("", "p")
+        )
+    ]
+    refund, elsewhere = _span("svc", "refund", end, kind="SERVER"), _span("other", "pay", end, kind="SERVER")
+    await store.write_spans(tenant, [*spans, refund, elsewhere])
+    window = {"start": base, "end": end + MINUTE, "limit": 100}
+    entries = [s.span_id for s in spans if is_entry_span(s.span_kind, s.parent_span_id)]
+    assert len(entries) == 9  # four deciding kinds, with a parent and without, and the INTERNAL root
+
+    operation = SpanQuery(service_name="svc", operation_name="pay", **window)
+    assert sorted(_ids(await store.find_spans(tenant, operation))) == sorted(_ids(spans))
+    served = operation.model_copy(update={"entry_only": True})
+    assert sorted(_ids(await store.find_spans(tenant, served))) == sorted(entries)
+    whole = SpanQuery(service_name="svc", entry_only=True, **window)
+    assert sorted(_ids(await store.find_spans(tenant, whole))) == sorted([*entries, refund.span_id])
+    assert _ids(await store.find_spans(tenant, SpanQuery(service_name="svc", operation_name="none", **window))) == []
+
+
+async def test_a_span_in_the_thresholds_bucket_is_not_a_bad_span(store):
+    """A 300 ms SLO's slow spans are the ones its bars count slow: in a histogram bucket above 300 ms's,
+    whose top is 304.437 ms. 300 and 304 ms are on time, 305 ms is slow, as the series counts them. Above
+    the zero bucket is every span over 0.001 ms; above the top bucket, none."""
+    tenant, base = _tenant(), _base()
+    end, key = base + timedelta(minutes=1), OperationKey("svc", "op")
+    durations = [0.0, 12.0, 300.0, 304.0, 305.0, 2000.0]
+    await store.write_spans(tenant, [_span("svc", "op", end - timedelta(seconds=i), ms) for i, ms in enumerate(durations)])
+    window = {"service_name": "svc", "start": base, "end": end + MINUTE, "order": SpanOrder.SLOWEST}
+
+    async def slow(over_bucket: int) -> list[float]:
+        return [s.duration_ms for s in await store.find_spans(tenant, SpanQuery(over_bucket=over_bucket, **window))]
+
+    assert await slow(SLOW_OVER) == [2000.0, 305.0]
+    [bucket] = (await store.sli_series(tenant, [key], base, base + 2 * MINUTE, 2 * MINUTE, with_latency=True))[key].buckets
+    assert histogram.weight_above_bucket(bucket.latency, SLOW_OVER) == 2.0
+    assert await slow(histogram.ZERO_BUCKET) == [2000.0, 305.0, 304.0, 300.0, 12.0]
+    assert await slow(2**15 - 1) == []
+
+
+async def test_find_spans_leaves_out_what_weighs_nothing(store):
+    tenant, base = _tenant(), _base()
+    end = base + timedelta(minutes=1)
+    weighed, nothing = _span("svc", "op", end, weight=0.5), _span("svc", "op", end, weight=0.0)
+    await store.write_spans(tenant, [weighed, nothing])
+    window = {"service_name": "svc", "start": base, "end": end + MINUTE}
+    assert sorted(_ids(await store.find_spans(tenant, SpanQuery(**window)))) == sorted(_ids([weighed, nothing]))
+    assert _ids(await store.find_spans(tenant, SpanQuery(weighted_only=True, **window))) == [weighed.span_id]
+
+
+async def test_find_spans_orders_newest_and_slowest_and_lists_a_retried_span_once(store):
+    """Newest by when a span ended, slowest by its duration, then newest; a span stored twice by a batch
+    sent again without its token is one span, and the limit counts it once."""
+    tenant, base, prefix = _tenant(), _base(), uuid.uuid4().hex[:12]
+    end = base + timedelta(minutes=1)
+    spans = [
+        _span("svc", "op", end - timedelta(seconds=s), ms, error=True, **_ids_by(trace, n, prefix))
+        for n, (s, ms, trace) in enumerate(((0, 10.0, 1), (0, 900.0, 0), (5, 900.0, 3), (9, 50.0, 2), (3, 2000.0, 4)))
+    ]
+    await store.write_spans(tenant, spans)
+    await store.write_spans(tenant, spans[:1])
+    query = SpanQuery(service_name="svc", operation_name="op", errors_only=True, start=base, end=end + MINUTE, limit=3)
+
+    assert _ids(await store.find_spans(tenant, query)) == _ids([spans[0], spans[1], spans[4]])
+    slowest = query.model_copy(update={"order": SpanOrder.SLOWEST, "limit": 5})
+    assert _ids(await store.find_spans(tenant, slowest)) == _ids([spans[4], spans[1], spans[2], spans[3], spans[0]])
+
+
+async def test_raw_span_reads_plan_against_the_callers_now(store, late_store_clock):
+    """Without a range a lookup reads the hour before the caller's now, not before the store's clock read a
+    moment later: a span 2 ms inside that hour is in it, and one 2 ms after the caller's now isn't."""
+    tenant, now = _tenant(), late_store_clock
+    inside = _span("svc", "op", now - HOUR + timedelta(milliseconds=2))
+    after = _span("svc", "op", now + timedelta(milliseconds=2))
+    await store.write_spans(tenant, [inside, after])
+
+    assert _ids(await store.find_spans(tenant, SpanQuery(service_name="svc"), now=now)) == [inside.span_id]
 
 
 async def test_search_logs_filters_and_orders_newest_first(store):
@@ -1753,6 +1868,37 @@ async def test_every_store_returns_identical_breakdowns(_pg_storage, clickhouse_
                 ]
                 assert breakdowns[0] == breakdowns[1] == breakdowns[2], (key, rank.by, all_spans)
     assert breakdowns[0].operations[0].buckets[0].latency  # the histograms were compared
+
+
+async def test_every_store_finds_the_same_spans(_pg_storage, clickhouse_store):
+    """By every filter and both orders, alike: ClickHouse from its materialized columns in two reads, the
+    others from the span itself. Some spans end at the same moment, so the ties are compared too."""
+    tenant, base, prefix = _tenant(), _base(), uuid.uuid4().hex[:12]
+    kinds = ("SERVER", "CLIENT", "INTERNAL", "CONSUMER", "PRODUCER")
+    spans = [
+        _span(f"svc{i % 2}", f"op{i % 3}", base + timedelta(seconds=7 * (i // 2)), 3.0 + (i * 37) % 900, error=(i % 4 == 0),
+              weight=(0.0, 1.0, 2.5)[i % 3], kind=kinds[i % 5], parent="" if i % 7 else "p", **_ids_by(i % 9, i, prefix))
+        for i in range(150)
+    ]
+    stores = (MemoryTelemetryStore(), PostgresTelemetryStore(_pg_storage, build_index=False), clickhouse_store)
+    for store in stores:
+        await store.write_spans(tenant, spans)
+    window = {"start": base, "end": base + timedelta(minutes=10), "limit": 40}
+    queries = [
+        SpanQuery(**window),
+        SpanQuery(service_name="svc0", errors_only=True, **window),
+        SpanQuery(service_name="svc1", entry_only=True, weighted_only=True, **window),
+        SpanQuery(service_name="svc0", operation_name="op1", over_bucket=SLOW_OVER, **window),
+        SpanQuery(service_name="svc1", operation_name="op2", entry_only=True, min_duration_ms=100.0, **window),
+    ]
+    for query in queries:
+        for order in SpanOrder:
+            asked = query.model_copy(update={"order": order})
+            found = [
+                [(s.trace_id, s.span_id, s.end_time, s.duration_ms, s.sample_weight) for s in await store.find_spans(tenant, asked)]
+                for store in stores
+            ]
+            assert found[0] and found[0] == found[1] == found[2], asked
 
 
 async def test_hourly_buckets_sum_to_the_window_over_the_same_span(store):
@@ -2152,8 +2298,8 @@ def _rows_read(monkeypatch, store) -> list[int]:
     rows: list[int] = []
     real = store._query
 
-    async def counted(sql, params):
-        found = await real(sql, params)
+    async def counted(sql, params, **settings):
+        found = await real(sql, params, **settings)
         rows.append(len(found))
         return found
 

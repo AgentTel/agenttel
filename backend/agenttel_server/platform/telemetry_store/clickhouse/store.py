@@ -125,6 +125,12 @@ RECONNECT_BACKOFF_SEC = (1, 2, 5, 10, 30)
 # (migrate.py), so a store that has hung reads as unavailable, not as a read taking 300 s. Only the
 # reader's: a large insert or a migration can rightly take longer than any read.
 READER_SEND_RECEIVE_TIMEOUT_SEC = 35
+# Per-query settings, under the reader profile's caps. The SLI reads the built-in agents and the charts make
+# go first: ClickHouse pauses a query of a higher number while one of a lower is running. A raw-span read
+# (find_spans) can scan days of spans on a click, so it runs behind them, on less time and memory than the
+# profile allows, and many at once can't hold the agents' reads up.
+SLI_SETTINGS: dict[str, Any] = {"priority": 1}
+RAW_SPAN_SETTINGS: dict[str, Any] = {"priority": 10, "max_execution_time": 5, "max_memory_usage": 128 * 1024 * 1024}
 
 # A key's first request closer than this to the end of the read is read to the minute.
 _EXACT_FIRST_REQUEST = timedelta(hours=73)
@@ -217,6 +223,24 @@ def _log_from_row(row: Sequence[Any]) -> LogRecord:
 def _key_params(keys: Sequence[OperationKey]) -> dict[str, list[str]]:
     services, whole_services, operations = split_keys(keys)
     return {"services": services, "whole_services": whole_services, "operations": operations}
+
+
+def _span_key(query: SpanQuery) -> tuple[str, dict[str, str]]:
+    """Which raw-span template a lookup reads (the key it names: the tenant, a service or one operation),
+    and that key's parameters."""
+    if query.operation_name is not None:
+        return "operation", {"service": query.service_name or "", "operation": query.operation_name}
+    if query.service_name:
+        return "service", {"service": query.service_name}
+    return "tenant", {}
+
+
+def _span_filters(query: SpanQuery) -> dict[str, Any]:
+    """The parameters of the filters every raw-span lookup applies to each span (queries._SPAN_FILTERS)."""
+    return {
+        "entry_only": query.entry_only, "errors_only": query.errors_only, "min_duration_ms": query.min_duration_ms,
+        "over_bucket": query.over_bucket, "weighted_only": query.weighted_only,
+    }
 
 
 def _times(
@@ -401,10 +425,10 @@ class ClickHouseTelemetryStore(TelemetryStore):
             raise TelemetryStoreUnavailableError(f"ClickHouse {what} not connected")
         return client
 
-    async def _query(self, sql: str, params: dict[str, Any]) -> list[tuple]:
+    async def _query(self, sql: str, params: dict[str, Any], *, settings: dict[str, Any] | None = None) -> list[tuple]:
         reader = self._require(self._reader, "reader")
         try:
-            return list((await reader.query(sql, parameters=params)).result_rows)
+            return list((await reader.query(sql, parameters=params, settings=settings)).result_rows)
         except Exception as exc:
             raise _map_error(exc) from exc
 
@@ -534,7 +558,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
             "tenant_id": tenant_id,
             **_key_params(keys),
             "since": _ts(cutoff),
-        })
+        }, settings=SLI_SETTINGS)
         return EntryRule.decided(keys, ((service, operation) for service, operation in rows), now, cutoff)
 
     async def _series(
@@ -550,7 +574,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
             "start": _ts(held),
             "end": _ts(plan.end),
             "step": int(plan.step.total_seconds()),
-        })
+        }, settings=SLI_SETTINGS)
         cells = {
             (row[0], row[1], to_utc(row[2])): _cell(row[3:7], None if counts_only else row[7:9])
             for row in rows
@@ -593,7 +617,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         if rank.over_bucket is not None:
             params["over_bucket"] = rank.over_bucket
         shape = "service" if key.operation_name is None else "operation"
-        rows = await self._query(queries.SLI_BREAKDOWN[(plan.resolution, shape, rank.by)], params)
+        rows = await self._query(queries.SLI_BREAKDOWN[(plan.resolution, shape, rank.by)], params, settings=SLI_SETTINGS)
         named: dict[CellKey, SliCell] = {}
         others: dict[datetime, SliCell] = {}
         operations = 0
@@ -633,7 +657,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
             **_key_params(keys),
             "start": _ts(plan.start),
             "end": _ts(plan.end),
-        })
+        }, settings=SLI_SETTINGS)
         cells = {
             (row[0], row[1]): _cell(row[2:6], None if counts_only else row[6:8])
             for row in rows
@@ -689,7 +713,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         held = min(max(plan.start, self._sli_held_from(plan.resolution, now)), plan.end)
         rows = await self._query(queries.SLI_LAST[plan.resolution], {
             "tenant_id": tenant_id, **_key_params(keys), "start": _ts(held), "end": _ts(plan.end),
-        })
+        }, settings=SLI_SETTINGS)
         lasts, others = _times(rows, lambda when: floor_to(when, plan.step))
         return last_by_key(keys, lasts, others, (await self._entry_rule(tenant_id, keys, now)).keys)
 
@@ -706,7 +730,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         params = {"tenant_id": tenant_id, **_key_params(keys), "end": _ts(end)}
         rows = await self._query(queries.SLI_FIRST[HOUR], {
             **params, "start": _ts(max(floor_to(start, HOUR), self._sli_held_from(HOUR, now))),
-        })
+        }, settings=SLI_SETTINGS)
         firsts, others = _times(rows)
         recent = [
             {pair: first for pair, first in part.items() if first >= end - _EXACT_FIRST_REQUEST}
@@ -715,7 +739,9 @@ class ClickHouseTelemetryStore(TelemetryStore):
         soonest = min((first for part in recent for first in part.values()), default=None)
         minutes_held = self._sli_held_from(MINUTE, now)
         if soonest is not None and soonest >= minutes_held:
-            rows = await self._query(queries.SLI_FIRST[MINUTE], {**params, "start": _ts(max(start, soonest))})
+            rows = await self._query(
+                queries.SLI_FIRST[MINUTE], {**params, "start": _ts(max(start, soonest))}, settings=SLI_SETTINGS,
+            )
             for part, part_recent, exact in zip((firsts, others), recent, _times(rows)):
                 for pair in part_recent:
                     # An hourly bucket can hold requests only from before `start` or after `end`.
@@ -729,7 +755,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         rows = await self._query(queries.HISTORY_START, {
             "tenant_id": tenant_id,
             "horizon": _ts(self._sli_horizon(HOUR, present(now))),
-        })
+        }, settings=SLI_SETTINGS)
         oldest = rows[0][0] if rows else None
         if oldest is None:
             return None
@@ -772,24 +798,40 @@ class ClickHouseTelemetryStore(TelemetryStore):
         summaries.sort(key=lambda t: (t.start_time, t.trace_id), reverse=True)
         return summaries[: query.limit]
 
-    async def find_spans(self, tenant_id: str, query: SpanQuery) -> list[SpanRecord]:
-        check_limit(query.limit, MAX_SPANS)
-        now = present(None)
+    def _span_window(self, query: SpanQuery, now: datetime | None) -> tuple[datetime, datetime] | None:
+        """A raw-span lookup's [start, end) as of the caller's now, from the TTL's horizon on; None when
+        nothing of it is held."""
+        now = present(now)
         start, end = lookup_window(query.start, query.end, now=now)
         start = max(start, self._span_horizon(now))
-        if start >= end:
+        return (start, end) if start < end else None
+
+    async def find_spans(
+        self, tenant_id: str, query: SpanQuery, *, now: datetime | None = None,
+    ) -> list[SpanRecord]:
+        check_limit(query.limit, MAX_SPANS)
+        window = self._span_window(query, now)
+        if window is None:
             return []
-        rows = await self._query(queries.FIND_SPANS[query.order.value], {
-            "tenant_id": tenant_id, "start": _ts(start), "end": _ts(end),
-            "service": query.service_name, "errors_only": query.errors_only,
-            "min_duration_ms": query.min_duration_ms,
-            "limit": query.limit * 2,  # room for a retried batch's duplicates, dropped here
-        })
-        found: dict[tuple[str, str], SpanRecord] = {}
-        for row in rows:
-            span = _span_from_row(row)
-            found.setdefault((span.trace_id, span.span_id), span)
-        return list(found.values())[: query.limit]
+        shape, key = _span_key(query)
+        params = {"tenant_id": tenant_id, **key, "start": _ts(window[0]), "end": _ts(window[1])}
+        # The keys first, newest or slowest, from narrow columns; twice the limit, for a retried batch's
+        # duplicates, dropped here. Each row ends with the span's time, trace id and span id.
+        rows = await self._query(queries.FIND_SPAN_KEYS[(query.order.value, shape)], {
+            **params, **_span_filters(query), "limit": query.limit * 2,
+        }, settings=RAW_SPAN_SETTINGS)
+        chosen = list(dict.fromkeys((trace_id, span_id) for *_, trace_id, span_id in rows))[: query.limit]
+        if not chosen:
+            return []
+        picked = set(chosen)
+        oldest = min(to_utc(when) for *_, when, trace_id, span_id in rows if (trace_id, span_id) in picked)
+        found = await self._query(queries.FIND_SPAN_ROWS[shape], {
+            **params, "start": _ts(oldest),
+            "trace_ids": sorted({trace_id for trace_id, _ in chosen}),
+            "span_ids": sorted({span_id for _, span_id in chosen}),
+        }, settings=RAW_SPAN_SETTINGS)
+        spans = {(span.trace_id, span.span_id): span for span in map(_span_from_row, found)}
+        return [spans[pair] for pair in chosen if pair in spans]
 
     async def search_logs(self, tenant_id: str, query: LogQuery) -> list[LogRecord]:
         check_limit(query.limit, MAX_LOGS)

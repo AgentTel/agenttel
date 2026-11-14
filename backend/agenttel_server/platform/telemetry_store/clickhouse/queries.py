@@ -215,22 +215,51 @@ TRACE_SPANS = f"""
       AND timestamp >= {{start:DateTime64(6, 'UTC')}} AND timestamp < {{end:DateTime64(6, 'UTC')}}
     LIMIT 1 BY trace_id, span_id"""
 
-# A span filtered on itself. The newest or slowest of them, without reading their traces.
-# Sorted without LIMIT BY, which would sort every match; the store drops a retried batch's
-# duplicates from what comes back.
-_FIND_SPANS = f"""
-    SELECT {_SPAN_SELECT}
-    FROM spans
-    WHERE tenant_id = {{tenant_id:String}}
-      AND timestamp >= {{start:DateTime64(6, 'UTC')}} AND timestamp < {{end:DateTime64(6, 'UTC')}}
-      AND ({{service:Nullable(String)}} IS NULL OR service_name = {{service:Nullable(String)}})
-      AND (NOT {{errors_only:Bool}} OR is_error = 1)
-      AND ({{min_duration_ms:Nullable(Float64)}} IS NULL OR duration_ms >= {{min_duration_ms:Nullable(Float64)}})
-    ORDER BY %s
-    LIMIT {{limit:UInt32}}"""
-FIND_SPANS = {
-    "newest": _FIND_SPANS % "timestamp DESC, span_id DESC",
-    "slowest": _FIND_SPANS % "duration_ms DESC, timestamp DESC, span_id DESC",
+# A span filtered on itself, without reading its trace (find_spans). The key the query names, the whole
+# tenant, a service or one operation, is in plain equality, a template each: one operation's spans are then
+# a run of the sorting key, and its newest are read from the run's end backwards, stopping once the LIMIT
+# is met (EXPLAIN's "Read type: InReverseOrder", tested). The other filters are the rollups' own rules, in
+# the columns migration 0005 keeps: an entry span by its class (0004), a slow one by its histogram bucket.
+_SPAN_KEYS = {
+    "tenant": "",
+    "service": "\n          AND service_name = {service:String}",
+    "operation": "\n          AND service_name = {service:String} AND operation_name = {operation:String}",
+}
+_SPAN_FILTERS = """
+          AND timestamp >= {start:DateTime64(6, 'UTC')} AND timestamp < {end:DateTime64(6, 'UTC')}
+          AND (NOT {entry_only:Bool} OR entry_class IN (1, 3))
+          AND (NOT {errors_only:Bool} OR is_error = 1)
+          AND ({min_duration_ms:Nullable(Float64)} IS NULL OR duration_ms >= {min_duration_ms:Nullable(Float64)})
+          AND ({over_bucket:Nullable(Int16)} IS NULL OR latency_bucket > {over_bucket:Nullable(Int16)})
+          AND (NOT {weighted_only:Bool} OR sample_weight > 0)"""
+
+# Two reads. First the newest or slowest spans' keys, from three or four narrow columns: a scan over many
+# matches never reads their attribute maps and events. Sorted without LIMIT BY, which would sort every
+# match; the store drops a retried batch's duplicates from what comes back. Ties on time by trace, then span.
+_SPAN_ORDERS = {
+    "newest": ("timestamp, trace_id, span_id", "timestamp DESC, trace_id DESC, span_id DESC"),
+    "slowest": ("duration_ms, timestamp, trace_id, span_id", "duration_ms DESC, timestamp DESC, trace_id DESC, span_id DESC"),
+}
+FIND_SPAN_KEYS = {
+    (order, shape): f"""
+        SELECT {columns}
+        FROM spans
+        WHERE tenant_id = {{tenant_id:String}}{key}{_SPAN_FILTERS}
+        ORDER BY {sort}
+        LIMIT {{limit:UInt32}}"""
+    for order, (columns, sort) in _SPAN_ORDERS.items()
+    for shape, key in _SPAN_KEYS.items()
+}
+# Then those spans' rows, inside the same key and from the oldest of them on; a duplicate once.
+FIND_SPAN_ROWS = {
+    shape: f"""
+        SELECT {_SPAN_SELECT}
+        FROM spans
+        WHERE tenant_id = {{tenant_id:String}}{key}
+          AND timestamp >= {{start:DateTime64(6, 'UTC')}} AND timestamp < {{end:DateTime64(6, 'UTC')}}
+          AND trace_id IN {{trace_ids:Array(String)}} AND span_id IN {{span_ids:Array(String)}}
+        LIMIT 1 BY trace_id, span_id"""
+    for shape, key in _SPAN_KEYS.items()
 }
 
 SEARCH_LOGS = f"""
@@ -353,8 +382,10 @@ def all_templates() -> dict[str, str]:
         "LATEST_METRIC_VALUES": LATEST_METRIC_VALUES,
         "SERVICE_EDGES": SERVICE_EDGES,
     }
-    for order, sql in FIND_SPANS.items():
-        templates[f"FIND_SPANS[{order}]"] = sql
+    for (order, shape), sql in FIND_SPAN_KEYS.items():
+        templates[f"FIND_SPAN_KEYS[{order}, {shape}]"] = sql
+    for shape, sql in FIND_SPAN_ROWS.items():
+        templates[f"FIND_SPAN_ROWS[{shape}]"] = sql
     for resolution, sql in SLI_SERIES.items():
         templates[f"SLI_SERIES[{resolution}]"] = sql
     for resolution, sql in SLI_SERIES_COUNTS.items():

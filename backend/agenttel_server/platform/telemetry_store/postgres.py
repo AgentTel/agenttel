@@ -24,6 +24,7 @@ import base64
 import hashlib
 import json
 import logging
+import math
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
@@ -81,6 +82,7 @@ from agenttel_server.platform.telemetry_store.histogram import (
     BUCKETS_PER_DOUBLING,
     ZERO_BUCKET,
     ZERO_THRESHOLD_MS,
+    bucket_upper,
 )
 from agenttel_server.platform.telemetry_store.series import (
     ALL_SPANS,
@@ -115,6 +117,7 @@ logger = logging.getLogger(__name__)
 
 SLI_INDEX = "idx_spans_sli"
 SLI_ENTRY_INDEX = "idx_spans_sli_entry"
+SPAN_ERRORS_INDEX = "idx_spans_errors"
 # Held while one process builds the SLI indexes, so others skip it.
 SLI_INDEX_LOCK_KEY = 7264803
 # Waits between tries at the SLI indexes, the last repeating until they're built: a build that
@@ -155,13 +158,19 @@ _IS_ENTRY_SQL = (
     f"({_IS_DECIDING_SQL} OR (span_kind = '{ENTRY_ROOT_SPAN_KIND}' AND COALESCE(parent_span_id, '') = ''))"
 )
 
+_IS_ERROR_SQL = "COALESCE(is_error, status_code = 2)"
+
 _SLI_INDEX_COLUMNS = "ON spans (tenant_id, service_name, operation_name, recorded_at)"
 # The second holds only deciding spans, so asking whether a key has one is a single probe, on every
 # SLI read, even for a key with a million calls out, or inner work, and none. Its condition must stay
-# _IS_DECIDING_SQL word for word, as the lookup has it, or the planner can't use it.
+# _IS_DECIDING_SQL word for word, as the lookup has it, or the planner can't use it. The third holds
+# only failed spans, so an operation's newest failures are a walk back through failures alone, where the
+# first walked every request back from the end of the range; its condition is _IS_ERROR_SQL, as
+# find_spans has it. Alembic 015 builds the same one on a database that runs Alembic.
 _SLI_INDEXES = {
     SLI_INDEX: _SLI_INDEX_COLUMNS,
     SLI_ENTRY_INDEX: f"{_SLI_INDEX_COLUMNS} WHERE {_IS_DECIDING_SQL}",
+    SPAN_ERRORS_INDEX: f"{_SLI_INDEX_COLUMNS} WHERE {_IS_ERROR_SQL}",
 }
 
 # Spans of some services in a time range, with the time floored to the
@@ -200,10 +209,16 @@ _ENTRY_KEYS_SQL = f"""
         ORDER BY operation_name, recorded_at LIMIT 1
     ) AS found"""
 
-_SPAN_COLUMNS = """id, trace_id, parent_span_id, service_name, operation_name, span_kind,
+_SPAN_COLUMNS = f"""id, trace_id, parent_span_id, service_name, operation_name, span_kind,
     status_code, start_time, end_time, duration_ms, attributes, events, recorded_at,
-    COALESCE(is_error, status_code = 2) AS is_error, COALESCE(sample_weight, 1) AS sample_weight,
+    {_IS_ERROR_SQL} AS is_error, COALESCE(sample_weight, 1) AS sample_weight,
     COALESCE(status_message, '') AS status_message, resource_attributes"""
+
+# A raw-span lookup's order, as the other stores': when a span ended, then its trace and span ids. By the
+# indexed text, not the parsed time, so an operation's newest are a walk back through an index: _iso writes
+# every row's text, and that text sorts as the times do. The ids in byte order, whatever the collation.
+_NEWEST_SQL = 'recorded_at DESC, trace_id COLLATE "C" DESC, id COLLATE "C" DESC'
+_SPAN_ORDERS = {SpanOrder.NEWEST: _NEWEST_SQL, SpanOrder.SLOWEST: f"duration_ms DESC, {_NEWEST_SQL}"}
 
 
 def _iso(value: datetime) -> str:
@@ -252,6 +267,59 @@ def _span_from_row(row: Any) -> SpanRecord:
         resource_attributes={k: str(v) for k, v in resource.items()},
         events=_loads(row["events"], []),
     )
+
+
+def _slow_floor(over_bucket: int) -> float:
+    """A duration every span in a bucket above ``over_bucket`` is over: a little under that bucket's top,
+    since a float and a numeric logarithm can each put a duration a last digit either side of an edge."""
+    try:
+        return bucket_upper(over_bucket) * (1 - 1e-12)
+    except OverflowError:  # the top bucket's top is past any float: no duration is over it
+        return math.inf
+
+
+def _span_filter(tenant_id: str, query: SpanQuery, start: datetime, end: datetime) -> tuple[list[str], list[Any]]:
+    """A raw-span lookup's conditions and their parameters: the text range for the indexes, the epoch range
+    for the exact window, then each span on itself, by the rules the SLI series count by."""
+    conditions = [
+        "tenant_id = $1", "recorded_at >= $2", "recorded_at < $3",
+        "extract(epoch FROM recorded_at::timestamptz)::float8 >= $4::float8",
+        "extract(epoch FROM recorded_at::timestamptz)::float8 < $5::float8",
+    ]
+    params: list[Any] = [
+        tenant_id, _iso(start - _TEXT_MARGIN), _iso(end + _TEXT_MARGIN), start.timestamp(), end.timestamp(),
+    ]
+
+    def param(value: Any) -> str:
+        params.append(value)
+        return f"${len(params)}"
+
+    if query.service_name:
+        conditions.append(f"service_name = {param(query.service_name)}")
+    if query.operation_name is not None:
+        conditions.append(f"operation_name = {param(query.operation_name)}")
+    if query.entry_only:
+        conditions.append(_IS_ENTRY_SQL)
+    if query.errors_only:
+        conditions.append(_IS_ERROR_SQL)  # as idx_spans_errors has it, so the planner can use it
+    if query.min_duration_ms is not None:
+        conditions.append(f"duration_ms >= {param(query.min_duration_ms)}::float8")
+    if query.over_bucket is not None:
+        # The bucket as the series count it, behind a plain comparison that leaves the logarithm to the few.
+        conditions.append(f"duration_ms > {param(_slow_floor(query.over_bucket))}::float8")
+        conditions.append(f"{_BUCKET_SQL} > {param(query.over_bucket)}")
+    if query.weighted_only:
+        conditions.append("COALESCE(sample_weight, 1) > 0")
+    return conditions, params
+
+
+def _find_spans_sql(tenant_id: str, query: SpanQuery, start: datetime, end: datetime) -> tuple[str, list[Any]]:
+    """find_spans' query over [start, end), and its parameters."""
+    conditions, params = _span_filter(tenant_id, query, start, end)
+    params.append(query.limit)
+    sql = f"""SELECT {_SPAN_COLUMNS} FROM spans WHERE {" AND ".join(conditions)}
+              ORDER BY {_SPAN_ORDERS[query.order]} LIMIT ${len(params)}"""
+    return sql, params
 
 
 async def _check_the_client(conn: Any) -> bool:
@@ -387,7 +455,7 @@ class PostgresTelemetryStore(TelemetryStore):
 
     async def ensure_sli_index(self) -> bool:
         """Create the SLI indexes without blocking writes; rebuild one if a past build failed.
-        True once both are valid, False when another process holds the build.
+        True once all are valid, False when another process holds the build.
 
         Runs outside the schema lock and any transaction (CONCURRENTLY needs
         that). One process builds them at a time; others skip. Until the entry index is
@@ -856,36 +924,26 @@ class PostgresTelemetryStore(TelemetryStore):
         summaries.sort(key=lambda t: (t.start_time, t.trace_id), reverse=True)
         return summaries[: query.limit]
 
-    async def find_spans(self, tenant_id: str, query: SpanQuery) -> list[SpanRecord]:
+    def _span_window(self, query: SpanQuery, now: datetime | None) -> tuple[datetime, datetime] | None:
+        """A raw-span lookup's [start, end) as of the caller's now, from the horizon on; None when nothing
+        of it is held."""
+        now = present(now)
+        start, end = lookup_window(query.start, query.end, now=now)
+        horizon = self._horizon(now)
+        if horizon is not None:
+            start = max(start, horizon)
+        return (start, end) if start < end else None
+
+    async def find_spans(
+        self, tenant_id: str, query: SpanQuery, *, now: datetime | None = None,
+    ) -> list[SpanRecord]:
         check_limit(query.limit, MAX_SPANS)
-        start, end = lookup_window(query.start, query.end)
-        # The text range uses the index; the epoch range is the exact window.
-        conditions = [
-            "tenant_id = $1", "recorded_at >= $2", "recorded_at < $3",
-            "extract(epoch FROM recorded_at::timestamptz)::float8 >= $4::float8",
-            "extract(epoch FROM recorded_at::timestamptz)::float8 < $5::float8",
-        ]
-        params: list[Any] = [
-            tenant_id, _iso(start - _TEXT_MARGIN), _iso(end + _TEXT_MARGIN),
-            start.timestamp(), end.timestamp(),
-        ]
-        if query.service_name:
-            params.append(query.service_name)
-            conditions.append(f"service_name = ${len(params)}")
-        if query.errors_only:
-            conditions.append("COALESCE(is_error, status_code = 2)")
-        if query.min_duration_ms is not None:
-            params.append(query.min_duration_ms)
-            conditions.append(f"duration_ms >= ${len(params)}::float8")
-        newest = "recorded_at::timestamptz DESC, id DESC"
-        params.append(query.limit)
+        window = self._span_window(query, now)
+        if window is None:
+            return []
+        sql, params = _find_spans_sql(tenant_id, query, *window)
         async with self._lookup_conn() as conn:
-            rows = await conn.fetch(
-                f"""SELECT {_SPAN_COLUMNS} FROM spans WHERE {" AND ".join(conditions)}
-                    ORDER BY {"duration_ms DESC, " + newest if query.order == SpanOrder.SLOWEST else newest}
-                    LIMIT ${len(params)}""",
-                *params,
-            )
+            rows = await conn.fetch(sql, *params)
         return [_span_from_row(row) for row in rows]
 
     async def search_logs(self, tenant_id: str, query: LogQuery) -> list[LogRecord]:

@@ -27,6 +27,10 @@ Rules every implementation keeps:
                       whole minutes while they're held, then whole hours
     sli_first_request ▶ each key's own first request in a range: an operation can be
                       newer than its service
+    raw spans ──────▶ find_spans: each span filtered on itself, by the SLI's own rules where it
+                      asks (an entry span, a histogram bucket), never from before
+                      span_retention_horizon as of the caller's now, which its default range
+                      ends at too; ties on time by (trace_id, span_id)
     what counts ────▶ a key's entry spans if it has a deciding one (SERVER, CONSUMER, unknown
                       kind), else all its spans, whatever range is read (series.py);
                       all_spans=True is for a caller that isn't reading an SLI, and asks what an
@@ -316,10 +320,15 @@ class TelemetryStore(ABC):
         """Recent, slow or failed traces, newest first."""
 
     @abstractmethod
-    async def find_spans(self, tenant_id: str, query: SpanQuery) -> list[SpanRecord]:
-        """Spans in [start, end) by when they ended, each filtered on its own service,
-        status and duration. Newest or slowest first, once each. No other span of
-        their traces is read, so its cost doesn't depend on how big the traces are.
+    async def find_spans(
+        self, tenant_id: str, query: SpanQuery, *, now: datetime | None = None,
+    ) -> list[SpanRecord]:
+        """Spans in [start, end) by when they ended, each filtered on its own service, operation,
+        kind, status, duration, histogram bucket and weight. Newest or slowest first, ties on time
+        by (trace_id, span_id) descending, a retried batch's duplicate once. No other span of their
+        traces is read, so its cost doesn't depend on how big the traces are. ``now``: the caller's,
+        which the default range ends at and the retention horizon is measured back from: nothing
+        from before ``span_retention_horizon(now=now)`` is read.
         """
 
     @abstractmethod

@@ -8,7 +8,7 @@ unit tests seed it with spans instead of mocking the store.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timedelta, timezone
 
 from agenttel_server.models.service import is_deciding_span, is_entry_span
@@ -385,24 +385,51 @@ class MemoryTelemetryStore(TelemetryStore):
         summaries.sort(key=lambda t: (t.start_time, t.trace_id), reverse=True)
         return summaries[: query.limit]
 
-    async def find_spans(self, tenant_id: str, query: SpanQuery) -> list[SpanRecord]:
-        self._check()
-        check_limit(query.limit, MAX_SPANS)
-        start, end = lookup_window(query.start, query.end, now=self._now())
-        found: dict[tuple[str, str], SpanRecord] = {}
+    def _span_window(self, query: SpanQuery, now: datetime | None) -> tuple[datetime, datetime] | None:
+        """A raw-span lookup's [start, end) as of the caller's now, from where retention last cut on;
+        None when nothing of it is held."""
+        start, end = lookup_window(query.start, query.end, now=self._present(now))
+        if self._horizon is not None:
+            start = max(start, self._horizon)
+        return (start, end) if start < end else None
+
+    def _spans_matching(
+        self, tenant_id: str, query: SpanQuery, start: datetime, end: datetime,
+    ) -> Iterator[SpanRecord]:
+        """Every stored span a raw-span lookup chooses from, a retried batch's duplicate too."""
         for span in self._spans.get(tenant_id, []):
             if not start <= to_utc(span.end_time) < end:
                 continue
             if query.service_name and span.service_name != query.service_name:
                 continue
+            if query.operation_name is not None and span.operation_name != query.operation_name:
+                continue
+            if query.entry_only and not is_entry_span(span.span_kind, span.parent_span_id):
+                continue
             if query.errors_only and not span.is_error:
                 continue
             if query.min_duration_ms is not None and span.duration_ms < query.min_duration_ms:
                 continue
+            if query.over_bucket is not None and histogram.bucket_index(span.duration_ms) <= query.over_bucket:
+                continue
+            if query.weighted_only and span.sample_weight <= 0:
+                continue
+            yield span
+
+    async def find_spans(
+        self, tenant_id: str, query: SpanQuery, *, now: datetime | None = None,
+    ) -> list[SpanRecord]:
+        self._check()
+        check_limit(query.limit, MAX_SPANS)
+        window = self._span_window(query, now)
+        if window is None:
+            return []
+        found: dict[tuple[str, str], SpanRecord] = {}
+        for span in self._spans_matching(tenant_id, query, *window):
             found.setdefault((span.trace_id, span.span_id), span)  # once, if a batch was retried
 
         def newest(span: SpanRecord) -> tuple:
-            return (to_utc(span.end_time), span.span_id)
+            return (to_utc(span.end_time), span.trace_id, span.span_id)
 
         def slowest(span: SpanRecord) -> tuple:
             return (span.duration_ms, *newest(span))

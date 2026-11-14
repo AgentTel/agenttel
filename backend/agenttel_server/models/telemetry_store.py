@@ -161,15 +161,31 @@ class SpanOrder(str, Enum):
 
 
 class SpanQuery(BaseModel):
-    """Find spans by what they did themselves, whatever the rest of their trace did."""
+    """Find spans by what they did themselves, whatever the rest of their trace did.
+
+    The filters past the service are an SLI's own rules, so a bar's bad spans can be listed: an
+    operation of the service, what a served key counts (``entry_only``: models.service.is_entry_span),
+    what a latency SLO counts slow (``over_bucket``: a histogram bucket above the threshold's, as
+    ``histogram.weight_above_bucket`` counts it) and what weighs anything (``weighted_only``).
+    """
 
     service_name: str | None = None
+    operation_name: str | None = None  # one operation of ``service_name``
+    entry_only: bool = False  # only entry spans: what a key with a deciding span counts
     start: datetime | None = None  # default: one hour before ``end``
     end: datetime | None = None  # default: now
     min_duration_ms: float | None = None
+    over_bucket: int | None = Field(default=None, ge=-32768, le=32767)  # only spans in a higher histogram bucket
     errors_only: bool = False
+    weighted_only: bool = False  # only spans with a sampling weight above 0
     order: SpanOrder = SpanOrder.NEWEST
     limit: int = 50
+
+    @model_validator(mode="after")
+    def _an_operation_is_one_of_a_service(self) -> SpanQuery:
+        if self.operation_name is not None and not self.service_name:
+            raise ValueError("operation_name goes with a service_name")
+        return self
 
 
 class TraceSummary(BaseModel):

@@ -260,6 +260,60 @@ def migrate_reader_rows() -> int:
     return int(cap)
 
 
+async def test_an_operations_newest_spans_are_read_backwards_from_its_end(clickhouse_store):
+    """One operation's spans are a run of the sorting key, (tenant, service, operation, time): its newest are
+    read from the run's end backwards, and the read stops at its LIMIT however long the range. The plain
+    equality on the key in its template is what lets ClickHouse see that."""
+    tenant, end = _tenant(), datetime.now(timezone.utc)
+    await clickhouse_store.write_spans(tenant, [
+        _span("svc", operation, end - timedelta(minutes=m), is_error=True, span_kind="SERVER")
+        for m in range(1, 30) for operation in ("pay", "refund")
+    ])
+    params = {
+        "tenant_id": tenant, "service": "svc", "operation": "pay",
+        "start": ch_store._ts(end - timedelta(days=7)), "end": ch_store._ts(end),
+        "entry_only": True, "errors_only": True, "min_duration_ms": None, "over_bucket": None, "weighted_only": True,
+        "limit": 40,
+    }
+    plan = "\n".join(row[0] for row in await clickhouse_store._query(
+        "EXPLAIN actions = 1" + queries.FIND_SPAN_KEYS[("newest", "operation")], params,
+    ))
+    assert re.search(r"Read ?type: InReverseOrder", plan, re.IGNORECASE), plan
+
+
+def test_a_span_lookup_picks_its_spans_from_narrow_columns():
+    """Its first read sorts and limits keys, never attribute maps or events; only its second reads whole rows."""
+    for name, sql in queries.FIND_SPAN_KEYS.items():
+        [selected] = re.findall(r"SELECT (.*?)\s+FROM", sql, re.DOTALL)
+        assert {column.strip() for column in selected.split(",")} <= {"duration_ms", "timestamp", "trace_id", "span_id"}, name
+
+
+async def test_raw_span_reads_run_behind_the_sli_reads(clickhouse_store, monkeypatch):
+    """A raw-span read runs on its own budget, at a lower priority than the SLI reads the agents and the
+    charts make, which ClickHouse runs first: many drill-downs at once can't hold the agents up."""
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    await clickhouse_store.write_spans(tenant, [_span("svc", "op", now - timedelta(minutes=1), is_error=True)])
+    asked: list[tuple[str, dict | None]] = []
+    real = clickhouse_store._query
+
+    async def spying(sql, params, *, settings=None):
+        asked.append((sql, settings))
+        return await real(sql, params, settings=settings)
+
+    monkeypatch.setattr(clickhouse_store, "_query", spying)
+    key = OperationKey("svc", "op")
+    await clickhouse_store.sli_series(tenant, [key], now - timedelta(hours=1), now, MINUTE, now=now)
+    await clickhouse_store.sli_window(tenant, [key], now - timedelta(hours=1), now, now=now)
+    found = await clickhouse_store.find_spans(tenant, SpanQuery(service_name="svc", errors_only=True), now=now)
+
+    assert len(found) == 1
+    sli = [settings for sql, settings in asked if "FROM spans" not in sql]
+    raw = [settings for sql, settings in asked if "FROM spans" in sql]
+    assert len(sli) == 4 and all(settings == ch_store.SLI_SETTINGS for settings in sli)
+    assert len(raw) == 2 and all(settings == ch_store.RAW_SPAN_SETTINGS for settings in raw)
+    assert ch_store.SLI_SETTINGS["priority"] < ch_store.RAW_SPAN_SETTINGS["priority"]
+
+
 async def test_migrations_rerun_cleanly_and_concurrently(_clickhouse, _pg_storage, clickhouse_store):
     database = f"agenttel_mig_{uuid.uuid4().hex[:6]}"
     admin = await _admin(_clickhouse, None)

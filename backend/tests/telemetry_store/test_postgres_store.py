@@ -19,6 +19,7 @@ from agenttel_server.platform.telemetry_store.postgres import (
     LOOKUP_TIMEOUT_MS,
     SLI_ENTRY_INDEX,
     SLI_INDEX,
+    SPAN_ERRORS_INDEX,
     PostgresTelemetryStore,
 )
 from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, floor_to
@@ -240,6 +241,58 @@ async def test_the_entry_lookup_uses_its_own_index(_pg_storage):
         assert "Seq Scan on spans" not in plan, (shape, plan)
     assert sorted((row["service_name"], row["operation_name"] or "") for row in found) == [("svc", ""), ("svc", "served")]
     assert "parent_span_id" not in definition  # deciding spans only: a missing parent decides nothing
+
+
+async def test_an_operations_newest_failures_walk_the_errors_index(_pg_storage):
+    """A drill-down lists an operation's newest failures over a bar. Off idx_spans_sli that walked back
+    through every request from the range's end: a hundred read for each one listed, at 1% failing. The
+    errors index holds failures alone. Enough rows for the planner to choose, as analyzed, on the real
+    table with all its indexes; rolled back, so no other test sees them."""
+    store = PostgresTelemetryStore(_pg_storage, build_index=False)
+    await store.ensure_sli_index()
+    tenant = f"test_{uuid.uuid4().hex[:8]}"
+    end = floor_to(datetime.now(timezone.utc), MINUTE)
+    async with _pg_storage.pool.acquire() as conn:
+        transaction = conn.transaction()
+        await transaction.start()
+        try:
+            await conn.execute(
+                """INSERT INTO spans (id, tenant_id, trace_id, parent_span_id, service_name, operation_name, span_kind,
+                                      status_code, start_time, end_time, duration_ms, recorded_at, is_error, sample_weight)
+                   SELECT $1 || g, $1, md5(g::text), '', 'svc', CASE WHEN g % 2 = 0 THEN 'pay' ELSE 'refund' END,
+                          'SERVER', 1, t, t, 5.0, t, g % 100 = 0, 1.0
+                   FROM generate_series(1, 20000) g,
+                        LATERAL (SELECT to_char($2::timestamptz - g * interval '1 second', 'YYYY-MM-DD"T"HH24:MI:SS')
+                                        || '+00:00' AS t) AS at""",
+                tenant, end,
+            )
+            await conn.execute("ANALYZE spans")
+            query = SpanQuery(service_name="svc", operation_name="pay", errors_only=True, limit=20)
+            sql, params = postgres._find_spans_sql(tenant, query, end - timedelta(hours=6), end)
+            plan = "\n".join(row[0] for row in await conn.fetch(f"EXPLAIN {sql}", *params))
+            found = await conn.fetch(sql, *params)
+            definition = await conn.fetchval("SELECT indexdef FROM pg_indexes WHERE indexname = $1", SPAN_ERRORS_INDEX)
+        finally:
+            await transaction.rollback()
+    assert SPAN_ERRORS_INDEX in plan and "Seq Scan on spans" not in plan, plan
+    assert [row["id"] for row in found] == [f"{tenant}{g}" for g in range(100, 2100, 100)]  # the newest 20 failures
+    assert definition.endswith("WHERE COALESCE(is_error, (status_code = 2))")
+
+
+def test_alembic_builds_the_errors_index_the_store_builds():
+    """Word for word, so on a database that runs Alembic the store finds it there, and the planner can use
+    it for the lookup's condition."""
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(postgres.__file__).parents[3] / "alembic" / "versions" / "015_span_errors_index.py"
+    spec = importlib.util.spec_from_file_location("alembic_015", path)
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    built = f"{SPAN_ERRORS_INDEX} {postgres._SLI_INDEXES[SPAN_ERRORS_INDEX]}"
+    assert built == migration._INDEX
+    assert built.endswith(f"WHERE {postgres._IS_ERROR_SQL}")
 
 
 async def test_a_read_answers_the_same_before_the_entry_index_is_built(_pg_storage):
