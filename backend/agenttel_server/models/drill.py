@@ -23,7 +23,8 @@ from agenttel_server.models.slo import SloSeriesBucket
 from agenttel_server.models.telemetry_store import SliSet, SpanGroup, SpanOrder
 
 # Where By time's bars start: on the epoch's grid (each a cell of the read), or at the selection's
-# start (a drag over more than 60 buckets, regrouped, the last one shorter).
+# start (a drag over more than 60 buckets, regrouped, the last one shorter; or a step their width
+# doesn't divide, a status bar's slices).
 Anchored = Literal["epoch", "from"]
 
 # What an SLO's bad requests are grouped by: status code on an operation's availability SLO (from the
@@ -174,7 +175,7 @@ class SloDrillBar(SloSeriesBucket):
 class DrillByTime(BaseModel):
     """The selection a step finer: at most 60 bars, adding up to the figures."""
 
-    bar_seconds: int  # 60 is "By minute", 900 "By 15 minutes"
+    bar_seconds: int  # 60, 300, 900, 3600, 21600, 86400 or whole days: "By minute" … "By day", "By 2 days"
     anchored: Anchored
     bars: list[SloDrillBar]
 
@@ -281,7 +282,7 @@ class ServiceDrillBar(BaseModel):
 class ServiceByTime(BaseModel):
     """The selection a step finer: at most 60 bars, adding up to the figures' requests and errors."""
 
-    bar_seconds: int
+    bar_seconds: int  # as on an SLO's By time
     anchored: Anchored
     bars: list[ServiceDrillBar]
 

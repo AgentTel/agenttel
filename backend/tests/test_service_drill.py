@@ -249,7 +249,7 @@ async def test_a_drags_rate_is_the_mean_of_its_bars(client, memory_telemetry_sto
 
 
 async def test_a_drag_over_60_buckets_has_wider_bars_each_at_its_own_rate(client, memory_telemetry_store, clock):
-    """101 hourly buckets: bars of two hours from the selection's start, the last one an hour, each bar's
+    """101 hourly buckets: bars of 6 hours from the selection's start, the last one 5 hours, each bar's
     requests a minute over its own length."""
     await _service()
     await _traffic(memory_telemetry_store, clock.at)
@@ -259,11 +259,11 @@ async def test_a_drag_over_60_buckets_has_wider_bars_each_at_its_own_rate(client
     data = await _drill(client, _pin(chart["meta"], first, first + 100 * HOUR))
 
     by_time = data["by_time"]
-    assert (by_time["bar_seconds"], by_time["anchored"], len(by_time["bars"])) == (7200, "from", 51)
+    assert (by_time["bar_seconds"], by_time["anchored"], len(by_time["bars"])) == (21600, "from", 17)
     _by_time_adds_up(data)
     for bar in by_time["bars"]:
         minutes = (_time(bar["end"]) - _time(bar["start"])) / MINUTE
-        assert minutes == (60 if bar is by_time["bars"][-1] else 120)
+        assert minutes == (300 if bar is by_time["bars"][-1] else 360)
         assert bar["throughput_rpm"] == pytest.approx(bar["total"] / minutes)
     assert data["figures"]["throughput_rpm"] == pytest.approx(data["figures"]["total"] / (101 * 60))
     assert any(bar["total"] > 0 for bar in by_time["bars"])

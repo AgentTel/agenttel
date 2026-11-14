@@ -78,7 +78,7 @@ from agenttel_server.models.telemetry_store import (
 # Limits. Callers with more SLO keys split them into chunks.
 MAX_KEYS_PER_CALL = 1000
 MAX_BUCKETS_PER_KEY = 10_080  # 7 days of minutes
-# A breakdown reads one chart's buckets, or finer cells of a few of them (platform/drill.bars_for): a chart
+# A breakdown reads one chart's buckets, or finer cells, never more of them (platform/drill.bars_for): a chart
 # has at most 400 (slo/charts.MAX_BUCKETS), and one more when its start isn't on its step. Each is a row
 # for every operation it names and one for the others: at most 51 × 401, a fifth of the 100,000 rows the
 # ClickHouse reader returns, and the cells a request builds stay a few thousand.

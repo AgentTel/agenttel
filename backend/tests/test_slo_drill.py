@@ -314,7 +314,7 @@ async def test_the_7_day_charts_first_bucket_reads_as_its_bar_with_retention_and
 
 @pytest.mark.parametrize(("page_range", "start", "buckets", "bar_seconds", "bars", "anchored"), [
     ("24h", "middle", 3, 60, 45, "epoch"),  # three 15-minute buckets: 45 one-minute bars
-    ("7d", "first", 100, 7200, 50, "from"),  # over 60 buckets: two a bar, from the selection's start
+    ("7d", "first", 100, 21600, 17, "from"),  # over 60 buckets: 6 hours a bar, from the selection's start
     ("90d", "first", None, 2 * 86400, 46, "from"),  # the whole chart: 91 days, the last bar one day
 ])
 async def test_a_drag_adds_up_its_bars(

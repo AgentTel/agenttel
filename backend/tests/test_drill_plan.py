@@ -29,6 +29,7 @@ from agenttel_server.models.telemetry_store import SliBucket, SliSet, SpanGroup,
 from agenttel_server.platform import drill
 from agenttel_server.platform.drill import (
     LADDER,
+    MAX_BARS,
     OPEN_MARGIN,
     SETTLE,
     BarPlan,
@@ -41,6 +42,7 @@ from agenttel_server.platform.drill import (
     merge_buckets,
     minute_bars,
     more_listed,
+    named_widths,
     newest_cell,
     newest_range,
     parse_pin,
@@ -224,9 +226,12 @@ BARS = [
      (60, 60, "epoch", 3)),
     ("a service chart's 6-minute bucket", "2026-11-12T14:30:00Z", "2026-11-12T14:36:00Z", 360, 60, 60,
      (60, 60, "epoch", 6)),
+    # A step off the ladder: 5-minute bars from the slice's start, read from its minutes.
     ("a 168-minute status slice", "2026-11-12T11:12:00Z", "2026-11-12T14:00:00Z", 10080, 60, 60,
-     (10080, 10080, "epoch", 1)),
-    ("61 one-minute buckets", "2026-11-12T14:00:00Z", "2026-11-12T15:01:00Z", 60, 60, 60, (120, 60, "from", 31)),
+     (300, 60, "from", 34)),
+    ("61 one-minute buckets", "2026-11-12T14:00:00Z", "2026-11-12T15:01:00Z", 60, 60, 60, (300, 60, "from", 13)),
+    ("30 days of 6-hour buckets", "2026-10-13T00:00:00Z", "2026-11-12T00:00:00Z", 21600, 3600, 3600,
+     (86400, 21600, "from", 30)),
 ]
 
 
@@ -242,26 +247,135 @@ def test_by_time_bars(start, end, step, resolution, finest, expected):
     assert bars.count(pin) == count
 
 
-@pytest.mark.parametrize("step", [60, 300, 360, 900, 1440, 3600, 10080, 21600, 86400])
-def test_bars_never_pass_sixty_and_tile_the_selection(step):
-    resolution = 3600 if step % 3600 == 0 else 60
-    start = floor_to(_t("2026-11-01T00:00:00Z"), timedelta(seconds=step))
-    for buckets in (*range(1, 66), 89, 90, 91, 119, 120, 121, 129):
-        for cut in (timedelta(0), timedelta(seconds=step // 3)):  # a last bucket cut short, as at as_of
-            end = start + buckets * timedelta(seconds=step) - cut
-            pin = Pin(start=start, end=end, step=timedelta(seconds=step), resolution=timedelta(seconds=resolution),
-                      as_of=end)
-            for finest in {pin.resolution, MINUTE}:
+def _named(width: timedelta) -> bool:
+    """A width the panel has words for: By minute, By 5 minutes, By 15 minutes, By hour, By 6 hours, By day,
+    By {n} days."""
+    return width in LADDER or (width >= DAY and not width % DAY)
+
+
+def _finer(width: timedelta, finest: timedelta) -> list[timedelta]:
+    """The named widths finer than ``width`` and no finer than ``finest``, finest first."""
+    found = []
+    for named in named_widths():
+        if named >= width:
+            return found
+        if named >= finest:
+            found.append(named)
+    return found
+
+
+def test_the_named_widths_are_the_ladder_then_whole_days():
+    widths = named_widths()
+    assert [next(widths) for _ in range(9)] == [*LADDER, 2 * DAY, 3 * DAY, 4 * DAY]
+    assert all(_named(width) for width in LADDER) and not _named(2 * HOUR) and not _named(36 * HOUR)
+
+
+# Chart steps: the ladder's (the SLO charts', and the service page's, which asks for a ladder resolution),
+# and some off it: a status bar's slices of 6, 24 or 168 minutes, 12 or 36 hours, and a service chart's 4 or 28
+# minutes or 2 hours, as a client that asks for no resolution gets.
+STEPS = [60, 300, 900, 3600, 21600, 86400, 240, 360, 1440, 1680, 7200, 10080, 43200, 129600]
+
+
+@pytest.mark.parametrize("step", STEPS)
+def test_bars_are_always_a_named_width_and_never_pass_sixty(step):
+    """Whatever the step and however many buckets: a width the panel has words for, at most 60 bars, no finer
+    than the cells are read at, from cells that tile the selection and every bar and that one breakdown reads.
+    On a ladder step it's the smallest named width that keeps the selection to 60 bars; off it, a finer one
+    keeping it to 60 is passed over only for cells a breakdown can't read."""
+    rng = random.Random(step)
+    chart_step = timedelta(seconds=step)
+    resolution = HOUR if not chart_step % HOUR else MINUTE
+    start = floor_to(_t("2026-11-01T00:00:00Z"), chart_step)
+    counts = {*range(1, 66), 89, 90, 91, 119, 120, 121, 129, 179, 180, 181, 239, 240, 241, 299, 300, 301, 359,
+              360, 361, 400, 401, *(rng.randrange(1, 402) for _ in range(40))}
+    for buckets in sorted(counts):
+        for cut in (timedelta(0), chart_step // 3):  # a last bucket cut short, as at as_of
+            end = start + buckets * chart_step - cut
+            pin = Pin(start=start, end=end, step=chart_step, resolution=resolution, as_of=end)
+            length = end - start
+            for finest in {resolution, MINUTE}:
                 bars = bars_for(pin, finest)
-                assert 1 <= bars.count(pin) <= 60
-                assert bars.width >= finest
-                if bars.anchored == "epoch":
-                    assert bars.cell == bars.width and not pin.step % bars.width
-                else:
-                    assert bars.cell == pin.step and not bars.width % pin.step
-                drawn = regroup([_cell(t) for t in _starts(pin, bars.cell)], pin, bars)
-                assert drawn[0].start == pin.start and drawn[-1].end == pin.end
-                assert all(a.end == b.start for a, b in zip(drawn, drawn[1:]))
+                case = f"{buckets} buckets of {chart_step}, cut {cut}, finest {finest}: {bars}"
+                assert _named(bars.width), case
+                assert 1 <= bars.count(pin) <= MAX_BARS and bars.width >= finest, case
+                assert not pin.step % bars.cell and not bars.cell % finest, case
+                assert bars.count(pin) == 1 or not bars.width % bars.cell, case
+                assert -(-length // bars.cell) <= MAX_BREAKDOWN_BUCKETS, case
+                assert (bars.anchored == "epoch") == (bars.cell == bars.width), case
+                finer = [w for w in _finer(bars.width, finest) if w * MAX_BARS >= length]
+                if chart_step in LADDER:
+                    assert not finer, case
+                for width in finer:  # passed over: its cells aren't whole read cells, or are too many to read
+                    cell = drill._common(width, pin.step)
+                    assert cell % finest or -(-length // cell) > MAX_BREAKDOWN_BUCKETS, case
+                drawn = regroup([_cell(t, total=1.0) for t in _starts(pin, bars.cell)], pin, bars)
+                assert drawn[0].start == pin.start and drawn[-1].end == pin.end, case
+                assert all(a.end == b.start for a, b in zip(drawn, drawn[1:])), case
+                assert sum(bar.bucket.total for bar in drawn) == len(_starts(pin, bars.cell)), case
+
+
+# (chart step, the finest the cells are read at) -> (buckets, By time's bar width) either side of every place the
+# width changes, up to the most buckets a pin holds: within 60 buckets one bar a cell, on the epoch's grid; past
+# them bars of whole buckets, from the selection's start.
+WIDTH_EDGES = {
+    (60, 60): [(1, MINUTE), (60, MINUTE), (61, 5 * MINUTE), (300, 5 * MINUTE), (301, 15 * MINUTE), (401, 15 * MINUTE)],
+    (300, 60): [(1, MINUTE), (12, MINUTE), (13, 5 * MINUTE), (60, 5 * MINUTE), (61, 15 * MINUTE), (180, 15 * MINUTE),
+                (181, HOUR), (401, HOUR)],
+    (900, 60): [(1, MINUTE), (4, MINUTE), (5, 5 * MINUTE), (20, 5 * MINUTE), (21, 15 * MINUTE), (60, 15 * MINUTE),
+                (61, HOUR), (240, HOUR), (241, 6 * HOUR), (401, 6 * HOUR)],
+    (3600, 60): [(1, MINUTE), (2, 5 * MINUTE), (5, 5 * MINUTE), (6, 15 * MINUTE), (15, 15 * MINUTE), (16, HOUR),
+                 (60, HOUR), (61, 6 * HOUR), (360, 6 * HOUR), (361, DAY), (401, DAY)],
+    (3600, 3600): [(1, HOUR), (60, HOUR), (61, 6 * HOUR), (360, 6 * HOUR), (361, DAY), (401, DAY)],
+    (21600, 60): [(1, 15 * MINUTE), (2, 15 * MINUTE), (3, HOUR), (10, HOUR), (11, 6 * HOUR), (60, 6 * HOUR),
+                  (61, DAY), (240, DAY), (241, 2 * DAY), (401, 2 * DAY)],
+    (21600, 3600): [(1, HOUR), (10, HOUR), (11, 6 * HOUR), (60, 6 * HOUR), (61, DAY), (240, DAY), (241, 2 * DAY),
+                    (401, 2 * DAY)],
+    (86400, 3600): [(1, HOUR), (2, HOUR), (3, 6 * HOUR), (15, 6 * HOUR), (16, DAY), (60, DAY), (61, 2 * DAY),
+                    (120, 2 * DAY), (121, 3 * DAY), (180, 3 * DAY), (181, 4 * DAY), (240, 4 * DAY), (241, 5 * DAY),
+                    (300, 5 * DAY), (301, 6 * DAY), (360, 6 * DAY), (361, 7 * DAY), (401, 7 * DAY)],
+}
+
+
+@pytest.mark.parametrize(("step", "finest", "buckets", "width"), [
+    (step, finest, buckets, width) for (step, finest), edges in WIDTH_EDGES.items() for buckets, width in edges
+])
+def test_by_times_width_is_the_smallest_named_one_that_keeps_sixty_bars(step, finest, buckets, width):
+    start = floor_to(_t("2026-08-14T00:00:00Z"), timedelta(seconds=step))
+    end = start + buckets * timedelta(seconds=step)
+    pin = Pin(start=start, end=end, step=timedelta(seconds=step), resolution=timedelta(seconds=finest), as_of=end)
+
+    bars = bars_for(pin, pin.resolution)
+
+    within = buckets <= MAX_BARS
+    assert bars == BarPlan(width=width, cell=width if within else pin.step, anchored="epoch" if within else "from")
+    assert bars.count(pin) <= MAX_BARS
+    finer = _finer(width, pin.resolution)
+    assert not finer or -(-(end - start) // finer[-1]) > MAX_BARS  # the next finer one passes 60 bars
+
+
+def test_a_step_off_the_ladder_still_takes_a_named_width():
+    """A status bar's slices, or a step a client asks for: bars of a named width from the selection's start,
+    from cells both it and the step are whole numbers of, so a bar can cut through the chart's buckets. A finer
+    width whose cells are more than a breakdown reads is passed over, at worst for one bar."""
+
+    def bars(step: timedelta, buckets: int, resolution: timedelta = MINUTE) -> tuple[BarPlan, int]:
+        start = floor_to(_t("2026-11-01T00:00:00Z"), step)
+        pin = Pin(start=start, end=start + buckets * step, step=step, resolution=resolution, as_of=start + buckets * step)
+        plan = bars_for(pin, resolution)
+        return plan, plan.count(pin)
+
+    # 20 six-minute buckets: one a bar was "By 6 minutes", which the panel has no words for.
+    assert bars(6 * MINUTE, 20) == (BarPlan(width=5 * MINUTE, cell=MINUTE, anchored="from"), 24)
+    # 61 of them: 15 minutes are whole 3-minute cells, where whole buckets made it an hour.
+    assert bars(6 * MINUTE, 61) == (BarPlan(width=15 * MINUTE, cell=3 * MINUTE, anchored="from"), 25)
+    # A 7-day status bar's slice, and the 24-hour bar's 60 slices.
+    assert bars(168 * MINUTE, 1) == (BarPlan(width=5 * MINUTE, cell=MINUTE, anchored="from"), 34)
+    assert bars(24 * MINUTE, 60) == (BarPlan(width=HOUR, cell=12 * MINUTE, anchored="from"), 24)
+    # The 90-day bar's 60 slices of 36 hours, in hours.
+    assert bars(36 * HOUR, 60, HOUR) == (BarPlan(width=2 * DAY, cell=12 * HOUR, anchored="from"), 45)
+    # 61 slices of 168 minutes: 6 hours or a day would read 427 cells of 24 minutes, and 7 days is 60 slices.
+    assert bars(168 * MINUTE, 61) == (BarPlan(width=7 * DAY, cell=168 * MINUTE, anchored="from"), 2)
+    assert bars(168 * MINUTE, 60) == (BarPlan(width=7 * DAY, cell=168 * MINUTE, anchored="from"), 1)
 
 
 def test_minutes_inside_an_hourly_charts_bucket():

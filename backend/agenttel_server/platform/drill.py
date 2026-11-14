@@ -9,7 +9,8 @@ gate on raw reads. Nothing here reads the store or knows a kind of SLO.
           ├─▶ rollup reads: now=as_of, resolution=resolution, so the chart's resolution, held start and
           │   entry rule: their figures are the selected bars added up (but for a key's first deciding
           │   span since the chart: the entry rule looks back from as_of with no end, series.py)
-          ├─▶ bars_for, minute_bars, regroup: By time, at most MAX_BARS bars that add up to those figures
+          ├─▶ bars_for, minute_bars, regroup: By time, at most MAX_BARS bars of a width the panel names,
+          │   adding up to those figures
           └─▶ held_traces ──▶ raw_window, newest_range (newest_cell, split_cell), slowest_bucket,
               limited_by: which stored spans a request list reads, and why it can't cover every request
               the bars count; check_page, request_row, status_groups, more_listed: the page it answers with
@@ -33,9 +34,10 @@ Rollup reads take no turn.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import math
 from collections import Counter
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Iterator, Mapping, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -79,7 +81,8 @@ PIN_FRESH_FOR = HOUR
 SETTLE = timedelta(minutes=5)
 # A listed trace still opens this long after the list was read, though opening it reads the store's clock.
 OPEN_MARGIN = timedelta(minutes=5)
-# By time's bar widths: the time control's chart steps (charts.RANGE_STEPS), each dividing the next.
+# By time's bar widths: the time control's chart steps (charts.RANGE_STEPS), each dividing the next. Past a
+# day, whole days ("By 2 days"): the panel has words for these widths and no others (named_widths).
 LADDER = (MINUTE, 5 * MINUTE, 15 * MINUTE, HOUR, 6 * HOUR, DAY)
 MAX_BARS = 60
 RAW_SLOT_WAIT = timedelta(seconds=2)
@@ -245,26 +248,49 @@ class BarPlan:
         return -((pin.start - pin.end) // self.width)
 
 
+def named_widths() -> Iterator[timedelta]:
+    """By time's bar widths, finest first: LADDER's, then 2 days, 3 days and on."""
+    yield from LADDER
+    for days in itertools.count(2):
+        yield days * DAY
+
+
+def _common(a: timedelta, b: timedelta) -> timedelta:
+    """The longest time both ``a`` and ``b`` are a whole number of."""
+    tick = timedelta(microseconds=1)
+    return tick * math.gcd(a // tick, b // tick)
+
+
 def bars_for(pin: Pin, finest: timedelta) -> BarPlan:
-    """By time's bars for a selection: at most MAX_BARS, adding up to it exactly.
+    """By time's bars for a selection: the finest named width (``named_widths``) no finer than ``finest``
+    that keeps it to MAX_BARS bars, from cells a read can count, adding up to it exactly.
 
-        more than 60 buckets ──▶ k of the chart's buckets a bar, k = ceil(n / 60), from the selection's
-                                 start; the cells are the chart's buckets, and the last bar is shorter
-        otherwise ─────────────▶ the finest LADDER step that keeps it to 60 bars, divides the chart's step
-                                 and is no finer than ``finest``: one bar a cell, on the epoch's grid
-        no such step ──────────▶ one bar a bucket
+    The cells are the longest time both the width and the chart's step are a whole number of, on the
+    epoch's grid: they tile the selection, whose start is on the step's grid, and every bar, each a whole
+    number of widths after it. A width is taken when they are a whole number of ``finest``, the resolution
+    they're read at, and a breakdown can read them all (MAX_BREAKDOWN_BUCKETS); one bar holding the whole
+    selection is always taken, from the chart's buckets.
 
-    A width dividing the step tiles the selection, whose start is on the step's grid. ``finest`` is the
-    chart's resolution, or minutes inside an hourly chart's selection (``minute_bars``). One bar means
-    the selection is already the finest step.
+        the width divides the step ──▶ one bar a cell, on the epoch's grid ("epoch"): every selection of
+                                       up to 60 buckets of a chart whose step is on LADDER
+        otherwise ───────────────────▶ bars from the selection's start, the last one shorter ("from"): a
+                                       drag of more than 60 buckets, each bar a whole number of them on a
+                                       LADDER step; on a step off it (a status bar's 168-minute slices, a
+                                       service chart asked for no resolution), bars that can cut its buckets
+
+    ``finest`` is the chart's resolution, or minutes inside an hourly chart's selection (``minute_bars``).
+    One bar means the selection is already the finest step.
     """
-    buckets = pin.buckets
-    if buckets > MAX_BARS:
-        return BarPlan(width=pin.step * -(-buckets // MAX_BARS), cell=pin.step, anchored="from")
-    for width in LADDER:
-        if width >= finest and width * MAX_BARS >= pin.end - pin.start and not pin.step % width:
-            return BarPlan(width=width, cell=width, anchored="epoch")
-    return BarPlan(width=pin.step, cell=pin.step, anchored="epoch")
+    length = pin.end - pin.start
+    for width in named_widths():
+        if width < finest or width * MAX_BARS < length:
+            continue
+        cell = _common(width, pin.step)
+        if not cell % finest and -(-length // cell) <= MAX_BREAKDOWN_BUCKETS:
+            return BarPlan(width=width, cell=cell, anchored="epoch" if cell == width else "from")
+        if width >= length:
+            return BarPlan(width=width, cell=pin.step, anchored="from")
+    raise AssertionError("named widths go on until one holds the whole selection")
 
 
 def minute_bars(pin: Pin, minutes_held_from: datetime | None) -> BarPlan | None:
