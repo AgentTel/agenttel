@@ -3158,6 +3158,23 @@ async def test_an_old_entry_span_stops_deciding_after_the_lookback(store):
     assert (read.total, read.errors) == (20.0, 20.0)
 
 
+async def test_a_deciding_span_after_a_reads_now_decides_that_read_too(store):
+    """The lookback has a start and no end, on every store alike: ClickHouse keeps only an operation's latest
+    deciding span, so it can't be asked whether one came before a given now. A read pinned to a moment before
+    a key's first served request counts as the key counts now: its calls out, uncounted. A store that ended
+    the lookback at its read's now on its own would count them, and differ from the others."""
+    tenant, now, key = _tenant(), datetime.now(timezone.utc), OperationKey("svc", OP)
+    await store.write_spans(tenant, [
+        _child("svc", OP, now - 30 * MINUTE, 20.0, kind="CLIENT", error=True),
+        _child("svc", OP, now - 5 * MINUTE, 100.0, kind="SERVER"),
+    ])
+    pinned = now - 10 * MINUTE  # a chart's as_of, before the key's first served request
+
+    read = (await store.sli_window(tenant, [key], pinned - HOUR, pinned, now=pinned))[key]
+
+    assert (read.total, read.uncounted, read.sli_set) == (0.0, 20.0, SliSet.SERVED)
+
+
 async def test_an_old_parentless_call_decides_nothing(measured_on):
     """A call made outside any request 45 days ago, and 60 of 400 calls failed since, all under one
     name. When a CLIENT root was an entry span, the 30-day budget counted none of them: no data, with

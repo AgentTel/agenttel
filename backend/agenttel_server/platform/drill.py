@@ -7,7 +7,8 @@ gate on raw reads. Nothing here reads the store or knows a kind of SLO.
     Pin [from, to) · step · resolution · as_of
           │
           ├─▶ rollup reads: now=as_of, resolution=resolution, so the chart's resolution, held start and
-          │   entry rule: their figures are the selected bars added up
+          │   entry rule: their figures are the selected bars added up (but for a key's first deciding
+          │   span since the chart: the entry rule looks back from as_of with no end, series.py)
           ├─▶ bars_for, minute_bars, regroup: By time, at most MAX_BARS bars that add up to those figures
           └─▶ held_traces ──▶ raw_window, newest_range, slowest_bucket, limited_by: which stored spans a
               request list reads, and why it can't cover every request the bars count

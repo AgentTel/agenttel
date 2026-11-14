@@ -47,6 +47,13 @@ no parent too. Whether a key has a deciding span doesn't depend on the range bei
 (ClickHouse rollup rows from before migration 0004) count as entry spans, as an unknown kind does,
 and never decide.
 
+The lookback has a start and no end: a deciding span written after a read's now decides that read
+too. ClickHouse keeps only each operation's latest deciding span (sli_entry_ops), so whether one
+came before a given now can't be asked of it, and every store answers as it does. A read pinned to
+an earlier now (a chart's drill-down, at the chart's as_of) then counts SERVED for a key whose
+first deciding span came since, where the chart counted ALL; the drill-down's one refetch of the
+chart settles it.
+
 A breakdown (``sli_breakdown``) counts every operation of a key as the key counts it: in a served
 service, an operation that only calls out counts nothing, its spans uncounted, so the operations add
 up to the key's series.
