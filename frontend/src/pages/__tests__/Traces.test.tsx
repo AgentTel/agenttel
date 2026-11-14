@@ -533,6 +533,31 @@ describe('Open in Traces', () => {
     await waitFor(() => expect(where()).toBe('/traces?tab=errors&service=accounts'))
   })
 
+  it('never names the operation on All Traces, which lists whole traces: the service alone, or neither', async () => {
+    noSpans = true
+    const allEmpty = 'Nothing from checkout in this range: Last 1 hour. Try a longer range. Traces appear when your services send span data.'
+    // A link with an operation that opens on All Traces
+    renderAt('/traces?service=checkout&operation=POST+%2Fpayments')
+    expect(tab(/All Traces/)).toHaveAttribute('aria-selected', 'true')
+    expect(await screen.findByText(allEmpty)).toBeInTheDocument()
+    expect(screen.queryByText(/POST \/payments/)).toBeNull()
+    // The errors tab names it while its filter is on; back on All Traces, the service alone again
+    await userEvent.click(tab(/Error Traces/))
+    expect(await screen.findByText('No error spans from POST /payments on checkout in this range: Last 1 hour. Try a longer range.')).toBeInTheDocument()
+    await userEvent.click(tab(/All Traces/))
+    expect(await screen.findByText(allEmpty)).toBeInTheDocument()
+    expect(screen.queryByText(/POST \/payments/)).toBeNull()
+  })
+
+  it('never names the operation on All Traces with no service either', async () => {
+    noSpans = true
+    renderAt('/traces?operation=POST+%2Fpayments')
+    expect(
+      await screen.findByText('Nothing in this range: Last 1 hour. Try a longer range. Traces appear when your services send span data.'),
+    ).toBeInTheDocument()
+    expect(screen.queryByText(/POST \/payments/)).toBeNull()
+  })
+
   it('filters nothing for a link without them, or with an entry it doesn’t know', async () => {
     renderAt('/traces?tab=errors&service=checkout&entry=all')
     const asks = await asked('/api/traces/errors', { service_name: 'checkout' })

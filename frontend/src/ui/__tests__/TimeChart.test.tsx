@@ -2,7 +2,6 @@ import { afterAll, afterEach, beforeAll, describe, it, expect, vi } from 'vitest
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { CSSProperties } from 'react'
 import { ThemeProvider, useTheme } from '@/contexts/ThemeContext'
-import { lengthWords } from '@/lib/drillWords'
 import {
   TimeChart,
   buildTimeChartOption,
@@ -876,7 +875,7 @@ describe('picking a bucket or a range', () => {
     press(chart, 'ArrowRight', true)
     expect(band('label')).toHaveTextContent('14:15 – 15:00 · 45 min')
     press(chart, 'End', true)
-    expect(band('label')).toHaveTextContent('14:15 – 16:00 · 105 min')
+    expect(band('label')).toHaveTextContent('14:15 – 16:00 · 1 h 45 min')
     // Past its start the other way, and back onto it: one bucket again
     press(chart, 'Home', true)
     expect(band('label')).toHaveTextContent('14:00 – 14:30 · 30 min')
@@ -1156,7 +1155,7 @@ describe('bucket and range words', () => {
 
   it('label a range being picked with its clock times and its length', () => {
     expect(rangeLabel(b(1), b(3), Q)).toBe('14:15 – 15:00 · 45 min')
-    expect(rangeLabel(b(0), b(5), Q)).toBe('14:00 – 15:30 · 90 min')
+    expect(rangeLabel(b(0), b(5), Q)).toBe('14:00 – 15:30 · 1 h 30 min')
     expect(rangeLabel(b(0), b(7), Q)).toBe('14:00 – 16:00 · 2 h')
   })
 
@@ -1182,7 +1181,7 @@ describe('bucket and range words', () => {
     expect(selectionLength(local(0), local(0) + 3 * DAY, DAY)).toBe('3 days')
   })
 
-  it('give the band and the panel’s heading one length: minutes, whole hours under 2 days, whole days from 2', () => {
+  it('give the band and the panel’s heading one length: minutes under an hour, whole hours, hours and minutes, whole days from 2', () => {
     const HOUR = 60 * MIN
     const hourly = chartBuckets({ series: [], from: local(0), to: local(0) + 7 * 24 * HOUR, bucketMs: HOUR })
     const ends = (n: number) => [hourly[0]!, hourly[n - 1]!] as const
@@ -1192,9 +1191,11 @@ describe('bucket and range words', () => {
     expect(rangeLabel(...ends(48), HOUR)).toBe('12 Nov 00:00 – 14 Nov 00:00 · 2 days')
     expect(selectionLength(local(0), local(0) + 48 * HOUR, HOUR)).toBe('2 days')
     expect(rangeLabel(...ends(49), HOUR)).toBe('12 Nov 00:00 – 14 Nov 01:00 · 49 h')
-    expect(selectionLength(local(0), local(0) + 49 * HOUR, HOUR)).toBe(lengthWords(49 * HOUR))
-    // Six quarter hours are 90 min, never rounded to hours
-    expect(selectionLength(local(14), local(15, 30), Q)).toBe('90 min')
+    expect(selectionLength(local(0), local(0) + 49 * HOUR, HOUR)).toBe('49 h')
+    // Six quarter hours are 1 h 30 min, never rounded to hours
+    expect(selectionLength(local(14), local(15, 30), Q)).toBe('1 h 30 min')
+    // A custom range's quarter hours past 2 days, never rounded to days
+    expect(selectionLength(local(0), local(0) + 48 * HOUR + Q, Q)).toBe('48 h 15 min')
   })
 })
 

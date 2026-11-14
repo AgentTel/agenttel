@@ -22,8 +22,6 @@ import {
   writeDrill,
 } from '../drill'
 import {
-  NEEDS_UX_LONG_HOURS,
-  NEEDS_UX_ONE_NO_KEPT_TRACE,
   NO_STATUS_CODE,
   NO_TRACE_KEPT_ROW,
   TRACES_EXPIRED_ROW,
@@ -38,6 +36,8 @@ import {
   listStops,
   mostAt,
   mostOn,
+  noDeploys,
+  noDeploysToNow,
   noKeptTrace,
   ofRequests,
   olderActivityFrom,
@@ -375,43 +375,58 @@ describe('the panel’s words', () => {
     )
     expect(tracesExpired(keptFor(1), 'errors')).toBe("Traces are kept for 1 day, so these errors can't be listed. The counts above still hold.")
     expect(keptFor(7)).toBe('7 days')
-    // Its start is approved; its end is still to be chosen, so it stays a placeholder with today's words
-    expect(noKeptTrace(1, '1', 'errors')).toBe(NEEDS_UX_ONE_NO_KEPT_TRACE('1', 'errors'))
-    expect(noKeptTrace(1, '1', 'errors')).toBe("1 of these errors has no kept trace, so they can't be listed.")
+    // One request with no kept trace, on an availability SLO and on a latency one
+    expect(noKeptTrace(1, '1', badWords(false, '300 ms').noun)).toBe("1 of these errors has no kept trace, so it can't be listed.")
+    expect(noKeptTrace(1, '1', badWords(true, '300 ms').noun)).toBe("1 of these slow requests has no kept trace, so it can't be listed.")
   })
 
-  it('measures a length in one set of words, at each edge of its rules', () => {
+  it('says how long traces are kept in its own words, never as a length', () => {
+    const D = 86_400_000
+    expect(keptFor(1)).toBe('1 day')
+    expect(lengthWords(D)).toBe('24 h')
+    expect(keptFor(2)).toBe('2 days')
+    expect(keptFor(7)).toBe('7 days')
+    expect(keptFor(30)).toBe('30 days')
+  })
+
+  it('ends What changed’s empty line at now while the last bucket is still filling up', () => {
+    expect(noDeploysToNow('15:00')).toBe('No deploys from 15:00 to now.')
+    expect(noDeploys('13:30', '14:45')).toBe('No deploys from 13:30 to 14:45.')
+  })
+
+  it('measures a length in one set of words, nothing rounded, at each edge of its rules', () => {
     const MIN = 60_000
     const H = 60 * MIN
     const D = 24 * H
-    // Minutes unless it's whole hours
+    // Minutes under an hour
     expect(lengthWords(MIN)).toBe('1 min')
     expect(lengthWords(45 * MIN)).toBe('45 min')
     expect(lengthWords(59 * MIN)).toBe('59 min')
-    expect(lengthWords(H)).toBe('1 h')
-    expect(lengthWords(61 * MIN)).toBe('61 min')
-    expect(lengthWords(90 * MIN)).toBe('90 min')
+    // Whole hours, at any length that isn't whole days from 2 days
+    expect(lengthWords(60 * MIN)).toBe('1 h')
     expect(lengthWords(2 * H)).toBe('2 h')
-    // Whole hours under 2 days
     expect(lengthWords(24 * H)).toBe('24 h')
-    expect(lengthWords(36 * H)).toBe('36 h')
     expect(lengthWords(47 * H)).toBe('47 h')
-    expect(lengthWords(2 * D - MIN)).toBe('2879 min')
-    // Whole days from 2 days
-    expect(lengthWords(2 * D)).toBe('2 days')
-    expect(lengthWords(3 * D)).toBe('3 days')
-    expect(lengthWords(90 * D)).toBe('90 days')
-    // From 2 days, whole hours that aren't whole days wait for their words; other lengths are minutes still
-    expect(lengthWords(49 * H)).toBe(NEEDS_UX_LONG_HOURS(49))
     expect(lengthWords(49 * H)).toBe('49 h')
-    expect(lengthWords(3 * D - H)).toBe(NEEDS_UX_LONG_HOURS(71))
-    expect(lengthWords(2 * D + 15 * MIN)).toBe('2895 min')
+    expect(lengthWords(73 * H)).toBe('73 h')
+    // Hours and minutes otherwise
+    expect(lengthWords(61 * MIN)).toBe('1 h 1 min')
+    expect(lengthWords(90 * MIN)).toBe('1 h 30 min')
+    expect(lengthWords(23 * H + 59 * MIN)).toBe('23 h 59 min')
+    expect(lengthWords(30 * H + 15 * MIN)).toBe('30 h 15 min')
+    expect(lengthWords(47 * H + 45 * MIN)).toBe('47 h 45 min')
+    expect(lengthWords(48 * H + 15 * MIN)).toBe('48 h 15 min')
+    // Whole days from 2 days
+    expect(lengthWords(48 * H)).toBe('2 days')
+    expect(lengthWords(72 * H)).toBe('3 days')
+    expect(lengthWords(90 * D)).toBe('90 days')
     // Nothing under a minute, or off a whole minute
     expect(lengthWords(0)).toBeNull()
     expect(lengthWords(30_000)).toBeNull()
     expect(lengthWords(MIN - 1)).toBeNull()
     expect(lengthWords(90_000)).toBeNull()
     expect(lengthWords(Number.NaN)).toBeNull()
+    expect(lengthWords(Number.POSITIVE_INFINITY)).toBeNull()
   })
 
   it('words an earlier alert’s window by each long window the alert table has', () => {

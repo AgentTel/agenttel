@@ -45,30 +45,33 @@ export const LINK_COPIED = 'Link copied'
  */
 export const LINK_WHAT = 'link'
 
-// --- A length: "14:15 – 15:00 · 45 min", "14 Aug – 12 Nov · 90 days", "within 6 h" ---
+// --- A length: "14:15 – 15:00 · 45 min", "14:00 – 15:30 · 1 h 30 min", "14 Aug – 12 Nov · 90 days", "within 6 h" ---
 
 /** "45 min", as the approved design has it. */
 const minutes = (n: number) => `${n} min`
 /** "3 h", as the charts name their steps ("1 h buckets"). */
 const hours = (n: number) => `${n} h`
+/** "1 h 30 min": whole hours, then the minutes past them. */
+const hoursAndMinutes = (h: number, m: number) => `${hours(h)} ${minutes(m)}`
 /** "9 days", as a long range has it: "3 Nov 12:00 – 12 Nov 12:00 · 9 days". */
 const days = (n: number) => `${n} days`
 
 /**
  * A length, in one set of words wherever the panel gives one: a range's beside the panel's heading and on
  * the band while it's picked (days by their dates included), and the long window of an earlier alert.
- * Minutes unless it's whole hours ("45 min", "90 min"); whole hours under 2 days ("2 h", "36 h"); whole
- * days from 2 days ("2 days", "90 days"). Null under a minute or off a whole minute: no chart that picks
- * has steps that small, and no burn-rate alert has a window that isn't whole hours.
+ * Nothing rounded, at any length: minutes under an hour ("45 min"); whole hours ("2 h", "49 h"); hours and
+ * minutes otherwise ("1 h 30 min", "30 h 15 min", "48 h 15 min"); whole days from 2 days ("2 days",
+ * "90 days"). Null under a minute or off a whole minute: no chart that picks has steps that small, and no
+ * burn-rate alert has a window that isn't whole hours. How long traces are kept has its own words (keptFor).
  */
 export function lengthWords(ms: number): string | null {
-  if (!(ms >= MINUTE) || ms % MINUTE) return null
-  if (ms % HOUR) return minutes(ms / MINUTE)
-  if (ms < 2 * DAY) return hours(ms / HOUR)
-  return ms % DAY ? NEEDS_UX_LONG_HOURS(ms / HOUR) : days(ms / DAY)
+  if (!Number.isFinite(ms) || ms < MINUTE || ms % MINUTE) return null
+  if (ms < HOUR) return minutes(ms / MINUTE)
+  if (ms >= 2 * DAY && ms % DAY === 0) return days(ms / DAY)
+  const h = Math.floor(ms / HOUR)
+  const m = (ms % HOUR) / MINUTE
+  return m ? hoursAndMinutes(h, m) : hours(h)
 }
-// NEEDS_UX: whole hours of 2 days or more that aren't whole days ("49 h": a 49-bucket drag on the 7-day page)
-export const NEEDS_UX_LONG_HOURS = (n: number) => `${n} h`
 
 /** A range of day buckets by its dates: "14 Aug – 12 Nov". */
 export function daySpan(from: number, to: number): string {
@@ -191,8 +194,8 @@ export const CORRECTION = 'Correction'
 export const correctionUntil = (to: string, reason: string) => ` until ${to}: ${reason}. Left out of the budget and burn-rate alerts.`
 /** Above any correction rows, which aren't deploys: "No deploys from 13:30 to 14:45." */
 export const noDeploys = (from: string, to: string) => `No deploys from ${from} to ${to}.`
-// NEEDS_UX: the same while the last bucket is still filling up, its end "now" as the span line above it has it
-export const NEEDS_UX_NO_DEPLOYS_TO_NOW = (from: string) => `No deploys from ${from} to now.`
+/** The same while the last bucket is still filling up, its end "now" as the span line above it has it. */
+export const noDeploysToNow = (from: string) => `No deploys from ${from} to now.`
 
 /** The breakdowns: an operation's SLO by status, a service-wide one by operation, a latency SLO by duration. */
 export const BY_STATUS = 'By status'
@@ -222,20 +225,21 @@ export const showMore = (n: number) => `Show ${n} more`
 /** Traces older than the install keeps: the counts above still hold. */
 export const tracesExpired = (kept: string, noun: string) =>
   `Traces are kept for ${kept}, so these ${noun} can't be listed. The counts above still hold.`
-/** How long traces are kept: "7 days", "1 day". */
+/** How long traces are kept, in its own words rather than a length's ("1 day", never "24 h"): "7 days", "1 day". */
 export const keptFor = (days: number) => (days === 1 ? '1 day' : `${days} days`)
 /** Part of the selection is older than the traces kept: "… so this list starts at 5 Nov 16:08. …" */
 export const tracesPartlyExpired = (kept: string, from: string) =>
   `Traces are kept for ${kept}, so this list starts at ${from}. The counts above cover the whole range.`
 /** Sampled traces: each stands for more than one request. */
 export const onlySomeKept = (n: string) => `Only some traces are kept here, so the list holds fewer than ${n}. The counts above are complete.`
-/** A few requests have no trace kept: "4 of these errors have no kept trace, …". */
+/**
+ * A few requests have no trace kept: "4 of these errors have no kept trace, so they can't be listed.", and
+ * for one "1 of these errors has no kept trace, so it can't be listed."
+ */
 export const noKeptTrace = (n: number, count: string, noun: string) =>
-  n === 1 ? NEEDS_UX_ONE_NO_KEPT_TRACE(count, noun) : `${count} of these ${noun} have no kept trace, so they can't be listed.`
-// NEEDS_UX: the same for one. "1 of these errors has no kept trace" is approved; the end of the sentence,
-// "so they can't be listed." as here or "so it can't be listed.", is still to be chosen
-export const NEEDS_UX_ONE_NO_KEPT_TRACE = (count: string, noun: string) =>
-  `${count} of these ${noun} has no kept trace, so they can't be listed.`
+  n === 1
+    ? `${count} of these ${noun} has no kept trace, so it can't be listed.`
+    : `${count} of these ${noun} have no kept trace, so they can't be listed.`
 /** The list is refused as too costly. */
 export const tooManyToList = (noun: string) => `Too many ${noun} to list for this range. Pick a shorter one.`
 /** Show more has reached its last step: "The list stops at 100. …" */

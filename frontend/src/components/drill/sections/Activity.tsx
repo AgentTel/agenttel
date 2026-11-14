@@ -6,7 +6,6 @@ import {
   CHANGES_HEADING,
   CORRECTION,
   NEEDS_UX_ACTIVITY_CUT,
-  NEEDS_UX_NO_DEPLOYS_TO_NOW,
   agentsSpan,
   agentsSpanToNow,
   changesSpan,
@@ -16,6 +15,7 @@ import {
   deployedWhere,
   lengthWords,
   noDeploys,
+  noDeploysToNow,
   nothingRecorded,
   nothingRecordedToNow,
   olderActivityFrom,
@@ -152,7 +152,7 @@ export function Changes({ changes, unit }: { changes: DrillChanges; unit: Select
   return (
     <DrillSection title={CHANGES_HEADING} description={description}>
       {!changes.hasDeploys && (
-        <EmptyLine className={changes.rows.length ? 'mb-1' : undefined}>{toNow ? NEEDS_UX_NO_DEPLOYS_TO_NOW(fromText) : noDeploys(fromText, toText)}</EmptyLine>
+        <EmptyLine className={changes.rows.length ? 'mb-1' : undefined}>{toNow ? noDeploysToNow(fromText) : noDeploys(fromText, toText)}</EmptyLine>
       )}
       {changes.rows.length > 0 && (
         <ul role="list">

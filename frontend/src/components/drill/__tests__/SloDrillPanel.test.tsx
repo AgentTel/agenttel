@@ -574,6 +574,25 @@ describe('the same panel in other cases', () => {
       expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 42', '1 s to 3 s 15', 'Over 3 s 4'])
     })
 
+    it('one slow request has no kept trace: the list says so in the singular', async () => {
+      serveDrill(api, {
+        [from]: {
+          breakdown: latencyBreakdown(),
+          requests: requestPage({
+            order: 'slowest',
+            matched: 61,
+            limited_by: ['not_kept'],
+            stored: { spans: 60, weight: 60, capped: false },
+            groups: null,
+          }),
+        },
+      })
+      open({ slo: searchSlo, series: latencySeries(), from, to: from + Q })
+      expect(
+        await within(await findRegion('The slow requests')).findByText("1 of these slow requests has no kept trace, so it can't be listed."),
+      ).toBeInTheDocument()
+    })
+
     it('the traces have expired: the list says so in its words', async () => {
       const traces = { kept_days: 7, held_from: iso(from + Q), expired: true, partly_expired: false }
       serveDrill(api, {
@@ -597,6 +616,31 @@ describe('the same panel in other cases', () => {
         ),
       ).toBeInTheDocument()
       expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 42', '1 s to 3 s 15', 'Over 3 s 4'])
+    })
+
+    it('traces kept for a day: the list says 1 day, never as a length', async () => {
+      const traces = { kept_days: 1, held_from: iso(from + Q), expired: true, partly_expired: false }
+      serveDrill(api, {
+        [from]: {
+          breakdown: latencyBreakdown({ traces }),
+          requests: requestPage({
+            order: 'slowest',
+            matched: 61,
+            spans: [],
+            limited_by: ['expired'],
+            stored: { spans: 0, weight: 0, capped: false },
+            groups: null,
+            traces,
+          }),
+        },
+      })
+      open({ slo: searchSlo, series: latencySeries(), from, to: from + Q })
+      expect(
+        await within(await findRegion('The slow requests')).findByText(
+          "Traces are kept for 1 day, so these slow requests can't be listed. The counts above still hold.",
+        ),
+      ).toBeInTheDocument()
+      expect(within(panel()).queryByText(/24 h/)).not.toBeInTheDocument()
     })
 
     it('a list refused as too costly says so in its words', async () => {
@@ -815,6 +859,29 @@ describe('when the stored traces can’t reach every request', () => {
     open({ from, to })
     expect(await screen.findByText("4 of these errors have no kept trace, so they can't be listed.")).toBeInTheDocument()
     expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 289', '504 Gateway Timeout 86', '500 Internal Server Error 23', 'No trace kept 4'])
+  })
+
+  it('J: one request has no kept trace, in the singular', async () => {
+    serveDrill(api, {
+      [from]: {
+        requests: requestPage({
+          limited_by: ['not_kept'],
+          stored: { spans: 401, weight: 401, capped: false },
+          groups: {
+            by: 'status',
+            rows: [
+              { scheme: 'http', code: 502, spans: 290, weight: 290 },
+              { scheme: 'http', code: 504, spans: 88, weight: 88 },
+              { scheme: 'http', code: 500, spans: 23, weight: 23 },
+            ],
+            unattributed: { weight: 1, reason: 'not_kept' },
+          },
+        }),
+      },
+    })
+    open({ from, to })
+    expect(await screen.findByText("1 of these errors has no kept trace, so it can't be listed.")).toBeInTheDocument()
+    expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 290', '504 Gateway Timeout 88', '500 Internal Server Error 23', 'No trace kept 1'])
   })
 
   it('a bucket still filling up: By status rows its scan found more or fewer of are shown as found, never scaled', async () => {
