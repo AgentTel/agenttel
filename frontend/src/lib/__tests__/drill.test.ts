@@ -1,9 +1,8 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest'
 import { chartBuckets } from '@/ui/timeBuckets'
 
-const { toastDone, toastFailed, copyText } = vi.hoisted(() => ({ toastDone: vi.fn(), toastFailed: vi.fn(), copyText: vi.fn() }))
+const { toastDone, toastFailed } = vi.hoisted(() => ({ toastDone: vi.fn(), toastFailed: vi.fn() }))
 vi.mock('@/ui/toast', () => ({ toastDone, toastFailed }))
-vi.mock('../clipboard', () => ({ copyText }))
 
 import {
   apportion,
@@ -23,8 +22,8 @@ import {
   writeDrill,
 } from '../drill'
 import {
+  NEEDS_UX_LONG_HOURS,
   NEEDS_UX_ONE_NO_KEPT_TRACE,
-  NEEDS_UX_ONE_OTHER_OPERATION,
   NO_STATUS_CODE,
   NO_TRACE_KEPT_ROW,
   TRACES_EXPIRED_ROW,
@@ -33,6 +32,9 @@ import {
   badWords,
   byTimeHeading,
   daySpan,
+  grpcRow,
+  keptFor,
+  lengthWords,
   listStops,
   mostAt,
   mostOn,
@@ -43,10 +45,10 @@ import {
   onlySomeKept,
   otherOperations,
   raisedBefore,
-  rangeLength,
   statusLabel,
   tooManyToList,
   tooManyToSort,
+  tracesExpired,
   tracesPartlyExpired,
 } from '../drillWords'
 import { formatMs } from '../format'
@@ -143,23 +145,43 @@ describe('the link', () => {
   })
 
   describe('Copy link', () => {
+    /** A page on plain http, where clipboard.ts copies by execCommand: it copies or it doesn't, and what it had selected. */
+    function copies(result: boolean) {
+      const copied: string[] = []
+      Object.defineProperty(window, 'isSecureContext', { configurable: true, value: false })
+      const execCommand = vi.fn(() => {
+        copied.push((document.activeElement as HTMLTextAreaElement).value)
+        return result
+      })
+      Object.defineProperty(document, 'execCommand', { configurable: true, writable: true, value: execCommand })
+      return copied
+    }
+
     beforeEach(() => {
       toastDone.mockClear()
       toastFailed.mockClear()
     })
-
-    it('says "Link copied"', async () => {
-      copyText.mockResolvedValue(true)
-      await expect(copyDrillLink('https://agenttel.example/slos/slo-1?drill=errors')).resolves.toBe(true)
-      expect(copyText).toHaveBeenCalledWith('https://agenttel.example/slos/slo-1?drill=errors')
-      expect(toastDone).toHaveBeenCalledWith('Link copied')
+    afterEach(() => {
+      delete (window as { isSecureContext?: boolean }).isSecureContext
+      delete (document as { execCommand?: unknown }).execCommand
     })
 
-    it('says so when it could not copy', async () => {
-      copyText.mockResolvedValue(false)
+    it('says "Link copied", once', async () => {
+      const copied = copies(true)
+      await expect(copyDrillLink('https://agenttel.example/slos/slo-1?drill=errors')).resolves.toBe(true)
+      expect(copied).toEqual(['https://agenttel.example/slos/slo-1?drill=errors'])
+      expect(toastDone).toHaveBeenCalledTimes(1)
+      expect(toastDone).toHaveBeenCalledWith('Link copied')
+      expect(toastFailed).not.toHaveBeenCalled()
+    })
+
+    it('says so when it could not copy, through the app’s own copy toast', async () => {
+      copies(false)
       await expect(copyDrillLink('https://agenttel.example/')).resolves.toBe(false)
       expect(toastDone).not.toHaveBeenCalled()
-      expect(toastFailed).toHaveBeenCalledWith("Couldn't copy the link")
+      // clipboard.ts's words for a link, with no hint to select it: the pinned link isn't on screen
+      expect(toastFailed).toHaveBeenCalledTimes(1)
+      expect(toastFailed).toHaveBeenCalledWith("Couldn't copy the link", undefined)
     })
   })
 })
@@ -325,8 +347,8 @@ describe('the panel’s words', () => {
     expect(tooManyToList(slow)).toBe('Too many slow requests to list for this range. Pick a shorter one.')
     // At 100
     expect(listStops(100)).toBe('The list stops at 100. A shorter range shows others.')
-    // Earlier alert, its long window as a range's length
-    expect(raisedBefore('bucket', rangeLength(3_600_000) as string)).toBe("Raised before this bucket. It isn't raised again within 1 h.")
+    // Earlier alert, its long window as a length
+    expect(raisedBefore('bucket', lengthWords(3_600_000) as string)).toBe("Raised before this bucket. It isn't raised again within 1 h.")
     // Old activity
     expect(olderActivityFrom('2 Jul 09:00')).toBe("Older activity isn't kept, so this starts at 2 Jul 09:00.")
     expect(olderActivityNone('range')).toBe("Older activity isn't kept, so there's none for this range.")
@@ -339,13 +361,67 @@ describe('the panel’s words', () => {
     expect(NO_STATUS_CODE).toBe('No status code')
     // A long range by its dates, and its length in days
     const aug14 = new Date(2026, 7, 14).getTime()
-    expect(`${daySpan(aug14, new Date(2026, 10, 12).getTime())} · ${rangeLength(90 * 86_400_000)}`).toBe('14 Aug – 12 Nov · 90 days')
-    expect(rangeLength(9 * 86_400_000)).toBe('9 days')
+    expect(`${daySpan(aug14, new Date(2026, 10, 12).getTime())} · ${lengthWords(90 * 86_400_000)}`).toBe('14 Aug – 12 Nov · 90 days')
+    expect(lengthWords(9 * 86_400_000)).toBe('9 days')
   })
 
-  it('keeps one of a plural the approved words only give for many as a placeholder for UX', () => {
-    expect(otherOperations(1)).toBe(NEEDS_UX_ONE_OTHER_OPERATION)
+  it('gives one of each in the approved singular', () => {
+    expect(badWords(false, '300 ms').count(1)).toBe('1 error')
+    expect(ofRequests(1, false)).toBe('of 1 request')
+    expect(otherOperations(1)).toBe('1 other operation')
+    expect(keptFor(1)).toBe('1 day')
+    expect(tracesPartlyExpired(keptFor(1), '12 Nov 14:38')).toBe(
+      'Traces are kept for 1 day, so this list starts at 12 Nov 14:38. The counts above cover the whole range.',
+    )
+    expect(tracesExpired(keptFor(1), 'errors')).toBe("Traces are kept for 1 day, so these errors can't be listed. The counts above still hold.")
+    expect(keptFor(7)).toBe('7 days')
+    // Its start is approved; its end is still to be chosen, so it stays a placeholder with today's words
     expect(noKeptTrace(1, '1', 'errors')).toBe(NEEDS_UX_ONE_NO_KEPT_TRACE('1', 'errors'))
+    expect(noKeptTrace(1, '1', 'errors')).toBe("1 of these errors has no kept trace, so they can't be listed.")
+  })
+
+  it('measures a length in one set of words, at each edge of its rules', () => {
+    const MIN = 60_000
+    const H = 60 * MIN
+    const D = 24 * H
+    // Minutes unless it's whole hours
+    expect(lengthWords(MIN)).toBe('1 min')
+    expect(lengthWords(45 * MIN)).toBe('45 min')
+    expect(lengthWords(59 * MIN)).toBe('59 min')
+    expect(lengthWords(H)).toBe('1 h')
+    expect(lengthWords(61 * MIN)).toBe('61 min')
+    expect(lengthWords(90 * MIN)).toBe('90 min')
+    expect(lengthWords(2 * H)).toBe('2 h')
+    // Whole hours under 2 days
+    expect(lengthWords(24 * H)).toBe('24 h')
+    expect(lengthWords(36 * H)).toBe('36 h')
+    expect(lengthWords(47 * H)).toBe('47 h')
+    expect(lengthWords(2 * D - MIN)).toBe('2879 min')
+    // Whole days from 2 days
+    expect(lengthWords(2 * D)).toBe('2 days')
+    expect(lengthWords(3 * D)).toBe('3 days')
+    expect(lengthWords(90 * D)).toBe('90 days')
+    // From 2 days, whole hours that aren't whole days wait for their words; other lengths are minutes still
+    expect(lengthWords(49 * H)).toBe(NEEDS_UX_LONG_HOURS(49))
+    expect(lengthWords(49 * H)).toBe('49 h')
+    expect(lengthWords(3 * D - H)).toBe(NEEDS_UX_LONG_HOURS(71))
+    expect(lengthWords(2 * D + 15 * MIN)).toBe('2895 min')
+    // Nothing under a minute, or off a whole minute
+    expect(lengthWords(0)).toBeNull()
+    expect(lengthWords(30_000)).toBeNull()
+    expect(lengthWords(MIN - 1)).toBeNull()
+    expect(lengthWords(90_000)).toBeNull()
+    expect(lengthWords(Number.NaN)).toBeNull()
+  })
+
+  it('words an earlier alert’s window by each long window the alert table has', () => {
+    // BURN_RATE_ALERT_WINDOWS' long windows: 1 h, 6 h, 24 h and 72 h
+    expect([1, 6, 24, 72].map(h => raisedBefore('range', lengthWords(h * 3_600_000) as string))).toEqual([
+      "Raised before this range. It isn't raised again within 1 h.",
+      "Raised before this range. It isn't raised again within 6 h.",
+      "Raised before this range. It isn't raised again within 24 h.",
+      "Raised before this range. It isn't raised again within 3 days.",
+    ])
   })
 
   it('bands a latency SLO’s slow requests by the round edges the API gives, 1-3-10', () => {
@@ -359,10 +435,16 @@ describe('the panel’s words', () => {
     expect(statusLabel('http', 502)).toBe('502 Bad Gateway')
     expect(statusLabel('http', 504)).toBe('504 Gateway Timeout')
     expect(statusLabel('http', 500)).toBe('500 Internal Server Error')
-    expect(statusLabel('http', 599)).toBe('599')
     expect(statusLabel('grpc', 14)).toBe('gRPC 14 Unavailable')
     expect(statusLabel('grpc', 4)).toBe('gRPC 4 Deadline exceeded')
     expect(statusLabel(null, null)).toBe('No status code')
+  })
+
+  it('gives a code with no name its number alone, and a request row’s gRPC status by its code', () => {
+    expect(statusLabel('http', 418)).toBe('418')
+    expect(statusLabel('http', 599)).toBe('599')
+    expect(statusLabel('grpc', 17)).toBe('gRPC 17')
+    expect(grpcRow(14)).toBe('gRPC 14')
   })
 
   it('counts requests in full, one as one', () => {

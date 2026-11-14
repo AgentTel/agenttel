@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, describe, it, expect, vi } from 'vitest
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
 import type { CSSProperties } from 'react'
 import { ThemeProvider, useTheme } from '@/contexts/ThemeContext'
-import { rangeLength } from '@/lib/drillWords'
+import { lengthWords } from '@/lib/drillWords'
 import {
   TimeChart,
   buildTimeChartOption,
@@ -1160,13 +1160,19 @@ describe('bucket and range words', () => {
     expect(selectionLength(local(0), local(0) + 3 * DAY, DAY)).toBe('3 days')
   })
 
-  it('measure a length in days from two, then hours, then minutes', () => {
-    expect(rangeLength(45 * MIN)).toBe('45 min')
-    expect(rangeLength(60 * MIN)).toBe('1 h')
-    expect(rangeLength(24 * 60 * MIN)).toBe('24 h')
-    expect(rangeLength(2 * 24 * 60 * MIN)).toBe('2 days')
-    expect(rangeLength(30_000)).toBeNull()
-    expect(rangeLength(90_000)).toBeNull()
+  it('give the band and the panel’s heading one length: minutes, whole hours under 2 days, whole days from 2', () => {
+    const HOUR = 60 * MIN
+    const hourly = chartBuckets({ series: [], from: local(0), to: local(0) + 7 * 24 * HOUR, bucketMs: HOUR })
+    const ends = (n: number) => [hourly[0]!, hourly[n - 1]!] as const
+    // The 7-day page's hour buckets: 36 of them, 48, and 49
+    expect(rangeLabel(...ends(36), HOUR)).toBe('12 Nov 00:00 – 13 Nov 12:00 · 36 h')
+    expect(selectionLength(local(0), local(0) + 36 * HOUR, HOUR)).toBe('36 h')
+    expect(rangeLabel(...ends(48), HOUR)).toBe('12 Nov 00:00 – 14 Nov 00:00 · 2 days')
+    expect(selectionLength(local(0), local(0) + 48 * HOUR, HOUR)).toBe('2 days')
+    expect(rangeLabel(...ends(49), HOUR)).toBe('12 Nov 00:00 – 14 Nov 01:00 · 49 h')
+    expect(selectionLength(local(0), local(0) + 49 * HOUR, HOUR)).toBe(lengthWords(49 * HOUR))
+    // Six quarter hours are 90 min, never rounded to hours
+    expect(selectionLength(local(14), local(15, 30), Q)).toBe('90 min')
   })
 })
 

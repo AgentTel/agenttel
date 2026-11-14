@@ -988,6 +988,19 @@ describe('agents and changes, at their edges', () => {
     ])
   })
 
+  it('L: an alert with a 72-hour window says so in days, as a length does', async () => {
+    const from = at(12, 15)
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({ from: iso(from), to: iso(from + Q), figures: { total: 1820, errors: 41, bad: 41, sli: 0.977473, burn_rate: 4.5, p99_ms: 900 } }),
+        alerts: [auditRow('alert-slow', at(10, 16), { input_data: { slo_id: paymentsSlo.id, alert_window: { long_window_hours: 72, short_window_minutes: 360 } } })],
+      },
+    })
+    open({ from, to: from + Q })
+    expect(await within(await findRegion('What the agents did')).findByText("Raised before this bucket. It isn't raised again within 3 days.")).toBeInTheDocument()
+    expect(timedRows('What the agents did')[0]).toMatch(/^10 Nov 16:00 \| SLO agent/)
+  })
+
   it('L: an alert whose window had closed before the bucket isn’t shown', async () => {
     const from = at(12, 15)
     serveDrill(api, {

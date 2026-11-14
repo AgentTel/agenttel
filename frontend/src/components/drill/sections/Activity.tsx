@@ -6,20 +6,19 @@ import {
   CHANGES_HEADING,
   CORRECTION,
   NEEDS_UX_ACTIVITY_CUT,
-  NEEDS_UX_NOTHING_RECORDED_TO_NOW,
-  NEEDS_UX_WINDOW_HOURS,
   agentsSpan,
   agentsSpanToNow,
   changesSpan,
   correctionUntil,
   deployed,
   deployedWhere,
+  lengthWords,
   noDeploys,
   nothingRecorded,
+  nothingRecordedToNow,
   olderActivityFrom,
   olderActivityNone,
   raisedBefore,
-  rangeLength,
   type SelectionUnit,
 } from '@/lib/drillWords'
 import { spansDays } from '@/ui/timeBuckets'
@@ -91,19 +90,21 @@ export function Activity({
           ? olderActivityNone(unit)
           : olderActivityFrom(clockText(keptAt, { withDate: true }))
   const alert = activity.earlierAlert
+  // The alert table's long windows (1 h, 6 h, 24 h, 72 h) are whole hours, so each has its length in words
+  const alertWindow = alert ? lengthWords(alert.hours * HOUR) : null
   const empty = !alert && activity.rows.length === 0
 
   return (
     <DrillSection title={AGENTS_HEADING} description={description}>
       {notKept && <EmptyLine className={empty ? undefined : 'mb-1'}>{notKept}</EmptyLine>}
       {empty ? (
-        !notKept && <EmptyLine>{toNow ? NEEDS_UX_NOTHING_RECORDED_TO_NOW(service, fromText) : nothingRecorded(service, fromText, toText)}</EmptyLine>
+        !notKept && <EmptyLine>{toNow ? nothingRecordedToNow(service, fromText) : nothingRecorded(service, fromText, toText)}</EmptyLine>
       ) : (
         <ul role="list">
           {alert && (
             <TimedRow time={time(alert.entry.timestamp)} dateTime={alert.entry.timestamp}>
               <AuditText entry={alert.entry} />
-              <span className="mt-0.5 block text-xs text-text-3">{raisedBefore(unit, rangeLength(alert.hours * HOUR) ?? NEEDS_UX_WINDOW_HOURS(alert.hours))}</span>
+              {alertWindow && <span className="mt-0.5 block text-xs text-text-3">{raisedBefore(unit, alertWindow)}</span>}
             </TimedRow>
           )}
           {activity.rows.map(entry => (

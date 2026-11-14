@@ -6,8 +6,8 @@ import { thresholdText } from '@/components/slo/sloText'
 import type { SloDrill } from '@/hooks/useSloDrill'
 import { clockText } from '@/lib/drill'
 import {
-  NEEDS_UX_GRPC_ROW,
   badWords,
+  grpcRow,
   keptFor,
   listStops,
   noKeptTrace,
@@ -57,7 +57,7 @@ function limitLines(page: DrillRequestPage, b: SloBreakdown, words: BadWords): s
 
 function RequestRow({ span, latency, wide, dated }: { span: DrillSpan; latency: boolean; wide: boolean; dated: boolean }) {
   const failed = span.status === 'error'
-  const status = span.http_status != null ? String(span.http_status) : span.grpc_status != null ? NEEDS_UX_GRPC_ROW(span.grpc_status) : null
+  const status = span.http_status != null ? String(span.http_status) : span.grpc_status != null ? grpcRow(span.grpc_status) : null
   // On a service-wide SLO the second line starts with the operation; otherwise it's there only for an error
   const detail = [wide ? span.operation : null, span.error].filter(Boolean).join(' · ')
   return (

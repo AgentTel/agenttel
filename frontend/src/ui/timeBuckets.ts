@@ -3,7 +3,7 @@
  * on the axis is nearest, and how a bucket or a range reads.
  */
 import dayjs from 'dayjs'
-import { daySpan, rangeLength } from '@/lib/drillWords'
+import { daySpan, lengthWords } from '@/lib/drillWords'
 import type { TimeChartData, TimeInput } from './TimeChart'
 
 const MINUTE = 60_000
@@ -137,7 +137,7 @@ export function selectionText(from: number, to: number, bucketMs: number): strin
 /** A range of whole buckets' length, which a panel's header gives after its ends: "45 min". Null for one bucket. */
 export function selectionLength(from: number, to: number, bucketMs: number): string | null {
   const step = bucketMs > 0 ? bucketMs : to - from
-  return to - from > step ? rangeLength(to - from) : null
+  return to - from > step ? lengthWords(to - from) : null
 }
 
 /** The label above a range while it's picked, and its length: "14:15 – 15:00 · 45 min". */
@@ -150,6 +150,6 @@ export function rangeLabel(first: ChartBucket, last: ChartBucket, bucketMs: numb
       : spansDays(first.from, end)
         ? `${dayjs(first.from).format(`D MMM ${fmt}`)} – ${dayjs(end).format(`D MMM ${fmt}`)}`
         : `${dayjs(first.from).format(fmt)} – ${dayjs(end).format(fmt)}`
-  const length = rangeLength(end - first.from)
+  const length = lengthWords(end - first.from)
   return length ? `${span} · ${length}` : span
 }

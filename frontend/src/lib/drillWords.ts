@@ -1,8 +1,9 @@
 /**
  * The chart drill-down's words, in one place.
  *
- * The approved designs' words (14 Nov), for the panel and for the limits the API finds, are used as they
- * are. A word they don't have is a placeholder named NEEDS_UX_…, waiting for UX, so swapping it is one edit.
+ * The approved designs' words (14 Nov), for the panel and for the limits the API finds, and the answers
+ * approved for the words they left open, are used as they are. A word none of them has is a placeholder
+ * named NEEDS_UX_…, waiting for approval, so swapping it is one edit.
  */
 import dayjs from 'dayjs'
 import { formatWhole } from './format'
@@ -38,10 +39,13 @@ export const ZOOM_PAGE = 'Zoom page to this'
 export const COPY_LINK = 'Copy link'
 /** The toast after Copy link. */
 export const LINK_COPIED = 'Link copied'
-// NEEDS_UX: the toast when the copy fails; the app's other copies say "Couldn't copy the {what}"
-export const NEEDS_UX_LINK_NOT_COPIED = "Couldn't copy the link"
+/**
+ * What Copy link copies, as the app's own copy toast names it when the copy fails (clipboard.ts's
+ * copyWithToast, "Couldn't copy the {what}"): "Couldn't copy the link".
+ */
+export const LINK_WHAT = 'link'
 
-// --- A range's length: "14:15 – 15:00 · 45 min" ---
+// --- A length: "14:15 – 15:00 · 45 min", "14 Aug – 12 Nov · 90 days", "within 6 h" ---
 
 /** "45 min", as the approved design has it. */
 const minutes = (n: number) => `${n} min`
@@ -51,15 +55,20 @@ const hours = (n: number) => `${n} h`
 const days = (n: number) => `${n} days`
 
 /**
- * A range's length: whole days from two, else whole hours, else minutes. Null under a minute or
- * off a whole minute: no chart that picks has steps that small.
+ * A length, in one set of words wherever the panel gives one: a range's beside the panel's heading and on
+ * the band while it's picked (days by their dates included), and the long window of an earlier alert.
+ * Minutes unless it's whole hours ("45 min", "90 min"); whole hours under 2 days ("2 h", "36 h"); whole
+ * days from 2 days ("2 days", "90 days"). Null under a minute or off a whole minute: no chart that picks
+ * has steps that small, and no burn-rate alert has a window that isn't whole hours.
  */
-export function rangeLength(ms: number): string | null {
+export function lengthWords(ms: number): string | null {
   if (!(ms >= MINUTE) || ms % MINUTE) return null
-  if (ms >= 2 * DAY && ms % DAY === 0) return days(ms / DAY)
-  if (ms % HOUR === 0) return hours(ms / HOUR)
-  return minutes(ms / MINUTE)
+  if (ms % HOUR) return minutes(ms / MINUTE)
+  if (ms < 2 * DAY) return hours(ms / HOUR)
+  return ms % DAY ? NEEDS_UX_LONG_HOURS(ms / HOUR) : days(ms / DAY)
 }
+// NEEDS_UX: whole hours of 2 days or more that aren't whole days ("49 h": a 49-bucket drag on the 7-day page)
+export const NEEDS_UX_LONG_HOURS = (n: number) => `${n} h`
 
 /** A range of day buckets by its dates: "14 Aug – 12 Nov". */
 export function daySpan(from: number, to: number): string {
@@ -99,7 +108,7 @@ export function badWords(latency: boolean, threshold: string): BadWords {
       }
     : {
         cell: 'Errors',
-        count: n => `${formatWhole(n)} ${one(n) ? NEEDS_UX_ONE_ERROR : 'errors'}`,
+        count: n => `${formatWhole(n)} ${one(n) ? 'error' : 'errors'}`,
         list: 'The errors',
         noun: 'errors',
         none: unit => `No errors in this ${unit}.`,
@@ -108,13 +117,10 @@ export function badWords(latency: boolean, threshold: string): BadWords {
 
 /** Whether a count reads as one: "1 error", not "1 errors". */
 const one = (n: number) => Math.round(n) === 1
-// NEEDS_UX: the singulars, which the approved words only show in the plural ("1 error", "of 1 request")
-export const NEEDS_UX_ONE_ERROR = 'error'
-export const NEEDS_UX_ONE_REQUEST = 'request'
 
-/** The figures: "402 · of 1,812 requests", "of 806 requests so far" on a bucket still filling up. */
+/** The figures: "402 · of 1,812 requests", "of 1 request", "of 806 requests so far" on a bucket still filling up. */
 export const ofRequests = (n: number, soFar: boolean) =>
-  `of ${formatWhole(n)} ${one(n) ? NEEDS_UX_ONE_REQUEST : 'requests'}${soFar ? ` ${SO_FAR}` : ''}`
+  `of ${formatWhole(n)} ${one(n) ? 'request' : 'requests'}${soFar ? ` ${SO_FAR}` : ''}`
 export const SO_FAR = 'so far'
 export const SLI_CELL = 'SLI'
 /** A latency SLO's SLI cell: "Under 300 ms". */
@@ -157,12 +163,13 @@ export const agentsSpan = (from: string, to: string, unit: SelectionUnit) => `${
 /** The same while the hour after hasn't ended: "15:45 to now · this bucket and after". */
 export const agentsSpanToNow = (from: string, unit: SelectionUnit) => `${from} to now · this ${unit} and after`
 export const nothingRecorded = (service: string, from: string, to: string) => `Nothing recorded for ${service} from ${from} to ${to}.`
-// NEEDS_UX: the same while the hour after hasn't ended, its end "now" as state F's span line has it
-export const NEEDS_UX_NOTHING_RECORDED_TO_NOW = (service: string, from: string) => `Nothing recorded for ${service} from ${from} to now.`
-/** Under the burn-rate alert raised before the selection, still in its long window: "… within 1 h." */
+/** The same while the hour after hasn't ended, its end "now" as the span line has it. */
+export const nothingRecordedToNow = (service: string, from: string) => `Nothing recorded for ${service} from ${from} to now.`
+/**
+ * Under the burn-rate alert raised before the selection, still in its long window, that window's length
+ * (lengthWords): "… within 1 h.", "… within 24 h.", "… within 3 days."
+ */
 export const raisedBefore = (unit: SelectionUnit, window: string) => `Raised before this ${unit}. It isn't raised again within ${window}.`
-// NEEDS_UX: that window when it isn't whole minutes, which a range's length can't word ("0.001 h")
-export const NEEDS_UX_WINDOW_HOURS = (hours: number) => `${hours} h`
 /** The audit log doesn't reach back to the selection's start: "… so this starts at 2 Jul 09:00." */
 export const olderActivityFrom = (when: string) => `Older activity isn't kept, so this starts at ${when}.`
 /** … nor to any of it. */
@@ -188,10 +195,8 @@ export const BY_OPERATION = 'By operation'
 export const BY_DURATION = 'By duration'
 /** Under the heading: "All 402 errors", "All 61 over 300 ms". */
 export const allOf = (count: string) => `All ${count}`
-/** The operations past the named ones, folded into one row: "12 other operations". */
-export const otherOperations = (n: number) => (n === 1 ? NEEDS_UX_ONE_OTHER_OPERATION : `${n} other operations`)
-// NEEDS_UX: the singular, which the approved words only show in the plural ("12 other operations")
-export const NEEDS_UX_ONE_OTHER_OPERATION = '1 other operation'
+/** The operations past the named ones, folded into one row: "12 other operations", "1 other operation". */
+export const otherOperations = (n: number) => (n === 1 ? '1 other operation' : `${n} other operations`)
 /** The rest of By status, when part of the selection's traces have expired. */
 export const TRACES_EXPIRED_ROW = 'Traces expired'
 /** … or when some requests have no kept trace. */
@@ -212,10 +217,8 @@ export const showMore = (n: number) => `Show ${n} more`
 /** Traces older than the install keeps: the counts above still hold. */
 export const tracesExpired = (kept: string, noun: string) =>
   `Traces are kept for ${kept}, so these ${noun} can't be listed. The counts above still hold.`
-/** How long traces are kept: "7 days". */
-export const keptFor = (days: number) => (days === 1 ? NEEDS_UX_KEPT_ONE_DAY : `${days} days`)
-// NEEDS_UX: an install that keeps traces a day ("Traces are kept for 1 day, …"); the approved words have "7 days"
-export const NEEDS_UX_KEPT_ONE_DAY = '1 day'
+/** How long traces are kept: "7 days", "1 day". */
+export const keptFor = (days: number) => (days === 1 ? '1 day' : `${days} days`)
 /** Part of the selection is older than the traces kept: "… so this list starts at 5 Nov 16:08. …" */
 export const tracesPartlyExpired = (kept: string, from: string) =>
   `Traces are kept for ${kept}, so this list starts at ${from}. The counts above cover the whole range.`
@@ -224,7 +227,8 @@ export const onlySomeKept = (n: string) => `Only some traces are kept here, so t
 /** A few requests have no trace kept: "4 of these errors have no kept trace, …". */
 export const noKeptTrace = (n: number, count: string, noun: string) =>
   n === 1 ? NEEDS_UX_ONE_NO_KEPT_TRACE(count, noun) : `${count} of these ${noun} have no kept trace, so they can't be listed.`
-// NEEDS_UX: the same for one, which the approved words only show in the plural ("4 of these errors have …")
+// NEEDS_UX: the same for one. "1 of these errors has no kept trace" is approved; the end of the sentence,
+// "so they can't be listed." as here or "so it can't be listed.", is still to be chosen
 export const NEEDS_UX_ONE_NO_KEPT_TRACE = (count: string, noun: string) =>
   `${count} of these ${noun} has no kept trace, so they can't be listed.`
 /** The list is refused as too costly. */
@@ -316,17 +320,17 @@ export function statusLabel(scheme: 'http' | 'grpc' | null, code: number | null)
   if (scheme == null || code == null) return NO_STATUS_CODE
   if (scheme === 'grpc') {
     const name = GRPC_NAMES[code]
-    return name ? `gRPC ${code} ${name}` : NEEDS_UX_GRPC_UNNAMED(code)
+    return name ? `gRPC ${code} ${name}` : grpcUnnamed(code)
   }
   const reason = HTTP_REASONS[code]
-  return reason ? `${code} ${reason}` : NEEDS_UX_HTTP_UNNAMED(code)
+  return reason ? `${code} ${reason}` : httpUnnamed(code)
 }
-// NEEDS_UX: a status code with no name to give it, by its number alone ("418", "gRPC 17")
-export const NEEDS_UX_HTTP_UNNAMED = (code: number) => String(code)
-export const NEEDS_UX_GRPC_UNNAMED = (code: number) => `gRPC ${code}`
+/** A status code with no name to give it, by its number alone: "418", "gRPC 17". */
+export const httpUnnamed = (code: number) => String(code)
+export const grpcUnnamed = (code: number) => `gRPC ${code}`
 
-// NEEDS_UX: a request row's status when it's gRPC's ("502" for HTTP, as the approved design has it)
-export const NEEDS_UX_GRPC_ROW = (code: number) => `gRPC ${code}`
+/** A request row's status when it's gRPC's, in the row's narrow place: "gRPC 14" ("502" for HTTP). */
+export const grpcRow = (code: number) => `gRPC ${code}`
 
 // --- The Traces page, as Open in Traces lands on it ---
 

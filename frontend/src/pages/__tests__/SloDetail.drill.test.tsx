@@ -109,9 +109,9 @@ vi.mock('@/components/slo/sloForm', async importOriginal => ({
 }))
 vi.mock('@/hooks/useDeployments', () => ({ useDeployments: () => ({ data: [] }) }))
 vi.mock('@/contexts/ThemeContext', () => ({ useTheme: () => ({ resolvedTheme: 'light' }) }))
-const { toastDone, toastFailed, copyText } = vi.hoisted(() => ({ toastDone: vi.fn(), toastFailed: vi.fn(), copyText: vi.fn() }))
+const { toastDone, toastFailed, copyWithToast } = vi.hoisted(() => ({ toastDone: vi.fn(), toastFailed: vi.fn(), copyWithToast: vi.fn() }))
 vi.mock('@/ui/toast', async importOriginal => ({ ...(await importOriginal<typeof import('@/ui/toast')>()), toastDone, toastFailed }))
-vi.mock('@/lib/clipboard', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/clipboard')>()), copyText }))
+vi.mock('@/lib/clipboard', async importOriginal => ({ ...(await importOriginal<typeof import('@/lib/clipboard')>()), copyWithToast }))
 
 // The charts draw on a canvas jsdom doesn't have: each gets a stand-in for its ECharts instance whose
 // plot is 40 to 520 px across and 12 to 160 px down, so the bands find their place
@@ -242,7 +242,7 @@ beforeEach(() => {
   })
   toastDone.mockClear()
   toastFailed.mockClear()
-  copyText.mockReset()
+  copyWithToast.mockReset()
 })
 afterEach(() => {
   window.matchMedia = realMatchMedia
@@ -388,12 +388,14 @@ describe('the SLO page’s drill-down', () => {
 
   it('Copy link copies the page with its range pinned where the chart read it', async () => {
     const user = userEvent.setup()
-    copyText.mockResolvedValue(true)
+    copyWithToast.mockResolvedValue(true)
     renderPage('/slos/slo-1?from=now-2h')
     pickWithKeys(4)
     await user.click(screen.getByRole('button', { name: 'Copy link' }))
     await waitFor(() => expect(toastDone).toHaveBeenCalledWith('Link copied'))
-    const link = new URL(copyText.mock.calls[0]?.[0] as string)
+    // Through the app's own copy toast, which words a failure for a link and stays quiet on success
+    expect(copyWithToast).toHaveBeenCalledWith(expect.any(String), 'link', { hint: null, quiet: true })
+    const link = new URL(copyWithToast.mock.calls[0]?.[0] as string)
     expect(link.pathname).toBe('/slos/slo-1')
     expect(Date.parse(link.searchParams.get('from') as string)).toBe(AS_OF - 2 * 3_600_000)
     expect(Date.parse(link.searchParams.get('to') as string)).toBe(AS_OF)

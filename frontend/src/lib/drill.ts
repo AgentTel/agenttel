@@ -8,9 +8,9 @@ import type { SloSeries } from '@/api/client'
 import type { ChartPin, DrillTracesLink } from '@/api/drill'
 import type { ChartBucket } from '@/ui/timeBuckets'
 import { bucketsIn, spansDays } from '@/ui/timeBuckets'
-import { toastDone, toastFailed } from '@/ui/toast'
-import { copyText } from './clipboard'
-import { LINK_COPIED, NEEDS_UX_LINK_NOT_COPIED, type SelectionUnit } from './drillWords'
+import { toastDone } from '@/ui/toast'
+import { copyWithToast } from './clipboard'
+import { LINK_COPIED, LINK_WHAT, type SelectionUnit } from './drillWords'
 import { MAX_TRACE_RANGE_MS, absoluteParams, relativeOffset } from './time-range'
 import { tracesPath, type TracesView } from './traces-url'
 
@@ -106,11 +106,13 @@ export function drillLink(
   return `${origin}${pathname}?${next.toString()}`
 }
 
-/** Copies a panel's link, and says so. */
+/**
+ * Copies a panel's link, and says so: "Link copied", or the app's own copy toast when it can't ("Couldn't
+ * copy the link"), with no hint to select it, since the pinned link isn't on screen.
+ */
 export async function copyDrillLink(url: string): Promise<boolean> {
-  const copied = await copyText(url)
+  const copied = await copyWithToast(url, LINK_WHAT, { hint: null, quiet: true })
   if (copied) toastDone(LINK_COPIED)
-  else toastFailed(NEEDS_UX_LINK_NOT_COPIED)
   return copied
 }
 
