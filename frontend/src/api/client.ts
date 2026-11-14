@@ -240,23 +240,11 @@ async function requestPaginated<T>(
 
 /**
  * Like `request<T>` but also returns the envelope's `meta` block, typed: for endpoints whose
- * meta carries more than pagination (GET /api/audit/summary).
+ * meta carries more than pagination (GET /api/audit/summary). Failures are `requestEnvelope`'s.
  */
-async function requestWithMeta<T, M>(path: string, options?: RequestInit): Promise<{ data: T; meta: M }> {
-  const response = await fetchWithRetry(`${BASE_URL}${path}`, {
-    headers: getAuthHeaders(),
-    ...options,
-  })
-  if (!response.ok) {
-    if (response.status === 401) {
-      sendToSignIn()
-    }
-    const errorBody = await response.json().catch(() => ({}))
-    throw new Error(errorBody.detail || `API error: ${response.status}`)
-  }
-  const envelope = (await response.json()) as ApiResponse<T> & { meta: M }
-  if (envelope.error) throw new Error(envelope.error)
-  return { data: envelope.data, meta: envelope.meta }
+async function requestWithMeta<T, M>(path: string, options?: LongRequest): Promise<{ data: T; meta: M }> {
+  const { data, meta } = await requestEnvelope<T, M>(path, options)
+  return { data, meta: meta as M }
 }
 
 /** The query string for GET /api/audit. */
