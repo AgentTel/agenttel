@@ -13,7 +13,10 @@ Rules every implementation keeps:
                       [now − 7 d, now) reads minutes and starts 7 days back. None: the
                       store's own clock, read once for the call
     sli_series ─────▶ dense buckets, epoch-aligned, [start, end), resolution
-                      by age (minutes within 7 days, hours beyond)
+                      by age (minutes within 7 days, hours beyond), or the caller's pin:
+                      one of a chart's buckets reads as the chart read it
+    held ───────────▶ sli_held_from: the first whole bucket a series at a resolution counts;
+                      span_retention_horizon: the oldest raw span kept; both as of the caller's now
     sli_window ─────▶ one bucket per key over [start, end), not aligned to W;
                       its start says how far back the store's data goes
                       (sli_window_start says the same without reading)
@@ -169,12 +172,15 @@ class TelemetryStore(ABC):
         with_latency: bool = False,
         with_p99: bool = True,
         all_spans: bool = False,
+        resolution: timedelta | None = None,
         now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
         """Total, errors and latency per bucket for every key, in one call. ``with_p99`` False is for
         a caller that only counts: asked for no percentile and no histogram, the store reads none,
         which on a long range over many keys is most of the read's memory. ``now``: the caller's,
-        which the resolution and retention are measured back from (see the rules above)."""
+        which the resolution and retention are measured back from (see the rules above).
+        ``resolution``: MINUTE or HOUR, read at instead of what the range's age says
+        (``series.plan_series``); retention still cuts where ``sli_held_from`` says for it."""
 
     @abstractmethod
     async def sli_window(
@@ -211,6 +217,20 @@ class TelemetryStore(ABC):
         """The oldest time retention leaves in the SLI rollup a long read uses, as of ``now``, None while
         nothing is deleted. Retention alone, unlike ``sli_window_start``: a store that began recently has
         deleted nothing, and its windows really are still growing."""
+
+    @abstractmethod
+    async def sli_held_from(self, resolution: timedelta, *, now: datetime | None = None) -> datetime | None:
+        """The first whole bucket of ``resolution`` (MINUTE or HOUR) the store holds as of ``now``, None while
+        it holds everything: where every ``sli_series`` read at that resolution starts counting, whatever its
+        start, since a bucket retention cut through reads as empty. Retention alone, as the series' cut is: a
+        store's own start isn't one. A read at a finer resolution than a chart's holds the chart's spans only
+        from here on."""
+
+    @abstractmethod
+    async def span_retention_horizon(self, *, now: datetime | None = None) -> datetime | None:
+        """The oldest span time raw retention keeps as of ``now``, None while nothing deletes spans. Raw spans
+        can be kept for less time than the SLI series counts them (ClickHouse's rollups outlive them): a
+        bucket's own spans are there only after this."""
 
     @abstractmethod
     async def sli_inside(

@@ -60,6 +60,26 @@ def test_the_7_day_boundary():
     assert past.resolution == HOUR
 
 
+def test_a_pinned_resolution_plans_instead_of_the_ranges_age():
+    """The 7-day chart's first bucket starts before 7 days back: by its own start it plans hours, pinned
+    to the chart's minutes it plans the bucket the chart did."""
+    chart = plan_series(NOW - timedelta(days=7), NOW, HOUR, now=NOW)
+    first = chart.bucket_starts()[0]
+    assert chart.resolution == MINUTE and first < NOW - timedelta(days=7)
+    assert plan_series(first, first + HOUR, HOUR, now=NOW).resolution == HOUR
+    pinned = plan_series(first, first + HOUR, HOUR, now=NOW, resolution=MINUTE)
+    assert (pinned.start, pinned.step, pinned.resolution) == (first, HOUR, MINUTE)
+    old = plan_series(NOW - timedelta(hours=3), NOW, timedelta(seconds=90), now=NOW, resolution=HOUR)
+    assert (old.resolution, old.step) == (HOUR, HOUR)  # the step still rounds up to it
+
+
+def test_a_series_is_read_only_in_minutes_or_hours():
+    for resolution in (timedelta(seconds=30), 5 * MINUTE, timedelta(days=1)):
+        with pytest.raises(ValueError):
+            plan_series(NOW - timedelta(hours=1), NOW, HOUR, now=NOW, resolution=resolution)
+    assert plan_series(NOW - timedelta(hours=1), NOW, HOUR, now=NOW, resolution=timedelta(seconds=60)).resolution == MINUTE
+
+
 def test_step_rounds_up_to_the_resolution():
     assert plan_series(NOW - timedelta(hours=1), NOW, timedelta(seconds=90), now=NOW).step == 2 * MINUTE
     assert plan_series(NOW - timedelta(days=9), NOW, timedelta(minutes=61), now=NOW).step == 2 * HOUR

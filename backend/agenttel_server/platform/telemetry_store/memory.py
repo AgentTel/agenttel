@@ -63,6 +63,7 @@ from agenttel_server.platform.telemetry_store.series import (
     assemble_series,
     assemble_window,
     ceil_to,
+    check_resolution,
     entry_cutoff,
     first_by_key,
     floor_to,
@@ -155,12 +156,13 @@ class MemoryTelemetryStore(TelemetryStore):
         with_latency: bool = False,
         with_p99: bool = True,
         all_spans: bool = False,
+        resolution: timedelta | None = None,
         now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
         self._check()
         check_keys(keys)
         now = self._present(now)
-        plan = plan_series(start, end, step, now=now)
+        plan = plan_series(start, end, step, now=now, resolution=resolution)
         return self._series(
             tenant_id, keys, plan, now, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
             all_spans=all_spans,
@@ -179,8 +181,7 @@ class MemoryTelemetryStore(TelemetryStore):
         with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
     ) -> dict[OperationKey, SliSeries]:
         services = {k.service_name for k in keys}
-        # A bucket its last retention pass cut through reads as empty, whatever it still holds.
-        held = ceil_to(self._horizon, plan.resolution) if self._horizon is not None else None
+        held = self._held_from(plan.resolution)
         cells: dict[CellKey, SliCell] = {}
         for span in self._spans.get(tenant_id, []):
             if span.service_name not in services:
@@ -236,6 +237,21 @@ class MemoryTelemetryStore(TelemetryStore):
         self._check()
         return self._horizon
 
+    def _held_from(self, resolution: timedelta) -> datetime | None:
+        """The first whole bucket after where its last retention pass cut: one the pass cut through reads as
+        empty, whatever it still holds."""
+        return ceil_to(self._horizon, resolution) if self._horizon is not None else None
+
+    async def sli_held_from(self, resolution: timedelta, *, now: datetime | None = None) -> datetime | None:
+        self._check()
+        check_resolution(resolution)
+        return self._held_from(resolution)
+
+    async def span_retention_horizon(self, *, now: datetime | None = None) -> datetime | None:
+        # Its series read the same spans, so raw spans start where they do.
+        self._check()
+        return self._horizon
+
     async def sli_window_start(self, start: datetime, end: datetime, *, now: datetime | None = None) -> datetime:
         self._check()
         return plan_window(
@@ -281,7 +297,7 @@ class MemoryTelemetryStore(TelemetryStore):
         check_keys(keys)
         now = self._present(now)
         plan = plan_series(start, end, step, now=now)
-        held = ceil_to(self._horizon, plan.resolution) if self._horizon is not None else None
+        held = self._held_from(plan.resolution)
         lasts: dict[tuple[str, str], datetime] = {}
         others: dict[tuple[str, str], datetime] = {}
         for span in self._spans.get(tenant_id, []):

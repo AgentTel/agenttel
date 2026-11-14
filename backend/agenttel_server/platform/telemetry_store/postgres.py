@@ -90,6 +90,7 @@ from agenttel_server.platform.telemetry_store.series import (
     assemble_series,
     assemble_window,
     ceil_to,
+    check_resolution,
     entry_cutoff,
     first_by_key,
     floor_to,
@@ -305,6 +306,12 @@ class PostgresTelemetryStore(TelemetryStore):
             return None
         return now - timedelta(days=self._retention_days)
 
+    def _held_from(self, resolution: timedelta, now: datetime) -> datetime | None:
+        """The first whole bucket of ``resolution`` after the horizon as of ``now``, the read's: one the horizon
+        cuts through reads as empty, whatever it still holds. None while nothing deletes spans."""
+        horizon = self._horizon(now)
+        return ceil_to(horizon, resolution) if horizon is not None else None
+
     async def initialize(self) -> None:
         if self._build_index:
             self._index_task = asyncio.create_task(self._ensure_sli_index_logged())
@@ -506,11 +513,12 @@ class PostgresTelemetryStore(TelemetryStore):
         with_latency: bool = False,
         with_p99: bool = True,
         all_spans: bool = False,
+        resolution: timedelta | None = None,
         now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
         check_keys(keys)
         now = present(now)
-        plan = plan_series(start, end, step, now=now)
+        plan = plan_series(start, end, step, now=now, resolution=resolution)
         if not keys:
             return {}
         return await self._series(
@@ -547,8 +555,8 @@ class PostgresTelemetryStore(TelemetryStore):
         services, whole_services, operations = split_keys(keys)
         # A bucket the horizon, as of the read's now, cuts through reads as empty, whatever it still holds.
         # (One a pass cut after the caller read its now can still be read, short what it took: _horizon.)
-        horizon = self._horizon(now)
-        held = min(max(plan.start, ceil_to(horizon, plan.resolution)), plan.end) if horizon else plan.start
+        held_from = self._held_from(plan.resolution, now)
+        held = min(max(plan.start, held_from), plan.end) if held_from else plan.start
         async with self._conn() as conn:
             rows = await conn.fetch(
                 f"""{_SLI_SPANS_CTE}
@@ -638,6 +646,14 @@ class PostgresTelemetryStore(TelemetryStore):
     async def sli_retention_horizon(self, *, now: datetime | None = None) -> datetime | None:
         return self._horizon(present(now))
 
+    async def sli_held_from(self, resolution: timedelta, *, now: datetime | None = None) -> datetime | None:
+        check_resolution(resolution)
+        return self._held_from(resolution, present(now))
+
+    async def span_retention_horizon(self, *, now: datetime | None = None) -> datetime | None:
+        # The SLIs are read from the raw spans, so both start at the one horizon.
+        return self._horizon(present(now))
+
     async def sli_window_start(self, start: datetime, end: datetime, *, now: datetime | None = None) -> datetime:
         now = present(now)
         return plan_window(start, end, now=now, horizon=self._horizon(now)).start
@@ -698,8 +714,8 @@ class PostgresTelemetryStore(TelemetryStore):
         if not keys:
             return {}
         services, whole_services, operations = split_keys(keys)
-        horizon = self._horizon(now)
-        held = min(max(plan.start, ceil_to(horizon, plan.resolution)), plan.end) if horizon else plan.start
+        held_from = self._held_from(plan.resolution, now)
+        held = min(max(plan.start, held_from), plan.end) if held_from else plan.start
         async with self._conn() as conn:
             rows = await conn.fetch(
                 f"""{_SLI_SPANS_CTE}

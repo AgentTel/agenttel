@@ -35,6 +35,8 @@ from agenttel_server.models.telemetry_store import (
     MetricPoint,
     OperationKey,
     RetentionSettings,
+    SliBucket,
+    SliSeries,
     SliSet,
     SpanOrder,
     SpanQuery,
@@ -662,6 +664,8 @@ async def _range_reads(store, tenant: str, key: OperationKey, now: datetime) -> 
         "sli_first_request": (await store.sli_first_request(tenant, [key], now - timedelta(days=90), now, now=now))[key],
         "sli_last_bucket": (await store.sli_last_bucket(tenant, [key], edge, now, HOUR, now=now))[key],
         "sli_retention_horizon": await store.sli_retention_horizon(now=now),
+        "sli_held_from": [await store.sli_held_from(resolution, now=now) for resolution in (MINUTE, HOUR)],
+        "span_retention_horizon": await store.span_retention_horizon(now=now),
         "metric_series": [(b.start, b.count) for b in metric],
         "history_start": await store.history_start(tenant, now=now),
     }
@@ -749,6 +753,182 @@ async def test_history_does_not_start_before_retention(store):
     start = await store.history_start(tenant)
 
     assert floor_to(fresh, HOUR) <= start <= fresh
+
+
+# --- a pinned read: one of a chart's buckets, read again as the chart read it ------------------------
+
+SEVEN_DAYS = RetentionSettings(raw_days=7, log_days=30, minute_rollup_days=7, hourly_rollup_days=7)
+LATER = 30 * MINUTE  # how long after its chart a bucket is read again
+
+
+async def _kept_7_days(store):
+    """The store keeping 7 days of everything: memory and ClickHouse after a retention pass, Postgres built
+    with ``retention_days=7`` as production builds it, which cuts its reads at the horizon with nothing
+    deleted yet."""
+    if isinstance(store, PostgresTelemetryStore):
+        return PostgresTelemetryStore(store._storage, build_index=False, retention_days=7)
+    await store.apply_retention(SEVEN_DAYS)
+    return store
+
+
+def _counted(bucket: SliBucket) -> tuple:
+    """What a bucket counted, and by which rule."""
+    return (
+        bucket.start, bucket.total, bucket.errors, bucket.uncounted, bucket.sli_set, bucket.entry_lookback_days,
+        bucket.latency,
+    )
+
+
+def _added_up(buckets: list[SliBucket]) -> tuple[tuple[float, float, float], dict[int, float]]:
+    """Some buckets' total, errors and weight left uncounted, and their histogram, added up."""
+    counts = (sum(b.total for b in buckets), sum(b.errors for b in buckets), sum(b.uncounted for b in buckets))
+    return counts, histogram.merge(b.latency or {} for b in buckets)
+
+
+@pytest.mark.parametrize("days, step", [(7, HOUR), (30, 6 * HOUR)], ids=["7-day chart", "30-day chart"])
+async def test_a_pinned_read_reproduces_the_charts_buckets(store, store_clock, late_store_clock, days, step):
+    """A chart's bucket read again half an hour later, alone, with the chart's now and resolution, counts
+    what its bar did, on a store keeping 7 days: the first, the one the horizon cuts through, one in the
+    middle and the one still filling. By its own start the 7-day chart's first bucket plans whole hours,
+    from the next one after the horizon: nothing, where the chart counted its minutes from the horizon on."""
+    tenant, now = _tenant(), late_store_clock
+    edge, key = now - timedelta(days=7), OperationKey("svc", "op")
+    middle = floor_to(now - timedelta(days=3), step)
+    server = _span("svc", "op", now - 2 * HOUR, kind="SERVER")
+    await store.write_spans(tenant, [
+        server,
+        _span("svc", "op", edge - 2 * MINUTE, error=True, weight=100.0),  # before the horizon
+        _span("svc", "op", edge + 2 * MINUTE, 500.0, error=True, weight=3.0, kind="SERVER"),
+        _span("svc", "op", edge + 2 * MINUTE, weight=1000.0, kind="CLIENT", parent=server.span_id),  # a call out
+        _span("svc", "op", middle + 10 * MINUTE, 20.0, weight=5.0, kind="SERVER"),
+        _span("svc", "op", middle + step - MINUTE, 2000.0, error=True, weight=7.0, kind="SERVER"),
+        _span("svc", "op", now - MINUTE, 50.0, weight=11.0, kind="SERVER"),
+    ])
+    store = await _kept_7_days(store)
+    chart = (await store.sli_series(tenant, [key], now - timedelta(days=days), now, step, with_latency=True, now=now))[key]
+    cut = next(b for b in chart.buckets if b.start <= edge < b.start + chart.step)
+
+    store_clock.run_from(now + LATER)
+    for bucket in (chart.buckets[0], cut, next(b for b in chart.buckets if b.start == middle), chart.buckets[-1]):
+        [again] = (await store.sli_series(
+            tenant, [key], bucket.start, min(bucket.start + chart.step, now), chart.step, with_latency=True,
+            resolution=chart.resolution, now=now,
+        ))[key].buckets
+        assert _counted(again) == _counted(bucket), f"the bucket at {bucket.start}"
+    pinned = await store.sli_series(
+        tenant, [key], now - timedelta(days=days), now, step, with_latency=True, resolution=chart.resolution, now=now,
+    )
+    assert pinned[key] == chart  # pinned to what it planned, the chart reads as it did
+
+    # The minutes the horizon left in the 7-day chart's first bucket count; the 30-day chart's hours start after it.
+    assert (cut.total, cut.errors) == ((3.0, 3.0) if days == 7 else (0.0, 0.0))
+    assert sum(b.total for b in chart.buckets) == cut.total + 1.0 + 5.0 + 7.0 + 11.0
+    if days == 7:
+        first = chart.buckets[0]
+        assert (chart.resolution, first) == (MINUTE, cut)
+        assert plan_series(first.start, first.start + chart.step, chart.step, now=now).resolution == HOUR
+
+
+async def test_a_read_at_a_resolution_no_store_keeps_is_refused(store):
+    now, key = datetime.now(timezone.utc), OperationKey("svc", "op")
+    with pytest.raises(ValueError):
+        await store.sli_series(_tenant(), [key], now - HOUR, now, HOUR, resolution=5 * MINUTE, now=now)
+    with pytest.raises(ValueError):
+        await store.sli_held_from(timedelta(days=1), now=now)
+
+
+@pytest.mark.parametrize("age", [timedelta(hours=4), timedelta(days=10)], ids=["inside 7 days", "past 7 days"])
+async def test_minutes_and_hours_count_the_same_spans_over_whole_hours(store, age):
+    """Over whole hours a read in minutes counts what a read in hours does: total, errors, what it left
+    uncounted and the histogram, hour by hour and over its 15-minute steps added up, for an operation and a
+    whole service. A span counts when floor(t, 1 min) is in [a, b), and that holds exactly when floor(t, 1 h)
+    is, for a and b on the hour, so an hourly chart's bucket can be shown in minutes."""
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    start = floor_to(now - age, HOUR)
+    end = start + 3 * HOUR
+    server = _span("svc", "a", start + 5 * MINUTE, kind="SERVER")
+    await store.write_spans(tenant, [
+        server,
+        _span("svc", "a", start - timedelta(milliseconds=1), weight=64.0),  # the hour before
+        _span("svc", "a", start, 12.0, weight=0.5),
+        _span("svc", "a", start + HOUR - timedelta(milliseconds=1), 300.0, error=True, weight=2.5),
+        _span("svc", "a", start + HOUR, 3000.0, weight=1.25, kind="SERVER"),
+        _span("svc", "b", start + 90 * MINUTE + timedelta(seconds=30), 45.0, error=True, weight=4.0, kind="SERVER"),
+        _span("svc", "a", start + 2 * HOUR, weight=1000.0, kind="CLIENT", parent=server.span_id),  # a call out
+        _span("svc", "a", end - timedelta(seconds=1), 700.0, weight=8.0),
+        _span("svc", "a", end, weight=128.0),  # the hour after
+    ])
+    keys = [OperationKey("svc", "a"), OperationKey("svc", "b"), OperationKey("svc", None)]
+
+    async def read(step: timedelta, resolution: timedelta) -> dict[OperationKey, SliSeries]:
+        return await store.sli_series(tenant, keys, start, end, step, with_latency=True, resolution=resolution, now=now)
+
+    minutes, hours, quarters = await read(HOUR, MINUTE), await read(HOUR, HOUR), await read(15 * MINUTE, MINUTE)
+
+    for key in keys:
+        assert (minutes[key].resolution, hours[key].resolution, quarters[key].resolution) == (MINUTE, HOUR, MINUTE)
+        assert [b.start for b in minutes[key].buckets] == [b.start for b in hours[key].buckets] == [
+            start, start + HOUR, start + 2 * HOUR,
+        ]
+        for i, hour in enumerate(hours[key].buckets):
+            (counts, latency) = _added_up([hour])
+            for read_in_minutes in ([minutes[key].buckets[i]], quarters[key].buckets[4 * i:4 * i + 4]):
+                (minute_counts, minute_latency) = _added_up(read_in_minutes)
+                assert minute_counts == pytest.approx(counts), f"{key} at {hour.start}"
+                assert minute_latency == pytest.approx(latency), f"{key} at {hour.start}"
+    whole = _added_up(hours[OperationKey("svc", None)].buckets)
+    assert whole[0] == pytest.approx((0.5 + 2.5 + 1.25 + 4.0 + 8.0 + 1.0, 2.5 + 4.0, 1000.0))
+
+
+async def test_sli_held_from_is_where_whole_buckets_begin(store, late_store_clock):
+    """On a store keeping 7 days, where a series at each resolution starts counting, as of the caller's now:
+    it reads every bucket from there on, and none before it, whatever the bucket still holds. It's the
+    first whole bucket after the SLI horizon. Before any retention a store holding everything says None
+    (ClickHouse's rollups always have a TTL: by default minutes 90 days, hours 395)."""
+    tenant, now = _tenant(), late_store_clock
+    edge, key = now - timedelta(days=7), OperationKey("svc", "op")
+    await store.write_spans(tenant, [
+        _span("svc", "op", floor_to(edge, MINUTE) + timedelta(minutes=m, seconds=30)) for m in range(-180, 180)
+    ])
+    before = [await store.sli_held_from(resolution, now=now) for resolution in (MINUTE, HOUR)]
+    store = await _kept_7_days(store)
+    horizon = await store.sli_retention_horizon(now=now)
+
+    if store.name == "clickhouse":
+        assert before == [ceil_to(now - timedelta(days=90), MINUTE), ceil_to(now - timedelta(days=395), HOUR)]
+    else:
+        assert before == [None, None]
+    assert await store.sli_held_from(HOUR, now=now) == ceil_to(horizon, HOUR)
+    for resolution, buckets in ((MINUTE, 5), (HOUR, 2)):
+        held = await store.sli_held_from(resolution, now=now)
+        assert ceil_to(edge, resolution) <= held <= ceil_to(edge + LATE, resolution) and held == floor_to(held, resolution)
+        series = (await store.sli_series(
+            tenant, [key], held - buckets * resolution, held + buckets * resolution, resolution,
+            resolution=resolution, now=now,
+        ))[key]
+        assert [b.total for b in series.buckets] == [0.0] * buckets + [resolution / MINUTE] * buckets, resolution
+
+
+async def test_span_retention_horizon_is_where_spans_start(store):
+    """Raw spans start where raw retention cuts, as of the caller's now: none from before it is found, one
+    3 minutes after it is. Before any retention a store deleting nothing says None (ClickHouse's spans always
+    have a TTL, 7 days by default)."""
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    edge = now - timedelta(days=7)
+    old, kept = _span("svc", "op", edge - 3 * MINUTE), _span("svc", "op", edge + 3 * MINUTE)
+    await store.write_spans(tenant, [old, kept])
+    before = await store.span_retention_horizon(now=now)
+    await store.apply_retention(SEVEN_DAYS)
+
+    horizon = await store.span_retention_horizon(now=now)
+    found = await store.find_spans(tenant, SpanQuery(service_name="svc", start=edge - 10 * MINUTE, end=edge + 10 * MINUTE))
+
+    assert before == (edge if store.name == "clickhouse" else None)
+    if store.name == "memory":  # where its retention pass cut, a moment after the test's now
+        assert edge < horizon < edge + timedelta(seconds=5)
+    else:
+        assert horizon == edge
+    assert [span.span_id for span in found] == [kept.span_id]
 
 
 # --- service edges --------------------------------------------------------------

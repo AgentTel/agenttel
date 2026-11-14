@@ -4,7 +4,7 @@
             │
             ▼
     resolution = 1 minute if start is within 7 days of now (or the store's minute
-                 retention, if shorter), else 1 hour
+                 retention, if shorter), else 1 hour; or the one the caller pins
     step       = requested step rounded up to a multiple of the resolution
     start      = floored to a multiple of the step since the Unix epoch (UTC)
             │
@@ -15,6 +15,13 @@ A span belongs to the series when its time, floored to the resolution, is in
 [start, end); it lands in the bucket whose range holds that floored time.
 Flooring to the resolution first is what lets a store answer from minute or
 hourly rollups and still agree exactly with a store that reads raw spans.
+
+A pinned resolution reads one of a chart's buckets as the chart read it. Planned by its own
+start the bucket can read otherwise: the 7-day chart's first bucket starts up to an hour
+before 7 days back, so alone it reads whole hours, and on a store keeping 7 days those start
+at the next whole hour, past the minutes the chart counted. Over whole hours, minutes and
+hours count the same spans: floor(t, 1 min) and floor(t, 1 h) are in [a, b) together when a
+and b are on the hour.
 
 One read sees one clock: a store plans the resolution, its retention horizon and the
 entry lookback against the ``now`` the caller built its range from (``present``), never
@@ -55,6 +62,8 @@ from agenttel_server.platform.telemetry_store.base import MAX_BUCKETS_PER_KEY, T
 MINUTE = timedelta(minutes=1)
 HOUR = timedelta(hours=1)
 DAY = timedelta(days=1)
+# What a series can be read at: every store keeps (or computes) minute and hourly buckets, no others.
+RESOLUTIONS = (MINUTE, HOUR)
 MINUTE_HORIZON = timedelta(days=7)
 # How far back a key's deciding spans are looked for: the longest window an SLO can be created with.
 ENTRY_LOOKBACK = timedelta(days=90)
@@ -189,15 +198,23 @@ def resolution_for(start: datetime, now: datetime, minute_horizon: timedelta = M
     return MINUTE if to_utc(start) >= to_utc(now) - minute_horizon else HOUR
 
 
+def check_resolution(resolution: timedelta) -> None:
+    """Reject a resolution no store reads at: whole minutes or whole hours (``RESOLUTIONS``)."""
+    if resolution not in RESOLUTIONS:
+        raise TelemetryRequestError("a series is read in whole minutes or whole hours")
+
+
 def plan_series(
     start: datetime, end: datetime, step: timedelta, *, now: datetime | None = None,
-    minute_horizon: timedelta = MINUTE_HORIZON,
+    minute_horizon: timedelta = MINUTE_HORIZON, resolution: timedelta | None = None,
 ) -> SeriesPlan:
     """Apply the resolution rule. Raises ValueError for an empty or oversized series.
 
     ``now``: the caller's, which its range was built from (``present``).
     ``minute_horizon``: how far back minute data reaches (a store keeping minute rollups
     for less than 7 days passes its retention, so older ranges read the hourly ones).
+    ``resolution``: MINUTE or HOUR, used instead of the rule: a bucket of a chart read again
+    at the resolution the chart's plan chose (see the module's notes).
     """
     start, end = to_utc(start), to_utc(end)
     if end <= start:
@@ -205,7 +222,10 @@ def plan_series(
     if step <= timedelta(0):
         raise TelemetryRequestError("step must be positive")
     now = present(now)
-    resolution = resolution_for(start, now, minute_horizon)
+    if resolution is None:
+        resolution = resolution_for(start, now, minute_horizon)
+    else:
+        check_resolution(resolution)
     step = resolution * math.ceil(step / resolution)
     aligned = floor_to(start, step)
     if math.ceil((end - aligned) / step) > MAX_BUCKETS_PER_KEY:

@@ -94,6 +94,7 @@ from agenttel_server.platform.telemetry_store.series import (
     assemble_series,
     assemble_window,
     ceil_to,
+    check_resolution,
     entry_cutoff,
     first_by_key,
     floor_to,
@@ -440,6 +441,14 @@ class ClickHouseTelemetryStore(TelemetryStore):
             self._retention.minute_rollup_days if resolution == MINUTE else self._retention.hourly_rollup_days, now,
         )
 
+    def _sli_held_from(self, resolution: timedelta, now: datetime) -> datetime:
+        """The first whole bucket that rollup still keeps as of ``now``: where a series at it starts counting."""
+        return ceil_to(self._sli_horizon(resolution, now), resolution)
+
+    def _span_horizon(self, now: datetime) -> datetime:
+        """The oldest span time the raw spans' TTL keeps as of ``now``."""
+        return self._horizon(self._retention.raw_days, now)
+
     # -- writes ------------------------------------------------------------------------
 
     async def write_spans(
@@ -497,11 +506,14 @@ class ClickHouseTelemetryStore(TelemetryStore):
         with_latency: bool = False,
         with_p99: bool = True,
         all_spans: bool = False,
+        resolution: timedelta | None = None,
         now: datetime | None = None,
     ) -> dict[OperationKey, SliSeries]:
         check_keys(keys)
         now = present(now)
-        plan = plan_series(start, end, step, now=now, minute_horizon=self._sli_minute_horizon())
+        plan = plan_series(
+            start, end, step, now=now, minute_horizon=self._sli_minute_horizon(), resolution=resolution,
+        )
         if not keys:
             return {}
         return await self._series(
@@ -524,7 +536,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
     ) -> dict[OperationKey, SliSeries]:
         # Buckets past retention read as empty, even while TTL hasn't dropped their parts yet.
-        held = min(max(plan.start, ceil_to(self._sli_horizon(plan.resolution, now), plan.resolution)), plan.end)
+        held = min(max(plan.start, self._sli_held_from(plan.resolution, now)), plan.end)
         counts_only = not (with_p50 or with_latency or with_p99)
         rows = await self._query((queries.SLI_SERIES_COUNTS if counts_only else queries.SLI_SERIES)[plan.resolution], {
             "tenant_id": tenant_id,
@@ -586,6 +598,13 @@ class ClickHouseTelemetryStore(TelemetryStore):
     async def sli_retention_horizon(self, *, now: datetime | None = None) -> datetime | None:
         return self._sli_horizon(HOUR, present(now))
 
+    async def sli_held_from(self, resolution: timedelta, *, now: datetime | None = None) -> datetime | None:
+        check_resolution(resolution)
+        return self._sli_held_from(resolution, present(now))
+
+    async def span_retention_horizon(self, *, now: datetime | None = None) -> datetime | None:
+        return self._span_horizon(present(now))
+
     async def sli_window_start(self, start: datetime, end: datetime, *, now: datetime | None = None) -> datetime:
         return self._window_plan(start, end, present(now)).start
 
@@ -612,7 +631,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         plan = plan_series(start, end, step, now=now, minute_horizon=self._sli_minute_horizon())
         if not keys:
             return {}
-        held = min(max(plan.start, ceil_to(self._sli_horizon(plan.resolution, now), plan.resolution)), plan.end)
+        held = min(max(plan.start, self._sli_held_from(plan.resolution, now)), plan.end)
         rows = await self._query(queries.SLI_LAST[plan.resolution], {
             "tenant_id": tenant_id, **_key_params(keys), "start": _ts(held), "end": _ts(plan.end),
         })
@@ -631,7 +650,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         start, end, now = to_utc(start), to_utc(end), present(now)
         params = {"tenant_id": tenant_id, **_key_params(keys), "end": _ts(end)}
         rows = await self._query(queries.SLI_FIRST[HOUR], {
-            **params, "start": _ts(max(floor_to(start, HOUR), ceil_to(self._sli_horizon(HOUR, now), HOUR))),
+            **params, "start": _ts(max(floor_to(start, HOUR), self._sli_held_from(HOUR, now))),
         })
         firsts, others = _times(rows)
         recent = [
@@ -639,7 +658,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
             for part in (firsts, others)
         ]
         soonest = min((first for part in recent for first in part.values()), default=None)
-        minutes_held = ceil_to(self._sli_horizon(MINUTE, now), MINUTE)
+        minutes_held = self._sli_held_from(MINUTE, now)
         if soonest is not None and soonest >= minutes_held:
             rows = await self._query(queries.SLI_FIRST[MINUTE], {**params, "start": _ts(max(start, soonest))})
             for part, part_recent, exact in zip((firsts, others), recent, _times(rows)):
@@ -668,7 +687,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
     async def get_trace(self, tenant_id: str, trace_id: str) -> list[SpanRecord]:
         rows = await self._query(queries.GET_TRACE, {
             "tenant_id": tenant_id, "trace_id": trace_id,
-            "horizon": _ts(self._horizon(self._retention.raw_days, present(None))),
+            "horizon": _ts(self._span_horizon(present(None))),
         })
         return [_span_from_row(row) for row in rows]
 
@@ -676,7 +695,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         check_limit(query.limit, MAX_TRACES)
         now = present(None)
         start, end = lookup_window(query.start, query.end, now=now)
-        start = max(start, self._horizon(self._retention.raw_days, now))
+        start = max(start, self._span_horizon(now))
         if start >= end:
             return []
         window = {"tenant_id": tenant_id, "start": _ts(start), "end": _ts(end)}
@@ -702,7 +721,7 @@ class ClickHouseTelemetryStore(TelemetryStore):
         check_limit(query.limit, MAX_SPANS)
         now = present(None)
         start, end = lookup_window(query.start, query.end, now=now)
-        start = max(start, self._horizon(self._retention.raw_days, now))
+        start = max(start, self._span_horizon(now))
         if start >= end:
             return []
         rows = await self._query(queries.FIND_SPANS[query.order.value], {
