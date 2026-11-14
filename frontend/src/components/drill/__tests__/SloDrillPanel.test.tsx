@@ -298,6 +298,7 @@ describe('frame 1b: a range', () => {
           by_time: { bar_seconds: 60, anchored: 'epoch', bars: bars(from, 60, minutes) },
         }),
         requests: requestPage({
+          matched: 897,
           spans: newestErrors(to, 20),
           groups: {
             by: 'status',
@@ -380,6 +381,7 @@ describe('the same panel in other cases', () => {
           traces: { kept_days: 7, held_from: iso(at(5, 16, 8)), expired: true, partly_expired: false },
         }),
         requests: requestPage({
+          matched: 1146,
           spans: [],
           stored: { spans: 0, weight: 0, capped: false },
           groups: null,
@@ -508,7 +510,7 @@ describe('the same panel in other cases', () => {
               { label_from_ms: 3000, label_to_ms: null, from_ms: 3024.54, to_ms: null, bad: 0 },
             ],
           }),
-          requests: requestPage({ order: 'slowest', groups: null }),
+          requests: requestPage({ order: 'slowest', matched: 61, groups: null }),
         },
       })
       open({ slo: searchSlo, series: latencySeries(), from, to: from + Q })
@@ -547,7 +549,7 @@ describe('the same panel in other cases', () => {
       serveDrill(api, {
         [from]: {
           breakdown: latencyBreakdown({ figures: { total: 3912, errors: 0, bad: 0, sli: 1, burn_rate: 0, p99_ms: 210 }, durations: [] }),
-          requests: requestPage({ spans: [], groups: null, stored: { spans: 0, weight: 0, capped: false } }),
+          requests: requestPage({ spans: [], matched: 0, groups: null, stored: { spans: 0, weight: 0, capped: false } }),
         },
       })
       open({
@@ -679,6 +681,7 @@ describe('the same panel in other cases', () => {
           },
         }),
         requests: requestPage({
+          matched: 455,
           spans: [span(at(12, 14, 44, 58)), span(at(12, 14, 44, 51), { operation: 'GET /cart', http_status: 500, error: 'CartStore: read timed out' })],
           groups: null,
         }),
@@ -728,7 +731,7 @@ describe('the same panel in other cases', () => {
             others: { operations: 12, total: 10_778, bad: 35 },
           },
         }),
-        requests: requestPage({ groups: null }),
+        requests: requestPage({ matched: 478, groups: null }),
       },
     })
     open({
@@ -756,7 +759,13 @@ describe('the same panel in other cases', () => {
           figures: { total: 830, errors: 4, bad: 4, sli: 0.995181, burn_rate: 0.9639, p99_ms: 300 },
           by_time: { bar_seconds: 60, anchored: 'epoch', bars: bars(from, 60, [1, 2, 1]) },
         }),
-        requests: requestPage({ spans: newestErrors(AS_OF, 4), groups: { by: 'status', rows: [{ scheme: 'http', code: 502, spans: 4, weight: 4 }], unattributed: null } }),
+        requests: requestPage({
+          from: iso(from),
+          to: iso(AS_OF),
+          matched: 4,
+          spans: newestErrors(AS_OF, 4),
+          groups: { by: 'status', rows: [{ scheme: 'http', code: 502, spans: 4, weight: 4 }], unattributed: null },
+        }),
         activity: () => (activityFails ? refused(400, 'Bad range') : ok([auditRow('late', at(12, 16, 1))])),
       },
     })
@@ -891,7 +900,7 @@ describe('when the stored traces can’t reach every request', () => {
     expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 290', '504 Gateway Timeout 88', '500 Internal Server Error 23', 'No trace kept 1'])
   })
 
-  it('a bucket still filling up: By status rows its scan found more or fewer of are shown as found, never scaled', async () => {
+  describe('a bucket still filling up', () => {
     const last = at(12, 16)
     const filling = breakdown({
       from: iso(last),
@@ -900,22 +909,37 @@ describe('when the stored traces can’t reach every request', () => {
       figures: { total: 830, errors: 40, bad: 40, sli: 0.9518, burn_rate: 9.6, p99_ms: 300 },
       by_time: { bar_seconds: 60, anchored: 'epoch', bars: bars(last, 60, [12, 14, 14]) },
     })
+    /** The list's scan, to the chart's as_of: its rows add up to its own count, `matched`. */
     const scan = (rows: { code: number; weight: number }[]) =>
       requestPage({
+        from: iso(last),
+        to: iso(AS_OF),
+        matched: rows.reduce((total, r) => total + r.weight, 0),
         spans: newestErrors(AS_OF, 4),
         groups: { by: 'status', rows: rows.map(r => ({ scheme: 'http', spans: r.weight, ...r })), unattributed: null },
       })
-    // The scan found 30 of the 40: the rest have no trace kept yet
-    serveDrill(api, { [last]: { breakdown: filling, requests: scan([{ code: 502, weight: 25 }, { code: 504, weight: 5 }]) } })
-    const { move } = open({ from: last, to: last + Q })
-    await screen.findByText('All 40 errors')
-    expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 25', '504 Gateway Timeout 5', 'No trace kept 10'])
-    expect(within(region('By status')).getByText('No trace kept')).toHaveClass('text-text-3')
 
-    // It found 50, more than the figure counted: shown as found, not cut to 40
-    serveDrill(api, { [last - Q]: { breakdown: { ...filling, from: iso(last - Q) }, requests: scan([{ code: 502, weight: 30 }, { code: 504, weight: 20 }]) } })
-    move({ from: last - Q, to: last })
-    await waitFor(() => expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 30', '504 Gateway Timeout 20']))
+    it('By status rows the scan found fewer of are shown as found, the rest no trace kept yet', async () => {
+      serveDrill(api, { [last]: { breakdown: filling, requests: scan([{ code: 502, weight: 25 }, { code: 504, weight: 5 }]) } })
+      open({ from: last, to: last + Q })
+      await screen.findByText('All 40 errors')
+      expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 25', '504 Gateway Timeout 5', 'No trace kept 10'])
+      expect(within(region('By status')).getByText('No trace kept')).toHaveClass('text-text-3')
+      expect(refetchChart).not.toHaveBeenCalled()
+    })
+
+    it('By status rows the scan found more of are scaled to the figure, largest remainders rounding up; the chart isn’t read again', async () => {
+      // 51 found where the figure counts 40: 23.53, 11.76 and 4.71. Rounded on their own they'd come to 41
+      serveDrill(api, {
+        [last]: { breakdown: filling, requests: scan([{ code: 502, weight: 30 }, { code: 504, weight: 15 }, { code: 500, weight: 6 }]) },
+      })
+      open({ from: last, to: last + Q })
+      await screen.findByText('All 40 errors')
+      await waitFor(() => expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 23', '504 Gateway Timeout 12', '500 Internal Server Error 5']))
+      // The list still names what it read; its count differing from the figure on a live bucket reads nothing again
+      expect(describedAs('The errors')).toBe('Showing 4 of 40 · newest first · each opens its trace')
+      expect(refetchChart).not.toHaveBeenCalled()
+    })
   })
 
   it('I: too many to count in time: By status says so, the list shows what it found', async () => {
@@ -1294,6 +1318,7 @@ describe('O: status labels', () => {
       [from]: {
         breakdown: breakdown({ figures: { ...breakdown().figures, total: 1812, errors: 100, bad: 100 } }),
         requests: requestPage({
+          matched: 100,
           spans: [span(at(12, 14, 44), { http_status: null, grpc_status: 14, error: 'connection refused' })],
           groups: {
             by: 'status',
@@ -1347,6 +1372,53 @@ describe('the one reading of the chart again', () => {
     expect(api.callsTo('GET /api/audit')).toHaveLength(2)
     expect(api.callsTo('GET /api/deployments')).toHaveLength(1)
     expect(api.callsTo('GET /api/slos/:id/correction-windows')).toHaveLength(1)
+  })
+
+  it('reads the chart once when the list counts a closed bucket apart from its figures, then drills the new read', async () => {
+    // A span landed between the figures' read and the list's: the list's own count, which By status adds up to, is one more
+    serveDrill(api, {
+      [from]: {
+        breakdown: req => ok(breakdown({ as_of: req.query.get('as_of') as string })),
+        requests: req =>
+          ok(
+            requestPage({
+              as_of: req.query.get('as_of') as string,
+              matched: 403,
+              stored: { spans: 403, weight: 403, capped: false },
+              groups: {
+                by: 'status',
+                rows: [
+                  { scheme: 'http', code: 502, spans: 292, weight: 292 },
+                  { scheme: 'http', code: 504, spans: 88, weight: 88 },
+                  { scheme: 'http', code: 500, spans: 23, weight: 23 },
+                ],
+                unattributed: null,
+              },
+            }),
+          ),
+      },
+    })
+    const { move } = open({ from, to })
+    await waitFor(() => expect(refetchChart).toHaveBeenCalledTimes(1))
+    // The page hands the panel the chart read again, and the panel drills it
+    const later = chartSeries({ as_of: iso(AS_OF + 30_000), to: iso(AS_OF + 30_000) })
+    move({ series: later, from, to })
+    await waitFor(() =>
+      expect(api.callsTo('GET /api/slos/:id/bad-requests').map(c => c.query.get('as_of'))).toEqual([iso(AS_OF), iso(AS_OF + 30_000)]),
+    )
+    expect(api.callsTo('GET /api/slos/:id/breakdown').map(c => c.query.get('as_of'))).toEqual([iso(AS_OF), iso(AS_OF + 30_000)])
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    // Still apart: once a panel. A closed bucket's rows are never scaled, so they show as the scan found them
+    expect(refetchChart).toHaveBeenCalledTimes(1)
+    expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 292', '504 Gateway Timeout 88', '500 Internal Server Error 23'])
+  })
+
+  it('a list that counts as the figures do reads the chart no more', async () => {
+    serveDrill(api, { [from]: { requests: requestPage({ matched: 402.0000001 }) } })
+    open({ from, to })
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    await act(async () => {})
+    expect(refetchChart).not.toHaveBeenCalled()
   })
 
   it('reads the chart once when the SLO was edited after the chart loaded', async () => {
@@ -1468,7 +1540,7 @@ describe('moving the panel', () => {
       [from - Q]: { breakdown: breakdown({ from: iso(from - Q), figures: { total: 1790, errors: 118, bad: 118, sli: 0.934, burn_rate: 13.2, p99_ms: 900 } }) },
       [from - 2 * Q]: {
         breakdown: breakdown({ from: iso(from - 2 * Q), figures: { total: 1800, errors: 2, bad: 2, sli: 0.9989, burn_rate: 0.22, p99_ms: 300 } }),
-        requests: requestPage({ spans: newestErrors(from - Q, 2) }),
+        requests: requestPage({ matched: 2, spans: newestErrors(from - Q, 2) }),
       },
     })
     const { move } = open({ from, to: from + Q })

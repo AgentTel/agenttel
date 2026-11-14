@@ -173,7 +173,11 @@ export function newestErrors(end: number, n: number): DrillSpan[] {
   })
 }
 
-/** Frame 1's list: 20 of 402, newest first, and By status. */
+/**
+ * Frame 1's list: 20 of 402, newest first, and By status. `matched` is the list's own count of what the bars
+ * count, which a closed bucket's figures must equal (or the panel reads the chart again): a test whose breakdown
+ * counts another number gives its list that number too.
+ */
 export function requestPage(overrides: Partial<DrillRequestPage> = {}): DrillRequestPage {
   return {
     from: iso(at(12, 14, 30)),
@@ -294,7 +298,9 @@ export function serveDrill(api: ApiStub, bySelection: Record<number, DrillAnswer
     'GET /api/slos/:id/breakdown': req => answer(find(req.query.get('from')).breakdown, breakdown(), req),
     'GET /api/slos/:id/bad-requests': req => {
       const a = find(req.query.get('from'))
-      return answer(a.requests, requestPage(), req, { limit: Number(req.query.get('limit')), has_more: a.hasMore ?? false })
+      // A selection with no list of its own gets frame 1's, counting what its breakdown counts, as the API's two reads agree
+      const fallback = requestPage(typeof a.breakdown === 'object' ? { matched: a.breakdown.figures.bad } : {})
+      return answer(a.requests, fallback, req, { limit: Number(req.query.get('limit')), has_more: a.hasMore ?? false })
     },
     'GET /api/slos/:id/correction-windows': req => answer(findBefore(req.query.get('from')).corrections, [], req),
     'GET /api/deployments': req => answer(findBefore(req.query.get('from')).deploys, [], req),

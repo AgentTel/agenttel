@@ -27,14 +27,15 @@ export function tooCostly(error: unknown): boolean {
 
 /**
  * Rows in whole numbers. When the rows come to the figure they're of (sampled weights are fractional), their
- * counts add up to it, the largest remainders rounding up. Rows that come to more or less were counted apart
- * from the figure, such as By status's scan of a bucket still filling up: scaling them would make requests up or
- * hide some, so each is rounded as it is, and what they don't reach of the figure is a grey row named `rest`, when
- * the breakdown has a name for it.
+ * counts add up to it, the largest remainders rounding up. On a bucket still filling up (`live`), By status's
+ * scan can find spans the figure's read hadn't counted yet: rows that come to more are scaled to the figure by
+ * the same rule, so they add up to the number printed. Otherwise rows that come to more or less were counted
+ * apart from the figure: scaling them would make requests up or hide some, so each is rounded as it is, and what
+ * they don't reach of the figure is a grey row named `rest`, when the breakdown has a name for it.
  */
-function counted(rows: Omit<BreakdownRow, 'count'>[], bad: number, rest?: string): BreakdownRow[] {
+function counted(rows: Omit<BreakdownRow, 'count'>[], bad: number, { rest, live = false }: { rest?: string; live?: boolean } = {}): BreakdownRow[] {
   const sum = rows.reduce((total, r) => total + Math.max(0, r.weight), 0)
-  if (sameCount(sum, bad)) {
+  if (sameCount(sum, bad) || (live && sum > bad)) {
     const counts = apportion(
       rows.map(r => r.weight),
       bad,
@@ -65,7 +66,7 @@ function durationRows(b: SloBreakdown): BreakdownRow[] {
   )
 }
 
-function statusRows(page: DrillRequestPage, bad: number): BreakdownRow[] {
+function statusRows(page: DrillRequestPage, bad: number, live: boolean): BreakdownRow[] {
   const rows = [...(page.groups?.rows ?? [])]
     .filter(r => r.weight > 0)
     .sort((a, b) => b.weight - a.weight || (a.code ?? Infinity) - (b.code ?? Infinity))
@@ -76,7 +77,7 @@ function statusRows(page: DrillRequestPage, bad: number): BreakdownRow[] {
       ? [{ key: 'rest', label: rest.reason === 'expired_before' ? TRACES_EXPIRED_ROW : NO_TRACE_KEPT_ROW, weight: rest.weight, rest: true }]
       : []
   // Requests the scan didn't find, with no remainder of the server's to say why, have no trace kept (yet)
-  return counted([...rows, ...restRow], bad, restRow.length ? undefined : NO_TRACE_KEPT_ROW)
+  return counted([...rows, ...restRow], bad, { rest: restRow.length ? undefined : NO_TRACE_KEPT_ROW, live })
 }
 
 /**
@@ -154,7 +155,7 @@ export function Breakdown({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   if (!page.groups) return null
   return (
     <DrillSection title={BY_STATUS} description={description}>
-      <BreakdownRows label={BY_STATUS} rows={statusRows(page, b.figures.bad)} />
+      <BreakdownRows label={BY_STATUS} rows={statusRows(page, b.figures.bad, b.in_progress)} />
     </DrillSection>
   )
 }

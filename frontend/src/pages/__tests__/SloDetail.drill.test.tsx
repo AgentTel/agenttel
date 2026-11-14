@@ -225,6 +225,7 @@ beforeEach(() => {
         slo_updated_at: '2026-11-02T09:14:00Z',
       }),
       requests: requestPage({
+        matched: 41,
         spans: newestErrors(local(15, 15), 20),
         groups: { by: 'status', rows: [{ scheme: 'http', code: 502, spans: 41, weight: 41 }], unattributed: null },
         traces_link: {

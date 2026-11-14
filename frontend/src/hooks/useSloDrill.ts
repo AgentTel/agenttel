@@ -41,9 +41,9 @@ export interface SloDrillInput {
  * changed. Every read sends the chart's pin, so the panel counts what the picked bars counted.
  *
  * The chart is frozen while the panel is open. A closed bucket whose figures differ from its bar (spans
- * that came late), or an SLO edited after the chart was read (on any bucket, the one still filling up
- * included), reads the chart again once, and the panel follows it. The reads of stored traces wait a moment
- * after the selection moves.
+ * that came late) or from the request list's own count of them (`matched`), or an SLO edited after the chart
+ * was read (on any bucket, the one still filling up included), reads the chart again once, and the panel
+ * follows it. The reads of stored traces wait a moment after the selection moves.
  */
 export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }: SloDrillInput) {
   const latency = sloKind(slo) === 'latency'
@@ -98,11 +98,15 @@ export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }
     // A bucket still filling up counts more than its bar as it goes, so only an edit reads the chart again for it
     const bars = b.in_progress ? null : pickedBars(series.buckets, from, to)
     const moved = bars != null && (!sameCount(b.figures.bad, bars.bad) || !sameCount(b.figures.total, bars.total))
-    if (edited || moved) {
+    // The list reads its count of the same requests again on its own (matched, which By status adds up to): a span
+    // landing in a closed bucket between that read and the figures' makes them differ, as late spans do the bar
+    const page = requests.data?.page
+    const listMoved = !b.in_progress && page != null && !sameCount(page.matched, b.figures.bad)
+    if (edited || moved || listMoved) {
       readAgain.current = true
       refetchChart()
     }
-  }, [breakdown.data, breakdown.error, requests.error, series, from, to, refetchChart])
+  }, [breakdown.data, breakdown.error, requests.data, requests.error, series, from, to, refetchChart])
 
   return {
     pin,
