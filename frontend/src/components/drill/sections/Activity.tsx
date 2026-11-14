@@ -1,11 +1,10 @@
 import { isDecision, type AuditEntryInfo } from '@/api/client'
-import type { DrillActivity, DrillChanges } from '@/hooks/useDrillContext'
+import { ACTIVITY_LIMIT, type DrillActivity, type DrillChanges } from '@/hooks/useDrillContext'
 import { clockText, spanEnds } from '@/lib/drill'
 import {
   AGENTS_HEADING,
   CHANGES_HEADING,
   CORRECTION,
-  NEEDS_UX_ACTIVITY_CUT,
   agentsSpan,
   agentsSpanToNow,
   changesSpan,
@@ -14,6 +13,7 @@ import {
   deployed,
   deployedWhere,
   lengthWords,
+  listStops,
   noDeploys,
   noDeploysToNow,
   nothingRecorded,
@@ -45,7 +45,8 @@ function AuditText({ entry }: { entry: AuditEntryInfo }) {
  * over): the audit log's rows for the chart's service (on an SLO's chart, those that name this SLO or none),
  * oldest first. A burn-rate alert raised before the selection and still in its long window comes first, with
  * a line saying so, since it isn't raised again inside that window. `keptFrom` is where the audit log starts,
- * when it doesn't reach back to the selection.
+ * when it doesn't reach back to the selection. With more rows in the span than the 100 read, the list ends
+ * saying it stops there.
  */
 export function Activity({
   activity,
@@ -81,27 +82,28 @@ export function Activity({
     )
   }
 
-  // The audit log may not reach back to the selection's start; or a long range has more of it than the panel reads
+  // The audit log may not reach back to the selection's start
   const keptAt = keptFrom ? Date.parse(keptFrom) : null
   const notKept =
-    activity.cutAt != null
-      ? NEEDS_UX_ACTIVITY_CUT(clockText(activity.cutAt, { withDate: true }))
-      : keptAt == null || !(keptAt > activity.from)
-        ? null
-        : keptAt >= end
-          ? olderActivityNone(unit)
-          : olderActivityFrom(clockText(keptAt, { withDate: true }))
+    keptAt == null || !(keptAt > activity.from)
+      ? null
+      : keptAt >= end
+        ? olderActivityNone(unit)
+        : olderActivityFrom(clockText(keptAt, { withDate: true }))
   const alert = activity.earlierAlert
   // The alert table's long windows (1 h, 6 h, 24 h, 72 h) are whole hours, so each has its length in words
   const alertWindow = alert ? lengthWords(alert.hours * HOUR) : null
   const empty = !alert && activity.rows.length === 0
+  // The log has rows in the span past the 100 read: the list ends saying it stops there
+  const stops = activity.more ? listStops(ACTIVITY_LIMIT) : null
+  // Rows past the 100 may name this SLO, so with them there's no saying nothing was recorded
+  const nothing = empty && !notKept && !stops
 
   return (
     <DrillSection title={AGENTS_HEADING} description={description}>
-      {notKept && <EmptyLine className={empty ? undefined : 'mb-1'}>{notKept}</EmptyLine>}
-      {empty ? (
-        !notKept && <EmptyLine>{toNow ? nothingRecordedToNow(service, fromText) : nothingRecorded(service, fromText, toText)}</EmptyLine>
-      ) : (
+      {notKept && <EmptyLine className={empty && !stops ? undefined : 'mb-1'}>{notKept}</EmptyLine>}
+      {nothing && <EmptyLine>{toNow ? nothingRecordedToNow(service, fromText) : nothingRecorded(service, fromText, toText)}</EmptyLine>}
+      {!empty && (
         <ul role="list">
           {alert && (
             <TimedRow time={time(alert.entry.timestamp)} dateTime={alert.entry.timestamp}>
@@ -116,6 +118,7 @@ export function Activity({
           ))}
         </ul>
       )}
+      {stops && <EmptyLine className={empty ? undefined : 'mt-1.5'}>{stops}</EmptyLine>}
     </DrillSection>
   )
 }

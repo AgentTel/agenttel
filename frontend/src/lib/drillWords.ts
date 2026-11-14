@@ -181,8 +181,6 @@ export const raisedBefore = (unit: SelectionUnit, window: string) => `Raised bef
 export const olderActivityFrom = (when: string) => `Older activity isn't kept, so this starts at ${when}.`
 /** … nor to any of it. */
 export const olderActivityNone = (unit: SelectionUnit) => `Older activity isn't kept, so there's none for this ${unit}.`
-// NEEDS_UX: more of the audit log than the panel reads for a long range: the list starts at the oldest row it read
-export const NEEDS_UX_ACTIVITY_CUT = (when: string) => `Too much activity to list for this range, so this starts at ${when}. Pick a shorter one.`
 
 /** What changed, over the hour before and the selection. */
 export const CHANGES_HEADING = 'What changed'
@@ -246,7 +244,10 @@ export const noKeptTrace = (n: number, count: string, noun: string) =>
     : `${count} of these ${noun} have no kept trace, so they can't be listed.`
 /** The list is refused as too costly. */
 export const tooManyToList = (noun: string) => `Too many ${noun} to list for this range. Pick a shorter one.`
-/** Show more has reached its last step: "The list stops at 100. …" */
+/**
+ * Show more has reached its last step: "The list stops at 100. …". What the agents did ends with it too, when the
+ * audit log has more rows in its span than the 100 it reads.
+ */
 export const listStops = (n: number) => `The list stops at ${n}. A shorter range shows others.`
 
 /** A section that failed, in its own place: "Couldn't load this." and a Try again button. */

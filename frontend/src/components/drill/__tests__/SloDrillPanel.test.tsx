@@ -173,8 +173,15 @@ describe('frame 1: one bucket open', () => {
     expect(list?.query.get('group')).toBe('status')
     // The agents: the bucket and the hour after; an alert raised before it; what changed: the hour before
     const audit = api.callsTo('GET /api/audit')
+    // The bucket and the hour after, oldest first from the bucket's start, 100 rows at most
     expect(audit.find(c => !c.query.get('action'))?.query.toString()).toBe(
-      new URLSearchParams({ service: 'checkout', from: b?.query.get('from') as string, to: iso(to + HOUR).replace('.000Z', 'Z'), limit: '200' }).toString(),
+      new URLSearchParams({
+        service: 'checkout',
+        from: b?.query.get('from') as string,
+        to: iso(to + HOUR).replace('.000Z', 'Z'),
+        order: 'oldest',
+        limit: '100',
+      }).toString(),
     )
     expect(audit.find(c => c.query.get('action'))?.query.get('to')).toBe(b?.query.get('from'))
     expect(api.callsTo('GET /api/deployments')[0]?.query.get('from')).toBe(iso(from - HOUR).replace('.000Z', 'Z'))
@@ -1115,51 +1122,63 @@ describe('agents and changes, at their edges', () => {
     expect(screen.queryByText(/Nothing recorded/)).not.toBeInTheDocument()
   })
 
-  it('reads the audit log on, a page at a time, so a busy hour after the bucket can’t push its own rows out', async () => {
+  describe('What the agents did reads the log oldest first, 100 rows at most', () => {
     const from = at(12, 14, 30)
-    // Newest first: the hour after fills the first page, and the bucket's own alert is on the second
-    const busy = Array.from({ length: 200 }, (_, i) =>
-      auditRow(`after-${i}`, at(12, 15, 40) - i * 9000, { description: 'GET /cart availability is burning.', input_data: { slo_id: 'slo-cart' } }),
-    )
-    serveDrill(api, {
-      [from]: {
-        activity: req =>
-          req.query.get('cursor') === 'page-2'
-            ? ok([auditRow('a-alert', at(12, 14, 38))], { next_cursor: null })
-            : ok(busy, { next_cursor: 'page-2' }),
-      },
-    })
-    open({ from, to: from + Q })
-    expect(await within(await findRegion('What the agents did')).findByText(/Raised a burn-rate alert/)).toBeInTheDocument()
-    expect(timedRows('What the agents did')).toEqual([
-      '14:38 | SLO agent · Raised a burn-rate alert: POST /payments availability is burning at 25.1× over the last hour, with 88.4% of its budget left. Severity: page.',
-    ])
-    const pages = api.callsTo('GET /api/audit').filter(c => !c.query.get('action'))
-    expect(pages.map(c => c.query.get('cursor'))).toEqual([null, 'page-2'])
-    // Every page reads the same range
-    expect(new Set(pages.map(c => `${c.query.get('from')} ${c.query.get('to')} ${c.query.get('limit')}`)).size).toBe(1)
-  })
+    const STOPS = 'The list stops at 100. A shorter range shows others.'
+    /** `n` rows from the bucket's start on, a few seconds apart, oldest first as order=oldest lists them. */
+    const oldestRows = (n: number, sloId = paymentsSlo.id) =>
+      Array.from({ length: n }, (_, i) =>
+        auditRow(`r-${i}`, from + 5000 + i * 3000, { action_type: 'note', action_label: 'Noted', description: `row ${i}`, input_data: { slo_id: sloId } }),
+      )
+    const activityReads = () => api.callsTo('GET /api/audit').filter(c => !c.query.get('action'))
 
-  it('says where the list starts when a long range has more activity than the panel reads', async () => {
-    const from = at(12, 14, 30)
-    let page = 0
-    serveDrill(api, {
-      [from]: {
-        activity: () => {
-          page++
-          const rows = Array.from({ length: 200 }, (_, i) => auditRow(`p${page}-${i}`, at(12, 15, 30) - (page - 1) * 200 * 1000 - i * 1000))
-          return ok(rows, { next_cursor: `page-${page + 1}` })
-        },
-      },
+    it('fewer than 100: every row, oldest first, and no line after them', async () => {
+      serveDrill(api, { [from]: { activity: OUTAGE_ACTIVITY } })
+      open({ from, to: from + Q })
+      const agents = await findRegion('What the agents did')
+      await within(agents).findByText(/Added a correction window/)
+      expect(timedRows('What the agents did').map(r => r.slice(0, 5))).toEqual(['14:38', '14:52'])
+      expect(within(agents).queryByText(STOPS)).not.toBeInTheDocument()
+      // One read, from the bucket's start, with no cursor
+      const [read, ...others] = activityReads()
+      expect(others).toEqual([])
+      expect(Date.parse(read?.query.get('from') as string)).toBe(from)
+      expect(read?.query.get('order')).toBe('oldest')
+      expect(read?.query.get('limit')).toBe('100')
+      expect(read?.query.get('cursor')).toBeNull()
     })
-    open({ from, to: from + Q })
-    const oldest = dayjs(at(12, 15, 30) - 999 * 1000).format('D MMM HH:mm')
-    expect(
-      await within(await findRegion('What the agents did')).findByText(
-        `Too much activity to list for this range, so this starts at ${oldest}. Pick a shorter one.`,
-      ),
-    ).toBeInTheDocument()
-    expect(api.callsTo('GET /api/audit').filter(c => !c.query.get('action'))).toHaveLength(5)
+
+    it('exactly 100 and no more: all 100, and no line after them', async () => {
+      serveDrill(api, { [from]: { activity: () => ok(oldestRows(100), { has_more: false, next_cursor: null }) } })
+      open({ from, to: from + Q })
+      const agents = await findRegion('What the agents did')
+      await within(agents).findByText(/row 99$/)
+      expect(within(agents).getAllByRole('listitem')).toHaveLength(100)
+      expect(timedRows('What the agents did')[0]).toMatch(/^14:30 \| SLO agent · Noted: row 0$/)
+      expect(within(agents).queryByText(STOPS)).not.toBeInTheDocument()
+      expect(activityReads()).toHaveLength(1)
+    })
+
+    it('100 with more past them: the 100, then the line saying the list stops there', async () => {
+      serveDrill(api, { [from]: { activity: () => ok(oldestRows(100), { has_more: true, next_cursor: 'next-page' }) } })
+      open({ from, to: from + Q })
+      const agents = await findRegion('What the agents did')
+      const line = await within(agents).findByText(STOPS)
+      expect(within(agents).getAllByRole('listitem')).toHaveLength(100)
+      // The list's last word, after its rows
+      expect(within(agents).getByRole('list').compareDocumentPosition(line) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      // The panel reads no further page
+      expect(activityReads()).toHaveLength(1)
+    })
+
+    it('100 with more, none of them this SLO’s: the line alone, never that nothing was recorded', async () => {
+      serveDrill(api, { [from]: { activity: () => ok(oldestRows(100, 'slo-cart'), { has_more: true, next_cursor: 'next-page' }) } })
+      open({ from, to: from + Q })
+      const agents = await findRegion('What the agents did')
+      expect(await within(agents).findByText(STOPS)).toBeInTheDocument()
+      expect(within(agents).queryAllByRole('listitem')).toEqual([])
+      expect(within(agents).queryByText(/Nothing recorded/)).not.toBeInTheDocument()
+    })
   })
 
   it('a panel opened again reads what happened around the bucket again; moving back to a bucket doesn’t', async () => {

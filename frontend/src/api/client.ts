@@ -259,6 +259,7 @@ function auditQuery(params?: AuditListParams): string {
   if (params.include_routine) sp.set('include_routine', 'true')
   if (params.from) sp.set('from', params.from)
   if (params.to) sp.set('to', params.to)
+  if (params.order) sp.set('order', params.order)
   if (params.limit !== undefined) sp.set('limit', String(params.limit))
   if (params.cursor) sp.set('cursor', params.cursor)
   const qs = sp.toString()
@@ -443,7 +444,7 @@ export const api = {
     }),
 
   // Audit
-  /** The audit log, newest first. A bare agent id is the older call (`/audit?agent=…`). */
+  /** The audit log, newest first unless `order` says oldest. A bare agent id is the older call (`/audit?agent=…`). */
   listAudit: (params?: string | AuditListParams) =>
     request<AuditEntryInfo[]>(`/audit${auditQuery(typeof params === 'string' ? { agent: params } : params)}`),
   /** One page of the audit log; pass `meta.next_cursor` back as `cursor` (null on the last page). */
@@ -1420,6 +1421,9 @@ export function auditLabel(entry: AuditEntryInfo): string | undefined {
   return entry.action_label
 }
 
+/** The audit log's order: newest first (the API's default), or oldest first, so a range reads from its start. */
+export type AuditOrder = 'newest' | 'oldest'
+
 /** GET /api/audit filters; all optional. */
 export interface AuditListParams {
   agent?: string
@@ -1432,6 +1436,8 @@ export interface AuditListParams {
   /** ISO 8601, or now / now-<n><m|h|d>; a range covers at most 90 days. */
   from?: string
   to?: string
+  /** Newest first when left out. A cursor works only in the order it came from. */
+  order?: AuditOrder
   /** 1 to 200, default 50. */
   limit?: number
   cursor?: string

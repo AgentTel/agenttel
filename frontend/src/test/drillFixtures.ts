@@ -227,8 +227,16 @@ export function auditRow(id: string, when: number, overrides: Partial<AuditEntry
   }
 }
 
-/** Frame 1's activity: the alert at 14:38, a person's correction at 14:52, and a row about another SLO. */
+/**
+ * Frame 1's activity, oldest first as the panel reads the log (order=oldest): the alert at 14:38, a row about
+ * another SLO, and a person's correction at 14:52.
+ */
 export const OUTAGE_ACTIVITY: AuditEntryInfo[] = [
+  auditRow('a-alert', at(12, 14, 38)),
+  auditRow('a-other', at(12, 14, 40), {
+    description: 'GET /cart availability is burning at 7× over the last hour.',
+    input_data: { slo_id: 'slo-cart', alert_window: { long_window_hours: 6 } },
+  }),
   auditRow('a-correction', at(12, 14, 52), {
     agent_id: 'sam',
     action_type: 'add_correction_window',
@@ -239,11 +247,6 @@ export const OUTAGE_ACTIVITY: AuditEntryInfo[] = [
     action_label: 'Added a correction window',
     input_data: { slo_id: paymentsSlo.id },
   }),
-  auditRow('a-other', at(12, 14, 40), {
-    description: 'GET /cart availability is burning at 7× over the last hour.',
-    input_data: { slo_id: 'slo-cart', alert_window: { long_window_hours: 6 } },
-  }),
-  auditRow('a-alert', at(12, 14, 38)),
 ]
 
 export const OUTAGE_DEPLOY: Deployment = {

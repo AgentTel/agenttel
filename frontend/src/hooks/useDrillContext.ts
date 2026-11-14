@@ -13,12 +13,10 @@ const HOUR = 3_600_000
 /** The most deploys a page asks for: a page list this long may have left some out. */
 const PAGE_DEPLOYS = 100
 /**
- * The audit log comes newest first, a page at a time: the panel reads on until it reaches the selection's start,
- * so a busy hour after it can't push the selection's own rows out. The most the API gives a page, and the most
- * pages read.
+ * The most rows What the agents did reads: the audit log oldest first from the selection's start, so a busy hour
+ * after it can't push the selection's own rows out. When the log has more, the list says it stops there.
  */
-export const AUDIT_PAGE = 200
-export const AUDIT_PAGES = 5
+export const ACTIVITY_LIMIT = 100
 
 /**
  * What every drill read shares. A drill counts what the frozen chart counted, so nothing refreshes while
@@ -74,26 +72,24 @@ function longWindowHours(entry: AuditEntryInfo, sloId: string): number | null {
 }
 
 /**
- * What the agents did: the audit log's rows for the service from the selection's start to an hour after its end
- * (up to now), oldest first; on an SLO's chart, those that name this SLO or none. An SLO's burn-rate alert raised
- * before the selection, and still inside its long window, comes with them, since it isn't raised again there.
+ * What the agents did: the audit log's first 100 rows for the service from the selection's start to an hour after
+ * its end (up to now), oldest first; on an SLO's chart, those that name this SLO or none. `more` is the log having
+ * rows past them (its next cursor). An SLO's burn-rate alert raised before the selection, and still inside its long
+ * window, comes with them, since it isn't raised again there.
  */
 export function useDrillActivity({ service, sloId, from, to }: DrillSubject) {
   const activityTo = to + HOUR
   const activity = useQuery({
     queryKey: ['drill', 'activity', service, from, to],
     queryFn: async () => {
-      // One range for every page, as its cursor asks
-      const range = { service, from: drillTime(from), to: drillTime(Math.min(activityTo, Date.now())), limit: AUDIT_PAGE }
-      const rows: AuditEntryInfo[] = []
-      let cursor: string | null = null
-      for (let page = 0; page < AUDIT_PAGES; page++) {
-        const read: AuditPage = await api.listAuditPage(cursor ? { ...range, cursor } : range)
-        rows.push(...read.data)
-        cursor = read.meta.next_cursor
-        if (!cursor) return { rows, complete: true }
-      }
-      return { rows, complete: false }
+      const read: AuditPage = await api.listAuditPage({
+        service,
+        from: drillTime(from),
+        to: drillTime(Math.min(activityTo, Date.now())),
+        order: 'oldest',
+        limit: ACTIVITY_LIMIT,
+      })
+      return { rows: read.data, more: read.meta.next_cursor != null }
     },
     ...AROUND_READ,
   })
@@ -121,11 +117,11 @@ export function useDrillActivity({ service, sloId, from, to }: DrillSubject) {
   const earlierAlert =
     earlier && earlierHours != null && from - Date.parse(earlier.timestamp) < earlierHours * HOUR ? { entry: earlier, hours: earlierHours } : null
   const asked = sloId != null ? [activity, alerts] : [activity]
-  // Too many rows for the pages read: the oldest one read is where the list starts
-  const cutAt = activity.data && !activity.data.complete && read.length ? Math.min(...read.map(e => Date.parse(e.timestamp))) : null
   return {
+    // As the log lists them, oldest first; rows of the same time keep its order
     rows: [...named].sort((a, b) => Date.parse(a.timestamp) - Date.parse(b.timestamp)),
-    cutAt,
+    /** The log has more rows in the span than the 100 read: the list stops at them. */
+    more: activity.data?.more === true,
     earlierAlert,
     pending: asked.some(q => q.isPending),
     failed: asked.some(q => q.isError),
