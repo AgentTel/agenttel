@@ -883,6 +883,50 @@ describe('when the stored traces can’t reach every request', () => {
   })
 })
 
+describe('busy or down: each section that can’t read says so in its own place', () => {
+  const from = at(12, 14, 30)
+  const NOT_LOADED = "Couldn't load this."
+
+  it('a store that can’t answer (503): the figures, By status and the list say so, and Try again reads them again', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let down = true
+    serveDrill(api, { [from]: { breakdown: () => (down ? failed(503, 'The telemetry store is not answering') : ok(breakdown())) } })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    open({ from, to: from + Q })
+    // A read is tried twice more, a second and then two apart, before it gives up
+    await act(() => vi.advanceTimersByTimeAsync(3_000))
+    await waitFor(() => expect(within(panel()).getAllByText(NOT_LOADED)).toHaveLength(3))
+    expect(panel().querySelector('dl')).toBeNull()
+    expect(within(region('By status')).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    expect(within(region('The errors')).getByRole('button', { name: 'Try again' })).toBeInTheDocument()
+    // The sections that read elsewhere still show
+    expect(await within(region('What the agents did')).findByText('Nothing recorded for checkout from 14:30 to 15:45.')).toBeInTheDocument()
+    down = false
+    await user.click(within(region('The errors')).getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')).toBeInTheDocument()
+    expect(cells()[0]).toBe('Errors · 402 · of 1,812 requests')
+    expect(within(panel()).queryByText(NOT_LOADED)).not.toBeInTheDocument()
+  })
+
+  it('a server turned away as busy (429): asked once more after 2 s, then the list and By status say so', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    let busy = true
+    serveDrill(api, { [from]: { requests: () => (busy ? failed(429, 'Too many drill reads at once') : ok(requestPage())) } })
+    const user = userEvent.setup({ advanceTimers: vi.advanceTimersByTime })
+    open({ from, to: from + Q })
+    await waitFor(() => expect(api.callsTo('GET /api/slos/:id/bad-requests')).toHaveLength(1))
+    await act(() => vi.advanceTimersByTimeAsync(2_000))
+    await waitFor(() => expect(within(region('The errors')).getByText(NOT_LOADED)).toBeInTheDocument())
+    expect(api.callsTo('GET /api/slos/:id/bad-requests')).toHaveLength(2)
+    expect(within(region('By status')).getByText(NOT_LOADED)).toBeInTheDocument()
+    // The figures, from the rollups, still hold
+    expect(cells()[0]).toBe('Errors · 402 · of 1,812 requests')
+    busy = false
+    await user.click(within(region('The errors')).getByRole('button', { name: 'Try again' }))
+    expect(await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')).toBeInTheDocument()
+  })
+})
+
 describe('the list’s length', () => {
   const from = at(12, 14, 30)
 
