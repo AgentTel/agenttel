@@ -284,9 +284,48 @@ async def test_an_operations_newest_spans_are_read_backwards_from_its_end(clickh
 
 def test_a_span_lookup_picks_its_spans_from_narrow_columns():
     """Its first read sorts and limits keys, never attribute maps or events; only its second reads whole rows."""
+    narrow = {"duration_ms", "service_name", "operation_name", "timestamp", "trace_id", "span_id"}
     for name, sql in queries.FIND_SPAN_KEYS.items():
         [selected] = re.findall(r"SELECT (.*?)\s+FROM", sql, re.DOTALL)
-        assert {column.strip() for column in selected.split(",")} <= {"duration_ms", "timestamp", "trace_id", "span_id"}, name
+        assert {column.strip() for column in selected.split(",")} <= narrow, name
+
+
+def _primary_key_granules(plan: str) -> tuple[int, int]:
+    """The granules EXPLAIN indexes = 1 says the sorting key leaves of those it looked at."""
+    after = plan[plan.index("PrimaryKey"):]
+    selected, total = re.search(r"Granules: (\d+)/(\d+)", after).groups()
+    return int(selected), int(total)
+
+
+async def test_a_span_lookup_reads_its_rows_by_their_place_in_the_sorting_key(clickhouse_store, monkeypatch):
+    """Slowest first finds spans spread over the range. Their rows are then looked up by (service, operation,
+    time), a granule each, not over the range from the oldest of them by trace id, which read the trace id
+    index of every granule in it and each granule its false positives let through."""
+    tenant, base = _tenant(), floor_to(datetime.now(timezone.utc) - timedelta(hours=2), HOUR)
+    slow = {4_000, 36_000}  # in the first granule of 8,192 rows and the last of five
+    spans = [
+        _span("svc", "op", base + timedelta(milliseconds=45 * i), 5_000.0 if i in slow else 10.0, span_kind="SERVER")
+        for i in range(40_000)
+    ]
+    await clickhouse_store.write_spans(tenant, spans)
+    asked: list[tuple[str, dict]] = []
+    real = clickhouse_store._query
+
+    async def spying(sql, params, *, settings=None):
+        asked.append((sql, params))
+        return await real(sql, params, settings=settings)
+
+    monkeypatch.setattr(clickhouse_store, "_query", spying)
+    found = await clickhouse_store.find_spans(tenant, SpanQuery(
+        service_name="svc", operation_name="op", order=SpanOrder.SLOWEST, limit=2, start=base, end=base + HOUR,
+    ))
+    monkeypatch.setattr(clickhouse_store, "_query", real)
+    [_, (rows_sql, rows_params)] = asked
+    plan = "\n".join(row[0] for row in await clickhouse_store._query("EXPLAIN indexes = 1" + rows_sql, rows_params))
+
+    assert {span.span_id for span in found} == {spans[i].span_id for i in slow}
+    selected, total = _primary_key_granules(plan)
+    assert selected <= len(slow) < 4 <= total, plan
 
 
 async def test_raw_span_reads_run_behind_the_sli_reads(clickhouse_store, monkeypatch):

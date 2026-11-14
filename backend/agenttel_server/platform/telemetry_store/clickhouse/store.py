@@ -818,21 +818,24 @@ class ClickHouseTelemetryStore(TelemetryStore):
         if window is None:
             return []
         shape, key = _span_key(query)
-        params = {"tenant_id": tenant_id, **key, "start": _ts(window[0]), "end": _ts(window[1])}
         # The keys first, newest or slowest, from narrow columns; twice the limit, for a retried batch's
-        # duplicates, dropped here. Each row ends with the span's time, trace id and span id.
+        # duplicates, dropped here. Each row ends with the span's service, operation, time, trace id and span id.
         rows = await self._query(queries.FIND_SPAN_KEYS[(query.order.value, shape)], {
-            **params, **_span_filters(query), "limit": query.limit * 2,
+            "tenant_id": tenant_id, **key, "start": _ts(window[0]), "end": _ts(window[1]), **_span_filters(query),
+            "limit": query.limit * 2,
         }, settings=RAW_SPAN_SETTINGS)
-        chosen = list(dict.fromkeys((trace_id, span_id) for *_, trace_id, span_id in rows))[: query.limit]
+        places: dict[tuple[str, str], tuple[str, str, datetime]] = {}
+        for *_, service, operation, when, trace_id, span_id in rows:
+            places.setdefault((trace_id, span_id), (service, operation, to_utc(when)))
+        chosen = list(places)[: query.limit]
         if not chosen:
             return []
-        picked = set(chosen)
-        oldest = min(to_utc(when) for *_, when, trace_id, span_id in rows if (trace_id, span_id) in picked)
+        times = [places[pair][2] for pair in chosen]
+        # Then their rows, by their places in the sorting key.
         found = await self._query(queries.FIND_SPAN_ROWS[shape], {
-            **params, "start": _ts(oldest),
-            "trace_ids": sorted({trace_id for trace_id, _ in chosen}),
-            "span_ids": sorted({span_id for _, span_id in chosen}),
+            "tenant_id": tenant_id, **key, "oldest": _ts(min(times)), "newest": _ts(max(times)),
+            "places": sorted({(service, operation, _ts(when)) for service, operation, when in (places[p] for p in chosen)}),
+            "spans": chosen,
         }, settings=RAW_SPAN_SETTINGS)
         spans = {(span.trace_id, span.span_id): span for span in map(_span_from_row, found)}
         return [spans[pair] for pair in chosen if pair in spans]

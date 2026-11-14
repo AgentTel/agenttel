@@ -233,12 +233,14 @@ _SPAN_FILTERS = """
           AND ({over_bucket:Nullable(Int16)} IS NULL OR latency_bucket > {over_bucket:Nullable(Int16)})
           AND (NOT {weighted_only:Bool} OR sample_weight > 0)"""
 
-# Two reads. First the newest or slowest spans' keys, from three or four narrow columns: a scan over many
-# matches never reads their attribute maps and events. Sorted without LIMIT BY, which would sort every
-# match; the store drops a retried batch's duplicates from what comes back. Ties on time by trace, then span.
+# Two reads. First the newest or slowest spans' keys, from narrow columns: a scan over many matches never
+# reads their attribute maps and events. Each key is the span's place in the sorting key (service, operation,
+# time) and its ids. Sorted without LIMIT BY, which would sort every match; the store drops a retried batch's
+# duplicates from what comes back. Ties on time by trace, then span.
+_SPAN_PLACE = "service_name, operation_name, timestamp, trace_id, span_id"
 _SPAN_ORDERS = {
-    "newest": ("timestamp, trace_id, span_id", "timestamp DESC, trace_id DESC, span_id DESC"),
-    "slowest": ("duration_ms, timestamp, trace_id, span_id", "duration_ms DESC, timestamp DESC, trace_id DESC, span_id DESC"),
+    "newest": (_SPAN_PLACE, "timestamp DESC, trace_id DESC, span_id DESC"),
+    "slowest": (f"duration_ms, {_SPAN_PLACE}", "duration_ms DESC, timestamp DESC, trace_id DESC, span_id DESC"),
 }
 FIND_SPAN_KEYS = {
     (order, shape): f"""
@@ -250,14 +252,18 @@ FIND_SPAN_KEYS = {
     for order, (columns, sort) in _SPAN_ORDERS.items()
     for shape, key in _SPAN_KEYS.items()
 }
-# Then those spans' rows, inside the same key and from the oldest of them on; a duplicate once.
+# Then those spans' rows, looked up by their places in the sorting key: at most a granule each, wherever in
+# the range they are. Slowest first finds spans spread over the range, and a read of the range by trace id
+# would read the trace id index for all of it, and every granule its false positives let through. Between the
+# oldest and the newest of them, which leaves partitions out for sure; a duplicate once.
 FIND_SPAN_ROWS = {
     shape: f"""
         SELECT {_SPAN_SELECT}
         FROM spans
         WHERE tenant_id = {{tenant_id:String}}{key}
-          AND timestamp >= {{start:DateTime64(6, 'UTC')}} AND timestamp < {{end:DateTime64(6, 'UTC')}}
-          AND trace_id IN {{trace_ids:Array(String)}} AND span_id IN {{span_ids:Array(String)}}
+          AND timestamp >= {{oldest:DateTime64(6, 'UTC')}} AND timestamp <= {{newest:DateTime64(6, 'UTC')}}
+          AND (service_name, operation_name, timestamp) IN {{places:Array(Tuple(String, String, DateTime64(6, 'UTC')))}}
+          AND (trace_id, span_id) IN {{spans:Array(Tuple(String, String))}}
         LIMIT 1 BY trace_id, span_id"""
     for shape, key in _SPAN_KEYS.items()
 }
