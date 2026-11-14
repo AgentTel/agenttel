@@ -325,7 +325,8 @@ describe('the panel’s words', () => {
   })
 
   it('has no heading for any other width, rather than words nobody approved', () => {
-    for (const s of [120, 1800, 7200, 43_200, 90_000, 129_600, 0, -60, 30, 86_400.5, Number.NaN]) {
+    // 172,801 and 216,000 are 2 days or more, but not whole days
+    for (const s of [120, 1800, 7200, 43_200, 90_000, 129_600, 172_801, 216_000, 0, -60, 30, 86_400.5, Number.NaN]) {
       expect(byTimeHeading(s), String(s)).toBeNull()
     }
   })
