@@ -6,9 +6,11 @@ import {
   CHANGES_HEADING,
   CORRECTION,
   NEEDS_UX_ACTIVITY_CUT,
+  NEEDS_UX_NO_DEPLOYS_TO_NOW,
   agentsSpan,
   agentsSpanToNow,
   changesSpan,
+  changesSpanToNow,
   correctionUntil,
   deployed,
   deployedWhere,
@@ -119,14 +121,18 @@ export function Activity({
 }
 
 /**
- * What changed, from an hour before the selection to its end: deploys of the chart's service, and on an SLO's
- * chart the SLO's corrections that overlap it, in time order.
+ * What changed, from an hour before the selection to its end (or now, while its last bucket is still filling
+ * up): deploys of the chart's service, and on an SLO's chart the SLO's corrections that overlap it, in time
+ * order. With no deploys, a line says so above any corrections.
  */
 export function Changes({ changes, unit }: { changes: DrillChanges; unit: SelectionUnit }) {
-  const [fromText, toText] = spanEnds(changes.from, changes.to)
-  const description = changesSpan(fromText, toText, unit)
+  const now = Date.now()
+  const toNow = changes.to > now
+  const end = toNow ? now : changes.to
+  const [fromText, toText] = spanEnds(changes.from, end)
+  const description = toNow ? changesSpanToNow(fromText, unit) : changesSpan(fromText, toText, unit)
   const selectionFrom = changes.from + HOUR
-  const dated = spansDays(changes.from, changes.to)
+  const dated = spansDays(changes.from, end)
   const time = (t: number) => clockText(t, { withDate: dated, day: changes.from })
 
   if (changes.failed) {
@@ -145,7 +151,9 @@ export function Changes({ changes, unit }: { changes: DrillChanges; unit: Select
   }
   return (
     <DrillSection title={CHANGES_HEADING} description={description}>
-      {!changes.hasDeploys && <EmptyLine className={changes.rows.length ? 'mb-1' : undefined}>{noDeploys(fromText, toText)}</EmptyLine>}
+      {!changes.hasDeploys && (
+        <EmptyLine className={changes.rows.length ? 'mb-1' : undefined}>{toNow ? NEEDS_UX_NO_DEPLOYS_TO_NOW(fromText) : noDeploys(fromText, toText)}</EmptyLine>
+      )}
       {changes.rows.length > 0 && (
         <ul role="list">
           {changes.rows.map(row =>

@@ -717,6 +717,9 @@ describe('the same panel in other cases', () => {
     // The pin ends where the chart does
     expect(api.callsTo('GET /api/slos/:id/breakdown')[0]?.query.get('to')).toBe(iso(AS_OF))
     expect(describedAs('What the agents did')).toBe('16:00 to now · this bucket and after')
+    // What changed ends at now too, its line with it
+    expect(describedAs('What changed')).toBe('15:00 to now · the hour before and this bucket')
+    expect(await within(region('What changed')).findByText('No deploys from 15:00 to now.')).toBeInTheDocument()
     const agents = region('What the agents did')
     await within(agents).findByText("Couldn't load this.")
     // The others still show
@@ -985,6 +988,19 @@ describe('agents and changes, at their edges', () => {
     expect(timedRows('What the agents did')).toEqual([
       "14:38 | SLO agent · Raised a burn-rate alert: POST /payments availability is burning at 25.1× over the last hour, with 88.4% of its budget left. Severity: page.Raised before this bucket. It isn't raised again within 1 h.",
       '15:21 | Error Budget agent · Recorded a freeze: checkout is frozen while its budget recovers',
+    ])
+  })
+
+  it('What changed with a correction and no deploys says so above the correction', async () => {
+    const from = at(12, 14, 30)
+    serveDrill(api, { [from]: { breakdown: breakdown(), corrections: [OUTAGE_CORRECTION] } })
+    open({ from, to: from + Q })
+    const changes = await findRegion('What changed')
+    const line = await within(changes).findByText('No deploys from 13:30 to 14:45.')
+    const list = within(changes).getByRole('list')
+    expect(line.compareDocumentPosition(list) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    expect(timedRows('What changed')).toEqual([
+      '14:15 | Correction until 15:00: payment-gateway outage. Left out of the budget and burn-rate alerts.',
     ])
   })
 

@@ -180,6 +180,8 @@ export const NEEDS_UX_ACTIVITY_CUT = (when: string) => `Too much activity to lis
 /** What changed, over the hour before and the selection. */
 export const CHANGES_HEADING = 'What changed'
 export const changesSpan = (from: string, to: string, unit: SelectionUnit) => `${from} to ${to} · the hour before and this ${unit}`
+/** The same while the selection's last bucket is still filling up: "16:00 to now · the hour before and this bucket". */
+export const changesSpanToNow = (from: string, unit: SelectionUnit) => `${from} to now · the hour before and this ${unit}`
 /** "Deployed v2.3.1" (bold), then " to checkout · 18 min before this bucket". */
 export const deployed = (version: string) => `Deployed ${version}`
 export const deployedWhere = (service: string, minutesBefore: number | null, unit: SelectionUnit) =>
@@ -187,7 +189,10 @@ export const deployedWhere = (service: string, minutesBefore: number | null, uni
 /** "Correction" (bold), then " until 15:00: payment-gateway outage. Left out of the budget and burn-rate alerts." */
 export const CORRECTION = 'Correction'
 export const correctionUntil = (to: string, reason: string) => ` until ${to}: ${reason}. Left out of the budget and burn-rate alerts.`
+/** Above any correction rows, which aren't deploys: "No deploys from 13:30 to 14:45." */
 export const noDeploys = (from: string, to: string) => `No deploys from ${from} to ${to}.`
+// NEEDS_UX: the same while the last bucket is still filling up, its end "now" as the span line above it has it
+export const NEEDS_UX_NO_DEPLOYS_TO_NOW = (from: string) => `No deploys from ${from} to now.`
 
 /** The breakdowns: an operation's SLO by status, a service-wide one by operation, a latency SLO by duration. */
 export const BY_STATUS = 'By status'
