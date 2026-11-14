@@ -19,6 +19,28 @@ export const CHART_KEYS = 'Arrow keys move between buckets, Shift and an arrow p
 /** A range's size in the live region: "12 Nov 14:15 – 15:00, 3 buckets, 897 errors". */
 export const bucketCount = (n: number) => `${n} buckets`
 
+/** After the description of a chart with a panel: "15 min buckets · click or drag for details". */
+export const CLICK_FOR_DETAILS = 'click or drag for details'
+/** The same on a touch screen, where a drag scrolls. */
+export const TAP_FOR_DETAILS = 'tap for details'
+
+// --- The panel ---
+
+/** The panel's top line: "Errors · POST /payments availability". */
+export const panelTitle = (chart: string, subject: string) => `${chart} · ${subject}`
+/** The header's buttons, named for screen readers. */
+export const EARLIER = 'Earlier'
+export const LATER = 'Later'
+export const CLOSE = 'Close'
+/** The footer. */
+export const OPEN_IN_TRACES = 'Open in Traces'
+export const ZOOM_PAGE = 'Zoom page to this'
+export const COPY_LINK = 'Copy link'
+/** The toast after Copy link. */
+export const LINK_COPIED = 'Link copied'
+// NEEDS_UX: the toast when the copy fails; the app's other copies say "Couldn't copy the {what}"
+export const NEEDS_UX_LINK_NOT_COPIED = "Couldn't copy the link"
+
 // --- A range's length: "14:15 – 15:00 · 45 min" ---
 
 /** "45 min", as the approved design has it. */

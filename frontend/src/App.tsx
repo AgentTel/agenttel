@@ -8,6 +8,7 @@ import { ChatPanelWrapper } from './components/ChatPanelWrapper'
 import { AuthProvider } from './auth/AuthContext'
 import { useAuth } from './auth/useAuth'
 import { SidebarProvider, Sidebar, TopBar, useSidebar, PageTitleProvider } from './components/layout'
+import { DockProvider, useDockedWidth } from './components/layout/DockContext'
 import { ThemeProvider } from './contexts/ThemeContext'
 import { TimeRangeProvider } from './contexts/TimeRangeContext'
 import { PreferencesProvider } from './contexts/PreferencesContext'
@@ -160,10 +161,21 @@ function UnauthenticatedCatchAll() {
 
 function ContentArea({ children }: { children: React.ReactNode }) {
   const { collapsed } = useSidebar()
+  const inset = collapsed ? 56 : 240
+  return (
+    <DockProvider inset={inset}>
+      <DockedContent inset={inset}>{children}</DockedContent>
+    </DockProvider>
+  )
+}
+
+/** The page, between the sidebar and a panel docked on the right (a chart's drill-down). */
+function DockedContent({ inset, children }: { inset: number; children: React.ReactNode }) {
+  const docked = useDockedWidth()
   return (
     <div
       className="sidebar-content transition-[margin-left] duration-200 mt-10"
-      style={{ marginLeft: collapsed ? 56 : 240 }}
+      style={docked ? { marginLeft: inset, marginRight: docked } : { marginLeft: inset }}
     >
       {children}
     </div>

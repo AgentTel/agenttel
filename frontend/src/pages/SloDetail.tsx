@@ -1,8 +1,10 @@
-import { useMemo, useRef, useState, type RefObject } from 'react'
+import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { MoreHorizontal } from 'lucide-react'
 import { ResponseError, type CorrectionWindowInfo, type SloInfo, type SloStatusCode } from '@/api/client'
+import { DRILL_PANEL_WIDTH, DrillPanel } from '@/components/drill/DrillPanel'
+import { useDock } from '@/components/layout/DockContext'
 import { useSetPageLabel } from '@/components/layout/PageTitleContext'
 import { BurnTable } from '@/components/slo/BurnTable'
 import { AddCorrectionDialog, RemoveCorrectionDialog } from '@/components/slo/CorrectionDialogs'
@@ -28,9 +30,13 @@ import {
 } from '@/components/slo/sloText'
 import { useTimeRangeDefault, type TimeRangeValue } from '@/contexts/TimeRangeContext'
 import { useDeployments } from '@/hooks/useDeployments'
+import { useDrillState } from '@/hooks/useDrillState'
+import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { useSloCorrectionWindows } from '@/hooks/useSloAgent'
 import { useSloBudget, useSloBudgetHistory, useSloSeries, useSloStatusHistoryInRange } from '@/hooks/useSlos'
 import { copyWithToast } from '@/lib/clipboard'
+import { copyDrillLink, moveSelection, snapSelection } from '@/lib/drill'
+import { CLICK_FOR_DETAILS, TAP_FOR_DETAILS } from '@/lib/drillWords'
 import {
   formatAt,
   formatBudgetLeft,
@@ -60,6 +66,7 @@ import {
   type StatusBarSegment,
   type TimeChartDeploy,
 } from '@/ui'
+import { NO_DATA, chartBuckets, selectionText, toMs } from '@/ui/timeBuckets'
 
 /** The levels drawn on the burn chart: the sustainable rate and the two fastest alerts. */
 const BURN_LINES = [1, 6, 14.4]
@@ -517,6 +524,12 @@ function stepText(seconds: number): string {
   return seconds >= 3600 ? `${seconds / 3600} h` : `${seconds / 60} min`
 }
 
+/**
+ * The chart on this page that opens a drill-down panel, by its name in the URL (?drill=). The other
+ * charts' panels wait for their design; they share the band.
+ */
+const PANEL_CHART = { availability: 'errors', latency: 'slow' } as const
+
 function ChartsSection({
   slo,
   budget,
@@ -527,7 +540,10 @@ function ChartsSection({
   range: TimeRangeValue
 }) {
   const latency = sloKind(slo) === 'latency'
-  const query = useSloSeries(slo.id, { from: range.from, to: range.to })
+  const panelChart = latency ? PANEL_CHART.latency : PANEL_CHART.availability
+  const drillState = useDrillState([panelChart])
+  const { drill } = drillState
+  const query = useSloSeries(slo.id, { from: range.from, to: range.to }, { frozen: drill != null })
   const deploysQuery = useDeployments(slo.service_name, range.from, range.to)
   const deploys: TimeChartDeploy[] = useMemo(
     () => (deploysQuery.data ?? []).map(d => ({ at: d.deployed_at, label: d.version })),
@@ -563,8 +579,44 @@ function ChartsSection({
   const burnMax = Math.max(1.5, ...measured.flatMap(b => (b.burn_rate == null ? [] : [b.burn_rate * 1.15])))
   const burnLines = BURN_LINES.filter(l => l <= burnMax)
 
+  // The drill-down: the buckets a reader can pick, the panel on the picked ones, and their band on every
+  // chart that shares the time axis (the budget burn-down has its own)
+  const badTitle = latency ? 'Slow requests' : 'Errors'
+  const badWords = (n: number) => `${formatCount(n)} ${latency ? `over ${thresholdText(slo)}` : 'errors'}`
+  const chartFrom = toMs(common.from)
+  const chartTo = toMs(common.to)
+  const pickable = useMemo(
+    () => chartBuckets({ series: [], from: chartFrom, to: chartTo, bucketMs: common.bucketMs }),
+    [chartFrom, chartTo, common.bucketMs],
+  )
+  const panel = drill && series ? drill : null
+  const docked = useDock(panel != null, DRILL_PANEL_WIDTH)
+  const touch = useMediaQuery('(pointer: coarse)')
+  const badChart = useRef<HTMLDivElement>(null)
+  const band = panel ? { from: panel.from, to: panel.to } : null
+
+  // The page narrows beside the docked panel and its charts go to one column: keep the picked one in view
+  useEffect(() => {
+    if (docked) badChart.current?.scrollIntoView?.({ block: 'nearest' })
+  }, [docked])
+
+  const pick = (from: Date, to: Date) => {
+    const picked = snapSelection(pickable, from.getTime(), to.getTime())
+    if (picked) drillState.show(panelChart, picked.from, picked.to)
+  }
+  // What the chart's live region reads after the time: "897 errors"
+  const describeBad = (from: Date, to: Date) => {
+    const inside = measured.filter(b => {
+      const at = Date.parse(b.start)
+      return at >= from.getTime() && at < to.getTime()
+    })
+    return inside.length ? badWords(inside.reduce((sum, b) => sum + b.bad, 0)) : NO_DATA
+  }
+  const earlier = panel && moveSelection(pickable, panel.from, panel.to, -1)
+  const later = panel && moveSelection(pickable, panel.from, panel.to, 1)
+
   return (
-    <div className="grid gap-3.5 lg:grid-cols-2">
+    <div className={cn('grid gap-3.5', !docked && 'lg:grid-cols-2')}>
       <BurnDownCard slo={slo} budget={budget} warm={warm} />
       <ChartCard
         title={latency ? `Requests under ${thresholdText(slo)}` : 'Availability (SLI)'}
@@ -579,6 +631,7 @@ function ChartsSection({
           formatValue={v => formatPercent(v)}
           yMin={yMin}
           yMax={1}
+          selection={band}
         />
       </ChartCard>
       <ChartCard title="Burn rate" description={`${step} · ${burnLinesText(burnLines)}`} {...state}>
@@ -590,25 +643,31 @@ function ChartsSection({
           formatValue={formatBurn}
           yMin={0}
           yMax={burnMax}
+          selection={band}
         />
       </ChartCard>
       <ChartCard
-        title={latency ? 'Slow requests' : 'Errors'}
+        title={badTitle}
         description={
           measured.length
-            ? `${step} · ${formatCount(badTotal)} ${latency ? `over ${thresholdText(slo)}` : 'errors'} in ${formatCount(requestTotal)} requests`
+            ? `${step} · ${badWords(badTotal)} in ${formatCount(requestTotal)} requests · ${touch ? TAP_FOR_DETAILS : CLICK_FOR_DETAILS}`
             : step
         }
         {...state}
       >
-        <TimeChart
-          {...common}
-          label={`${latency ? 'Slow requests' : 'Errors'} of ${sloTitle(slo)}, ${range.label}`}
-          series={[{ name: latency ? 'Slow requests' : 'Errors', points: line(b => b.bad), tone: 'text-3' }]}
-          formatValue={formatCount}
-          yMin={0}
-          yWhole
-        />
+        <div ref={badChart} className="scroll-mt-14">
+          <TimeChart
+            {...common}
+            label={`${badTitle} of ${sloTitle(slo)}, ${range.label}`}
+            series={[{ name: badTitle, points: line(b => b.bad), tone: 'text-3' }]}
+            formatValue={formatCount}
+            yMin={0}
+            yWhole
+            onSelect={pick}
+            selection={band}
+            describeSelection={describeBad}
+          />
+        </div>
       </ChartCard>
       {latency && (
         // To read alongside: no target line, because it decides nothing
@@ -620,9 +679,26 @@ function ChartsSection({
               series={[{ name: 'p99', points: line(b => b.p99_ms), tone: warm ? 'text-3' : 'accent' }]}
               formatValue={formatMs}
               yMin={0}
+              selection={band}
             />
           </ChartCard>
         </div>
+      )}
+      {panel && (
+        <DrillPanel
+          chart={badTitle}
+          subject={sloTitle(slo)}
+          when={selectionText(panel.from, panel.to, common.bucketMs)}
+          // Against when the frozen chart was read: its last bucket was filling up then
+          inProgress={panel.to > (query.dataUpdatedAt || Date.now())}
+          docked={docked}
+          onEarlier={earlier ? () => drillState.show(panelChart, earlier.from, earlier.to) : undefined}
+          onLater={later ? () => drillState.show(panelChart, later.from, later.to) : undefined}
+          onClose={drillState.close}
+          onZoom={() => drillState.zoom(panel.from, panel.to)}
+          onCopyLink={() => void copyDrillLink(drillState.link({ from: range.from, to: range.to }, new Date(chartTo)))}
+          returnFocus={() => badChart.current?.querySelector<HTMLElement>('[role="application"]') ?? null}
+        />
       )}
     </div>
   )

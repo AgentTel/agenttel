@@ -17,7 +17,7 @@ import {
   type TimeChartProps,
   tickCount,
 } from '../TimeChart'
-import { bucketAt, bucketsIn, chartBuckets, formatBucket, rangeLabel, spanText } from '../timeBuckets'
+import { bucketAt, bucketsIn, chartBuckets, formatBucket, rangeLabel, selectionText, spanText } from '../timeBuckets'
 
 // The chart itself draws on a canvas jsdom doesn't have: capture the option instead, and hand the
 // component a stand-in for the ECharts instance whose plot is 40 to 520 px across, 12 to 160 px down
@@ -792,6 +792,26 @@ describe('picking a bucket or a range', () => {
     expect(live()).toHaveTextContent('12 Nov 14:30 – 15:00, 2 buckets')
   })
 
+  it('focus comes back on a pick the page moved, after the page drops it', () => {
+    const chartAt = (selection: TimeChartProps['selection']) => (
+      <ThemeProvider>
+        <TimeChart label="Errors" series={[{ name: 'Errors', points: errorPoints() }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} onSelect={vi.fn()} selection={selection} />
+      </ThemeProvider>
+    )
+    const { chart, live, rerender } = renderChart({ selection: null })
+    click(chart, local(14, 30))
+    act(() => chart.blur())
+    // A panel's Earlier and Later move the pick; closing the panel drops it
+    rerender(chartAt({ from: local(14, 45), to: local(15) }))
+    rerender(chartAt({ from: local(15), to: local(15, 15) }))
+    rerender(chartAt(null))
+    act(() => chart.focus())
+    expect(live()).toHaveTextContent('12 Nov 15:00 – 15:15, Errors 41')
+    expect(charts.actions.at(-1)).toMatchObject({ type: 'showTip', x: xAt(local(15)) })
+    press(chart, 'ArrowRight', true)
+    expect(live()).toHaveTextContent('12 Nov 15:00 – 15:30, 2 buckets')
+  })
+
   it('after a click the keys carry on from the clicked bucket', () => {
     const { chart, live } = renderChart()
     click(chart, local(14, 15))
@@ -1051,6 +1071,15 @@ describe('bucket and range words', () => {
     expect(spanText(days[0]!, days[0]!, DAY)).toBe('12 Nov')
     expect(spanText(days[0]!, days[2]!, DAY)).toBe('12 Nov – 15 Nov')
     expect(rangeLabel(days[0]!, days[2]!, DAY)).toBe('12 Nov – 15 Nov · 3 days')
+  })
+
+  it('give a panel’s selection as the tooltip gives a bucket, and a range with its length', () => {
+    expect(selectionText(local(14, 30), local(14, 45), Q)).toBe('12 Nov 14:30 – 14:45')
+    expect(selectionText(local(14, 15), local(15), Q)).toBe('12 Nov 14:15 – 15:00 · 45 min')
+    expect(selectionText(local(22), local(26), 60 * MIN)).toBe('12 Nov 22:00 – 13 Nov 02:00 · 4 h')
+    const DAY = 24 * 60 * MIN
+    expect(selectionText(local(0), local(0) + DAY, DAY)).toBe('12 Nov')
+    expect(selectionText(local(0), local(0) + 3 * DAY, DAY)).toBe('12 Nov – 15 Nov · 3 days')
   })
 
   it('measure a length in days from two, then hours, then minutes', () => {

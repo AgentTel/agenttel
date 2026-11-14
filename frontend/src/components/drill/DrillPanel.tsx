@@ -1,0 +1,239 @@
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+  type RefObject,
+} from 'react'
+import { Link } from 'react-router-dom'
+import * as RadixDialog from '@radix-ui/react-dialog'
+import { ChevronLeft, ChevronRight, X } from 'lucide-react'
+import { CLOSE, COPY_LINK, EARLIER, LATER, OPEN_IN_TRACES, ZOOM_PAGE, panelTitle } from '@/lib/drillWords'
+import { cn } from '@/lib/utils'
+import { Button } from '@/ui/Button'
+import { IN_PROGRESS } from '@/ui/timeBuckets'
+
+/** The panel's width when it's docked beside the page: the span panel's. */
+export const DRILL_PANEL_WIDTH = 420
+/** A swipe down the sheet's top further than this closes it. */
+const SWIPE_CLOSE_PX = 80
+
+export interface DrillPanelProps {
+  /** The chart's title, as its card has it: "Errors". */
+  chart: string
+  /** What the chart is of: "POST /payments availability". */
+  subject: string
+  /** The bucket or range: "12 Nov 14:30 – 14:45", or "12 Nov 14:15 – 15:00 · 45 min". */
+  when: string
+  /** The last bucket picked is still filling up. */
+  inProgress?: boolean
+  /** Docked on the right beside the page; otherwise a sheet from the bottom, the page dimmed behind it. */
+  docked: boolean
+  /** Move the selection back or on by its own length. Left out where it can't go: Later on the last bucket. */
+  onEarlier?: () => void
+  onLater?: () => void
+  onClose: () => void
+  /** Sets the page's range to the selection. */
+  onZoom: () => void
+  onCopyLink: () => void
+  /** Where Open in Traces goes; there's no button without it. */
+  tracesHref?: string | null
+  /** The chart the panel is for, on its bucket: focus goes back to it when the panel closes. */
+  returnFocus: () => HTMLElement | null
+  /** The sections. */
+  children?: ReactNode
+}
+
+/**
+ * What happened in a bucket or a range of a chart: a header naming the chart and the selection, with
+ * Earlier, Later and Close; the sections, which scroll; and a footer that stays put. From 1024 px it's
+ * docked on the right and the page stays usable beside it; narrower, it's a sheet from the bottom, as
+ * a dialog is on a phone. Esc closes it and puts focus back on the chart.
+ */
+export function DrillPanel(props: DrillPanelProps) {
+  return props.docked ? <DockedPanel {...props} /> : <SheetPanel {...props} />
+}
+
+/** The panel's name, for the landmark or the dialog: "Errors, 12 Nov 14:30 – 14:45". */
+function panelLabel({ chart, when, inProgress }: DrillPanelProps): string {
+  return `${chart}, ${when}${inProgress ? ` · ${IN_PROGRESS}` : ''}`
+}
+
+function DockedPanel(props: DrillPanelProps) {
+  const { onClose, returnFocus } = props
+  const panel = useRef<HTMLElement>(null)
+  const heading = useRef<HTMLHeadingElement>(null)
+  const back = useRef(returnFocus)
+  useEffect(() => {
+    back.current = returnFocus
+  })
+
+  // Opening puts focus on the heading; moving the panel leaves focus where it is
+  useEffect(() => {
+    heading.current?.focus({ preventScroll: true })
+  }, [])
+
+  const dismiss = useCallback(() => {
+    back.current()?.focus()
+    onClose()
+  }, [onClose])
+
+  // Esc closes it from anywhere on the page, unless something nearer took the key: a menu, a dialog,
+  // or the chart dropping a range being picked
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape' || e.defaultPrevented) return
+      e.preventDefault()
+      dismiss()
+    }
+    document.addEventListener('keydown', onKeyDown)
+    return () => document.removeEventListener('keydown', onKeyDown)
+  }, [dismiss])
+
+  // Closed another way (Back) with focus inside: focus goes back to the chart, not to the page's top.
+  // A layout effect, so the panel is still in the page when this runs.
+  useLayoutEffect(() => {
+    const el = panel.current
+    const latest = back
+    return () => {
+      if (el?.contains(document.activeElement)) latest.current()?.focus()
+    }
+  }, [])
+
+  return (
+    <aside
+      ref={panel}
+      aria-label={panelLabel(props)}
+      data-print="hide"
+      className="fixed bottom-0 right-0 top-10 z-30 flex flex-col border-l border-line bg-surface text-text"
+      style={{ width: DRILL_PANEL_WIDTH }}
+    >
+      <PanelHeader {...props} onClose={dismiss} heading={heading} />
+      <PanelBody>{props.children}</PanelBody>
+      <PanelFooter {...props} />
+    </aside>
+  )
+}
+
+function SheetPanel(props: DrillPanelProps) {
+  const { onClose, returnFocus } = props
+  const heading = useRef<HTMLHeadingElement>(null)
+  const swipe = useRef<{ id: number; y: number } | null>(null)
+
+  // Touch only: a mouse drag over the header selects its words
+  const onPointerDown = (e: ReactPointerEvent) => {
+    swipe.current = e.pointerType === 'mouse' ? null : { id: e.pointerId, y: e.clientY }
+  }
+  const onPointerUp = (e: ReactPointerEvent) => {
+    const start = swipe.current
+    swipe.current = null
+    if (start && start.id === e.pointerId && e.clientY - start.y > SWIPE_CLOSE_PX) onClose()
+  }
+
+  return (
+    <RadixDialog.Root open onOpenChange={open => !open && onClose()}>
+      <RadixDialog.Portal>
+        <RadixDialog.Overlay data-print="hide" className="fixed inset-0 z-50 bg-scrim" />
+        <RadixDialog.Content
+          aria-label={panelLabel(props)}
+          // Named by the chart and the selection together, not by the heading alone
+          aria-labelledby={undefined}
+          aria-describedby={undefined}
+          data-print="hide"
+          onOpenAutoFocus={e => {
+            e.preventDefault()
+            heading.current?.focus()
+          }}
+          onCloseAutoFocus={e => {
+            e.preventDefault()
+            returnFocus()?.focus()
+          }}
+          className="fixed inset-x-0 bottom-0 z-50 flex h-[90dvh] flex-col overflow-hidden rounded-t-2xl border border-line bg-surface pb-[env(safe-area-inset-bottom)] text-text shadow-pop focus:outline-none"
+        >
+          <div
+            className="flex-none touch-none"
+            onPointerDown={onPointerDown}
+            onPointerUp={onPointerUp}
+            onPointerCancel={() => (swipe.current = null)}
+          >
+            <div aria-hidden="true" className="mx-auto mt-2 h-1 w-9 rounded-sm bg-line-strong" />
+            <PanelHeader {...props} heading={heading} sheet />
+          </div>
+          <PanelBody>{props.children}</PanelBody>
+          <PanelFooter {...props} />
+        </RadixDialog.Content>
+      </RadixDialog.Portal>
+    </RadixDialog.Root>
+  )
+}
+
+const STEP_BUTTON =
+  'grid h-control w-control flex-none place-items-center rounded-lg border border-line bg-surface text-text-3 transition-colors ' +
+  'enabled:hover:bg-surface-2 enabled:hover:text-text disabled:cursor-not-allowed disabled:opacity-[.45] ' +
+  'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
+
+const CLOSE_BUTTON =
+  'grid h-control w-control flex-none place-items-center rounded-lg text-text-3 hover:bg-surface-2 hover:text-text ' +
+  'focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent'
+
+function PanelHeader({
+  chart,
+  subject,
+  when,
+  inProgress,
+  onEarlier,
+  onLater,
+  onClose,
+  heading,
+  sheet = false,
+}: DrillPanelProps & { heading: RefObject<HTMLHeadingElement>; sheet?: boolean }) {
+  const title = (
+    <h2 ref={heading} tabIndex={-1} className="mt-px break-words text-base font-semibold text-text outline-none">
+      {when}
+      {inProgress && <span className="text-[13px] font-normal text-text-3"> · {IN_PROGRESS}</span>}
+    </h2>
+  )
+  return (
+    <div className={cn('flex items-start gap-2 border-b border-line px-4 pb-2.5', sheet ? 'pt-2' : 'pt-3')}>
+      <div className="min-w-0 flex-1">
+        <p className="text-xs text-text-3">{panelTitle(chart, subject)}</p>
+        {sheet ? <RadixDialog.Title asChild>{title}</RadixDialog.Title> : title}
+      </div>
+      <button type="button" aria-label={EARLIER} title={EARLIER} disabled={!onEarlier} onClick={onEarlier} className={STEP_BUTTON}>
+        <ChevronLeft size={16} aria-hidden="true" />
+      </button>
+      <button type="button" aria-label={LATER} title={LATER} disabled={!onLater} onClick={onLater} className={STEP_BUTTON}>
+        <ChevronRight size={16} aria-hidden="true" />
+      </button>
+      <button type="button" aria-label={CLOSE} title={CLOSE} onClick={onClose} className={CLOSE_BUTTON}>
+        <X size={16} aria-hidden="true" />
+      </button>
+    </div>
+  )
+}
+
+function PanelBody({ children }: { children?: ReactNode }) {
+  return <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">{children}</div>
+}
+
+const TRACES_LINK =
+  'inline-flex h-control flex-none items-center justify-center whitespace-nowrap rounded-lg border border-line-strong bg-surface px-3 ' +
+  'text-[13px] font-medium text-accent-text transition-colors hover:bg-surface-2 ' +
+  'focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent'
+
+/** The actions, at the bottom while the sections scroll. */
+function PanelFooter({ tracesHref, onZoom, onCopyLink }: DrillPanelProps) {
+  return (
+    <div className="flex flex-none flex-wrap gap-2 border-t border-line bg-surface px-4 py-2.5">
+      {tracesHref && (
+        <Link to={tracesHref} className={TRACES_LINK}>
+          {OPEN_IN_TRACES}
+        </Link>
+      )}
+      <Button onClick={onZoom}>{ZOOM_PAGE}</Button>
+      <Button onClick={onCopyLink}>{COPY_LINK}</Button>
+    </div>
+  )
+}

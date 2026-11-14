@@ -9,6 +9,10 @@ import type { TimeChartData, TimeInput } from './TimeChart'
 const MINUTE = 60_000
 const DAY = 86_400_000
 
+/** The chart's words for a bucket with nothing in it, and for one that hasn't finished. */
+export const NO_DATA = 'No data'
+export const IN_PROGRESS = 'in progress'
+
 export function toMs(t: TimeInput): number {
   return t instanceof Date ? t.getTime() : typeof t === 'number' ? t : Date.parse(t)
 }
@@ -115,6 +119,20 @@ export function spanText(first: ChartBucket, last: ChartBucket, bucketMs: number
   if (bucketMs >= DAY && !readings) return daySpan(first.from, end)
   const fmt = clock(bucketMs)
   return `${dayjs(first.from).format(`D MMM ${fmt}`)} – ${dayjs(end).format(spansDays(first.from, end) ? `D MMM ${fmt}` : fmt)}`
+}
+
+/**
+ * Whole buckets [from, to), to the last one's own end, as a panel's header gives them: one bucket as the
+ * tooltip does ("12 Nov 14:30 – 14:45"), and a range with its length ("12 Nov 14:15 – 15:00 · 45 min").
+ */
+export function selectionText(from: number, to: number, bucketMs: number): string {
+  const step = bucketMs > 0 ? bucketMs : to - from
+  const first: ChartBucket = { from, to: from + step, at: from, end: from + step }
+  if (to - from <= step) return spanText(first, first, step)
+  const last: ChartBucket = { from: to - step, to, at: to - step, end: to }
+  const length = rangeLength(to - from)
+  const span = spanText(first, last, step)
+  return length ? `${span} · ${length}` : span
 }
 
 /** The label above a range while it's picked, and its length: "14:15 – 15:00 · 45 min". */

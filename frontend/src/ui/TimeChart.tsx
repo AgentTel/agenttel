@@ -25,7 +25,18 @@ import { useTheme } from '@/contexts/ThemeContext'
 import { CHART_KEYS, bucketCount } from '@/lib/drillWords'
 import { echarts } from '@/lib/echarts-setup'
 import { cn } from '@/lib/utils'
-import { bucketAt, bucketsIn, chartBuckets, formatBucket, rangeLabel, spanText, toMs, type ChartBucket } from './timeBuckets'
+import {
+  IN_PROGRESS,
+  NO_DATA,
+  bucketAt,
+  bucketsIn,
+  chartBuckets,
+  formatBucket,
+  rangeLabel,
+  spanText,
+  toMs,
+  type ChartBucket,
+} from './timeBuckets'
 
 export type TimeInput = number | string | Date
 /** Green, amber and red mean SLO state: give a series one only when its line is that state. */
@@ -183,10 +194,6 @@ export function useChartPalette(): ChartPalette {
 
 /** Points further apart than this many buckets have a gap between them. */
 export const GAP_FACTOR = 1.5
-
-/** The chart's words for a bucket with nothing in it, and for one that hasn't finished. */
-const NO_DATA = 'No data'
-const IN_PROGRESS = 'in progress'
 
 const TONE: Record<ChartTone, keyof ChartPalette> = {
   accent: 'accent',
@@ -726,6 +733,26 @@ function usePicking({
     () => (selFrom == null || selTo == null ? null : bucketsIn(buckets, selFrom, selTo)),
     [buckets, selFrom, selTo],
   )
+
+  // The page can move what's picked (a panel's Earlier and Later): the keys go on from there, and
+  // focus comes back on it after the page drops it
+  const pickedKey = selected
+    ? `${(buckets[selected[0]] as ChartBucket).at}:${(buckets[selected[1]] as ChartBucket).at}`
+    : null
+  const [seenPick, setSeenPick] = useState(pickedKey)
+  if (pickedKey !== seenPick) {
+    setSeenPick(pickedKey)
+    if (selected) {
+      const inside = (at: number | null) => {
+        const i = at == null ? -1 : bucketAt(buckets, at)
+        return i >= selected[0] && i <= selected[1]
+      }
+      if (!inside(cursor) || !inside(anchor)) {
+        setAnchor((buckets[selected[0]] as ChartBucket).at)
+        setCursor((buckets[selected[1]] as ChartBucket).at)
+      }
+    }
+  }
 
   // The plot moves when the data, the width or the axis labels change: measure it after each draw
   useEffect(() => {
