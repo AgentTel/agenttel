@@ -1,9 +1,11 @@
-"""Audit log endpoints: what the agents and people did, newest first, and counted.
+"""Audit log endpoints: what the agents and people did, newest or oldest first, and counted.
 
-    GET /api/audit?agent=&action=&outcome=&service=&actor=&include_routine=&from=&to=&limit=&cursor=
+    GET /api/audit?agent=&action=&outcome=&service=&actor=&include_routine=&from=&to=&order=&limit=&cursor=
 
-    filters ─▶ AuditQuery ─▶ storage (tenant-scoped, keyset by (timestamp, id))
+    filters ─▶ AuditQuery ─▶ storage (tenant-scoped, keyset by (timestamp, id) either way)
     entries ─▶ audit_view: labels from platform/audit_labels.py, names from the agents' metadata
+
+    A cursor names the order it was made in ([order, timestamp, id]) and works only in that one.
 
     GET /api/audit/summary?from&to&include_routine= ─▶ counts by actor and action label
         (platform/audit_summary.py): two storage reads and the agent registry
@@ -15,6 +17,7 @@ import base64
 import binascii
 import json
 from datetime import datetime, timezone
+from typing import get_args
 
 from fastapi import APIRouter, Depends, HTTPException, Query
 
@@ -27,6 +30,7 @@ from agenttel_server.models.agent import AgentStatus
 from agenttel_server.models.audit import (
     ActivityAgent,
     ActorKind,
+    AuditOrder,
     AuditOutcome,
     AuditQuery,
     AuditSummaryMeta,
@@ -55,14 +59,18 @@ _BAD_CURSOR = "cursor is not one this endpoint returned"
     "",
     response_model=AuditListResponse,
     summary="List audit log entries",
-    description="What the agents and people did, newest first, with each action as a plain verb. "
+    description="What the agents and people did, newest first, with each action as a plain verb; "
+    "order=oldest lists them oldest first, so a range reads from its start (the first entries "
+    "from `from` on). Entries with the same time come by id in the same direction: the highest "
+    "id first when newest first, the lowest when oldest first. "
     "An action an agent set to record-only only recorded has outcome `skipped` and reads "
     "\"Would have …\". "
     "Filter by agent, action type, outcome, service, actor kind and time range (from/to: ISO 8601 "
     "or now, now-15m, now-1h, now-7d; at most 90 days). Routine entries (periodic reports, "
     "proposal re-checks) are left out unless include_routine=true, or the action filter names "
     "one. Page with the cursor in "
-    "meta.next_cursor, which is null on the last page.",
+    "meta.next_cursor, which is null on the last page. A cursor works only with the order it "
+    "came from: in the other it's a 422.",
 )
 async def list_audit(
     agent: str | None = Query(None, description="Agent id, e.g. slo-agent"),
@@ -75,13 +83,18 @@ async def list_audit(
     include_routine: bool = Query(False, description="Include periodic reports and other bookkeeping"),
     from_: str | None = Query(None, alias="from", description="Start: ISO 8601, or now-<n><m|h|d>"),
     to: str | None = Query(None, description="End (exclusive): ISO 8601, now or now-<n><m|h|d>"),
+    order: AuditOrder = Query(
+        "newest", description="newest (the default) or oldest: oldest first reads a range from its start",
+    ),
     limit: int = Query(50, ge=1, le=200, description="Entries per page"),
-    cursor: str | None = Query(None, description="meta.next_cursor from the previous page"),
+    cursor: str | None = Query(
+        None, description="meta.next_cursor from the previous page, asked for in the same order",
+    ),
     offset: int = Query(0, ge=0, le=MAX_OFFSET, description="Entries to skip; older callers only, use cursor"),
 ) -> dict:
     if cursor is not None and offset:
         raise HTTPException(status_code=422, detail="give either cursor or offset, not both")
-    after = _decode_cursor(cursor) if cursor is not None else None
+    after = _decode_cursor(cursor, order) if cursor is not None else None
     start, end = _bounds(from_, to)
 
     query = AuditQuery(
@@ -94,6 +107,7 @@ async def list_audit(
         exclude_action_types=() if include_routine else tuple(sorted(routine_action_types() - {action})),
         start=start,
         end=end,
+        order=order,
     )
     page = await audit_logger.page(query, limit=limit, offset=offset, after=after)
     total = await audit_logger.count(query)
@@ -102,7 +116,7 @@ async def list_audit(
         for agent_id in {e.actor or e.agent_id for e in page.entries}
         if (registered := agent_registry.get(agent_id)) is not None
     }
-    next_cursor = _encode_cursor(page.next_key) if page.next_key else None
+    next_cursor = _encode_cursor(order, page.next_key) if page.next_key else None
     return {
         "data": [audit_view(e, agent_names) for e in page.entries],
         "meta": {
@@ -181,18 +195,27 @@ def _bounds(from_: str | None, to: str | None) -> tuple[datetime | None, datetim
     return start, end
 
 
-def _encode_cursor(key: tuple[str, str]) -> str:
-    raw = json.dumps(list(key), separators=(",", ":")).encode()
+def _encode_cursor(order: AuditOrder, key: tuple[str, str]) -> str:
+    raw = json.dumps([order, *key], separators=(",", ":")).encode()
     return base64.urlsafe_b64encode(raw).decode().rstrip("=")
 
 
-def _decode_cursor(cursor: str) -> tuple[str, str]:
+def _decode_cursor(cursor: str, order: AuditOrder) -> tuple[str, str]:
+    """The (timestamp, id) a page continues after, from a cursor made in ``order``.
+
+    A cursor made before cursors named their order ([timestamp, id]) is newest first's.
+    """
     try:
         raw = base64.urlsafe_b64decode((cursor + "=" * (-len(cursor) % 4)).encode())
-        timestamp, entry_id = json.loads(raw)
-        if not isinstance(timestamp, str) or not isinstance(entry_id, str):
+        decoded = json.loads(raw)
+        if not isinstance(decoded, list):
+            raise ValueError(_BAD_CURSOR)
+        made_in, timestamp, entry_id = ["newest", *decoded] if len(decoded) == 2 else decoded
+        if made_in not in get_args(AuditOrder) or not isinstance(timestamp, str) or not isinstance(entry_id, str):
             raise ValueError(_BAD_CURSOR)
         datetime.fromisoformat(timestamp)
-    except (binascii.Error, UnicodeDecodeError, TypeError, ValueError):
+    except (binascii.Error, UnicodeDecodeError, TypeError, ValueError, RecursionError):  # nested past json's depth
         raise HTTPException(status_code=422, detail=_BAD_CURSOR) from None
+    if made_in != order:
+        raise HTTPException(status_code=422, detail=f"{_BAD_CURSOR} for order={order}")
     return timestamp, entry_id

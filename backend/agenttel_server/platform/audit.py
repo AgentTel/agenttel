@@ -158,9 +158,10 @@ class AuditLogger:
         offset: int = 0,
         after: tuple[str, str] | None = None,
     ) -> AuditPage:
-        """The current tenant's entries matching ``query``, newest first.
+        """The current tenant's entries matching ``query``, in ``query.order`` (newest first
+        by default, or oldest first).
 
-        ``after`` is the ``next_key`` of the page before: this page starts after it.
+        ``after`` is the ``next_key`` of the page before, in the same order: this page starts after it.
         """
         return await storage.query_audit_entries(query, limit=limit, offset=offset, after=after)
 
