@@ -14,7 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from agenttel_server.models.audit import ActivityGroup, AuditOutcome, AuditSummaryMeta
 from agenttel_server.models.drill import RequestPage, SloBreakdown
 from agenttel_server.models.report import Report
-from agenttel_server.models.slo import SloBudgetHistory, SloPreview, SloSeries
+from agenttel_server.models.slo import SloBudgetHistory, SloBudgetStep, SloPreview, SloSeries
 
 T = TypeVar("T")
 
@@ -493,6 +493,12 @@ class ResponseMeta(BaseModel):
 
 class SloBreakdownEnvelope(ApiResponse[SloBreakdown]):
     """A selection of an SLO chart's bars, broken down."""
+
+    meta: ResponseMeta
+
+
+class SloBudgetStepEnvelope(ApiResponse[SloBudgetStep]):
+    """How an SLO's budget burndown came to one of its points."""
 
     meta: ResponseMeta
 

@@ -538,6 +538,48 @@ class SloBudgetHistory(BaseModel):
     points: list[BudgetHistoryPoint]
 
 
+class BudgetCounts(BaseModel):
+    """Requests and bad requests over part of an SLO's window (sums of span sampling weights)."""
+
+    total: float
+    bad: float
+
+
+class BudgetStepEntered(BudgetCounts):
+    """What a burndown step brought into the window, correction windows kept, and how much of it they
+    take out of the budget."""
+
+    corrected_out: BudgetCounts
+
+
+class BudgetStepPoint(BaseModel):
+    """A burndown point with the window behind it: its counts, correction windows removed, and the bad
+    requests they allow, total × (1 − objective)."""
+
+    at: datetime
+    budget_remaining: float | None  # as the budget history has it; None: no requests left to count
+    total: float
+    bad: float
+    allowed_bad: float
+    partial: bool  # the store doesn't hold all of the window: the counts are over what's held
+
+
+class SloBudgetStep(BaseModel):
+    """How the burndown came to its point at ``at`` (GET /api/slos/{id}/budget-step), from the budget
+    history's reads made again as of its ``as_of``. For a past point, total and bad alike:
+    after = before + (step − step.corrected_out) − leaving."""
+
+    at: datetime
+    as_of: datetime  # the budget history's
+    window_days: int
+    step_seconds: int
+    last: bool  # the point as of now, GET /budget's figure
+    before: BudgetStepPoint | None  # None for the first point
+    after: BudgetStepPoint
+    step: BudgetStepEntered  # over [at − step, at); the last point's from the point before it to as_of
+    leaving: BudgetCounts | None  # over [at − step − W, at − W), clipped to what's held; None for the last
+
+
 class StatusSegment(BaseModel):
     start: datetime
     end: datetime

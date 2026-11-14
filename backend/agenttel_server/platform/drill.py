@@ -14,6 +14,9 @@ gate on raw reads. Nothing here reads the store or knows a kind of SLO.
               request list reads, and why it can't cover every request the bars count; check_page,
               request_row, status_groups, more_listed: the page it answers with
 
+A click on a budget burndown point also sends the point's ``at`` with the history's ``as_of``
+(``parse_point``, as fresh as a pin), for how the budget came to it (``charts.budget_step``).
+
 Two clocks, named:
 
     plan   pin.as_of           resolution, held start, entry rule, in_progress: what the bars counted
@@ -177,12 +180,8 @@ def parse_pin(
         raise DrillRequestError("resolution must be 60 or 3600 seconds, as the chart's response says")
     if not 0 < step_seconds <= MAX_STEP.total_seconds() or step_seconds % resolution_seconds:
         raise DrillRequestError("step must be a whole number of the resolution, at most 7 days")
-    start, end, planned = _instant("from", from_), _instant("to", to), _instant("as_of", as_of)
+    start, end, planned = _instant("from", from_), _instant("to", to), _planned(as_of, now)
     step, resolution = timedelta(seconds=step_seconds), timedelta(seconds=resolution_seconds)
-    if planned > now + CLOCK_SKEW:
-        raise DrillRequestError("as_of is in the future")
-    if planned < now - PIN_FRESH_FOR:
-        raise DrillRequestError("the chart is out of date: load it again and drill from it")
     if start < _EPOCH:
         raise DrillRequestError("from can't be before 1970")
     if floor_to(start, step) != start:
@@ -199,6 +198,27 @@ def parse_pin(
     if resolution == MINUTE and start < planned - MINUTE_HORIZON - step:
         raise DrillRequestError("a chart reads whole minutes only within 7 days of its as_of")
     return pin
+
+
+def parse_point(at: str, as_of: str, *, now: datetime | None = None) -> tuple[datetime, datetime]:
+    """A budget burndown point a click sends: its ``at`` and the budget history's ``as_of``, each as the
+    response gave it. Raises DrillRequestError for an ``as_of`` parse_pin would refuse, and for an ``at``
+    after it. Whether ``at`` is one of the points, only the history's reads can say."""
+    now = to_utc(now) if now is not None else datetime.now(timezone.utc)
+    point, planned = _instant("at", at), _planned(as_of, now)
+    if point > planned:
+        raise DrillRequestError("at can't be after the chart's as_of")
+    return point, planned
+
+
+def _planned(as_of: str, now: datetime) -> datetime:
+    """A chart's as_of, from a chart still fresh: within [now − PIN_FRESH_FOR, now + CLOCK_SKEW]."""
+    planned = _instant("as_of", as_of)
+    if planned > now + CLOCK_SKEW:
+        raise DrillRequestError("as_of is in the future")
+    if planned < now - PIN_FRESH_FOR:
+        raise DrillRequestError("the chart is out of date: load it again and drill from it")
+    return planned
 
 
 def same_count(a: float, b: float) -> bool:

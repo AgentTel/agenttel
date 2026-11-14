@@ -20,6 +20,7 @@ from agenttel_server.api.schemas import (
     SloBreakdownEnvelope,
     SloBudgetEnvelope,
     SloBudgetHistoryEnvelope,
+    SloBudgetStepEnvelope,
     SloDetailEnvelope,
     SloListResponse,
     SloPreviewEnvelope,
@@ -50,8 +51,13 @@ from agenttel_server.models.slo import (
 from agenttel_server.models.telemetry_store import OperationKey, SpanOrder
 from agenttel_server.platform.approval import FREEZE_CLOSED_SLO_CHANGED, close_freeze_requests
 from agenttel_server.platform.context import get_tenant_id
-from agenttel_server.platform.drill import REQUEST_PAGE, more_listed, parse_pin
-from agenttel_server.platform.slo.charts import budget_history, chart_series, chart_step
+from agenttel_server.platform.drill import REQUEST_PAGE, more_listed, parse_pin, parse_point
+from agenttel_server.platform.slo.charts import (
+    budget_history,
+    budget_step,
+    chart_series,
+    chart_step,
+)
 from agenttel_server.platform.slo.definition import (
     SloDefinitionError,
     check_definition,
@@ -1044,16 +1050,21 @@ async def get_slo_budget_history(slo_id: str) -> dict:
     slo = await storage.get_slo(slo_id)
     if slo is None:
         raise HTTPException(status_code=404, detail=f"SLO {slo_id} not found")
-    if slo_window(slo) is None:
-        raise HTTPException(
-            status_code=422,
-            detail=f"This SLO's window_days ({slo.window_days}) can't be read: set one of 7, 28, 30, 90 with PATCH",
-        )
+    _check_readable_window(slo)
     try:
         history = await budget_history(get_tenant_id(), slo, datetime.now(timezone.utc))
     except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
         raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
     return {"data": history.model_dump(), "error": None}
+
+
+def _check_readable_window(slo: SloDefinition) -> None:
+    """422 for a saved SLO whose window_days no budget can be read over."""
+    if slo_window(slo) is None:
+        raise HTTPException(
+            status_code=422,
+            detail=f"This SLO's window_days ({slo.window_days}) can't be read: set one of 7, 28, 30, 90 with PATCH",
+        )
 
 
 # ── Drill-down: a selection of a chart's bars ──
@@ -1168,6 +1179,50 @@ async def get_slo_bad_requests(
             "has_more": more_listed(page.stored, len(page.spans), limit),
             "timestamp": datetime.now(timezone.utc).isoformat(),
         },
+    }
+
+
+@router.get(
+    "/{slo_id}/budget-step",
+    response_model=SloBudgetStepEnvelope,
+    summary="Explain how an SLO's budget burndown came to one of its points",
+    description="How the budget left came to the burndown's point at `at`, from GET /budget-history's own "
+    "reads made again as of its `as_of`: send the clicked point's `at` and the history's `as_of`, each as "
+    "it gave them. `after` is that point exactly, with its window's `total` and `bad` (correction windows "
+    "removed) and `allowed_bad`, total x (1 - objective); `before` is the point a step earlier, null for "
+    "the first. `step` is what [at - step, at) brought into the window, correction windows kept, and "
+    "`corrected_out` how much of it they take out; `leaving` is what left the window's start over "
+    "[at - step - window, at - window), correction windows removed, clipped to what the store holds as the "
+    "points are. For a past point, total and bad alike: after = before + (step - corrected_out) - leaving. "
+    "The last point (`last` true, `at` equal to `as_of`) is GET /budget's figure, from another read: its "
+    "step runs from the point before it to `as_of`, and `leaving` is null. The same click drills the "
+    "breakdown with the history's plan over [at - step, at) (the last point's from the point before it), "
+    "whose figures are `step`. 404 for an unknown SLO (a removed one adds `removed_at`); 422 for an `at` "
+    "that is none of the points, an `as_of` over an hour old (\"the chart is out of date\": load it again), "
+    "a saved window_days that can't be read, or a read too costly for the telemetry store; 503 when it "
+    "can't answer.",
+    responses={
+        404: {"description": "No such SLO"},
+        422: {"description": "A point the history doesn't have, a history out of date, or a read too costly"},
+        503: {"description": "Telemetry store unavailable"},
+    },
+)
+async def get_slo_budget_step(
+    slo_id: str,
+    at: str = Query(..., description="The clicked point's at, as the budget history gave it"),
+    as_of: str = Query(..., description="The budget history's as_of, as it gave it"),
+) -> dict | JSONResponse:
+    now = datetime.now(timezone.utc)
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        return await _missing(slo_id)
+    _check_readable_window(slo)
+    point, planned = parse_point(at, as_of, now=now)
+    explained = await budget_step(get_tenant_id(), slo, point, planned)
+    return {
+        "data": explained.model_dump(),
+        "error": None,
+        "meta": {"timestamp": datetime.now(timezone.utc).isoformat()},
     }
 
 
