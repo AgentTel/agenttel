@@ -34,8 +34,11 @@ from agenttel_server.models.telemetry_store import (
     LogRecord,
     MetricPoint,
     OperationKey,
+    OperationSeries,
     RetentionSettings,
+    SliBreakdown,
     SliBucket,
+    SliRank,
     SliSeries,
     SliSet,
     SpanOrder,
@@ -68,6 +71,8 @@ from agenttel_server.platform.telemetry_store import memory as memory_module
 from agenttel_server.platform.telemetry_store import postgres as postgres_module
 from agenttel_server.platform.telemetry_store import series as series_module
 from agenttel_server.platform.telemetry_store.base import (
+    MAX_BREAKDOWN_BUCKETS,
+    MAX_BREAKDOWN_OPERATIONS,
     MAX_KEYS_PER_CALL,
     TelemetryStoreUnavailableError,
 )
@@ -652,6 +657,9 @@ async def _range_reads(store, tenant: str, key: OperationKey, now: datetime) -> 
     month_window = (await store.sli_window(tenant, [key], month, now, now=now))[key]
     series = (await store.sli_series(tenant, [key], edge, now, HOUR, now=now))[key]
     month_series = (await store.sli_series(tenant, [key], month, now, HOUR, now=now))[key]
+    breakdown = await store.sli_breakdown(
+        tenant, OperationKey(key.service_name, None), edge, now, HOUR, resolution=MINUTE, rank=SliRank(by="total"), now=now,
+    )
     inside = (await store.sli_inside(tenant, [key], edge - 30 * MINUTE, edge + 150 * MINUTE, now=now))[key]
     metric = await store.metric_series(tenant, key.service_name, key.operation_name, "m", edge, now, HOUR, now=now)
     return {
@@ -660,6 +668,10 @@ async def _range_reads(store, tenant: str, key: OperationKey, now: datetime) -> 
         "sli_window_start": await store.sli_window_start(edge, now, now=now),
         "sli_series": (series.resolution, [(b.start, b.total, b.errors) for b in series.buckets if b.total]),
         "sli_series (30 d)": (month_series.resolution, [(b.start, b.total) for b in month_series.buckets if b.total]),
+        "sli_breakdown": [
+            (row.operation, [(b.start, b.total, b.errors, b.uncounted) for b in row.buckets if b.total or b.uncounted])
+            for row in breakdown.operations
+        ],
         "sli_inside": [(b.start, b.total) for b in inside],
         "sli_first_request": (await store.sli_first_request(tenant, [key], now - timedelta(days=90), now, now=now))[key],
         "sli_last_bucket": (await store.sli_last_bucket(tenant, [key], edge, now, HOUR, now=now))[key],
@@ -815,10 +827,19 @@ async def test_a_pinned_read_reproduces_the_charts_buckets(store, store_clock, l
             resolution=chart.resolution, now=now,
         ))[key].buckets
         assert _counted(again) == _counted(bucket), f"the bucket at {bucket.start}"
+        [split] = (await store.sli_breakdown(
+            tenant, key, bucket.start, min(bucket.start + chart.step, now), chart.step,
+            resolution=chart.resolution, rank=SliRank(by="errors"), now=now,
+        )).series.buckets
+        assert _counted(split) == _counted(bucket), f"the bucket at {bucket.start}, split by operation"
     pinned = await store.sli_series(
         tenant, [key], now - timedelta(days=days), now, step, with_latency=True, resolution=chart.resolution, now=now,
     )
     assert pinned[key] == chart  # pinned to what it planned, the chart reads as it did
+    dragged = await store.sli_breakdown(
+        tenant, key, chart.buckets[0].start, now, step, resolution=chart.resolution, rank=SliRank(by="total"), now=now,
+    )
+    assert [_counted(b) for b in dragged.series.buckets] == [_counted(b) for b in chart.buckets]
 
     # The minutes the horizon left in the 7-day chart's first bucket count; the 30-day chart's hours start after it.
     assert (cut.total, cut.errors) == ((3.0, 3.0) if days == 7 else (0.0, 0.0))
@@ -929,6 +950,220 @@ async def test_span_retention_horizon_is_where_spans_start(store):
     else:
         assert horizon == edge
     assert [span.span_id for span in found] == [kept.span_id]
+
+
+# --- sli_breakdown: one key's cells by operation ------------------------------------------------------
+
+SLOW_OVER = histogram.bucket_index(300.0)  # a 300 ms latency SLO's bucket: slower than it is slow
+RANKS = [SliRank(by="errors"), SliRank(by="total"), SliRank(by="slow", over_bucket=SLOW_OVER)]
+
+
+def _rows(breakdown: SliBreakdown) -> list[OperationSeries]:
+    """A breakdown's operations, then its others."""
+    return [*breakdown.operations, *([breakdown.others] if breakdown.others else [])]
+
+
+def _assert_adds_up(breakdown: SliBreakdown) -> None:
+    """Its operations, then its others, add up to its series bucket by bucket: exactly, in that order."""
+    rows = _rows(breakdown)
+    for i, bucket in enumerate(breakdown.series.buckets):
+        parts = [row.buckets[i] for row in rows]
+        assert all(part.start == bucket.start for part in parts)
+        assert (bucket.total, bucket.errors, bucket.uncounted) == (
+            sum(p.total for p in parts), sum(p.errors for p in parts), sum(p.uncounted for p in parts),
+        ), bucket.start
+        assert bucket.latency == histogram.merge(p.latency for p in parts), bucket.start
+
+
+def _serving(base: datetime) -> list[SpanRecord]:
+    """Three minutes of a service and a job, in weights whose sums are exact in any order. "pay" and "cart"
+    serve, "sync" is an INTERNAL root (a scheduled run), "fetch" only calls out and "pay" has inner work; the
+    job's spans are all INTERNAL children and calls out, so it has no deciding span."""
+    server = _span("svc", "pay", base + timedelta(seconds=10), 100.0, kind="SERVER")
+    return [
+        server,
+        _span("svc", "pay", base + timedelta(seconds=20), 400.0, error=True, weight=2.0, kind="SERVER"),
+        _span("svc", "pay", base + MINUTE + timedelta(seconds=5), 20.0, weight=0.5, kind="SERVER"),
+        _span("svc", "pay", base + 2 * MINUTE + timedelta(seconds=40), 10.0, weight=32.0, parent=server.span_id),
+        _span("svc", "cart", base + MINUTE + timedelta(seconds=30), 1000.0, weight=4.0, kind="SERVER"),
+        _span("svc", "cart", base + 2 * MINUTE + timedelta(seconds=1), 15.0, error=True, weight=0.25, kind="SERVER"),
+        _span("svc", "sync", base + 2 * MINUTE + timedelta(seconds=10), 500.0, weight=1.5),
+        _span("svc", "fetch", base + timedelta(seconds=15), 900.0, error=True, weight=8.0, kind="CLIENT", parent=server.span_id),
+        _span("svc", "fetch", base + 2 * MINUTE + timedelta(seconds=50), 30.0, weight=16.0, kind="CLIENT", parent=server.span_id),
+        _span("job", "nightly", base + timedelta(seconds=30), 50.0, weight=1.0, parent="run"),
+        _span("job", "nightly", base + MINUTE + timedelta(seconds=30), 700.0, error=True, weight=0.5, parent="run"),
+        _span("job", "upload", base + 2 * MINUTE + timedelta(seconds=30), 350.0, weight=2.0, kind="CLIENT", parent="run"),
+    ]
+
+
+@pytest.mark.parametrize("all_spans", [False, True], ids=["sli", "all spans"])
+async def test_a_breakdown_adds_up_to_its_series(store, all_spans):
+    """Operations, then others, add up to the breakdown's series bucket by bucket, exactly: total, errors,
+    what the key's rule left uncounted, and the histogram. The series is what sli_series returns for the key
+    over the same plan. For a served service, an operation that only calls out, an operation alone and a job,
+    by each rank, naming one operation, two, or all of them."""
+    tenant, base, now = _tenant(), _base(), datetime.now(timezone.utc)
+    await store.write_spans(tenant, _serving(base))
+    end = base + 3 * MINUTE
+    operations = {"svc": 4, "job": 2}
+
+    for key in (OperationKey("svc", None), OperationKey("svc", "pay"), OperationKey("svc", "fetch"), OperationKey("job", None)):
+        expected = (await store.sli_series(
+            tenant, [key], base, end, MINUTE, with_p50=True, with_latency=True, all_spans=all_spans,
+            resolution=MINUTE, now=now,
+        ))[key]
+        held = operations[key.service_name] if key.operation_name is None else 1
+        for rank in RANKS:
+            for max_operations in (1, 2, MAX_BREAKDOWN_OPERATIONS):
+                breakdown = await store.sli_breakdown(
+                    tenant, key, base, end, MINUTE, resolution=MINUTE, rank=rank, max_operations=max_operations,
+                    all_spans=all_spans, now=now,
+                )
+                at = (key, rank.by, max_operations)
+                assert breakdown.series == expected, at
+                _assert_adds_up(breakdown)
+                assert len(breakdown.operations) == min(max_operations, held), at
+                assert breakdown.other_operations == held - len(breakdown.operations), at
+                assert (breakdown.others is None) == (breakdown.other_operations == 0), at
+                assert all(len(row.buckets) == 3 for row in _rows(breakdown)), at
+
+    whole = (await store.sli_series(tenant, [OperationKey("svc", None)], base, end, 3 * MINUTE, all_spans=all_spans, now=now))
+    [bucket] = whole[OperationKey("svc", None)].buckets
+    # Every span of the service when it reads all of them; else what it serves and its scheduled run.
+    assert (bucket.total, bucket.errors, bucket.uncounted) == ((65.25, 10.25, 0.0) if all_spans else (9.25, 2.25, 56.0))
+
+
+async def test_an_operation_is_counted_by_its_keys_rule(store):
+    """In a served service an operation that only calls out shows no requests, its calls uncounted, as it adds
+    nothing to the service's bar; read as its own key, with no deciding span, it counts every call."""
+    tenant, base, now = _tenant(), _base(), datetime.now(timezone.utc)
+    await store.write_spans(tenant, _serving(base))
+    end, total = base + 3 * MINUTE, SliRank(by="total")
+
+    service = await store.sli_breakdown(tenant, OperationKey("svc", None), base, end, 3 * MINUTE, resolution=MINUTE, rank=total, now=now)
+    alone = await store.sli_breakdown(tenant, OperationKey("svc", "fetch"), base, end, 3 * MINUTE, resolution=MINUTE, rank=total, now=now)
+
+    assert {row.operation: (row.buckets[0].total, row.buckets[0].errors, row.buckets[0].uncounted) for row in service.operations} == {
+        "cart": (4.25, 0.25, 0.0), "pay": (3.5, 2.0, 32.0), "sync": (1.5, 0.0, 0.0), "fetch": (0.0, 0.0, 24.0),
+    }
+    assert [row.operation for row in service.operations] == ["cart", "pay", "sync", "fetch"]  # by requests counted
+    assert {b.sli_set for row in service.operations for b in row.buckets} == {SliSet.SERVED}
+    [row] = alone.operations
+    assert (row.operation, row.buckets[0].total, row.buckets[0].errors, row.buckets[0].sli_set) == ("fetch", 24.0, 8.0, SliSet.ALL)
+
+
+def _sixty_operations(base: datetime) -> list[SpanRecord]:
+    """60 operations of one served service, ranked differently by errors, requests and slow requests, each
+    spread over three minutes, and a heavy slow failing call out under op00. Weights are whole numbers."""
+    spans = []
+    for i in range(60):
+        operation, errors, slow, fast = f"op{i:02d}", (7 * i) % 60, i // 2, 60 - i
+        spans.append(_span("svc", operation, base + timedelta(seconds=10), 20.0, weight=float(fast), kind="SERVER"))
+        if errors:
+            spans.append(_span("svc", operation, base + MINUTE + timedelta(seconds=10), 20.0, error=True, weight=float(errors), kind="SERVER"))
+        if slow:
+            spans.append(_span("svc", operation, base + 2 * MINUTE + timedelta(seconds=10), 1000.0, weight=float(slow), kind="SERVER"))
+    spans.append(_span("svc", "op00", base + 2 * MINUTE + timedelta(seconds=20), 2000.0, error=True, weight=1000.0, kind="CLIENT", parent="x"))
+    return spans
+
+
+@pytest.mark.parametrize("all_spans", [False, True], ids=["sli", "all spans"])
+async def test_sixty_operations_come_back_as_fifty_and_others(store, all_spans):
+    """The 50 operations a rank puts first, each counted by the key's rule over the whole read and ties by
+    name, then the other 10 summed: by errors, requests and slow requests, a different 50 each. The call out
+    under op00 ranks it nowhere on the served service, and first when every span counts."""
+    tenant, base, now = _tenant(), _base(), datetime.now(timezone.utc)
+    await store.write_spans(tenant, _sixty_operations(base))
+    key, end = OperationKey("svc", None), base + 3 * MINUTE
+    out = 1000.0 if all_spans else 0.0  # what the call out adds to op00 by each rank
+    counted = {
+        f"op{i:02d}": {
+            "errors": (7 * i) % 60 + out * (i == 0),
+            "total": (60 - i) + (7 * i) % 60 + i // 2 + out * (i == 0),
+            "slow": i // 2 + out * (i == 0),
+        }
+        for i in range(60)
+    }
+
+    firsts = set()
+    for rank in RANKS:
+        breakdown = await store.sli_breakdown(tenant, key, base, end, MINUTE, resolution=MINUTE, rank=rank, all_spans=all_spans, now=now)
+        ranked = sorted(counted, key=lambda operation: (-counted[operation][rank.by], operation))
+        named = [row.operation for row in breakdown.operations]
+
+        assert named == ranked[:50], rank.by
+        assert breakdown.other_operations == 10 and breakdown.others is not None and breakdown.others.operation == ""
+        assert sum(b.total for b in breakdown.others.buckets) == sum(counted[op]["total"] for op in ranked[50:]), rank.by
+        assert [sum(b.total for b in row.buckets) for row in breakdown.operations] == [counted[op]["total"] for op in named]
+        _assert_adds_up(breakdown)
+        firsts.add(tuple(named[:3]))
+        if all_spans:
+            assert named[0] == "op00", rank.by
+    if not all_spans:
+        assert firsts == {("op17", "op34", "op51"), ("op08", "op17", "op07"), ("op58", "op59", "op56")}
+        slow = next(r for r in RANKS if r.by == "slow")
+        by_slow = await store.sli_breakdown(tenant, key, base, end, MINUTE, resolution=MINUTE, rank=slow, now=now)
+        assert [row.operation for row in by_slow.operations][:4] == ["op58", "op59", "op56", "op57"]  # ties by name
+
+    [alone] = (await store.sli_breakdown(
+        tenant, OperationKey("svc", "op30"), base, end, MINUTE, resolution=MINUTE, rank=RANKS[0], all_spans=all_spans, now=now,
+    )).operations
+    assert alone.operation == "op30" and sum(b.total for b in alone.buckets) == counted["op30"]["total"]
+
+
+async def test_a_breakdown_reads_a_charts_bucket_in_its_bars(store):
+    """By time and By duration come from the one read. A 15-minute bucket read in minutes is 15 bars that add
+    up to the bar the chart drew, histogram included, so its slow weight is the bar's. Three buckets dragged
+    and read at the chart's own step are those three bars."""
+    tenant, now = _tenant(), datetime.now(timezone.utc)
+    start = floor_to(now - 2 * HOUR, HOUR)
+    key, quarter = OperationKey("svc", "op"), 15 * MINUTE
+    await store.write_spans(tenant, [
+        _span("svc", "op", start + timedelta(seconds=97 * i), 20.0 * (1 + i % 25), error=i % 7 == 0, weight=1.0 + i % 3, kind="SERVER")
+        for i in range(27)
+    ])
+    chart = (await store.sli_series(tenant, [key], start, start + 3 * quarter, quarter, with_latency=True, now=now))[key]
+    slow = SliRank(by="slow", over_bucket=SLOW_OVER)
+
+    for bucket in chart.buckets:
+        bars = (await store.sli_breakdown(
+            tenant, key, bucket.start, bucket.start + quarter, MINUTE, resolution=chart.resolution, rank=slow, now=now,
+        )).series
+        assert [bar.start for bar in bars.buckets] == [bucket.start + i * MINUTE for i in range(15)]
+        assert _added_up(bars.buckets) == _added_up([bucket])
+        assert histogram.weight_above_bucket(_added_up(bars.buckets)[1], SLOW_OVER) == histogram.weight_above(bucket.latency, 300.0)
+    dragged = await store.sli_breakdown(tenant, key, start, start + 3 * quarter, quarter, resolution=chart.resolution, rank=slow, now=now)
+    assert [_counted(b) for b in dragged.series.buckets] == [_counted(b) for b in chart.buckets]
+    assert sum(b.total for b in chart.buckets) == 54.0  # every request was read
+
+
+async def test_a_breakdown_is_refused_over_its_limits(store):
+    """At most a day of minutes, between 1 and 50 operations named, at whole minutes or hours."""
+    now, key, rank = floor_to(datetime.now(timezone.utc), MINUTE), OperationKey("svc", None), SliRank(by="errors")
+    day = MAX_BREAKDOWN_BUCKETS * MINUTE
+
+    assert (await store.sli_breakdown(_tenant(), key, now - day, now, MINUTE, resolution=MINUTE, rank=rank, now=now)).series.buckets[-1].start == now - MINUTE
+    with pytest.raises(ValueError):
+        await store.sli_breakdown(_tenant(), key, now - day - MINUTE, now, MINUTE, resolution=MINUTE, rank=rank, now=now)
+    for max_operations in (0, MAX_BREAKDOWN_OPERATIONS + 1):
+        with pytest.raises(ValueError):
+            await store.sli_breakdown(
+                _tenant(), key, now - HOUR, now, MINUTE, resolution=MINUTE, rank=rank, max_operations=max_operations, now=now,
+            )
+    with pytest.raises(ValueError):
+        await store.sli_breakdown(_tenant(), key, now - HOUR, now, HOUR, resolution=5 * MINUTE, rank=rank, now=now)
+
+
+async def test_a_breakdown_stays_in_the_tenant(store):
+    tenant_a, tenant_b, base, now = _tenant(), _tenant(), _base(), datetime.now(timezone.utc)
+    await store.write_spans(tenant_a, [_span("svc", "op", base + timedelta(seconds=1), kind="SERVER")])
+    await store.write_spans(tenant_b, [  # the same names, other span ids (Postgres keys spans by id alone)
+        _span("svc", "op", base + timedelta(seconds=2), error=True, weight=2.0, kind="SERVER"),
+        _span("svc", "other", base + timedelta(seconds=3), weight=4.0, kind="SERVER"),
+    ])
+    for tenant, rows in ((tenant_a, {"op": (1.0, 0.0)}), (tenant_b, {"op": (2.0, 2.0), "other": (4.0, 0.0)})):
+        breakdown = await store.sli_breakdown(tenant, OperationKey("svc", None), base, base + MINUTE, MINUTE, resolution=MINUTE, rank=RANKS[0], now=now)
+        assert {row.operation: (row.buckets[0].total, row.buckets[0].errors) for row in breakdown.operations} == rows
 
 
 # --- service edges --------------------------------------------------------------
@@ -1495,6 +1730,31 @@ async def test_every_store_returns_identical_series_and_windows(_pg_storage, cli
     assert series[0][keys[2]].buckets[0].latency and windows[0][keys[2]].latency  # the histograms were compared
 
 
+async def test_every_store_returns_identical_breakdowns(_pg_storage, clickhouse_store):
+    """Ranked, folded and counted alike: ClickHouse ranks and folds in its query, the others in Python."""
+    tenant, base, now = _tenant(), _base(), datetime.now(timezone.utc)
+    spans = [
+        _span("svc", f"op{i % 5}", base + timedelta(seconds=7 * i), 3.0 + (i * 37) % 900, error=(i % 11 == 0),
+              weight=1.0 + (i % 4), kind="CLIENT" if i % 5 == 4 else "SERVER")
+        for i in range(120)
+    ]
+    stores = (MemoryTelemetryStore(), PostgresTelemetryStore(_pg_storage, build_index=False), clickhouse_store)
+    for store in stores:
+        await store.write_spans(tenant, spans)
+    for key in (OperationKey("svc", None), OperationKey("svc", "op1")):
+        for rank in RANKS:
+            for all_spans in (False, True):
+                breakdowns = [
+                    await store.sli_breakdown(
+                        tenant, key, base, base + timedelta(minutes=15), timedelta(minutes=5), resolution=MINUTE,
+                        rank=rank, max_operations=2, all_spans=all_spans, now=now,
+                    )
+                    for store in stores
+                ]
+                assert breakdowns[0] == breakdowns[1] == breakdowns[2], (key, rank.by, all_spans)
+    assert breakdowns[0].operations[0].buckets[0].latency  # the histograms were compared
+
+
 async def test_hourly_buckets_sum_to_the_window_over_the_same_span(store):
     """The SLO page's budget curve sums buckets for its past points and reads a window for
     the point as of now: on every store the two must meet, across the minute horizon."""
@@ -1932,6 +2192,26 @@ async def test_a_whole_service_key_is_one_row_per_bucket(_clickhouse_for_test, m
 
     assert sum(b.total for b in series[key].buckets) == 720.0
     assert rows == [60, 1]  # the read, and whether the service has entry spans
+
+
+async def test_a_breakdown_folds_operations_in_the_query(_clickhouse_for_test, monkeypatch):
+    """60 operations come back as 51 rows a bucket, the 50 named and the others: the reader's limit on rows
+    is about the buckets read, not how many operations a service has."""
+    store, tenant = _clickhouse_for_test, _tenant()
+    base = floor_to(datetime.now(timezone.utc) - timedelta(hours=2), HOUR)
+    await store.write_spans(tenant, [
+        _span("svc", f"op{i:02d}", base + timedelta(minutes=m, seconds=20), kind="SERVER") for i in range(60) for m in range(3)
+    ])
+    rows = _rows_read(monkeypatch, store)
+
+    breakdown = await store.sli_breakdown(
+        tenant, OperationKey("svc", None), base, base + 3 * MINUTE, MINUTE, resolution=MINUTE, rank=SliRank(by="total"),
+        now=datetime.now(timezone.utc),
+    )
+
+    assert [row.operation for row in breakdown.operations] == [f"op{i:02d}" for i in range(50)]  # all tied: by name
+    assert breakdown.other_operations == 10 and [b.total for b in breakdown.others.buckets] == [10.0] * 3
+    assert rows == [1, 51 * 3]  # whether the service has entry spans, then the breakdown
 
 
 async def test_a_cut_short_point_counts_the_same_on_every_store(measured_on):

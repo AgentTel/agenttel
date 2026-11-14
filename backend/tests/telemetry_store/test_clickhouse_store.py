@@ -122,6 +122,49 @@ def test_every_template_filters_on_the_tenant_first():
         assert where[1].strip().startswith("tenant_id = {tenant_id:String}"), name
 
 
+_TENANT_FILTER = "WHERE tenant_id = {tenant_id:String}"
+
+
+def _reads_without_the_tenant(sql: str) -> list[str]:
+    """Each table a template reads, in CTEs and subqueries too, whose FROM isn't followed at once by the
+    tenant filter. A CTE the template names is read from inside it, where its own FROM is checked."""
+    ctes = set(re.findall(r"(?:\bWITH|,)\s*(\w+)\s+AS\s*\(", sql))
+    return [
+        match.group(1) for match in re.finditer(r"\bFROM\s+(\w+)", sql)
+        if match.group(1) not in ctes and not sql[match.end():].lstrip().startswith(_TENANT_FILTER)
+    ]
+
+
+def test_every_table_a_template_reads_is_filtered_on_the_tenant():
+    """Not only the first WHERE: a CTE or a subquery reading another tenant's rows can rank, fold or count
+    them into this tenant's answer."""
+    reads = 0
+    for name, sql in queries.all_templates().items():
+        assert _reads_without_the_tenant(sql) == [], name
+        reads += len(re.findall(r"\bFROM\s+\w+", sql))
+    assert reads > len(queries.all_templates())  # some read a table more than once
+
+
+def test_the_tenant_check_finds_a_read_without_the_filter():
+    assert _reads_without_the_tenant(
+        "SELECT a FROM spans WHERE tenant_id = {tenant_id:String} AND b IN (SELECT b FROM logs WHERE c = 1)",
+    ) == ["logs"]
+    assert _reads_without_the_tenant(
+        "WITH r AS (SELECT a FROM spans WHERE tenant_id = {tenant_id:String}) SELECT a FROM r",
+    ) == []
+    assert _reads_without_the_tenant("WITH r AS (SELECT a FROM spans WHERE a = 1) SELECT a FROM r") == ["spans"]
+
+
+def test_the_static_checks_see_every_template():
+    """Every query the module holds is in all_templates(), so the checks above read all of them."""
+    listed = set(queries.all_templates().values())
+    for name, value in vars(queries).items():
+        if name.isupper() and not name.startswith("_"):
+            for sql in value.values() if isinstance(value, dict) else [value]:
+                if isinstance(sql, str) and re.search(r"\b(SELECT|DELETE)\b", sql):
+                    assert sql in listed, name
+
+
 def test_templates_bind_every_value():
     for name, sql in queries.all_templates().items():
         assert "%s" not in sql and "{}" not in sql and "'{" not in sql, name

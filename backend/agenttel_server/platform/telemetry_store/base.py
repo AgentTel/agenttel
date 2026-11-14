@@ -17,6 +17,9 @@ Rules every implementation keeps:
                       one of a chart's buckets reads as the chart read it
     held ───────────▶ sli_held_from: the first whole bucket a series at a resolution counts;
                       span_retention_horizon: the oldest raw span kept; both as of the caller's now
+    sli_breakdown ──▶ one key's sli_series, planned and held as it is, split by operation: each
+                      counted by the key's rule, ranked over the whole read and folded in the store,
+                      the first MAX_BREAKDOWN_OPERATIONS named and the rest summed as others
     sli_window ─────▶ one bucket per key over [start, end), not aligned to W;
                       its start says how far back the store's data goes
                       (sli_window_start says the same without reading)
@@ -51,7 +54,9 @@ from agenttel_server.models.telemetry_store import (
     OperationKey,
     RetentionSettings,
     ServiceEdge,
+    SliBreakdown,
     SliBucket,
+    SliRank,
     SliSeries,
     SpanQuery,
     SpanRecord,
@@ -63,6 +68,10 @@ from agenttel_server.models.telemetry_store import (
 # Limits. Callers with more SLO keys split them into chunks.
 MAX_KEYS_PER_CALL = 1000
 MAX_BUCKETS_PER_KEY = 10_080  # 7 days of minutes
+# A breakdown is a row per bucket for each operation it names and one for the others: at most 51 × 1,440,
+# under the 100,000 rows the ClickHouse reader returns. A day of minutes, and more than any chart's buckets.
+MAX_BREAKDOWN_OPERATIONS = 50
+MAX_BREAKDOWN_BUCKETS = 1_440
 MAX_TRACES = 100
 MAX_SPANS = 100
 MAX_LOGS = 500
@@ -181,6 +190,28 @@ class TelemetryStore(ABC):
         which the resolution and retention are measured back from (see the rules above).
         ``resolution``: MINUTE or HOUR, read at instead of what the range's age says
         (``series.plan_series``); retention still cuts where ``sli_held_from`` says for it."""
+
+    @abstractmethod
+    async def sli_breakdown(
+        self,
+        tenant_id: str,
+        key: OperationKey,
+        start: datetime,
+        end: datetime,
+        step: timedelta,
+        *,
+        resolution: timedelta,
+        rank: SliRank,
+        max_operations: int = MAX_BREAKDOWN_OPERATIONS,
+        all_spans: bool = False,
+        now: datetime,
+    ) -> SliBreakdown:
+        """``sli_series`` for one key, planned and held exactly as it is with this ``now`` and ``resolution``,
+        with its operations apart: each counted by the key's rule, ranked by ``rank`` over the whole read, the
+        first ``max_operations`` named and the rest summed as ``others``, in the store, so a service with
+        thousands of operations still returns ``max_operations`` + 1 rows a bucket. Always with histograms.
+        Its operations and others add up to its series, bucket by bucket (``series.assemble_breakdown``).
+        Raises TelemetryRequestError over MAX_BREAKDOWN_BUCKETS buckets or MAX_BREAKDOWN_OPERATIONS named."""
 
     @abstractmethod
     async def sli_window(

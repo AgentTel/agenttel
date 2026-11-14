@@ -109,8 +109,9 @@ class SliSeries(BaseModel):
 
 
 class SliRank(BaseModel):
-    """How a read split by operation ranks a key's operations, each counted by the key's rule over the
-    whole read: by its errors, its requests, or its weight in histogram buckets above ``over_bucket``."""
+    """How ``sli_breakdown`` ranks a key's operations, each counted by the key's rule over the whole read:
+    by its errors, its requests, or its weight in histogram buckets above ``over_bucket``. Ties go by
+    operation name."""
 
     by: Literal["errors", "total", "slow"]
     over_bucket: int | None = None  # slow: weight in histogram buckets above this one
@@ -120,6 +121,25 @@ class SliRank(BaseModel):
         if (self.by == "slow") != (self.over_bucket is not None):
             raise ValueError("over_bucket goes with a slow rank, and only with one")
         return self
+
+
+class OperationSeries(BaseModel):
+    """One operation of a key's breakdown: dense over the read, oldest first, counted by the key's rule
+    (a served key's calls out are its ``uncounted``), with histograms."""
+
+    operation: str  # "" for a breakdown's others
+    buckets: list[SliBucket]
+
+
+class SliBreakdown(BaseModel):
+    """One key's series split by operation, each counted as the key counts it: the operations ``sli_breakdown``
+    ranked first, and every other summed in ``others``. Operations, then others, add up to ``series`` bucket
+    by bucket; ``series`` is what ``sli_series`` returns for the key over the same plan."""
+
+    series: SliSeries
+    operations: list[OperationSeries]  # by rank, highest first; ties by name
+    others: OperationSeries | None = None  # None when no operation was left over
+    other_operations: int = 0  # how many operations ``others`` sums
 
 
 class TraceQuery(BaseModel):

@@ -21,7 +21,9 @@ from agenttel_server.models.telemetry_store import (
     OperationKey,
     RetentionSettings,
     ServiceEdge,
+    SliBreakdown,
     SliBucket,
+    SliRank,
     SliSeries,
     SpanOrder,
     SpanQuery,
@@ -35,6 +37,7 @@ from agenttel_server.platform.telemetry_store.attributes import read_back, read_
 from agenttel_server.platform.telemetry_store.base import (
     DERIVE_PREFIXES,
     DERIVE_RESOURCE_KEYS,
+    MAX_BREAKDOWN_OPERATIONS,
     MAX_LOGS,
     MAX_SPANS,
     MAX_TRACES,
@@ -60,6 +63,7 @@ from agenttel_server.platform.telemetry_store.series import (
     EntryRule,
     SeriesPlan,
     SliCell,
+    assemble_breakdown,
     assemble_series,
     assemble_window,
     ceil_to,
@@ -69,6 +73,7 @@ from agenttel_server.platform.telemetry_store.series import (
     floor_to,
     join_inside,
     last_by_key,
+    plan_breakdown,
     plan_inside,
     plan_series,
     plan_window,
@@ -176,11 +181,10 @@ class MemoryTelemetryStore(TelemetryStore):
             if to_utc(span.end_time) >= cutoff and is_deciding_span(span.span_kind)
         ), now, cutoff)
 
-    def _series(
-        self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, now: datetime, *,
-        with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
-    ) -> dict[OperationKey, SliSeries]:
-        services = {k.service_name for k in keys}
+    def _cells(
+        self, tenant_id: str, services: set[str], plan: SeriesPlan, *, with_histograms: bool,
+    ) -> dict[CellKey, SliCell]:
+        """The series' cells of some services' operations, from where retention holds whole buckets on."""
         held = self._held_from(plan.resolution)
         cells: dict[CellKey, SliCell] = {}
         for span in self._spans.get(tenant_id, []):
@@ -192,12 +196,44 @@ class MemoryTelemetryStore(TelemetryStore):
             cell = cells.setdefault((span.service_name, span.operation_name, bucket), SliCell())
             cell.add(
                 span.sample_weight, span.sample_weight if span.is_error else 0.0,
-                histogram.bucket_index(span.duration_ms) if with_p50 or with_latency or with_p99 else None,
+                histogram.bucket_index(span.duration_ms) if with_histograms else None,
                 entry=is_entry_span(span.span_kind, span.parent_span_id),
             )
+        return cells
+
+    def _series(
+        self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, now: datetime, *,
+        with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
+    ) -> dict[OperationKey, SliSeries]:
+        cells = self._cells(
+            tenant_id, {k.service_name for k in keys}, plan, with_histograms=with_p50 or with_latency or with_p99,
+        )
         return assemble_series(
             plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
             rule=ALL_SPANS if all_spans else self._entry_rule(tenant_id, keys, now),
+        )
+
+    async def sli_breakdown(
+        self,
+        tenant_id: str,
+        key: OperationKey,
+        start: datetime,
+        end: datetime,
+        step: timedelta,
+        *,
+        resolution: timedelta,
+        rank: SliRank,
+        max_operations: int = MAX_BREAKDOWN_OPERATIONS,
+        all_spans: bool = False,
+        now: datetime,
+    ) -> SliBreakdown:
+        self._check()
+        now = self._present(now)
+        plan = plan_breakdown(start, end, step, now=now, resolution=resolution, max_operations=max_operations)
+        return assemble_breakdown(
+            plan, key, self._cells(tenant_id, {key.service_name}, plan, with_histograms=True),
+            rule=ALL_SPANS if all_spans else self._entry_rule(tenant_id, [key], now),
+            rank=rank, max_operations=max_operations,
         )
 
     async def sli_window(

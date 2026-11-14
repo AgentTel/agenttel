@@ -122,6 +122,51 @@ SLI_LAST = {
     for resolution, table in _SLI_TABLES.items()
 }
 
+# One key's cells by operation (sli_breakdown): its operations ranked over the whole read, each counted by
+# the key's rule (only_entries, from store._entry_rule), as series.rank_value ranks them, ties by name. The
+# first max_operations keep their name and every other is summed under named = 0, so a service with
+# thousands of operations is still at most max_operations + 1 rows a bucket. How many operations the read
+# holds is one more scan of the same rows. Plain equality on the key, so each scan stays on its sorting key.
+_BREAKDOWN_COUNTED = "NOT {only_entries:Bool} OR entry_class != 2"
+_BREAKDOWN_RANKS = {
+    "errors": f"sumIf(errors, {_BREAKDOWN_COUNTED})",
+    "total": f"sumIf(total, {_BREAKDOWN_COUNTED})",
+    "slow": "arraySum(mapValues(mapFilter((k, v) -> k > {over_bucket:Int16}, "
+            f"sumMapIf(latency_buckets, {_BREAKDOWN_COUNTED}))))",
+}
+_BREAKDOWN_KEYS = {
+    "service": "service_name = {service:String}",
+    "operation": "service_name = {service:String} AND operation_name = {operation:String}",
+}
+
+
+def _breakdown(table: str, key: str, rank: str) -> str:
+    where = f"""tenant_id = {{tenant_id:String}} AND {key}
+              AND bucket >= {{start:DateTime64(6, 'UTC')}} AND bucket < {{end:DateTime64(6, 'UTC')}}"""
+    return f"""
+        WITH ranked AS (
+            SELECT operation_name
+            FROM {table}
+            WHERE {where}
+            GROUP BY operation_name
+            ORDER BY {rank} DESC, operation_name
+            LIMIT {{max_operations:UInt32}})
+        SELECT operation_name IN (SELECT operation_name FROM ranked) AS named, if(named, operation_name, '') AS op,
+               {_STEP_BUCKET} AS step_bucket, {_COUNTS}, {_HISTOGRAMS},
+               (SELECT uniqExact(operation_name) FROM {table} WHERE {where}) AS operations
+        FROM {table}
+        WHERE {where}
+        GROUP BY named, op, step_bucket"""
+
+
+# By (resolution, key shape, rank).
+SLI_BREAKDOWN = {
+    (resolution, shape, by): _breakdown(table, key, rank)
+    for resolution, table in _SLI_TABLES.items()
+    for shape, key in _BREAKDOWN_KEYS.items()
+    for by, rank in _BREAKDOWN_RANKS.items()
+}
+
 # Which operations have had a deciding span lately: what decides what a key counts, whatever range
 # is read. Only spans written since migration 0004 are in it. A service read whole is one row, as above.
 SLI_ENTRY_OPS = f"""
@@ -312,8 +357,14 @@ def all_templates() -> dict[str, str]:
         templates[f"FIND_SPANS[{order}]"] = sql
     for resolution, sql in SLI_SERIES.items():
         templates[f"SLI_SERIES[{resolution}]"] = sql
+    for resolution, sql in SLI_SERIES_COUNTS.items():
+        templates[f"SLI_SERIES_COUNTS[{resolution}]"] = sql
+    for (resolution, shape, by), sql in SLI_BREAKDOWN.items():
+        templates[f"SLI_BREAKDOWN[{resolution}, {shape}, {by}]"] = sql
     for resolution, sql in SLI_WINDOW.items():
         templates[f"SLI_WINDOW[{resolution}]"] = sql
+    for resolution, sql in SLI_WINDOW_COUNTS.items():
+        templates[f"SLI_WINDOW_COUNTS[{resolution}]"] = sql
     for resolution, sql in SLI_FIRST.items():
         templates[f"SLI_FIRST[{resolution}]"] = sql
     for resolution, sql in SLI_LAST.items():

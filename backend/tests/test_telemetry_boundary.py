@@ -43,8 +43,8 @@ CLICKHOUSE_IMPORT = re.compile(r"^\s*(import|from)\s+clickhouse_connect\b", re.M
 CLICKHOUSE_ALLOWED = ("agenttel_server/platform/telemetry_store/clickhouse/",)
 # The store's reads that plan a range by its age: each takes the caller's now.
 RANGE_READS = frozenset({
-    "sli_series", "sli_window", "sli_window_start", "sli_inside", "sli_first_request", "sli_last_bucket",
-    "sli_retention_horizon", "sli_held_from", "span_retention_horizon", "metric_series",
+    "sli_series", "sli_breakdown", "sli_window", "sli_window_start", "sli_inside", "sli_first_request",
+    "sli_last_bucket", "sli_retention_horizon", "sli_held_from", "span_retention_horizon", "metric_series",
 })
 STORES = ("agenttel_server/platform/telemetry_store/",)
 

@@ -44,7 +44,9 @@ from agenttel_server.models.telemetry_store import (
     OperationKey,
     RetentionSettings,
     ServiceEdge,
+    SliBreakdown,
     SliBucket,
+    SliRank,
     SliSeries,
     SpanQuery,
     SpanRecord,
@@ -55,6 +57,7 @@ from agenttel_server.models.telemetry_store import (
 from agenttel_server.platform.telemetry_store.attributes import join_typed, read_back, split_typed
 from agenttel_server.platform.telemetry_store.base import (
     DERIVE_PREFIXES,
+    MAX_BREAKDOWN_OPERATIONS,
     MAX_LOGS,
     MAX_SPANS,
     MAX_TRACES,
@@ -87,10 +90,12 @@ from agenttel_server.platform.telemetry_store.series import (
     HOUR,
     MINUTE,
     MINUTE_HORIZON,
+    CellKey,
     EntryRule,
     SeriesPlan,
     SliCell,
     WindowPlan,
+    assemble_breakdown,
     assemble_series,
     assemble_window,
     ceil_to,
@@ -100,6 +105,7 @@ from agenttel_server.platform.telemetry_store.series import (
     floor_to,
     join_inside,
     last_by_key,
+    plan_breakdown,
     plan_inside,
     plan_series,
     plan_window,
@@ -552,6 +558,55 @@ class ClickHouseTelemetryStore(TelemetryStore):
         return assemble_series(
             plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99,
             rule=ALL_SPANS if all_spans else await self._entry_rule(tenant_id, keys, now),
+        )
+
+    async def sli_breakdown(
+        self,
+        tenant_id: str,
+        key: OperationKey,
+        start: datetime,
+        end: datetime,
+        step: timedelta,
+        *,
+        resolution: timedelta,
+        rank: SliRank,
+        max_operations: int = MAX_BREAKDOWN_OPERATIONS,
+        all_spans: bool = False,
+        now: datetime,
+    ) -> SliBreakdown:
+        now = present(now)
+        plan = plan_breakdown(start, end, step, now=now, resolution=resolution, max_operations=max_operations)
+        # The rule first: the query ranks and counts by it. Held as _series holds a series.
+        rule = ALL_SPANS if all_spans else await self._entry_rule(tenant_id, [key], now)
+        held = min(max(plan.start, self._sli_held_from(plan.resolution, now)), plan.end)
+        params: dict[str, Any] = {
+            "tenant_id": tenant_id,
+            "service": key.service_name,
+            "start": _ts(held),
+            "end": _ts(plan.end),
+            "step": int(plan.step.total_seconds()),
+            "only_entries": key in rule.keys,
+            "max_operations": max_operations,
+        }
+        if key.operation_name is not None:
+            params["operation"] = key.operation_name
+        if rank.over_bucket is not None:
+            params["over_bucket"] = rank.over_bucket
+        shape = "service" if key.operation_name is None else "operation"
+        rows = await self._query(queries.SLI_BREAKDOWN[(plan.resolution, shape, rank.by)], params)
+        named: dict[CellKey, SliCell] = {}
+        others: dict[datetime, SliCell] = {}
+        operations = 0
+        for row in rows:
+            cell, bucket = _cell(row[3:7], row[7:9]), to_utc(row[2])
+            if row[0]:
+                named[(key.service_name, row[1], bucket)] = cell
+            else:
+                others[bucket] = cell
+            operations = int(row[9])
+        left_over = max(0, operations - len({operation for _, operation, _ in named}))
+        return assemble_breakdown(
+            plan, key, named, rule=rule, rank=rank, max_operations=max_operations, folded=(others, left_over),
         )
 
     async def sli_window(

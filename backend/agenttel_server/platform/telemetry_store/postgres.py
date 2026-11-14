@@ -42,7 +42,9 @@ from agenttel_server.models.telemetry_store import (
     OperationKey,
     RetentionSettings,
     ServiceEdge,
+    SliBreakdown,
     SliBucket,
+    SliRank,
     SliSeries,
     SpanOrder,
     SpanQuery,
@@ -55,6 +57,7 @@ from agenttel_server.platform.telemetry_store.attributes import read_back, read_
 from agenttel_server.platform.telemetry_store.base import (
     DERIVE_PREFIXES,
     DERIVE_RESOURCE_KEYS,
+    MAX_BREAKDOWN_OPERATIONS,
     MAX_LOGS,
     MAX_SPANS,
     MAX_TRACES,
@@ -87,6 +90,7 @@ from agenttel_server.platform.telemetry_store.series import (
     EntryRule,
     SeriesPlan,
     SliCell,
+    assemble_breakdown,
     assemble_series,
     assemble_window,
     ceil_to,
@@ -97,6 +101,7 @@ from agenttel_server.platform.telemetry_store.series import (
     join_inside,
     last_by_key,
     parse_time,
+    plan_breakdown,
     plan_inside,
     plan_series,
     plan_window,
@@ -546,42 +551,39 @@ class PostgresTelemetryStore(TelemetryStore):
         found = {OperationKey(row["service_name"], row["operation_name"]) for row in rows}
         return EntryRule(frozenset(found), round((now - cutoff) / DAY))
 
-    async def _series(
-        self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, now: datetime, *,
-        with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
-    ) -> dict[OperationKey, SliSeries]:
-        resolution = plan.resolution.total_seconds()
-        step_seconds = plan.step.total_seconds()
+    async def _cells(
+        self, conn: Any, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, now: datetime, *,
+        with_histograms: bool,
+    ) -> dict[CellKey, SliCell]:
+        """The series' cells of the operations ``keys`` read, from where retention holds whole buckets on."""
         services, whole_services, operations = split_keys(keys)
         # A bucket the horizon, as of the read's now, cuts through reads as empty, whatever it still holds.
         # (One a pass cut after the caller read its now can still be read, short what it took: _horizon.)
         held_from = self._held_from(plan.resolution, now)
         held = min(max(plan.start, held_from), plan.end) if held_from else plan.start
-        async with self._conn() as conn:
-            rows = await conn.fetch(
-                f"""{_SLI_SPANS_CTE}
-                    SELECT service_name, operation_name,
-                           floor(t / $6::float8) * $6::float8 AS bucket,
-                           {_BUCKET_SQL} AS h,
-                           entry,
-                           sum(w) AS total,
-                           COALESCE(sum(w) FILTER (WHERE err), 0) AS errors
-                    FROM s
-                    WHERE t >= $7::float8 AND t < $8::float8
-                      AND (service_name = ANY($9::text[]) OR operation_name = ANY($10::text[]))
-                    GROUP BY 1, 2, 3, 4, 5""",
-                tenant_id,
-                services,
-                _iso(plan.start - _TEXT_MARGIN),
-                _iso(plan.end + plan.resolution + _TEXT_MARGIN),
-                resolution,
-                step_seconds,
-                held.timestamp(),
-                plan.end.timestamp(),
-                whole_services,
-                operations,
-            )
-            rule = ALL_SPANS if all_spans else await self._entry_rule(conn, tenant_id, keys, now)
+        rows = await conn.fetch(
+            f"""{_SLI_SPANS_CTE}
+                SELECT service_name, operation_name,
+                       floor(t / $6::float8) * $6::float8 AS bucket,
+                       {_BUCKET_SQL} AS h,
+                       entry,
+                       sum(w) AS total,
+                       COALESCE(sum(w) FILTER (WHERE err), 0) AS errors
+                FROM s
+                WHERE t >= $7::float8 AND t < $8::float8
+                  AND (service_name = ANY($9::text[]) OR operation_name = ANY($10::text[]))
+                GROUP BY 1, 2, 3, 4, 5""",
+            tenant_id,
+            services,
+            _iso(plan.start - _TEXT_MARGIN),
+            _iso(plan.end + plan.resolution + _TEXT_MARGIN),
+            plan.resolution.total_seconds(),
+            plan.step.total_seconds(),
+            held.timestamp(),
+            plan.end.timestamp(),
+            whole_services,
+            operations,
+        )
         cells: dict[CellKey, SliCell] = {}
         for row in rows:
             bucket = datetime.fromtimestamp(float(row["bucket"]), tz=timezone.utc)
@@ -589,12 +591,45 @@ class PostgresTelemetryStore(TelemetryStore):
                 (row["service_name"], row["operation_name"], bucket), SliCell(),
             )
             cell.add(
-                float(row["total"]), float(row["errors"]),
-                int(row["h"]) if with_p50 or with_latency or with_p99 else None, entry=row["entry"],
+                float(row["total"]), float(row["errors"]), int(row["h"]) if with_histograms else None, entry=row["entry"],
             )
+        return cells
+
+    async def _series(
+        self, tenant_id: str, keys: Sequence[OperationKey], plan: SeriesPlan, now: datetime, *,
+        with_p50: bool = False, with_latency: bool = False, with_p99: bool = True, all_spans: bool = False,
+    ) -> dict[OperationKey, SliSeries]:
+        async with self._conn() as conn:
+            cells = await self._cells(
+                conn, tenant_id, keys, plan, now, with_histograms=with_p50 or with_latency or with_p99,
+            )
+            rule = ALL_SPANS if all_spans else await self._entry_rule(conn, tenant_id, keys, now)
         return assemble_series(
             plan, keys, cells, with_p50=with_p50, with_latency=with_latency, with_p99=with_p99, rule=rule,
         )
+
+    async def sli_breakdown(
+        self,
+        tenant_id: str,
+        key: OperationKey,
+        start: datetime,
+        end: datetime,
+        step: timedelta,
+        *,
+        resolution: timedelta,
+        rank: SliRank,
+        max_operations: int = MAX_BREAKDOWN_OPERATIONS,
+        all_spans: bool = False,
+        now: datetime,
+    ) -> SliBreakdown:
+        now = present(now)
+        plan = plan_breakdown(start, end, step, now=now, resolution=resolution, max_operations=max_operations)
+        # A drill-down's read, under the lookup limit (someone waiting on a panel can give up), ranked here
+        # from every operation's cells.
+        async with self._lookup_conn() as conn:
+            cells = await self._cells(conn, tenant_id, [key], plan, now, with_histograms=True)
+            rule = ALL_SPANS if all_spans else await self._entry_rule(conn, tenant_id, [key], now)
+        return assemble_breakdown(plan, key, cells, rule=rule, rank=rank, max_operations=max_operations)
 
     async def sli_window(
         self,
