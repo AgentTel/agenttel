@@ -212,6 +212,24 @@ async def test_a_drill_reads_the_operation_its_chart_was_asked_with(client, memo
     assert every["traces_link"]["operation"] is None
 
 
+async def test_a_browser_clock_ahead_of_the_servers_still_drills_the_last_bucket(client, memory_telemetry_store, clock):
+    """The page asks for its range by the browser's clock, two minutes ahead here: the chart reads up to the
+    server's now and says so, so the last bucket's pin, never past meta.to, is never past as_of either, and
+    reads as its bar. It was a 422, "to can't be after the chart's as_of"."""
+    await _service()
+    await _traffic(memory_telemetry_store, clock.at)
+    end = clock.at + 2 * MINUTE
+    chart = await _chart(client, "throughput_rpm", end - DAY, end, "15m")
+    meta = chart["meta"]
+    last = _time(chart["data"][-1]["timestamp"])
+
+    data = await _drill(client, _pin(meta, last))
+
+    assert _time(meta["to"]) == _time(meta["as_of"]) == clock.at
+    assert last == floor_to(clock.at, QUARTER)
+    assert (data["figures"]["throughput_rpm"], data["in_progress"]) == (pytest.approx(_value(chart, last), rel=1e-12), True)
+
+
 # --- a drag ----------------------------------------------------------------------------------
 
 

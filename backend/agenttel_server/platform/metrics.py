@@ -126,8 +126,13 @@ class MetricsAggregator:
         """
         tenant_id = get_tenant_id()
         operation = chart_operation(operation_name)
-        step = _step(start, end, resolution)
         now = datetime.now(timezone.utc)  # both reads below plan against one clock
+        start, end = to_utc(start), to_utc(end)
+        if start < now < end:
+            # A browser clock ahead of the server's asks for an end still to come: the chart reads, and says
+            # it read, up to now, so a drill-down's pin, never past the chart's to, is never past its as_of.
+            end = now
+        step = _step(start, end, resolution)
 
         if metric_name in SLI_METRICS:
             key = OperationKey(service_name, operation)

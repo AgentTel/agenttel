@@ -21,7 +21,7 @@ class TimeseriesMeta(BaseModel):
 
     as_of: datetime  # the now the read planned against
     from_: datetime = Field(alias="from")  # the first bucket's start: the asked start floored to the step
-    to: datetime  # the asked end
+    to: datetime  # the asked end, never past as_of: an end still to come (a clock ahead) reads up to now
     step_seconds: int  # the step used: the asked one rounded up to the resolution
     resolution_seconds: int  # 60, or 3600 for a range starting over 7 days ago
     source: TimeseriesSource
