@@ -306,9 +306,8 @@ def test_bars_are_always_a_named_width_and_never_pass_sixty(step):
                 finer = [w for w in _finer(bars.width, finest) if w * MAX_BARS >= length]
                 if chart_step in LADDER:
                     assert not finer, case
-                for width in finer:  # passed over: its cells aren't whole read cells, or are too many to read
-                    cell = drill._common(width, pin.step)
-                    assert cell % finest or -(-length // cell) > MAX_BREAKDOWN_BUCKETS, case
+                for width in finer:  # passed over: its cells are more than a breakdown reads
+                    assert -(-length // drill._common(width, pin.step)) > MAX_BREAKDOWN_BUCKETS, case
                 drawn = regroup([_cell(t, total=1.0) for t in _starts(pin, bars.cell)], pin, bars)
                 assert drawn[0].start == pin.start and drawn[-1].end == pin.end, case
                 assert all(a.end == b.start for a, b in zip(drawn, drawn[1:])), case
@@ -377,6 +376,9 @@ def test_a_step_off_the_ladder_still_takes_a_named_width():
     # 61 slices of 168 minutes: 6 hours or a day would read 427 cells of 24 minutes, and 7 days is 60 slices.
     assert bars(168 * MINUTE, 61) == (BarPlan(width=7 * DAY, cell=168 * MINUTE, anchored="from"), 2)
     assert bars(168 * MINUTE, 60) == (BarPlan(width=7 * DAY, cell=168 * MINUTE, anchored="from"), 1)
+    # 60 slices of 7 minutes: 15 minutes to a day would read 420 one-minute cells, and the first width holding
+    # the whole selection, a day, is one bar of the chart's own slices, not the 7 days its slices tile.
+    assert bars(7 * MINUTE, 60) == (BarPlan(width=DAY, cell=7 * MINUTE, anchored="from"), 1)
 
 
 def test_minutes_inside_an_hourly_charts_bucket():

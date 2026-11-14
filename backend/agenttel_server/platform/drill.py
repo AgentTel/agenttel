@@ -269,9 +269,10 @@ def bars_for(pin: Pin, finest: timedelta) -> BarPlan:
 
     The cells are the longest time both the width and the chart's step are a whole number of, on the
     epoch's grid: they tile the selection, whose start is on the step's grid, and every bar, each a whole
-    number of widths after it. A width is taken when they are a whole number of ``finest``, the resolution
-    they're read at, and a breakdown can read them all (MAX_BREAKDOWN_BUCKETS); one bar holding the whole
-    selection is always taken, from the chart's buckets.
+    number of widths after it. They are always a whole number of ``finest``, the resolution they're read at:
+    it's the chart's resolution or a minute, so the step (a whole number of the resolution, ``parse_pin``)
+    and every named width no finer than it are too. A width is taken when a breakdown can read them all
+    (MAX_BREAKDOWN_BUCKETS); one bar holding the whole selection is always taken, from the chart's buckets.
 
         the width divides the step ──▶ one bar a cell, on the epoch's grid ("epoch"): every selection of
                                        up to 60 buckets of a chart whose step is on LADDER
@@ -288,7 +289,7 @@ def bars_for(pin: Pin, finest: timedelta) -> BarPlan:
         if width < finest or width * MAX_BARS < length:
             continue
         cell = _common(width, pin.step)
-        if not cell % finest and -(-length // cell) <= MAX_BREAKDOWN_BUCKETS:
+        if -(-length // cell) <= MAX_BREAKDOWN_BUCKETS:
             return BarPlan(width=width, cell=cell, anchored="epoch" if cell == width else "from")
         if width >= length:
             return BarPlan(width=width, cell=pin.step, anchored="from")
