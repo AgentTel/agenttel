@@ -1138,7 +1138,7 @@ describe('bucket and range words', () => {
     expect(rangeLabel(b(0), b(7), Q)).toBe('14:00 – 16:00 · 2 h')
   })
 
-  it('give days by their dates', () => {
+  it('give days by their dates, a long range with its length in days', () => {
     const DAY = 24 * 60 * MIN
     const days = chartBuckets({ series: [], from: local(0), to: local(0) + 3 * DAY, bucketMs: DAY })
     expect(spanText(days[0]!, days[0]!, DAY)).toBe('12 Nov')

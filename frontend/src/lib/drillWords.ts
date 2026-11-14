@@ -1,9 +1,8 @@
 /**
  * The chart drill-down's words, in one place.
  *
- * The approved design's words (14 Nov) are used as they are. The design for its limits
- * isn't approved yet: each of its words here is a placeholder marked "Waiting for approval",
- * so swapping them is one edit.
+ * The approved designs' words (14 Nov), for the panel and for the limits the API finds, are used as they
+ * are. A word they don't have is a placeholder named NEEDS_UX_…, waiting for UX, so swapping it is one edit.
  */
 import dayjs from 'dayjs'
 import { formatWhole } from './format'
@@ -48,7 +47,7 @@ export const NEEDS_UX_LINK_NOT_COPIED = "Couldn't copy the link"
 const minutes = (n: number) => `${n} min`
 /** "3 h", as the charts name their steps ("1 h buckets"). */
 const hours = (n: number) => `${n} h`
-// Waiting for approval ("3 Nov 12:00 – 12 Nov 12:00 · 9 days")
+/** "9 days", as a long range has it: "3 Nov 12:00 – 12 Nov 12:00 · 9 days". */
 const days = (n: number) => `${n} days`
 
 /**
@@ -62,7 +61,7 @@ export function rangeLength(ms: number): string | null {
   return minutes(ms / MINUTE)
 }
 
-// Waiting for approval. A range of day buckets by its dates: "14 Aug – 12 Nov"
+/** A range of day buckets by its dates: "14 Aug – 12 Nov". */
 export function daySpan(from: number, to: number): string {
   return `${dayjs(from).format('D MMM')} – ${dayjs(to).format('D MMM')}`
 }
@@ -131,15 +130,11 @@ export function byTimeHeading(barSeconds: number): string {
   const s = barSeconds
   if (s === 60) return 'By minute'
   if (s === 900) return 'By 15 minutes'
-  // Waiting for approval
   if (s === 300) return 'By 5 minutes'
-  // Waiting for approval
   if (s === 3600) return 'By hour'
-  // Waiting for approval
   if (s === 21_600) return 'By 6 hours'
-  // Waiting for approval
   if (s === 86_400) return 'By day'
-  // Waiting for approval ("By 2 days", and By {n} days past that)
+  // "By 2 days", and By {n} days past that
   if (s % 86_400 === 0) return `By ${s / 86_400} days`
   if (s % 3600 === 0) return NEEDS_UX_BY_HOURS(s / 3600)
   return NEEDS_UX_BY_MINUTES(Math.round(s / 60))
@@ -150,10 +145,10 @@ export const NEEDS_UX_BY_HOURS = (n: number) => `By ${n} hours`
 export const NEEDS_UX_BY_MINUTES = (n: number) => `By ${n} minutes`
 /**
  * The busiest bar of a step under a day: "most at 14:37: 30 errors". Over a range spanning days the time has
- * its date, "most at 12 Nov 14:30: …" (waiting for approval).
+ * its date, "most at 12 Nov 14:30: …".
  */
 export const mostAt = (time: string, count: string) => `most at ${time}: ${count}`
-// Waiting for approval. The busiest bar of a day or more: "most on 2 Nov: 1,146 errors"
+/** The busiest bar of a day or more: "most on 2 Nov: 1,146 errors". */
 export const mostOn = (date: string, count: string) => `most on ${date}: ${count}`
 
 /** What the agents did, over the selection and the hour after it, each row its own time. */
@@ -164,13 +159,13 @@ export const agentsSpanToNow = (from: string, unit: SelectionUnit) => `${from} t
 export const nothingRecorded = (service: string, from: string, to: string) => `Nothing recorded for ${service} from ${from} to ${to}.`
 // NEEDS_UX: the same while the hour after hasn't ended, its end "now" as state F's span line has it
 export const NEEDS_UX_NOTHING_RECORDED_TO_NOW = (service: string, from: string) => `Nothing recorded for ${service} from ${from} to now.`
-// Waiting for approval. Under the burn-rate alert raised before the selection, still in its long window
+/** Under the burn-rate alert raised before the selection, still in its long window: "… within 1 h." */
 export const raisedBefore = (unit: SelectionUnit, window: string) => `Raised before this ${unit}. It isn't raised again within ${window}.`
 // NEEDS_UX: that window when it isn't whole minutes, which a range's length can't word ("0.001 h")
 export const NEEDS_UX_WINDOW_HOURS = (hours: number) => `${hours} h`
-// Waiting for approval. The audit log doesn't reach back to the selection's start
+/** The audit log doesn't reach back to the selection's start: "… so this starts at 2 Jul 09:00." */
 export const olderActivityFrom = (when: string) => `Older activity isn't kept, so this starts at ${when}.`
-// Waiting for approval. … nor to any of it
+/** … nor to any of it. */
 export const olderActivityNone = (unit: SelectionUnit) => `Older activity isn't kept, so there's none for this ${unit}.`
 // NEEDS_UX: more of the audit log than the panel reads for a long range: the list starts at the oldest row it read
 export const NEEDS_UX_ACTIVITY_CUT = (when: string) => `Too much activity to list for this range, so this starts at ${when}. Pick a shorter one.`
@@ -193,15 +188,17 @@ export const BY_OPERATION = 'By operation'
 export const BY_DURATION = 'By duration'
 /** Under the heading: "All 402 errors", "All 61 over 300 ms". */
 export const allOf = (count: string) => `All ${count}`
-// Waiting for approval. The operations past the named ones, folded into one row
-export const otherOperations = (n: number) => `${n} other ${n === 1 ? 'operation' : 'operations'}`
-// Waiting for approval. The rest of By status, when part of the selection's traces have expired
+/** The operations past the named ones, folded into one row: "12 other operations". */
+export const otherOperations = (n: number) => (n === 1 ? NEEDS_UX_ONE_OTHER_OPERATION : `${n} other operations`)
+// NEEDS_UX: the singular, which the approved words only show in the plural ("12 other operations")
+export const NEEDS_UX_ONE_OTHER_OPERATION = '1 other operation'
+/** The rest of By status, when part of the selection's traces have expired. */
 export const TRACES_EXPIRED_ROW = 'Traces expired'
-// Waiting for approval. … or when some requests have no kept trace
+/** … or when some requests have no kept trace. */
 export const NO_TRACE_KEPT_ROW = 'No trace kept'
-// Waiting for approval
+/** By status's row for requests without a status code. */
 export const NO_STATUS_CODE = 'No status code'
-// Waiting for approval. By status can't be counted in time
+/** By status can't be counted in time. */
 export const tooManyToSort = (noun: string) => `Too many ${noun} to sort by status for this range. Pick a shorter one.`
 
 /** A latency SLO's bands, by their round edges: "300 ms to 1 s", "Over 3 s". */
@@ -219,17 +216,20 @@ export const tracesExpired = (kept: string, noun: string) =>
 export const keptFor = (days: number) => (days === 1 ? NEEDS_UX_KEPT_ONE_DAY : `${days} days`)
 // NEEDS_UX: an install that keeps traces a day ("Traces are kept for 1 day, …"); the approved words have "7 days"
 export const NEEDS_UX_KEPT_ONE_DAY = '1 day'
-// Waiting for approval. Part of the selection is older than the traces kept
+/** Part of the selection is older than the traces kept: "… so this list starts at 5 Nov 16:08. …" */
 export const tracesPartlyExpired = (kept: string, from: string) =>
   `Traces are kept for ${kept}, so this list starts at ${from}. The counts above cover the whole range.`
-// Waiting for approval. Sampled traces: each stands for more than one request
+/** Sampled traces: each stands for more than one request. */
 export const onlySomeKept = (n: string) => `Only some traces are kept here, so the list holds fewer than ${n}. The counts above are complete.`
-// Waiting for approval. A few requests have no trace kept
+/** A few requests have no trace kept: "4 of these errors have no kept trace, …". */
 export const noKeptTrace = (n: number, count: string, noun: string) =>
-  `${count} of these ${noun} ${n === 1 ? 'has' : 'have'} no kept trace, so they can't be listed.`
-// Waiting for approval. The list is refused as too costly
+  n === 1 ? NEEDS_UX_ONE_NO_KEPT_TRACE(count, noun) : `${count} of these ${noun} have no kept trace, so they can't be listed.`
+// NEEDS_UX: the same for one, which the approved words only show in the plural ("4 of these errors have …")
+export const NEEDS_UX_ONE_NO_KEPT_TRACE = (count: string, noun: string) =>
+  `${count} of these ${noun} has no kept trace, so they can't be listed.`
+/** The list is refused as too costly. */
 export const tooManyToList = (noun: string) => `Too many ${noun} to list for this range. Pick a shorter one.`
-// Waiting for approval. Show more has reached its last step
+/** Show more has reached its last step: "The list stops at 100. …" */
 export const listStops = (n: number) => `The list stops at ${n}. A shorter range shows others.`
 
 /** A section that failed, in its own place: "Couldn't load this." and a Try again button. */
@@ -290,7 +290,7 @@ const HTTP_REASONS: Record<number, string> = {
   511: 'Network Authentication Required',
 }
 
-// Waiting for approval. gRPC's status names, in sentence case: "gRPC 14 Unavailable"
+/** gRPC's status names, in sentence case: "gRPC 14 Unavailable". */
 const GRPC_NAMES: Record<number, string> = {
   0: 'OK',
   1: 'Cancelled',
@@ -316,7 +316,6 @@ export function statusLabel(scheme: 'http' | 'grpc' | null, code: number | null)
   if (scheme == null || code == null) return NO_STATUS_CODE
   if (scheme === 'grpc') {
     const name = GRPC_NAMES[code]
-    // Waiting for approval ("gRPC 14 Unavailable")
     return name ? `gRPC ${code} ${name}` : NEEDS_UX_GRPC_UNNAMED(code)
   }
   const reason = HTTP_REASONS[code]

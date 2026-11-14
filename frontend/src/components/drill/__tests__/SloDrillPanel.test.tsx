@@ -525,6 +525,61 @@ describe('the same panel in other cases', () => {
       expect(await screen.findByText('No requests over 300 ms in this bucket.')).toBeInTheDocument()
       expect(queryRegion('By duration')).not.toBeInTheDocument()
     })
+
+    // The list's limits name what a latency SLO counts, as its heading does; By duration counts from the rollups
+    it('a few slow requests have no kept trace: the list says so in its words', async () => {
+      serveDrill(api, {
+        [from]: {
+          breakdown: latencyBreakdown(),
+          requests: requestPage({
+            order: 'slowest',
+            matched: 61,
+            limited_by: ['not_kept'],
+            stored: { spans: 57, weight: 57, capped: false },
+            groups: null,
+          }),
+        },
+      })
+      open({ slo: searchSlo, series: latencySeries(), from, to: from + Q })
+      expect(
+        await within(await findRegion('The slow requests')).findByText("4 of these slow requests have no kept trace, so they can't be listed."),
+      ).toBeInTheDocument()
+      expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 42', '1 s to 3 s 15', 'Over 3 s 4'])
+    })
+
+    it('the traces have expired: the list says so in its words', async () => {
+      const traces = { kept_days: 7, held_from: iso(from + Q), expired: true, partly_expired: false }
+      serveDrill(api, {
+        [from]: {
+          breakdown: latencyBreakdown({ traces }),
+          requests: requestPage({
+            order: 'slowest',
+            matched: 61,
+            spans: [],
+            limited_by: ['expired'],
+            stored: { spans: 0, weight: 0, capped: false },
+            groups: null,
+            traces,
+          }),
+        },
+      })
+      open({ slo: searchSlo, series: latencySeries(), from, to: from + Q })
+      expect(
+        await within(await findRegion('The slow requests')).findByText(
+          "Traces are kept for 7 days, so these slow requests can't be listed. The counts above still hold.",
+        ),
+      ).toBeInTheDocument()
+      expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 42', '1 s to 3 s 15', 'Over 3 s 4'])
+    })
+
+    it('a list refused as too costly says so in its words', async () => {
+      serveDrill(api, { [from]: { breakdown: latencyBreakdown(), requests: () => failed(422, 'The read is too costly: narrow it') } })
+      open({ slo: searchSlo, series: latencySeries(), from, to: from + Q })
+      expect(
+        await within(await findRegion('The slow requests')).findByText('Too many slow requests to list for this range. Pick a shorter one.'),
+      ).toBeInTheDocument()
+      expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 42', '1 s to 3 s 15', 'Over 3 s 4'])
+    })
   })
 
   it('E: a service-wide SLO, By operation, each request naming its operation', async () => {

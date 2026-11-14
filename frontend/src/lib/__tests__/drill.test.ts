@@ -22,7 +22,34 @@ import {
   tracesHref,
   writeDrill,
 } from '../drill'
-import { badWords, byTimeHeading, ofRequests, statusLabel } from '../drillWords'
+import {
+  NEEDS_UX_ONE_NO_KEPT_TRACE,
+  NEEDS_UX_ONE_OTHER_OPERATION,
+  NO_STATUS_CODE,
+  NO_TRACE_KEPT_ROW,
+  TRACES_EXPIRED_ROW,
+  bandBetween,
+  bandOver,
+  badWords,
+  byTimeHeading,
+  daySpan,
+  listStops,
+  mostAt,
+  mostOn,
+  noKeptTrace,
+  ofRequests,
+  olderActivityFrom,
+  olderActivityNone,
+  onlySomeKept,
+  otherOperations,
+  raisedBefore,
+  rangeLength,
+  statusLabel,
+  tooManyToList,
+  tooManyToSort,
+  tracesPartlyExpired,
+} from '../drillWords'
+import { formatMs } from '../format'
 
 const Q = 15 * 60_000
 const T = Date.UTC(2026, 10, 12, 14, 15)
@@ -276,6 +303,56 @@ describe('the panel’s words', () => {
       'By 2 days',
       'By 5 days',
     ])
+  })
+
+  it('gives the limits the API finds in the approved words, character for character', () => {
+    const errors = badWords(false, '300 ms').noun
+    const slow = badWords(true, '300 ms').noun
+    // Sampled
+    expect(onlySomeKept('402')).toBe('Only some traces are kept here, so the list holds fewer than 402. The counts above are complete.')
+    // Part expired, and its By status row
+    expect(tracesPartlyExpired('7 days', '5 Nov 16:08')).toBe(
+      'Traces are kept for 7 days, so this list starts at 5 Nov 16:08. The counts above cover the whole range.',
+    )
+    expect(TRACES_EXPIRED_ROW).toBe('Traces expired')
+    // No trace kept, and its By status row; "errors" is "slow requests" on a latency SLO
+    expect(noKeptTrace(4, '4', errors)).toBe("4 of these errors have no kept trace, so they can't be listed.")
+    expect(noKeptTrace(12, '12', slow)).toBe("12 of these slow requests have no kept trace, so they can't be listed.")
+    expect(NO_TRACE_KEPT_ROW).toBe('No trace kept')
+    // Too many
+    expect(tooManyToSort(errors)).toBe('Too many errors to sort by status for this range. Pick a shorter one.')
+    expect(tooManyToList(errors)).toBe('Too many errors to list for this range. Pick a shorter one.')
+    expect(tooManyToList(slow)).toBe('Too many slow requests to list for this range. Pick a shorter one.')
+    // At 100
+    expect(listStops(100)).toBe('The list stops at 100. A shorter range shows others.')
+    // Earlier alert, its long window as a range's length
+    expect(raisedBefore('bucket', rangeLength(3_600_000) as string)).toBe("Raised before this bucket. It isn't raised again within 1 h.")
+    // Old activity
+    expect(olderActivityFrom('2 Jul 09:00')).toBe("Older activity isn't kept, so this starts at 2 Jul 09:00.")
+    expect(olderActivityNone('range')).toBe("Older activity isn't kept, so there's none for this range.")
+    // By time: the busiest bar of a day or more by its date, a shorter one by its time, dated over days
+    expect(mostOn('2 Nov', '1,146 errors')).toBe('most on 2 Nov: 1,146 errors')
+    expect(mostAt('12 Nov 14:30', '214 errors')).toBe('most at 12 Nov 14:30: 214 errors')
+    // Labels
+    expect(otherOperations(12)).toBe('12 other operations')
+    expect(statusLabel('grpc', 14)).toBe('gRPC 14 Unavailable')
+    expect(NO_STATUS_CODE).toBe('No status code')
+    // A long range by its dates, and its length in days
+    const aug14 = new Date(2026, 7, 14).getTime()
+    expect(`${daySpan(aug14, new Date(2026, 10, 12).getTime())} · ${rangeLength(90 * 86_400_000)}`).toBe('14 Aug – 12 Nov · 90 days')
+    expect(rangeLength(9 * 86_400_000)).toBe('9 days')
+  })
+
+  it('keeps one of a plural the approved words only give for many as a placeholder for UX', () => {
+    expect(otherOperations(1)).toBe(NEEDS_UX_ONE_OTHER_OPERATION)
+    expect(noKeptTrace(1, '1', 'errors')).toBe(NEEDS_UX_ONE_NO_KEPT_TRACE('1', 'errors'))
+  })
+
+  it('bands a latency SLO’s slow requests by the round edges the API gives, 1-3-10', () => {
+    const band = (from: number, to: number | null) => (to == null ? bandOver(formatMs(from)) : bandBetween(formatMs(from), formatMs(to)))
+    expect([band(300, 1000), band(1000, 3000), band(3000, null)]).toEqual(['300 ms to 1 s', '1 s to 3 s', 'Over 3 s'])
+    expect([band(250, 1000), band(1000, 3000), band(3000, null)]).toEqual(['250 ms to 1 s', '1 s to 3 s', 'Over 3 s'])
+    expect([band(1000, 3000), band(3000, 10_000), band(10_000, null)]).toEqual(['1 s to 3 s', '3 s to 10 s', 'Over 10 s'])
   })
 
   it('labels a status by its reason phrase, gRPC by its name, and none as none', () => {
