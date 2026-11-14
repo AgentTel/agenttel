@@ -18,6 +18,7 @@ import { filtersSpans, readTracesView, writeTracesView, type TracesEntry, type T
 import {
   NEEDS_UX_TRACES_CLEAR_OPERATION,
   NEEDS_UX_TRACES_CLEAR_SERVED_ONLY,
+  NEEDS_UX_TRACES_FROM_OPERATION,
   NEEDS_UX_TRACES_OPERATION,
   NEEDS_UX_TRACES_SERVED_ONLY,
 } from '../lib/drillWords'
@@ -110,7 +111,10 @@ export function Traces() {
   const couldntRefresh = activeQuery.isError && activeQuery.data !== undefined
   const errorText = activeQuery.error instanceof Error ? activeQuery.error.message : 'Unknown error'
 
-  const inScope = `${serviceName ? `from ${serviceName} ` : ''}in this range: ${rangeLabel}.`
+  // While the operation filter is on, nothing found is the operation's, not the whole service's: the lines name it
+  const operationOn = filtersSpans(activeTab) && operation !== ''
+  const scope = serviceName ? (operationOn ? NEEDS_UX_TRACES_FROM_OPERATION(operation, serviceName) : `from ${serviceName}`) : ''
+  const inScope = `${scope ? `${scope} ` : ''}in this range: ${rangeLabel}.`
 
   const tabs: { key: TracesTab; label: string; count?: number }[] = [
     { key: 'all', label: 'All Traces', count: allTraces.data?.length },
@@ -190,7 +194,7 @@ export function Traces() {
           </select>
         </div>
 
-        {filtersSpans(activeTab) && operation && (
+        {operationOn && (
           <RemovableFilter label={NEEDS_UX_TRACES_OPERATION} removeLabel={NEEDS_UX_TRACES_CLEAR_OPERATION} onRemove={clearOperation}>
             {operation}
           </RemovableFilter>

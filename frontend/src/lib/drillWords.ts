@@ -347,3 +347,6 @@ export const NEEDS_UX_TRACES_SERVED_ONLY = 'Served requests only'
 export const NEEDS_UX_TRACES_CLEAR_OPERATION = 'Clear the operation filter'
 // NEEDS_UX: the button that takes the served requests filter off, named for screen readers
 export const NEEDS_UX_TRACES_CLEAR_SERVED_ONLY = 'Clear the served requests filter'
+// NEEDS_UX: where the empty lines say nothing came from while the operation filter is on, in place of
+// "from checkout": "No error spans from POST /payments on checkout in this range: …", "Nothing over 300 ms from …"
+export const NEEDS_UX_TRACES_FROM_OPERATION = (operation: string, service: string) => `from ${operation} on ${service}`

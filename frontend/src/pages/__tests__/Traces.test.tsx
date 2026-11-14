@@ -504,6 +504,35 @@ describe('Open in Traces', () => {
     expect(screen.getByText(SERVED)).toBeInTheDocument()
   })
 
+  it('names the operation where nothing came from while its filter is on, and the service alone once it’s off', async () => {
+    noSpans = true
+    renderAt('/traces?tab=errors&service=checkout&operation=POST+%2Fpayments&entry=served')
+    expect(await screen.findByText('No error spans from POST /payments on checkout in this range: Last 1 hour. Try a longer range.')).toBeInTheDocument()
+    await userEvent.click(tab(/Slow Traces/))
+    expect(
+      await screen.findByText('Nothing over 1 s from POST /payments on checkout in this range: Last 1 hour. Try a longer range or a lower threshold.'),
+    ).toBeInTheDocument()
+    // All Traces doesn't filter by operation, so its line names the service alone
+    await userEvent.click(tab(/All Traces/))
+    expect(
+      await screen.findByText('Nothing from checkout in this range: Last 1 hour. Try a longer range. Traces appear when your services send span data.'),
+    ).toBeInTheDocument()
+    await userEvent.click(tab(/Error Traces/))
+    await userEvent.click(await screen.findByRole('button', { name: 'Clear the operation filter' }))
+    expect(await screen.findByText('No error spans from checkout in this range: Last 1 hour. Try a longer range.')).toBeInTheDocument()
+  })
+
+  it('takes the operation off with another service, and the lines name that service alone', async () => {
+    noSpans = true
+    renderAt('/traces?tab=errors&service=checkout&operation=POST+%2Fpayments')
+    expect(await screen.findByText('No error spans from POST /payments on checkout in this range: Last 1 hour. Try a longer range.')).toBeInTheDocument()
+    expect(operationFilter()).toBeInTheDocument()
+    await userEvent.selectOptions(screen.getByRole('combobox'), await screen.findByRole('option', { name: 'accounts' }))
+    expect(operationFilter()).toBeNull()
+    expect(await screen.findByText('No error spans from accounts in this range: Last 1 hour. Try a longer range.')).toBeInTheDocument()
+    await waitFor(() => expect(where()).toBe('/traces?tab=errors&service=accounts'))
+  })
+
   it('filters nothing for a link without them, or with an entry it doesn’t know', async () => {
     renderAt('/traces?tab=errors&service=checkout&entry=all')
     const asks = await asked('/api/traces/errors', { service_name: 'checkout' })
