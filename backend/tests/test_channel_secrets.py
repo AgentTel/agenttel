@@ -1905,7 +1905,7 @@ TYPED_AGAIN = "typed-again-Xy7Lm2Qw"
 @pytest.mark.parametrize(("stored_tls", "sent_tls"), [
     pytest.param({"use_tls": True}, False, id="true to false"),
     pytest.param({"use_tls": True}, "", id="true to empty text"),
-    pytest.param({"use_tls": "true"}, "", id="the cloud form's text to empty text"),
+    pytest.param({"use_tls": "true"}, "", id="the text true to empty text"),
     pytest.param({"use_tls": "true"}, 0, id="text to 0"),
     pytest.param({}, False, id="the default to false"),
 ])
