@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from 'react'
+import type { ReactNode } from 'react'
 import { NOT_LOADED, TRY_AGAIN } from '@/lib/drillWords'
 import { cn } from '@/lib/utils'
 
@@ -8,7 +8,10 @@ import { cn } from '@/lib/utils'
  * says it failed, with Try again, in its own place.
  */
 
-/** A section: its heading, the span it covers, then what it found. */
+/**
+ * A section: its heading, the span it covers, then what it found. Unnamed, so it isn't a landmark of its own
+ * inside the panel's: its heading gives the panel its shape.
+ */
 export function DrillSection({
   title,
   description,
@@ -20,12 +23,9 @@ export function DrillSection({
   busy?: boolean
   children: ReactNode
 }) {
-  const id = useId()
   return (
-    <section aria-labelledby={id} aria-busy={busy || undefined} className="border-b border-line px-4 py-3 last:border-b-0">
-      <h3 id={id} className="text-[13px] font-semibold text-text">
-        {title}
-      </h3>
+    <section aria-busy={busy || undefined} className="border-b border-line px-4 py-3 last:border-b-0">
+      <h3 className="text-[13px] font-semibold text-text">{title}</h3>
       {description && <p className="mb-1.5 text-xs text-text-3">{description}</p>}
       {children}
     </section>
@@ -103,6 +103,7 @@ export function BreakdownRows({ rows, label }: { rows: BreakdownRow[]; label: st
             <span aria-hidden="true" className="h-1.5 overflow-hidden rounded-[3px] bg-surface-2">
               <i className={cn('block h-full bg-text-3', r.rest ? 'opacity-30' : 'opacity-60')} style={{ width: `${share * 100}%` }} />
             </span>
+            {/* The space keeps the label apart from the count when the row is read out: "502 Bad Gateway 291". In a grid it takes no room */}{' '}
             <span className={cn('text-right tabular-nums', r.rest ? 'text-text-3' : 'text-text')}>{r.count}</span>
           </li>
         )

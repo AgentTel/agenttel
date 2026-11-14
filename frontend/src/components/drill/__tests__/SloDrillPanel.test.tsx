@@ -100,8 +100,12 @@ function open(opened: Opened) {
 }
 
 const panel = () => screen.getByRole('complementary')
-const region = (name: string | RegExp) => within(panel()).getByRole('region', { name })
-const queryRegion = (name: string | RegExp) => within(panel()).queryByRole('region', { name })
+/** A section by its heading: the sections aren't landmarks, so their headings find them. */
+const sectionOf = (heading: HTMLElement | null) => heading?.closest('section') ?? null
+const region = (name: string | RegExp, inside: HTMLElement = panel()) =>
+  sectionOf(within(inside).getByRole('heading', { level: 3, name })) as HTMLElement
+const queryRegion = (name: string | RegExp) => sectionOf(within(panel()).queryByRole('heading', { level: 3, name }))
+const findRegion = async (name: string | RegExp) => sectionOf(await screen.findByRole('heading', { level: 3, name })) as HTMLElement
 /** An element's first words: its own first text, or its first child's. */
 const firstText = (el: ChildNode | null): string =>
   el == null ? '' : el.nodeType === Node.TEXT_NODE ? (el.textContent ?? '') : firstText(el.firstChild)
@@ -215,6 +219,19 @@ describe('frame 1: one bucket open', () => {
     await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
     expect(describedAs('By status')).toBe('All 402 errors')
     expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 291', '504 Gateway Timeout 88', '500 Internal Server Error 23'])
+    // Read out, each row keeps its label apart from its count; the bar isn't read
+    expect(within(region('By status')).getAllByRole('listitem').map(li => li.textContent)).toEqual([
+      '502 Bad Gateway 291',
+      '504 Gateway Timeout 88',
+      '500 Internal Server Error 23',
+    ])
+  })
+
+  it('adds no landmarks of its own: the sections are found by their headings', async () => {
+    open({ from, to })
+    await screen.findByText('Showing 20 of 402 · newest first · each opens its trace')
+    expect(within(panel()).queryAllByRole('region')).toEqual([])
+    expect(headings()).toEqual(['What the agents did', 'What changed', 'By status', 'The errors'])
   })
 
   it('the errors: newest first, each opening its trace, and Open in Traces on the same population', async () => {
@@ -641,7 +658,7 @@ describe('when the stored traces can’t reach every request', () => {
     })
     open({ from, to })
     expect(
-      await within(await screen.findByRole('region', { name: 'The errors' })).findByText(
+      await within(await findRegion('The errors')).findByText(
         'Only some traces are kept here, so the list holds fewer than 402. The counts above are complete.',
       ),
     ).toBeInTheDocument()
@@ -731,7 +748,7 @@ describe('when the stored traces can’t reach every request', () => {
     serveDrill(api, { [from]: { requests: () => (fails ? refused(404, 'Not found') : ok(requestPage())) } })
     const user = userEvent.setup()
     open({ from, to })
-    const list = await screen.findByRole('region', { name: 'The errors' })
+    const list = await findRegion('The errors')
     await within(list).findByRole('button', { name: 'Try again' })
     expect(cells()[0]).toBe('Errors · 402 · of 1,812 requests')
     fails = false
@@ -751,7 +768,7 @@ describe('the list’s length', () => {
     })
     const user = userEvent.setup()
     open({ from, to: from + Q })
-    const list = await screen.findByRole('region', { name: 'The errors' })
+    const list = await findRegion('The errors')
     await within(list).findByText('Showing 20 of 402 · newest first · each opens its trace')
     await user.click(within(list).getByRole('button', { name: 'Show 20 more' }))
     await within(list).findByText('Showing 40 of 402 · newest first · each opens its trace')
@@ -840,7 +857,7 @@ describe('agents and changes, at their edges', () => {
       to: from + Q,
       pageDeploys: { data: [OUTAGE_DEPLOY, { ...OUTAGE_DEPLOY, id: 'at-end', version: 'v2.3.2', deployed_at: iso(from + Q) }], from: at(11, 16), to: AS_OF, readAt: AS_OF },
     })
-    expect(await within(await screen.findByRole('region', { name: 'What changed' })).findByText(/Deployed v2.3.1/)).toBeInTheDocument()
+    expect(await within(await findRegion('What changed')).findByText(/Deployed v2.3.1/)).toBeInTheDocument()
     // A deploy at the selection's end is the next bucket's
     expect(screen.queryByText(/v2.3.2/)).not.toBeInTheDocument()
     expect(api.callsTo('GET /api/deployments')).toEqual([])
@@ -1016,7 +1033,7 @@ describe('the phone: a sheet from the bottom', () => {
     expect(within(sheet).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual(['What the agents did', 'What changed', 'By status', 'The errors'])
     const traces = within(sheet).getByRole('link', { name: 'Open in Traces' })
     const zoom = within(sheet).getByRole('button', { name: 'Zoom page to this' })
-    const list = within(sheet).getByRole('region', { name: 'The errors' })
+    const list = region('The errors', sheet)
     // The sections scroll; the footer comes after them, outside the scrolling part
     const body = list.closest('.overflow-y-auto') as HTMLElement
     expect(body).not.toBeNull()
