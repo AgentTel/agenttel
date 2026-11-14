@@ -32,7 +32,7 @@ from agenttel_server.platform import drill
 from agenttel_server.platform import metrics as metrics_module
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
 from agenttel_server.platform.telemetry_store import TelemetryQueryLimitError, histogram
-from agenttel_server.platform.telemetry_store.series import DAY, HOUR, MINUTE, floor_to
+from agenttel_server.platform.telemetry_store.series import DAY, HOUR, MINUTE, ceil_to, floor_to
 from tests.test_slo_drill import OPERATION, SERVICE, Clock, _api_key, _iso, _marks, _span, _time
 
 SECOND = timedelta(seconds=1)
@@ -421,6 +421,40 @@ async def test_a_live_buckets_list_holds_no_request_that_ended_after_the_chart(
         assert data["traces_link"]["min_duration"] == histogram.bucket_upper(histogram.bucket_index(450.0))
     in_the_bar = 2 if resolution == "15m" else 3
     assert data["matched"] == figures["errors" if match == "errors" else "over_p99"] == len(expected) + in_the_bar
+
+
+@pytest.mark.parametrize("case", ["a past range's to inside its minute", "a to a little after as_of"])
+async def test_open_in_traces_opens_the_requests_up_to_where_the_list_stops(client, memory_telemetry_store, clock, case):
+    """As on an SLO's list: a past range ending 30 s into a minute opens the failure 10 s after its to, which
+    its last bar counts, as the list does; a pin whose to is 30 s after as_of opens none that ended after
+    as_of, which no bar drew."""
+    await _service()
+    as_of, past = clock.at, case.startswith("a past")
+    end = floor_to(as_of, QUARTER) - 4 * QUARTER + 7 * MINUTE + 30 * SECOND if past else as_of
+    counted = [_span(end - 20 * SECOND, error=True), _span(end - 40 * SECOND, error=True)]
+    late = _span(end + 10 * SECOND, error=True)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [*counted, late] if past else counted)
+    meta = (await _chart(client, "error_rate", end - DAY, end, "15m"))["meta"]
+    pin = _pin(meta, floor_to(end, QUARTER))
+    if past:
+        counted.append(late)
+        assert _time(meta["to"]) == _time(pin["to"]) == end
+    else:
+        pin["to"] = _iso(as_of + 30 * SECOND)
+        await memory_telemetry_store.write_spans(get_tenant_id(), [late])
+        clock.at = as_of + 2 * MINUTE
+
+    data, _ = await _requests(client, pin, "errors")
+
+    link = data["traces_link"]
+    # The rollups count by the minute: matched holds the late one either way, so far in a live bucket.
+    assert (_time(link["to"]), data["matched"]) == (ceil_to(end, MINUTE) if past else as_of, 3.0)
+    assert sorted(_ids(data)) == sorted(s.span_id for s in counted)
+    tab = await client.get("/api/traces/errors", params={
+        "service_name": link["service"], "from": link["from"], "to": link["to"], "limit": 100,
+    })
+    assert tab.status_code == 200, tab.text
+    assert sorted(row["span_id"] for row in tab.json()["data"]) == sorted(_ids(data))
 
 
 async def test_an_operations_list_holds_its_own(client, memory_telemetry_store, clock):

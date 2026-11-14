@@ -31,6 +31,7 @@ from agenttel_server.models.telemetry_store import RetentionSettings, SpanRecord
 from agenttel_server.platform import drill
 from agenttel_server.platform import time_range as time_range_module
 from agenttel_server.platform.context import get_tenant_id, set_tenant_id
+from agenttel_server.platform.slo.drill import link_to
 from agenttel_server.platform.telemetry_store import (
     TelemetryQueryLimitError,
     histogram,
@@ -38,7 +39,7 @@ from agenttel_server.platform.telemetry_store import (
 )
 from agenttel_server.platform.telemetry_store.memory import MemoryTelemetryStore
 from agenttel_server.platform.telemetry_store.postgres import PostgresTelemetryStore
-from agenttel_server.platform.telemetry_store.series import DAY, HOUR, MINUTE, floor_to
+from agenttel_server.platform.telemetry_store.series import DAY, HOUR, MINUTE, ceil_to, floor_to
 from tests.test_slo_drill import (
     OPERATION,
     SERVICE,
@@ -556,6 +557,50 @@ async def test_open_in_traces_over_a_drag_past_7_days_opens_the_days_the_list_re
     opened = await _open_in_traces(client, data)
     assert len(opened) == data["stored"]["spans"] == 28
     assert set(_ids(data)) < set(opened)
+
+
+def test_open_in_traces_ends_where_the_list_stops_reading():
+    """As the list does: at as_of for a pin whose to is a little after it, from a clock a little off, and at
+    the end of to's minute for a past range's to inside it."""
+    as_of = datetime(2026, 11, 12, 16, 2, 13, 418000, tzinfo=timezone.utc)
+    ahead = drill.Pin(start=datetime(2026, 11, 12, 16, 0, tzinfo=timezone.utc), end=as_of + 30 * SECOND,
+                      step=QUARTER, resolution=MINUTE, as_of=as_of)
+    past = drill.Pin(start=datetime(2026, 11, 12, 14, 30, tzinfo=timezone.utc),
+                     end=datetime(2026, 11, 12, 14, 44, 30, tzinfo=timezone.utc), step=QUARTER, resolution=MINUTE,
+                     as_of=as_of)
+
+    assert link_to(ahead) == as_of == drill.raw_end(ahead)
+    assert link_to(past) == datetime(2026, 11, 12, 14, 45, tzinfo=timezone.utc) == drill.raw_end(past)
+
+
+@pytest.mark.parametrize("case", ["a past to inside its minute", "a to a little after as_of"])
+async def test_open_in_traces_opens_the_requests_up_to_where_the_list_stops(client, memory_telemetry_store, clock, case):
+    """A pin whose to is 30 s into a minute of a closed bucket (an SLO chart's own to is on its resolution, but
+    a pin can say any): the bar counts a failure 10 s after to, in that minute, and the list and the Traces tab
+    both hold it. A pin whose to is 30 s after as_of: a failure 10 s after as_of is neither the bar's nor the
+    list's, and the Traces tab doesn't hold it either."""
+    slo = await _slo()
+    as_of, past = clock.at, case.startswith("a past")
+    end = _quarter(clock) + 7 * MINUTE + 30 * SECOND if past else as_of
+    counted = [_request(end - 20 * SECOND, error=True, http=502), _request(end - 40 * SECOND, error=True, http=502)]
+    late = _request(end + 10 * SECOND, error=True, http=503)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [*counted, late] if past else counted)
+    chart = await _chart(client, slo, "now-24h")
+    pin = {**_pin(chart, _index(chart, floor_to(end, QUARTER))), "to": _iso(end if past else as_of + 30 * SECOND)}
+    if past:
+        counted.append(late)
+    else:
+        await memory_telemetry_store.write_spans(get_tenant_id(), [late])
+        clock.at = as_of + 2 * MINUTE
+
+    data, _ = await _requests(client, slo, pin)
+
+    if case.startswith("a past"):
+        assert (_time(data["traces_link"]["to"]), data["matched"]) == (ceil_to(end, MINUTE), 3.0)
+    else:  # the rollups count by the minute: matched, so far, holds the late one too
+        assert (_time(data["traces_link"]["to"]), data["matched"]) == (as_of, 3.0)
+    assert sorted(_ids(data)) == sorted(s.span_id for s in counted)
+    assert await _open_in_traces(client, data) == sorted(_ids(data))
 
 
 async def test_open_in_traces_on_an_hourly_bar_the_horizon_cuts_through_opens_what_the_bar_counted(client, clock):
