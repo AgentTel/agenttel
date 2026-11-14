@@ -2,11 +2,12 @@ import { ResponseError, type SloInfo } from '@/api/client'
 import type { DrillRequestPage, SloBreakdown } from '@/api/drill'
 import { thresholdText } from '@/components/slo/sloText'
 import type { SloDrill } from '@/hooks/useSloDrill'
-import { apportion, sameCount } from '@/lib/drill'
+import { apportion, listCut, sameCount } from '@/lib/drill'
 import {
   BY_DURATION,
   BY_OPERATION,
   BY_STATUS,
+  NEEDS_UX_NOT_LISTED_ROW,
   NO_TRACE_KEPT_ROW,
   TRACES_EXPIRED_ROW,
   allOf,
@@ -72,9 +73,11 @@ function statusRows(page: DrillRequestPage, bad: number, live: boolean): Breakdo
     .sort((a, b) => b.weight - a.weight || (a.code ?? Infinity) - (b.code ?? Infinity))
     .map(r => ({ key: `s:${r.scheme}:${r.code}`, label: statusLabel(r.scheme, r.code), weight: r.weight }))
   const rest = page.groups?.unattributed
+  // The requests before where the list starts are named for what cut it there: the traces kept, or the list's reach
+  const startsLate = listCut(page.traces).by === 'kept' ? TRACES_EXPIRED_ROW : NEEDS_UX_NOT_LISTED_ROW
   const restRow =
     rest && rest.weight > 0
-      ? [{ key: 'rest', label: rest.reason === 'expired_before' ? TRACES_EXPIRED_ROW : NO_TRACE_KEPT_ROW, weight: rest.weight, rest: true }]
+      ? [{ key: 'rest', label: rest.reason === 'expired_before' ? startsLate : NO_TRACE_KEPT_ROW, weight: rest.weight, rest: true }]
       : []
   // Requests the scan didn't find, with no remainder of the server's to say why, have no trace kept (yet)
   return counted([...rows, ...restRow], bad, { rest: restRow.length ? undefined : NO_TRACE_KEPT_ROW, live })

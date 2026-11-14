@@ -207,7 +207,7 @@ export const BY_DURATION = 'By duration'
 export const allOf = (count: string) => `All ${count}`
 /** The operations past the named ones, folded into one row: "12 other operations", "1 other operation". */
 export const otherOperations = (n: number) => (n === 1 ? '1 other operation' : `${n} other operations`)
-/** The rest of By status, when part of the selection's traces have expired. */
+/** The rest of By status, when part of the selection's traces have expired (cut_by kept). */
 export const TRACES_EXPIRED_ROW = 'Traces expired'
 /** … or when some requests have no kept trace. */
 export const NO_TRACE_KEPT_ROW = 'No trace kept'
@@ -232,6 +232,11 @@ export const keptFor = (days: number) => (days === 1 ? '1 day' : `${days} days`)
 /** Part of the selection is older than the traces kept: "… so this list starts at 5 Nov 16:08. …" */
 export const tracesPartlyExpired = (kept: string, from: string) =>
   `Traces are kept for ${kept}, so this list starts at ${from}. The counts above cover the whole range.`
+// NEEDS_UX: part of the selection is further back than one list reaches from its end (cut_by reach), traces kept or not
+export const NEEDS_UX_LIST_REACH = (days: number, from: string) =>
+  `A list reaches back ${days} days, so this one starts at ${from}. The counts above cover the whole range.`
+// NEEDS_UX: By status's grey row for the requests before where the list starts, when its reach is what cut it
+export const NEEDS_UX_NOT_LISTED_ROW = 'Not listed'
 /** Sampled traces: each stands for more than one request. */
 export const onlySomeKept = (n: string) => `Only some traces are kept here, so the list holds fewer than ${n}. The counts above are complete.`
 /**

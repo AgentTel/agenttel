@@ -1,11 +1,20 @@
 import { useLayoutEffect, useRef } from 'react'
 import { Link } from 'react-router-dom'
 import type { SloInfo } from '@/api/client'
-import { MAX_REQUESTS, REQUEST_PAGE, type DrillLimit, type DrillRequestPage, type DrillSpan, type SloBreakdown } from '@/api/drill'
+import {
+  MAX_REQUESTS,
+  REQUEST_PAGE,
+  type DrillLimit,
+  type DrillRequestPage,
+  type DrillSpan,
+  type DrillTraces,
+  type SloBreakdown,
+} from '@/api/drill'
 import { thresholdText } from '@/components/slo/sloText'
 import type { SloDrill } from '@/hooks/useSloDrill'
-import { clockText } from '@/lib/drill'
+import { clockText, listCut } from '@/lib/drill'
 import {
+  NEEDS_UX_LIST_REACH,
   badWords,
   grpcRow,
   keptFor,
@@ -26,8 +35,15 @@ import { spansDays } from '@/ui/timeBuckets'
 import { tooCostly } from './Breakdown'
 import { DrillSection, EmptyLine, FailedLine, LimitLine, PendingLine } from './parts'
 
-/** The days the install keeps traces, for its lines; 7 where it doesn't say. */
-const keptDays = (b: Pick<SloBreakdown, 'traces'>) => keptFor(b.traces.kept_days ?? 7)
+/**
+ * Why the list starts after the selection's start, at the first minute it reads: the traces the install keeps
+ * ("Traces are kept for 7 days, so this list starts at …"), or how far back one list reaches.
+ */
+function startsLate(traces: DrillTraces): string {
+  const from = clockText(Date.parse(traces.held_from), { withDate: true })
+  const cut = listCut(traces)
+  return cut.by === 'kept' ? tracesPartlyExpired(keptFor(cut.days), from) : NEEDS_UX_LIST_REACH(cut.days, from)
+}
 
 /**
  * What the list can't reach, in its own place under the heading: the first reason, and a line for
@@ -38,7 +54,7 @@ function limitLines(page: DrillRequestPage, b: SloBreakdown, words: BadWords): s
   const line = (reason: DrillLimit | undefined): string | null => {
     switch (reason) {
       case 'expired_before':
-        return tracesPartlyExpired(keptDays(b), clockText(Date.parse(page.traces.held_from), { withDate: true }))
+        return startsLate(page.traces)
       case 'sampled':
         return onlySomeKept(n)
       case 'not_kept': {
@@ -134,9 +150,10 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
     )
   }
   if (b.traces.expired || page?.traces.expired) {
+    // Only traces deleted leave none of a selection to list (the reach runs back from its end): their days
     return (
       <DrillSection title={words.list}>
-        <EmptyLine>{tracesExpired(keptDays(b), words.noun)}</EmptyLine>
+        <EmptyLine>{tracesExpired(keptFor(listCut(page?.traces ?? b.traces).days), words.noun)}</EmptyLine>
       </DrillSection>
     )
   }

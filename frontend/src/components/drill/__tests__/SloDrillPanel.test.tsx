@@ -28,6 +28,7 @@ import {
   breakdown,
   chartSeries,
   checkoutSlo,
+  heldTraces,
   iso,
   newestErrors,
   paymentsSlo,
@@ -378,7 +379,7 @@ describe('the same panel in other cases', () => {
           to: iso(from + 6 * HOUR),
           figures: { total: 41_880, errors: 1146, bad: 1146, sli: 0.97264, burn_rate: 5.4728, p99_ms: 900 },
           by_time: { bar_seconds: 900, anchored: 'epoch', bars: bars(from, 900, quarters) },
-          traces: { kept_days: 7, held_from: iso(at(5, 16, 8)), expired: true, partly_expired: false },
+          traces: heldTraces({ cut_by: 'kept', expired: true }),
         }),
         requests: requestPage({
           matched: 1146,
@@ -386,7 +387,7 @@ describe('the same panel in other cases', () => {
           stored: { spans: 0, weight: 0, capped: false },
           groups: null,
           limited_by: ['expired'],
-          traces: { kept_days: 7, held_from: iso(at(5, 16, 8)), expired: true, partly_expired: false },
+          traces: heldTraces({ cut_by: 'kept', expired: true }),
         }),
       },
     })
@@ -603,7 +604,7 @@ describe('the same panel in other cases', () => {
     })
 
     it('the traces have expired: the list says so in its words', async () => {
-      const traces = { kept_days: 7, held_from: iso(from + Q), expired: true, partly_expired: false }
+      const traces = heldTraces({ cut_by: 'kept', held_from: iso(from + Q), expired: true })
       serveDrill(api, {
         [from]: {
           breakdown: latencyBreakdown({ traces }),
@@ -628,7 +629,7 @@ describe('the same panel in other cases', () => {
     })
 
     it('traces kept for a day: the list says 1 day, never as a length', async () => {
-      const traces = { kept_days: 1, held_from: iso(from + Q), expired: true, partly_expired: false }
+      const traces = heldTraces({ kept_days: 1, cut_by: 'kept', held_from: iso(from + Q), expired: true })
       serveDrill(api, {
         [from]: {
           breakdown: latencyBreakdown({ traces }),
@@ -833,7 +834,7 @@ describe('when the stored traces can’t reach every request', () => {
       [from]: {
         requests: requestPage({
           limited_by: ['expired_before'],
-          traces: { kept_days: 7, held_from: iso(at(12, 14, 38)), expired: false, partly_expired: true },
+          traces: heldTraces({ cut_by: 'kept', held_from: iso(at(12, 14, 38)), partly_expired: true }),
           stored: { spans: 240, weight: 240, capped: false },
           groups: {
             by: 'status',
@@ -852,6 +853,77 @@ describe('when the stored traces can’t reach every request', () => {
     ).toBeInTheDocument()
     expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 180', '504 Gateway Timeout 60', 'Traces expired 162'])
     expect(within(region('By status')).getByText('Traces expired')).toHaveClass('text-text-3')
+  })
+
+  describe('H: a drag past the 7 days one list reaches, by what cut it', () => {
+    // 3 Nov 12:00 to 12 Nov 12:00 on the 30-day chart's 6-hour buckets: the list reads its last 7 days
+    const drag = at(3, 12)
+    const end = at(12, 12)
+    const figures = { total: 2_000_000, errors: 4906, bad: 4906, sli: 0.997547, burn_rate: 0.49, p99_ms: 900 }
+    const series = chartSeries({
+      from: iso(at(13, 0) - 30 * DAY),
+      step_seconds: 21_600,
+      resolution_seconds: 3600,
+      buckets: [{ start: iso(drag), ...figures }],
+    })
+    const answers = (traces: ReturnType<typeof heldTraces>) => ({
+      breakdown: breakdown({ from: iso(drag), to: iso(end), figures, by_time: { bar_seconds: 21_600, anchored: 'epoch', bars: [] }, traces }),
+      requests: requestPage({
+        from: traces.held_from,
+        to: iso(end),
+        matched: 4906,
+        spans: newestErrors(end, 20),
+        stored: { spans: 3860, weight: 3860, capped: false },
+        limited_by: ['expired_before'],
+        groups: {
+          by: 'status',
+          rows: [
+            { scheme: 'http', code: 502, spans: 2861, weight: 2861 },
+            { scheme: 'http', code: 504, spans: 902, weight: 902 },
+            { scheme: 'http', code: 500, spans: 97, weight: 97 },
+          ],
+          unattributed: { weight: 1046, reason: 'expired_before' },
+        },
+        traces,
+      }),
+    })
+
+    it('traces kept 7 days: the approved line, and By status’s rest is Traces expired', async () => {
+      serveDrill(api, { [drag]: answers(heldTraces({ kept_days: 7, cut_by: 'kept', held_from: iso(at(5, 16, 8)), partly_expired: true })) })
+      open({ series, from: drag, to: end })
+      expect(
+        await within(await findRegion('The errors')).findByText(
+          'Traces are kept for 7 days, so this list starts at 5 Nov 16:08. The counts above cover the whole range.',
+        ),
+      ).toBeInTheDocument()
+      expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 2,861', '504 Gateway Timeout 902', '500 Internal Server Error 97', 'Traces expired 1,046'])
+    })
+
+    it('nothing deleted, the list’s reach cut it: the reach’s line, and By status’s rest is Not listed', async () => {
+      serveDrill(api, { [drag]: answers(heldTraces({ kept_days: null, cut_by: 'reach', held_from: iso(at(5, 12)), partly_expired: true })) })
+      open({ series, from: drag, to: end })
+      expect(
+        await within(await findRegion('The errors')).findByText(
+          'A list reaches back 7 days, so this one starts at 5 Nov 12:00. The counts above cover the whole range.',
+        ),
+      ).toBeInTheDocument()
+      expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 2,861', '504 Gateway Timeout 902', '500 Internal Server Error 97', 'Not listed 1,046'])
+      expect(within(region('By status')).getByText('Not listed')).toHaveClass('text-text-3')
+      // Neither says the traces were kept for some time: nothing is deleted
+      expect(within(panel()).queryByText(/Traces are kept|Traces expired/)).not.toBeInTheDocument()
+    })
+
+    it('traces kept 30 days, the reach cut it: the reach’s words, not the 30 days', async () => {
+      serveDrill(api, { [drag]: answers(heldTraces({ kept_days: 30, cut_by: 'reach', held_from: iso(at(5, 12)), partly_expired: true })) })
+      open({ series, from: drag, to: end })
+      expect(
+        await within(await findRegion('The errors')).findByText(
+          'A list reaches back 7 days, so this one starts at 5 Nov 12:00. The counts above cover the whole range.',
+        ),
+      ).toBeInTheDocument()
+      expect(breakdownRows('By status').slice(-1)).toEqual(['Not listed 1,046'])
+      expect(within(panel()).queryByText(/30 days/)).not.toBeInTheDocument()
+    })
   })
 
   it('J: a few requests have no kept trace', async () => {

@@ -1,5 +1,5 @@
 import type { AuditEntryInfo, CorrectionWindowInfo, Deployment, SloInfo, SloSeries } from '@/api/client'
-import type { DrillRequestPage, DrillSpan, SloBreakdown, SloDrillBar } from '@/api/drill'
+import type { DrillRequestPage, DrillSpan, DrillTraces, SloBreakdown, SloDrillBar } from '@/api/drill'
 import { ok, type ApiStub, type StubHandler, type StubRequest } from './apiStub'
 
 /**
@@ -112,6 +112,14 @@ export function bars(from: number, seconds: number, bad: number[], total = 120):
   }))
 }
 
+/**
+ * The stored traces frame 1's list reads: an install that keeps raw traces 7 days, so the list reads from 5 Nov
+ * 16:08, well before the bucket, and nothing cut it short.
+ */
+export function heldTraces(overrides: Partial<DrillTraces> = {}): DrillTraces {
+  return { kept_days: 7, reach_days: 7, cut_by: null, held_from: iso(at(5, 16, 8)), expired: false, partly_expired: false, ...overrides }
+}
+
 /** 14:30 to 14:45 a minute at a time: the most, 30, at 14:37. */
 export const OUTAGE_MINUTES = [24, 27, 25, 29, 26, 28, 27, 30, 26, 25, 28, 27, 26, 27, 27]
 
@@ -130,7 +138,7 @@ export function breakdown(overrides: Partial<SloBreakdown> = {}): SloBreakdown {
     group_by: 'status',
     operations: null,
     durations: null,
-    traces: { kept_days: 7, held_from: iso(at(5, 16, 8)), expired: false, partly_expired: false },
+    traces: heldTraces(),
     activity_from: null,
     slo_updated_at: SLO_UPDATED,
     ...overrides,
@@ -196,7 +204,7 @@ export function requestPage(overrides: Partial<DrillRequestPage> = {}): DrillReq
       ],
       unattributed: null,
     },
-    traces: { kept_days: 7, held_from: iso(at(5, 16, 8)), expired: false, partly_expired: false },
+    traces: heldTraces(),
     limited_by: [],
     traces_link: {
       service: 'checkout',

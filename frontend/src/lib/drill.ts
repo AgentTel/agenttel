@@ -5,7 +5,7 @@
  */
 import dayjs from 'dayjs'
 import type { SloSeries } from '@/api/client'
-import type { ChartPin, DrillTracesLink } from '@/api/drill'
+import type { ChartPin, DrillListCut, DrillTraces, DrillTracesLink } from '@/api/drill'
 import type { ChartBucket } from '@/ui/timeBuckets'
 import { bucketsIn, spansDays } from '@/ui/timeBuckets'
 import { toastDone } from '@/ui/toast'
@@ -189,6 +189,17 @@ export function apportion(values: readonly number[], total: number): number[] {
     left -= 1
   }
   return counts
+}
+
+/**
+ * Which limit a request list's lines name when it can't read all of its selection, and its days: the traces the
+ * install keeps, or how far back one list reaches. The server says which (`cut_by`); while the install deletes
+ * no traces (`kept_days` null) only the reach can.
+ */
+export function listCut(traces: DrillTraces): { by: DrillListCut; days: number } {
+  return traces.cut_by === 'reach' || traces.kept_days == null
+    ? { by: 'reach', days: traces.reach_days }
+    : { by: 'kept', days: traces.kept_days }
 }
 
 /**

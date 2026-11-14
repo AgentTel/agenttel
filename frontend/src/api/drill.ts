@@ -69,10 +69,17 @@ export interface SloDrillDurationBand {
   bad: number
 }
 
+/** Which limit made a request list start after its selection's start. */
+export type DrillListCut = 'kept' | 'reach'
+
 /** The stored traces a selection's request list reads, as of the request's own clock. */
 export interface DrillTraces {
-  /** How long the install keeps traces; null while it deletes none. */
+  /** How many days the install keeps raw traces; null while it deletes none. */
   kept_days: number | null
+  /** How many days back from the selection's end one list reaches: 7. */
+  reach_days: number
+  /** What made the list start late: the traces kept, or the list's reach; null when neither did. */
+  cut_by: DrillListCut | null
   /** The first minute the list reads. */
   held_from: string
   /** Nothing of the selection is held. */
