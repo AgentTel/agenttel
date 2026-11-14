@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState, type ReactNode, type RefObject } from 'react'
+import { useMemo, useRef, useState, type RefObject } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { MoreHorizontal } from 'lucide-react'
@@ -47,6 +47,7 @@ import { cn } from '@/lib/utils'
 import {
   Button,
   Card,
+  ChartCard,
   Coverage,
   EmptyState,
   Metric,
@@ -667,42 +668,6 @@ function BurnDownCard({ slo, budget, warm }: { slo: SloInfo; budget: Budget | nu
         yInterval={0.25}
       />
     </ChartCard>
-  )
-}
-
-function ChartCard({
-  title,
-  description,
-  loading,
-  error,
-  onRetry,
-  children,
-}: {
-  title: string
-  description: string
-  loading: boolean
-  error?: Error | null
-  onRetry?: () => void
-  children: ReactNode
-}) {
-  return (
-    <Card className="min-w-0">
-      <SectionHeader as="h2" title={title} description={description} />
-      {error ? (
-        <p className="flex h-[190px] items-center justify-center text-center text-[13px] text-text-2">
-          <span>
-            Couldn&apos;t load this chart. {error.message}{' '}
-            <button type="button" onClick={onRetry} className="font-medium text-accent-text hover:underline">
-              Try again
-            </button>
-          </span>
-        </p>
-      ) : loading ? (
-        <div aria-busy="true" className="h-[190px] animate-pulse rounded-token-sm bg-surface-2" />
-      ) : (
-        children
-      )}
-    </Card>
   )
 }
 
