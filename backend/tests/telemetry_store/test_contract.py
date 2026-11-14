@@ -1771,6 +1771,44 @@ async def test_bad_spans_add_up_to_the_slis_bad_count(store, bad, operation, ser
     assert len(found) == count.spans and not count.capped
 
 
+@pytest.mark.parametrize("bad", ["availability", "latency"])
+async def test_a_retried_batchs_duplicates_count_as_the_bar_counts_them(store, bad):
+    """Part of a batch sent again without its token. Postgres keeps one copy of a span; memory and ClickHouse
+    keep both, and their rollups count both. count_spans counts every row a store keeps, so on each its weight
+    is the bar's bad count, as many rows as it keeps, counted and by status: a count that dropped duplicates
+    would weigh less than the bar and say not_kept of a bucket whose spans are all there. The list (find_spans)
+    still shows each span once."""
+    tenant, base = _tenant(), _base()
+    end, key = base + 10 * MINUTE, OperationKey("svc", "pay")
+    batch = [
+        _span("svc", "pay", base + timedelta(seconds=10 * i + 1), 20.0 + 100.0 * (i % 4), error=i % 3 == 0,
+              weight=(1.0, 2.5)[i % 2], kind="SERVER")
+        for i in range(12)
+    ]
+    await store.write_spans(tenant, batch)
+    await store.write_spans(tenant, batch[:5])
+    [bucket] = (await store.sli_series(tenant, [key], base, end, 10 * MINUTE, with_latency=True))[key].buckets
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name="n", service_name="svc", operation_name="pay", slo_type=SloType(bad),
+        target=0.95 if bad == "availability" else 300.0,
+    )
+    rule = bad_spans(slo)
+    query = SpanQuery(
+        service_name="svc", operation_name="pay", entry_only=bucket.sli_set == SliSet.SERVED, start=base, end=end,
+        errors_only=rule.errors_only, over_bucket=rule.over_bucket, weighted_only=True, limit=100,
+    )
+    is_bad = (lambda span: span.is_error) if bad == "availability" else (lambda span: span.duration_ms > 304.5)
+    kept = batch + ([] if store.name == "postgres" else batch[:5])
+
+    assert bucket.total == pytest.approx(sum(span.sample_weight for span in kept))
+    for by in (None, SpanGroupBy.STATUS):
+        count = await store.count_spans(tenant, query, by=by)
+        assert count.weight == pytest.approx(sli_counts(slo, bucket).bad), by
+        assert count.weight == pytest.approx(sum(span.sample_weight for span in kept if is_bad(span))), by
+        assert count.spans == sum(1 for span in kept if is_bad(span)), by
+    assert sorted(_ids(await store.find_spans(tenant, query))) == sorted(span.span_id for span in batch if is_bad(span))
+
+
 async def test_a_count_stops_at_its_cap(store):
     tenant, base = _tenant(), _base()
     await store.write_spans(tenant, [_span("svc", "op", base + timedelta(seconds=i), error=True, weight=2.0) for i in range(12)])
