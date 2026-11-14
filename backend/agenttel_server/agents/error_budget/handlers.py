@@ -43,6 +43,10 @@ WARNING_BUDGET = "Its budget is down to {left} left"
 # the orange line. A frozen service reads as red there, whatever its budget. Green gets none: "safe to deploy"
 # beside a deploy to roll back reads wrong.
 DEPLOY_ADVICE = {"yellow": "deploy with care", "orange": "deploy fixes only", "red": "hold deploys"}
+# What an LLM's reasoning for a service opens with, the "Why" a person reads on a freeze or a lift they approve:
+# its notices' words, naming the service (WARNING_BUDGET and a freeze's, or LIFT_BUDGET), never a zone's colour.
+REASONING_DOWN = "{service}'s budget is down to {left} left"
+REASONING_BACK = "{service}'s budget is back to {left} left"
 
 
 def _recommended(params: dict[str, object], zone: str) -> str:
@@ -104,6 +108,20 @@ def warning_notice(params: dict[str, object], frozen: bool) -> tuple[str, str]:
     body = f"{budget}: {advice}." if advice else f"{budget}."
     recommended = _recommended(params, zone)
     return WARNING_TITLE.format(service=params.get("service", "")), f"{body} {recommended}" if recommended else body
+
+
+def reasoning_opening(service: str, budget_remaining: float, zone: str, *, frozen: bool, lifts: bool) -> str:
+    """What an LLM's reasoning for a service opens with, as its notices word it: its budget, then the deploy
+    advice of its zone, a frozen service's being to hold deploys ("checkout's budget is down to 4.2% left: hold
+    deploys."). ``lifts``: its budgets lift its freeze (can_lift_freeze), so its budget is back, with the advice
+    of the zone it's back in ("checkout's budget is back to 35.0% left: deploy with care."), and back in green
+    none, as a warning there ends with its budget ("checkout's budget is back to 62.0% left."). One in green
+    and not frozen, shown only when every service is green and the LLM is asked about a forecast or a
+    correlation, has its budget alone too, as a deploy warning there does ("checkout's budget is down to
+    90.0% left.")."""
+    budget = (REASONING_BACK if lifts else REASONING_DOWN).format(service=service, left=format_budget_left(budget_remaining))
+    advice = DEPLOY_ADVICE.get("red" if frozen and not lifts else zone)
+    return f"{budget}: {advice}." if advice else f"{budget}."
 
 
 async def execute_freeze(

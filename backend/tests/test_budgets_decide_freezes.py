@@ -12,6 +12,7 @@ undone by a budget at all.
 from __future__ import annotations
 
 import json
+import re
 import uuid
 from unittest.mock import AsyncMock
 
@@ -20,7 +21,16 @@ import pytest
 from agenttel_server.agents.coordinator import AgentMessage
 from agenttel_server.agents.error_budget import agent as agent_module
 from agenttel_server.agents.error_budget.actions import enforce_deploy_freeze
-from agenttel_server.agents.error_budget.handlers import execute_freeze
+from agenttel_server.agents.error_budget.handlers import (
+    DEPLOY_ADVICE,
+    LIFT_BUDGET,
+    REASONING_BACK,
+    REASONING_DOWN,
+    WARNING_BUDGET,
+    execute_freeze,
+    reasoning_opening,
+)
+from agenttel_server.agents.error_budget.prompts import ERROR_BUDGET_SYSTEM
 from agenttel_server.agents.error_budget.service_budgets import active_freezes
 from agenttel_server.data.storage import storage
 from agenttel_server.llm.base import LLMResponse
@@ -32,6 +42,8 @@ from agenttel_server.platform.context import get_tenant_id
 from tests.test_freeze_request_closing import SERVICE, _agent, _cycle, _left, _requests
 
 OTHER = "payments"
+# A zone named by its colour, which a person never reads.
+_COLOUR = re.compile(r"\b(?:green|yellow|orange|red)\b", re.IGNORECASE)
 
 
 def _says(*assessments: dict) -> AsyncMock:
@@ -235,6 +247,71 @@ async def test_an_llm_is_told_a_held_freeze_doesnt_lift(memory_telemetry_store, 
     await _cycle(_agent())
 
     assert llm.analyze.call_args.kwargs["data"]["budget_decisions"][SERVICE]["can_lift_freeze"] is False
+
+
+@pytest.mark.parametrize(("left", "started_by", "opening"), [
+    (0.05, None, f"{SERVICE}'s budget is down to 5.0% left: hold deploys."),
+    (0.0, None, f"{SERVICE}'s budget is down to 0% left: hold deploys."),
+    (0.2, None, f"{SERVICE}'s budget is down to 20.0% left: deploy fixes only."),
+    (0.4, None, f"{SERVICE}'s budget is down to 40.0% left: deploy with care."),
+    (0.4, "sam", f"{SERVICE}'s budget is down to 40.0% left: hold deploys."),
+    (0.12, "error-budget-agent", f"{SERVICE}'s budget is down to 12.0% left: hold deploys."),
+    (0.4, "error-budget-agent", f"{SERVICE}'s budget is back to 40.0% left: deploy with care."),
+    (0.2, "error-budget-agent", f"{SERVICE}'s budget is back to 20.0% left: deploy fixes only."),
+], ids=[
+    "red", "spent", "orange", "yellow", "frozen, held for a person", "frozen, under the line it lifts at",
+    "lifted, back in yellow", "lifted, back in orange",
+])
+async def test_an_llm_is_told_how_its_reasoning_opens(left, started_by, opening, memory_telemetry_store, monkeypatch):
+    """With the budget left and the deploy advice as the service's notices give them, for it to copy: given
+    only the zone and a fraction, it named the zone's colour on a freeze request's "Why" and rounded the
+    figure its own way."""
+    llm = _says(_answer())
+    _using(monkeypatch, llm)
+    await _slo_on(SERVICE, left)
+    if started_by:
+        await storage.start_deploy_freeze(SERVICE, reason="r", started_by=started_by)
+
+    await _cycle(_agent())
+
+    assert llm.analyze.call_args.kwargs["data"]["budget_decisions"][SERVICE]["opening"] == opening
+
+
+def test_a_freeze_lifted_back_in_green_opens_with_its_budget_alone():
+    """As a warning in green would end: the agent's page gives green no deploy advice."""
+    assert reasoning_opening(SERVICE, 0.62, "green", frozen=True, lifts=True) == f"{SERVICE}'s budget is back to 62.0% left."
+
+
+def test_the_reasoning_opens_with_its_notices_words():
+    """A warning's and a freeze's budget, and a lift's, naming the service where they say "Its"."""
+    assert REASONING_DOWN.replace("{service}'s", "Its") == WARNING_BUDGET
+    assert REASONING_BACK.replace("{service}'s", "Its") + "." == LIFT_BUDGET
+
+
+async def test_an_llm_is_told_of_the_healthy_services_without_a_zones_colour(memory_telemetry_store, monkeypatch):
+    """Its overall summary is the budget report's line: told of "1 services in green zone", it could copy the
+    colour there."""
+    llm = _says(_answer(OTHER))
+    _using(monkeypatch, llm)
+    await _slo_on(SERVICE, 0.9)
+    await _slo_on(OTHER, 0.2)
+
+    await _cycle(_agent())
+
+    told = llm.analyze.call_args.kwargs["data"]["stable_services_summary"]
+    assert told.startswith("1 services"), told
+    assert not _COLOUR.search(told), told
+
+
+def test_the_prompts_guidance_on_deploys_names_no_zones_colour():
+    """Asked never to name a zone's colour, an LLM was told not to wait until a budget "hits red" and to
+    tighten "even if the current zone is yellow". Only the zones table names one, to read the data's `zone`
+    as the agent's deploy advice."""
+    lines = ERROR_BUDGET_SYSTEM.splitlines()
+    table = [line for line in lines if line.startswith("|")]
+    assert not _COLOUR.search("\n".join(line for line in lines if not line.startswith("|")))
+    for zone, advice in DEPLOY_ADVICE.items():
+        assert any(line.startswith(f"| {zone} ") and f"| {advice}" in line for line in table), f"no row reads {zone} as {advice!r}"
 
 
 async def test_a_red_zone_of_a_services_own_doesnt_lift(memory_telemetry_store, monkeypatch):

@@ -32,6 +32,7 @@ from agenttel_server.agents.error_budget.handlers import (
     execute_reallocation,
     freeze_budget,
     lift_budget,
+    reasoning_opening,
     warning_notice,
 )
 from agenttel_server.agents.error_budget.learning import (
@@ -601,7 +602,8 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             "incident_correlations": filtered_incident_corr,
         }
         if green_count > 0:
-            enriched_data["stable_services_summary"] = f"{green_count} services in green zone (healthy, no action needed)"
+            # Without the zone's colour, which its overall summary, the budget report's line, could copy.
+            enriched_data["stable_services_summary"] = f"{green_count} services with budget to spare (healthy, no action needed)"
 
         learning_ctx = summarize_error_budget_learning(self.memory)
         if learning_ctx:
@@ -615,8 +617,17 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             if assessment["service"] in held:
                 assessment["can_lift_freeze"] = False
         shown = {str(s["service"]) for s in filtered_summaries}
+        frozen = set(active_freezes) if isinstance(active_freezes, list) else set()
+        # With what its reasoning opens, word for word: the budget left and deploy advice as its notices give
+        # them, for the LLM to copy rather than work out or round.
         enriched_data["budget_decisions"] = {
-            a["service"]: {"zone": a["zone"], "needs_freeze": a["needs_freeze"], "can_lift_freeze": a["can_lift_freeze"]}
+            a["service"]: {
+                "zone": a["zone"], "needs_freeze": a["needs_freeze"], "can_lift_freeze": a["can_lift_freeze"],
+                "opening": reasoning_opening(
+                    str(a["service"]), float(a["min_budget_remaining"]), str(a["zone"]),
+                    frozen=a["service"] in frozen, lifts=bool(a["can_lift_freeze"]),
+                ),
+            }
             for a in heuristic_result["service_assessments"] if a["service"] in shown
         }
 
