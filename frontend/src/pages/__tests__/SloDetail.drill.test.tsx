@@ -124,6 +124,7 @@ vi.mock('echarts-for-react/lib/core', () => {
       const plot = { left: 40, right: 520, top: 12, bottom: 160 }
       onChartReady?.({
         isDisposed: () => false,
+        getWidth: () => 560,
         getHeight: () => Number(style.height),
         convertToPixel: (_: unknown, v: number) => plot.left + ((v - axis().min) / (axis().max - axis().min)) * (plot.right - plot.left),
         containPixel: (_: unknown, [x, y]: number[]) => x! >= plot.left && x! <= plot.right && y! >= plot.top && y! <= plot.bottom,

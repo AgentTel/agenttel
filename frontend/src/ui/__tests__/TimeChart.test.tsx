@@ -30,14 +30,21 @@ const charts = vi.hoisted(() => {
     // What the chart was drawn with, beside its option
     props: {} as Record<string, unknown>,
     plot: { left: 40, right: 520, top: 12, bottom: 160 },
+    width: 560,
+    // How often the plot was looked for
+    contains: 0,
     fake(height: number) {
       const axis = () => (state.options[state.options.length - 1] as { xAxis: { min: number; max: number } }).xAxis
       const plot = () => state.plot
       return {
         isDisposed: () => false,
+        getWidth: () => state.width,
         getHeight: () => height,
         convertToPixel: (_: unknown, v: number) => plot().left + ((v - axis().min) / (axis().max - axis().min)) * (plot().right - plot().left),
-        containPixel: (_: unknown, [x, y]: number[]) => x! >= plot().left && x! <= plot().right && y! >= plot().top && y! <= plot().bottom,
+        containPixel: (_: unknown, [x, y]: number[]) => {
+          state.contains++
+          return x! >= plot().left && x! <= plot().right && y! >= plot().top && y! <= plot().bottom
+        },
         dispatchAction: (action: { type: string }) => state.actions.push(action),
         resize: () => state.resizes++,
         on: (_: string, cb: () => void) => state.finished.push(cb),
@@ -761,7 +768,7 @@ describe('picking a bucket or a range', () => {
     expect(band('fill')).toBeNull()
   })
 
-  it('the arrow keys move the tooltip a bucket at a time, and a live region reads each one', () => {
+  it('the arrow keys move the tooltip a bucket at a time, and a live region reads each one', async () => {
     const { chart, live } = renderChart()
     act(() => chart.focus())
     // The newest bucket first, as the status bar does
@@ -773,8 +780,10 @@ describe('picking a bucket or a range', () => {
     expect(charts.actions.at(-1)).toMatchObject({ type: 'showTip', x: xAt(local(15, 30)) })
     press(chart, 'Home')
     expect(live()).toHaveTextContent('12 Nov 14:00 – 14:15, Errors 5')
+    // At the start already: the same words, cleared and said again so they're read again
     press(chart, 'ArrowLeft')
-    expect(live()).toHaveTextContent('12 Nov 14:00 – 14:15, Errors 5')
+    expect(live()?.textContent).toBe('')
+    await waitFor(() => expect(live()).toHaveTextContent('12 Nov 14:00 – 14:15, Errors 5'))
     press(chart, 'End')
     expect(live()).toHaveTextContent('12 Nov 15:45 – 16:00, Errors 4')
 
@@ -954,16 +963,77 @@ describe('picking a bucket or a range', () => {
     expect(band('fill')).toHaveStyle({ left: `${xAt(local(14, 15))}px` })
   })
 
-  it('measures the plot again after each draw, so the band follows it', () => {
+  it('measures the plot again after a draw at a new size, so the band follows it; a hover’s draw measures nothing', () => {
     const { band } = renderChart({ selection: { from: local(14, 15), to: local(14, 30) } })
     expect(band('fill')).toHaveStyle({ left: '100px' })
     charts.plot = { ...charts.plot, left: 60 }
     try {
+      // The same size: a repaint, such as the axis pointer following the mouse
+      charts.contains = 0
+      act(() => charts.finished.forEach(f => f()))
+      expect(charts.contains).toBe(0)
+      expect(band('fill')).toHaveStyle({ left: '100px' })
+      charts.width = 600
       act(() => charts.finished.forEach(f => f()))
       expect(band('fill')).toHaveStyle({ left: `${60 + (15 / 120) * 460}px` })
     } finally {
       charts.plot = { ...charts.plot, left: 40 }
+      charts.width = 560
     }
+  })
+
+  it('measures the plot again with a new option, which can move it', () => {
+    const chartWith = (points: ChartPoint[]) => (
+      <ThemeProvider>
+        <TimeChart label="Errors" series={[{ name: 'Errors', points }]} from={FROM} to={TO} bucketMs={Q} now={TO} height={190} onSelect={vi.fn()} selection={{ from: local(14, 15), to: local(14, 30) }} />
+      </ThemeProvider>
+    )
+    const { band, rerender } = renderChart({ selection: { from: local(14, 15), to: local(14, 30) } })
+    expect(band('fill')).toHaveStyle({ left: '100px' })
+    // Wider axis labels for bigger numbers: the plot starts further in
+    charts.plot = { ...charts.plot, left: 60 }
+    try {
+      rerender(chartWith(errorPoints([5, 1180, 4020, 3770, 41, 3, 2, 4])))
+      expect(band('fill')).toHaveStyle({ left: `${60 + (15 / 120) * 460}px` })
+    } finally {
+      charts.plot = { ...charts.plot, left: 40 }
+    }
+  })
+
+  it('the keys’ tooltip goes back on its bucket when the chart is laid out again under it, while it has focus', () => {
+    const { chart } = renderChart()
+    act(() => chart.focus())
+    press(chart, 'ArrowLeft')
+    expect(charts.actions.at(-1)).toMatchObject({ type: 'showTip', x: xAt(local(15, 30)) })
+    // The page widens as a panel closes: the chart is drawn wider, and its plot with it
+    const wider = { left: 40, right: 760, top: 12, bottom: 160 }
+    charts.plot = wider
+    charts.width = 800
+    try {
+      act(() => charts.finished.forEach(f => f()))
+      expect(charts.actions.at(-1)).toEqual({ type: 'showTip', x: 40 + (90 / 120) * 720, y: 86 })
+      // Without focus there's no tooltip to put back
+      act(() => chart.blur())
+      const before = charts.actions.length
+      charts.plot = { ...wider, right: 700 }
+      charts.width = 740
+      act(() => charts.finished.forEach(f => f()))
+      expect(charts.actions.slice(before).filter(a => a.type === 'showTip')).toEqual([])
+    } finally {
+      charts.plot = { left: 40, right: 520, top: 12, bottom: 160 }
+      charts.width = 560
+    }
+  })
+
+  it('focus back on the bucket the live region last read reads it again', async () => {
+    const { chart, live } = renderChart({ selection: { from: local(14, 30), to: local(14, 45) } })
+    act(() => chart.focus())
+    expect(live()).toHaveTextContent('12 Nov 14:30 – 14:45, Errors 402')
+    // A panel took focus, and gives it back
+    act(() => chart.blur())
+    act(() => chart.focus())
+    expect(live()?.textContent).toBe('')
+    await waitFor(() => expect(live()).toHaveTextContent('12 Nov 14:30 – 14:45, Errors 402'))
   })
 
   it('a reading stands for the step up to it, the last one from the reading before', () => {

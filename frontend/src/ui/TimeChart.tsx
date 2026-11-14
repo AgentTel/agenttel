@@ -1,4 +1,5 @@
 import {
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -650,8 +651,21 @@ function samePlot(a: PlotBox | null, b: PlotBox | null): boolean {
   return a === b || (!!a && !!b && a.left === b.left && a.right === b.right && a.top === b.top && a.bottom === b.bottom)
 }
 
+/** Where time `t` is across the plot, the axis running from `from` to `to`. */
+function xOnPlot(box: PlotBox, t: number, from: number, to: number): number {
+  return box.left + ((t - from) / (to - from)) * (box.right - box.left)
+}
+
+/** A chart's size as ECharts last laid it out: the plot moves only with it, or with a new option. */
+interface DrawnSize {
+  width: number
+  height: number
+}
+
 /** A touch that moves further than this is a scroll, not a tap. */
 const TAP_SLOP_PX = 10
+/** Words the live region already holds are cleared for this long before they're set again, so they're read again. */
+const REREAD_MS = 100
 /** The label above a range sits this far into the plot, as the design has it. */
 const LABEL_INSET_PX = 6
 
@@ -679,6 +693,8 @@ interface Gesture {
 interface PickingInput {
   label: string
   figure: HTMLElement | null
+  /** What the chart draws: the plot can move each time it changes. */
+  option: TimeChartOption | null
   series: TimeChartSeries[]
   from: number
   to: number
@@ -698,6 +714,7 @@ interface PickingInput {
 function usePicking({
   label,
   figure,
+  option,
   series,
   from,
   to,
@@ -718,10 +735,16 @@ function usePicking({
   const [anchor, setAnchor] = useState<number | null>(null)
   const [pending, setPending] = useState<Pending | null>(null)
   const [live, setLive] = useState('')
+  const said = useRef('')
+  const reread = useRef<number | undefined>(undefined)
   const gesture = useRef<Gesture | null>(null)
   const lastTap = useRef<number | null>(null)
   const labelRef = useRef<HTMLDivElement>(null)
   const [labelWidth, setLabelWidth] = useState(0)
+  // The plot as last measured, and the chart's size then
+  const measured = useRef<{ plot: PlotBox; size: DrawnSize } | null>(null)
+  // The bucket whose tooltip the keys show, by its point: none once the chart loses focus or a pointer takes over
+  const tipAt = useRef<number | null>(null)
 
   const buckets = useMemo(
     () => (banded ? chartBuckets({ series, from, to, bucketMs, readings }) : []),
@@ -754,38 +777,81 @@ function usePicking({
     }
   }
 
-  // The plot moves when the data, the width or the axis labels change: measure it after each draw
+  /**
+   * Measures the plot. When it has moved while the keys show a bucket's tooltip (the page widened as a panel
+   * closed, with focus back on the chart), the tooltip goes back on that bucket, where it now is.
+   */
+  const measure = useCallback(() => {
+    if (!chart || chart.isDisposed()) return
+    const next = measurePlot(chart, from, to)
+    // Not laid out yet: the draw that lays it out measures again
+    if (!next) return
+    const before = measured.current?.plot ?? null
+    measured.current = { plot: next, size: { width: chart.getWidth(), height: chart.getHeight() } }
+    if (samePlot(before, next)) return
+    setPlot(next)
+    const at = tipAt.current
+    if (before && at != null && figure != null && figure === document.activeElement) {
+      chart.dispatchAction({ type: 'showTip', x: xOnPlot(next, at, from, to), y: (next.top + next.bottom) / 2 })
+    }
+  }, [chart, from, to, figure])
+
+  // The plot moves with the option (the data, the axis labels) and with the chart's size. echarts-for-react
+  // draws a new option as it hands it over, before this runs
+  useLayoutEffect(() => {
+    if (banded) measure()
+  }, [banded, measure, option])
+
+  // A new size is drawn after: measure on the draw that follows it. Other draws, such as a hover's, leave the plot be
   useEffect(() => {
     if (!chart || !banded) return
-    const update = () => {
+    const onDrawn = () => {
+      const size = measured.current?.size
       if (chart.isDisposed()) return
-      const next = measurePlot(chart, from, to)
-      setPlot(prev => (samePlot(prev, next) ? prev : next))
+      if (!size || size.width !== chart.getWidth() || size.height !== chart.getHeight()) measure()
     }
-    update()
-    chart.on('finished', update)
+    chart.on('finished', onDrawn)
     return () => {
-      chart.off('finished', update)
+      chart.off('finished', onDrawn)
     }
-  }, [chart, banded, from, to])
+  }, [chart, banded, measure])
 
   // A drag still going when the chart goes away stops listening. The gesture is read when the
   // chart unmounts, not now: it's whichever one is going then.
   useEffect(() => {
     const going = gesture
-    return () => going.current?.stop()
+    const words = reread
+    return () => {
+      going.current?.stop()
+      window.clearTimeout(words.current)
+    }
   }, [])
+
+  /** Sets the live region's words; the words it already holds are cleared first, or they wouldn't be read again. */
+  const say = (text: string) => {
+    window.clearTimeout(reread.current)
+    if (text !== said.current) {
+      said.current = text
+      setLive(text)
+      return
+    }
+    said.current = ''
+    setLive('')
+    reread.current = window.setTimeout(() => {
+      said.current = text
+      setLive(text)
+    }, REREAD_MS)
+  }
 
   const index = (at: number) => bucketAt(buckets, at)
   const bucket = (i: number) => buckets[i] as ChartBucket
 
   const ensurePlot = (): PlotBox | null => {
     if (plot) return plot
-    const next = chart && !chart.isDisposed() ? measurePlot(chart, from, to) : null
-    if (next) setPlot(next)
-    return next
+    measure()
+    return measured.current?.plot ?? null
   }
-  const xOf = (box: PlotBox, t: number) => box.left + ((t - from) / (to - from)) * (box.right - box.left)
+  const xOf = (box: PlotBox, t: number) => xOnPlot(box, t, from, to)
 
   /** The time under the pointer, held to the axis; null outside the plot when `inside` is asked. */
   const timeUnder = (clientX: number, clientY: number, box: PlotBox, inside: boolean): number | null => {
@@ -841,11 +907,14 @@ function usePicking({
   const showTip = (i: number) => {
     const box = ensurePlot()
     if (!chart || chart.isDisposed() || !box) return
+    tipAt.current = bucket(i).at
     chart.dispatchAction({ type: 'showTip', x: xOf(box, bucket(i).at), y: (box.top + box.bottom) / 2 })
   }
 
   const onPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
     if (!onSelect || !buckets.length || (e.pointerType === 'mouse' && e.button !== 0)) return
+    // The pointer has the tooltip now
+    tipAt.current = null
     const box = ensurePlot()
     const t0 = box ? timeUnder(e.clientX, e.clientY, box, true) : null
     if (!box || t0 == null) return
@@ -951,7 +1020,7 @@ function usePicking({
     setAnchor(bucket(start).at)
     setPending(e.shiftKey ? { a: bucket(start).at, b: bucket(next).at } : null)
     showTip(next)
-    setLive(describe(start, next))
+    say(describe(start, next))
   }
 
   const onFocus = (e: ReactFocusEvent<HTMLElement>) => {
@@ -965,12 +1034,14 @@ function usePicking({
     setCursor(bucket(cur).at)
     setAnchor(bucket(start ?? cur).at)
     showTip(cur)
-    setLive(describe(cur, cur))
+    // Focus back from a panel on the bucket it left from has the same words: they're read again
+    say(describe(cur, cur))
   }
 
   const onBlur = () => {
     if (gesture.current) return
     lastTap.current = null
+    tipAt.current = null
     setPending(null)
     if (chart && !chart.isDisposed()) chart.dispatchAction({ type: 'hideTip' })
   }
@@ -1061,9 +1132,22 @@ export function TimeChart({
   const palette = useChartPalette()
   const [figure, setFigure] = useState<HTMLElement | null>(null)
   const widthPx = useWidth(figure)
+  const empty = useMemo(() => !hasChartData({ series, from, to, bucketMs }), [series, from, to, bucketMs])
+  const option = useMemo(
+    () =>
+      empty
+        ? null
+        : buildTimeChartOption(
+            { series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now },
+            palette,
+            { widthPx, heightPx: height },
+          ),
+    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, palette, widthPx, height],
+  )
   const pick = usePicking({
     label,
     figure,
+    option,
     series,
     from: toMs(from),
     to: toMs(to),
@@ -1082,18 +1166,6 @@ export function TimeChart({
   useEffect(() => {
     if (chart && !chart.isDisposed()) chart.resize({ width: 'auto', height: 'auto' })
   }, [chart, widthPx])
-  const empty = useMemo(() => !hasChartData({ series, from, to, bucketMs }), [series, from, to, bucketMs])
-  const option = useMemo(
-    () =>
-      empty
-        ? null
-        : buildTimeChartOption(
-            { series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now },
-            palette,
-            { widthPx, heightPx: height },
-          ),
-    [empty, series, from, to, bucketMs, target, lines, deploys, formatValue, formatAxis, readings, yMin, yMax, yInterval, yWhole, now, palette, widthPx, height],
-  )
 
   if (!option) {
     return (
