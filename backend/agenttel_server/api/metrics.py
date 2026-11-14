@@ -63,7 +63,12 @@ async def get_dashboard_summary(service_name: str) -> dict:
     summary="Query time-series data",
     description="Query time-series metric data for a specific service. "
     "Supports both raw data points and pre-aggregated rollups. "
-    "Operation name is a query param to avoid URL path issues with slashes.",
+    "Operation name is a query param to avoid URL path issues with slashes. "
+    "`meta` is the plan the points were read with: `as_of` (the now it planned against), `from` "
+    "(the first bucket's start), `to` (the asked end), `step_seconds`, `resolution_seconds` (60, "
+    "or 3600 for a range starting over 7 days ago) and `source`: `spans` for points counted from "
+    "spans, `metric_points` for OTLP metric points (a service with no spans in the range, or a "
+    "metric spans don't answer). A drill-down into a span chart sends the plan back.",
 )
 async def get_timeseries(
     service_name: str,
@@ -88,11 +93,11 @@ async def get_timeseries(
             detail=f"Invalid resolution '{resolution}'. Choose from: {list(RESOLUTION_SECONDS)}",
         )
 
-    data = await metrics_aggregator.query_timeseries(
+    timeseries = await metrics_aggregator.query_timeseries(
         service_name, operation, metric,
         start_dt, end_dt, resolution,
     )
-    return {"data": data, "error": None}
+    return {"data": timeseries.points, "error": None, "meta": timeseries.meta.model_dump(by_alias=True)}
 
 
 @router.get(

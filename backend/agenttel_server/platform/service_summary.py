@@ -14,7 +14,8 @@ as nothing.
                       mean of the operations' rates), p50 and p99 from the merged histogram
     health ─────────▶ the health scorer's score and its weighted components (left out by
                       the Report: with_health=False)
-    history ────────▶ per slice, the worst of the SLOs' statuses in it (status_history)
+    history ────────▶ per slice, the worst of the SLOs' statuses in it and the SLOs at it,
+                      fastest burn first (status_history)
 """
 
 from __future__ import annotations
@@ -41,7 +42,7 @@ from agenttel_server.platform.slo.definition import sli_counts
 from agenttel_server.platform.slo.measure import WARMUP, warm_up_start
 from agenttel_server.platform.slo.reads import sli_window, slo_series
 from agenttel_server.platform.slo.status import slice_status, slo_status, worst
-from agenttel_server.platform.slo.windows import Counts, bad_ratio
+from agenttel_server.platform.slo.windows import Counts, bad_ratio, burn_rate
 from agenttel_server.platform.storage import storage
 from agenttel_server.platform.telemetry_store import telemetry_store
 from agenttel_server.platform.telemetry_store.base import (
@@ -312,7 +313,11 @@ async def status_history(service: Service, time_range: TimeRange, slices: int) -
 
         per SLO and slice ──▶ its burn ──▶ slice_status
                               warming_up in its first 24 h, skipped before it was created
-        per slice ─────────▶ the worst of them, or no_slo before the first SLO existed
+        per slice ─────────▶ the worst of them, or no_slo before the first SLO existed;
+                              slo_ids, the SLOs at it, fastest burn first
+
+    Each slice says its unclipped bucket (``bucket_start``, ``bucket_end``), and the history
+    the plan it read with (``as_of``, ``step_seconds``, ``resolution_seconds``).
 
     One batched SLI read for all the service's SLOs. Raises TelemetryStoreUnavailableError
     (or TelemetryQueryLimitError) when the store can't answer.
@@ -328,10 +333,10 @@ async def status_history(service: Service, time_range: TimeRange, slices: int) -
     any_series = next(iter(series.values()), None)
     if any_series is not None:
         bucket_starts = [b.start for b in any_series.buckets]
-        step = any_series.step
+        step, resolution = any_series.step, any_series.resolution
     else:
         plan = plan_series(start, end, step, now=now)
-        bucket_starts, step = plan.bucket_starts(), plan.step
+        bucket_starts, step, resolution = plan.bucket_starts(), plan.step, plan.resolution
 
     warm_until: dict[str, datetime | None] = {}
     for slo in slos:
@@ -343,19 +348,37 @@ async def status_history(service: Service, time_range: TimeRange, slices: int) -
         seg_start, seg_end = max(bucket_start, start), min(bucket_start + step, end)
         if seg_end <= seg_start:
             continue
-        statuses = []
+        judged: list[tuple[str, float | None, str]] = []  # each SLO's status, burn and id
         for slo in slos:
             bucket = buckets.get(slo.id, {}).get(bucket_start)
             if bucket is None or to_utc(slo.created_at) >= seg_end:  # none yet, or not created yet
                 continue
-            statuses.append(slo_slice_status(slo, bucket, seg_start, warm_until[slo.id]))
-        segments.append(StatusSlice(start=seg_start, end=seg_end, status=worst(statuses) or NO_SLO))
+            judged.append((
+                slo_slice_status(slo, bucket, seg_start, warm_until[slo.id]),
+                burn_rate(sli_counts(slo, bucket), slo.objective),
+                slo.id,
+            ))
+        status = worst(s for s, _, _ in judged) or NO_SLO
+        segments.append(StatusSlice(
+            start=seg_start, end=seg_end, status=status, slo_ids=_fastest_first(judged, status),
+            bucket_start=bucket_start, bucket_end=bucket_start + step,
+        ))
 
     return ServiceStatusHistory(
         service_name=service.name,
         from_=start,
         to=end,
+        as_of=now,
+        step_seconds=int(step.total_seconds()),
+        resolution_seconds=int(resolution.total_seconds()),
         segments=segments,
         summary=_summary(segments, (end - start).total_seconds()),
     )
+
+
+def _fastest_first(judged: Sequence[tuple[str, float | None, str]], status: str) -> list[str]:
+    """The ids of the SLOs judged ``status``, fastest burn first: the ones that put the slice there.
+    No burn goes last; ties keep the order given (the order the SLOs were created)."""
+    at = [(burn, slo_id) for judged_as, burn, slo_id in judged if judged_as == status]
+    return [slo_id for _, slo_id in sorted(at, key=lambda pair: (pair[0] is None, -(pair[0] or 0.0)))]
 

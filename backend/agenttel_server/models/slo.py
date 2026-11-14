@@ -497,6 +497,14 @@ class SloSeries(BaseModel):
     from_: datetime = Field(alias="from")
     to: datetime
     step_seconds: int
+    # The plan the read made, which a drill-down sends back to count what these buckets counted:
+    # the resolution spans were floored to (60, or 3600 for a range starting over 7 days ago) and
+    # the now it planned against.
+    resolution_seconds: int
+    as_of: datetime
+    # When the SLO was last saved, as this read saw it: what's bad is today's definition, so a
+    # later one means the buckets were counted by another.
+    slo_updated_at: datetime | None
     # Set when the store's retention starts inside the range: it holds nothing before this
     # time, so older buckets are deleted history, not hours without requests.
     covered_from: datetime | None = None
@@ -520,6 +528,10 @@ class SloBudgetHistory(BaseModel):
     slo_id: str
     window_days: int
     step_seconds: int
+    # The plan the past points were read with, which a drill-down sends back: the store's
+    # resolution, and the now the read planned against, which is the last point's ``at``.
+    resolution_seconds: int
+    as_of: datetime
     # Set when the store holds less than some point needs: those points are ``partial``.
     # When today's window is cut short this is that budget's covered_from.
     covered_from: datetime | None = None
@@ -549,6 +561,11 @@ class StatusHistoryResponse(BaseModel):
     slo_id: str
     period_start: datetime
     period_end: datetime
+    # The plan the slices were read with: the now it planned against, the step the store used
+    # and the resolution spans were floored to.
+    as_of: datetime
+    step_seconds: int
+    resolution_seconds: int
     # Set when the store holds only part of the range: older time is in no segment.
     covered_from: datetime | None = None
     segments: list[StatusSegment]

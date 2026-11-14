@@ -47,7 +47,7 @@ from agenttel_server.platform.slo.reads import (
     slo_series,
 )
 from agenttel_server.platform.slo.windows import bad_ratio, budget_remaining, without
-from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, floor_to
+from agenttel_server.platform.telemetry_store.series import HOUR, MINUTE, floor_to, plan_series
 from agenttel_server.platform.time_range import CLOCK_SKEW, TimeRange
 
 DAY = timedelta(days=1)
@@ -93,7 +93,8 @@ async def chart_series(tenant_id: str, slo: SloDefinition, time_range: TimeRange
     """The SLO's series over the range, in one store read. Every bucket is there, oldest
     first; the last is still filling up when ``to`` is now. ``from`` and ``to`` come back as
     what was counted (``counted_range``), and ``covered_from`` says when the store holds
-    only part of it.
+    only part of it. ``as_of``, ``step_seconds`` and ``resolution_seconds`` are the plan the
+    store read with: a drill-down planned with them counts what the buckets counted.
 
     Raises ``TelemetryStoreUnavailableError`` when the store can't answer.
     """
@@ -102,12 +103,16 @@ async def chart_series(tenant_id: str, slo: SloDefinition, time_range: TimeRange
     now = time_range.now or datetime.now(timezone.utc)
     step = chart_step(end - start)
     found = (await slo_series(tenant_id, [slo], start, end, step, now=now)).get(slo.id)
+    plan = found if found is not None else plan_series(start, end, step, now=now)
     counted_from, counted_to = counted_range(found, start, end, now)
     return SloSeries(
         slo_id=slo.id,
         from_=counted_from,
         to=counted_to,
-        step_seconds=int((found.step if found else step).total_seconds()),
+        step_seconds=int(plan.step.total_seconds()),
+        resolution_seconds=int(plan.resolution.total_seconds()),
+        as_of=now,
+        slo_updated_at=slo.updated_at,
         covered_from=await covered_from(counted_from, now),
         buckets=[_series_bucket(slo, b) for b in found.buckets] if found else [],
     )
@@ -117,7 +122,8 @@ async def budget_history(tenant_id: str, slo: SloDefinition, now: datetime) -> S
     """The SLO's budget as of each step over its window, oldest first, the last point as
     of ``now``. A point whose window starts before what the store holds is computed over what's
     held and marked ``partial`` (``covered_from`` on the result says from when). A point is
-    None ("No data") only when its window has no requests left to count.
+    None ("No data") only when its window has no requests left to count. ``as_of`` is ``now``:
+    the past points' read planned against it, at ``resolution_seconds``.
 
     Store reads: one for the past points, two for the point as of now (the SLO window and
     the last hour), and two per correction window. Raises
@@ -130,8 +136,8 @@ async def budget_history(tenant_id: str, slo: SloDefinition, now: datetime) -> S
     read_from = now - window - window
     series = (await slo_series(tenant_id, [slo], read_from, now, step, now=now, with_p99=False)).get(slo.id)
     corrections = await storage.list_correction_windows(slo.id, ending_after=read_from)
-    if series:
-        step = series.step
+    plan = series if series is not None else plan_series(read_from, now, step, now=now)
+    step = plan.step
 
     held_from = await covered_from(read_from, now)
     running = RunningCounts(slo, series.buckets if series else [])
@@ -151,6 +157,8 @@ async def budget_history(tenant_id: str, slo: SloDefinition, now: datetime) -> S
         slo_id=slo.id,
         window_days=slo.window_days,
         step_seconds=int(step.total_seconds()),
+        resolution_seconds=int(plan.resolution.total_seconds()),
+        as_of=now,
         covered_from=reading.covered_from or (held_from if cut_short else None),
         points=points,
     )

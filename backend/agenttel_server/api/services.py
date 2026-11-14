@@ -107,7 +107,10 @@ async def get_service(service_name: str, time_range: TimeRange = Depends(request
     "in about `slices` slices: each slice's status is the worst of its SLOs' statuses in it "
     "(burn up to 1x healthy, up to 10x at_risk, above breached; no requests no_data; "
     "warming_up in an SLO's first 24 h of history; no_slo before the first SLO existed), "
-    "plus the share of the range spent in each status.",
+    "plus the share of the range spent in each status. A slice's `slo_ids` are the SLOs at its "
+    "status, fastest burn first; `start` and `end` are clipped to the range, `bucket_start` and "
+    "`bucket_end` are the store's bucket. `as_of`, `step_seconds` and `resolution_seconds` are "
+    "the plan the slices were read with.",
 )
 async def get_service_status_history(
     service_name: str,

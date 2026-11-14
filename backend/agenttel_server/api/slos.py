@@ -979,7 +979,11 @@ async def list_proposals(
     "the range: buckets before it are deleted history, not hours without requests. `sli` is the "
     "share of good requests and `burn_rate` the bad ratio over the allowed ratio, for both kinds; "
     "`p99_ms` is there to read and decides nothing. Correction windows "
-    "stay in: this is what the service did. One telemetry read. 503 when the telemetry store "
+    "stay in: this is what the service did. `as_of`, `step_seconds` and `resolution_seconds` "
+    "are the plan the read made (the now it planned against, and 60 or 3600 for the store's "
+    "resolution): a drill-down sends them back with the selected buckets' from and to, and "
+    "counts what these buckets counted. `slo_updated_at` is when the SLO was last saved, as "
+    "this read saw it. One telemetry read. 503 when the telemetry store "
     "can't answer, 422 when it refuses the read as too costly.",
     responses={
         422: {"description": "The range is bad, or too costly for the telemetry store"},
@@ -1011,7 +1015,9 @@ async def get_slo_series(slo_id: str, time_range: TimeRange = Depends(requested_
     "held, as the last point is; a null with `partial` true is history running out, not a quiet "
     "window. Under an hour missing isn't cut short: a store starts at a whole hour. When today's "
     "window is cut short `covered_from` is that budget's own. Points read the telemetry whenever "
-    "the SLO was created, as the budget does. 422 for a saved SLO whose window_days can't be read "
+    "the SLO was created, as the budget does. `as_of` is the now the points were read against "
+    "(the last point's `at`) and `resolution_seconds` the store's resolution: a drill-down on the "
+    "point at `at` sends them back with from `at` − step and to `at`. 422 for a saved SLO whose window_days can't be read "
     "(PATCH can repair it), or when the telemetry store refuses the read as too costly. 503 when "
     "it can't answer.",
     responses={
@@ -1060,7 +1066,8 @@ def _check_period(period: str | None) -> None:
     "and counts as no data. `covered_from` is set when the store holds only part of the range: "
     "time before it is in no segment either and counts as `summary.not_held_pct`, not as no data. "
     "Correction windows stay in: this is what the service did, so it can read breached over an "
-    "outage the budget has corrected out. 503 when the telemetry store can't answer, 422 when it "
+    "outage the budget has corrected out. `as_of`, `step_seconds` and `resolution_seconds` are "
+    "the plan the slices were read with. 503 when the telemetry store can't answer, 422 when it "
     "refuses the read as too costly.",
 )
 async def get_status_history(
@@ -1093,12 +1100,12 @@ async def get_status_history(
 
     # SLI from the telemetry store; slices without requests count as no data.
     try:
-        sli_data, step, (start, end) = await sli_points(get_tenant_id(), slo, start, end, step, now)
+        sli_data, step, resolution, (start, end) = await sli_points(get_tenant_id(), slo, start, end, step, now)
         held_from = await covered_from(start, now)
     except TelemetryStoreUnavailableError:  # a query limit is its own 422 (api/telemetry_errors.py)
         raise HTTPException(status_code=503, detail="Telemetry store unavailable") from None
 
-    result = compute_status_history(slo, sli_data, start, end, step, held_from)
+    result = compute_status_history(slo, sli_data, start, end, step, held_from, as_of=now, resolution=resolution)
     return {"data": result.model_dump(), "error": None, "meta": {"timestamp": datetime.now(timezone.utc).isoformat()}}
 
 

@@ -3325,7 +3325,7 @@ async def test_every_sli_reader_counts_only_what_the_operation_served(measured_o
     assert budgets and all(p["budget_remaining"] == 1.0 and p["burn_rate"] == 0.0 for p in budgets)
     hours = (await hourly_counts(tenant, [slo], now))[slo.id]  # what a forecast walks
     assert (sum(c.total for c in hours), sum(c.bad for c in hours)) == (200.0, 0.0)
-    points, _, _ = await sli_points(tenant, slo, now - timedelta(days=4), now, HOUR, now)  # the status history
+    points, _, _, _ = await sli_points(tenant, slo, now - timedelta(days=4), now, HOUR, now)  # the status history
     assert (sum(p["total"] for p in points), sum(p["bad"] for p in points)) == (200.0, 0.0)
 
     share = (await baseline_windows(tenant, [key], now))[key]  # a proposal's 14-day share
@@ -3397,7 +3397,7 @@ async def test_readers_that_are_no_slis_stay_as_they_are(measured_on):
     ])
 
     numbers, covered = await services_traffic(tenant, [service], now - timedelta(hours=1), now, now=now)
-    rates = await metrics_aggregator.query_timeseries(service, OP, "error_rate", now - timedelta(hours=1), now)
+    rates = (await metrics_aggregator.query_timeseries(service, OP, "error_rate", now - timedelta(hours=1), now)).points
 
     assert numbers[service].requests_per_second == pytest.approx(150.0 / (now - covered).total_seconds())
     assert numbers[service].error_rate == pytest.approx(20.0 / 150.0)

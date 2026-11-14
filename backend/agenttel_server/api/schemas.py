@@ -155,9 +155,15 @@ class ServiceDetailEnvelope(ApiResponse[ServiceDetailResponse]):
 class StatusSliceResponse(BaseModel):
     """One slice of a status history."""
 
-    start: Timestamp
+    start: Timestamp = Field(..., description="The store's bucket, clipped to the range")
     end: Timestamp
     status: str = Field(..., examples=["breached", "at_risk", "healthy", "warming_up", "no_data", "no_slo"])
+    slo_ids: list[str] = Field(
+        ..., description="The SLOs at the slice's status, fastest burn first (no burn last, ties in the order "
+        "they were created); empty for no_slo",
+    )
+    bucket_start: Timestamp = Field(..., description="The store's bucket, not clipped to the range")
+    bucket_end: Timestamp
 
 
 class ServiceStatusHistoryResponse(BaseModel):
@@ -168,6 +174,9 @@ class ServiceStatusHistoryResponse(BaseModel):
     service_name: str
     from_: Timestamp = Field(..., alias="from")
     to: Timestamp
+    as_of: Timestamp = Field(..., description="The now the read planned against")
+    step_seconds: int = Field(..., description="The store's step: the range over the slices, rounded up to its resolution")
+    resolution_seconds: int = Field(..., description="What spans were floored to: 60, or 3600 for a range starting over 7 days ago")
     segments: list[StatusSliceResponse]
     summary: dict[str, float] = Field(
         ..., description="<status>_pct for breached, at_risk, healthy, warming_up, no_data and no_slo",
