@@ -789,6 +789,9 @@ AGENT_MEMORY_IMPORT_LOCK_KEY = 7264803
 # Creating a named ingest key once per tenant (the first-app key), with the
 # tenant and name hashed into the lock's second key.
 NAMED_INGEST_KEY_LOCK_KEY = 7264804
+# Creating a user, and a signed-up user's team (auth/storage.py), one at a time:
+# what was checked as free stays free until the insert. Held for the transaction.
+USERS_LOCK_KEY = 7264805
 
 
 @asynccontextmanager

@@ -1,0 +1,456 @@
+"""Authentication and user management API routes."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import re
+import secrets
+import time
+from collections import defaultdict
+
+from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
+from fastapi.security import HTTPAuthorizationCredentials
+from pydantic import BaseModel
+from ulid import ULID
+
+from agenttel_server.auth import ws_tickets
+from agenttel_server.auth.dependencies import (
+    PLATFORM_TENANT,
+    caller_is_a_key,
+    get_current_user,
+    is_platform_admin,
+    require_role,
+    security,
+)
+from agenttel_server.auth.errors import ForbiddenRole
+from agenttel_server.auth.jwt import JWTError, JWTManager
+from agenttel_server.auth.models import (
+    ROLE_RANK,
+    APIKeyCreate,
+    APIKeyResponse,
+    LoginRequest,
+    NewPassword,
+    Role,
+    SignupRequest,
+    TokenResponse,
+    UserCreate,
+    UserResponse,
+)
+from agenttel_server.auth.storage import (
+    EmailTakenError,
+    NewTeam,
+    TeamNameTakenError,
+    UsernameTakenError,
+    auth_storage,
+)
+from agenttel_server.config import settings
+from agenttel_server.data.storage import storage
+from agenttel_server.platform.context import set_tenant_id
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+_MIN_USERNAME, _MAX_USERNAME = 3, 50  # UserCreate's limits
+_SUFFIX_LENGTH = 7  # "-" and 3 random bytes in hex
+
+# Signup rate limiting: max 5 signups per IP per hour
+_signup_attempts: dict[str, list[float]] = defaultdict(list)
+_SIGNUP_MAX_PER_HOUR = 5
+
+
+def _check_signup_rate_limit(request: Request) -> None:
+    """Enforce per-IP signup rate limiting."""
+    client_ip = request.client.host if request.client else "unknown"
+    now = time.monotonic()
+    window = 3600.0  # 1 hour
+    attempts = _signup_attempts[client_ip]
+    # Prune old attempts
+    _signup_attempts[client_ip] = [t for t in attempts if now - t < window]
+    if len(_signup_attempts[client_ip]) >= _SIGNUP_MAX_PER_HOUR:
+        raise HTTPException(
+            status_code=status.HTTP_429_TOO_MANY_REQUESTS,
+            detail="Too many sign-up attempts. Try again later.",
+        )
+    _signup_attempts[client_ip].append(now)
+
+
+def _get_jwt_manager() -> JWTManager:
+    return JWTManager(
+        secret_key=settings.jwt_secret_key,
+        access_token_expire_minutes=settings.jwt_expire_minutes,
+    )
+
+
+# ------------------------------------------------------------------
+# Registration & Login
+# ------------------------------------------------------------------
+
+
+@router.post("/register", response_model=UserResponse, status_code=201)
+async def register(
+    user: UserCreate,
+    current_user: UserResponse = Depends(require_role(Role.ADMIN)),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+    x_api_key: str | None = Header(None),
+):
+    """Register a new user in the admin's own tenant (admin only).
+
+    Only a person signed in can: someone a leaked key added could sign in and make a key that
+    outlives the one that added them.
+    """
+    if caller_is_a_key(credentials, x_api_key):
+        raise ForbiddenRole("Sign in to add a user: a key can't")
+    user = user.model_copy(update={"tenant_id": current_user.tenant_id})
+    try:
+        return await auth_storage.create_user(user)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail=f"Username '{user.username}' or email '{user.email}' already exists",
+        ) from exc
+
+
+@router.post("/login", response_model=TokenResponse)
+async def login(form: LoginRequest):
+    """Login with username and password. Returns a JWT access token."""
+    result = await auth_storage.get_user_by_username(form.username)
+    if result is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid username or password",
+        )
+
+    user, password_hash = result
+
+    if not JWTManager.verify_password(form.password, password_hash):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid username or password",
+        )
+
+    if not user.is_active:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="User account is deactivated",
+        )
+
+    jwt_mgr = _get_jwt_manager()
+    token = jwt_mgr.create_access_token(user.id, user.username, user.role.value, user.tenant_id)
+    return TokenResponse(
+        access_token=token,
+        expires_in=settings.jwt_expire_minutes * 60,
+    )
+
+
+# ------------------------------------------------------------------
+# Signup (public)
+# ------------------------------------------------------------------
+
+
+def _signup_enabled() -> None:
+    """Off unless SIGNUP_ENABLED: on a self-hosted install, sign-up would hand
+    strangers a workspace on the server (and its LLM key), and a teammate who
+    signs up lands in a new, empty tenant. Admins add teammates instead.
+
+    A dependency, so it answers before the body is validated.
+    """
+    if not settings.signup_enabled:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail="Sign-up is turned off on this server. Ask an admin to add you.",
+        )
+
+
+def _username_from_email(email: str) -> str:
+    """The part before the @, cut or filled to what ``UserCreate`` takes, with room for the suffix a taken name gets."""
+    username = email.split("@")[0][:_MAX_USERNAME - _SUFFIX_LENGTH]
+    if len(username) < _MIN_USERNAME:
+        return f"{username or 'user'}-{secrets.token_hex(3)}"
+    return username
+
+
+def _slug_from_team_name(team_name: str) -> str:
+    """The team name in lower case, each run of anything but a-z and 0-9 a "-".
+
+    A name with none of those ("支付团队", "!!") gets a random slug: the empty one would be
+    every such team's, and each after the first would read as taken.
+    """
+    slug = re.sub(r"[^a-z0-9]+", "-", team_name.lower()).strip("-")
+    return slug or f"team-{secrets.token_hex(4)}"
+
+
+# What sign-up refuses with; the form shows each as it is.
+_EMAIL_HAS_AN_ACCOUNT = "That email already has an account. Sign in instead."
+_TEAM_NAME_TAKEN = "That team name is taken. Pick another."
+_USERNAME_TRIES = 3  # the name made from the email, then with a random suffix while another user has it
+
+
+async def _create_team_admin(admin: UserCreate, team: NewTeam) -> UserResponse:
+    """``admin`` and ``team``, made together. A username another user has gets a random suffix."""
+    made_from_email = admin.username
+    for _ in range(_USERNAME_TRIES - 1):
+        try:
+            return await auth_storage.create_user(admin, team=team)
+        except UsernameTakenError:
+            admin = admin.model_copy(update={"username": f"{made_from_email}-{secrets.token_hex(3)}"})
+    return await auth_storage.create_user(admin, team=team)
+
+
+@router.post("/signup", response_model=TokenResponse, status_code=201, dependencies=[Depends(_signup_enabled)])
+async def signup(form: SignupRequest, request: Request):
+    """Public sign-up: a new team (tenant) and its admin, made together. Returns a JWT.
+
+    Refuses, in this order, an email that already has an account (ignoring capitals: Jane@ and
+    jane@ are one address) and a team name that's taken, so someone signing up again hears
+    about their email. A refusal leaves no team behind.
+    """
+    _check_signup_rate_limit(request)
+    admin = UserCreate(
+        username=_username_from_email(form.email),
+        password=form.password,
+        email=form.email,
+        role=Role.ADMIN,
+        tenant_id=str(ULID()),
+    )
+    team = NewTeam(name=form.company_name, slug=form.org_slug or _slug_from_team_name(form.company_name))
+    try:
+        user = await _create_team_admin(admin, team)
+    except EmailTakenError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_EMAIL_HAS_AN_ACCOUNT) from exc
+    except TeamNameTakenError as exc:
+        raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=_TEAM_NAME_TAKEN) from exc
+
+    # Issue JWT
+    jwt_mgr = _get_jwt_manager()
+    token = jwt_mgr.create_access_token(user.id, user.username, user.role.value, user.tenant_id)
+    return TokenResponse(
+        access_token=token,
+        expires_in=settings.jwt_expire_minutes * 60,
+    )
+
+
+# ------------------------------------------------------------------
+# Auth Status (public)
+# ------------------------------------------------------------------
+
+
+# Anyone can ask, so one read per process per this long, and never a wait for a stuck database.
+FIRST_RUN_CACHE_SECONDS = 5.0
+FIRST_RUN_READ_SECONDS = 2.0
+_first_run_cache: tuple[float, bool] | None = None  # (good until, on the monotonic clock; the answer)
+_first_run_read: asyncio.Task[bool] | None = None  # the read under way: a burst of requests shares it
+
+
+async def _first_run() -> bool:
+    """Whether the install has yet to see a span: no service of its own tenant has a first sighting.
+
+    Only PLATFORM_TENANT counts, whoever asks. Ingest records a service with its first
+    span, and the read is one lookup by tenant on the services table. False in a
+    read-only demo, and when the read fails: the login page must still load, and
+    nobody should be walked through setup on a guess.
+    """
+    global _first_run_read
+    if settings.read_only_demo:
+        return False
+    if _first_run_cache is not None and time.monotonic() < _first_run_cache[0]:
+        return _first_run_cache[1]
+    read = _first_run_read
+    if read is None or read.done() or read.get_loop() is not asyncio.get_running_loop():
+        read = _first_run_read = asyncio.create_task(_read_first_run())
+    return await asyncio.shield(read)  # one caller going away doesn't cancel it for the others
+
+
+async def _read_first_run() -> bool:
+    """Runs as its own task, so the tenant it sets stays in the task's context."""
+    global _first_run_cache
+    set_tenant_id(PLATFORM_TENANT)
+    try:
+        sightings = await asyncio.wait_for(storage.service_sightings(), FIRST_RUN_READ_SECONDS)
+        answer = sightings.first_seen is None
+    except Exception:
+        logger.warning("Service sightings unreadable for auth status; first_run is false", exc_info=True)
+        answer = False
+    _first_run_cache = (time.monotonic() + FIRST_RUN_CACHE_SECONDS, answer)
+    return answer
+
+
+@router.get("/status")
+async def auth_status():
+    """Whether authentication and sign-up are on, whether this is a read-only demo, and
+    whether the install is on its first run. No auth required.
+
+    A read-only demo has no sign-up, whatever SIGNUP_ENABLED says. ``quickstart_url``
+    is where its "run it yourself" link points (QUICKSTART_URL), or null. ``first_run``
+    is a boolean and nothing more: see ``_first_run``.
+    """
+    return {
+        "data": {
+            "auth_enabled": settings.auth_enabled,
+            "signup_enabled": settings.signup_enabled and not settings.read_only_demo,
+            "read_only_demo": settings.read_only_demo,
+            "quickstart_url": settings.quickstart_url,
+            "first_run": await _first_run(),
+        },
+        "error": None,
+    }
+
+
+# ------------------------------------------------------------------
+# Current User
+# ------------------------------------------------------------------
+
+
+class MeResponse(UserResponse):
+    """The caller's profile, and whether the install-wide settings are theirs to change."""
+
+    is_platform_admin: bool
+
+
+@router.get("/me", response_model=MeResponse)
+async def get_me(current_user: UserResponse = Depends(get_current_user)):
+    """Get the currently authenticated user's profile."""
+    return MeResponse(**current_user.model_dump(), is_platform_admin=is_platform_admin(current_user))
+
+
+class PasswordChange(BaseModel):
+    current_password: str
+    new_password: NewPassword
+
+
+@router.post("/password")
+async def change_password(
+    body: PasswordChange,
+    current_user: UserResponse = Depends(get_current_user),
+) -> dict:
+    """Change the signed-in user's password; the current one is required."""
+    found = await auth_storage.get_user_by_username(current_user.username)
+    if found is None or not JWTManager.verify_password(body.current_password, found[1]):
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Current password is wrong")
+    await auth_storage.set_password(current_user.id, body.new_password)
+    return {"data": {"changed": True}, "error": None}
+
+
+# ------------------------------------------------------------------
+# WebSocket ticket
+# ------------------------------------------------------------------
+
+
+@router.post("/ws-ticket")
+async def create_ws_ticket(
+    response: Response,
+    current_user: UserResponse = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+    x_api_key: str | None = Header(None),
+) -> dict:
+    """A one-time ticket to open ``/ws/events`` or ``/ws/notifications`` with: ``?ticket=<ticket>``.
+
+    A browser can't set a header on a WebSocket and URLs are logged, so the socket takes this
+    rather than the login itself. It is good for ``expires_in`` seconds and one socket, and that
+    socket ends when the login it came from does. Only a person signed in gets one: a key has no
+    such end. A read-only demo's visitor needs none (the socket takes them without), and with auth
+    off no socket reads one. 503 when the ticket store can't answer. Never cached (``no-store``).
+    """
+    login_expires_at: float | None = None
+    if settings.auth_enabled:
+        if caller_is_a_key(credentials, x_api_key):
+            raise ForbiddenRole("Sign in to open a live connection: a key can't")
+        if credentials is None:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Authentication required")
+        try:
+            login_expires_at = float(_get_jwt_manager().verify_token(credentials.credentials)["exp"])
+        except (JWTError, KeyError, TypeError, ValueError) as exc:
+            raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail="Invalid or expired token") from exc
+    try:
+        ticket = await ws_tickets.issue_ticket(current_user.id, current_user.tenant_id, login_expires_at)
+    except ws_tickets.TicketStoreUnavailableError as exc:
+        logger.warning("Couldn't issue a WebSocket ticket", exc_info=True)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Couldn't issue a ticket: try again",
+        ) from exc
+    response.headers["Cache-Control"] = "no-store"
+    return {"data": {"ticket": ticket, "expires_in": ws_tickets.TICKET_TTL_SECONDS}, "error": None}
+
+
+# ------------------------------------------------------------------
+# API Keys
+# ------------------------------------------------------------------
+
+
+@router.post("/api-keys", response_model=dict, status_code=201)
+async def create_api_key_endpoint(
+    key: APIKeyCreate,
+    current_user: UserResponse = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+    x_api_key: str | None = Header(None),
+):
+    """Create an API key for the current user.
+
+    Returns the raw key exactly once — it cannot be retrieved again. The key's
+    role can't be higher than the user's own.
+
+    Only a person signed in can: a leaked key mustn't make another that outlives it. What a
+    key can still do here: list its owner's keys (names and roles, never a key itself) and
+    revoke one that doesn't outrank it, itself included. A key made by a key before this rule
+    keeps working until it is revoked: keys don't record which key made them.
+    """
+    if caller_is_a_key(credentials, x_api_key):
+        raise ForbiddenRole("Sign in to create an API key: a key can't make one")
+    if ROLE_RANK[key.role] > ROLE_RANK[current_user.role]:
+        raise HTTPException(
+            status_code=status.HTTP_403_FORBIDDEN,
+            detail=f"A {current_user.role.value} can't create a {key.role.value} key",
+        )
+    key_response, raw_key = await auth_storage.create_api_key(current_user.id, key)
+    return {
+        "key": raw_key,
+        "details": key_response.model_dump(),
+    }
+
+
+@router.get("/api-keys", response_model=list[APIKeyResponse])
+async def list_api_keys_endpoint(
+    current_user: UserResponse = Depends(get_current_user),
+):
+    """List all API keys belonging to the current user."""
+    return await auth_storage.list_api_keys(current_user.id)
+
+
+@router.delete("/api-keys/{key_id}", status_code=204)
+async def delete_api_key_endpoint(
+    key_id: str,
+    current_user: UserResponse = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+    x_api_key: str | None = Header(None),
+):
+    """Delete an API key.
+
+    A key can't revoke a key that outranks it: a leaked viewer key shouldn't take away the
+    owner's admin key. Signed in as a person, any of their own keys can go, so someone
+    demoted can still revoke the key they made before.
+    """
+    # Verify the key belongs to the current user
+    keys = await auth_storage.list_api_keys(current_user.id)
+    target = next((k for k in keys if k.id == key_id), None)
+    if target is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="API key not found",
+        )
+    if caller_is_a_key(credentials, x_api_key) and ROLE_RANK[target.role] > ROLE_RANK[current_user.role]:
+        raise ForbiddenRole(f"Requires role: {target.role.value}")
+    await auth_storage.delete_api_key(key_id)
+
+
+# ------------------------------------------------------------------
+# User Management (admin only)
+# ------------------------------------------------------------------
+
+
+@router.get("/users", response_model=list[UserResponse])
+async def list_users(
+    current_user: UserResponse = Depends(require_role(Role.ADMIN)),
+):
+    """List the users of the admin's own tenant (admin only)."""
+    return await auth_storage.list_users(current_user.tenant_id)

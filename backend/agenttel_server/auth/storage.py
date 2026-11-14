@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import logging
 import sys
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
 
@@ -22,8 +23,44 @@ from agenttel_server.auth.models import (
     UserCreate,
     UserResponse,
 )
+from agenttel_server.platform.storage.postgres import USERS_LOCK_KEY
 
 logger = logging.getLogger(__name__)
+
+
+class EmailTakenError(ValueError):
+    """Another user has the email, ignoring capitals."""
+
+
+class UsernameTakenError(ValueError):
+    """Another user has the username."""
+
+
+class TeamNameTakenError(ValueError):
+    """Another team has the slug a new team would get."""
+
+
+@dataclass(frozen=True)
+class NewTeam:
+    """A team (tenant) made together with its first user, whose tenant_id is its id."""
+
+    name: str
+    slug: str
+
+
+# What a unique constraint that fires anyway means. The checks run under a lock only user
+# creation takes, so a team added another way, or a row added by hand, can still beat them.
+_TAKEN_BY_CONSTRAINT: dict[str, type[ValueError]] = {
+    "users_email_key": EmailTakenError,
+    "users_username_key": UsernameTakenError,
+    "tenants_slug_key": TeamNameTakenError,
+}
+
+
+async def _found(db: Any, sql: str, params: tuple[Any, ...]) -> bool:
+    async with db.execute(sql, params) as cur:
+        return await cur.fetchone() is not None
+
 
 def _get_tenant_id(row: object) -> str:
     """Safely extract tenant_id from a database row, falling back to 'default'.
@@ -111,24 +148,46 @@ class AuthStorage:
     # Users
     # ------------------------------------------------------------------
 
-    async def create_user(self, user: UserCreate) -> UserResponse:
-        """Create a new user. Raises ValueError on duplicate username/email."""
-        password_hash = JWTManager.hash_password(user.password)
+    async def create_user(self, user: UserCreate, *, team: NewTeam | None = None) -> UserResponse:
+        """Create a user, and with ``team`` the team they're the first of, in one transaction.
+
+        Refuses, in this order: EmailTakenError when another user has the email, ignoring
+        capitals; TeamNameTakenError when another team has ``team``'s slug; UsernameTakenError
+        when another user has the username. Each is a ValueError. User creations take turns, so
+        two at once can't both pass the checks, and a refusal leaves nothing behind (no team
+        without its admin).
+        """
+        password_hash = JWTManager.hash_password(user.password)  # before the lock: it's the slow part
         now = datetime.now(timezone.utc).isoformat()
         user_id = str(ULID())
 
         try:
-            await self.db.execute(
-                "INSERT INTO users (id, username, email, password_hash, role, tenant_id, is_active, created_at) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-                (user_id, user.username, user.email, password_hash, user.role.value, user.tenant_id, 1, now),
-            )
-            await self.db.commit()
+            async with self.db.transaction() as tx:
+                await tx.execute("SELECT pg_advisory_xact_lock(?)", (USERS_LOCK_KEY,))
+                if await _found(tx, "SELECT 1 FROM users WHERE lower(email) = lower(?) LIMIT 1", (user.email,)):
+                    raise EmailTakenError("Another user has that email")
+                if team is not None and await _found(tx, "SELECT 1 FROM tenants WHERE slug = ? LIMIT 1", (team.slug,)):
+                    raise TeamNameTakenError("Another team has that slug")
+                if await _found(tx, "SELECT 1 FROM users WHERE username = ? LIMIT 1", (user.username,)):
+                    raise UsernameTakenError("Another user has that username")
+                if team is not None:
+                    await tx.execute(
+                        "INSERT INTO tenants (id, name, slug, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
+                        (user.tenant_id, team.name, team.slug, now, now),
+                    )
+                await tx.execute(
+                    "INSERT INTO users (id, username, email, password_hash, role, tenant_id, is_active, created_at) "
+                    "VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (user_id, user.username, user.email, password_hash, user.role.value, user.tenant_id, 1, now),
+                )
+        except (EmailTakenError, TeamNameTakenError, UsernameTakenError):
+            raise
         except Exception as exc:
-            # Catch IntegrityError from asyncpg
+            # A constraint asyncpg reports: IntegrityError, UniqueViolationError and the like
             exc_name = type(exc).__name__
             if "Integrity" in exc_name or "Unique" in exc_name or "Violation" in exc_name:
-                raise ValueError(f"User already exists: {exc}") from exc
+                taken = _TAKEN_BY_CONSTRAINT.get(getattr(exc, "constraint_name", None) or "", ValueError)
+                raise taken(f"Already taken: {exc}") from exc
             raise
 
         return UserResponse(
