@@ -590,7 +590,20 @@ function ChartsSection({
     () => chartBuckets({ series: [], from: chartFrom, to: chartTo, bucketMs: common.bucketMs }),
     [chartFrom, chartTo, common.bucketMs],
   )
-  const panel = drill && series ? drill : null
+  // The panel is on whole buckets of the chart as it is now. A link from a chart read at another step, or a
+  // range the top bar has moved, snaps to the buckets it falls in, and the URL follows; with none of them in
+  // the chart, the panel stays closed and the drill leaves the URL. Its reads would be refused otherwise
+  const snapped = drill && series ? snapSelection(pickable, drill.from, drill.to) : null
+  const panel = drill && snapped ? { chart: drill.chart, from: snapped.from, to: snapped.to } : null
+  const { show, drop } = drillState
+  const loaded = series != null
+  const snappedFrom = snapped?.from
+  const snappedTo = snapped?.to
+  useEffect(() => {
+    if (!drill || !loaded) return
+    if (snappedFrom == null || snappedTo == null) drop()
+    else if (snappedFrom !== drill.from || snappedTo !== drill.to) show(drill.chart, snappedFrom, snappedTo)
+  }, [drill, loaded, snappedFrom, snappedTo, show, drop])
   const docked = useDock(panel != null, DRILL_PANEL_WIDTH)
   const dockedWidth = useDockedWidth()
   const touch = useMediaQuery('(pointer: coarse)')

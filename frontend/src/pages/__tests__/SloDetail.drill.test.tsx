@@ -412,6 +412,27 @@ describe('the SLO page’s drill-down', () => {
     expect(seriesAsked).toHaveBeenLastCalledWith({ frozen: true })
   })
 
+  it('a link to times off the chart’s buckets opens on the buckets they fall in, and the URL follows', async () => {
+    // Read at a 5-minute step, opened on this chart's 15
+    renderPage(drillUrl(local(14, 20), local(14, 40)))
+    expect(screen.getByRole('complementary', { name: 'Errors, 12 Nov 14:15 – 14:45' })).toBeInTheDocument()
+    await waitFor(() => expect(Date.parse(search().get('dfrom') as string)).toBe(local(14, 15)))
+    expect(Date.parse(search().get('dto') as string)).toBe(local(14, 45))
+    expect(bandLeft(figure(/^SLI of /))).toBe(xAt(local(14, 15)))
+    // Its reads are on whole buckets, which the server takes
+    await waitFor(() => expect(drillApi.callsTo('GET /api/slos/:id/breakdown').length).toBeGreaterThan(0))
+    expect(drillApi.callsTo('GET /api/slos/:id/breakdown').map(c => Date.parse(c.query.get('from') as string))).toEqual([local(14, 15)])
+  })
+
+  it('a link to times outside the chart opens nothing, and leaves the URL', async () => {
+    renderPage(drillUrl(local(10), local(10, 15)))
+    expect(screen.queryByRole('complementary')).not.toBeInTheDocument()
+    await waitFor(() => expect(search().get('drill')).toBeNull())
+    expect(search().get('dfrom')).toBeNull()
+    expect(drillApi.callsTo('GET /api/slos/:id/breakdown')).toEqual([])
+    expect(seriesAsked).toHaveBeenLastCalledWith({ frozen: false })
+  })
+
   it('a link opens the panel once the chart is in', () => {
     renderPage(drillUrl(local(14, 15), local(15)))
     expect(screen.getByRole('complementary', { name: 'Errors, 12 Nov 14:15 – 15:00' })).toBeInTheDocument()

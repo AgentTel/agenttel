@@ -17,6 +17,8 @@ export interface DrillState {
   show: (chart: string, from: number, to: number) => void
   /** Closes the panel: as Back does, when the panel opened here. */
   close: () => void
+  /** Takes a drill the page can't show out of the URL, in place: a link to buckets its chart doesn't have. */
+  drop: () => void
   /** Sets the page's range to [from, to) and closes the panel: an end past now is cut to now. */
   zoom: (from: number, to: number) => void
   /** The link to the page as it is, its range pinned as the chart read it at `chartNow`. */
@@ -59,6 +61,10 @@ export function useDrillState(charts: readonly string[]): DrillState {
     else setParams(p => writeDrill(p, null), { replace: true, state })
   }, [open, state, navigate, setParams])
 
+  const drop = useCallback(() => {
+    if (open) setParams(p => writeDrill(p, null), { replace: true, state })
+  }, [open, state, setParams])
+
   const zoom = useCallback(
     (zoomFrom: number, zoomTo: number) => {
       const until = Math.min(zoomTo, Date.now())
@@ -78,5 +84,5 @@ export function useDrillState(charts: readonly string[]): DrillState {
     [location.pathname, params],
   )
 
-  return useMemo(() => ({ drill, show, close, zoom, link }), [drill, show, close, zoom, link])
+  return useMemo(() => ({ drill, show, close, drop, zoom, link }), [drill, show, close, drop, zoom, link])
 }

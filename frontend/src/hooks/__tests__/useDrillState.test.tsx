@@ -85,6 +85,14 @@ describe('useDrillState', () => {
     expect(seen.pathname).toBe('/slos/slo-1')
   })
 
+  it('drops a drill the page can’t show from the URL in place, keeping the rest', () => {
+    const { seen, search } = setup('/slos/slo-1?from=now-24h&drill=errors&dfrom=2026-11-12T14:15:00Z&dto=2026-11-12T15:00:00Z')
+    act(() => seen.state.drop())
+    expect(seen.state.drill).toBeNull()
+    expect(search().toString()).toBe('from=now-24h')
+    expect(seen.action).toBe('REPLACE')
+  })
+
   it('opens nothing for a chart the page has no panel for', () => {
     const { seen } = setup('/slos/slo-1?drill=sli&dfrom=2026-11-12T14:15:00Z&dto=2026-11-12T15:00:00Z')
     expect(seen.state.drill).toBeNull()
