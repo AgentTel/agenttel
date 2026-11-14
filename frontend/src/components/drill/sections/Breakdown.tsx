@@ -30,18 +30,23 @@ export function tooCostly(error: unknown): boolean {
  * Rows in whole numbers. When the rows come to the figure they're of (sampled weights are fractional), their
  * counts add up to it, the largest remainders rounding up. On a bucket still filling up (`live`), By status's
  * scan can find spans the figure's read hadn't counted yet: rows that come to more are scaled to the figure by
- * the same rule, so they add up to the number printed. Otherwise rows that come to more or less were counted
- * apart from the figure: scaling them would make requests up or hide some, so each is rounded as it is, and what
- * they don't reach of the figure is a grey row named `rest`, when the breakdown has a name for it.
+ * the same rule, so they add up to the number printed, and a row scaled down to 0 isn't shown, since the figure
+ * hasn't counted its requests yet. Otherwise rows that come to more or less were counted apart from the figure:
+ * scaling them would make requests up or hide some, so each is rounded as it is, and what they don't reach of the
+ * figure is a grey row named `rest`, when the breakdown has a name for it.
  */
 function counted(rows: Omit<BreakdownRow, 'count'>[], bad: number, { rest, live = false }: { rest?: string; live?: boolean } = {}): BreakdownRow[] {
   const sum = rows.reduce((total, r) => total + Math.max(0, r.weight), 0)
-  if (sameCount(sum, bad) || (live && sum > bad)) {
+  const fits = sameCount(sum, bad)
+  if (fits || (live && sum > bad)) {
     const counts = apportion(
       rows.map(r => r.weight),
       bad,
     )
-    return rows.map((r, i) => ({ ...r, count: formatWhole(counts[i] ?? 0) }))
+    return rows.flatMap((r, i) => {
+      const n = counts[i] ?? 0
+      return fits || n > 0 ? [{ ...r, count: formatWhole(n) }] : []
+    })
   }
   const own = rows.map(r => ({ ...r, count: formatWhole(Math.max(0, r.weight)) }))
   const short = Math.round(bad) - own.reduce((total, r) => total + Math.round(Math.max(0, r.weight)), 0)

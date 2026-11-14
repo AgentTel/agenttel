@@ -1018,6 +1018,27 @@ describe('when the stored traces can’t reach every request', () => {
       expect(describedAs('The errors')).toBe('Showing 4 of 40 · newest first · each opens its trace')
       expect(refetchChart).not.toHaveBeenCalled()
     })
+
+    it('a By status row scaled down to 0 isn’t shown: the figure hasn’t counted its requests yet', async () => {
+      // 50 found where the figure counts 3: 2.4, 0.3, 0.18, 0.06 and 0.06. Only 502 reaches a whole request
+      const three = { ...filling, figures: { ...filling.figures, errors: 3, bad: 3 }, by_time: { ...filling.by_time, bars: bars(last, 60, [1, 1, 1]) } }
+      serveDrill(api, {
+        [last]: {
+          breakdown: three,
+          requests: scan([
+            { code: 502, weight: 40 },
+            { code: 504, weight: 5 },
+            { code: 500, weight: 3 },
+            { code: 503, weight: 1 },
+            { code: 404, weight: 1 },
+          ]),
+        },
+      })
+      open({ from: last, to: last + Q })
+      await screen.findByText('All 3 errors')
+      await waitFor(() => expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 3']))
+      expect(refetchChart).not.toHaveBeenCalled()
+    })
   })
 
   it('I: too many to count in time: By status says so, the list shows what it found', async () => {
