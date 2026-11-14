@@ -456,14 +456,14 @@ describe('Open in Traces', () => {
     expect(where()).toBe(`/traces?${RANGE}&tab=slow&service=checkout&entry=served&min_duration=304.4370214406966`)
   })
 
-  it('takes a bucket still filling up, its end cut at now', async () => {
+  it('takes a bucket still filling up, whose list ends at the chart’s as_of, as the link gives it', async () => {
     const now = Date.now()
-    const link = { ...ERRORS, from: new Date(now - 5 * 60_000).toISOString(), to: new Date(now + 10 * 60_000).toISOString() }
+    // Read two minutes into the bucket, half a minute ago
+    const link = { ...ERRORS, from: new Date(now - 150_000).toISOString(), to: new Date(now - 30_000).toISOString() }
     const href = tracesHref(link)
-    const to = new URL(href, 'http://x').searchParams.get('to')!
-    expect(Date.parse(to)).toBeLessThanOrEqual(Date.now())
+    expect(new URL(href, 'http://x').searchParams.get('to')).toBe(link.to)
     renderAt(href)
-    await asked('/api/traces/errors', { from: link.from, to, operation: 'POST /payments' })
+    await asked('/api/traces/errors', { from: link.from, to: link.to, operation: 'POST /payments' })
     expect(trigger()).toHaveAccessibleName(/, paused$/)
   })
 

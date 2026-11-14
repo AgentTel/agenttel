@@ -146,21 +146,29 @@ export interface DrillStatusGroup {
 /** Why a request list can't cover every request its bars count, in the order the panel words them. */
 export type DrillLimit = 'expired' | 'expired_before' | 'uncounted' | 'capped' | 'sampled' | 'not_kept'
 
-/** The Traces page's URL params for the list's own population (lib/traces-url.ts reads the same names). */
+/**
+ * The Traces page's URL params for the list's own population (lib/traces-url.ts reads the same names). `from` and
+ * `to` are where the list reads, so Open in Traces takes them as they are: never rebuilt from the pin.
+ */
 export interface DrillTracesLink {
   service: string
+  /** Null for the whole service, as the all tab always is. */
   operation: string | null
   /** "served" when the SLO counts the requests its service served (its entry spans); null when it counts every span. */
   entry: 'served' | null
-  tab: 'errors' | 'slow'
+  /** all: a service chart's list of every request (match=all), which names no operation. */
+  tab: 'all' | 'errors' | 'slow'
   /** The histogram edge, at full precision, on the slow tab. */
   min_duration: number | null
+  /** The list's start: the selection's, or `traces.held_from` when that's later. */
   from: string
+  /** The list's end: the selection's, a bucket still filling up's at the chart's as_of. */
   to: string
 }
 
 /** GET /slos/{id}/bad-requests: the newest (or slowest) stored requests behind the bar, and By status. */
 export interface DrillRequestPage {
+  /** Where the list reads, as `traces_link` has it. */
   from: string
   to: string
   as_of: string
@@ -205,7 +213,7 @@ export function pinParams(pin: ChartPin): URLSearchParams {
 export interface BadRequestsParams {
   limit: number
   order?: 'newest' | 'slowest'
-  /** A named row of a service-wide SLO's By operation. */
+  /** A named row of a service-wide SLO's By operation. Left out or '', the SLO's own requests. */
   operation?: string
   /** Also return By status, from the same scan. */
   group?: 'status'

@@ -21,8 +21,8 @@ export function SloDrillPanel({ panel, ...input }: SloDrillPanelProps) {
   const { slo } = input
   const figures = drill.breakdown.data?.figures
   const page = drill.requests.query.data?.page
-  // Open in Traces lands on the list's own population; there's none to open with nothing bad, or nothing kept
-  const href = figures && figures.bad > 0 && page && !page.traces.expired ? tracesHref(page.traces_link, { heldFrom: page.traces.held_from }) : null
+  // Open in Traces lands on the list's own population, where it reads; there's none to open with nothing bad, or nothing kept
+  const href = figures && figures.bad > 0 && page && !page.traces.expired ? tracesHref(page.traces_link) : null
 
   return (
     <DrillPanel {...panel} tracesHref={href}>

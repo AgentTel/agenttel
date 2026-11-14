@@ -184,12 +184,15 @@ export function newestErrors(end: number, n: number): DrillSpan[] {
 /**
  * Frame 1's list: 20 of 402, newest first, and By status. `matched` is the list's own count of what the bars
  * count, which a closed bucket's figures must equal (or the panel reads the chart again): a test whose breakdown
- * counts another number gives its list that number too.
+ * counts another number gives its list that number too. Its `from` and `to` are where it reads (a bucket still
+ * filling up's ends at the chart's as_of), and Open in Traces starts and ends there, as the API's link does.
  */
 export function requestPage(overrides: Partial<DrillRequestPage> = {}): DrillRequestPage {
+  const from = overrides.from ?? iso(at(12, 14, 30))
+  const to = overrides.to ?? iso(at(12, 14, 45))
   return {
-    from: iso(at(12, 14, 30)),
-    to: iso(at(12, 14, 45)),
+    from,
+    to,
     as_of: iso(AS_OF),
     order: 'newest',
     matched: 402,
@@ -212,8 +215,8 @@ export function requestPage(overrides: Partial<DrillRequestPage> = {}): DrillReq
       entry: 'served',
       tab: 'errors',
       min_duration: null,
-      from: iso(at(12, 14, 30)),
-      to: iso(at(12, 14, 45)),
+      from,
+      to,
     },
     ...overrides,
   }

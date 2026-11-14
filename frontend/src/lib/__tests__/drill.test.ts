@@ -268,7 +268,6 @@ describe('the panel’s times', () => {
 })
 
 describe('Open in Traces', () => {
-  const NOW = Date.parse('2026-11-12T16:02:14.650Z')
   const errors = {
     service: 'checkout',
     operation: 'POST /payments',
@@ -280,39 +279,33 @@ describe('Open in Traces', () => {
   } as const
 
   it('lands on the errors tab for the list’s operation and range, in the order the Traces page writes its URL', () => {
-    expect(tracesHref(errors, { now: NOW })).toBe(
+    expect(tracesHref(errors)).toBe(
       '/traces?from=2026-11-12T14%3A30%3A00Z&to=2026-11-12T14%3A45%3A00Z&tab=errors&service=checkout&operation=POST+%2Fpayments&entry=served',
     )
   })
 
   it('and on the slow tab at the histogram’s edge, at full precision', () => {
     const href = new URL(
-      tracesHref({ service: 'search', operation: null, entry: null, tab: 'slow', min_duration: 304.4370214406966, from: 'a', to: 'b' }, { now: NOW }),
+      tracesHref({ service: 'search', operation: null, entry: null, tab: 'slow', min_duration: 304.4370214406966, from: 'a', to: 'b' }),
       'http://x',
     )
     expect(Object.fromEntries(href.searchParams)).toEqual({ service: 'search', tab: 'slow', min_duration: '304.4370214406966', from: 'a', to: 'b' })
   })
 
-  it('ends a bucket still filling up at now, to the second, as the Traces page takes no range ending later', () => {
-    // The server ends the list at its next rollup step, 16:03, which is still to come
-    const href = new URL(tracesHref({ ...errors, from: '2026-11-12T16:00:00Z', to: '2026-11-12T16:03:00Z' }, { now: NOW }), 'http://x')
-    expect(href.searchParams.get('from')).toBe('2026-11-12T16:00:00Z')
-    expect(href.searchParams.get('to')).toBe('2026-11-12T16:02:14Z')
-    // A range that has ended keeps its own end, as the server wrote it
-    expect(new URL(tracesHref(errors, { now: NOW }), 'http://x').searchParams.get('to')).toBe('2026-11-12T14:45:00Z')
+  it('and on the all tab for a list of every request, which names no operation', () => {
+    const href = new URL(tracesHref({ ...errors, operation: null, entry: null, tab: 'all' }), 'http://x')
+    expect(Object.fromEntries(href.searchParams)).toEqual({ service: 'checkout', from: errors.from, to: errors.to })
   })
 
-  it('starts a range longer than the 7 days the Traces page lists at the later of the traces held and 7 days before its end', () => {
-    // A 9-day drag ending 3 days ago, on an install that keeps 30 days of traces
-    const nine = { ...errors, from: '2026-10-31T16:00:00Z', to: '2026-11-09T16:00:00Z' }
-    const kept30 = new URL(tracesHref(nine, { now: NOW, heldFrom: '2026-10-13T16:08:00Z' }), 'http://x')
-    expect(kept30.searchParams.get('from')).toBe('2026-11-02T16:00:00Z')
-    expect(kept30.searchParams.get('to')).toBe('2026-11-09T16:00:00Z')
-    // Kept 7 days: the list starts where the traces held do
-    const kept7 = new URL(tracesHref({ ...nine, to: '2026-11-12T16:00:00Z' }, { now: NOW, heldFrom: '2026-11-05T16:08:00Z' }), 'http://x')
-    expect(kept7.searchParams.get('from')).toBe('2026-11-05T16:08:00Z')
-    // A range inside both keeps its start as the server wrote it
-    expect(new URL(tracesHref(errors, { now: NOW, heldFrom: '2026-11-05T16:08:00Z' }), 'http://x').searchParams.get('from')).toBe(errors.from)
+  it('takes the range where the list reads as the server gives it, never rebuilt', () => {
+    const at = (link: { from: string; to: string }) => {
+      const href = new URL(tracesHref({ ...errors, ...link }), 'http://x')
+      return [href.searchParams.get('from'), href.searchParams.get('to')]
+    }
+    // A bucket still filling up: the list stops at the chart's as_of, to the millisecond
+    expect(at({ from: '2026-11-12T16:00:00Z', to: '2026-11-12T16:02:13.418Z' })).toEqual(['2026-11-12T16:00:00Z', '2026-11-12T16:02:13.418Z'])
+    // A 9-day drag: the list starts at the traces still held, 7 days before its end at most
+    expect(at({ from: '2026-11-05T16:08:00Z', to: '2026-11-12T12:00:00Z' })).toEqual(['2026-11-05T16:08:00Z', '2026-11-12T12:00:00Z'])
   })
 })
 

@@ -11,7 +11,7 @@ import { bucketsIn, spansDays } from '@/ui/timeBuckets'
 import { toastDone } from '@/ui/toast'
 import { copyWithToast } from './clipboard'
 import { LINK_COPIED, LINK_WHAT, type SelectionUnit } from './drillWords'
-import { MAX_TRACE_RANGE_MS, absoluteParams, relativeOffset } from './time-range'
+import { absoluteParams, relativeOffset } from './time-range'
 import { tracesPath, type TracesView } from './traces-url'
 
 /** A chart's panel, open on whole buckets [from, to): `to` is the last bucket's own end, even while it fills up. */
@@ -219,21 +219,13 @@ export function spanEnds(from: number, to: number): [string, string] {
 }
 
 /**
- * The Traces page on a request list's own population: its errors or slow tab, for the operation, the requests
- * it served and the range, as the page writes them. The page lists what its API can, so the range is held to that:
- * - A range on a bucket still filling up ends at the server's next rollup step, past `now`, and the page takes no
- *   range that ends in the future: the link ends at `now`, to the second.
- * - The API lists at most 7 days, and only the traces the install still holds (`heldFrom`, the list's own start):
- *   a longer range, such as a 9-day drag, starts at the later of the two.
+ * The Traces page on a request list's own population: its tab, for the operation, the requests it served and the
+ * range, as the page writes them. The range is the link's, where the list reads, as the server gives it: it starts
+ * at the traces still held and reaches back at most the 7 days the Traces page lists, and a bucket still filling
+ * up's ends at the chart's as_of. Nothing here rebuilds it.
  */
-export function tracesHref(link: DrillTracesLink, { heldFrom, now = Date.now() }: { heldFrom?: string | null; now?: number } = {}): string {
-  const ends = Date.parse(link.to)
-  const late = ends > now
-  const toMs = late ? Math.floor(now / 1000) * 1000 : ends
-  const to = late ? drillTime(toMs) : link.to
-  const earliest = Math.max(heldFrom ? Date.parse(heldFrom) : -Infinity, toMs - MAX_TRACE_RANGE_MS)
-  const from = Date.parse(link.from) < earliest ? drillTime(earliest) : link.from
+export function tracesHref(link: DrillTracesLink): string {
   const view: Partial<TracesView> = { tab: link.tab, service: link.service, operation: link.operation ?? '', entry: link.entry }
   if (link.min_duration != null) view.minDuration = link.min_duration
-  return tracesPath(view, { from, to })
+  return tracesPath(view, { from: link.from, to: link.to })
 }

@@ -777,6 +777,9 @@ describe('the same panel in other cases', () => {
     expect(cells()).toEqual(['Errors · 4 · of 830 requests so far', 'SLI · 99.52% · vs 99.50%', 'Burn · 0.96× · so far'])
     // The pin ends where the chart does
     expect(api.callsTo('GET /api/slos/:id/breakdown')[0]?.query.get('to')).toBe(iso(AS_OF))
+    // The list stops at the chart's as_of too, and Open in Traces where the list does
+    const traces = new URL(within(panel()).getByRole('link', { name: 'Open in Traces' }).getAttribute('href') as string, 'http://x')
+    expect([traces.searchParams.get('from'), traces.searchParams.get('to')]).toEqual([iso(from), iso(AS_OF)])
     expect(describedAs('What the agents did')).toBe('16:00 to now · this bucket and after')
     // What changed ends at now too, its line with it
     expect(describedAs('What changed')).toBe('15:00 to now · the hour before and this bucket')
@@ -909,6 +912,9 @@ describe('when the stored traces can’t reach every request', () => {
       ).toBeInTheDocument()
       expect(breakdownRows('By status')).toEqual(['502 Bad Gateway 2,861', '504 Gateway Timeout 902', '500 Internal Server Error 97', 'Not listed 1,046'])
       expect(within(region('By status')).getByText('Not listed')).toHaveClass('text-text-3')
+      // Open in Traces starts where the list does, as the server gives it
+      const traces = new URL(within(panel()).getByRole('link', { name: 'Open in Traces' }).getAttribute('href') as string, 'http://x')
+      expect([traces.searchParams.get('from'), traces.searchParams.get('to')]).toEqual([iso(at(5, 12)), iso(end)])
       // Neither says the traces were kept for some time: nothing is deleted
       expect(within(panel()).queryByText(/Traces are kept|Traces expired/)).not.toBeInTheDocument()
     })
