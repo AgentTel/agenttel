@@ -4,6 +4,9 @@ import { sendHeld } from '../components/decisions/held'
 
 const TOKEN_KEY = 'agenttel_token'
 
+/** What sign-up says when the server gives no sentence of its own, or can't be reached. */
+export const SIGNUP_FAILED = "Couldn't create your account. Try again."
+
 export interface AuthUser {
   id: string
   username: string
@@ -24,7 +27,7 @@ export interface AuthContextValue {
   /** The install has yet to see a span (and isn't a read-only demo); false when the server can't tell. */
   firstRun: boolean
   login: (username: string, password: string) => Promise<void>
-  signup: (name: string, email: string, password: string, company: string) => Promise<void>
+  signup: (name: string, email: string, password: string, team: string) => Promise<void>
   logout: () => void
 }
 
@@ -130,18 +133,29 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     navigate('/', { replace: true })
   }, [navigate])
 
-  const signup = useCallback(async (name: string, email: string, password: string, company: string) => {
-    const res = await fetch('/api/auth/signup', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name, email, password, company_name: company }),
-    })
-    if (!res.ok) {
-      const body = await res.json().catch(() => ({}))
-      throw new Error(body.detail || 'Signup failed')
+  const signup = useCallback(async (name: string, email: string, password: string, team: string) => {
+    let res: Response
+    try {
+      res = await fetch('/api/auth/signup', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        // The API still calls the team name company_name
+        body: JSON.stringify({ name, email, password, company_name: team }),
+      })
+    } catch {
+      throw new Error(SIGNUP_FAILED)
     }
-    const data = await res.json()
-    const accessToken = data.access_token
+    if (!res.ok) {
+      const body = await res.json().catch(() => null)
+      // The server's own sentence when it sends one. A 422's detail is a list of field errors,
+      // which would read "[object Object]"
+      const detail: unknown = body?.detail
+      throw new Error(typeof detail === 'string' && detail ? detail : SIGNUP_FAILED)
+    }
+    // A 2xx that isn't the server's (a proxy's HTML page) or has no token signs nobody in
+    const data = await res.json().catch(() => null)
+    const accessToken: unknown = data?.access_token
+    if (typeof accessToken !== 'string' || !accessToken) throw new Error(SIGNUP_FAILED)
     localStorage.setItem(TOKEN_KEY, accessToken)
     setToken(accessToken)
   }, [])
