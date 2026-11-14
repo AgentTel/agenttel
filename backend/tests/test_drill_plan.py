@@ -51,11 +51,15 @@ from agenttel_server.platform.drill import (
 from agenttel_server.platform.slo.charts import RANGE_STEPS
 from agenttel_server.platform.telemetry_store import histogram
 from agenttel_server.platform.telemetry_store.base import MAX_BUCKETS_PER_KEY, MAX_LOOKUP_RANGE
-from agenttel_server.platform.telemetry_store.series import DAY, MINUTE, floor_to
+from agenttel_server.platform.telemetry_store.series import DAY, HOUR, MINUTE, ceil_to, floor_to
 
 UTC = timezone.utc
 AS_OF = datetime(2026, 11, 12, 16, 2, 13, 418000, tzinfo=UTC)
 NOW = AS_OF + timedelta(seconds=1)  # the drill request, a second after the chart's read
+# Where a store keeping 7 days of raw spans began counting each resolution's bars as of the chart (its
+# sli_held_from at as_of), and where ClickHouse's rollups did, whose hours outlive the raw spans by a year.
+KEPT_MINUTES, KEPT_HOURS = ceil_to(AS_OF - timedelta(days=7), MINUTE), ceil_to(AS_OF - timedelta(days=7), HOUR)
+ROLLUP_HOURS = ceil_to(AS_OF - timedelta(days=395), HOUR)
 
 
 def _t(text: str) -> datetime:
@@ -336,7 +340,7 @@ def test_merged_percentiles_come_from_the_merged_histogram():
 def test_the_held_clock_starts_the_list_after_retention_with_a_margin():
     pin = _pin("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60)
 
-    traces = held_traces(pin, NOW - timedelta(days=7))
+    traces = held_traces(pin, NOW - timedelta(days=7), counted_from=KEPT_MINUTES)
 
     # 16:02:14.418 seven days back, OPEN_MARGIN on, to the next whole minute.
     assert timedelta(minutes=5) == OPEN_MARGIN
@@ -349,7 +353,7 @@ def test_the_held_clock_starts_the_list_after_retention_with_a_margin():
 def test_a_store_keeping_every_span_still_lists_at_most_a_lookups_reach():
     pin = _pin("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60)
 
-    traces = held_traces(pin, None)
+    traces = held_traces(pin, None, counted_from=None)
 
     assert traces.kept_days is None and traces.held_from == pin.end - MAX_LOOKUP_RANGE
     assert not traces.expired and not traces.partly_expired
@@ -357,7 +361,7 @@ def test_a_store_keeping_every_span_still_lists_at_most_a_lookups_reach():
 
 def test_a_bucket_older_than_the_held_spans_has_expired():
     first_hour = _pin("2026-11-05T15:00:00Z", "2026-11-05T16:00:00Z", 3600, 60)  # the 7-day chart's first bucket
-    traces = held_traces(first_hour, NOW - timedelta(days=7))
+    traces = held_traces(first_hour, NOW - timedelta(days=7), counted_from=KEPT_MINUTES)
 
     assert traces.expired and not traces.partly_expired
     assert raw_window(first_hour, traces) is None
@@ -365,7 +369,7 @@ def test_a_bucket_older_than_the_held_spans_has_expired():
 
 def test_a_bucket_the_horizon_cuts_through_is_partly_expired():
     second_hour = _pin("2026-11-05T16:00:00Z", "2026-11-05T17:00:00Z", 3600, 60)
-    traces = held_traces(second_hour, NOW - timedelta(days=7))
+    traces = held_traces(second_hour, NOW - timedelta(days=7), counted_from=KEPT_MINUTES)
 
     assert traces.partly_expired and not traces.expired
     assert raw_window(second_hour, traces) == (_t("2026-11-05T16:08:00Z"), second_hour.end)
@@ -377,8 +381,8 @@ def test_the_held_clock_is_the_requests_own_not_the_charts():
     bucket = _pin("2026-11-05T17:00:00Z", "2026-11-05T18:00:00Z", 3600, 60)
     later = AS_OF + timedelta(hours=1)
 
-    as_of_the_chart = held_traces(bucket, AS_OF - timedelta(days=7))
-    as_of_the_click = held_traces(bucket, later - timedelta(days=7))
+    as_of_the_chart = held_traces(bucket, AS_OF - timedelta(days=7), counted_from=KEPT_MINUTES)
+    as_of_the_click = held_traces(bucket, later - timedelta(days=7), counted_from=KEPT_MINUTES)
 
     assert not as_of_the_chart.partly_expired
     # 17:02:13.418 seven days back, OPEN_MARGIN on, to the next whole minute.
@@ -393,14 +397,47 @@ def test_a_bars_spans_run_to_the_end_of_tos_minute_or_hour():
     assert raw_end(_pin("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60)) == _t("2026-11-12T14:45:00Z")
 
 
-def test_a_raw_read_never_covers_more_than_a_lookup():
+@pytest.mark.parametrize(("horizon", "counted_from", "partly"), [
+    (None, None, True),  # a store holding everything: a lookup's 7 days are the most it lists
+    (NOW - timedelta(days=7), ROLLUP_HOURS, True),  # ClickHouse: the bars counted all 8 days
+    (NOW - timedelta(days=7), KEPT_HOURS, False),  # Postgres or memory: the bars counted the 7 days it lists
+], ids=["kept", "rollups kept longer", "kept 7 days"])
+def test_a_raw_read_never_covers_more_than_a_lookup(horizon, counted_from, partly):
     # Eight days of the 30-day chart up to its last bucket: raw_end is the next whole hour after as_of.
     drag = _pin("2026-11-04T12:00:00Z", AS_OF.isoformat(), 21600, 3600)
-    for horizon in (None, NOW - timedelta(days=7)):
-        traces = held_traces(drag, horizon)
-        start, end = raw_window(drag, traces)
-        assert traces.partly_expired
-        assert end == _t("2026-11-12T17:00:00Z") and end - start == MAX_LOOKUP_RANGE
+    traces = held_traces(drag, horizon, counted_from=counted_from)
+    start, end = raw_window(drag, traces)
+    assert traces.partly_expired == partly and not traces.expired
+    assert end == _t("2026-11-12T17:00:00Z") and end - start == MAX_LOOKUP_RANGE
+
+
+@pytest.mark.parametrize(("counted_from", "held_from", "partly"), [
+    # Postgres or memory, as of the chart: its hours start at 17:00, past the horizon's 16:08, and so does the list.
+    (KEPT_HOURS, _t("2026-11-05T17:00:00Z"), False),
+    # ClickHouse: its hourly rollups count the whole bucket, its raw spans only from 16:08.
+    (ROLLUP_HOURS, _t("2026-11-05T16:08:00Z"), True),
+], ids=["kept 7 days", "rollups kept longer"])
+def test_a_list_never_starts_before_its_hourly_bar_does(counted_from, held_from, partly):
+    """The 30-day chart's 6-hour bucket the 7-day horizon cuts through. Its bar counts whole hours from the
+    first one the store holds as of the chart, so a list from the horizon's next minute would hold up to 55
+    minutes of spans the bar never counted: By status adding up to more than the bar."""
+    six_hours = _pin("2026-11-05T12:00:00Z", "2026-11-05T18:00:00Z", 21600, 3600)
+
+    traces = held_traces(six_hours, NOW - timedelta(days=7), counted_from=counted_from)
+
+    assert (traces.held_from, traces.partly_expired, traces.expired) == (held_from, partly, False)
+    assert raw_window(six_hours, traces) == (held_from, six_hours.end)
+
+
+def test_a_bar_that_counted_none_of_its_selection_lists_nothing():
+    """An hourly chart's bucket the horizon cuts through, on a store keeping 7 days: its bar starts at the next
+    whole hour, which is its end, so it counted nothing, and its list reads nothing either, though the spans
+    from 16:08 on are still kept."""
+    hour = _pin("2026-11-05T16:00:00Z", "2026-11-05T17:00:00Z", 3600, 3600)
+
+    traces = held_traces(hour, NOW - timedelta(days=7), counted_from=KEPT_HOURS)
+
+    assert traces.expired and not traces.partly_expired and raw_window(hour, traces) is None
 
 
 # -- the raw spans: where the guided reads look ------------------------------------------

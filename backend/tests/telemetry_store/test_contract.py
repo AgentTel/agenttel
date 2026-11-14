@@ -22,6 +22,7 @@ from datetime import datetime, timedelta, timezone
 import pytest
 
 from agenttel_server.data.storage import storage
+from agenttel_server.models.drill import StoredSpans
 from agenttel_server.models.service import (
     ENTRY_ROOT_SPAN_KIND,
     NON_ENTRY_SPAN_KINDS,
@@ -50,6 +51,7 @@ from agenttel_server.models.telemetry_store import (
     TraceQuery,
 )
 from agenttel_server.platform.context import get_tenant_id
+from agenttel_server.platform.drill import Pin, held_traces, limited_by, raw_window
 from agenttel_server.platform.metrics import metrics_aggregator
 from agenttel_server.platform.report import build_report
 from agenttel_server.platform.service_summary import services_traffic
@@ -867,6 +869,58 @@ async def test_a_pinned_read_reproduces_the_charts_buckets(store, store_clock, l
         first = chart.buckets[0]
         assert (chart.resolution, first) == (MINUTE, cut)
         assert plan_series(first.start, first.start + chart.step, chart.step, now=now).resolution == HOUR
+
+
+@pytest.mark.parametrize("bad", ["availability", "latency"])
+async def test_a_list_over_an_hourly_bar_the_horizon_cuts_through_weighs_what_the_bar_counted(store, store_clock, bad):
+    """The 30-day chart's 6-hour bucket the 7-day horizon cuts through, on a store keeping 7 days. Its bar counts
+    whole hours from the first the store holds as of the chart. The request list over it starts there too, not
+    at the horizon's next minute, so what it counts weighs the bar's bad count, By status adds up to the bar, and
+    nothing the bar counted is expired. The chart is read 80 minutes into a 6-hour bucket, so the horizon falls
+    in the bucket's second hour, with 40 minutes of spans after it that the bar leaves out."""
+    now = floor_to(datetime.now(timezone.utc), 6 * HOUR) + 6 * HOUR + 80 * MINUTE + timedelta(seconds=15)
+    store_clock.run_from(now + LATE)
+    tenant, edge, key = _tenant(), now - timedelta(days=7), OperationKey("svc", "pay")
+    bucket_start = floor_to(edge, 6 * HOUR)
+    await store.write_spans(tenant, [
+        _span("svc", "pay", when + timedelta(seconds=i), ms, error=error, kind="SERVER")
+        for when, ms, error, many in (
+            (edge - 2 * MINUTE, 400.0, True, 100),  # before the horizon
+            (edge + 20 * MINUTE, 400.0, True, 3),  # after it, before the hour
+            (bucket_start + 2 * HOUR + 30 * MINUTE, 20.0, True, 5),
+            (bucket_start + 3 * HOUR, 400.0, False, 7),
+            (bucket_start + 4 * HOUR, 20.0, False, 11),
+        )
+        for i in range(many)
+    ])
+    store = await _kept_7_days(store)
+    chart = (await store.sli_series(tenant, [key], now - timedelta(days=30), now, 6 * HOUR, with_latency=True, now=now))[key]
+    [cut] = [b for b in chart.buckets if b.start == bucket_start]
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name="n", service_name="svc", operation_name="pay", slo_type=SloType(bad),
+        target=0.95 if bad == "availability" else 300.0,
+    )
+    rule, counted = bad_spans(slo), sli_counts(slo, cut).bad
+
+    pin = Pin(start=cut.start, end=cut.start + chart.step, step=chart.step, resolution=chart.resolution, as_of=now)
+    asked = now + 2 * MINUTE  # the click, on the held clock
+    traces = held_traces(
+        pin, await store.span_retention_horizon(now=asked), counted_from=await store.sli_held_from(pin.resolution, now=now),
+    )
+    start, end = raw_window(pin, traces)
+    query = SpanQuery(
+        service_name="svc", operation_name="pay", entry_only=cut.sli_set == SliSet.SERVED, start=start, end=end,
+        errors_only=rule.errors_only, over_bucket=rule.over_bucket, weighted_only=True, limit=100,
+    )
+    count = await store.count_spans(tenant, query, by=SpanGroupBy.STATUS, now=asked)
+
+    assert chart.resolution == HOUR and counted == (5.0 if bad == "availability" else 7.0)
+    assert (start, end) == (bucket_start + 2 * HOUR, pin.end)
+    assert (count.spans, count.weight) == (counted, pytest.approx(counted))
+    assert sum(g.weight for g in count.groups) == pytest.approx(counted)
+    assert not traces.expired and not traces.partly_expired
+    stored = StoredSpans(spans=count.spans, weight=count.weight, capped=count.capped)
+    assert limited_by(traces, stored, counted, in_progress=pin.in_progress) == []
 
 
 async def test_a_read_at_a_resolution_no_store_keeps_is_refused(store):

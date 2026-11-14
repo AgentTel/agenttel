@@ -16,7 +16,8 @@ Two clocks, named:
 
     plan   pin.as_of           resolution, held start, entry rule, in_progress: what the bars counted
     held   the request's now   which raw spans are still kept: span_retention_horizon(now), plus
-                               OPEN_MARGIN, since opening a listed trace reads the store's own clock
+                               OPEN_MARGIN, since opening a listed trace reads the store's own clock;
+                               never before the bars' held start, so a list holds only what they counted
 
 Equal means equal within float order (``same_count``): weights can be fractional, and a sum depends on
 its order. Raw reads take a turn at the gate (``raw_slot``): DRILL_RAW_READS_PER_TENANT and
@@ -280,23 +281,34 @@ def raw_end(pin: Pin) -> datetime:
     return ceil_to(pin.end, pin.resolution)
 
 
-def held_traces(pin: Pin, horizon: datetime | None) -> DrillTraces:
+def held_traces(pin: Pin, horizon: datetime | None, *, counted_from: datetime | None) -> DrillTraces:
     """What a request list for the selection can read, on the held clock.
 
     ``horizon`` is the store's ``span_retention_horizon`` as of the request's own now, not the pin's
     as_of: a retention pass since the chart loaded can have deleted spans its bars counted. The list
     reads from the first whole minute OPEN_MARGIN after it, so a listed trace still opens a while later,
     and never more than MAX_LOOKUP_RANGE before ``raw_end``, the most one raw read covers.
+
+    ``counted_from`` is where the bars began counting: the store's ``sli_held_from(pin.resolution,
+    now=pin.as_of)``, the chart's own cut, None while it holds everything. The list never starts before
+    it, so it never lists a span its bar left out. Where the bars are hours and a store keeps raw spans
+    as long as its rollups (Postgres, memory), the bar the horizon cuts through counts from the next
+    whole hour, up to 55 minutes after the horizon and its margin: the list starts there too, and
+    nothing the bars counted is expired. Expired is only what the bars counted and the list can't read.
     """
     end = raw_end(pin)
     held_from = end - MAX_LOOKUP_RANGE
     if horizon is not None:
         held_from = max(held_from, ceil_to(to_utc(horizon) + OPEN_MARGIN, MINUTE))
+    counted = pin.start
+    if counted_from is not None:
+        held_from = max(held_from, to_utc(counted_from))
+        counted = max(counted, to_utc(counted_from))
     return DrillTraces(
         kept_days=settings.retention_raw_days if horizon is not None else None,
         held_from=held_from,
         expired=end <= held_from,
-        partly_expired=pin.start < held_from < end,
+        partly_expired=counted < held_from < end,
     )
 
 

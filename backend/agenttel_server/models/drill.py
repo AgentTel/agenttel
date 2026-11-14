@@ -31,15 +31,15 @@ class DrillTraces(BaseModel):
     """The raw spans a selection's request list reads, as of the request's own clock.
 
     ``held_from`` is the first minute the list reads: where raw retention leaves spans, plus a
-    margin so a listed trace still opens, and never more than a lookup's 7 days before the
-    selection's end. ``kept_days`` is the install's raw retention, None while the store deletes no
-    spans.
+    margin so a listed trace still opens, never before the first bucket the bars counted, and
+    never more than a lookup's 7 days before the selection's end. ``kept_days`` is the install's
+    raw retention, None while the store deletes no spans.
     """
 
     kept_days: int | None
     held_from: datetime
     expired: bool  # nothing of the selection is held
-    partly_expired: bool  # held_from falls inside it
+    partly_expired: bool  # held_from falls inside what the bars counted of it
 
 
 class StoredSpans(BaseModel):
