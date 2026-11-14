@@ -15,7 +15,12 @@ import { spanIsError } from '../lib/spans'
 import { formatMs } from '../lib/format'
 import { FRONTEND_MARK, isFrontendService } from '../lib/frontend-service'
 import { filtersSpans, readTracesView, writeTracesView, type TracesEntry, type TracesTab } from '../lib/traces-url'
-import { NEEDS_UX_TRACES_CLEAR_OPERATION, NEEDS_UX_TRACES_CLEAR_SERVED_ONLY, NEEDS_UX_TRACES_SERVED_ONLY } from '../lib/drillWords'
+import {
+  NEEDS_UX_TRACES_CLEAR_OPERATION,
+  NEEDS_UX_TRACES_CLEAR_SERVED_ONLY,
+  NEEDS_UX_TRACES_OPERATION,
+  NEEDS_UX_TRACES_SERVED_ONLY,
+} from '../lib/drillWords'
 import { ArrowRight, AlertTriangle, Search, X } from 'lucide-react'
 
 const ROWS_PER_PAGE = 30
@@ -186,7 +191,7 @@ export function Traces() {
         </div>
 
         {filtersSpans(activeTab) && operation && (
-          <RemovableFilter label="Operation" removeLabel={NEEDS_UX_TRACES_CLEAR_OPERATION} onRemove={clearOperation}>
+          <RemovableFilter label={NEEDS_UX_TRACES_OPERATION} removeLabel={NEEDS_UX_TRACES_CLEAR_OPERATION} onRemove={clearOperation}>
             {operation}
           </RemovableFilter>
         )}

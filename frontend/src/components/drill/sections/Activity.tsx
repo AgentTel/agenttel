@@ -6,6 +6,8 @@ import {
   CHANGES_HEADING,
   CORRECTION,
   NEEDS_UX_ACTIVITY_CUT,
+  NEEDS_UX_NOTHING_RECORDED_TO_NOW,
+  NEEDS_UX_WINDOW_HOURS,
   agentsSpan,
   agentsSpanToNow,
   changesSpan,
@@ -95,13 +97,13 @@ export function Activity({
     <DrillSection title={AGENTS_HEADING} description={description}>
       {notKept && <EmptyLine className={empty ? undefined : 'mb-1'}>{notKept}</EmptyLine>}
       {empty ? (
-        !notKept && <EmptyLine>{nothingRecorded(service, fromText, toNow ? 'now' : toText)}</EmptyLine>
+        !notKept && <EmptyLine>{toNow ? NEEDS_UX_NOTHING_RECORDED_TO_NOW(service, fromText) : nothingRecorded(service, fromText, toText)}</EmptyLine>
       ) : (
         <ul role="list">
           {alert && (
             <TimedRow time={time(alert.entry.timestamp)} dateTime={alert.entry.timestamp}>
               <AuditText entry={alert.entry} />
-              <span className="mt-0.5 block text-xs text-text-3">{raisedBefore(unit, rangeLength(alert.hours * HOUR) ?? `${alert.hours} h`)}</span>
+              <span className="mt-0.5 block text-xs text-text-3">{raisedBefore(unit, rangeLength(alert.hours * HOUR) ?? NEEDS_UX_WINDOW_HOURS(alert.hours))}</span>
             </TimedRow>
           )}
           {activity.rows.map(entry => (

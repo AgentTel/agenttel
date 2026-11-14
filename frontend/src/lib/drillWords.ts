@@ -100,7 +100,7 @@ export function badWords(latency: boolean, threshold: string): BadWords {
       }
     : {
         cell: 'Errors',
-        count: n => `${formatWhole(n)} ${one(n) ? 'error' : 'errors'}`,
+        count: n => `${formatWhole(n)} ${one(n) ? NEEDS_UX_ONE_ERROR : 'errors'}`,
         list: 'The errors',
         noun: 'errors',
         none: unit => `No errors in this ${unit}.`,
@@ -109,9 +109,13 @@ export function badWords(latency: boolean, threshold: string): BadWords {
 
 /** Whether a count reads as one: "1 error", not "1 errors". */
 const one = (n: number) => Math.round(n) === 1
+// NEEDS_UX: the singulars, which the approved words only show in the plural ("1 error", "of 1 request")
+export const NEEDS_UX_ONE_ERROR = 'error'
+export const NEEDS_UX_ONE_REQUEST = 'request'
 
 /** The figures: "402 · of 1,812 requests", "of 806 requests so far" on a bucket still filling up. */
-export const ofRequests = (n: number, soFar: boolean) => `of ${formatWhole(n)} ${one(n) ? 'request' : 'requests'}${soFar ? ` ${SO_FAR}` : ''}`
+export const ofRequests = (n: number, soFar: boolean) =>
+  `of ${formatWhole(n)} ${one(n) ? NEEDS_UX_ONE_REQUEST : 'requests'}${soFar ? ` ${SO_FAR}` : ''}`
 export const SO_FAR = 'so far'
 export const SLI_CELL = 'SLI'
 /** A latency SLO's SLI cell: "Under 300 ms". */
@@ -158,8 +162,12 @@ export const agentsSpan = (from: string, to: string, unit: SelectionUnit) => `${
 /** The same while the hour after hasn't ended: "15:45 to now · this bucket and after". */
 export const agentsSpanToNow = (from: string, unit: SelectionUnit) => `${from} to now · this ${unit} and after`
 export const nothingRecorded = (service: string, from: string, to: string) => `Nothing recorded for ${service} from ${from} to ${to}.`
+// NEEDS_UX: the same while the hour after hasn't ended, its end "now" as state F's span line has it
+export const NEEDS_UX_NOTHING_RECORDED_TO_NOW = (service: string, from: string) => `Nothing recorded for ${service} from ${from} to now.`
 // Waiting for approval. Under the burn-rate alert raised before the selection, still in its long window
 export const raisedBefore = (unit: SelectionUnit, window: string) => `Raised before this ${unit}. It isn't raised again within ${window}.`
+// NEEDS_UX: that window when it isn't whole minutes, which a range's length can't word ("0.001 h")
+export const NEEDS_UX_WINDOW_HOURS = (hours: number) => `${hours} h`
 // Waiting for approval. The audit log doesn't reach back to the selection's start
 export const olderActivityFrom = (when: string) => `Older activity isn't kept, so this starts at ${when}.`
 // Waiting for approval. … nor to any of it
@@ -208,7 +216,9 @@ export const showMore = (n: number) => `Show ${n} more`
 export const tracesExpired = (kept: string, noun: string) =>
   `Traces are kept for ${kept}, so these ${noun} can't be listed. The counts above still hold.`
 /** How long traces are kept: "7 days". */
-export const keptFor = (days: number) => (days === 1 ? '1 day' : `${days} days`)
+export const keptFor = (days: number) => (days === 1 ? NEEDS_UX_KEPT_ONE_DAY : `${days} days`)
+// NEEDS_UX: an install that keeps traces a day ("Traces are kept for 1 day, …"); the approved words have "7 days"
+export const NEEDS_UX_KEPT_ONE_DAY = '1 day'
 // Waiting for approval. Part of the selection is older than the traces kept
 export const tracesPartlyExpired = (kept: string, from: string) =>
   `Traces are kept for ${kept}, so this list starts at ${from}. The counts above cover the whole range.`
@@ -307,17 +317,22 @@ export function statusLabel(scheme: 'http' | 'grpc' | null, code: number | null)
   if (scheme === 'grpc') {
     const name = GRPC_NAMES[code]
     // Waiting for approval ("gRPC 14 Unavailable")
-    return name ? `gRPC ${code} ${name}` : `gRPC ${code}`
+    return name ? `gRPC ${code} ${name}` : NEEDS_UX_GRPC_UNNAMED(code)
   }
   const reason = HTTP_REASONS[code]
-  return reason ? `${code} ${reason}` : String(code)
+  return reason ? `${code} ${reason}` : NEEDS_UX_HTTP_UNNAMED(code)
 }
+// NEEDS_UX: a status code with no name to give it, by its number alone ("418", "gRPC 17")
+export const NEEDS_UX_HTTP_UNNAMED = (code: number) => String(code)
+export const NEEDS_UX_GRPC_UNNAMED = (code: number) => `gRPC ${code}`
 
 // NEEDS_UX: a request row's status when it's gRPC's ("502" for HTTP, as the approved design has it)
 export const NEEDS_UX_GRPC_ROW = (code: number) => `gRPC ${code}`
 
 // --- The Traces page, as Open in Traces lands on it ---
 
+// NEEDS_UX: the label over the operation filter Open in Traces brings
+export const NEEDS_UX_TRACES_OPERATION = 'Operation'
 // NEEDS_UX: the filter Open in Traces brings for an SLO that counts the requests its service served (entry=served)
 export const NEEDS_UX_TRACES_SERVED_ONLY = 'Served requests only'
 // NEEDS_UX: the button that takes the operation filter off, named for screen readers
