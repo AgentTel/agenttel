@@ -1,7 +1,18 @@
-import { useEffect, useMemo, useState, type CSSProperties } from 'react'
+import {
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type FocusEvent as ReactFocusEvent,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type PointerEvent as ReactPointerEvent,
+} from 'react'
 import ReactEChartsCore from 'echarts-for-react/lib/core'
 import dayjs from 'dayjs'
-import type { TooltipComponentFormatterCallbackParams } from 'echarts'
+// The full build's instance type, which echarts-for-react hands over
+import type { EChartsType, TooltipComponentFormatterCallbackParams } from 'echarts'
 import type { ComposeOption } from 'echarts/core'
 import type { LineSeriesOption, ScatterSeriesOption } from 'echarts/charts'
 import type {
@@ -11,8 +22,10 @@ import type {
   TooltipComponentOption,
 } from 'echarts/components'
 import { useTheme } from '@/contexts/ThemeContext'
+import { CHART_KEYS, bucketCount } from '@/lib/drillWords'
 import { echarts } from '@/lib/echarts-setup'
 import { cn } from '@/lib/utils'
+import { bucketAt, bucketsIn, chartBuckets, formatBucket, rangeLabel, spanText, toMs, type ChartBucket } from './timeBuckets'
 
 export type TimeInput = number | string | Date
 /** Green, amber and red mean SLO state: give a series one only when its line is that state. */
@@ -71,11 +84,33 @@ export interface TimeChartData {
   now?: number
 }
 
+/** A bucket or a range of them, [from, to). */
+export interface TimeChartSelection {
+  from: TimeInput
+  to: TimeInput
+}
+
 export interface TimeChartProps extends TimeChartData {
   /** The chart's accessible name: "Checkout availability, last 7 days". */
   label: string
   height?: number
   className?: string
+  /**
+   * Called with a bucket's start and end when it's clicked, or when Enter is pressed on it; and with
+   * the first bucket's start and the last one's end for a range, picked by a drag, a Shift-click on a
+   * second bucket, or Shift and the arrow keys. Buckets start at `from`, one every `bucketMs`, and the
+   * last ends at `to`. A reading stands for the step up to it. On a touch screen a tap shows the
+   * tooltip and a second tap on the same bucket picks it. Without onSelect, the chart only explains.
+   */
+  onSelect?: (from: Date, to: Date) => void
+  /**
+   * The picked bucket or range, drawn as a band; keyboard focus comes back to it, and a Shift-click
+   * grows it from its start. Null when the page shows none, so a Shift-click picks one bucket. Left
+   * out, the chart draws no band and a Shift-click grows its last pick.
+   */
+  selection?: TimeChartSelection | null
+  /** What the live region says of a bucket or a range after its time: "402 errors". By default, a bucket's values as the tooltip gives them. */
+  describeSelection?: (from: Date, to: Date) => string
 }
 
 export type TimeChartOption = ComposeOption<
@@ -149,8 +184,9 @@ export function useChartPalette(): ChartPalette {
 /** Points further apart than this many buckets have a gap between them. */
 export const GAP_FACTOR = 1.5
 
-const MINUTE = 60_000
-const DAY = 86_400_000
+/** The chart's words for a bucket with nothing in it, and for one that hasn't finished. */
+const NO_DATA = 'No data'
+const IN_PROGRESS = 'in progress'
 
 const TONE: Record<ChartTone, keyof ChartPalette> = {
   accent: 'accent',
@@ -162,10 +198,6 @@ const TONE: Record<ChartTone, keyof ChartPalette> = {
 
 type Pt = [number, number]
 type DataPt = [number, number | null]
-
-function toMs(t: TimeInput): number {
-  return t instanceof Date ? t.getTime() : typeof t === 'number' ? t : Date.parse(t)
-}
 
 /** A point with a value whose bucket overlaps [from, to]. */
 function inRange(ms: number, v: number | null, from: number, to: number, bucketMs: number): v is number {
@@ -279,12 +311,6 @@ export function formatAxisTime(ms: number): string {
   const d = dayjs(ms)
   if (d.hour() === 0 && d.minute() === 0 && d.second() === 0) return d.format('D MMM')
   return d.second() ? d.format('HH:mm:ss') : d.format('HH:mm')
-}
-
-function formatBucket(t: number, bucketMs: number): string {
-  if (bucketMs >= DAY) return dayjs(t).format('D MMM')
-  const fmt = bucketMs < MINUTE ? 'HH:mm:ss' : 'HH:mm'
-  return `${dayjs(t).format(`D MMM ${fmt}`)} – ${dayjs(t + bucketMs).format(fmt)}`
 }
 
 function escapeHtml(s: string): string {
@@ -426,7 +452,7 @@ export function buildTimeChartOption(
       label: { show: false },
       data: gaps.map(([a, b]) => [
         {
-          name: 'No data',
+          name: NO_DATA,
           xAxis: a,
           // Name the gap only where there's room for the words
           label: { show: range > 0 && (b - a) / range >= 0.12, position: 'inside', color: palette.text3, fontSize: 11 },
@@ -501,14 +527,14 @@ export function buildTimeChartOption(
     }
     if (t == null) return ''
     const head = (text: string) => `<div style="margin-bottom:4px;font-size:11px;color:${palette.text3}">${text}</div>`
-    if (!rows.length) return head(`${escapeHtml(dayjs(t).format('D MMM HH:mm'))} · No data`)
+    if (!rows.length) return head(`${escapeHtml(dayjs(t).format('D MMM HH:mm'))} · ${NO_DATA}`)
     const at = t
     const deployRows = deploys
       .filter(d => d.at >= at && d.at < at + Math.max(bucketMs, 1))
       .map(d => `<div style="margin-top:4px;font-size:11px;color:${palette.accent}">Deploy ${escapeHtml(d.label)}</div>`)
     const when = data.readings
       ? escapeHtml(dayjs(at).format('D MMM HH:mm'))
-      : escapeHtml(formatBucket(at, bucketMs)) + (partialTimes.has(at) ? ' · in progress' : '')
+      : escapeHtml(formatBucket(at, bucketMs)) + (partialTimes.has(at) ? ` · ${IN_PROGRESS}` : '')
     return head(when) + rows.join('') + deployRows.join('')
   }
 
@@ -565,6 +591,409 @@ export function buildTimeChartOption(
 }
 
 // ---------------------------------------------------------------------------
+// Picking a bucket or a range
+// ---------------------------------------------------------------------------
+
+/** The plot's edges, in pixels from the chart's top left. */
+export interface PlotBox {
+  left: number
+  right: number
+  top: number
+  bottom: number
+}
+
+type PlotChart = Pick<EChartsType, 'convertToPixel' | 'containPixel' | 'getHeight'>
+
+/**
+ * Where ECharts drew the plot. The x axis runs from `from` to `to`, so its ends are where those
+ * times are; the top and bottom are found with containPixel, to a tenth of a pixel. Null until
+ * the chart is drawn.
+ */
+export function measurePlot(chart: PlotChart, from: number, to: number): PlotBox | null {
+  try {
+    const left = chart.convertToPixel({ xAxisIndex: 0 }, from)
+    const right = chart.convertToPixel({ xAxisIndex: 0 }, to)
+    const height = chart.getHeight()
+    if (!Number.isFinite(left) || !Number.isFinite(right) || !(right > left) || !(height > 0)) return null
+    const x = (left + right) / 2
+    const inside = (y: number) => chart.containPixel({ gridIndex: 0 }, [x, y])
+    const middle = height / 2
+    if (!inside(middle)) return null
+    return { left, right, top: edge(inside, middle, 0), bottom: edge(inside, middle, height) }
+  } catch {
+    // Not laid out yet
+    return null
+  }
+}
+
+/** The last y from `from` toward `toward` that is still in the plot, to a tenth of a pixel. */
+function edge(inside: (y: number) => boolean, from: number, toward: number): number {
+  if (inside(toward)) return toward
+  let a = from
+  let b = toward
+  while (Math.abs(b - a) > 1 / 128) {
+    const mid = (a + b) / 2
+    if (inside(mid)) a = mid
+    else b = mid
+  }
+  return Math.round(a * 10) / 10
+}
+
+function samePlot(a: PlotBox | null, b: PlotBox | null): boolean {
+  return a === b || (!!a && !!b && a.left === b.left && a.right === b.right && a.top === b.top && a.bottom === b.bottom)
+}
+
+/** A touch that moves further than this is a scroll, not a tap. */
+const TAP_SLOP_PX = 10
+/** The label above a range sits this far into the plot, as the design has it. */
+const LABEL_INSET_PX = 6
+
+/** Whether the element has the focus a keyboard gives: a click focuses the chart too, without it. */
+function keyboardFocus(el: HTMLElement): boolean {
+  try {
+    return el.matches(':focus-visible')
+  } catch {
+    return true
+  }
+}
+
+/** A range being picked, by its buckets' points: where it started, and where it is now. */
+interface Pending {
+  a: number
+  b: number
+}
+
+interface Gesture {
+  stop: () => void
+  /** Stops it and drops what it was picking (Esc). */
+  cancel: () => void
+}
+
+interface PickingInput {
+  label: string
+  figure: HTMLElement | null
+  series: TimeChartSeries[]
+  from: number
+  to: number
+  bucketMs: number
+  readings?: boolean
+  now?: number
+  formatValue: (v: number) => string
+  onSelect?: (from: Date, to: Date) => void
+  selection?: TimeChartSelection | null
+  describeSelection?: (from: Date, to: Date) => string
+}
+
+/**
+ * Clicking, dragging, tapping and the keys, over a chart drawn by ECharts. The pointer's time comes
+ * from the plot's edges, which ECharts lays out; the band is drawn in HTML around its canvas.
+ */
+function usePicking({
+  label,
+  figure,
+  series,
+  from,
+  to,
+  bucketMs,
+  readings,
+  now,
+  formatValue,
+  onSelect,
+  selection,
+  describeSelection,
+}: PickingInput) {
+  const picking = !!onSelect
+  const banded = picking || selection != null
+  const [chart, setChart] = useState<EChartsType | null>(null)
+  const [plot, setPlot] = useState<PlotBox | null>(null)
+  // Buckets by their points, which stay put when a refetch adds a bucket at the end
+  const [cursor, setCursor] = useState<number | null>(null)
+  const [anchor, setAnchor] = useState<number | null>(null)
+  const [pending, setPending] = useState<Pending | null>(null)
+  const [live, setLive] = useState('')
+  const gesture = useRef<Gesture | null>(null)
+  const lastTap = useRef<number | null>(null)
+  const labelRef = useRef<HTMLDivElement>(null)
+  const [labelWidth, setLabelWidth] = useState(0)
+
+  const buckets = useMemo(
+    () => (banded ? chartBuckets({ series, from, to, bucketMs, readings }) : []),
+    [banded, series, from, to, bucketMs, readings],
+  )
+  const selFrom = selection ? toMs(selection.from) : null
+  const selTo = selection ? toMs(selection.to) : null
+  const selected = useMemo(
+    () => (selFrom == null || selTo == null ? null : bucketsIn(buckets, selFrom, selTo)),
+    [buckets, selFrom, selTo],
+  )
+
+  // The plot moves when the data, the width or the axis labels change: measure it after each draw
+  useEffect(() => {
+    if (!chart || !banded) return
+    const update = () => {
+      if (chart.isDisposed()) return
+      const next = measurePlot(chart, from, to)
+      setPlot(prev => (samePlot(prev, next) ? prev : next))
+    }
+    update()
+    chart.on('finished', update)
+    return () => {
+      chart.off('finished', update)
+    }
+  }, [chart, banded, from, to])
+
+  // A drag still going when the chart goes away stops listening. The gesture is read when the
+  // chart unmounts, not now: it's whichever one is going then.
+  useEffect(() => {
+    const going = gesture
+    return () => going.current?.stop()
+  }, [])
+
+  const index = (at: number) => bucketAt(buckets, at)
+  const bucket = (i: number) => buckets[i] as ChartBucket
+
+  const ensurePlot = (): PlotBox | null => {
+    if (plot) return plot
+    const next = chart && !chart.isDisposed() ? measurePlot(chart, from, to) : null
+    if (next) setPlot(next)
+    return next
+  }
+  const xOf = (box: PlotBox, t: number) => box.left + ((t - from) / (to - from)) * (box.right - box.left)
+
+  /** The time under the pointer, held to the axis; null outside the plot when `inside` is asked. */
+  const timeUnder = (clientX: number, clientY: number, box: PlotBox, inside: boolean): number | null => {
+    if (!figure) return null
+    const rect = figure.getBoundingClientRect()
+    const x = clientX - rect.left
+    const y = clientY - rect.top
+    if (inside && (x < box.left || x > box.right || y < box.top || y > box.bottom)) return null
+    const share = Math.min(1, Math.max(0, (x - box.left) / (box.right - box.left)))
+    return from + share * (to - from)
+  }
+
+  /** Picks buckets a to b, in either order: a is where the range started, b where it ended. */
+  const commit = (a: number, b: number) => {
+    setPending(null)
+    setAnchor(bucket(a).at)
+    setCursor(bucket(b).at)
+    onSelect?.(new Date(bucket(Math.min(a, b)).from), new Date(bucket(Math.max(a, b)).to))
+  }
+
+  /** Where a Shift-click grows a range from: where the picked one started, or the last pick. */
+  const shiftBase = (): number | null => {
+    const a = anchor == null ? null : index(anchor)
+    if (selection === undefined) return a
+    if (!selected) return null
+    return a != null && a >= selected[0] && a <= selected[1] ? a : selected[0]
+  }
+
+  /** A bucket's values as the tooltip gives them, for a chart that doesn't describe its own. */
+  const valuesAt = (at: number): string => {
+    const rows = series.flatMap(s => {
+      const v = s.points.find(([t]) => toMs(t) === at)?.[1]
+      return v != null && Number.isFinite(v) ? [`${s.name} ${formatValue(v)}`] : []
+    })
+    return rows.length ? rows.join(', ') : NO_DATA
+  }
+
+  /** What the live region says: "12 Nov 14:15 – 15:00, 3 buckets, 897 errors". */
+  const describe = (a: number, b: number): string => {
+    const first = bucket(Math.min(a, b))
+    const last = bucket(Math.max(a, b))
+    const n = Math.abs(b - a) + 1
+    const unfinished = !readings && last.end > (now ?? Date.now())
+    const when = spanText(first, last, bucketMs, readings) + (unfinished ? ` · ${IN_PROGRESS}` : '')
+    const figures = describeSelection
+      ? describeSelection(new Date(first.from), new Date(last.to))
+      : n === 1
+        ? valuesAt(first.at)
+        : ''
+    return [when, n > 1 ? bucketCount(n) : '', figures].filter(Boolean).join(', ')
+  }
+
+  const showTip = (i: number) => {
+    const box = ensurePlot()
+    if (!chart || chart.isDisposed() || !box) return
+    chart.dispatchAction({ type: 'showTip', x: xOf(box, bucket(i).at), y: (box.top + box.bottom) / 2 })
+  }
+
+  const onPointerDown = (e: ReactPointerEvent<HTMLElement>) => {
+    if (!onSelect || !buckets.length || (e.pointerType === 'mouse' && e.button !== 0)) return
+    const box = ensurePlot()
+    const t0 = box ? timeUnder(e.clientX, e.clientY, box, true) : null
+    if (!box || t0 == null) return
+    gesture.current?.cancel()
+    const id = e.pointerId
+    const down = bucketAt(buckets, t0)
+
+    if (e.pointerType !== 'mouse') {
+      // Tap only: a drag scrolls the page. The first tap on a bucket shows its tooltip; the second picks it.
+      const x0 = e.clientX
+      const y0 = e.clientY
+      const up = (ev: PointerEvent) => {
+        if (ev.pointerId !== id) return
+        stop()
+        if (Math.hypot(ev.clientX - x0, ev.clientY - y0) > TAP_SLOP_PX) return
+        const at = bucket(down).at
+        if (lastTap.current === at) {
+          lastTap.current = null
+          commit(down, down)
+        } else {
+          lastTap.current = at
+        }
+      }
+      const stop = () => {
+        window.removeEventListener('pointerup', up)
+        window.removeEventListener('pointercancel', stop)
+        gesture.current = null
+      }
+      window.addEventListener('pointerup', up)
+      window.addEventListener('pointercancel', stop)
+      gesture.current = { stop, cancel: stop }
+      return
+    }
+
+    // A press shorter than one bucket is a click; a Shift-click grows the range from its start
+    const base = e.shiftKey ? shiftBase() : null
+    const pick = (t: number): [number, number] =>
+      Math.abs(t - t0) < bucketMs ? [base ?? down, down] : [down, bucketAt(buckets, t)]
+    const show = ([a, b]: [number, number]) => {
+      const next = { a: bucket(a).at, b: bucket(b).at }
+      setPending(prev => (prev && prev.a === next.a && prev.b === next.b ? prev : next))
+    }
+    const timeOf = (ev: PointerEvent) => timeUnder(ev.clientX, ev.clientY, box, false) ?? t0
+    const move = (ev: PointerEvent) => {
+      if (ev.pointerId === id) show(pick(timeOf(ev)))
+    }
+    const up = (ev: PointerEvent) => {
+      if (ev.pointerId !== id) return
+      const [a, b] = pick(timeOf(ev))
+      stop()
+      commit(a, b)
+    }
+    const cancel = () => {
+      stop()
+      setPending(null)
+    }
+    // Dragging past the chart would select the page's text
+    const noSelect = (ev: Event) => ev.preventDefault()
+    const stop = () => {
+      window.removeEventListener('pointermove', move)
+      window.removeEventListener('pointerup', up)
+      window.removeEventListener('pointercancel', cancel)
+      document.removeEventListener('selectstart', noSelect)
+      gesture.current = null
+    }
+    window.addEventListener('pointermove', move)
+    window.addEventListener('pointerup', up)
+    window.addEventListener('pointercancel', cancel)
+    document.addEventListener('selectstart', noSelect)
+    gesture.current = { stop, cancel }
+    show(pick(t0))
+  }
+
+  const onKeyDown = (e: ReactKeyboardEvent<HTMLElement>) => {
+    if (!onSelect || !buckets.length) return
+    if (e.key === 'Escape') {
+      // Esc drops a range being picked; otherwise it's the page's
+      if (!gesture.current && !pending) return
+      e.preventDefault()
+      e.stopPropagation()
+      gesture.current?.cancel()
+      setPending(null)
+      return
+    }
+    const last = buckets.length - 1
+    const cur = cursor == null ? (selected?.[1] ?? last) : index(cursor)
+    if (e.key === 'Enter') {
+      e.preventDefault()
+      if (pending) commit(index(pending.a), index(pending.b))
+      else commit(cur, cur)
+      return
+    }
+    let next: number
+    if (e.key === 'ArrowRight') next = Math.min(cur + 1, last)
+    else if (e.key === 'ArrowLeft') next = Math.max(cur - 1, 0)
+    else if (e.key === 'Home') next = 0
+    else if (e.key === 'End') next = last
+    else return
+    e.preventDefault()
+    // Shift grows or shrinks the range from the bucket it started on; a move without it starts again
+    const start = e.shiftKey ? (anchor == null ? cur : index(anchor)) : next
+    setCursor(bucket(next).at)
+    setAnchor(bucket(start).at)
+    setPending(e.shiftKey ? { a: bucket(start).at, b: bucket(next).at } : null)
+    showTip(next)
+    setLive(describe(start, next))
+  }
+
+  const onFocus = (e: ReactFocusEvent<HTMLElement>) => {
+    if (!buckets.length || !keyboardFocus(e.currentTarget)) return
+    // On the bucket it was on, or on the picked one when that has moved on: the newest otherwise
+    let cur = cursor == null ? null : index(cursor)
+    let start = anchor == null ? cur : index(anchor)
+    const inSelected = (i: number | null) => i != null && !!selected && i >= selected[0] && i <= selected[1]
+    if (selected && !(inSelected(cur) && inSelected(start))) [start, cur] = selected
+    if (cur == null) cur = start = buckets.length - 1
+    setCursor(bucket(cur).at)
+    setAnchor(bucket(start ?? cur).at)
+    showTip(cur)
+    setLive(describe(cur, cur))
+  }
+
+  const onBlur = () => {
+    if (gesture.current) return
+    lastTap.current = null
+    setPending(null)
+    if (chart && !chart.isDisposed()) chart.dispatchAction({ type: 'hideTip' })
+  }
+
+  // The band: what's being picked, or else what's picked
+  const range = pending ? ([index(pending.a), index(pending.b)] as const) : selected
+  let band: { left: number; width: number; top: number; bottom: number } | null = null
+  let labelText: string | null = null
+  if (range && plot && range[0] >= 0) {
+    const first = bucket(Math.min(range[0], range[1]))
+    const last = bucket(Math.max(range[0], range[1]))
+    const clamp = (x: number) => Math.min(plot.right, Math.max(plot.left, x))
+    const x0 = clamp(xOf(plot, first.from))
+    const width = Math.max(2, clamp(xOf(plot, last.to)) - x0)
+    band = { left: Math.min(x0, plot.right - width), width, top: plot.top, bottom: plot.bottom }
+    if (pending && first !== last) labelText = rangeLabel(first, last, bucketMs, readings)
+  }
+
+  // The label is centred on the band and kept inside the plot, so it needs its own width
+  useLayoutEffect(() => {
+    setLabelWidth(labelRef.current?.offsetWidth ?? 0)
+  }, [labelText])
+  const labelLeft =
+    band && plot ? Math.max(plot.left, Math.min(band.left + band.width / 2 - labelWidth / 2, plot.right - labelWidth)) : 0
+
+  const figureProps = picking
+    ? {
+        role: 'application',
+        'aria-label': `${label}. ${CHART_KEYS}`,
+        tabIndex: 0,
+        onPointerDown,
+        onKeyDown,
+        onFocus,
+        onBlur,
+      }
+    : { role: 'img', 'aria-label': label }
+
+  return {
+    picking,
+    banded,
+    setChart,
+    figureProps,
+    band,
+    label: labelText && plot ? { text: labelText, left: labelLeft, top: plot.top + LABEL_INSET_PX } : null,
+    labelRef,
+    live,
+  }
+}
+
+// ---------------------------------------------------------------------------
 // Component
 // ---------------------------------------------------------------------------
 
@@ -576,6 +1005,7 @@ const EMPTY_HATCH: CSSProperties = {
  * One chart for every time series: a real time axis, gaps drawn as gaps, the unfinished
  * last bucket dashed, the target labelled inside the plot, deploys as markers.
  * Never smoothed, never a made-up line. Drawn at its container's width.
+ * With onSelect, a reader picks a bucket or a range of them; `selection` is drawn as a band.
  */
 export function TimeChart({
   label,
@@ -596,10 +1026,27 @@ export function TimeChart({
   yInterval,
   yWhole,
   now,
+  onSelect,
+  selection,
+  describeSelection,
 }: TimeChartProps) {
   const palette = useChartPalette()
   const [figure, setFigure] = useState<HTMLElement | null>(null)
   const widthPx = useWidth(figure)
+  const pick = usePicking({
+    label,
+    figure,
+    series,
+    from: toMs(from),
+    to: toMs(to),
+    bucketMs,
+    readings,
+    now,
+    formatValue: formatValue ?? defaultFormat,
+    onSelect,
+    selection,
+    describeSelection,
+  })
   const empty = useMemo(() => !hasChartData({ series, from, to, bucketMs }), [series, from, to, bucketMs])
   const option = useMemo(
     () =>
@@ -623,9 +1070,61 @@ export function TimeChart({
     )
   }
 
+  const { band } = pick
   return (
-    <figure ref={setFigure} role="img" aria-label={label} className={cn('min-w-0', className)}>
-      <ReactEChartsCore echarts={echarts} option={option} notMerge lazyUpdate style={{ width: '100%', height }} />
+    <figure
+      ref={setFigure}
+      {...pick.figureProps}
+      className={cn(
+        'min-w-0',
+        pick.banded && 'relative',
+        pick.picking &&
+          'rounded-token-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-accent',
+        className,
+      )}
+    >
+      {band && (
+        // Under the chart, whose canvas is clear: the grid, the line and the hatch draw over it
+        <div
+          aria-hidden="true"
+          data-band="fill"
+          className="pointer-events-none absolute bg-accent-soft"
+          style={{ left: band.left, width: band.width, top: band.top, height: band.bottom - band.top }}
+        />
+      )}
+      <ReactEChartsCore
+        echarts={echarts}
+        option={option}
+        notMerge
+        lazyUpdate
+        style={{ width: '100%', height }}
+        onChartReady={pick.setChart}
+      />
+      {band && (
+        // A strip on the time axis, so the band still reads where its fill is faint
+        <div
+          aria-hidden="true"
+          data-band="strip"
+          className="pointer-events-none absolute bg-accent"
+          style={{ left: band.left, width: band.width, top: band.bottom - 1.5, height: 3 }}
+        />
+      )}
+      {pick.label && (
+        <div
+          ref={pick.labelRef}
+          aria-hidden="true"
+          data-band="label"
+          className="pointer-events-none absolute whitespace-nowrap rounded-[5px] border border-line-strong bg-surface px-2 text-[11px] font-semibold leading-[18px] text-text"
+          style={{ left: pick.label.left, top: pick.label.top }}
+        >
+          {pick.label.text}
+        </div>
+      )}
+      {pick.picking && (
+        <p aria-live="polite" className="sr-only">
+          {pick.live}
+        </p>
+      )}
     </figure>
   )
 }
