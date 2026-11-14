@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, useLocation } from 'react-router-dom'
@@ -7,6 +7,8 @@ import { TimeRangeProvider } from '@/contexts/TimeRangeContext'
 import { TimeControl } from '@/ui/TimeControl'
 import { tracePollMs } from '@/hooks/useTraces'
 import { DAY, HOUR } from '@/lib/time-range'
+import { tracesHref } from '@/lib/drill'
+import type { DrillTracesLink } from '@/api/drill'
 import { Traces } from '../Traces'
 import { tracesLink } from '../Services'
 
@@ -408,5 +410,106 @@ describe('Traces words and durations', () => {
     refuse = 'Traces can be listed over at most 7 days.'
     renderAt('/traces?from=now-30d&to=now')
     expect(await screen.findByText('Failed to load traces')).toBeInTheDocument()
+  })
+})
+
+describe('Open in Traces', () => {
+  // The panel's errors for an availability SLO on POST /payments, one 15-minute bucket (traces_link)
+  const ERRORS: DrillTracesLink = {
+    service: 'checkout',
+    operation: 'POST /payments',
+    entry: 'served',
+    tab: 'errors',
+    min_duration: null,
+    from: '2026-11-12T14:30:00Z',
+    to: '2026-11-12T14:45:00Z',
+  }
+  const RANGE = 'from=2026-11-12T14%3A30%3A00Z&to=2026-11-12T14%3A45%3A00Z'
+  const SERVED = 'Served requests only'
+  const operationFilter = () => screen.queryByRole('group', { name: 'Operation' })
+
+  it('lands on the errors tab with the list’s operation, served requests and range, and keeps its URL', async () => {
+    const href = tracesHref(ERRORS)
+    renderAt(href)
+    expect(tab(/Error Traces/)).toHaveAttribute('aria-selected', 'true')
+    const filters = { service_name: 'checkout', operation: 'POST /payments', entry: 'served', from: ERRORS.from, to: ERRORS.to }
+    await asked('/api/traces/errors', filters)
+    // The slow tab's badge counts from the same requests
+    await asked('/api/traces/slow', filters)
+    // All Traces lists whole traces: the range and service only
+    const all = await asked('/api/traces', { service_name: 'checkout', from: ERRORS.from, to: ERRORS.to })
+    expect(all).not.toHaveProperty('operation')
+    expect(all).not.toHaveProperty('entry')
+    expect(trigger()).toHaveAccessibleName(/, paused$/)
+    expect(within(operationFilter()!).getByText('POST /payments')).toBeInTheDocument()
+    expect(screen.getByText(SERVED)).toBeInTheDocument()
+    expect(where()).toBe(href)
+  })
+
+  it('lands on the slow tab at the histogram’s edge, at full precision', async () => {
+    renderAt(tracesHref({ ...ERRORS, operation: null, tab: 'slow', min_duration: 304.4370214406966 }))
+    const asks = await asked('/api/traces/slow', { min_duration_ms: '304.4370214406966', service_name: 'checkout', entry: 'served' })
+    expect(asks).not.toHaveProperty('operation')
+    expect(screen.getByText('Min Duration: 304 ms')).toBeInTheDocument()
+    expect(operationFilter()).toBeNull()
+    expect(screen.getByText(SERVED)).toBeInTheDocument()
+    expect(where()).toBe(`/traces?${RANGE}&tab=slow&service=checkout&entry=served&min_duration=304.4370214406966`)
+  })
+
+  it('takes a bucket still filling up, its end cut at now', async () => {
+    const now = Date.now()
+    const link = { ...ERRORS, from: new Date(now - 5 * 60_000).toISOString(), to: new Date(now + 10 * 60_000).toISOString() }
+    const href = tracesHref(link)
+    const to = new URL(href, 'http://x').searchParams.get('to')!
+    expect(Date.parse(to)).toBeLessThanOrEqual(Date.now())
+    renderAt(href)
+    await asked('/api/traces/errors', { from: link.from, to, operation: 'POST /payments' })
+    expect(trigger()).toHaveAccessibleName(/, paused$/)
+  })
+
+  it('shows the filters only on the tabs they narrow, and the URL keeps them for those tabs', async () => {
+    renderAt(tracesHref(ERRORS))
+    await userEvent.click(tab(/All Traces/))
+    expect(operationFilter()).toBeNull()
+    expect(screen.queryByText(SERVED)).toBeNull()
+    await waitFor(() => expect(where()).toBe(`/traces?${RANGE}&service=checkout`))
+    await userEvent.click(tab(/Slow Traces/))
+    expect(operationFilter()).toBeInTheDocument()
+    await asked('/api/traces/slow', { operation: 'POST /payments', entry: 'served' })
+    await userEvent.click(tab(/Error Traces/))
+    await waitFor(() => expect(where()).toBe(tracesHref(ERRORS)))
+  })
+
+  it('takes each filter off with its own button, leaving focus on the service', async () => {
+    renderAt(tracesHref(ERRORS))
+    await asked('/api/traces/errors', { operation: 'POST /payments' })
+    await userEvent.click(screen.getByRole('button', { name: 'Clear the operation filter' }))
+    expect(operationFilter()).toBeNull()
+    expect(screen.getByRole('combobox')).toHaveFocus()
+    await waitFor(() => expect(lastRequest('/api/traces/errors')!.searchParams.has('operation')).toBe(false))
+    expect(lastRequest('/api/traces/errors')!.searchParams.get('entry')).toBe('served')
+    await userEvent.click(screen.getByRole('button', { name: 'Clear the served requests filter' }))
+    expect(screen.queryByText(SERVED)).toBeNull()
+    expect(screen.getByRole('combobox')).toHaveFocus()
+    await waitFor(() => expect(lastRequest('/api/traces/errors')!.searchParams.has('entry')).toBe(false))
+    expect(where()).toBe(`/traces?${RANGE}&tab=errors&service=checkout`)
+  })
+
+  it('leaves the operation behind for another service, and keeps the served requests', async () => {
+    renderAt(tracesHref(ERRORS))
+    await userEvent.selectOptions(screen.getByRole('combobox'), await screen.findByRole('option', { name: 'accounts' }))
+    const asks = await asked('/api/traces/errors', { service_name: 'accounts', entry: 'served' })
+    expect(asks).not.toHaveProperty('operation')
+    expect(operationFilter()).toBeNull()
+    expect(screen.getByText(SERVED)).toBeInTheDocument()
+  })
+
+  it('filters nothing for a link without them, or with an entry it doesn’t know', async () => {
+    renderAt('/traces?tab=errors&service=checkout&entry=all')
+    const asks = await asked('/api/traces/errors', { service_name: 'checkout' })
+    expect(asks).not.toHaveProperty('entry')
+    expect(asks).not.toHaveProperty('operation')
+    expect(screen.queryByText(SERVED)).toBeNull()
+    await waitFor(() => expect(where()).toBe('/traces?tab=errors&service=checkout'))
   })
 })

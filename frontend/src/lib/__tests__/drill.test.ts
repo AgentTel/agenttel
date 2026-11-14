@@ -216,25 +216,38 @@ describe('the panel’s times', () => {
 })
 
 describe('Open in Traces', () => {
-  it('lands on the errors tab for the list’s operation and range', () => {
-    const href = tracesHref({
-      service: 'checkout',
-      operation: 'POST /payments',
-      entry: 'served',
-      tab: 'errors',
-      min_duration: null,
-      from: '2026-11-12T14:30:00Z',
-      to: '2026-11-12T14:45:00Z',
-    })
-    expect(href).toBe('/traces?service=checkout&operation=POST+%2Fpayments&entry=served&tab=errors&from=2026-11-12T14%3A30%3A00Z&to=2026-11-12T14%3A45%3A00Z')
+  const NOW = Date.parse('2026-11-12T16:02:14.650Z')
+  const errors = {
+    service: 'checkout',
+    operation: 'POST /payments',
+    entry: 'served',
+    tab: 'errors',
+    min_duration: null,
+    from: '2026-11-12T14:30:00Z',
+    to: '2026-11-12T14:45:00Z',
+  } as const
+
+  it('lands on the errors tab for the list’s operation and range, in the order the Traces page writes its URL', () => {
+    expect(tracesHref(errors, NOW)).toBe(
+      '/traces?from=2026-11-12T14%3A30%3A00Z&to=2026-11-12T14%3A45%3A00Z&tab=errors&service=checkout&operation=POST+%2Fpayments&entry=served',
+    )
   })
 
   it('and on the slow tab at the histogram’s edge, at full precision', () => {
     const href = new URL(
-      tracesHref({ service: 'search', operation: null, entry: null, tab: 'slow', min_duration: 304.4370214406966, from: 'a', to: 'b' }),
+      tracesHref({ service: 'search', operation: null, entry: null, tab: 'slow', min_duration: 304.4370214406966, from: 'a', to: 'b' }, NOW),
       'http://x',
     )
     expect(Object.fromEntries(href.searchParams)).toEqual({ service: 'search', tab: 'slow', min_duration: '304.4370214406966', from: 'a', to: 'b' })
+  })
+
+  it('ends a bucket still filling up at now, to the second, as the Traces page takes no range ending later', () => {
+    // The server ends the list at its next rollup step, 16:03, which is still to come
+    const href = new URL(tracesHref({ ...errors, from: '2026-11-12T16:00:00Z', to: '2026-11-12T16:03:00Z' }, NOW), 'http://x')
+    expect(href.searchParams.get('from')).toBe('2026-11-12T16:00:00Z')
+    expect(href.searchParams.get('to')).toBe('2026-11-12T16:02:14Z')
+    // A range that has ended keeps its own end, as the server wrote it
+    expect(new URL(tracesHref(errors, NOW), 'http://x').searchParams.get('to')).toBe('2026-11-12T14:45:00Z')
   })
 })
 

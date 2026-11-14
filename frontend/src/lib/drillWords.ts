@@ -313,3 +313,12 @@ export function statusLabel(scheme: 'http' | 'grpc' | null, code: number | null)
 
 // NEEDS_UX: a request row's status when it's gRPC's ("502" for HTTP, as the approved design has it)
 export const NEEDS_UX_GRPC_ROW = (code: number) => `gRPC ${code}`
+
+// --- The Traces page, as Open in Traces lands on it ---
+
+// NEEDS_UX: the filter Open in Traces brings for an SLO that counts the requests its service served (entry=served)
+export const NEEDS_UX_TRACES_SERVED_ONLY = 'Served requests only'
+// NEEDS_UX: the button that takes the operation filter off, named for screen readers
+export const NEEDS_UX_TRACES_CLEAR_OPERATION = 'Clear the operation filter'
+// NEEDS_UX: the button that takes the served requests filter off, named for screen readers
+export const NEEDS_UX_TRACES_CLEAR_SERVED_ONLY = 'Clear the served requests filter'

@@ -12,6 +12,7 @@ import { toastDone, toastFailed } from '@/ui/toast'
 import { copyText } from './clipboard'
 import { LINK_COPIED, NEEDS_UX_LINK_NOT_COPIED, type SelectionUnit } from './drillWords'
 import { absoluteParams, relativeOffset } from './time-range'
+import { tracesPath, type TracesView } from './traces-url'
 
 /** A chart's panel, open on whole buckets [from, to): `to` is the last bucket's own end, even while it fills up. */
 export interface DrillSelection {
@@ -203,15 +204,15 @@ export function spanEnds(from: number, to: number): [string, string] {
   return [clockText(from, { withDate }), clockText(to, { withDate })]
 }
 
-/** The Traces page on a request list's own population: its errors or slow tab, for the operation and the range. */
-export function tracesHref(link: DrillTracesLink): string {
-  const sp = new URLSearchParams()
-  sp.set('service', link.service)
-  if (link.operation) sp.set('operation', link.operation)
-  if (link.entry) sp.set('entry', link.entry)
-  sp.set('tab', link.tab)
-  if (link.min_duration != null) sp.set('min_duration', String(link.min_duration))
-  sp.set('from', link.from)
-  sp.set('to', link.to)
-  return `/traces?${sp.toString()}`
+/**
+ * The Traces page on a request list's own population: its errors or slow tab, for the operation, the requests
+ * it served and the range, as the page writes them. A range on a bucket still filling up ends at the server's
+ * next rollup step, past `now`, and the page takes no range that ends in the future, so the link ends at `now`
+ * instead, to the second.
+ */
+export function tracesHref(link: DrillTracesLink, now: number = Date.now()): string {
+  const to = Date.parse(link.to) > now ? drillTime(Math.floor(now / 1000) * 1000) : link.to
+  const view: Partial<TracesView> = { tab: link.tab, service: link.service, operation: link.operation ?? '', entry: link.entry }
+  if (link.min_duration != null) view.minDuration = link.min_duration
+  return tracesPath(view, { from: link.from, to })
 }

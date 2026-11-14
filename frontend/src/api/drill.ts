@@ -138,10 +138,12 @@ export interface DrillStatusGroup {
 /** Why a request list can't cover every request its bars count, in the order the panel words them. */
 export type DrillLimit = 'expired' | 'expired_before' | 'uncounted' | 'capped' | 'sampled' | 'not_kept'
 
+/** The Traces page's URL params for the list's own population (lib/traces-url.ts reads the same names). */
 export interface DrillTracesLink {
   service: string
   operation: string | null
-  entry: string | null
+  /** "served" when the SLO counts the requests its service served (its entry spans); null when it counts every span. */
+  entry: 'served' | null
   tab: 'errors' | 'slow'
   /** The histogram edge, at full precision, on the slow tab. */
   min_duration: number | null

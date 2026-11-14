@@ -565,19 +565,24 @@ export const api = {
   },
   getTrace: (traceId: string) => request<TraceDetail>(`/traces/${encodeURIComponent(traceId)}`),
   /** Root and child spans at or over the threshold, slowest first, from recent traces. */
-  listSlowTraces: (minDurationMs?: number, params?: { service_name?: string; from?: string; to?: string; limit?: number }) => {
+  listSlowTraces: (minDurationMs?: number, params?: SpanListParams) => {
     const sp = new URLSearchParams()
     if (minDurationMs !== undefined) sp.set('min_duration_ms', String(minDurationMs))
     if (params?.service_name) sp.set('service_name', params.service_name)
+    if (params?.operation) sp.set('operation', params.operation)
+    if (params?.entry) sp.set('entry', params.entry)
     if (params?.from) sp.set('from', params.from)
     if (params?.to) sp.set('to', params.to)
     if (params?.limit) sp.set('limit', String(params.limit))
     const qs = sp.toString()
     return request<SpanInfo[]>(`/traces/slow${qs ? `?${qs}` : ''}`)
   },
-  listErrorTraces: (params?: { service_name?: string; from?: string; to?: string; limit?: number }) => {
+  /** Error spans, newest first. */
+  listErrorTraces: (params?: SpanListParams) => {
     const sp = new URLSearchParams()
     if (params?.service_name) sp.set('service_name', params.service_name)
+    if (params?.operation) sp.set('operation', params.operation)
+    if (params?.entry) sp.set('entry', params.entry)
     if (params?.from) sp.set('from', params.from)
     if (params?.to) sp.set('to', params.to)
     if (params?.limit) sp.set('limit', String(params.limit))
@@ -2015,6 +2020,18 @@ export interface TraceSummary {
   has_error: number
   call_chain?: string[]
   root_cause_service?: string | null
+}
+
+/** GET /traces/slow and /traces/errors: what they filter by, beside the threshold. */
+export interface SpanListParams {
+  service_name?: string
+  /** One operation's spans: the drill's traces_link names it. */
+  operation?: string
+  /** Entry spans only, the requests a service served, as an SLO counts them. */
+  entry?: 'served'
+  from?: string
+  to?: string
+  limit?: number
 }
 
 export interface SpanInfo {

@@ -413,7 +413,7 @@ describe('the SLO page’s drill-down', () => {
       // The bucket matches its bar: the chart stays as it was read
       expect(seriesRefetch).not.toHaveBeenCalled()
       const traces = within(panel).getByRole('link', { name: 'Open in Traces' })
-      expect(traces.getAttribute('href')).toMatch(/^\/traces\?service=checkout&operation=POST\+%2Fcheckout&entry=served&tab=errors&/)
+      expect(traces.getAttribute('href')).toMatch(/^\/traces\?from=[^&]+&to=[^&]+&tab=errors&service=checkout&operation=POST\+%2Fcheckout&entry=served$/)
       expect(within(panel).getAllByRole('link', { name: /^\d\d:\d\d:\d\d 502/ })[0]).toHaveAttribute('href', expect.stringMatching(/^\/traces\/trace-/))
     })
 
