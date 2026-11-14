@@ -11,7 +11,7 @@ Everyone taking part follows the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 We use the [Developer Certificate of Origin](https://developercertificate.org), not a CLA. Signing off
 says you have the right to submit the work under this project's license, Apache-2.0. Every commit in
-a pull request needs one.
+a pull request needs one, and the DCO check on each pull request looks for it.
 
 Add a `Signed-off-by` line with your real name and email using `-s`:
 
