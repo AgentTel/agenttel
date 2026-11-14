@@ -90,11 +90,8 @@ async def test_requests_under_limit_pass(client: AsyncClient):
 @pytest.mark.asyncio
 async def test_rate_limit_returns_429(client: AsyncClient, isolated_test_tenant: str):
     """Exceeding the per-IP bucket should return 429."""
-    # Pre-drain the bucket so the next request is rate-limited.
-    # TenantRateLimitMiddleware keys by ``tenant:<id>`` when a tenant
-    # context is set (which the per-test fixture does), and falls back to
-    # IP otherwise — drain both so the next request is rate-limited
-    # regardless of which key the middleware picks.
+    # Pre-drain the bucket so the next request is rate-limited. With auth off
+    # every request counts per client IP; the tenant key is drained too, harmlessly.
     limiter = _find_rate_limiter()
     assert limiter is not None
     now = time.monotonic()

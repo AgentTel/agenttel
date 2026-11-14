@@ -65,11 +65,12 @@ CREATE TABLE IF NOT EXISTS tenants (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
     slug TEXT UNIQUE NOT NULL,
-    plan TEXT NOT NULL DEFAULT 'free',
     is_active INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL,
     updated_at TEXT
 );
+-- The tenant's own request rate limit (requests a minute, 0 = none); NULL: TENANT_RATE_LIMIT_RPM.
+ALTER TABLE tenants ADD COLUMN IF NOT EXISTS rate_limit_rpm INTEGER;
 
 CREATE TABLE IF NOT EXISTS services (
     name        TEXT NOT NULL,
@@ -912,10 +913,10 @@ class PostgresStorage(StorageBackend):
 
         now = datetime.now(timezone.utc).isoformat()
         await self.db.execute(
-            """INSERT INTO tenants (id, name, slug, plan, is_active, created_at)
-               VALUES (?, ?, ?, ?, 1, ?)
+            """INSERT INTO tenants (id, name, slug, is_active, created_at)
+               VALUES (?, ?, ?, 1, ?)
                ON CONFLICT (id) DO NOTHING""",
-            ("default", "Default", "default", "free", now),
+            ("default", "Default", "default", now),
         )
         await self.db.commit()
         logger.info("Default tenant ensured")
@@ -1365,29 +1366,38 @@ class PostgresStorage(StorageBackend):
         tenant_id: str,
         name: str,
         slug: str,
-        plan: str,
         created_at: str,
     ) -> None:
-        """Create or update a tenant."""
+        """Create a tenant, or rename one (name and slug only: its rate limit stays)."""
         from datetime import datetime, timezone
 
         now = datetime.now(timezone.utc).isoformat()
         await self.db.execute(
-            """INSERT INTO tenants (id, name, slug, plan, is_active, created_at, updated_at)
-               VALUES (?, ?, ?, ?, 1, ?, ?)
+            """INSERT INTO tenants (id, name, slug, is_active, created_at, updated_at)
+               VALUES (?, ?, ?, 1, ?, ?)
                ON CONFLICT(id) DO UPDATE SET
                  name = EXCLUDED.name,
                  slug = EXCLUDED.slug,
-                 plan = EXCLUDED.plan,
                  updated_at = EXCLUDED.updated_at""",
-            (tenant_id, name, slug, plan, created_at, now),
+            (tenant_id, name, slug, created_at, now),
         )
         await self.db.commit()
+
+    async def set_tenant_rate_limit(self, tenant_id: str, rate_limit_rpm: int | None) -> bool:
+        """The tenant's own request rate limit (None: the install's). False when there's no such tenant."""
+        from datetime import datetime, timezone
+
+        result = await self.db.execute(
+            "UPDATE tenants SET rate_limit_rpm = ?, updated_at = ? WHERE id = ?",
+            (rate_limit_rpm, datetime.now(timezone.utc).isoformat(), tenant_id),
+        )
+        await self.db.commit()
+        return result.rowcount > 0
 
     async def get_tenant(self, tenant_id: str) -> dict | None:
         """Get a tenant by ID."""
         result = await self.db.execute(
-            "SELECT id, name, slug, plan, is_active, created_at, updated_at "
+            "SELECT id, name, slug, rate_limit_rpm, is_active, created_at, updated_at "
             "FROM tenants WHERE id = ?",
             (tenant_id,),
         )
@@ -1399,7 +1409,7 @@ class PostgresStorage(StorageBackend):
     async def list_tenants(self) -> list[dict]:
         """List all tenants."""
         result = await self.db.execute(
-            "SELECT id, name, slug, plan, is_active, created_at, updated_at "
+            "SELECT id, name, slug, rate_limit_rpm, is_active, created_at, updated_at "
             "FROM tenants ORDER BY created_at",
         )
         rows = await result.fetchall()

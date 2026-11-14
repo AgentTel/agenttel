@@ -232,6 +232,8 @@ services:
       - QUICKSTART_URL=${QUICKSTART_URL:-}
       - LOG_LEVEL=${LOG_LEVEL:-info}
       - AGENT_DEFAULT_POLICY=${AGENT_DEFAULT_POLICY:-require-approval}
+      # API requests a minute for each tenant's signed-in users together. 0 = no limit.
+      - TENANT_RATE_LIMIT_RPM=${TENANT_RATE_LIMIT_RPM:-600}
       # The MCP endpoints and external servers: off until an install turns them on.
       - MCP_ENABLED=${MCP_ENABLED:-false}
       # Hosts and CIDRs a tenant's external MCP server may be at though they are private.
