@@ -106,11 +106,13 @@ export function ByTime({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const days = barMs >= DAY
   const most = days ? mostOn(dayjs(topAt).format('D MMM'), count) : mostAt(clockText(topAt, { withDate: spansDays(first, last) }), count)
   const [startText, endText] = days ? [dayjs(first).format('D MMM'), dayjs(last).format('D MMM')] : spanEnds(first, last)
+  // A bar width with no approved words leaves its place empty, the busiest bar still on the right
+  const heading = byTimeHeading(b.by_time.bar_seconds)
 
   return (
     <div className="border-b border-line px-4 pb-3 pt-2.5">
       <p className="flex justify-between gap-3 text-[11.5px] text-text-3">
-        <span>{byTimeHeading(b.by_time.bar_seconds)}</span>{' '}
+        <span>{heading}</span>{' '}
         <span className="text-right tabular-nums">{most}</span>
       </p>
       <div aria-hidden="true" className="mb-0.5 mt-1 flex h-[34px] items-end gap-0.5">

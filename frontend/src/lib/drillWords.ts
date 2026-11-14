@@ -134,24 +134,28 @@ export const inThis = (unit: SelectionUnit) => `in this ${unit}`
 /** A bucket or range with no requests: the figures' place says so. */
 export const noRequestsIn = (unit: SelectionUnit) => `No requests in this ${unit}.`
 
-/** The selection a step finer: "By minute · most at 14:37: 30 errors". */
-export function byTimeHeading(barSeconds: number): string {
-  const s = barSeconds
-  if (s === 60) return 'By minute'
-  if (s === 900) return 'By 15 minutes'
-  if (s === 300) return 'By 5 minutes'
-  if (s === 3600) return 'By hour'
-  if (s === 21_600) return 'By 6 hours'
-  if (s === 86_400) return 'By day'
-  // "By 2 days", and By {n} days past that
-  if (s % 86_400 === 0) return `By ${s / 86_400} days`
-  if (s % 3600 === 0) return NEEDS_UX_BY_HOURS(s / 3600)
-  return NEEDS_UX_BY_MINUTES(Math.round(s / 60))
+/** By time's heading for each bar width the API gives: 1, 5 and 15 minutes, an hour, 6 hours and a day. */
+const BY_TIME: Readonly<Record<number, string>> = {
+  60: 'By minute',
+  300: 'By 5 minutes',
+  900: 'By 15 minutes',
+  3600: 'By hour',
+  21_600: 'By 6 hours',
+  86_400: 'By day',
 }
-// NEEDS_UX: a bar width the approved words don't name, from a long drag regrouped from its start ("By 12 hours")
-export const NEEDS_UX_BY_HOURS = (n: number) => `By ${n} hours`
-// NEEDS_UX: as above, under an hour ("By 30 minutes")
-export const NEEDS_UX_BY_MINUTES = (n: number) => `By ${n} minutes`
+
+/**
+ * The selection a step finer: "By minute · most at 14:37: 30 errors". The API's bars are only ever those
+ * widths or a whole number of days ("By 2 days", "By {n} days"). Null for any other width: the heading then
+ * shows no "By …" words rather than words nobody approved.
+ */
+export function byTimeHeading(barSeconds: number): string | null {
+  const s = barSeconds
+  const named = BY_TIME[s]
+  if (named) return named
+  if (Number.isInteger(s) && s >= 2 * 86_400 && s % 86_400 === 0) return `By ${s / 86_400} days`
+  return null
+}
 /**
  * The busiest bar of a step under a day: "most at 14:37: 30 errors". Over a range spanning days the time has
  * its date, "most at 12 Nov 14:30: …".

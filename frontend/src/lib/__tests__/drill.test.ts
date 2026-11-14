@@ -314,8 +314,8 @@ describe('Open in Traces', () => {
 })
 
 describe('the panel’s words', () => {
-  it('heads By time by its bar', () => {
-    expect([60, 300, 900, 3600, 21_600, 86_400, 172_800, 432_000].map(byTimeHeading)).toEqual([
+  it('heads By time by its bar, for exactly the widths the API gives', () => {
+    expect([60, 300, 900, 3600, 21_600, 86_400, 172_800, 432_000, 7_776_000].map(byTimeHeading)).toEqual([
       'By minute',
       'By 5 minutes',
       'By 15 minutes',
@@ -324,7 +324,14 @@ describe('the panel’s words', () => {
       'By day',
       'By 2 days',
       'By 5 days',
+      'By 90 days',
     ])
+  })
+
+  it('has no heading for any other width, rather than words nobody approved', () => {
+    for (const s of [120, 1800, 7200, 43_200, 90_000, 129_600, 0, -60, 30, 86_400.5, Number.NaN]) {
+      expect(byTimeHeading(s), String(s)).toBeNull()
+    }
   })
 
   it('gives the limits the API finds in the approved words, character for character', () => {

@@ -1247,6 +1247,25 @@ describe('M: a long drag, in wider bars from its start', () => {
     expect(screen.getByText(dayjs(from).format('D MMM'), { selector: 'p > span' })).toBeInTheDocument()
     expect(screen.getByText(dayjs(to).format('D MMM'), { selector: 'p > span' })).toBeInTheDocument()
   })
+
+  it('a bar width the approved words don’t name has no heading; the busiest bar is still named', async () => {
+    // Half-hour bars: never one of the API's widths, so no words are made up for it
+    const from = at(12, 14)
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({
+          from: iso(from),
+          to: iso(from + 2 * HOUR),
+          by_time: { bar_seconds: 1800, anchored: 'from', bars: bars(from, 1800, [120, 200, 50, 32]) },
+        }),
+      },
+    })
+    open({ from, to: from + 2 * HOUR })
+    const most = await screen.findByText('most at 14:30: 200 errors')
+    expect(most.previousSibling?.previousSibling?.textContent).toBe('')
+    expect(within(panel()).queryByText(/^By (\d|minute|hour|day)/)).not.toBeInTheDocument()
+    expect(panel().querySelectorAll('[data-bar]')).toHaveLength(4)
+  })
 })
 
 describe('O: status labels', () => {

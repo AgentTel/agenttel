@@ -43,6 +43,7 @@ export interface SloDrillBar extends SloDrillFigures {
  * than 60 buckets, regrouped from the selection's start, its last bar shorter.
  */
 export interface SloDrillByTime {
+  /** Only ever 60, 300, 900, 3600, 21600 or 86400, or a whole number of days. */
   bar_seconds: number
   anchored: 'epoch' | 'from'
   bars: SloDrillBar[]
