@@ -123,11 +123,14 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       body: JSON.stringify({ username, password }),
     })
     if (!res.ok) {
-      const body = await res.json().catch(() => ({}))
-      throw new Error(body.detail || 'Login failed')
+      const body = await res.json().catch(() => null)
+      // The server's own sentence when it sends one: a 422's detail is a list, never "[object Object]"
+      const detail: unknown = body?.detail
+      throw new Error(typeof detail === 'string' && detail ? detail : 'Login failed')
     }
-    const data = await res.json()
-    const accessToken = data.access_token
+    const data = await res.json().catch(() => null)
+    const accessToken: unknown = data?.access_token
+    if (typeof accessToken !== 'string' || !accessToken) throw new Error('Login failed')
     localStorage.setItem(TOKEN_KEY, accessToken)
     setToken(accessToken)
     navigate('/', { replace: true })

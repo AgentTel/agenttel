@@ -112,19 +112,25 @@ async def register(
         ) from exc
 
 
+# Checked when nobody signs in as the name given, so that takes as long to refuse as a wrong
+# password: a hash made as every password's is, of a password nobody has.
+_NO_USER_HASH = JWTManager.hash_password(secrets.token_urlsafe(32))
+
+
 @router.post("/login", response_model=TokenResponse)
 async def login(form: LoginRequest):
-    """Login with username and password. Returns a JWT access token."""
-    result = await auth_storage.get_user_by_username(form.username)
-    if result is None:
-        raise HTTPException(
-            status_code=status.HTTP_401_UNAUTHORIZED,
-            detail="Invalid username or password",
-        )
+    """Sign in with a username or an email, and a password. Returns a JWT access token.
 
-    user, password_hash = result
+    Sign-up makes the username from the email and never shows it, so people sign in with the
+    email: ``username`` is the user with that username, else the one with that email, ignoring
+    capitals (AuthStorage.get_user_signing_in). No such user and a wrong password get the same
+    answer, each after one bcrypt check at the cost every password has.
+    """
+    found = await auth_storage.get_user_signing_in(form.username)
+    user, password_hash = found if found is not None else (None, _NO_USER_HASH)
 
-    if not JWTManager.verify_password(form.password, password_hash):
+    password_right = JWTManager.verify_password(form.password, password_hash)
+    if user is None or not password_right:
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid username or password",

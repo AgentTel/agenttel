@@ -67,7 +67,7 @@ export function Login() {
 
           <div>
             <label htmlFor="username" className="block text-sm font-medium text-[var(--color-text-secondary)] mb-1">
-              Username
+              Email or username
             </label>
             <input
               id="username"
@@ -75,11 +75,11 @@ export function Login() {
               value={username}
               onChange={e => setUsername(e.target.value)}
               required
-              aria-label="Username"
+              aria-label="Email or username"
               autoFocus
               autoComplete="username"
               className="w-full px-3 py-2 text-sm text-[var(--color-text-primary)] bg-[var(--color-bg-primary)] border border-[var(--color-border-primary)] rounded-md focus:outline-none focus:ring-2 focus:ring-primary-500 focus:border-primary-500 placeholder-[var(--color-text-tertiary)]"
-              placeholder="Enter your username"
+              placeholder="Enter your email or username"
             />
           </div>
 
