@@ -108,6 +108,13 @@ def test_a_charts_bucket_pins_as_its_response_says():
     (("2026-11-12T14:30:00Z", "soon", 900, 60, AS_OF), "to must be an ISO 8601 time"),
     (("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60, "now"), "as_of must be an ISO 8601 time"),
     (("2026-11-12T14:30:00Z", "9999-12-31T23:59:59-23:00", 900, 60, AS_OF), "to must be an ISO 8601 time"),
+    # Before any chart's range, and before a week's grid can be found on the calendar: never a 500.
+    (("0001-01-01T00:00:00Z", "2026-11-12T14:45:00Z", 604800, 3600, AS_OF), "from can't be before 1970"),
+    (("0001-01-01T00:00:00Z", "0001-01-02T00:00:00Z", 604800, 3600, AS_OF), "from can't be before 1970"),
+    # Minutes from 90 days back: no chart reads them, and its reads would scan 90 days of minute rollups.
+    (("2026-08-14T00:00:00Z", "2026-11-12T00:00:00Z", 21600, 60, AS_OF), "whole minutes only within 7 days"),
+    # The hour before the 7-day chart's first bucket.
+    (("2026-11-05T15:00:00Z", "2026-11-05T16:00:00Z", 3600, 60, AS_OF), "whole minutes only within 7 days"),
 ])
 def test_a_pin_no_chart_could_send_is_refused(args, says):
     *times, as_of = args
@@ -132,6 +139,10 @@ def test_a_pin_no_chart_could_send_is_refused(args, says):
     ("2026-11-05T16:00:00Z", AS_OF.isoformat(), 3600, 60, AS_OF),
     # A step that isn't on the ladder: a status bar's 168-minute slices.
     ("2026-11-12T11:12:00Z", "2026-11-12T14:00:00Z", 10080, 60, AS_OF),
+    # The 7-day chart's first bucket, which starts before 7 days back: the chart read it in minutes.
+    ("2026-11-05T16:00:00Z", "2026-11-05T17:00:00Z", 3600, 60, AS_OF),
+    # A chart from 1970 on, in hours.
+    ("1970-01-01T00:00:00Z", "1970-01-02T00:00:00Z", 86400, 3600, AS_OF),
 ])
 def test_a_pin_a_chart_could_send_is_taken(from_, to, step, resolution, as_of):
     pin = parse_pin(from_, to, step, resolution, as_of.isoformat(), now=NOW)

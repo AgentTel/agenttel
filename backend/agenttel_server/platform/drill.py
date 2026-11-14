@@ -44,6 +44,7 @@ from agenttel_server.platform.telemetry_store.series import (
     DAY,
     HOUR,
     MINUTE,
+    MINUTE_HORIZON,
     RESOLUTIONS,
     ceil_to,
     floor_to,
@@ -64,6 +65,8 @@ MAX_BARS = 60
 RAW_SLOT_WAIT = timedelta(seconds=2)
 RETRY_AFTER_SECONDS = 2
 _RESOLUTION_SECONDS = frozenset(int(r.total_seconds()) for r in RESOLUTIONS)
+# No chart's range starts before it (platform/time_range.py), so no bucket does.
+_EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
 
 
 class DrillRequestError(ValueError):
@@ -136,11 +139,16 @@ def parse_pin(
 
         resolution 60 or 3600; step a whole number of them, at most 7 days
         as_of within [now − 1 h, now + CLOCK_SKEW]
+        from no earlier than 1970, as a chart's range (and before flooring it, which past the
+        calendar's start can't be done)
         from on the step's grid (the plan's aligned start is then from, as the chart's was for that bucket)
         from < to ≤ as_of + CLOCK_SKEW (to can be inside the last bucket: the chart's own to)
         to − from ≤ MAX_RANGE + CLOCK_SKEW + step (a 90-day chart's first bucket starts before its from),
         and no more buckets than a chart has (MAX_BREAKDOWN_BUCKETS: its reads are breakdowns, refused
         over that with a 400 after the pin was taken)
+        minutes only from as_of − MINUTE_HORIZON − step on: a chart reads minutes only when its own
+        start is within 7 days of its as_of, and its first bucket starts less than a step before that.
+        Older, a pin would have its reads scan up to 90 days of minute rollups, which no chart does
     """
     now = to_utc(now) if now is not None else datetime.now(timezone.utc)
     if resolution_seconds not in _RESOLUTION_SECONDS:
@@ -153,6 +161,8 @@ def parse_pin(
         raise DrillRequestError("as_of is in the future")
     if planned < now - PIN_FRESH_FOR:
         raise DrillRequestError("the chart is out of date: load it again and drill from it")
+    if start < _EPOCH:
+        raise DrillRequestError("from can't be before 1970")
     if floor_to(start, step) != start:
         raise DrillRequestError("from must be the start of one of the chart's buckets")
     if end <= start:
@@ -164,6 +174,8 @@ def parse_pin(
     pin = Pin(start=start, end=end, step=step, resolution=resolution, as_of=planned)
     if pin.buckets > MAX_BREAKDOWN_BUCKETS:
         raise DrillRequestError(f"a selection holds at most {MAX_BREAKDOWN_BUCKETS} of a chart's buckets")
+    if resolution == MINUTE and start < planned - MINUTE_HORIZON - step:
+        raise DrillRequestError("a chart reads whole minutes only within 7 days of its as_of")
     return pin
 
 
