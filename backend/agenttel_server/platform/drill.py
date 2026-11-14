@@ -11,7 +11,8 @@ gate on raw reads. Nothing here reads the store or knows a kind of SLO.
           │   span since the chart: the entry rule looks back from as_of with no end, series.py)
           ├─▶ bars_for, minute_bars, regroup: By time, at most MAX_BARS bars that add up to those figures
           └─▶ held_traces ──▶ raw_window, newest_range, slowest_bucket, limited_by: which stored spans a
-              request list reads, and why it can't cover every request the bars count
+              request list reads, and why it can't cover every request the bars count; check_page,
+              request_row, status_groups, more_listed: the page it answers with
 
 Two clocks, named:
 
@@ -29,6 +30,7 @@ Rollup reads take no turn.
 from __future__ import annotations
 
 import asyncio
+import math
 from collections import Counter
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import asynccontextmanager
@@ -37,10 +39,23 @@ from datetime import datetime, timedelta, timezone
 from weakref import WeakKeyDictionary
 
 from agenttel_server.config import settings
-from agenttel_server.models.drill import LIMITED_BY, Anchored, DrillTraces, LimitedBy, StoredSpans
-from agenttel_server.models.telemetry_store import SliBucket, SliSet
+from agenttel_server.models.drill import (
+    LIMITED_BY,
+    Anchored,
+    DrillSpan,
+    DrillStatusGroups,
+    DrillTraces,
+    LimitedBy,
+    StoredSpans,
+    Unattributed,
+)
+from agenttel_server.models.telemetry_store import SliBucket, SliSet, SpanGroup, SpanRecord
 from agenttel_server.platform.telemetry_store import histogram
-from agenttel_server.platform.telemetry_store.base import MAX_BREAKDOWN_BUCKETS, MAX_LOOKUP_RANGE
+from agenttel_server.platform.telemetry_store.base import (
+    MAX_BREAKDOWN_BUCKETS,
+    MAX_LOOKUP_RANGE,
+    MAX_SPANS,
+)
 from agenttel_server.platform.telemetry_store.series import (
     DAY,
     HOUR,
@@ -51,6 +66,7 @@ from agenttel_server.platform.telemetry_store.series import (
     floor_to,
     to_utc,
 )
+from agenttel_server.platform.telemetry_store.traces import status_codes
 from agenttel_server.platform.time_range import CLOCK_SKEW, MAX_RANGE
 
 MAX_STEP = timedelta(days=7)
@@ -65,6 +81,11 @@ LADDER = (MINUTE, 5 * MINUTE, 15 * MINUTE, HOUR, 6 * HOUR, DAY)
 MAX_BARS = 60
 RAW_SLOT_WAIT = timedelta(seconds=2)
 RETRY_AFTER_SECONDS = 2
+# A request list's lengths: "Show 20 more" adds a page, up to the most one lookup returns.
+REQUEST_PAGE = 20
+MAX_REQUESTS = MAX_SPANS
+# A row's error text is under 140 characters.
+ERROR_CHARS = 139
 _RESOLUTION_SECONDS = frozenset(int(r.total_seconds()) for r in RESOLUTIONS)
 # No chart's range starts before it (platform/time_range.py), so no bucket does.
 _EPOCH = datetime(1970, 1, 1, tzinfo=timezone.utc)
@@ -396,6 +417,71 @@ def limited_by(traces: DrillTraces, stored: StoredSpans, matched: float, *, in_p
         if not reasons and not in_progress and stored.weight < matched and not same_count(stored.weight, matched):
             reasons.add("not_kept")
     return [reason for reason in LIMITED_BY if reason in reasons]
+
+
+# -- the page ---------------------------------------------------------------------------
+
+
+def check_page(limit: int) -> None:
+    """A request list is 20, 40, 60, 80 or 100 long: "Show 20 more" adds a page, and at 100 only Open in
+    Traces is left. Raises DrillRequestError (422) for any other length."""
+    if limit % REQUEST_PAGE or not REQUEST_PAGE <= limit <= MAX_REQUESTS:
+        raise DrillRequestError(f"limit must be a multiple of {REQUEST_PAGE} from {REQUEST_PAGE} to {MAX_REQUESTS}")
+
+
+def _error_text(span: SpanRecord) -> str | None:
+    """What went wrong, in a line: the status message, else the first exception event's message, else its
+    type; cut to under 140 characters."""
+    text = span.status_message.strip()
+    if not text:
+        exception = next((e for e in span.events if isinstance(e, Mapping) and e.get("name") == "exception"), None)
+        attributes = exception.get("attributes") if exception is not None else None
+        if isinstance(attributes, Mapping):
+            found = attributes.get("exception.message") or attributes.get("exception.type")
+            text = str(found).strip() if found is not None else ""
+    if not text:
+        return None
+    return text if len(text) <= ERROR_CHARS else text[: ERROR_CHARS - 1] + "…"
+
+
+def request_row(span: SpanRecord) -> DrillSpan:
+    """A stored span as a request list's row: its status codes read as By status reads them
+    (``traces.status_codes``), and no attribute maps."""
+    http, grpc = status_codes(span.attributes)
+    return DrillSpan(
+        trace_id=span.trace_id,
+        span_id=span.span_id,
+        operation=span.operation_name,
+        span_kind=span.span_kind,
+        start_time=span.start_time,
+        end_time=span.end_time,
+        duration_ms=span.duration_ms,
+        status="error" if span.is_error else "ok" if span.status_code == 1 else "unset",
+        http_status=http,
+        grpc_status=grpc,
+        error=_error_text(span),
+        version=span.resource_attributes.get("service.version") or None,
+        weight=span.sample_weight,
+    )
+
+
+def status_groups(groups: Sequence[SpanGroup] | None, matched: float, reasons: Sequence[LimitedBy]) -> DrillStatusGroups:
+    """By status: the count's groups (none when it ran out of time), and, when the list can't cover what
+    the bars count, the rest of ``matched`` under the first reason why, never below 0. The rows and the
+    rest add up to ``matched``, but for spans landing in a bucket still filling."""
+    rows = list(groups or [])
+    unattributed = None
+    if reasons:
+        unattributed = Unattributed(weight=max(0.0, matched - math.fsum(row.weight for row in rows)), reason=reasons[0])
+    return DrillStatusGroups(by="status", rows=rows, unattributed=unattributed)
+
+
+def more_listed(stored: StoredSpans, listed: int, limit: int) -> bool:
+    """Whether a longer list would show more: more spans stored than ``limit``, or, when the count stopped
+    (out of time, or at its cap), a page that came back full."""
+    if stored.spans is not None and stored.spans > limit:
+        return True
+    return (stored.spans is None or stored.capped) and listed >= limit
 
 
 # -- the gate ---------------------------------------------------------------------------

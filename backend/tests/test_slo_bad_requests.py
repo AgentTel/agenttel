@@ -1,0 +1,740 @@
+"""GET /api/slos/{id}/bad-requests: the stored requests behind a selection of an SLO chart's bars.
+
+    GET /series ──────────▶ the pin, as the panel takes it (test_slo_drill.py)
+    GET /breakdown ───────▶ figures.bad: the panel's "of N"
+    GET /bad-requests ────▶ matched == figures.bad; the stored spans by the bars' own rule, newest or
+                            slowest first; stored, By status and limited_by say how much of it they cover
+
+Everything held means the count weighs the bars' bad, and By status's rows add up to it. Each reason the
+stored spans can't cover it is a case here: sampled, expired, partly expired, uncounted, capped, not kept.
+The server's clock is held still, as in test_slo_drill.py.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import uuid
+from datetime import datetime, timedelta, timezone
+from weakref import WeakKeyDictionary
+
+import pytest
+
+from agenttel_server.api import slos as slos_api
+from agenttel_server.auth import dependencies
+from agenttel_server.auth.jwt import JWTManager
+from agenttel_server.auth.models import Role, UserCreate
+from agenttel_server.auth.storage import auth_storage
+from agenttel_server.config import settings
+from agenttel_server.data.storage import storage
+from agenttel_server.models.slo import SloDefinition, SloType
+from agenttel_server.models.telemetry_store import RetentionSettings, SpanRecord
+from agenttel_server.platform import drill
+from agenttel_server.platform import time_range as time_range_module
+from agenttel_server.platform.context import get_tenant_id, set_tenant_id
+from agenttel_server.platform.telemetry_store import (
+    TelemetryQueryLimitError,
+    histogram,
+    telemetry_store,
+)
+from agenttel_server.platform.telemetry_store.memory import MemoryTelemetryStore
+from agenttel_server.platform.telemetry_store.postgres import PostgresTelemetryStore
+from agenttel_server.platform.telemetry_store.series import DAY, HOUR, MINUTE, floor_to
+from tests.test_slo_drill import (
+    OPERATION,
+    SERVICE,
+    Clock,
+    _api_key,
+    _chart,
+    _index,
+    _iso,
+    _pin,
+    _time,
+)
+
+SECOND = timedelta(seconds=1)
+QUARTER = 15 * MINUTE  # the 24-hour chart's step
+VERSION = "2.3.1"
+
+
+@pytest.fixture
+def clock(monkeypatch) -> Clock:
+    held = Clock(floor_to(datetime.now(timezone.utc), HOUR) - timedelta(minutes=22, seconds=30.5))
+    for module in (time_range_module, slos_api):
+        monkeypatch.setattr(module, "datetime", held.datetime)
+    return held
+
+
+def _request(
+    at: datetime, *, operation: str = OPERATION, ms: float = 80.0, error: bool = False, weight: float = 1.0,
+    kind: str = "SERVER", http: int | None = None, grpc: int | None = None, message: str = "",
+    exception: dict[str, str] | None = None,
+) -> SpanRecord:
+    attributes: dict = {}
+    if http is not None:
+        attributes["http.response.status_code"] = http
+    if grpc is not None:
+        attributes["rpc.grpc.status_code"] = grpc
+    return SpanRecord(
+        trace_id=uuid.uuid4().hex, span_id=uuid.uuid4().hex[:16], service_name=SERVICE, operation_name=operation,
+        span_kind=kind, start_time=at - timedelta(milliseconds=ms), end_time=at, duration_ms=ms,
+        status_code=2 if error else 1, status_message=message, is_error=error, sample_weight=weight,
+        attributes=attributes, resource_attributes={"service.version": VERSION},
+        events=[{"name": "exception", "time": _iso(at), "attributes": exception}] if exception else [],
+    )
+
+
+async def _slo(
+    slo_type: SloType = SloType.AVAILABILITY, target: float = 0.995, operation: str | None = OPERATION,
+) -> SloDefinition:
+    slo = SloDefinition(
+        id=str(uuid.uuid4()), name=f"{SERVICE} {slo_type.value}", service_name=SERVICE, operation_name=operation,
+        slo_type=slo_type, target=target,
+    )
+    await storage.save_slo(slo)
+    return slo
+
+
+def _quarter(clock: Clock, back: int = 4) -> datetime:
+    """The start of the 24-hour chart's bucket ``back`` before the one still filling: closed and settled."""
+    return floor_to(clock.at, QUARTER) - back * QUARTER
+
+
+async def _pinned(client, slo: SloDefinition, start: datetime, since: str = "now-24h") -> dict:
+    chart = await _chart(client, slo, since)
+    return _pin(chart, _index(chart, start))
+
+
+async def _figures(client, slo: SloDefinition, pin: dict) -> dict:
+    resp = await client.get(f"/api/slos/{slo.id}/breakdown", params=pin)
+    assert resp.status_code == 200, resp.text
+    return resp.json()["data"]["figures"]
+
+
+async def _requests(client, slo: SloDefinition, pin: dict, headers: dict | None = None, **params) -> tuple[dict, dict]:
+    resp = await client.get(f"/api/slos/{slo.id}/bad-requests", params={**pin, **params}, headers=headers)
+    assert resp.status_code == 200, resp.text
+    body = resp.json()
+    assert body["error"] is None
+    return body["data"], body["meta"]
+
+
+def _newest(spans: list[SpanRecord], n: int) -> list[str]:
+    return [s.span_id for s in sorted(spans, key=lambda s: (s.end_time, s.trace_id), reverse=True)[:n]]
+
+
+def _ids(data: dict) -> list[str]:
+    return [row["span_id"] for row in data["spans"]]
+
+
+def _by_status_adds_up(data: dict, bad: float) -> None:
+    """By status's rows and what it can't attribute add up to the bars' bad count."""
+    groups = data["groups"]
+    rest = groups["unattributed"]["weight"] if groups["unattributed"] else 0.0
+    assert sum(row["weight"] for row in groups["rows"]) + rest == pytest.approx(bad)
+
+
+async def _errors_each_minute(store, start: datetime, *, per_minute: int = 2, weight: float = 1.0) -> list[SpanRecord]:
+    """``per_minute`` failed requests in every minute of the 15-minute bucket at ``start``, with a fast one."""
+    errors = [
+        _request(start + m * MINUTE + (10 + n) * SECOND, error=True, weight=weight, http=502)
+        for m in range(15) for n in range(per_minute)
+    ]
+    await store.write_spans(get_tenant_id(), [*errors, *(_request(start + m * MINUTE) for m in range(15))])
+    return errors
+
+
+# --- everything held -------------------------------------------------------------------------------
+
+
+async def test_every_request_the_bar_counts_is_listed_newest_first_and_by_status(client, memory_telemetry_store, clock):
+    """An operation's availability SLO, nothing sampled or expired: the count weighs the bar's bad, By status's
+    rows add up to it, and the list holds every failed request the bar counts, newest first. A call out, an
+    error of another operation and a span weighing nothing aren't in the bar, so they aren't listed."""
+    slo = await _slo()
+    start = _quarter(clock)
+    errors = [
+        _request(start + m * MINUTE + 20 * SECOND, error=True, ms=300.0, http=504 if m % 3 == 2 else 502)
+        for m in range(14)
+    ]
+    newest = _request(
+        start + 14 * MINUTE + 20 * SECOND, error=True, ms=1211.4, http=504,
+        exception={"exception.type": "TimeoutError", "exception.message": "payment-gateway: upstream timed out"},
+    )
+    errors += [
+        newest,
+        _request(start + 7 * MINUTE + 30 * SECOND, error=True, grpc=14, message="unavailable"),
+        _request(start + 8 * MINUTE + 30 * SECOND, error=True, message="x" * 200),
+        _request(start + 9 * MINUTE + 30 * SECOND, error=True, exception={"exception.type": "ConnectionResetError"}),
+    ]
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        *errors,
+        *(_request(start + m * MINUTE + 10 * SECOND) for m in range(15)),
+        _request(start + 5 * MINUTE, error=True, kind="CLIENT", http=503),  # a call out: not what it served
+        _request(start + 5 * MINUTE, error=True, operation="GET /cart", http=500),
+        _request(start + 6 * MINUTE, error=True, weight=0.0, http=500),  # stands for no request
+    ])
+    pin = await _pinned(client, slo, start)
+    figures = await _figures(client, slo, pin)
+
+    data, meta = await _requests(client, slo, pin, group="status")
+
+    assert figures["bad"] == 18.0
+    assert (data["from"], _time(data["to"]), data["as_of"]) == (pin["from"], _time(pin["to"]), pin["as_of"])
+    assert (data["order"], data["matched"]) == ("newest", figures["bad"])
+    assert data["stored"] == {"spans": 18, "weight": 18.0, "capped": False}
+    assert data["limited_by"] == []
+    assert data["groups"] == {
+        "by": "status",
+        "rows": [
+            {"scheme": "http", "code": 502, "spans": 10, "weight": 10.0},
+            {"scheme": "http", "code": 504, "spans": 5, "weight": 5.0},
+            {"scheme": None, "code": None, "spans": 2, "weight": 2.0},
+            {"scheme": "grpc", "code": 14, "spans": 1, "weight": 1.0},
+        ],
+        "unattributed": None,
+    }
+    _by_status_adds_up(data, figures["bad"])
+    assert _ids(data) == _newest(errors, 20)
+    assert (meta["limit"], meta["has_more"]) == (20, False)
+    assert "timestamp" in meta
+
+    row = data["spans"][0]
+    assert {k: v for k, v in row.items() if not k.endswith("_time")} == {
+        "trace_id": newest.trace_id, "span_id": newest.span_id, "operation": OPERATION, "span_kind": "SERVER",
+        "duration_ms": 1211.4, "status": "error", "http_status": 504, "grpc_status": None,
+        "error": "payment-gateway: upstream timed out", "version": VERSION, "weight": 1.0,
+    }
+    assert (_time(row["start_time"]), _time(row["end_time"])) == (newest.start_time, newest.end_time)
+    by_id = {r["span_id"]: r for r in data["spans"]}
+    grpc, long, reset = (by_id[span.span_id] for span in errors[-3:])
+    assert (grpc["grpc_status"], grpc["http_status"], grpc["error"]) == (14, None, "unavailable")
+    assert long["error"] == "x" * 138 + "…" and len(long["error"]) < 140
+    assert reset["error"] == "ConnectionResetError"
+    assert by_id[errors[0].span_id]["error"] is None
+
+    assert data["traces"] == {
+        "kept_days": None, "held_from": data["traces"]["held_from"], "expired": False, "partly_expired": False,
+    }
+    assert data["traces_link"] == {
+        "service": SERVICE, "operation": OPERATION, "entry": "served", "tab": "errors", "min_duration": None,
+        "from": pin["from"], "to": data["traces_link"]["to"],
+    }
+    assert _time(data["traces_link"]["to"]) == _time(pin["to"])
+
+
+async def test_without_group_there_is_no_by_status(client, memory_telemetry_store, clock):
+    slo = await _slo()
+    start = _quarter(clock)
+    await _errors_each_minute(memory_telemetry_store, start)
+    data, _ = await _requests(client, slo, await _pinned(client, slo, start))
+    assert data["groups"] is None
+    assert data["stored"] == {"spans": 30, "weight": 30.0, "capped": False}
+
+
+async def test_nothing_bad_reads_no_stored_spans(client, memory_telemetry_store, clock, monkeypatch):
+    """No failed request in the bar, or an SLO that can't be measured: nothing to list or cover, and no
+    read of the stored spans."""
+    start = _quarter(clock)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [_request(start + m * MINUTE, ms=900.0) for m in range(15)])
+
+    async def unread(*args, **kwargs):
+        raise AssertionError("no stored span is read when nothing is bad")
+
+    monkeypatch.setattr(memory_telemetry_store, "count_spans", unread)
+    monkeypatch.setattr(memory_telemetry_store, "find_spans", unread)
+    for slo in (await _slo(), await _slo(SloType.LATENCY, 300.0, operation=None)):
+        data, meta = await _requests(client, slo, await _pinned(client, slo, start), group="status")
+        assert (data["matched"], data["spans"], data["limited_by"]) == (0.0, [], [])
+        assert data["stored"] == {"spans": 0, "weight": 0.0, "capped": False}
+        assert data["groups"] == {"by": "status", "rows": [], "unattributed": None}
+        assert meta["has_more"] is False
+
+
+# --- slowest first, and the histogram's edge ----------------------------------------------------------
+
+
+@pytest.mark.parametrize(("weight", "reasons"), [(1.0, []), (3.0, ["sampled"])])
+async def test_a_latency_slos_slow_requests_come_slowest_first(client, memory_telemetry_store, clock, weight, reasons):
+    """Slow is over the top of the threshold's histogram bucket, as the bar counts it: 302 ms isn't listed at
+    300 ms. The 20 slowest are the list, however their weights guide the read. Open in Traces goes to the slow
+    tab at that edge, at full precision."""
+    slo = await _slo(SloType.LATENCY, 300.0)
+    start = _quarter(clock)
+    slow = [
+        _request(start + (i % 15) * MINUTE + (i // 15) * SECOND, ms=320.0 + 97.5 * i, weight=weight, error=i % 7 == 0)
+        for i in range(40)
+    ]
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        *slow, *(_request(start + m * MINUTE + 30 * SECOND, ms=302.0) for m in range(15)),
+        *(_request(start + m * MINUTE + 40 * SECOND, ms=40.0) for m in range(15)),
+    ])
+    pin = await _pinned(client, slo, start)
+    figures = await _figures(client, slo, pin)
+
+    resp = await client.get(f"/api/slos/{slo.id}/bad-requests", params=pin)
+    data, meta = resp.json()["data"], resp.json()["meta"]
+
+    assert figures["bad"] == 40 * weight == data["matched"]
+    assert data["order"] == "slowest"
+    assert data["stored"] == {"spans": 40, "weight": 40 * weight, "capped": False}
+    assert data["limited_by"] == reasons
+    assert _ids(data) == [s.span_id for s in sorted(slow, key=lambda s: s.duration_ms, reverse=True)[:20]]
+    assert meta["has_more"] is True
+    edge = histogram.bucket_upper(histogram.bucket_index(300.0))
+    assert data["traces_link"]["tab"] == "slow"
+    assert data["traces_link"]["min_duration"] == edge
+    assert "304.4370214406966" in resp.text  # every digit the edge has
+
+
+async def test_failed_requests_can_come_slowest_first(client, memory_telemetry_store, clock):
+    """An availability SLO's list by duration: the chart's histogram holds every request, the fast and the
+    failed, so a read guided by it can come up short; the list is still the slowest failures."""
+    slo = await _slo()
+    start = _quarter(clock)
+    failed = [_request(start + (i % 15) * MINUTE + 5 * SECOND, ms=100.0 + 10 * i, error=True) for i in range(30)]
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        *failed, *(_request(start + m * MINUTE + 50 * SECOND, ms=9000.0 + m) for m in range(15)),
+    ])
+    data, _ = await _requests(client, slo, await _pinned(client, slo, start), order="slowest")
+
+    assert data["order"] == "slowest"
+    assert _ids(data) == [s.span_id for s in sorted(failed, key=lambda s: s.duration_ms, reverse=True)[:20]]
+
+
+# --- what the stored spans can't cover --------------------------------------------------------------
+
+
+async def test_sampled_spans_weigh_the_bar_and_the_newest_are_still_listed(client, memory_telemetry_store, clock):
+    """Each kept span stands for 2.5 requests: the count still weighs the bar's bad, and says sampled. The
+    rollup's newest 20 requests are in the last 4 minutes, but only 8 spans: the list reads the whole bucket
+    again and holds the newest 20 spans."""
+    slo = await _slo()
+    start = _quarter(clock)
+    errors = await _errors_each_minute(memory_telemetry_store, start, weight=2.5)
+    pin = await _pinned(client, slo, start)
+    figures = await _figures(client, slo, pin)
+
+    data, meta = await _requests(client, slo, pin, group="status")
+
+    assert figures["bad"] == 75.0 == data["matched"]
+    assert data["stored"] == {"spans": 30, "weight": 75.0, "capped": False}
+    assert data["limited_by"] == ["sampled"]
+    assert data["groups"]["unattributed"] == {"weight": 0.0, "reason": "sampled"}
+    _by_status_adds_up(data, figures["bad"])
+    assert _ids(data) == _newest(errors, 20)
+    assert {row["weight"] for row in data["spans"]} == {2.5}
+    assert meta["has_more"] is True
+
+
+@pytest.mark.parametrize("kept", ["memory after a retention pass", "postgres keeping 7 days"])
+async def test_a_bucket_the_traces_horizon_cuts_through_lists_what_is_kept(client, clock, _pg_storage, kept):
+    """The 7-day chart's first bucket, drilled later: on the request's clock the stored traces start inside
+    what the bar counted. The list holds what's kept, and By status puts the rest under expired_before."""
+    now = clock.at
+    edge = now - 7 * DAY
+    if kept.startswith("memory"):
+        store, later = MemoryTelemetryStore(now=lambda: clock.at), 30 * MINUTE  # its pass cut at the old horizon
+    else:
+        store, later = PostgresTelemetryStore(_pg_storage, build_index=False, retention_days=7), 10 * MINUTE
+    telemetry_store.set_backend(store)
+    slo = await _slo()
+    gone = [_request(edge + 2 * MINUTE + i * SECOND, error=True, http=502) for i in range(3)]
+    held = [_request(edge + 20 * MINUTE + i * SECOND, error=True, http=503) for i in range(5)]
+    await store.write_spans(get_tenant_id(), [*gone, *held, _request(edge + 3 * MINUTE)])
+    if isinstance(store, MemoryTelemetryStore):
+        await store.apply_retention(RetentionSettings(raw_days=7, minute_rollup_days=7, hourly_rollup_days=7))
+    chart = await _chart(client, slo, "now-7d")
+    pin = _pin(chart, 0)
+    assert chart["buckets"][0]["bad"] == 8.0
+
+    clock.at = now + later
+    data, _ = await _requests(client, slo, pin, group="status")
+
+    assert data["traces"]["partly_expired"] is True and data["traces"]["expired"] is False
+    assert data["traces"]["kept_days"] == settings.retention_raw_days
+    assert data["matched"] == 8.0
+    assert data["stored"] == {"spans": 5, "weight": 5.0, "capped": False}
+    assert data["limited_by"] == ["expired_before"]
+    assert sorted(_ids(data)) == sorted(s.span_id for s in held)
+    assert data["groups"]["rows"] == [{"scheme": "http", "code": 503, "spans": 5, "weight": 5.0}]
+    assert data["groups"]["unattributed"] == {"weight": 3.0, "reason": "expired_before"}
+    _by_status_adds_up(data, 8.0)
+
+
+async def test_a_list_over_an_hourly_bar_the_horizon_cuts_through_weighs_what_the_bar_counted(
+    client, clock, _pg_storage,
+):
+    """Postgres keeping 7 days: the 30-day chart's 6-hour bar the 7-day horizon cuts through counts whole
+    hours from the first the store holds as of the chart. The list starts there too, not at the horizon's
+    next minute, so the 40 minutes of failures before that hour, which the bar left out, aren't listed, and
+    nothing the bar counted is expired. The chart is read 80 minutes into a 6-hour bucket."""
+    now = clock.at = floor_to(clock.at, 6 * HOUR) - 6 * HOUR + 80 * MINUTE + 15 * SECOND
+    bucket_start = floor_to(now - 7 * DAY, 6 * HOUR)
+    store = PostgresTelemetryStore(_pg_storage, build_index=False, retention_days=7)
+    telemetry_store.set_backend(store)
+    slo = await _slo()
+    left_out = [_request(now - 7 * DAY + 20 * MINUTE + i * SECOND, error=True, http=500) for i in range(3)]
+    counted = [_request(bucket_start + 150 * MINUTE + i * SECOND, error=True, http=502) for i in range(5)]
+    await store.write_spans(get_tenant_id(), [*left_out, *counted, _request(bucket_start + 4 * HOUR)])
+    chart = await _chart(client, slo, "now-30d")
+    pin = _pin(chart, _index(chart, bucket_start))
+    assert (chart["resolution_seconds"], chart["buckets"][_index(chart, bucket_start)]["bad"]) == (3600, 5.0)
+
+    clock.at = now + 2 * MINUTE
+    data, _ = await _requests(client, slo, pin, group="status")
+
+    assert data["matched"] == 5.0
+    assert data["stored"] == {"spans": 5, "weight": 5.0, "capped": False}
+    assert (data["traces"]["expired"], data["traces"]["partly_expired"]) == (False, False)
+    assert _time(data["traces"]["held_from"]) == bucket_start + 2 * HOUR
+    assert data["limited_by"] == []
+    assert sorted(_ids(data)) == sorted(s.span_id for s in counted)
+    assert data["groups"] == {
+        "by": "status", "rows": [{"scheme": "http", "code": 502, "spans": 5, "weight": 5.0}], "unattributed": None,
+    }
+
+
+async def test_a_bucket_older_than_the_traces_kept_lists_none_of_it(client, clock, _pg_storage):
+    """Postgres keeping 7 days, half an hour after the 7-day chart loaded: its first bucket's bar still counts
+    (the pin plans as the chart did), but no trace of it is held. Nothing is read, and By status's rest is
+    all of it, expired."""
+    now = clock.at
+    edge = now - 7 * DAY
+    store = PostgresTelemetryStore(_pg_storage, build_index=False, retention_days=7)
+    telemetry_store.set_backend(store)
+    slo = await _slo()
+    await store.write_spans(get_tenant_id(), [_request(edge + 2 * MINUTE + i * SECOND, error=True) for i in range(4)])
+    chart = await _chart(client, slo, "now-7d")
+    pin = _pin(chart, 0)
+
+    clock.at = now + 30 * MINUTE
+    data, meta = await _requests(client, slo, pin, group="status")
+
+    assert (data["traces"]["expired"], data["matched"], data["spans"]) == (True, 4.0, [])
+    assert data["stored"] == {"spans": 0, "weight": 0.0, "capped": False}
+    assert data["limited_by"] == ["expired"]
+    assert data["groups"] == {"by": "status", "rows": [], "unattributed": {"weight": 4.0, "reason": "expired"}}
+    assert meta["has_more"] is False
+
+
+async def test_a_count_out_of_time_is_uncounted_and_the_list_still_shows(client, memory_telemetry_store, clock, monkeypatch):
+    slo = await _slo()
+    start = _quarter(clock)
+    errors = await _errors_each_minute(memory_telemetry_store, start)
+    pin = await _pinned(client, slo, start)
+
+    async def out_of_time(*args, **kwargs):
+        raise TelemetryQueryLimitError("the count ran out of its 3 s")
+
+    monkeypatch.setattr(memory_telemetry_store, "count_spans", out_of_time)
+    data, meta = await _requests(client, slo, pin, group="status")
+
+    assert data["stored"] == {"spans": None, "weight": None, "capped": False}
+    assert data["limited_by"] == ["uncounted"]
+    assert data["groups"] == {"by": "status", "rows": [], "unattributed": {"weight": 30.0, "reason": "uncounted"}}
+    assert _ids(data) == _newest(errors, 20)
+    assert meta["has_more"] is True  # the page came back full
+
+    data, meta = await _requests(client, slo, pin, limit=40)
+    assert (len(data["spans"]), meta["has_more"]) == (30, False)
+
+
+async def test_a_count_at_its_cap_is_capped(client, memory_telemetry_store, clock, monkeypatch):
+    slo = await _slo()
+    start = _quarter(clock)
+    errors = await _errors_each_minute(memory_telemetry_store, start)
+    pin = await _pinned(client, slo, start)
+    real = memory_telemetry_store.count_spans
+
+    async def capped_at_10(tenant_id, query, **kwargs):
+        return await real(tenant_id, query, **{**kwargs, "cap": 10})
+
+    monkeypatch.setattr(memory_telemetry_store, "count_spans", capped_at_10)
+    data, meta = await _requests(client, slo, pin, group="status")
+
+    assert data["stored"] == {"spans": 10, "weight": 10.0, "capped": True}
+    assert data["limited_by"] == ["capped"]
+    assert data["groups"]["unattributed"] == {"weight": 20.0, "reason": "capped"}
+    _by_status_adds_up(data, 30.0)
+    assert _ids(data) == _newest(errors, 20)
+    assert meta["has_more"] is True
+
+
+@pytest.mark.parametrize(("bucket", "reasons"), [("closed", ["not_kept"]), ("still filling", [])])
+async def test_requests_the_bar_counted_with_no_stored_span_are_not_kept(
+    client, memory_telemetry_store, clock, monkeypatch, bucket, reasons,
+):
+    """Two failed requests the rollup counted have no stored span (a row from before the store kept entry
+    spans apart, say). A closed bucket says not_kept, and By status puts them under it. A bucket still
+    filling never does: its spans can land between the two reads."""
+    slo = await _slo()
+    start = _quarter(clock) if bucket == "closed" else floor_to(clock.at, QUARTER)
+    errors = [_request(start + i * 20 * SECOND, error=True, http=500) for i in range(12)]
+    await memory_telemetry_store.write_spans(get_tenant_id(), errors)
+    pin = await _pinned(client, slo, start)
+    lost = {errors[0].trace_id, errors[5].trace_id}
+    real = memory_telemetry_store._spans_matching
+
+    def without_the_lost(*args):
+        return (span for span in real(*args) if span.trace_id not in lost)
+
+    monkeypatch.setattr(memory_telemetry_store, "_spans_matching", without_the_lost)
+    data, _ = await _requests(client, slo, pin, group="status")
+
+    assert data["matched"] == 12.0
+    assert data["stored"] == {"spans": 10, "weight": 10.0, "capped": False}
+    assert data["limited_by"] == reasons
+    assert not lost & {row["trace_id"] for row in data["spans"]}
+    if reasons:
+        assert data["groups"]["unattributed"] == {"weight": 2.0, "reason": "not_kept"}
+        _by_status_adds_up(data, 12.0)
+    else:
+        assert data["groups"]["unattributed"] is None
+
+
+# --- an operation of a whole service's SLO ------------------------------------------------------------
+
+
+async def test_a_named_operation_of_a_service_wide_slo_lists_its_own(client, memory_telemetry_store, clock):
+    """operation= takes one named row of By operation: its requests, counted by the service's rule as the row
+    is, so a call out lists nothing. Without it, the whole service's."""
+    slo = await _slo(operation=None)
+    start = _quarter(clock)
+    payments = [_request(start + i * 30 * SECOND, error=True, http=502) for i in range(6)]
+    cart = [_request(start + i * 40 * SECOND, operation="GET /cart", error=True, http=500) for i in range(3)]
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        *payments, *cart, _request(start + MINUTE, operation="GET /cart"),
+        *(_request(start + i * MINUTE, operation="reserve-stock", kind="CLIENT", error=True) for i in range(4)),
+    ])
+    pin = await _pinned(client, slo, start)
+    resp = await client.get(f"/api/slos/{slo.id}/breakdown", params=pin)
+    rows = {row["operation"]: row for row in resp.json()["data"]["operations"]["rows"]}
+
+    data, _ = await _requests(client, slo, pin, operation="GET /cart")
+    assert data["matched"] == rows["GET /cart"]["bad"] == 3.0
+    assert data["stored"] == {"spans": 3, "weight": 3.0, "capped": False}
+    assert sorted(_ids(data)) == sorted(s.span_id for s in cart)
+    assert {row["operation"] for row in data["spans"]} == {"GET /cart"}
+    assert data["traces_link"]["operation"] == "GET /cart"
+    assert data["limited_by"] == []
+
+    data, _ = await _requests(client, slo, pin, operation="reserve-stock")
+    assert (rows["reserve-stock"]["bad"], data["matched"], data["spans"], data["limited_by"]) == (0.0, 0.0, [], [])
+
+    data, _ = await _requests(client, slo, pin)
+    assert data["matched"] == 9.0
+    assert sorted(_ids(data)) == sorted(s.span_id for s in [*payments, *cart])
+    assert data["traces_link"]["operation"] is None
+
+
+async def test_an_operation_by_operation_doesnt_name_is_a_422(client, memory_telemetry_store, clock):
+    """Past the 50 named rows, operations are folded into others, which can't open its requests. An SLO on one
+    operation has no By operation to name one from."""
+    slo = await _slo(operation=None)
+    start = _quarter(clock)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        _request(start + MINUTE, operation=f"op-{n:02d}", error=True, weight=n + 1.0) for n in range(52)
+    ])
+    pin = await _pinned(client, slo, start)
+
+    assert (await _requests(client, slo, pin, operation="op-51"))[0]["matched"] == 52.0
+    for operation in ("op-00", "op-01", "nothing-by-this-name"):  # op-00 and op-01 are folded: the fewest errors
+        resp = await client.get(f"/api/slos/{slo.id}/bad-requests", params={**pin, "operation": operation})
+        assert resp.status_code == 422, operation
+        assert "By operation" in resp.json()["detail"]
+
+    on_one = await _slo()
+    resp = await client.get(f"/api/slos/{on_one.id}/bad-requests", params={**pin, "operation": OPERATION})
+    assert resp.status_code == 422
+    assert "single operation" in resp.json()["detail"]
+
+
+# --- the page ------------------------------------------------------------------------------------------
+
+
+async def test_show_20_more_steps_the_limit_up_to_100(client, memory_telemetry_store, clock):
+    slo = await _slo()
+    start = _quarter(clock)
+    errors = await _errors_each_minute(memory_telemetry_store, start, per_minute=3)
+    pin = await _pinned(client, slo, start)
+
+    first, meta = await _requests(client, slo, pin)
+    assert (_ids(first), meta) == (_newest(errors, 20), {**meta, "limit": 20, "has_more": True})
+    longer, meta = await _requests(client, slo, pin, limit=40)
+    assert _ids(longer)[:20] == _ids(first) and len(longer["spans"]) == 40 and meta["has_more"] is True
+    for limit in (60, 80, 100):
+        data, meta = await _requests(client, slo, pin, limit=limit)
+        assert (_ids(data), meta["limit"], meta["has_more"]) == (_newest(errors, 45), limit, False)
+
+    for limit in (0, 10, 30, 120, -20):
+        resp = await client.get(f"/api/slos/{slo.id}/bad-requests", params={**pin, "limit": limit})
+        assert resp.status_code == 422, limit
+        assert resp.json() == {"detail": "limit must be a multiple of 20 from 20 to 100"}
+    for bad in ({"order": "oldest"}, {"group": "operation"}, {"limit": "twenty"}):
+        assert (await client.get(f"/api/slos/{slo.id}/bad-requests", params={**pin, **bad})).status_code == 422, bad
+
+
+# --- the gate, refusals and the envelope ---------------------------------------------------------------
+
+
+@pytest.fixture
+def gate(monkeypatch):
+    """A gate of its own, waiting 50 ms rather than 2 s."""
+    monkeypatch.setattr(drill, "_raw_gates", WeakKeyDictionary())
+    monkeypatch.setattr(drill, "RAW_SLOT_WAIT", timedelta(milliseconds=50))
+    return drill
+
+
+async def test_a_tenant_whose_raw_reads_are_all_taken_gets_a_429(
+    client, memory_telemetry_store, clock, gate, isolated_test_tenant,
+):
+    """Only the reads of stored spans wait for the gate: the breakdown still loads, as does a list with
+    nothing bad to read."""
+    slo = await _slo()
+    start = _quarter(clock)
+    await _errors_each_minute(memory_telemetry_store, start)
+    pin = await _pinned(client, slo, start)
+    quiet = await _pinned(client, slo, start - QUARTER)
+    release = asyncio.Event()
+
+    async def hold() -> None:
+        async with drill.raw_slot(isolated_test_tenant):
+            await release.wait()
+
+    holding = [asyncio.create_task(hold()) for _ in range(2)]
+    for _ in range(5):
+        await asyncio.sleep(0)
+    try:
+        busy = await client.get(f"/api/slos/{slo.id}/bad-requests", params=pin)
+        assert busy.status_code == 429
+        assert busy.headers["retry-after"] == "2"
+        assert busy.json() == {"data": None, "error": "Too many drill-down reads at once; try again shortly"}
+        assert (await client.get(f"/api/slos/{slo.id}/breakdown", params=pin)).status_code == 200
+        assert (await _requests(client, slo, quiet))[0]["matched"] == 0.0
+    finally:
+        release.set()
+        await asyncio.gather(*holding)
+    assert len((await _requests(client, slo, pin))[0]["spans"]) == 20
+
+
+async def test_the_answer_is_in_the_envelope(client, memory_telemetry_store, clock):
+    slo = await _slo()
+    start = _quarter(clock)
+    await _errors_each_minute(memory_telemetry_store, start)
+    resp = await client.get(f"/api/slos/{slo.id}/bad-requests", params=await _pinned(client, slo, start))
+
+    body = resp.json()
+    assert set(body) == {"data", "error", "meta"}
+    assert set(body["meta"]) >= {"limit", "has_more", "timestamp"}
+    assert set(body["data"]) == {
+        "from", "to", "as_of", "order", "matched", "spans", "stored", "groups", "traces", "limited_by", "traces_link",
+    }
+    assert set(body["data"]["traces"]) == {"kept_days", "held_from", "expired", "partly_expired"}
+    assert set(body["data"]["traces_link"]) == {"service", "operation", "entry", "tab", "min_duration", "from", "to"}
+    assert set(body["data"]["spans"][0]) == {
+        "trace_id", "span_id", "operation", "span_kind", "start_time", "end_time", "duration_ms", "status",
+        "http_status", "grpc_status", "error", "version", "weight",
+    }
+
+
+async def test_an_slo_that_isnt_there_is_a_404(client, memory_telemetry_store, clock, isolated_test_tenant):
+    slo = await _slo()
+    pin = _pin(await _chart(client, slo, "now-1h"), 0)
+
+    assert (await client.get("/api/slos/nope/bad-requests", params=pin)).status_code == 404
+
+    set_tenant_id(f"other_{uuid.uuid4().hex[:8]}")
+    theirs = await _slo()
+    set_tenant_id(isolated_test_tenant)
+    resp = await client.get(f"/api/slos/{theirs.id}/bad-requests", params=pin)
+    assert resp.status_code == 404
+    assert "removed_at" not in resp.json()
+
+    assert (await client.delete(f"/api/slos/{slo.id}")).status_code == 200
+    resp = await client.get(f"/api/slos/{slo.id}/bad-requests", params=pin)
+    assert resp.status_code == 404
+    assert resp.json()["removed_at"]
+
+
+async def test_a_pin_no_chart_sent_or_an_old_one_is_a_422(client, memory_telemetry_store, clock):
+    slo = await _slo()
+    pin = _pin(await _chart(client, slo, "now-24h"), 3)
+
+    off_grid = {**pin, "from": _iso(_time(pin["from"]) + MINUTE)}
+    resp = await client.get(f"/api/slos/{slo.id}/bad-requests", params=off_grid)
+    assert resp.status_code == 422
+    assert resp.json() == {"detail": "from must be the start of one of the chart's buckets"}
+
+    clock.at += HOUR + MINUTE
+    resp = await client.get(f"/api/slos/{slo.id}/bad-requests", params=pin)
+    assert resp.status_code == 422
+    assert "out of date" in resp.json()["detail"]
+
+
+async def test_a_store_that_cant_answer_or_wont_is_a_503_or_a_422_in_the_envelope(
+    client, memory_telemetry_store, clock, monkeypatch,
+):
+    slo = await _slo()
+    start = _quarter(clock)
+    await _errors_each_minute(memory_telemetry_store, start)
+    pin = await _pinned(client, slo, start)
+
+    memory_telemetry_store.available = False
+    resp = await client.get(f"/api/slos/{slo.id}/bad-requests", params=pin)
+    assert resp.status_code == 503
+    assert resp.json()["data"] is None and resp.json()["error"]
+    memory_telemetry_store.available = True
+
+    async def too_costly(*args, **kwargs):
+        raise TelemetryQueryLimitError("over the lookup's budget")
+
+    monkeypatch.setattr(memory_telemetry_store, "find_spans", too_costly)
+    resp = await client.get(f"/api/slos/{slo.id}/bad-requests", params=pin)
+    assert resp.status_code == 422
+    assert resp.json()["data"] is None and resp.json()["error"]
+
+
+# --- who can read it -----------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("caller", ["viewer", "viewer's API key", "read-only demo visitor", "another tenant's viewer"])
+async def test_whoever_reads_the_chart_reads_its_requests(
+    client, memory_telemetry_store, as_role, isolated_test_tenant, monkeypatch, caller,
+):
+    """As on /series and /breakdown: any signed-in role, an API key, and on a read-only demo a visitor without
+    credentials; a viewer of another tenant finds nothing."""
+    slo = await _slo()
+    failed = _request(datetime.now(timezone.utc) - 10 * SECOND, error=True)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [failed])
+    if caller == "viewer":
+        headers = await as_role(Role.VIEWER)
+    elif caller == "viewer's API key":
+        await as_role(Role.VIEWER)  # auth on
+        headers = await _api_key(Role.VIEWER, isolated_test_tenant)
+    elif caller == "read-only demo visitor":
+        await as_role(Role.VIEWER)
+        monkeypatch.setattr(settings, "read_only_demo", True)
+        monkeypatch.setattr(dependencies, "PLATFORM_TENANT", isolated_test_tenant)  # the demo shows this test's tenant
+        headers = {}
+    else:
+        await as_role(Role.VIEWER)
+        other = f"other_{uuid.uuid4().hex[:8]}"
+        name = f"u{uuid.uuid4().hex[:10]}"
+        user = await auth_storage.create_user(UserCreate(
+            username=name, password="a-test-password-1", email=f"{name}@test.local", role=Role.VIEWER, tenant_id=other,
+        ))
+        token = JWTManager(settings.jwt_secret_key).create_access_token(user.id, name, Role.VIEWER.value, other)
+        headers = {"Authorization": f"Bearer {token}"}
+
+    series = await client.get(f"/api/slos/{slo.id}/series", headers=headers)
+    if caller == "another tenant's viewer":
+        assert series.status_code == 404
+        assert (await client.get(f"/api/slos/{slo.id}/bad-requests", headers=headers, params={
+            "from": "2026-01-01T00:00:00Z", "to": "2026-01-01T00:01:00Z", "step": 60, "resolution": 60,
+            "as_of": _iso(datetime.now(timezone.utc)),
+        })).status_code == 404
+        return
+    assert series.status_code == 200, series.text
+    chart = series.json()["data"]
+    data, _ = await _requests(client, slo, _pin(chart, _index(chart, floor_to(failed.end_time, MINUTE))), headers)
+    assert _ids(data) == [failed.span_id]

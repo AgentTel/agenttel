@@ -5,6 +5,8 @@ equal the bars, and the raw-span shapes say how much of them the stored spans ca
 
     GET /api/slos/{id}/breakdown ──▶ SloBreakdown: figures, By time, By operation or By duration,
                                      each adding up to figures.bad
+    GET /api/slos/{id}/bad-requests ─▶ RequestPage: the stored requests behind the bars, By status from
+                                       the same scan, and why the stored spans can't cover them all
 """
 
 from __future__ import annotations
@@ -15,7 +17,7 @@ from typing import Literal, get_args
 from pydantic import BaseModel, ConfigDict, Field
 
 from agenttel_server.models.slo import SloSeriesBucket
-from agenttel_server.models.telemetry_store import SliSet
+from agenttel_server.models.telemetry_store import SliSet, SpanGroup, SpanOrder
 
 # Where By time's bars start: on the epoch's grid (each a cell of the read), or at the selection's
 # start (a drag over more than 60 buckets, regrouped, the last one shorter).
@@ -59,6 +61,79 @@ class StoredSpans(BaseModel):
     spans: int | None
     weight: float | None
     capped: bool = False
+
+
+# -- the request list -------------------------------------------------------------------
+
+
+class DrillSpan(BaseModel):
+    """One stored request behind the bars, as a list row shows it: no attribute maps. A row opens its trace."""
+
+    trace_id: str
+    span_id: str
+    operation: str
+    span_kind: str
+    start_time: datetime
+    end_time: datetime  # the time the bars count it at
+    duration_ms: float
+    status: Literal["ok", "error", "unset"]  # error: the SLI counted it as failed
+    http_status: int | None  # http.response.status_code, else http.status_code
+    grpc_status: int | None
+    error: str | None  # under 140 characters: the status message, else the first exception's message or type
+    version: str | None  # the resource's service.version
+    weight: float  # the requests it stands for
+
+
+class Unattributed(BaseModel):
+    """What By status can't put under a status: the bars' count less its rows, and the first reason why."""
+
+    weight: float
+    reason: LimitedBy
+
+
+class DrillStatusGroups(BaseModel):
+    """By status, from the same scan as the count: its rows, heaviest first, and ``unattributed`` add up to
+    what the bars count. While the last bucket fills, spans landing after the rollup read can make the rows
+    count more."""
+
+    by: Literal["status"]
+    rows: list[SpanGroup]  # scheme and code None: no status code
+    unattributed: Unattributed | None  # None when the list covers every request the bars count
+
+
+class TracesLink(BaseModel):
+    """The Traces page's URL parameters for the list's own population: Open in Traces. It never promises
+    the count, since the Traces tabs list at most 100."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    service: str
+    operation: str | None  # None: the whole service
+    entry: Literal["served"] | None  # served: only the requests the service served (its entry spans)
+    tab: Literal["errors", "slow"]
+    min_duration: float | None  # the slow tab's histogram edge, at full precision
+    from_: datetime = Field(alias="from")
+    to: datetime
+
+
+class RequestPage(BaseModel):
+    """The stored requests behind a selection of a chart's bars, newest or slowest first (GET
+    /api/slos/{id}/bad-requests). The panel's "of N" is the breakdown's figures; ``matched`` is the same
+    count, read here for ``limited_by`` and never printed."""
+
+    model_config = ConfigDict(populate_by_name=True)
+
+    from_: datetime = Field(alias="from")
+    to: datetime
+    as_of: datetime  # the chart's
+    order: SpanOrder
+    matched: float  # the rollups' count of the list's population, as the bars count it
+    spans: list[DrillSpan]
+    stored: StoredSpans  # how many stored spans the list chooses from
+    groups: DrillStatusGroups | None  # with group=status
+    traces: DrillTraces
+    limited_by: list[LimitedBy]  # empty: every request the bars count is in the list's population
+    traces_link: TracesLink
 
 
 # -- the SLO breakdown ------------------------------------------------------------------

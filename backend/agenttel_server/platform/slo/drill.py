@@ -1,4 +1,5 @@
-"""A selection of an SLO chart's bars, broken down (GET /api/slos/{id}/breakdown).
+"""A selection of an SLO chart's bars, broken down (GET /api/slos/{id}/breakdown), and the stored
+requests behind them (GET /api/slos/{id}/bad-requests).
 
     pin (platform/drill.parse_pin)
       │
@@ -15,10 +16,21 @@ Every section comes from read 1's cells, so each adds up to ``figures.bad`` by c
 float order (``drill.same_count``). What's bad, how operations rank and what the bad requests are
 grouped by come from ``definition``: nothing here asks what kind of SLO it has. By status isn't here:
 status codes are only on stored spans, so it comes with the request list.
+
+    pin, order, limit, operation, group
+      │
+      ▼  the key's cells with the chart's plan, at read 1's cell: sli_series, or a named row of read 1 for
+      │  operation= on a whole service's SLO; matched is their bad, what the bars (or that row) count
+      ├─▶ the stored spans, by the bars' own rule (definition.bad_spans, the read's sli_set), over
+      │   drill.raw_window: held since the bars began counting and on the request's clock
+      ├─▶ one turn at the gate (drill.raw_slot): count_spans, by status with group=status, then find_spans
+      │   where the cells say the newest or slowest are, and once more over the whole window if short
+      └─▶ limited_by: why the stored spans can't cover matched; By status's rest goes under the first reason
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Sequence
 from dataclasses import asdict
@@ -28,38 +40,83 @@ from agenttel_server.models.drill import (
     DrillByTime,
     DrillOperations,
     DrillRule,
+    DrillTraces,
     DurationBand,
     OperationRow,
     OtherOperations,
+    RequestPage,
     SloBreakdown,
     SloDrillBar,
     SloFigures,
+    StoredSpans,
+    TracesLink,
 )
 from agenttel_server.models.slo import SloDefinition, SloSeriesBucket
-from agenttel_server.models.telemetry_store import OperationKey, SliBreakdown, SliBucket
+from agenttel_server.models.telemetry_store import (
+    OperationKey,
+    SliBreakdown,
+    SliBucket,
+    SliRank,
+    SliSet,
+    SpanCount,
+    SpanGroupBy,
+    SpanOrder,
+    SpanQuery,
+    SpanRecord,
+)
 from agenttel_server.platform.drill import (
+    REQUEST_PAGE,
     BarPlan,
+    DrillRequestError,
     Pin,
     bars_for,
+    check_page,
     held_traces,
+    limited_by,
     merge_buckets,
     minute_bars,
+    newest_range,
+    raw_slot,
+    raw_window,
     regroup,
+    request_row,
     same_count,
+    slowest_bucket,
+    status_groups,
 )
 from agenttel_server.platform.retention import retention_policy
 from agenttel_server.platform.slo.charts import series_bucket
 from agenttel_server.platform.slo.definition import (
+    BadSpans,
     bad_spans,
     drill_defaults,
+    needs_latency,
     sli_counts,
     slow_bands,
 )
 from agenttel_server.platform.slo.reads import slo_key
-from agenttel_server.platform.telemetry_store import telemetry_store
+from agenttel_server.platform.telemetry_store import TelemetryQueryLimitError, telemetry_store
+from agenttel_server.platform.telemetry_store.base import DRILL_SPANS_SECONDS
 from agenttel_server.platform.telemetry_store.series import MINUTE
 
 logger = logging.getLogger(__name__)
+
+
+async def _read_one(tenant_id: str, key: OperationKey, pin: Pin, bars: BarPlan, rank: SliRank) -> SliBreakdown:
+    """Read 1: the key's cells with the chart's plan, at By time's cell, split by operation. The breakdown
+    and a request list for one of its named operations read the same, so they name the same rows."""
+    return await telemetry_store.sli_breakdown(
+        tenant_id, key, pin.start, pin.end, bars.cell, resolution=pin.resolution, rank=rank, now=pin.as_of,
+    )
+
+
+async def _held(pin: Pin, now: datetime) -> DrillTraces:
+    """The stored spans a request list reads, on the request's clock, from where the bars began counting."""
+    return held_traces(
+        pin,
+        await telemetry_store.span_retention_horizon(now=now),
+        counted_from=await telemetry_store.sli_held_from(pin.resolution, now=pin.as_of),
+    )
 
 
 async def slo_breakdown(tenant_id: str, slo: SloDefinition, pin: Pin, *, now: datetime) -> SloBreakdown:
@@ -75,15 +132,12 @@ async def slo_breakdown(tenant_id: str, slo: SloDefinition, pin: Pin, *, now: da
     key = slo_key(slo)
     defaults = drill_defaults(slo)
     bars = bars_for(pin, pin.resolution)
-    read = await telemetry_store.sli_breakdown(
-        tenant_id, key, pin.start, pin.end, bars.cell, resolution=pin.resolution, rank=defaults.rank, now=pin.as_of,
-    )
+    read = await _read_one(tenant_id, key, pin, bars, defaults.rank)
     whole = merge_buckets(read.series.buckets, pin.start)
     figures = series_bucket(slo, whole)
     any_bad = figures.bad > 0
     cells, bars = await _by_time_cells(tenant_id, slo, key, pin, read.series.buckets, bars, whole)
     bad = bad_spans(slo)
-    held_from = await telemetry_store.sli_held_from(pin.resolution, now=pin.as_of)
     kept_from = await retention_policy.audit_kept_from(tenant_id, now)
     return SloBreakdown(
         slo_id=slo.id,
@@ -109,7 +163,7 @@ async def slo_breakdown(tenant_id: str, slo: SloDefinition, pin: Pin, *, now: da
         group_by=defaults.group,
         operations=_operations(slo, read, pin, any_bad=any_bad) if defaults.group == "operation" else None,
         durations=_durations(slo, whole, any_bad=any_bad) if defaults.group == "duration" else None,
-        traces=held_traces(pin, await telemetry_store.span_retention_horizon(now=now), counted_from=held_from),
+        traces=await _held(pin, now),
         activity_from=kept_from if kept_from is not None and kept_from > pin.start else None,
         slo_updated_at=slo.updated_at,
     )
@@ -172,3 +226,143 @@ def _durations(slo: SloDefinition, whole: SliBucket, *, any_bad: bool) -> list[D
     if not any_bad:
         return []
     return [DurationBand(**asdict(band)) for band in slow_bands(slo, whole.latency or {})]
+
+
+# -- the request list -------------------------------------------------------------------
+
+
+async def slo_bad_requests(
+    tenant_id: str, slo: SloDefinition, pin: Pin, *, now: datetime, order: SpanOrder | None = None,
+    limit: int = REQUEST_PAGE, operation: str | None = None, by_status: bool = False,
+) -> RequestPage:
+    """The stored requests the selected bars count as bad, newest or slowest first (the SLO's own order,
+    ``definition.drill_defaults``, by default), at most ``limit``; with ``by_status``, By status from the
+    same scan as their count. ``operation``: a named row of a whole service's SLO's By operation.
+
+    ``matched`` is what the bars count of them, from the chart's rollups planned as the chart's were. The
+    stored spans are chosen by the bars' own rule (``definition.bad_spans``, and the read's ``sli_set``
+    for entry spans), from where the bars began counting, on the request's own ``now``: when they can't
+    cover ``matched``, ``limited_by`` says why. With nothing bad, or nothing of the selection held, no raw
+    span is read.
+
+    Raises DrillRequestError for a length no page has or an operation the breakdown doesn't name,
+    DrillBusyError when the tenant's raw reads are all taken, TelemetryStoreUnavailableError, and
+    TelemetryQueryLimitError when the store refuses a read as too costly. A count over its time isn't
+    one: the list shows what it finds, ``uncounted``.
+    """
+    check_page(limit)
+    defaults = drill_defaults(slo)
+    order = order or defaults.order
+    bad = bad_spans(slo)
+    key, cells = await _list_cells(
+        tenant_id, slo, pin, operation, defaults.rank, histograms=needs_latency([slo]) or order == SpanOrder.SLOWEST,
+    )
+    whole = merge_buckets(cells, pin.start)
+    matched = sli_counts(slo, whole).bad
+    traces = await _held(pin, now)
+    window = raw_window(pin, traces)
+
+    found: list[SpanRecord] = []
+    count: SpanCount | None = SpanCount(spans=0, weight=0.0, heaviest=0.0, capped=False)
+    if bad is not None and window is not None and matched > 0:
+        query = SpanQuery(
+            service_name=key.service_name, operation_name=key.operation_name,
+            entry_only=whole.sli_set == SliSet.SERVED, start=window[0], end=window[1],
+            errors_only=bad.errors_only, over_bucket=bad.over_bucket, weighted_only=True, order=order, limit=limit,
+        )
+        async with raw_slot(tenant_id):
+            count = await _counted(tenant_id, query, by_status=by_status, now=now)
+            found = await _listed(tenant_id, slo, query, window, cells, whole, now=now)
+    stored = (
+        StoredSpans(spans=count.spans, weight=count.weight, capped=count.capped)
+        if count is not None else StoredSpans(spans=None, weight=None)
+    )
+    # Nothing bad: there's nothing for the list to cover, however long ago it was.
+    reasons = limited_by(traces, stored, matched, in_progress=pin.in_progress) if matched > 0 else []
+    return RequestPage(
+        from_=pin.start,
+        to=pin.end,
+        as_of=pin.as_of,
+        order=order,
+        matched=matched,
+        spans=[request_row(span) for span in found],
+        stored=stored,
+        groups=status_groups(count.groups if count is not None else None, matched, reasons) if by_status else None,
+        traces=traces,
+        limited_by=reasons,
+        traces_link=_traces_link(key, pin, whole.sli_set, bad),
+    )
+
+
+async def _list_cells(
+    tenant_id: str, slo: SloDefinition, pin: Pin, operation: str | None, rank: SliRank, *, histograms: bool,
+) -> tuple[OperationKey, Sequence[SliBucket]]:
+    """The cells a request list counts and is guided by, at read 1's cell, with the chart's plan: the SLO
+    key's, or one named operation's of a whole service's SLO, counted by the service's rule as its By
+    operation row is. Histograms only where the bad count or a slowest-first list needs them."""
+    key = slo_key(slo)
+    bars = bars_for(pin, pin.resolution)
+    if operation is None:
+        found = (await telemetry_store.sli_series(
+            tenant_id, [key], pin.start, pin.end, bars.cell, with_latency=histograms, with_p99=False,
+            resolution=pin.resolution, now=pin.as_of,
+        )).get(key)
+        return key, found.buckets if found is not None else []
+    if key.operation_name is not None:
+        raise DrillRequestError("operation is for a whole service's SLO: this one is on a single operation")
+    read = await _read_one(tenant_id, key, pin, bars, rank)
+    named = next((row for row in read.operations if row.operation == operation), None)
+    if named is None:
+        raise DrillRequestError("operation must be one of the operations this selection's By operation names")
+    return OperationKey(key.service_name, operation), named.buckets
+
+
+async def _counted(tenant_id: str, query: SpanQuery, *, by_status: bool, now: datetime) -> SpanCount | None:
+    """The stored spans the list chooses from, by status with ``by_status``; None when the count ran out of
+    its time, which is ``uncounted``, not a failed request: the list still shows what it finds."""
+    try:
+        return await telemetry_store.count_spans(
+            tenant_id, query, by=SpanGroupBy.STATUS if by_status else None, now=now,
+        )
+    except TelemetryQueryLimitError:
+        return None
+
+
+async def _listed(
+    tenant_id: str, slo: SloDefinition, query: SpanQuery, window: tuple[datetime, datetime],
+    cells: Sequence[SliBucket], whole: SliBucket, *, now: datetime,
+) -> list[SpanRecord]:
+    """The newest or slowest ``query.limit`` stored spans of ``window``, read first where the rollup says
+    they are (``drill.newest_range``, ``drill.slowest_bucket``): that many found there are the window's
+    own. Sampled spans weigh more than one, and a span the bars counted may not be stored, so a read that
+    comes up short is made once more over the whole window, on what's left of DRILL_SPANS_SECONDS."""
+    clock = asyncio.get_running_loop()
+    deadline = clock.time() + DRILL_SPANS_SECONDS
+    if query.order == SpanOrder.SLOWEST:
+        above = slowest_bucket(whole.latency or {}, query.limit, query.over_bucket)
+        guided = query.model_copy(update={"over_bucket": above})
+    else:
+        start, end = newest_range(window, [(cell.start, sli_counts(slo, cell).bad) for cell in cells], query.limit)
+        guided = query.model_copy(update={"start": start, "end": end})
+    found = await telemetry_store.find_spans(tenant_id, guided, now=now, budget=DRILL_SPANS_SECONDS)
+    if len(found) >= query.limit or guided == query:
+        return found
+    left = deadline - clock.time()
+    if left < 0.001:
+        raise TelemetryQueryLimitError("the request list ran out of its time between its two reads")
+    return await telemetry_store.find_spans(tenant_id, query, now=now, budget=left)
+
+
+def _traces_link(key: OperationKey, pin: Pin, sli_set: SliSet, bad: BadSpans | None) -> TracesLink:
+    """Open in Traces on the list's own population: the errors tab, or the slow tab over the top of the
+    threshold's histogram bucket at full precision, so its >= differs from the bars' > only at exact
+    equality. An SLO that can't be measured counts nothing bad, and the panel offers no link for it."""
+    return TracesLink(
+        service=key.service_name,
+        operation=key.operation_name,
+        entry="served" if sli_set == SliSet.SERVED else None,
+        tab="slow" if bad is not None and bad.over_bucket is not None else "errors",
+        min_duration=bad.slow_over_ms if bad is not None else None,
+        from_=pin.start,
+        to=pin.end,
+    )

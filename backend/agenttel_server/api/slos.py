@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import math
 from datetime import datetime, timedelta, timezone
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Response
 from fastapi.responses import JSONResponse
@@ -16,6 +16,7 @@ from agenttel_server.agents.memory import memory_for
 from agenttel_server.agents.slo.budget import compute_composite_budget, compute_status_history
 from agenttel_server.agents.slo.handlers import forget_removed_slos
 from agenttel_server.api.schemas import (
+    SloBadRequestsEnvelope,
     SloBreakdownEnvelope,
     SloBudgetEnvelope,
     SloBudgetHistoryEnvelope,
@@ -46,10 +47,10 @@ from agenttel_server.models.slo import (
     SloTargetUpdate,
     SloType,
 )
-from agenttel_server.models.telemetry_store import OperationKey
+from agenttel_server.models.telemetry_store import OperationKey, SpanOrder
 from agenttel_server.platform.approval import FREEZE_CLOSED_SLO_CHANGED, close_freeze_requests
 from agenttel_server.platform.context import get_tenant_id
-from agenttel_server.platform.drill import parse_pin
+from agenttel_server.platform.drill import REQUEST_PAGE, more_listed, parse_pin
 from agenttel_server.platform.slo.charts import budget_history, chart_series, chart_step
 from agenttel_server.platform.slo.definition import (
     SloDefinitionError,
@@ -58,7 +59,7 @@ from agenttel_server.platform.slo.definition import (
     check_window,
     with_definition,
 )
-from agenttel_server.platform.slo.drill import slo_breakdown
+from agenttel_server.platform.slo.drill import slo_bad_requests, slo_breakdown
 from agenttel_server.platform.slo.measure import SloStatus, measure_slos
 from agenttel_server.platform.slo.proposals import (
     enough_to_judge,
@@ -1100,6 +1101,68 @@ async def get_slo_breakdown(
         "data": breakdown.model_dump(by_alias=True),
         "error": None,
         "meta": {"timestamp": datetime.now(timezone.utc).isoformat()},
+    }
+
+
+@router.get(
+    "/{slo_id}/bad-requests",
+    response_model=SloBadRequestsEnvelope,
+    summary="List the stored requests behind a selection of an SLO chart's bars",
+    description="The requests the selected bars count against the SLO, from the stored traces: failed ones "
+    "newest first on an availability SLO, slow ones slowest first on a latency SLO (`order` to choose), "
+    "`limit` of them, 20, 40, 60, 80 or 100. The query is the pin, as GET /breakdown takes it. Spans are "
+    "chosen by the bars' own rule: entry spans where the SLI counts only those, a latency SLO's slow ones "
+    "over the top of its threshold's histogram bucket, from where the bars began counting. `matched` is "
+    "what the bars count of them, read again for the coverage check: the panel's \"of N\" is the "
+    "breakdown's `figures.bad`. `stored` says how many stored spans the list chooses from and their "
+    "weight (null when counting them ran out of its 3 s), `capped` at 10,000. `limited_by` lists why "
+    "the stored spans can't cover `matched`, in order: `expired` (none of the selection's traces are "
+    "kept), `expired_before` (part of it), `uncounted`, `capped`, `sampled` (a kept span stands for "
+    "more than one request), `not_kept`; empty, every request the bars count is in the list's "
+    "population. `group=status` adds By status from the same scan as the count: its rows and "
+    "`unattributed` (the rest, under the first reason) add up to `matched`. `operation` lists one "
+    "named row of a whole service's SLO's By operation. `traces_link` holds the Traces page's "
+    "parameters for the same population; `min_duration` is the histogram edge at full precision. "
+    "`meta.has_more`: a longer list would show more. 404 for an unknown SLO (a removed one adds "
+    "`removed_at`); 422 for a pin no chart sent or one out of date, a `limit`, `order` or `group` "
+    "it doesn't take, an `operation` the breakdown doesn't name, or a read too costly for the "
+    "telemetry store; 429 with Retry-After when the tenant's reads of stored traces are all taken; "
+    "503 when the telemetry store can't answer.",
+    responses={
+        404: {"description": "No such SLO"},
+        422: {"description": "A pin no chart sent, a page or operation the list doesn't have, or a read too costly"},
+        429: {"description": "Too many reads of stored traces at once for this tenant; try again after Retry-After"},
+        503: {"description": "Telemetry store unavailable"},
+    },
+)
+async def get_slo_bad_requests(
+    slo_id: str,
+    from_: str = Query(..., alias="from", description="The first selected bucket's start, as the chart gave it"),
+    to: str = Query(..., description="The last selected bucket's end: its start + step, never past the chart's to"),
+    step: int = Query(..., description="The chart's step_seconds"),
+    resolution: int = Query(..., description="The chart's resolution_seconds: 60 or 3600"),
+    as_of: str = Query(..., description="The chart's as_of, as it gave it"),
+    order: SpanOrder | None = Query(None, description="newest or slowest; the SLO's own by default"),
+    limit: int = Query(REQUEST_PAGE, description="20, 40, 60, 80 or 100: Show 20 more adds 20"),
+    operation: str | None = Query(None, description="A named row of a whole service's SLO's By operation"),
+    group: Literal["status"] | None = Query(None, description="status: By status too, from the same scan"),
+) -> dict | JSONResponse:
+    now = datetime.now(timezone.utc)
+    slo = await storage.get_slo(slo_id)
+    if slo is None:
+        return await _missing(slo_id)
+    pin = parse_pin(from_, to, step, resolution, as_of, now=now)
+    page = await slo_bad_requests(
+        get_tenant_id(), slo, pin, now=now, order=order, limit=limit, operation=operation, by_status=group == "status",
+    )
+    return {
+        "data": page.model_dump(by_alias=True),
+        "error": None,
+        "meta": {
+            "limit": limit,
+            "has_more": more_listed(page.stored, len(page.spans), limit),
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+        },
     }
 
 
