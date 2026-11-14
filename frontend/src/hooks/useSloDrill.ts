@@ -107,6 +107,8 @@ export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }
     to,
     unit,
     latency,
+    /** The SLO is on a whole service: its requests come from many operations, and each row names its own. */
+    serviceWide: serviceWide(slo),
     groupBy,
     breakdown,
     requests: { query: requests, limit, settled, showMore },

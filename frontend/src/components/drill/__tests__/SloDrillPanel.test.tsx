@@ -509,6 +509,33 @@ describe('the same panel in other cases', () => {
       expect(breakdownRows('By duration')).toEqual(['300 ms to 1 s 57', '1 s to 3 s 4', 'Over 3 s 0'])
     })
 
+    it('on a service-wide SLO each row names its operation first, then any error', async () => {
+      const wideSlo: SloInfo = { ...searchSlo, id: 'slo-checkout-latency', operation_name: null }
+      serveDrill(api, {
+        [from]: {
+          breakdown: latencyBreakdown({ slo_id: wideSlo.id }),
+          requests: requestPage({
+            order: 'slowest',
+            matched: 61,
+            spans: [
+              span(at(12, 14, 41, 12), { operation: 'GET /search', http_status: 200, status: 'ok', error: null, duration_ms: 4810 }),
+              span(at(12, 14, 39, 5), { operation: 'GET /cart', http_status: 503, error: 'CartStore: read timed out', duration_ms: 2910 }),
+            ],
+            stored: { spans: 61, weight: 61, capped: false },
+            groups: null,
+          }),
+        },
+      })
+      open({ slo: wideSlo, series: latencySeries(), from, to: from + Q })
+      await screen.findByText('Showing 2 of 61 · slowest first · each opens its trace')
+      // Still By duration, as any latency SLO
+      expect(headings()).toEqual(['What the agents did', 'What changed', 'By duration', 'The slow requests'])
+      const rows = requestLinks('The slow requests')
+      expect(rows[0]).toHaveTextContent(/^14:41:12 200 4.8 s GET \/search$/)
+      expect(within(rows[0] as HTMLElement).getByText('200')).toHaveClass('text-text-2')
+      expect(rows[1]).toHaveTextContent(/^14:39:05 503 2.9 s GET \/cart · CartStore: read timed out$/)
+    })
+
     it('says so when a latency bucket has none slow', async () => {
       serveDrill(api, {
         [from]: {

@@ -159,8 +159,8 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const loadingMore = query.isPlaceholderData
   const more = query.data.hasMore && !loadingMore
   const dated = spansDays(drill.from, drill.to)
-  // Its requests come from many operations when the breakdown is by operation: each row names its own
-  const wide = b.group_by === 'operation'
+  // A service-wide SLO's requests come from many operations, whatever it counts: each row names its own
+  const wide = drill.serviceWide
   return (
     <DrillSection title={words.list} description={showing(formatWhole(rows), formatWhole(b.figures.bad), page.order)} busy={loadingMore}>
       {limitLines(page, b, words).map(line => (
