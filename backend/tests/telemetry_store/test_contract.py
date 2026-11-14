@@ -15,6 +15,7 @@ ids, so tests never see each other's data.
 from __future__ import annotations
 
 import math
+import time
 import uuid
 from datetime import datetime, timedelta, timezone
 
@@ -41,6 +42,8 @@ from agenttel_server.models.telemetry_store import (
     SliRank,
     SliSeries,
     SliSet,
+    SpanCount,
+    SpanGroupBy,
     SpanOrder,
     SpanQuery,
     SpanRecord,
@@ -51,6 +54,7 @@ from agenttel_server.platform.metrics import metrics_aggregator
 from agenttel_server.platform.report import build_report
 from agenttel_server.platform.service_summary import services_traffic
 from agenttel_server.platform.slo.charts import budget_history
+from agenttel_server.platform.slo.definition import bad_spans, sli_counts
 from agenttel_server.platform.slo.measure import measure_slos
 from agenttel_server.platform.slo.reads import (
     baseline_counts,
@@ -74,8 +78,11 @@ from agenttel_server.platform.telemetry_store.base import (
     MAX_BREAKDOWN_BUCKETS,
     MAX_BREAKDOWN_OPERATIONS,
     MAX_KEYS_PER_CALL,
+    MAX_SPAN_COUNT,
+    TelemetryQueryLimitError,
     TelemetryStoreUnavailableError,
 )
+from agenttel_server.platform.telemetry_store.clickhouse import queries as clickhouse_queries
 from agenttel_server.platform.telemetry_store.clickhouse import store as clickhouse_module
 from agenttel_server.platform.telemetry_store.memory import MemoryTelemetryStore
 from agenttel_server.platform.telemetry_store.postgres import PostgresTelemetryStore
@@ -86,7 +93,9 @@ from agenttel_server.platform.telemetry_store.series import (
     floor_to,
     plan_series,
 )
+from agenttel_server.platform.telemetry_store.traces import status_of
 from agenttel_server.platform.time_range import parse_time_range
+from tests.telemetry_store.status_cases import STATUS_CASES, codes
 
 STORES = ["memory", "postgres", "clickhouse"]
 
@@ -682,6 +691,9 @@ async def _range_reads(store, tenant: str, key: OperationKey, now: datetime) -> 
             tenant, SpanQuery(service_name=key.service_name, start=edge, end=now, limit=100), now=now,
         )),
         "find_spans (the last hour)": _ids(await store.find_spans(tenant, SpanQuery(service_name=key.service_name), now=now)),
+        "count_spans": await store.count_spans(
+            tenant, SpanQuery(service_name=key.service_name, start=edge, end=now), by=SpanGroupBy.STATUS, now=now,
+        ),
         "metric_series": [(b.start, b.count) for b in metric],
         "history_start": await store.history_start(tenant, now=now),
     }
@@ -735,6 +747,7 @@ async def test_a_read_given_now_answers_the_same_whatever_the_stores_clock(store
     assert same["sli_first_request"] is not None and same["sli_first_request"] >= floor_to(now - lookback, HOUR)
     # The raw spans of the 7 days, and of the last hour: at 7 days the oldest span, the SERVER one and its call out too.
     assert (len(same["find_spans"]), len(same["find_spans (the last hour)"])) == (8 if kept_days else 5, 2)
+    assert same["count_spans"].spans == len(same["find_spans"])
     for clock in ("ahead", "behind"):
         moved = {read: (answer, same[read]) for read, answer in answers[clock].items() if answer != same[read]}
         assert not moved, f"with the store's clock {clock}, these reads answered (moved, at the caller's): {moved}"
@@ -949,6 +962,12 @@ async def test_span_retention_horizon_is_where_spans_start(store):
 
     horizon = await store.span_retention_horizon(now=now)
     found = await store.find_spans(tenant, SpanQuery(service_name="svc", start=edge - 10 * MINUTE, end=edge + 10 * MINUTE))
+    counted = await store.count_spans(
+        tenant, SpanQuery(service_name="svc", start=edge - 10 * MINUTE, end=edge + 10 * MINUTE), now=now,
+    )
+    before_it = await store.count_spans(
+        tenant, SpanQuery(service_name="svc", start=edge - 10 * MINUTE, end=edge - MINUTE), by=SpanGroupBy.STATUS, now=now,
+    )
 
     assert before == (edge if store.name == "clickhouse" else None)
     if store.name == "memory":  # where its retention pass cut, a moment after the test's now
@@ -956,6 +975,8 @@ async def test_span_retention_horizon_is_where_spans_start(store):
     else:
         assert horizon == edge
     assert [span.span_id for span in found] == [kept.span_id]
+    assert (counted.spans, counted.weight) == (1, 1.0)
+    assert before_it == SpanCount(spans=0, weight=0.0, heaviest=0.0, capped=False, groups=[])
 
 
 # --- sli_breakdown: one key's cells by operation ------------------------------------------------------
@@ -1507,6 +1528,8 @@ async def test_find_spans_stays_in_the_tenant(store):
     ):
         assert _ids(await store.find_spans(tenant_a, query)) == _ids([mine])
         assert _ids(await store.find_spans(tenant_b, query)) == _ids([theirs])
+        for tenant in (tenant_a, tenant_b):
+            assert (await store.count_spans(tenant, query, by=SpanGroupBy.STATUS)).spans == 1
 
 
 async def test_find_spans_returns_a_span_as_written(store):
@@ -1632,6 +1655,123 @@ async def test_raw_span_reads_plan_against_the_callers_now(store, late_store_clo
     await store.write_spans(tenant, [inside, after])
 
     assert _ids(await store.find_spans(tenant, SpanQuery(service_name="svc"), now=now)) == [inside.span_id]
+    assert (await store.count_spans(tenant, SpanQuery(service_name="svc"), now=now)).spans == 1
+
+
+def _a_service_and_a_job(base: datetime) -> list[SpanRecord]:
+    """"shop" serves (SERVER and CONSUMER spans, with its calls out, inner work and a job's runs), so its SLI
+    counts its entry spans; "batch" only calls out and works inside, so its SLI counts every span. Failures
+    and durations either side of 300 ms's bucket among every kind, sampled weights, some weighing nothing."""
+    spans = []
+    for i in range(60):
+        when, operation = base + timedelta(seconds=10 * i + 1), ("pay", "refund")[i % 2]
+        kind, parent = (("SERVER", "p"), ("CLIENT", "p"), ("INTERNAL", ""), ("INTERNAL", "p"), ("CONSUMER", ""))[i % 5]
+        ms, weight = (12.0, 300.0, 304.0, 305.0, 950.0, 2000.0)[i % 6], (1.0, 2.0, 0.5, 0.0)[i % 4]
+        spans.append(_span("shop", operation, when, ms, error=i % 3 == 0, weight=weight, kind=kind, parent=parent))
+        spans.append(_span("batch", operation, when, ms, error=i % 3 == 1, weight=weight, kind=("CLIENT", "INTERNAL")[i % 2], parent="p"))
+    return spans
+
+
+@pytest.mark.parametrize("service", ["shop", "batch"], ids=["served", "every span"])
+@pytest.mark.parametrize(("bad", "operation"), [
+    ("availability", "pay"), ("availability", None), ("latency", "pay"), ("slow", None),
+], ids=["availability of an operation", "availability of a service", "latency of an operation", "slow in a service"])
+async def test_bad_spans_add_up_to_the_slis_bad_count(store, bad, operation, service):
+    """The spans an SLO counts bad, found by its rules (definition.bad_spans, and the read's sli_set for which
+    of a key's spans count), weigh what sli_counts counts bad in the bucket: a drill-down's list covers its
+    bar. A latency SLO is on an operation; a whole service's slow requests (the service page's) are its spans
+    in a bucket above 300 ms's, the same rule."""
+    tenant, base = _tenant(), _base()
+    end, key = base + 10 * MINUTE, OperationKey(service, operation)
+    await store.write_spans(tenant, _a_service_and_a_job(base))
+    [bucket] = (await store.sli_series(tenant, [key], base, end, 10 * MINUTE, with_latency=True))[key].buckets
+    if bad == "slow":
+        errors_only, over_bucket = False, SLOW_OVER
+        expected = histogram.weight_above_bucket(bucket.latency, SLOW_OVER)
+    else:
+        slo = SloDefinition(
+            id=str(uuid.uuid4()), name="n", service_name=service, operation_name=operation,
+            slo_type=SloType(bad), target=0.95 if bad == "availability" else 300.0,
+        )
+        rule = bad_spans(slo)
+        errors_only, over_bucket, expected = rule.errors_only, rule.over_bucket, sli_counts(slo, bucket).bad
+    query = SpanQuery(
+        service_name=service, operation_name=operation, entry_only=bucket.sli_set == SliSet.SERVED, start=base, end=end,
+        errors_only=errors_only, over_bucket=over_bucket, weighted_only=True, limit=100,
+    )
+
+    count = await store.count_spans(tenant, query)
+    found = await store.find_spans(tenant, query)
+
+    assert bucket.sli_set == (SliSet.SERVED if service == "shop" else SliSet.ALL)
+    assert expected > 0 and count.weight == pytest.approx(expected)
+    assert math.fsum(span.sample_weight for span in found) == pytest.approx(expected)
+    assert len(found) == count.spans and not count.capped
+
+
+async def test_a_count_stops_at_its_cap(store):
+    tenant, base = _tenant(), _base()
+    await store.write_spans(tenant, [_span("svc", "op", base + timedelta(seconds=i), error=True, weight=2.0) for i in range(12)])
+    query = SpanQuery(service_name="svc", errors_only=True, start=base, end=base + MINUTE)
+
+    assert await store.count_spans(tenant, query) == SpanCount(spans=12, weight=24.0, heaviest=2.0, capped=False)
+    capped = await store.count_spans(tenant, query, cap=5)
+    assert (capped.spans, capped.weight, capped.capped) == (5, 10.0, True)
+    grouped = await store.count_spans(tenant, query, by=SpanGroupBy.STATUS, cap=5)
+    assert (grouped.spans, grouped.capped, [(g.scheme, g.code, g.spans) for g in grouped.groups]) == (5, True, [(None, None, 5)])
+    for cap in (0, MAX_SPAN_COUNT + 1):
+        with pytest.raises(ValueError):
+            await store.count_spans(tenant, query, cap=cap)
+
+
+@pytest.mark.parametrize("store", ["postgres", "clickhouse"], indirect=True)
+async def test_a_count_over_its_time_is_a_limit_error(store, monkeypatch):
+    """A count that would run past SPAN_COUNT_SECONDS stops there and says so, rather than return what it had
+    counted by then, which would look whole. Made slow here with a sleep beside it, and its time lowered."""
+    if isinstance(store, PostgresTelemetryStore):
+        monkeypatch.setattr(postgres_module, "SPAN_COUNT_SECONDS", 0.05)
+        for name in ("_COUNT_SPANS_SQL", "_COUNT_SPANS_BY_STATUS_SQL"):
+            slowed = f"SELECT q.* FROM ({getattr(postgres_module, name)}) AS q, (SELECT pg_sleep(5)) AS slow"
+            monkeypatch.setattr(postgres_module, name, slowed)
+    else:
+        monkeypatch.setattr(clickhouse_module, "SPAN_COUNT_SECONDS", 1)
+        for templates in (clickhouse_queries.COUNT_SPANS, clickhouse_queries.COUNT_SPANS_BY_STATUS):
+            for shape, sql in list(templates.items()):
+                slowed = (f"SELECT q.* FROM ({sql}) AS q, "
+                          "(SELECT sum(sleepEachRow(0.3)) FROM numbers(20) SETTINGS max_block_size = 1) AS slow")
+                monkeypatch.setitem(templates, shape, slowed)
+    tenant = _tenant()
+    await store.write_spans(tenant, [_span("svc", "op", datetime.now(timezone.utc) - MINUTE)])
+
+    for by in (None, SpanGroupBy.STATUS):
+        started = time.perf_counter()
+        with pytest.raises(TelemetryQueryLimitError):
+            await store.count_spans(tenant, SpanQuery(service_name="svc"), by=by)
+        assert time.perf_counter() - started < 4, by
+
+
+async def test_status_codes_group_alike(store):
+    """By status, every store counts a span under the same code, as ClickHouse's columns hold it: 503, 503.0,
+    "503" and "503.0" under either HTTP key are one group; a gRPC code goes over the HTTP 200 it came on; a
+    bool, other text, a fraction or a code out of range is no code. Heaviest first."""
+    tenant, base = _tenant(), _base()
+    await store.write_spans(tenant, [
+        _span("svc", "op", base + timedelta(seconds=i), error=True, weight=1.0 + i % 2, attributes=attributes)
+        for i, (attributes, _) in enumerate(STATUS_CASES)
+    ])
+    expected: dict[tuple, tuple[int, float]] = {}
+    for i, (_, columns) in enumerate(STATUS_CASES):
+        spans, weight = expected.get(status_of(*codes(columns)), (0, 0.0))
+        expected[status_of(*codes(columns))] = (spans + 1, weight + 1.0 + i % 2)
+
+    count = await store.count_spans(
+        tenant, SpanQuery(service_name="svc", errors_only=True, start=base, end=base + MINUTE), by=SpanGroupBy.STATUS,
+    )
+
+    assert {(g.scheme, g.code): (g.spans, g.weight) for g in count.groups} == expected
+    assert expected[("http", 503)][0] == 9  # four ways of writing it under each key, and "0503"
+    assert [g.weight for g in count.groups] == sorted((g.weight for g in count.groups), reverse=True)
+    assert (count.spans, count.weight) == (len(STATUS_CASES), sum(weight for _, weight in expected.values()))
 
 
 async def test_search_logs_filters_and_orders_newest_first(store):
@@ -1870,14 +2010,16 @@ async def test_every_store_returns_identical_breakdowns(_pg_storage, clickhouse_
     assert breakdowns[0].operations[0].buckets[0].latency  # the histograms were compared
 
 
-async def test_every_store_finds_the_same_spans(_pg_storage, clickhouse_store):
-    """By every filter and both orders, alike: ClickHouse from its materialized columns in two reads, the
-    others from the span itself. Some spans end at the same moment, so the ties are compared too."""
+async def test_every_store_finds_and_counts_the_same_spans(_pg_storage, clickhouse_store):
+    """By every filter and both orders, alike: ClickHouse from its materialized columns, in two reads to find
+    them, the others from the span itself. Some spans end at the same moment, so the ties are compared too;
+    and counted by status, as many spans of as much weight under the same codes."""
     tenant, base, prefix = _tenant(), _base(), uuid.uuid4().hex[:12]
     kinds = ("SERVER", "CLIENT", "INTERNAL", "CONSUMER", "PRODUCER")
     spans = [
         _span(f"svc{i % 2}", f"op{i % 3}", base + timedelta(seconds=7 * (i // 2)), 3.0 + (i * 37) % 900, error=(i % 4 == 0),
-              weight=(0.0, 1.0, 2.5)[i % 3], kind=kinds[i % 5], parent="" if i % 7 else "p", **_ids_by(i % 9, i, prefix))
+              weight=(0.0, 1.0, 2.5)[i % 3], kind=kinds[i % 5], parent="" if i % 7 else "p", **_ids_by(i % 9, i, prefix),
+              attributes=STATUS_CASES[i % len(STATUS_CASES)][0])
         for i in range(150)
     ]
     stores = (MemoryTelemetryStore(), PostgresTelemetryStore(_pg_storage, build_index=False), clickhouse_store)
@@ -1899,6 +2041,8 @@ async def test_every_store_finds_the_same_spans(_pg_storage, clickhouse_store):
                 for store in stores
             ]
             assert found[0] and found[0] == found[1] == found[2], asked
+        counts = [await store.count_spans(tenant, query, by=SpanGroupBy.STATUS) for store in stores]
+        assert counts[0].groups and counts[0] == counts[1] == counts[2], query
 
 
 async def test_hourly_buckets_sum_to_the_window_over_the_same_span(store):

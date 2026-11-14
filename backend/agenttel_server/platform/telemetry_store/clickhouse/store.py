@@ -48,6 +48,8 @@ from agenttel_server.models.telemetry_store import (
     SliBucket,
     SliRank,
     SliSeries,
+    SpanCount,
+    SpanGroupBy,
     SpanQuery,
     SpanRecord,
     StoreHealth,
@@ -59,8 +61,10 @@ from agenttel_server.platform.telemetry_store.base import (
     DERIVE_PREFIXES,
     MAX_BREAKDOWN_OPERATIONS,
     MAX_LOGS,
+    MAX_SPAN_COUNT,
     MAX_SPANS,
     MAX_TRACES,
+    SPAN_COUNT_SECONDS,
     TelemetryQueryLimitError,
     TelemetryRequestError,
     TelemetryStore,
@@ -114,7 +118,7 @@ from agenttel_server.platform.telemetry_store.series import (
     split_keys,
     to_utc,
 )
-from agenttel_server.platform.telemetry_store.traces import summarize_trace
+from agenttel_server.platform.telemetry_store.traces import span_count, summarize_trace
 
 logger = logging.getLogger(__name__)
 
@@ -127,8 +131,8 @@ RECONNECT_BACKOFF_SEC = (1, 2, 5, 10, 30)
 READER_SEND_RECEIVE_TIMEOUT_SEC = 35
 # Per-query settings, under the reader profile's caps. The SLI reads the built-in agents and the charts make
 # go first: ClickHouse pauses a query of a higher number while one of a lower is running. A raw-span read
-# (find_spans) can scan days of spans on a click, so it runs behind them, on less time and memory than the
-# profile allows, and many at once can't hold the agents' reads up.
+# (find_spans, count_spans) can scan days of spans on a click, so it runs behind them, on less time and
+# memory than the profile allows, and many at once can't hold the agents' reads up.
 SLI_SETTINGS: dict[str, Any] = {"priority": 1}
 RAW_SPAN_SETTINGS: dict[str, Any] = {"priority": 10, "max_execution_time": 5, "max_memory_usage": 128 * 1024 * 1024}
 
@@ -832,6 +836,31 @@ class ClickHouseTelemetryStore(TelemetryStore):
         }, settings=RAW_SPAN_SETTINGS)
         spans = {(span.trace_id, span.span_id): span for span in map(_span_from_row, found)}
         return [spans[pair] for pair in chosen if pair in spans]
+
+    async def count_spans(
+        self, tenant_id: str, query: SpanQuery, *, by: SpanGroupBy | None = None, cap: int = MAX_SPAN_COUNT,
+        now: datetime | None = None,
+    ) -> SpanCount:
+        check_limit(cap, MAX_SPAN_COUNT)
+        window = self._span_window(query, now)
+        if window is None:
+            return span_count([], cap=cap, by=by)
+        shape, key = _span_key(query)
+        params = {
+            "tenant_id": tenant_id, **key, "start": _ts(window[0]), "end": _ts(window[1]), **_span_filters(query),
+            "cap": cap,
+        }
+        # On its own time, and past it the error, not 'break': a count cut short would look whole.
+        settings = {**RAW_SPAN_SETTINGS, "max_execution_time": SPAN_COUNT_SECONDS, "timeout_overflow_mode": "throw"}
+        if by == SpanGroupBy.STATUS:
+            rows = await self._query(queries.COUNT_SPANS_BY_STATUS[shape], params, settings=settings)
+            return span_count(
+                ((http or None, grpc if grpc >= 0 else None, spans, weight, heaviest)
+                 for http, grpc, spans, weight, heaviest in rows),
+                cap=cap, by=by,
+            )
+        rows = await self._query(queries.COUNT_SPANS[shape], params, settings=settings)
+        return span_count(((None, None, *row) for row in rows), cap=cap, by=by)
 
     async def search_logs(self, tenant_id: str, query: LogQuery) -> list[LogRecord]:
         check_limit(query.limit, MAX_LOGS)

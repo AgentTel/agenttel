@@ -262,6 +262,30 @@ FIND_SPAN_ROWS = {
     for shape, key in _SPAN_KEYS.items()
 }
 
+# count_spans: the same spans, every row as the rollups counted it, the scan stopping at {cap} rows. Counted,
+# or counted by the status columns migration 0005 keeps (0 is no HTTP code, -1 no gRPC code).
+COUNT_SPANS = {
+    shape: f"""
+        SELECT count(), sum(sample_weight), max(sample_weight)
+        FROM (
+            SELECT sample_weight
+            FROM spans
+            WHERE tenant_id = {{tenant_id:String}}{key}{_SPAN_FILTERS}
+            LIMIT {{cap:UInt32}})"""
+    for shape, key in _SPAN_KEYS.items()
+}
+COUNT_SPANS_BY_STATUS = {
+    shape: f"""
+        SELECT http_status, grpc_status, count(), sum(sample_weight), max(sample_weight)
+        FROM (
+            SELECT http_status, grpc_status, sample_weight
+            FROM spans
+            WHERE tenant_id = {{tenant_id:String}}{key}{_SPAN_FILTERS}
+            LIMIT {{cap:UInt32}})
+        GROUP BY http_status, grpc_status"""
+    for shape, key in _SPAN_KEYS.items()
+}
+
 SEARCH_LOGS = f"""
     SELECT {_LOG_SELECT}
     FROM logs
@@ -386,6 +410,10 @@ def all_templates() -> dict[str, str]:
         templates[f"FIND_SPAN_KEYS[{order}, {shape}]"] = sql
     for shape, sql in FIND_SPAN_ROWS.items():
         templates[f"FIND_SPAN_ROWS[{shape}]"] = sql
+    for shape, sql in COUNT_SPANS.items():
+        templates[f"COUNT_SPANS[{shape}]"] = sql
+    for shape, sql in COUNT_SPANS_BY_STATUS.items():
+        templates[f"COUNT_SPANS_BY_STATUS[{shape}]"] = sql
     for resolution, sql in SLI_SERIES.items():
         templates[f"SLI_SERIES[{resolution}]"] = sql
     for resolution, sql in SLI_SERIES_COUNTS.items():

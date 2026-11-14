@@ -49,6 +49,7 @@ from agenttel_server.platform.telemetry_store.clickhouse.migrate import (  # noq
     run_migrations,
 )
 from tests.telemetry_store.conftest import ADMIN_USER, TEST_DATABASE, make_clickhouse_store  # noqa: E402
+from tests.telemetry_store.status_cases import STATUS_CASES  # noqa: E402
 
 
 def _tenant() -> str:
@@ -751,38 +752,6 @@ async def test_the_migration_reruns_on_a_database_it_already_changed(_clickhouse
 DRILL_COLUMNS = [
     ("entry_class", "UInt8"), ("latency_bucket", "Int16"), ("http_status", "UInt16"), ("grpc_status", "Int16"),
     ("service_version", "LowCardinality(String)"),
-]
-
-# A span's (http_status, grpc_status) for the attributes it was sent with; 0 and -1 are no status. A
-# status is the first of its keys holding a whole number in the column's range, as a number or as text.
-STATUS_CASES = [
-    ({"http.response.status_code": 503}, (503, -1)),
-    ({"http.response.status_code": 503.0}, (503, -1)),
-    ({"http.response.status_code": "503"}, (503, -1)),
-    ({"http.response.status_code": "503.0"}, (503, -1)),
-    ({"http.status_code": 503}, (503, -1)),
-    ({"http.status_code": 503.0}, (503, -1)),
-    ({"http.status_code": "503"}, (503, -1)),
-    ({"http.status_code": "503.0"}, (503, -1)),
-    ({"http.response.status_code": "502", "http.status_code": 500}, (502, -1)),  # the newer key, whatever its type
-    ({"http.response.status_code": "unknown", "http.status_code": 500}, (500, -1)),
-    ({"http.response.status_code": True, "http.status_code": "500"}, (500, -1)),
-    ({"http.response.status_code": "unknown"}, (0, -1)),
-    ({"http.response.status_code": "503 Service Unavailable"}, (0, -1)),
-    ({"http.response.status_code": " 503"}, (0, -1)),
-    ({"http.response.status_code": "-503"}, (0, -1)),
-    ({"http.response.status_code": "5e2"}, (0, -1)),
-    ({"http.response.status_code": 503.5}, (0, -1)),
-    ({"http.response.status_code": -1}, (0, -1)),
-    ({"http.response.status_code": 70_000}, (0, -1)),
-    ({"http.response.status_code": True}, (0, -1)),
-    ({"rpc.grpc.status_code": 14}, (0, 14)),
-    ({"rpc.grpc.status_code": "14"}, (0, 14)),
-    ({"rpc.grpc.status_code": 0}, (0, 0)),  # OK is a status
-    ({"rpc.grpc.status_code": "UNAVAILABLE"}, (0, -1)),
-    ({"rpc.grpc.status_code": -1}, (0, -1)),
-    ({"http.response.status_code": 200, "rpc.grpc.status_code": 0}, (200, 0)),
-    ({"http.method": "GET"}, (0, -1)),
 ]
 
 _KINDS = [

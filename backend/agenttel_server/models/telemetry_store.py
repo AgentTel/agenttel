@@ -188,6 +188,31 @@ class SpanQuery(BaseModel):
         return self
 
 
+class SpanGroupBy(str, Enum):
+    """What ``count_spans`` can split its count by."""
+
+    STATUS = "status"  # the span's status code (traces.status_key)
+
+
+class SpanGroup(BaseModel):
+    """The spans of one status code in a count: HTTP's, gRPC's, or neither (``scheme`` and ``code`` None)."""
+
+    scheme: Literal["http", "grpc"] | None
+    code: int | None
+    spans: int
+    weight: float
+
+
+class SpanCount(BaseModel):
+    """How many stored spans a lookup chooses from, at most ``cap`` of them (``count_spans``)."""
+
+    spans: int  # stored rows, a retried batch's duplicate included where a store keeps one
+    weight: float  # their sampling weights summed: the requests they stand for
+    heaviest: float  # the largest weight of one: above 1, some span stands for more than one request
+    capped: bool  # the count stopped at its cap: there are at least this many
+    groups: list[SpanGroup] | None = None  # by=STATUS: heaviest first, and spans and weight are their sums
+
+
 class TraceSummary(BaseModel):
     """One trace in a list: its time span, size and outcome."""
 

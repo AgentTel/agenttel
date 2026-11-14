@@ -47,6 +47,8 @@ from agenttel_server.models.telemetry_store import (
     SliBucket,
     SliRank,
     SliSeries,
+    SpanCount,
+    SpanGroupBy,
     SpanOrder,
     SpanQuery,
     SpanRecord,
@@ -60,8 +62,10 @@ from agenttel_server.platform.telemetry_store.base import (
     DERIVE_RESOURCE_KEYS,
     MAX_BREAKDOWN_OPERATIONS,
     MAX_LOGS,
+    MAX_SPAN_COUNT,
     MAX_SPANS,
     MAX_TRACES,
+    SPAN_COUNT_SECONDS,
     TelemetryQueryLimitError,
     TelemetryStore,
     TelemetryStoreUnavailableError,
@@ -111,7 +115,15 @@ from agenttel_server.platform.telemetry_store.series import (
     split_keys,
     to_utc,
 )
-from agenttel_server.platform.telemetry_store.traces import summarize_trace
+from agenttel_server.platform.telemetry_store.traces import (
+    GRPC_STATUS_CODES,
+    GRPC_STATUS_KEYS,
+    HTTP_STATUS_CODES,
+    HTTP_STATUS_KEYS,
+    STATUS_TEXT,
+    span_count,
+    summarize_trace,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -322,6 +334,40 @@ def _find_spans_sql(tenant_id: str, query: SpanQuery, start: datetime, end: date
     return sql, params
 
 
+def _number_sql(key: str) -> str:
+    """Attribute ``key`` of ``a``, a span's attributes as jsonb, as a number: a JSON number, or text written
+    as a whole one (traces.STATUS_TEXT). NULL for anything else, never a cast that fails on it."""
+    value = f"a -> '{key}'"
+    return (
+        f"CASE jsonb_typeof({value}) WHEN 'number' THEN ({value})::numeric "
+        f"WHEN 'string' THEN CASE WHEN a ->> '{key}' ~ '^{STATUS_TEXT}$' THEN (a ->> '{key}')::numeric END END"
+    )
+
+
+def _status_sql(keys: Sequence[str], codes: tuple[int, int]) -> str:
+    """The first of ``keys`` holding a whole number in ``codes``, as an int, else NULL: traces.status_codes."""
+    values = ", ".join(f"({i}, {_number_sql(key)})" for i, key in enumerate(keys))
+    return (
+        f"(SELECT n::int FROM (VALUES {values}) AS k(i, n) "
+        f"WHERE n = trunc(n) AND n BETWEEN {codes[0]} AND {codes[1]} ORDER BY i LIMIT 1)"
+    )
+
+
+# count_spans: at most {cap} of the spans find_spans chooses from ({where}), then counted, or counted by their
+# HTTP and gRPC status codes. Rows as traces.span_count takes them.
+_COUNT_SPANS_SQL = """SELECT NULL::int AS http, NULL::int AS grpc, count(*) AS spans,
+           COALESCE(sum(w), 0) AS weight, COALESCE(max(w), 0) AS heaviest
+    FROM (SELECT COALESCE(sample_weight, 1)::float8 AS w FROM spans WHERE {where} LIMIT {cap}) AS m"""
+_COUNT_SPANS_BY_STATUS_SQL = f"""SELECT http, grpc, count(*) AS spans, sum(w) AS weight, max(w) AS heaviest
+    FROM (
+        SELECT {_status_sql(HTTP_STATUS_KEYS, HTTP_STATUS_CODES)} AS http,
+               {_status_sql(GRPC_STATUS_KEYS, GRPC_STATUS_CODES)} AS grpc, w
+        FROM (SELECT NULLIF(attributes, '')::jsonb AS a, COALESCE(sample_weight, 1)::float8 AS w
+              FROM spans WHERE {{where}} LIMIT {{cap}}) AS m
+    ) AS s
+    GROUP BY http, grpc"""
+
+
 async def _check_the_client(conn: Any) -> bool:
     """Have Postgres check, while this connection's statements run, that its client is still there,
     and stop them when it isn't (``BUILD_CLIENT_CHECK``). False where it can't: before Postgres 14,
@@ -394,14 +440,15 @@ class PostgresTelemetryStore(TelemetryStore):
             self._index_task.cancel()
 
     @asynccontextmanager
-    async def _lookup_conn(self) -> AsyncIterator[Any]:
+    async def _lookup_conn(self, timeout_ms: int | None = None) -> AsyncIterator[Any]:
         """A connection for a lookup someone may have stopped waiting for.
 
         A browser that gives up doesn't stop the query, so without a limit a heavy range
-        polled by one tab piles up until the pool that every route shares is full.
+        polled by one tab piles up until the pool that every route shares is full. A lookup
+        with a budget of its own passes ``timeout_ms``; the others get LOOKUP_TIMEOUT_MS.
         """
         async with self._conn() as conn, conn.transaction():
-            await conn.execute(f"SET LOCAL statement_timeout = {LOOKUP_TIMEOUT_MS}")
+            await conn.execute(f"SET LOCAL statement_timeout = {int(timeout_ms or LOOKUP_TIMEOUT_MS)}")
             yield conn
 
     @asynccontextmanager
@@ -945,6 +992,24 @@ class PostgresTelemetryStore(TelemetryStore):
         async with self._lookup_conn() as conn:
             rows = await conn.fetch(sql, *params)
         return [_span_from_row(row) for row in rows]
+
+    async def count_spans(
+        self, tenant_id: str, query: SpanQuery, *, by: SpanGroupBy | None = None, cap: int = MAX_SPAN_COUNT,
+        now: datetime | None = None,
+    ) -> SpanCount:
+        check_limit(cap, MAX_SPAN_COUNT)
+        window = self._span_window(query, now)
+        if window is None:
+            return span_count([], cap=cap, by=by)
+        conditions, params = _span_filter(tenant_id, query, *window)
+        params.append(cap)
+        template = _COUNT_SPANS_BY_STATUS_SQL if by == SpanGroupBy.STATUS else _COUNT_SPANS_SQL
+        # On its own budget: past it Postgres cancels the query, and that's a limit error, never part of a count.
+        async with self._lookup_conn(round(SPAN_COUNT_SECONDS * 1000)) as conn:
+            rows = await conn.fetch(template.format(where=" AND ".join(conditions), cap=f"${len(params)}"), *params)
+        return span_count(
+            ((row["http"], row["grpc"], row["spans"], row["weight"], row["heaviest"]) for row in rows), cap=cap, by=by,
+        )
 
     async def search_logs(self, tenant_id: str, query: LogQuery) -> list[LogRecord]:
         check_limit(query.limit, MAX_LOGS)

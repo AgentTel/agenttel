@@ -8,7 +8,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 
-from agenttel_server.models.telemetry_store import OperationKey
+from agenttel_server.models.telemetry_store import OperationKey, SpanCount, SpanGroupBy
 from agenttel_server.platform.telemetry_store import histogram
 from agenttel_server.platform.telemetry_store.attributes import read_back, read_back_all
 from agenttel_server.platform.telemetry_store.base import lookup_window
@@ -22,6 +22,8 @@ from agenttel_server.platform.telemetry_store.series import (
     plan_series,
     plan_window,
 )
+from agenttel_server.platform.telemetry_store.traces import span_count, status_codes, status_key
+from tests.telemetry_store.status_cases import STATUS_CASES, codes
 
 NOW = datetime(2026, 10, 21, 12, 0, 30, tzinfo=timezone.utc)
 
@@ -300,6 +302,35 @@ def test_read_back_keeps_types_the_way_every_store_returns_them():
     assert read_back(b"\x00\x01") == "AAE="
     assert read_back(None) is None
     assert read_back_all({"keep": 1, "drop": None}) == {"keep": 1}
+
+
+# --- a span's status code in a count ------------------------------------------------------
+
+
+@pytest.mark.parametrize(("attributes", "columns"), STATUS_CASES)
+def test_a_status_code_is_read_as_clickhouses_columns_hold_it(attributes, columns):
+    """What memory counts by, and Postgres's SQL reads the same: the first key holding a whole number in range."""
+    assert status_codes(attributes) == codes(columns)
+
+
+def test_a_span_is_counted_under_its_grpc_code_else_its_http_code():
+    """gRPC answers HTTP 200 whatever the call did: its own code says what happened."""
+    assert status_key({"http.status_code": 200, "rpc.grpc.status_code": 14}) == ("grpc", 14)
+    assert status_key({"http.response.status_code": "503.0"}) == ("http", 503)
+    assert status_key({"rpc.grpc.status_code": 0}) == ("grpc", 0)
+    assert status_key({"http.method": "GET"}) == (None, None)
+
+
+def test_a_count_by_status_sums_its_groups_heaviest_first():
+    rows = [(503, None, 2, 2.0, 1.0), (None, 14, 1, 4.0, 4.0), (None, None, 3, 3.0, 1.0), (503, None, 1, 1.0, 1.0),
+            (500, None, 0, 0.0, 0.0)]
+    count = span_count(rows, cap=10, by=SpanGroupBy.STATUS)
+    assert [(g.scheme, g.code, g.spans, g.weight) for g in count.groups] == [
+        ("grpc", 14, 1, 4.0), ("http", 503, 3, 3.0), (None, None, 3, 3.0),  # ties on weight: HTTP, gRPC, none
+    ]
+    assert (count.spans, count.weight, count.heaviest, count.capped) == (7, 10.0, 4.0, False)
+    assert span_count(rows, cap=7, by=None) == count.model_copy(update={"groups": None, "capped": True})
+    assert span_count([], cap=7, by=SpanGroupBy.STATUS) == SpanCount(spans=0, weight=0.0, heaviest=0.0, capped=False, groups=[])
 
 
 # --- which keys count only their entry spans ------------------------------------------

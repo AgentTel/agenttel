@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
 from datetime import datetime, timedelta, timezone
+from itertools import islice
 
 from agenttel_server.models.service import is_deciding_span, is_entry_span
 from agenttel_server.models.telemetry_store import (
@@ -25,6 +26,8 @@ from agenttel_server.models.telemetry_store import (
     SliBucket,
     SliRank,
     SliSeries,
+    SpanCount,
+    SpanGroupBy,
     SpanOrder,
     SpanQuery,
     SpanRecord,
@@ -39,6 +42,7 @@ from agenttel_server.platform.telemetry_store.base import (
     DERIVE_RESOURCE_KEYS,
     MAX_BREAKDOWN_OPERATIONS,
     MAX_LOGS,
+    MAX_SPAN_COUNT,
     MAX_SPANS,
     MAX_TRACES,
     TelemetryStore,
@@ -79,7 +83,11 @@ from agenttel_server.platform.telemetry_store.series import (
     plan_window,
     to_utc,
 )
-from agenttel_server.platform.telemetry_store.traces import summarize_trace
+from agenttel_server.platform.telemetry_store.traces import (
+    span_count,
+    status_codes,
+    summarize_trace,
+)
 
 
 class MemoryTelemetryStore(TelemetryStore):
@@ -436,6 +444,20 @@ class MemoryTelemetryStore(TelemetryStore):
 
         ranked = sorted(found.values(), key=slowest if query.order == SpanOrder.SLOWEST else newest, reverse=True)
         return [_as_returned(span) for span in ranked[: query.limit]]
+
+    async def count_spans(
+        self, tenant_id: str, query: SpanQuery, *, by: SpanGroupBy | None = None, cap: int = MAX_SPAN_COUNT,
+        now: datetime | None = None,
+    ) -> SpanCount:
+        self._check()
+        check_limit(cap, MAX_SPAN_COUNT)
+        window = self._span_window(query, now)
+        matching = self._spans_matching(tenant_id, query, *window) if window else iter(())
+        rows = []
+        for span in islice(matching, cap):  # every row, as the rollups count them: a duplicate too
+            http, grpc = status_codes(span.attributes) if by is not None else (None, None)
+            rows.append((http, grpc, 1, span.sample_weight, span.sample_weight))
+        return span_count(rows, cap=cap, by=by)
 
     async def search_logs(self, tenant_id: str, query: LogQuery) -> list[LogRecord]:
         self._check()

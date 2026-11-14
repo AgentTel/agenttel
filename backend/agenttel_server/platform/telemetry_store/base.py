@@ -27,10 +27,11 @@ Rules every implementation keeps:
                       whole minutes while they're held, then whole hours
     sli_first_request ▶ each key's own first request in a range: an operation can be
                       newer than its service
-    raw spans ──────▶ find_spans: each span filtered on itself, by the SLI's own rules where it
-                      asks (an entry span, a histogram bucket), never from before
+    raw spans ──────▶ find_spans, count_spans: each span filtered on itself, by the SLI's own
+                      rules where it asks (an entry span, a histogram bucket), never from before
                       span_retention_horizon as of the caller's now, which its default range
-                      ends at too; ties on time by (trace_id, span_id)
+                      ends at too; ties on time by (trace_id, span_id); a count is bounded in
+                      rows (MAX_SPAN_COUNT) and time (SPAN_COUNT_SECONDS)
     what counts ────▶ a key's entry spans if it has a deciding one (SERVER, CONSUMER, unknown
                       kind), else all its spans, whatever range is read (series.py);
                       all_spans=True is for a caller that isn't reading an SLI, and asks what an
@@ -62,6 +63,8 @@ from agenttel_server.models.telemetry_store import (
     SliBucket,
     SliRank,
     SliSeries,
+    SpanCount,
+    SpanGroupBy,
     SpanQuery,
     SpanRecord,
     StoreHealth,
@@ -78,6 +81,10 @@ MAX_BREAKDOWN_OPERATIONS = 50
 MAX_BREAKDOWN_BUCKETS = 1_440
 MAX_TRACES = 100
 MAX_SPANS = 100
+# A count of raw spans stops at this many, and at this many seconds raises TelemetryQueryLimitError: a drill-down
+# shows "of N" from the rollups, and asks the raw spans only whether they cover them.
+MAX_SPAN_COUNT = 10_000
+SPAN_COUNT_SECONDS = 3
 MAX_LOGS = 500
 DEFAULT_LOOKUP_RANGE = timedelta(hours=1)
 MAX_LOOKUP_RANGE = timedelta(days=7)
@@ -329,6 +336,18 @@ class TelemetryStore(ABC):
         traces is read, so its cost doesn't depend on how big the traces are. ``now``: the caller's,
         which the default range ends at and the retention horizon is measured back from: nothing
         from before ``span_retention_horizon(now=now)`` is read.
+        """
+
+    @abstractmethod
+    async def count_spans(
+        self, tenant_id: str, query: SpanQuery, *, by: SpanGroupBy | None = None, cap: int = MAX_SPAN_COUNT,
+        now: datetime | None = None,
+    ) -> SpanCount:
+        """The stored spans ``find_spans`` would choose from (its order and limit aside), at most ``cap``
+        (1 to MAX_SPAN_COUNT): how many rows, a retried batch's duplicate included where the store keeps
+        one, and their weight. With ``by=STATUS``, split by status code (``traces.status_key``), from the
+        same rows. Over SPAN_COUNT_SECONDS it raises TelemetryQueryLimitError rather than return part of
+        a count that would look whole.
         """
 
     @abstractmethod
