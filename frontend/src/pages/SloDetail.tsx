@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
 import { MoreHorizontal } from 'lucide-react'
 import { ResponseError, type CorrectionWindowInfo, type SloInfo, type SloStatusCode } from '@/api/client'
-import { DRILL_PANEL_WIDTH, DrillPanel } from '@/components/drill/DrillPanel'
+import { DRILL_PANEL_WIDTH } from '@/components/drill/DrillPanel'
+import { SloDrillPanel } from '@/components/drill/SloDrillPanel'
 import { useDock } from '@/components/layout/DockContext'
 import { useSetPageLabel } from '@/components/layout/PageTitleContext'
 import { BurnTable } from '@/components/slo/BurnTable'
@@ -13,6 +14,7 @@ import { ModifyTargetDialog } from '@/components/slo/ModifyTargetDialog'
 import { RemoveSloDialog } from '@/components/slo/RemoveSloDialog'
 import { SuggestionNote } from '@/components/slo/SuggestionNote'
 import {
+  LATENCY_PRECISION,
   budgetHistoryNote,
   burnLinesText,
   runsOutText,
@@ -70,9 +72,6 @@ import { NO_DATA, chartBuckets, selectionText, toMs } from '@/ui/timeBuckets'
 
 /** The levels drawn on the burn chart: the sustainable rate and the two fastest alerts. */
 const BURN_LINES = [1, 6, 14.4]
-
-/** Why "Under 300 ms" isn't exact. */
-const PRECISION = 'Requests within about 2% of the threshold can count as under it, because latency is stored in histogram buckets, so the slow count can run a little low.'
 
 const DOT: Record<SloStatusCode, string> = {
   healthy: 'bg-ok',
@@ -395,7 +394,7 @@ function AnswerRow({ slo, budget, status }: { slo: SloInfo; budget: Budget | nul
   )
 
   const window = `${slo.window_days}-day window`
-  const sliLabel = latency ? <Coverage explanation={PRECISION}>Under {thresholdText(slo)}, {window}</Coverage> : `SLI, ${window}`
+  const sliLabel = latency ? <Coverage explanation={LATENCY_PRECISION}>Under {thresholdText(slo)}, {window}</Coverage> : `SLI, ${window}`
 
   let cells
   if (status === 'no_data' || !budget) {
@@ -612,6 +611,9 @@ function ChartsSection({
     })
     return inside.length ? badWords(inside.reduce((sum, b) => sum + b.bad, 0)) : NO_DATA
   }
+  // The panel reads the chart again once, when a closed bucket's figures moved or the SLO was edited
+  const { refetch: refetchQuery } = query
+  const refetchSeries = useCallback(() => void refetchQuery(), [refetchQuery])
   const earlier = panel && moveSelection(pickable, panel.from, panel.to, -1)
   const later = panel && moveSelection(pickable, panel.from, panel.to, 1)
 
@@ -684,20 +686,28 @@ function ChartsSection({
           </ChartCard>
         </div>
       )}
-      {panel && (
-        <DrillPanel
-          chart={badTitle}
-          subject={sloTitle(slo)}
-          when={selectionText(panel.from, panel.to, common.bucketMs)}
-          // Against when the frozen chart was read: its last bucket was filling up then
-          inProgress={panel.to > (query.dataUpdatedAt || Date.now())}
-          docked={docked}
-          onEarlier={earlier ? () => drillState.show(panelChart, earlier.from, earlier.to) : undefined}
-          onLater={later ? () => drillState.show(panelChart, later.from, later.to) : undefined}
-          onClose={drillState.close}
-          onZoom={() => drillState.zoom(panel.from, panel.to)}
-          onCopyLink={() => void copyDrillLink(drillState.link({ from: range.from, to: range.to }, new Date(chartTo)))}
-          returnFocus={() => badChart.current?.querySelector<HTMLElement>('[role="application"]') ?? null}
+      {panel && series && (
+        <SloDrillPanel
+          slo={slo}
+          series={series}
+          from={panel.from}
+          to={panel.to}
+          pageDeploys={{ data: deploysQuery.data, from: range.start.getTime(), to: range.end.getTime(), readAt: deploysQuery.dataUpdatedAt }}
+          refetchChart={refetchSeries}
+          panel={{
+            chart: badTitle,
+            subject: sloTitle(slo),
+            when: selectionText(panel.from, panel.to, common.bucketMs),
+            // Against the frozen chart's own now: its last bucket was filling up then
+            inProgress: panel.to > Date.parse(series.as_of),
+            docked,
+            onEarlier: earlier ? () => drillState.show(panelChart, earlier.from, earlier.to) : undefined,
+            onLater: later ? () => drillState.show(panelChart, later.from, later.to) : undefined,
+            onClose: drillState.close,
+            onZoom: () => drillState.zoom(panel.from, panel.to),
+            onCopyLink: () => void copyDrillLink(drillState.link({ from: range.from, to: range.to }, new Date(chartTo))),
+            returnFocus: () => badChart.current?.querySelector<HTMLElement>('[role="application"]') ?? null,
+          }}
         />
       )}
     </div>

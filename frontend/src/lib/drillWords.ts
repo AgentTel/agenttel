@@ -6,6 +6,7 @@
  * so swapping them is one edit.
  */
 import dayjs from 'dayjs'
+import { formatWhole } from './format'
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -65,3 +66,250 @@ export function rangeLength(ms: number): string | null {
 export function daySpan(from: number, to: number): string {
   return `${dayjs(from).format('D MMM')} – ${dayjs(to).format('D MMM')}`
 }
+
+// --- The panel's sections ---
+
+/** What a selection is in the panel's words: one bucket, or a range of them. */
+export type SelectionUnit = 'bucket' | 'range'
+
+/**
+ * How the panel names what the SLO counts against it: the chart's words, never the SLO's own noun. An
+ * availability SLO's are errors; a latency SLO's are requests over its threshold ("Over 300 ms").
+ */
+export interface BadWords {
+  /** The figures' first cell: "Errors", "Over 300 ms". */
+  cell: string
+  /** A number of them, in full: "30 errors", "1 error", "12 over 300 ms". */
+  count: (n: number) => string
+  /** The list's heading: "The errors", "The slow requests". */
+  list: string
+  /** In a sentence: "errors", "slow requests". */
+  noun: string
+  /** The list with nothing in it: "No errors in this bucket.", "No requests over 300 ms in this bucket." */
+  none: (unit: SelectionUnit) => string
+}
+
+export function badWords(latency: boolean, threshold: string): BadWords {
+  return latency
+    ? {
+        cell: `Over ${threshold}`,
+        count: n => `${formatWhole(n)} over ${threshold}`,
+        list: 'The slow requests',
+        noun: 'slow requests',
+        none: unit => `No requests over ${threshold} in this ${unit}.`,
+      }
+    : {
+        cell: 'Errors',
+        count: n => `${formatWhole(n)} ${one(n) ? 'error' : 'errors'}`,
+        list: 'The errors',
+        noun: 'errors',
+        none: unit => `No errors in this ${unit}.`,
+      }
+}
+
+/** Whether a count reads as one: "1 error", not "1 errors". */
+const one = (n: number) => Math.round(n) === 1
+
+/** The figures: "402 · of 1,812 requests", "of 806 requests so far" on a bucket still filling up. */
+export const ofRequests = (n: number, soFar: boolean) => `of ${formatWhole(n)} ${one(n) ? 'request' : 'requests'}${soFar ? ` ${SO_FAR}` : ''}`
+export const SO_FAR = 'so far'
+export const SLI_CELL = 'SLI'
+/** A latency SLO's SLI cell: "Under 300 ms". */
+export const underCell = (threshold: string) => `Under ${threshold}`
+export const versus = (target: string) => `vs ${target}`
+export const BURN_CELL = 'Burn'
+export const inThis = (unit: SelectionUnit) => `in this ${unit}`
+/** A bucket or range with no requests: the figures' place says so. */
+export const noRequestsIn = (unit: SelectionUnit) => `No requests in this ${unit}.`
+
+/** The selection a step finer: "By minute · most at 14:37: 30 errors". */
+export function byTimeHeading(barSeconds: number): string {
+  const s = barSeconds
+  if (s === 60) return 'By minute'
+  if (s === 900) return 'By 15 minutes'
+  // Waiting for approval
+  if (s === 300) return 'By 5 minutes'
+  // Waiting for approval
+  if (s === 3600) return 'By hour'
+  // Waiting for approval
+  if (s === 21_600) return 'By 6 hours'
+  // Waiting for approval
+  if (s === 86_400) return 'By day'
+  // Waiting for approval ("By 2 days", and By {n} days past that)
+  if (s % 86_400 === 0) return `By ${s / 86_400} days`
+  if (s % 3600 === 0) return NEEDS_UX_BY_HOURS(s / 3600)
+  return NEEDS_UX_BY_MINUTES(Math.round(s / 60))
+}
+// NEEDS_UX: a bar width the approved words don't name, from a long drag regrouped from its start ("By 12 hours")
+export const NEEDS_UX_BY_HOURS = (n: number) => `By ${n} hours`
+// NEEDS_UX: as above, under an hour ("By 30 minutes")
+export const NEEDS_UX_BY_MINUTES = (n: number) => `By ${n} minutes`
+/**
+ * The busiest bar of a step under a day: "most at 14:37: 30 errors". Over a range spanning days the time has
+ * its date, "most at 12 Nov 14:30: …" (waiting for approval).
+ */
+export const mostAt = (time: string, count: string) => `most at ${time}: ${count}`
+// Waiting for approval. The busiest bar of a day or more: "most on 2 Nov: 1,146 errors"
+export const mostOn = (date: string, count: string) => `most on ${date}: ${count}`
+
+/** What the agents did, over the selection and the hour after it, each row its own time. */
+export const AGENTS_HEADING = 'What the agents did'
+export const agentsSpan = (from: string, to: string, unit: SelectionUnit) => `${from} to ${to} · this ${unit} and the hour after`
+/** The same while the hour after hasn't ended: "15:45 to now · this bucket and after". */
+export const agentsSpanToNow = (from: string, unit: SelectionUnit) => `${from} to now · this ${unit} and after`
+export const nothingRecorded = (service: string, from: string, to: string) => `Nothing recorded for ${service} from ${from} to ${to}.`
+// Waiting for approval. Under the burn-rate alert raised before the selection, still in its long window
+export const raisedBefore = (unit: SelectionUnit, window: string) => `Raised before this ${unit}. It isn't raised again within ${window}.`
+// Waiting for approval. The audit log doesn't reach back to the selection's start
+export const olderActivityFrom = (when: string) => `Older activity isn't kept, so this starts at ${when}.`
+// Waiting for approval. … nor to any of it
+export const olderActivityNone = (unit: SelectionUnit) => `Older activity isn't kept, so there's none for this ${unit}.`
+
+/** What changed, over the hour before and the selection. */
+export const CHANGES_HEADING = 'What changed'
+export const changesSpan = (from: string, to: string, unit: SelectionUnit) => `${from} to ${to} · the hour before and this ${unit}`
+/** "Deployed v2.3.1" (bold), then " to checkout · 18 min before this bucket". */
+export const deployed = (version: string) => `Deployed ${version}`
+export const deployedWhere = (service: string, minutesBefore: number | null, unit: SelectionUnit) =>
+  ` to ${service} · ${minutesBefore == null ? `in this ${unit}` : `${minutesBefore} min before this ${unit}`}`
+/** "Correction" (bold), then " until 15:00: payment-gateway outage. Left out of the budget and burn-rate alerts." */
+export const CORRECTION = 'Correction'
+export const correctionUntil = (to: string, reason: string) => ` until ${to}: ${reason}. Left out of the budget and burn-rate alerts.`
+export const noDeploys = (from: string, to: string) => `No deploys from ${from} to ${to}.`
+
+/** The breakdowns: an operation's SLO by status, a service-wide one by operation, a latency SLO by duration. */
+export const BY_STATUS = 'By status'
+export const BY_OPERATION = 'By operation'
+export const BY_DURATION = 'By duration'
+/** Under the heading: "All 402 errors", "All 61 over 300 ms". */
+export const allOf = (count: string) => `All ${count}`
+// Waiting for approval. The operations past the named ones, folded into one row
+export const otherOperations = (n: number) => `${n} other ${n === 1 ? 'operation' : 'operations'}`
+// Waiting for approval. The rest of By status, when part of the selection's traces have expired
+export const TRACES_EXPIRED_ROW = 'Traces expired'
+// Waiting for approval. … or when some requests have no kept trace
+export const NO_TRACE_KEPT_ROW = 'No trace kept'
+// Waiting for approval
+export const NO_STATUS_CODE = 'No status code'
+// Waiting for approval. By status can't be counted in time
+export const tooManyToSort = (noun: string) => `Too many ${noun} to sort by status for this range. Pick a shorter one.`
+
+/** A latency SLO's bands, by their round edges: "300 ms to 1 s", "Over 3 s". */
+export const bandBetween = (from: string, to: string) => `${from} to ${to}`
+export const bandOver = (from: string) => `Over ${from}`
+
+/** The list: "Showing 20 of 402 · newest first · each opens its trace". */
+export const showing = (shown: string, of: string, order: 'newest' | 'slowest') =>
+  `Showing ${shown} of ${of} · ${order} first · each opens its trace`
+export const showMore = (n: number) => `Show ${n} more`
+/** Traces older than the install keeps: the counts above still hold. */
+export const tracesExpired = (kept: string, noun: string) =>
+  `Traces are kept for ${kept}, so these ${noun} can't be listed. The counts above still hold.`
+/** How long traces are kept: "7 days". */
+export const keptFor = (days: number) => (days === 1 ? '1 day' : `${days} days`)
+// Waiting for approval. Part of the selection is older than the traces kept
+export const tracesPartlyExpired = (kept: string, from: string) =>
+  `Traces are kept for ${kept}, so this list starts at ${from}. The counts above cover the whole range.`
+// Waiting for approval. Sampled traces: each stands for more than one request
+export const onlySomeKept = (n: string) => `Only some traces are kept here, so the list holds fewer than ${n}. The counts above are complete.`
+// Waiting for approval. A few requests have no trace kept
+export const noKeptTrace = (n: number, count: string, noun: string) =>
+  `${count} of these ${noun} ${n === 1 ? 'has' : 'have'} no kept trace, so they can't be listed.`
+// Waiting for approval. The list is refused as too costly
+export const tooManyToList = (noun: string) => `Too many ${noun} to list for this range. Pick a shorter one.`
+// Waiting for approval. Show more has reached its last step
+export const listStops = (n: number) => `The list stops at ${n}. A shorter range shows others.`
+
+/** A section that failed, in its own place: "Couldn't load this." and a Try again button. */
+export const NOT_LOADED = "Couldn't load this."
+export const TRY_AGAIN = 'Try again'
+
+// --- Status codes ---
+
+/** HTTP's reason phrases (RFC 9110): "502 Bad Gateway". */
+const HTTP_REASONS: Record<number, string> = {
+  200: 'OK',
+  201: 'Created',
+  202: 'Accepted',
+  204: 'No Content',
+  301: 'Moved Permanently',
+  302: 'Found',
+  304: 'Not Modified',
+  307: 'Temporary Redirect',
+  308: 'Permanent Redirect',
+  400: 'Bad Request',
+  401: 'Unauthorized',
+  402: 'Payment Required',
+  403: 'Forbidden',
+  404: 'Not Found',
+  405: 'Method Not Allowed',
+  406: 'Not Acceptable',
+  407: 'Proxy Authentication Required',
+  408: 'Request Timeout',
+  409: 'Conflict',
+  410: 'Gone',
+  411: 'Length Required',
+  412: 'Precondition Failed',
+  413: 'Content Too Large',
+  414: 'URI Too Long',
+  415: 'Unsupported Media Type',
+  416: 'Range Not Satisfiable',
+  417: 'Expectation Failed',
+  421: 'Misdirected Request',
+  422: 'Unprocessable Content',
+  423: 'Locked',
+  424: 'Failed Dependency',
+  425: 'Too Early',
+  426: 'Upgrade Required',
+  428: 'Precondition Required',
+  429: 'Too Many Requests',
+  431: 'Request Header Fields Too Large',
+  451: 'Unavailable For Legal Reasons',
+  500: 'Internal Server Error',
+  501: 'Not Implemented',
+  502: 'Bad Gateway',
+  503: 'Service Unavailable',
+  504: 'Gateway Timeout',
+  505: 'HTTP Version Not Supported',
+  506: 'Variant Also Negotiates',
+  507: 'Insufficient Storage',
+  508: 'Loop Detected',
+  510: 'Not Extended',
+  511: 'Network Authentication Required',
+}
+
+// Waiting for approval. gRPC's status names, in sentence case: "gRPC 14 Unavailable"
+const GRPC_NAMES: Record<number, string> = {
+  0: 'OK',
+  1: 'Cancelled',
+  2: 'Unknown',
+  3: 'Invalid argument',
+  4: 'Deadline exceeded',
+  5: 'Not found',
+  6: 'Already exists',
+  7: 'Permission denied',
+  8: 'Resource exhausted',
+  9: 'Failed precondition',
+  10: 'Aborted',
+  11: 'Out of range',
+  12: 'Unimplemented',
+  13: 'Internal',
+  14: 'Unavailable',
+  15: 'Data loss',
+  16: 'Unauthenticated',
+}
+
+/** By status's label for a status: "502 Bad Gateway", "gRPC 14 Unavailable", "No status code". */
+export function statusLabel(scheme: 'http' | 'grpc' | null, code: number | null): string {
+  if (scheme == null || code == null) return NO_STATUS_CODE
+  if (scheme === 'grpc') {
+    const name = GRPC_NAMES[code]
+    // Waiting for approval ("gRPC 14 Unavailable")
+    return name ? `gRPC ${code} ${name}` : `gRPC ${code}`
+  }
+  const reason = HTTP_REASONS[code]
+  return reason ? `${code} ${reason}` : String(code)
+}
+
+// NEEDS_UX: a request row's status when it's gRPC's ("502" for HTTP, as the approved design has it)
+export const NEEDS_UX_GRPC_ROW = (code: number) => `gRPC ${code}`

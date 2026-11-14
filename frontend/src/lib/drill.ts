@@ -3,11 +3,14 @@
  * (?drill=errors&dfrom=…&dto=…), moving it by its own length, the link that shares it, and the
  * rule for when two counts are the same.
  */
+import dayjs from 'dayjs'
+import type { SloSeries } from '@/api/client'
+import type { ChartPin, DrillTracesLink } from '@/api/drill'
 import type { ChartBucket } from '@/ui/timeBuckets'
-import { bucketsIn } from '@/ui/timeBuckets'
+import { bucketsIn, spansDays } from '@/ui/timeBuckets'
 import { toastDone, toastFailed } from '@/ui/toast'
 import { copyText } from './clipboard'
-import { LINK_COPIED, NEEDS_UX_LINK_NOT_COPIED } from './drillWords'
+import { LINK_COPIED, NEEDS_UX_LINK_NOT_COPIED, type SelectionUnit } from './drillWords'
 import { absoluteParams, relativeOffset } from './time-range'
 
 /** A chart's panel, open on whole buckets [from, to): `to` is the last bucket's own end, even while it fills up. */
@@ -116,4 +119,99 @@ export async function copyDrillLink(url: string): Promise<boolean> {
  */
 export function sameCount(a: number, b: number): boolean {
   return Math.abs(a - b) <= Math.max(0.5, 1e-9 * Math.max(Math.abs(a), Math.abs(b)))
+}
+
+// --- What a panel reads, and how it reads out ---
+
+/**
+ * The pin a drill sends for whole buckets [from, to) of the SLO series: the chart's own plan, so the drill
+ * counts what the bars counted. `to` is the last bucket's end, cut at the chart's own `to` while it fills up.
+ */
+export function chartPin(series: Pick<SloSeries, 'to' | 'step_seconds' | 'resolution_seconds' | 'as_of'>, from: number, to: number): ChartPin {
+  const chartTo = Date.parse(series.to)
+  return {
+    from: drillTime(from),
+    to: to >= chartTo ? series.to : drillTime(to),
+    step: series.step_seconds,
+    resolution: series.resolution_seconds,
+    as_of: series.as_of,
+  }
+}
+
+/** The pin as one string, for a query key and for telling one selection from another. */
+export function pinKey(pin: ChartPin): string {
+  return [pin.from, pin.to, pin.step, pin.resolution, pin.as_of].join('|')
+}
+
+/** The picked bars added up: what the panel's figures should come to, as the frozen chart drew them. */
+export function pickedBars(buckets: SloSeries['buckets'], from: number, to: number): { total: number; bad: number } {
+  let total = 0
+  let bad = 0
+  for (const b of buckets) {
+    const at = Date.parse(b.start)
+    if (at >= from && at < to) {
+      total += b.total
+      bad += b.bad
+    }
+  }
+  return { total, bad }
+}
+
+/** One bucket, or a range of them. */
+export function selectionUnit(from: number, to: number, stepMs: number): SelectionUnit {
+  return stepMs > 0 && to - from > stepMs ? 'range' : 'bucket'
+}
+
+/**
+ * Whole numbers for `values` that add up to `total` exactly, each as near its share as it can be: the
+ * largest remainders round up. Sampled weights are fractional, and a breakdown's rows still add up to the
+ * figure it's of. All zeros without a positive value.
+ */
+export function apportion(values: readonly number[], total: number): number[] {
+  const weights = values.map(v => (Number.isFinite(v) && v > 0 ? v : 0))
+  const sum = weights.reduce((a, b) => a + b, 0)
+  const whole = Math.max(0, Math.round(total))
+  if (!(sum > 0)) return weights.map(() => 0)
+  const exact = weights.map(w => (w / sum) * whole)
+  const counts = exact.map(Math.floor)
+  let left = whole - counts.reduce((a, b) => a + b, 0)
+  // Largest remainder first; a tie goes to the larger value, then the earlier row
+  const order = exact
+    .map((e, i) => ({ i, rest: e - Math.floor(e) }))
+    .sort((a, b) => b.rest - a.rest || (weights[b.i] as number) - (weights[a.i] as number) || a.i - b.i)
+  for (const { i } of order) {
+    if (left <= 0) break
+    counts[i] = (counts[i] as number) + 1
+    left -= 1
+  }
+  return counts
+}
+
+/**
+ * A time in a panel's words: "14:30", with its date when the times around it span days or it is on another
+ * day than `day`: "12 Nov 14:30".
+ */
+export function clockText(t: number, { withDate = false, day, seconds = false }: { withDate?: boolean; day?: number; seconds?: boolean } = {}): string {
+  const clock = seconds ? 'HH:mm:ss' : 'HH:mm'
+  const dated = withDate || (day != null && !dayjs(t).isSame(dayjs(day), 'day'))
+  return dayjs(t).format(dated ? `D MMM ${clock}` : clock)
+}
+
+/** Both ends of a span in a section's words: "14:30" and "15:45", or each with its date when they span days. */
+export function spanEnds(from: number, to: number): [string, string] {
+  const withDate = spansDays(from, to)
+  return [clockText(from, { withDate }), clockText(to, { withDate })]
+}
+
+/** The Traces page on a request list's own population: its errors or slow tab, for the operation and the range. */
+export function tracesHref(link: DrillTracesLink): string {
+  const sp = new URLSearchParams()
+  sp.set('service', link.service)
+  if (link.operation) sp.set('operation', link.operation)
+  if (link.entry) sp.set('entry', link.entry)
+  sp.set('tab', link.tab)
+  if (link.min_duration != null) sp.set('min_duration', String(link.min_duration))
+  sp.set('from', link.from)
+  sp.set('to', link.to)
+  return `/traces?${sp.toString()}`
 }

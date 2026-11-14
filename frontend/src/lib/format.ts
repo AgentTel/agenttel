@@ -180,6 +180,12 @@ export function formatCount(n: number | null | undefined): string {
   return compact(Math.round(n))
 }
 
+/** A count in full, for one a reader checks against another: "402", "1,812", "48,210"; a dash when there's no value. */
+export function formatWhole(n: number | null | undefined): string {
+  if (n == null || !Number.isFinite(n)) return '—'
+  return (Math.round(n) || 0).toLocaleString('en-GB')
+}
+
 /** A count and what it counts: "1 service", "3 SLOs", "12.4k spans". */
 export function formatCountOf(n: number, one: string, many = `${one}s`): string {
   return `${formatCount(n)} ${n === 1 ? one : many}`

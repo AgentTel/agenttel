@@ -161,6 +161,14 @@ function sentenceFrom(body: { detail?: unknown; error?: string | { message?: unk
 }
 
 export async function request<T>(path: string, options?: LongRequest): Promise<T> {
+  return (await requestEnvelope<T, unknown>(path, options)).data
+}
+
+/**
+ * `request<T>` with the envelope's `meta` beside the data, for a route whose meta says more about it: whether
+ * a list has more than it returned. Failures are thrown as `request` throws them.
+ */
+export async function requestEnvelope<T, M>(path: string, options?: LongRequest): Promise<{ data: T; meta: M | undefined }> {
   const response = await fetchWithRetry(`${BASE_URL}${path}`, {
     headers: getAuthHeaders(),
     ...options,
@@ -177,7 +185,7 @@ export async function request<T>(path: string, options?: LongRequest): Promise<T
   if (envelope.error) {
     throw new Error(envelope.error)
   }
-  return envelope.data
+  return { data: envelope.data, meta: envelope.meta as M | undefined }
 }
 
 /** For the few routes that answer with the object itself, not in the envelope. */
@@ -1208,6 +1216,12 @@ export interface SloSeries {
   to: string
   /** The step used: a range starting over 7 days ago has whole hours. */
   step_seconds: number
+  /** The now the read planned against: a drill-down sends it back, so it reads what these buckets counted. */
+  as_of: string
+  /** The store's resolution the buckets were read at, in seconds: 60, or 3600 for a range starting over 7 days ago. */
+  resolution_seconds: number
+  /** When the SLO was last changed, as the read saw it: a drill-down that sees a later one reads again. */
+  slo_updated_at: string | null
   /** Set when retention starts inside the range: buckets before it are deleted history, not hours without requests. */
   covered_from: string | null
   buckets: SloSeriesBucket[]

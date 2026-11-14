@@ -5,7 +5,24 @@ const { toastDone, toastFailed, copyText } = vi.hoisted(() => ({ toastDone: vi.f
 vi.mock('@/ui/toast', () => ({ toastDone, toastFailed }))
 vi.mock('../clipboard', () => ({ copyText }))
 
-import { copyDrillLink, drillLink, drillTime, moveSelection, readDrill, sameCount, snapSelection, writeDrill } from '../drill'
+import {
+  apportion,
+  chartPin,
+  clockText,
+  copyDrillLink,
+  drillLink,
+  drillTime,
+  moveSelection,
+  pickedBars,
+  readDrill,
+  sameCount,
+  selectionUnit,
+  snapSelection,
+  spanEnds,
+  tracesHref,
+  writeDrill,
+} from '../drill'
+import { badWords, byTimeHeading, ofRequests, statusLabel } from '../drillWords'
 
 const Q = 15 * 60_000
 const T = Date.UTC(2026, 10, 12, 14, 15)
@@ -129,5 +146,144 @@ describe('sameCount', () => {
     expect(sameCount(0, 0.6)).toBe(false)
     expect(sameCount(4e12, 4e12 + 3000)).toBe(true)
     expect(sameCount(4e12, 4e12 + 5000)).toBe(false)
+  })
+})
+
+describe('the pin a drill sends', () => {
+  const chart = { to: '2026-11-12T16:02:13.418Z', step_seconds: 900, resolution_seconds: 60, as_of: '2026-11-12T16:02:13.418Z' }
+
+  it('is the buckets with the chart’s own plan', () => {
+    expect(chartPin(chart, at(1), at(4))).toEqual({
+      from: '2026-11-12T14:30:00Z',
+      to: '2026-11-12T15:15:00Z',
+      step: 900,
+      resolution: 60,
+      as_of: '2026-11-12T16:02:13.418Z',
+    })
+  })
+
+  it('ends at the chart’s own end while the last bucket fills up, as the chart gave it', () => {
+    expect(chartPin(chart, at(7), at(8)).to).toBe('2026-11-12T16:02:13.418Z')
+  })
+
+  it('adds up the picked bars, as the frozen chart drew them', () => {
+    const series = [0, 1, 2, 3].map(i => ({ start: new Date(at(i)).toISOString(), total: 100 + i, errors: i, bad: i, sli: null, burn_rate: null, p99_ms: null }))
+    expect(pickedBars(series, at(1), at(3))).toEqual({ total: 203, bad: 3 })
+  })
+
+  it('names one bucket a bucket, and more a range', () => {
+    expect(selectionUnit(at(1), at(2), Q)).toBe('bucket')
+    expect(selectionUnit(at(1), at(4), Q)).toBe('range')
+  })
+})
+
+describe('apportion', () => {
+  it('gives whole numbers that add up to the total, the largest remainders rounding up', () => {
+    expect(apportion([133.4, 133.3, 133.3], 400)).toEqual([134, 133, 133])
+    // Rounded on their own, 290.5 and 88.5 would make 403
+    expect(apportion([290.5, 88.5, 23], 402)).toEqual([291, 88, 23])
+    expect(apportion([289, 86, 23, 4], 402)).toEqual([289, 86, 23, 4])
+  })
+
+  it('rounds a fractional total, and scales rows that come to a little more or less', () => {
+    expect(apportion([200.2, 201.7], 401.9)).toEqual([200, 202])
+    expect(apportion([100, 100], 199)).toEqual([100, 99])
+  })
+
+  it('gives zeros without anything to share, and never a negative', () => {
+    expect(apportion([0, 0], 5)).toEqual([0, 0])
+    expect(apportion([], 5)).toEqual([])
+    expect(apportion([-3, 6], 6)).toEqual([0, 6])
+  })
+})
+
+describe('the panel’s times', () => {
+  const local = (d: number, h: number, m = 0, s = 0) => new Date(2026, 10, d, h, m, s).getTime()
+
+  it('reads a clock, with the date only when asked or on another day', () => {
+    expect(clockText(local(12, 14, 38))).toBe('14:38')
+    expect(clockText(local(12, 14, 44, 58), { seconds: true })).toBe('14:44:58')
+    expect(clockText(local(12, 14, 38), { withDate: true })).toBe('12 Nov 14:38')
+    expect(clockText(local(11, 23, 50), { day: local(12, 0, 15) })).toBe('11 Nov 23:50')
+    expect(clockText(local(12, 0, 5), { day: local(12, 0, 15) })).toBe('00:05')
+  })
+
+  it('gives both ends of a span their dates only when it spans days', () => {
+    expect(spanEnds(local(12, 14, 30), local(12, 15, 45))).toEqual(['14:30', '15:45'])
+    expect(spanEnds(local(12, 23, 30), local(13, 0))).toEqual(['23:30', '00:00'])
+    expect(spanEnds(local(12, 23, 30), local(13, 0, 45))).toEqual(['12 Nov 23:30', '13 Nov 00:45'])
+  })
+})
+
+describe('Open in Traces', () => {
+  it('lands on the errors tab for the list’s operation and range', () => {
+    const href = tracesHref({
+      service: 'checkout',
+      operation: 'POST /payments',
+      entry: 'served',
+      tab: 'errors',
+      min_duration: null,
+      from: '2026-11-12T14:30:00Z',
+      to: '2026-11-12T14:45:00Z',
+    })
+    expect(href).toBe('/traces?service=checkout&operation=POST+%2Fpayments&entry=served&tab=errors&from=2026-11-12T14%3A30%3A00Z&to=2026-11-12T14%3A45%3A00Z')
+  })
+
+  it('and on the slow tab at the histogram’s edge, at full precision', () => {
+    const href = new URL(
+      tracesHref({ service: 'search', operation: null, entry: null, tab: 'slow', min_duration: 304.4370214406966, from: 'a', to: 'b' }),
+      'http://x',
+    )
+    expect(Object.fromEntries(href.searchParams)).toEqual({ service: 'search', tab: 'slow', min_duration: '304.4370214406966', from: 'a', to: 'b' })
+  })
+})
+
+describe('the panel’s words', () => {
+  it('heads By time by its bar', () => {
+    expect([60, 300, 900, 3600, 21_600, 86_400, 172_800, 432_000].map(byTimeHeading)).toEqual([
+      'By minute',
+      'By 5 minutes',
+      'By 15 minutes',
+      'By hour',
+      'By 6 hours',
+      'By day',
+      'By 2 days',
+      'By 5 days',
+    ])
+  })
+
+  it('labels a status by its reason phrase, gRPC by its name, and none as none', () => {
+    expect(statusLabel('http', 502)).toBe('502 Bad Gateway')
+    expect(statusLabel('http', 504)).toBe('504 Gateway Timeout')
+    expect(statusLabel('http', 500)).toBe('500 Internal Server Error')
+    expect(statusLabel('http', 599)).toBe('599')
+    expect(statusLabel('grpc', 14)).toBe('gRPC 14 Unavailable')
+    expect(statusLabel('grpc', 4)).toBe('gRPC 4 Deadline exceeded')
+    expect(statusLabel(null, null)).toBe('No status code')
+  })
+
+  it('counts requests in full, one as one', () => {
+    expect(ofRequests(1812, false)).toBe('of 1,812 requests')
+    expect(ofRequests(806, true)).toBe('of 806 requests so far')
+    expect(ofRequests(1, false)).toBe('of 1 request')
+  })
+
+  it('names what an SLO counts in the chart’s words', () => {
+    const errors = badWords(false, '300 ms')
+    expect([errors.cell, errors.count(30), errors.count(1), errors.count(1812.4), errors.list, errors.none('range')]).toEqual([
+      'Errors',
+      '30 errors',
+      '1 error',
+      '1,812 errors',
+      'The errors',
+      'No errors in this range.',
+    ])
+    const slow = badWords(true, '300 ms')
+    expect([slow.cell, slow.count(12), slow.list, slow.none('bucket')]).toEqual([
+      'Over 300 ms',
+      '12 over 300 ms',
+      'The slow requests',
+      'No requests over 300 ms in this bucket.',
+    ])
   })
 })

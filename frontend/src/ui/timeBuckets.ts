@@ -101,7 +101,7 @@ export function bucketsIn(buckets: readonly ChartBucket[], from: number, to: num
 }
 
 /** Whether one end of a range is on another day than the other: midnight closing the first day isn't. */
-function spansDays(from: number, to: number): boolean {
+export function spansDays(from: number, to: number): boolean {
   const start = dayjs(from)
   return !dayjs(to).isSame(start, 'day') && !dayjs(to).isSame(start.add(1, 'day').startOf('day'))
 }

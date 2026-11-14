@@ -6,6 +6,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { api, type SloAgentInsights, type SloBudgetInfo, type SloInfo, type SloSeries } from '@/api/client'
 import { WriteAccessProvider } from '@/ui'
+import { stubApi, type ApiStub } from '@/test/apiStub'
+import { breakdown, newestErrors, requestPage, serveDrill } from '@/test/drillFixtures'
 
 // The SLO page's drill-down: the Errors (or Slow requests) chart opens a panel on a bucket or a
 // range, kept in the URL; the pick is a band on every chart that shares the time axis; the charts hold
@@ -50,6 +52,9 @@ const series: SloSeries = {
   from: new Date(local(14)).toISOString(),
   to: new Date(AS_OF).toISOString(),
   step_seconds: 900,
+  as_of: new Date(AS_OF).toISOString(),
+  resolution_seconds: 60,
+  slo_updated_at: '2026-11-02T09:14:00Z',
   covered_from: null,
   buckets: BAD.map((bad, i) => ({
     start: new Date(local(14) + i * Q).toISOString(),
@@ -64,6 +69,8 @@ const series: SloSeries = {
 
 let budget: { data: SloBudgetInfo; isLoading: boolean; isError: boolean; refetch: () => void }
 const seriesAsked = vi.fn()
+const seriesRefetch = vi.fn()
+let drillApi: ApiStub
 
 vi.mock('@/hooks/useSlos', () => ({
   useSloBudget: () => budget,
@@ -71,7 +78,7 @@ vi.mock('@/hooks/useSlos', () => ({
   useSloStatusHistoryInRange: () => ({ data: undefined, isLoading: true, isError: false, refetch: vi.fn() }),
   useSloSeries: (_id: string, _range: unknown, options?: { frozen?: boolean }) => {
     seriesAsked(options)
-    return { data: series, isLoading: false, error: null, refetch: vi.fn(), dataUpdatedAt: AS_OF }
+    return { data: series, isLoading: false, error: null, refetch: seriesRefetch, dataUpdatedAt: AS_OF }
   },
   useSloBudgetHistory: () => ({
     data: {
@@ -203,6 +210,35 @@ beforeEach(() => {
     refetch: vi.fn(),
   }
   seriesAsked.mockClear()
+  seriesRefetch.mockClear()
+  // The drill's own reads: the 15:00 bucket as its bar has it, unless a test says otherwise
+  drillApi = stubApi()
+  serveDrill(drillApi, {
+    [local(15)]: {
+      breakdown: breakdown({
+        slo_id: 'slo-1',
+        from: new Date(local(15)).toISOString(),
+        to: new Date(local(15, 15)).toISOString(),
+        as_of: new Date(AS_OF).toISOString(),
+        figures: { total: 1800, errors: 41, bad: 41, sli: 1 - 41 / 1800, burn_rate: 41 / 1800 / 0.005, p99_ms: 250 },
+        slo_updated_at: '2026-11-02T09:14:00Z',
+      }),
+      requests: requestPage({
+        spans: newestErrors(local(15, 15), 20),
+        groups: { by: 'status', rows: [{ scheme: 'http', code: 502, spans: 41, weight: 41 }], unattributed: null },
+        traces_link: {
+          service: 'checkout',
+          operation: 'POST /checkout',
+          entry: 'served',
+          tab: 'errors',
+          min_duration: null,
+          from: new Date(local(15)).toISOString(),
+          to: new Date(local(15, 15)).toISOString(),
+        },
+      }),
+      hasMore: true,
+    },
+  })
   toastDone.mockClear()
   toastFailed.mockClear()
   copyText.mockReset()
@@ -210,6 +246,7 @@ beforeEach(() => {
 afterEach(() => {
   window.matchMedia = realMatchMedia
   vi.useRealTimers()
+  vi.unstubAllGlobals()
   vi.restoreAllMocks()
 })
 
@@ -351,6 +388,71 @@ describe('the SLO page’s drill-down', () => {
     renderPage(drillUrl(local(14, 15), local(15)))
     expect(screen.getByRole('complementary', { name: 'Errors, 12 Nov 14:15 – 15:00 · 45 min' })).toBeInTheDocument()
     expect(bandLeft(figure(/^Burn rate of /))).toBe(xAt(local(14, 15)))
+  })
+
+  describe('the panel’s sections', () => {
+    it('reads the picked bucket with the chart’s plan and shows what happened in it, in order', async () => {
+      renderPage()
+      pickWithKeys(4)
+      const panel = screen.getByRole('complementary', { name: 'Errors, 12 Nov 15:00 – 15:15' })
+      await within(panel).findByText('Showing 20 of 41 · newest first · each opens its trace')
+      expect(within(panel).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual([
+        'What the agents did',
+        'What changed',
+        'By status',
+        'The errors',
+      ])
+      expect(within(panel).getByText('of 1,800 requests')).toBeInTheDocument()
+      const [read] = drillApi.callsTo('GET /api/slos/:id/breakdown')
+      expect(read?.params.id).toBe('slo-1')
+      expect(Date.parse(read?.query.get('from') as string)).toBe(local(15))
+      expect(Date.parse(read?.query.get('to') as string)).toBe(local(15, 15))
+      expect(read?.query.get('as_of')).toBe(series.as_of)
+      expect(read?.query.get('step')).toBe('900')
+      expect(read?.query.get('resolution')).toBe('60')
+      // The bucket matches its bar: the chart stays as it was read
+      expect(seriesRefetch).not.toHaveBeenCalled()
+      const traces = within(panel).getByRole('link', { name: 'Open in Traces' })
+      expect(traces.getAttribute('href')).toMatch(/^\/traces\?service=checkout&operation=POST\+%2Fcheckout&entry=served&tab=errors&/)
+      expect(within(panel).getAllByRole('link', { name: /^\d\d:\d\d:\d\d 502/ })[0]).toHaveAttribute('href', expect.stringMatching(/^\/traces\/trace-/))
+    })
+
+    it('the last bucket’s pin ends where the chart read, and its figures are so far', async () => {
+      renderPage()
+      pickWithKeys(0)
+      await waitFor(() => expect(drillApi.callsTo('GET /api/slos/:id/breakdown')).toHaveLength(1))
+      expect(drillApi.callsTo('GET /api/slos/:id/breakdown')[0]?.query.get('to')).toBe(series.to)
+    })
+
+    it('a closed bucket whose figures moved since the chart was read reads the chart once more', async () => {
+      drillApi.use({
+        'GET /api/slos/:id/breakdown': () => ({
+          status: 200,
+          body: { data: breakdown({ figures: { total: 1803, errors: 44, bad: 44, sli: 0.9756, burn_rate: 4.9, p99_ms: 250 } }), error: null },
+        }),
+      })
+      renderPage()
+      pickWithKeys(4)
+      await waitFor(() => expect(seriesRefetch).toHaveBeenCalledTimes(1))
+    })
+
+    it('on a phone the sheet holds the same sections, with the footer under them', async () => {
+      viewport = 375
+      coarse = true
+      renderPage(drillUrl(local(15), local(15, 15)))
+      const sheet = await screen.findByRole('dialog', { name: 'Errors, 12 Nov 15:00 – 15:15' })
+      await within(sheet).findByText('Showing 20 of 41 · newest first · each opens its trace')
+      expect(within(sheet).getAllByRole('heading', { level: 3 }).map(h => h.textContent)).toEqual([
+        'What the agents did',
+        'What changed',
+        'By status',
+        'The errors',
+      ])
+      for (const name of ['Open in Traces', 'Zoom page to this', 'Copy link']) {
+        expect(within(sheet).getByRole(name === 'Open in Traces' ? 'link' : 'button', { name })).toBeInTheDocument()
+      }
+      expect(screen.getByText('15 min buckets · 953 errors in 16.2k requests · tap for details')).toBeInTheDocument()
+    })
   })
 
   describe('a latency SLO', () => {

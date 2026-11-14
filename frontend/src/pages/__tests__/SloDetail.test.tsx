@@ -179,6 +179,9 @@ beforeEach(() => {
     from: new Date(NOW - 30 * 24 * H).toISOString(),
     to: new Date(NOW).toISOString(),
     step_seconds: 21_600,
+    as_of: new Date(NOW).toISOString(),
+    resolution_seconds: 3600,
+    slo_updated_at: null,
     covered_from: null,
     buckets: [],
   }
