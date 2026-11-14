@@ -44,6 +44,23 @@ describe('ChartCard', () => {
     expect(container.querySelector('[aria-busy="true"]')).toHaveStyle({ height: '170px' })
   })
 
+  it('is outlined while its chart’s panel is open, and not otherwise', () => {
+    const { container, rerender } = render(
+      <ChartCard title="Errors" description="15 min buckets" loading={false}>
+        {chart}
+      </ChartCard>,
+    )
+    const card = container.firstElementChild as HTMLElement
+    expect(card).toHaveClass('min-w-0')
+    expect(card).not.toHaveClass('outline')
+    rerender(
+      <ChartCard title="Errors" description="15 min buckets" loading={false} selected>
+        {chart}
+      </ChartCard>,
+    )
+    expect(card).toHaveClass('outline', 'outline-2', 'outline-offset-2', 'outline-accent')
+  })
+
   it('says the chart could not load, in its place, and tries again', async () => {
     const onRetry = vi.fn()
     render(

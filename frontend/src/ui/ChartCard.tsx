@@ -1,4 +1,5 @@
-import type { ReactNode } from 'react'
+import { forwardRef, type ReactNode } from 'react'
+import { cn } from '@/lib/utils'
 import { Card, SectionHeader } from './Card'
 
 export interface ChartCardProps {
@@ -14,13 +15,19 @@ export interface ChartCardProps {
   height?: number
   /** h2 for a section of the page; h3 under a heading of its own. */
   as?: 'h2' | 'h3'
+  /** Its chart's drill-down panel is open: the card is outlined, so it's plain which chart the panel is for. */
+  selected?: boolean
+  className?: string
   children: ReactNode
 }
 
 /** A titled card holding one chart: the chart once its data is in, a placeholder until then, or why it isn't there. */
-export function ChartCard({ title, description, loading, error, onRetry, height = 190, as = 'h2', children }: ChartCardProps) {
+export const ChartCard = forwardRef<HTMLDivElement, ChartCardProps>(function ChartCard(
+  { title, description, loading, error, onRetry, height = 190, as = 'h2', selected = false, className, children },
+  ref,
+) {
   return (
-    <Card className="min-w-0">
+    <Card ref={ref} className={cn('min-w-0', selected && 'outline outline-2 outline-offset-2 outline-accent', className)}>
       <SectionHeader as={as} title={title} description={description} />
       {error ? (
         <p className="flex items-center justify-center text-center text-[13px] text-text-2" style={{ height }}>
@@ -38,4 +45,4 @@ export function ChartCard({ title, description, loading, error, onRetry, height 
       )}
     </Card>
   )
-}
+})

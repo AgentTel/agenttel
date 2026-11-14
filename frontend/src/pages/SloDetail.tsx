@@ -5,7 +5,7 @@ import { MoreHorizontal } from 'lucide-react'
 import { ResponseError, type CorrectionWindowInfo, type SloInfo, type SloStatusCode } from '@/api/client'
 import { DRILL_PANEL_WIDTH } from '@/components/drill/DrillPanel'
 import { SloDrillPanel } from '@/components/drill/SloDrillPanel'
-import { useDock } from '@/components/layout/DockContext'
+import { useDock, useDockedWidth } from '@/components/layout/DockContext'
 import { useSetPageLabel } from '@/components/layout/PageTitleContext'
 import { BurnTable } from '@/components/slo/BurnTable'
 import { AddCorrectionDialog, RemoveCorrectionDialog } from '@/components/slo/CorrectionDialogs'
@@ -590,14 +590,19 @@ function ChartsSection({
   )
   const panel = drill && series ? drill : null
   const docked = useDock(panel != null, DRILL_PANEL_WIDTH)
+  const dockedWidth = useDockedWidth()
   const touch = useMediaQuery('(pointer: coarse)')
+  const badCard = useRef<HTMLDivElement>(null)
   const badChart = useRef<HTMLDivElement>(null)
   const band = panel ? { from: panel.from, to: panel.to } : null
 
-  // The page narrows beside the docked panel and its charts go to one column: keep the picked one in view
+  // The page narrows beside the docked panel and its charts go to one column: keep the picked chart's card in
+  // view, its time axis too. In the frame after the page has made room, since that moves the card again
   useEffect(() => {
-    if (docked) badChart.current?.scrollIntoView?.({ block: 'nearest' })
-  }, [docked])
+    if (!docked || typeof window.requestAnimationFrame !== 'function') return
+    const frame = window.requestAnimationFrame(() => badCard.current?.scrollIntoView?.({ block: 'nearest' }))
+    return () => window.cancelAnimationFrame(frame)
+  }, [docked, dockedWidth])
 
   const pick = (from: Date, to: Date) => {
     const picked = snapSelection(pickable, from.getTime(), to.getTime())
@@ -649,15 +654,18 @@ function ChartsSection({
         />
       </ChartCard>
       <ChartCard
+        ref={badCard}
         title={badTitle}
         description={
           measured.length
             ? `${step} · ${badWords(badTotal)} in ${formatCount(requestTotal)} requests · ${touch ? TAP_FOR_DETAILS : CLICK_FOR_DETAILS}`
             : step
         }
+        selected={panel != null}
+        className="scroll-mt-14"
         {...state}
       >
-        <div ref={badChart} className="scroll-mt-14">
+        <div ref={badChart}>
           <TimeChart
             {...common}
             label={`${badTitle} of ${sloTitle(slo)}, ${range.label}`}

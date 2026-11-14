@@ -289,6 +289,28 @@ describe('the SLO page’s drill-down', () => {
     expect(seriesAsked).toHaveBeenLastCalledWith({ frozen: true })
   })
 
+  it('outlines the Errors card while its panel is open, and scrolls the whole card into view once the page has made room', async () => {
+    const scrolled = vi.fn()
+    Element.prototype.scrollIntoView = scrolled
+    try {
+      renderPage()
+      const card = () => errorsChart().closest('.rounded-token') as HTMLElement
+      expect(card()).not.toHaveClass('outline')
+      pickWithKeys(4)
+      expect(card()).toHaveClass('outline', 'outline-2', 'outline-offset-2', 'outline-accent')
+      // The other charts carry the band, not the outline
+      expect(figure(/^SLI of /).closest('.rounded-token')).not.toHaveClass('outline')
+      await waitFor(() => expect(scrolled).toHaveBeenCalled())
+      expect(scrolled.mock.contexts.at(-1)).toBe(card())
+      expect(scrolled).toHaveBeenLastCalledWith({ block: 'nearest' })
+      await userEvent.setup().keyboard('{Escape}')
+      expect(card()).not.toHaveClass('outline')
+    } finally {
+      // jsdom has none
+      delete (Element.prototype as Partial<Element>).scrollIntoView
+    }
+  })
+
   it('draws the pick as a band on every chart that shares the time axis, never on Error budget left', () => {
     renderPage()
     pickWithKeys(4)
