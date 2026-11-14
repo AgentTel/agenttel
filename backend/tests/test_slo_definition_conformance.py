@@ -12,6 +12,7 @@ a real store's reads do is in test_slo_latency_paths.py.
 from __future__ import annotations
 
 import math
+import random
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
@@ -30,13 +31,16 @@ from agenttel_server.models.slo import (
     slo_statement,
     slo_threshold_ms,
 )
-from agenttel_server.models.telemetry_store import OperationKey, SliBucket
+from agenttel_server.models.telemetry_store import OperationKey, SliBucket, SpanRecord
 from agenttel_server.platform.benchmarks import BURN_RATE_ALERT_WINDOWS, SLO_RULES
 from agenttel_server.platform.slo.definition import (
     SloDefinitionError,
+    bad_spans,
     check_definition,
+    drill_defaults,
     needs_latency,
     sli_counts,
+    slow_bands,
     with_definition,
 )
 from agenttel_server.platform.slo.measure import ALERT_WINDOWS, _measured
@@ -56,6 +60,7 @@ from agenttel_server.platform.slo.windows import (
     may_fire_early,
     without,
 )
+from agenttel_server.platform.telemetry_store import histogram
 from agenttel_server.platform.telemetry_store.histogram import bucket_index
 from tests.sli_traffic import OPERATION, SERVICE, write_traffic
 
@@ -268,9 +273,13 @@ def test_a_kinds_own_definition_passes_and_its_type_is_checked(kind):
     lambda: slo_bad_noun("freshness"),
     lambda: SloDefinition.model_construct(slo_type="freshness", target=0.99, latency_objective=0.99).objective,
     lambda: SloDefinition.model_construct(slo_type="freshness", target=0.99, latency_objective=0.99).statement,
+    lambda: bad_spans(SimpleNamespace(slo_type="freshness")),
+    lambda: drill_defaults(SimpleNamespace(slo_type="freshness")),
+    lambda: slow_bands(SimpleNamespace(slo_type="freshness"), {}),
 ], ids=[
     "sli_counts", "needs_latency", "check_definition", "with_definition",
     "objective", "threshold", "statement", "bad_noun", "model-objective", "model-statement",
+    "bad_spans", "drill_defaults", "slow_bands",
 ])
 def test_an_unknown_kind_raises_everywhere(call):
     with pytest.raises(ValueError, match="freshness"):
@@ -313,6 +322,39 @@ def test_the_bucket_holding_the_threshold_counts_as_under_it():
     latency = {bucket_index(300.0) - 1: 1.0, bucket_index(300.0): 2.0, bucket_index(300.0) + 1: 4.0}
     bucket = SliBucket(start=NOW, total=7.0, errors=7.0, latency_p99_ms=None, latency=latency)
     assert sli_counts(_slo(SloType.LATENCY, 300.0), bucket) == Counts(7.0, 4.0)  # and failures don't come into it
+
+
+def _span(duration_ms: float, *, error: bool, weight: float) -> SpanRecord:
+    return SpanRecord(
+        trace_id="t", span_id="s", service_name=SERVICE, operation_name=OPERATION,
+        start_time=NOW - timedelta(milliseconds=duration_ms), end_time=NOW, duration_ms=duration_ms,
+        status_code=2 if error else 1, is_error=error, sample_weight=weight,
+    )
+
+
+@each_kind
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_a_kinds_bad_spans_weigh_its_bad_count(kind, seed):
+    """A drill-down lists what the bar counts: the spans bad_spans picks weigh the bad that sli_counts
+    finds in the bucket a store builds from the same spans."""
+    rng = random.Random(seed)
+    middle = kind.slo.threshold_ms or 100.0
+    top = histogram.bucket_upper(bucket_index(middle))
+    durations = [rng.lognormvariate(math.log(middle), 1.0) for _ in range(2000)]
+    durations += [middle, top, top * (1 + 1e-12), 2.0 ** round(math.log2(middle)), 0.0]
+    spans = [_span(d, error=rng.random() < 0.1, weight=rng.choice([1.0, 0.1, 2.5, 0.0])) for d in durations]
+    latency: dict[int, float] = {}
+    for span in spans:
+        histogram.add(latency, span.duration_ms, span.sample_weight)
+    bucket = SliBucket(
+        start=NOW, total=sum(span.sample_weight for span in spans),
+        errors=sum(span.sample_weight for span in spans if span.is_error), latency_p99_ms=None, latency=latency,
+    )
+
+    bad = bad_spans(kind.slo)
+    counted = sli_counts(kind.slo, bucket).bad
+    assert counted > 0
+    assert sum(span.sample_weight for span in spans if bad.is_bad(span)) == pytest.approx(counted)
 
 
 async def test_counts_from_a_store_read_with_and_without_histograms(memory_telemetry_store):

@@ -221,6 +221,55 @@ def test_weight_above_counts_sampling_weights_and_an_empty_histogram_has_none():
     assert histogram.weight_above({}, 500.0) == 0.0
 
 
+def test_weight_above_a_bucket_is_weight_above_any_threshold_in_it():
+    index = histogram.bucket_index(300.0)
+    buckets = {histogram.ZERO_BUCKET: 16.0, index - 1: 1.0, index: 2.0, index + 1: 4.0, index + 2: 8.0}
+    assert histogram.weight_above_bucket(buckets, index) == 12.0
+    assert histogram.weight_above_bucket(buckets, index + 2) == 0.0
+    assert histogram.weight_above_bucket(buckets, histogram.ZERO_BUCKET) == 15.0
+    for threshold in (300.0, histogram.bucket_value(index), histogram.bucket_upper(index)):
+        assert histogram.weight_above(buckets, threshold) == histogram.weight_above_bucket(buckets, index)
+    assert histogram.weight_above_bucket({}, index) == 0.0
+
+
+@pytest.mark.parametrize("index", [*range(-319, 700, 7), histogram.bucket_index(300.0), histogram.bucket_index(1000.0)])
+def test_a_buckets_upper_edge_is_where_the_next_one_starts(index):
+    edge = histogram.bucket_upper(index)
+    assert histogram.bucket_index(edge * (1 - 1e-12)) == index
+    assert histogram.bucket_index(edge * (1 + 1e-12)) == index + 1
+
+
+def test_the_upper_edges_of_300_ms_a_power_of_two_and_the_zero_bucket():
+    index = histogram.bucket_index(300.0)
+    assert histogram.bucket_upper(index) == 304.4370214406966  # a 300 ms SLO's slow is slower than this
+    assert histogram.bucket_index(304.4370214406966) == index  # which its bucket holds
+    assert histogram.bucket_upper(histogram.bucket_index(4.0)) == 4.0  # exact powers of two stay exact
+    assert histogram.bucket_upper(histogram.ZERO_BUCKET) == histogram.ZERO_THRESHOLD_MS
+    assert histogram.bucket_index(histogram.ZERO_THRESHOLD_MS * 1.0001) > histogram.ZERO_BUCKET
+
+
+def test_a_quantiles_bucket_is_where_the_weight_reaches_it():
+    buckets = {10: 98.0, 20: 1.0, 30: 1.0}
+    assert histogram.quantile_index(buckets, 0.5) == 10
+    assert histogram.quantile_index(buckets, 0.99) == 20  # 99 of 100 reached in bucket 20
+    assert histogram.quantile_index(buckets, 1.0) == 30
+    assert histogram.quantile_index({}, 0.99) is None
+    assert histogram.quantile_index({10: 0.0}, 0.99) is None
+
+
+@pytest.mark.parametrize("seed", [1, 2, 3])
+def test_a_quantile_is_reported_from_its_bucket(seed):
+    rng = random.Random(seed)
+    buckets: dict[int, float] = {}
+    for _ in range(2000):
+        histogram.add(buckets, rng.lognormvariate(math.log(80), 0.9), weight=rng.choice([1.0, 0.1, 2.5, 10.0]))
+    histogram.add(buckets, 0.0, weight=3.0)
+    for q in (0.001, 0.5, 0.9, 0.99, 0.999, 1.0):
+        index = histogram.quantile_index(buckets, q)
+        assert histogram.quantile(buckets, q) == histogram.bucket_value(index)
+        assert histogram.bucket_index(histogram.quantile(buckets, q)) == index
+
+
 @pytest.mark.parametrize("seed", [1, 2, 3])
 def test_a_slow_share_within_the_budget_agrees_with_the_quantile(seed):
     """The verdict from counting and the verdict from the percentile can't disagree: at most

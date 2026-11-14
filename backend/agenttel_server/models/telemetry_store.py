@@ -9,9 +9,9 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from enum import Enum
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 # An attribute value as it comes back from a store: strings and
 # bools as sent, numbers as int when integral else float, arrays and kvlists
@@ -106,6 +106,20 @@ class SliSeries(BaseModel):
     step: timedelta  # the step actually used
     resolution: timedelta  # what spans were floored to: a span counts when that is before the end
     buckets: list[SliBucket]
+
+
+class SliRank(BaseModel):
+    """How a read split by operation ranks a key's operations, each counted by the key's rule over the
+    whole read: by its errors, its requests, or its weight in histogram buckets above ``over_bucket``."""
+
+    by: Literal["errors", "total", "slow"]
+    over_bucket: int | None = None  # slow: weight in histogram buckets above this one
+
+    @model_validator(mode="after")
+    def _a_slow_rank_has_its_bucket(self) -> SliRank:
+        if (self.by == "slow") != (self.over_bucket is not None):
+            raise ValueError("over_bucket goes with a slow rank, and only with one")
+        return self
 
 
 class TraceQuery(BaseModel):

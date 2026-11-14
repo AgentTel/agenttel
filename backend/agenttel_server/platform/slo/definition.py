@@ -1,11 +1,13 @@
 """What an SLO counts as bad, and what it may be set to.
 
     SLI bucket ─▶ sli_counts(slo, bucket) ─▶ Counts(total, bad) ─▶ windows.py
+    raw span   ─▶ bad_spans(slo)          ─▶ the same rule for one span: the drill-down's list
 
 The one place a kind of SLO says which of its requests are bad. Availability: the failed ones.
 Latency: those over the threshold, by the store's histogram (``SliBucket.latency``, read with
 ``with_latency=True``; ``needs_latency`` says when). Everything after that is the same maths
-for every kind.
+for every kind. A drill-down into a chart's bars lists their bad spans by ``bad_spans``, and
+groups them by ``drill_defaults`` and ``slow_bands``, so it never asks what kind it has.
 
 ``check_definition`` holds the ranges (``SLO_RULES``) that POST, PATCH, a proposal's accept and
 the agents' actions all use. A row saved before a rule existed stays measured.
@@ -17,17 +19,31 @@ until each has its branch.
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from dataclasses import dataclass
+from typing import Literal
 
 from agenttel_server.models.slo import SloDefinition, SloType
-from agenttel_server.models.telemetry_store import SliBucket
+from agenttel_server.models.telemetry_store import SliBucket, SliRank, SpanOrder, SpanRecord
 from agenttel_server.platform.benchmarks import SLO_RULES
 from agenttel_server.platform.slo.windows import Counts
-from agenttel_server.platform.telemetry_store.histogram import weight_above
+from agenttel_server.platform.telemetry_store.histogram import (
+    bucket_index,
+    bucket_upper,
+    weight_above,
+)
 
 
 class SloDefinitionError(ValueError):
     """An SLO's definition is out of range; its message is one sentence for a person."""
+
+
+def _latency_threshold(slo: SloDefinition) -> float | None:
+    """The threshold a latency SLO measures against, or None when it can't be measured: a row saved
+    on a whole service, or a saved target that isn't a positive number."""
+    if slo.unmeasurable_reason or not math.isfinite(slo.target) or slo.target <= 0:
+        return None
+    return slo.target
 
 
 def sli_counts(slo: SloDefinition, bucket: SliBucket) -> Counts:
@@ -40,13 +56,130 @@ def sli_counts(slo: SloDefinition, bucket: SliBucket) -> Counts:
     if slo.slo_type == SloType.AVAILABILITY:
         return Counts(bucket.total, bucket.errors)
     if slo.slo_type == SloType.LATENCY:
-        if slo.unmeasurable_reason:
+        threshold = _latency_threshold(slo)
+        if threshold is None:
             return Counts(0.0, 0.0)
         if bucket.latency is None and bucket.total > 0:
             raise RuntimeError(f"SLO {slo.id} is a latency SLO, read without with_latency")
-        if not math.isfinite(slo.target) or slo.target <= 0:
-            return Counts(0.0, 0.0)
-        return Counts(bucket.total, weight_above(bucket.latency or {}, slo.target))
+        return Counts(bucket.total, weight_above(bucket.latency or {}, threshold))
+    raise ValueError(f"Unknown SLO type: {slo.slo_type}")
+
+
+@dataclass(frozen=True)
+class BadSpans:
+    """Which raw spans an SLO counts as bad: ``sli_counts``' rule for buckets, for one span.
+
+    Availability: the failed ones. Latency: those in a histogram bucket above ``over_bucket``, the
+    one holding the threshold, so a 300 ms SLO's slow spans are slower than 304.437 ms, as its bars
+    count them. Which of a key's spans count at all is the read's ``sli_set``, not this.
+    """
+
+    errors_only: bool = False
+    over_bucket: int | None = None  # a histogram bucket above this one is slow
+
+    @property
+    def slow_over_ms(self) -> float | None:
+        """What a slow span is slower than: the top of the threshold's bucket, 304.437 for 300 ms."""
+        return None if self.over_bucket is None else bucket_upper(self.over_bucket)
+
+    def is_bad(self, span: SpanRecord) -> bool:
+        """Whether a span the SLI counts is one of its bad ones."""
+        if self.errors_only and not span.is_error:
+            return False
+        return self.over_bucket is None or bucket_index(span.duration_ms) > self.over_bucket
+
+
+def bad_spans(slo: SloDefinition) -> BadSpans | None:
+    """Which raw spans this SLO counts as bad, or None for a latency SLO that can't be measured,
+    which ``sli_counts`` counts nothing bad in."""
+    if slo.slo_type == SloType.AVAILABILITY:
+        return BadSpans(errors_only=True)
+    if slo.slo_type == SloType.LATENCY:
+        threshold = _latency_threshold(slo)
+        return None if threshold is None else BadSpans(over_bucket=bucket_index(threshold))
+    raise ValueError(f"Unknown SLO type: {slo.slo_type}")
+
+
+DrillGroup = Literal["operation", "status", "duration"]
+
+
+@dataclass(frozen=True)
+class DrillDefaults:
+    """How a drill-down opens on an SLO's bad requests: what it groups them by, which it lists first,
+    and how a read split by operation ranks the SLO's operations."""
+
+    group: DrillGroup
+    order: SpanOrder
+    rank: SliRank
+
+
+def drill_defaults(slo: SloDefinition) -> DrillDefaults:
+    """An availability SLO's failures newest first, by status code on an operation and by operation on a
+    whole service; a latency SLO's slow requests slowest first, by how slow."""
+    if slo.slo_type == SloType.AVAILABILITY:
+        # A saved "" is the whole service, as slo_key reads it.
+        group: DrillGroup = "status" if slo.operation_name else "operation"
+        return DrillDefaults(group=group, order=SpanOrder.NEWEST, rank=SliRank(by="errors"))
+    if slo.slo_type == SloType.LATENCY:
+        bad = bad_spans(slo)
+        rank = SliRank(by="total") if bad is None else SliRank(by="slow", over_bucket=bad.over_bucket)
+        return DrillDefaults(group="duration", order=SpanOrder.SLOWEST, rank=rank)
+    raise ValueError(f"Unknown SLO type: {slo.slo_type}")
+
+
+@dataclass(frozen=True)
+class SlowBand:
+    """A latency SLO's slow requests in one band of durations. ``bad`` is the weight in the histogram
+    buckets above ``from_ms`` and up to ``to_ms`` (None: no top), edges a bucket holds, as the bar counts
+    slow; ``label_from_ms`` and ``label_to_ms`` are the round values those edges stand for."""
+
+    label_from_ms: float
+    label_to_ms: float | None
+    from_ms: float
+    to_ms: float | None
+    bad: float
+
+
+SLOW_BAND_EDGES = 3  # the threshold and two above it, then "over"
+
+
+def _round_ms_from(least: float) -> float:
+    """The smallest of …, 0.1, 0.3, 1, 3, 10, 30, … ms that is at least ``least``."""
+    exponent = math.floor(math.log10(least)) - 1  # one lower, in case log10 rounded up
+    while True:
+        for mantissa in (1, 3):
+            # Dividing by an exact power of ten keeps 0.3 at 0.3, where 3 * 0.1 isn't.
+            value = mantissa * 10.0**exponent if exponent >= 0 else mantissa / 10.0**-exponent
+            if value >= least:
+                return value
+        exponent += 1
+
+
+def slow_bands(slo: SloDefinition, latency: Mapping[int, float]) -> list[SlowBand]:
+    """A latency SLO's slow requests in a histogram, by how slow: from the threshold to the next round
+    value (1-3-10) at least twice it, from there to the next, and over that. 300 ms gives 300 ms to 1 s,
+    1 s to 3 s and over 3 s. Every edge is cut at the top of its histogram bucket, as the threshold is,
+    so the bands add up to the slow weight ``sli_counts`` counts. A band with no weight in it is still
+    there. Availability has none, nor does a latency SLO that can't be measured."""
+    if slo.slo_type == SloType.AVAILABILITY:
+        return []
+    if slo.slo_type == SloType.LATENCY:
+        threshold = _latency_threshold(slo)
+        if threshold is None:
+            return []
+        labels: list[float] = [threshold]
+        while len(labels) < SLOW_BAND_EDGES:
+            labels.append(_round_ms_from(2 * labels[-1]))
+        edges = [(label, bucket_index(label)) for label in labels]
+        bands = []
+        for i, (label_from, low) in enumerate(edges):
+            label_to, high = edges[i + 1] if i + 1 < len(edges) else (None, None)
+            bad = sum((w for b, w in latency.items() if b > low and (high is None or b <= high)), 0.0)
+            bands.append(SlowBand(
+                label_from_ms=label_from, label_to_ms=label_to,
+                from_ms=bucket_upper(low), to_ms=None if high is None else bucket_upper(high), bad=bad,
+            ))
+        return bands
     raise ValueError(f"Unknown SLO type: {slo.slo_type}")
 
 
