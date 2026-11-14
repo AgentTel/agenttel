@@ -212,8 +212,8 @@ async def test_every_request_the_bar_counts_is_listed_newest_first_and_by_status
     assert reset["error"] == "ConnectionResetError"
     assert by_id[errors[0].span_id]["error"] is None
 
-    assert data["traces"] == {
-        "kept_days": None, "held_from": data["traces"]["held_from"], "expired": False, "partly_expired": False,
+    assert data["traces"] == {  # a store deleting nothing: a list reaches 7 days back
+        "kept_days": 7, "held_from": data["traces"]["held_from"], "expired": False, "partly_expired": False,
     }
     assert data["traces_link"] == {
         "service": SERVICE, "operation": OPERATION, "entry": "served", "tab": "errors", "min_duration": None,

@@ -55,11 +55,12 @@ class DrillTraces(BaseModel):
 
     ``held_from`` is the first minute the list reads: where raw retention leaves spans, plus a
     margin so a listed trace still opens, never before the first bucket the bars counted, and
-    never more than a lookup's 7 days before the selection's end. ``kept_days`` is the install's
-    raw retention, None while the store deletes no spans.
+    never more than a lookup's 7 days before the selection's end. ``kept_days`` is how many days
+    back from the selection's end the list reaches, the panel's "kept for N days": the install's raw
+    retention, at most those 7, and 7 while the store deletes no spans.
     """
 
-    kept_days: int | None
+    kept_days: int
     held_from: datetime
     expired: bool  # nothing of the selection is held
     partly_expired: bool  # held_from falls inside what the bars counted of it

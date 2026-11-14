@@ -378,8 +378,26 @@ def test_a_store_keeping_every_span_still_lists_at_most_a_lookups_reach():
 
     traces = held_traces(pin, None, counted_from=None)
 
-    assert traces.kept_days is None and traces.held_from == pin.end - MAX_LOOKUP_RANGE
+    assert traces.kept_days == 7 and traces.held_from == pin.end - MAX_LOOKUP_RANGE
     assert not traces.expired and not traces.partly_expired
+
+
+@pytest.mark.parametrize(("raw_days", "horizon", "kept_days"), [
+    (7, NOW - timedelta(days=7), 7),
+    (3, NOW - timedelta(days=3), 3),
+    (30, NOW - timedelta(days=30), 7),  # kept longer than one list reads: it reaches 7 days back
+    (7, None, 7),  # nothing deleted yet
+], ids=["7 days", "3 days", "30 days", "nothing deleted"])
+def test_kept_days_is_how_far_back_a_list_reaches(monkeypatch, raw_days, horizon, kept_days):
+    """The panel's "Traces are kept for N days" explains held_from: what a list reaches back to from the
+    selection's end. A drag past it is expired_before whether retention or a lookup's 7 days cut it."""
+    monkeypatch.setattr(settings, "retention_raw_days", raw_days)
+    ten_days = _pin("2026-11-02T12:00:00Z", "2026-11-12T12:00:00Z", 21600, 3600)
+
+    traces = held_traces(ten_days, horizon, counted_from=None)
+
+    assert traces.kept_days == kept_days and traces.partly_expired
+    assert raw_end(ten_days) - traces.held_from <= timedelta(days=kept_days)
 
 
 def test_a_bucket_older_than_the_held_spans_has_expired():

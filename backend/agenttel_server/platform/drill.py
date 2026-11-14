@@ -353,6 +353,10 @@ def held_traces(pin: Pin, horizon: datetime | None, *, counted_from: datetime | 
     as long as its rollups (Postgres, memory), the bar the horizon cuts through counts from the next
     whole hour, up to 55 minutes after the horizon and its margin: the list starts there too, and
     nothing the bars counted is expired. Expired is only what the bars counted and the list can't read.
+
+    ``kept_days`` is how far back from a selection's end its list reaches, for the panel's "kept for N
+    days": raw retention, at most a lookup's 7 days; 7 while nothing deletes spans, when only that reach
+    can leave part of a selection unlisted.
     """
     end = raw_end(pin)
     held_from = end - MAX_LOOKUP_RANGE
@@ -362,8 +366,9 @@ def held_traces(pin: Pin, horizon: datetime | None, *, counted_from: datetime | 
     if counted_from is not None:
         held_from = max(held_from, to_utc(counted_from))
         counted = max(counted, to_utc(counted_from))
+    reach = MAX_LOOKUP_RANGE.days
     return DrillTraces(
-        kept_days=settings.retention_raw_days if horizon is not None else None,
+        kept_days=min(settings.retention_raw_days, reach) if horizon is not None else reach,
         held_from=held_from,
         expired=end <= held_from,
         partly_expired=counted < held_from < end,
