@@ -11,9 +11,10 @@ gate on raw reads. Nothing here reads the store or knows a kind of SLO.
           │   span since the chart: the entry rule looks back from as_of with no end, series.py)
           ├─▶ bars_for, minute_bars, regroup: By time, at most MAX_BARS bars of a width the panel names,
           │   adding up to those figures
-          └─▶ held_traces ──▶ raw_window, newest_range (newest_cell, split_cell), slowest_bucket,
-              limited_by: which stored spans a request list reads, and why it can't cover every request
-              the bars count; check_page, request_row, status_groups, more_listed: the page it answers with
+          └─▶ held_traces ──▶ raw_window, after_as_of, newest_range (newest_cell, split_cell),
+              slowest_bucket, limited_by: which stored spans a request list reads, and why it can't cover
+              every request the bars count; check_page, request_row, status_groups, more_listed: the page
+              it answers with
 
 A click on a budget burndown point also sends the point's ``at`` with the history's ``as_of``
 (``parse_point``, as fresh as a pin), for how the budget came to it (``charts.budget_step``).
@@ -371,6 +372,15 @@ def raw_end(pin: Pin) -> datetime:
     return min(ceil_to(pin.end, pin.resolution), pin.as_of)
 
 
+def after_as_of(pin: Pin) -> tuple[datetime, datetime] | None:
+    """The span end times a bucket still filling's cells count past where its list stops: [``raw_end``, the
+    end of ``to``'s minute or hour). The rollups count by the minute or hour, so a read of them after as_of
+    holds spans that ended in that minute or hour after the bar was drawn, which the list doesn't. None when
+    there are none: a closed bucket's list reads through everything its cells count."""
+    end, counted_to = raw_end(pin), ceil_to(pin.end, pin.resolution)
+    return (end, counted_to) if end < counted_to else None
+
+
 def held_traces(pin: Pin, horizon: datetime | None, *, counted_from: datetime | None) -> DrillTraces:
     """What a request list for the selection can read, on the held clock.
 
@@ -559,9 +569,11 @@ def request_row(span: SpanRecord) -> DrillSpan:
 
 def status_groups(groups: Sequence[SpanGroup] | None, matched: float, reasons: Sequence[LimitedBy]) -> DrillStatusGroups:
     """By status: the count's groups (none when it ran out of time), and, when the list can't cover what
-    the bars count, the rest of ``matched`` under the first reason why, never below 0. The rows and the
-    rest add up to ``matched``, but in a bucket still filling: spans land in it between the reads, and its
-    rollups count spans that ended after as_of in its minute or hour, which the list stops before."""
+    the bars count, the rest of ``matched`` under the first reason why, never below 0.
+
+    ``matched`` is what the bars count up to where the list stops: in a bucket still filling, the caller
+    takes off the stored spans that ended after as_of (``after_as_of``), which its rollups count and no
+    reason explains. The rows and the rest add up to it, but for spans landing between the reads."""
     rows = list(groups or [])
     unattributed = None
     if reasons:

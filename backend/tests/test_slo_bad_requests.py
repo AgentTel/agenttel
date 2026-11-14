@@ -666,6 +666,65 @@ async def test_a_live_buckets_list_holds_no_request_that_ended_after_the_chart(
     assert _ids(longer) == _newest(drawn, 20)
 
 
+async def test_by_status_puts_none_of_what_ended_after_the_chart_under_its_reason(client, memory_telemetry_store, clock):
+    """Ten days of the 30-day chart up to its live bucket, on a store deleting nothing: the 7 days one list
+    reaches start it late (expired_before). Six failures end after as_of, in its hour, and are stored by the
+    click. The rollups count by the hour, so matched holds them, but the list stops at as_of: By status's rest
+    is what the list can't reach, and not those six as well."""
+    slo = await _slo()
+    as_of = clock.at
+    old = [_request(as_of - k * 6 * HOUR - 2 * HOUR, error=True, http=502) for k in range(60)]
+    await memory_telemetry_store.write_spans(get_tenant_id(), old)
+    chart = await _chart(client, slo, "now-30d")
+    last = len(chart["buckets"]) - 1
+    pin = _pin(chart, last - 39, last)
+    assert _time(pin["to"]) == as_of
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        _request(as_of + (5 + n) * SECOND, error=True, http=503) for n in range(6)
+    ])
+    clock.at = as_of + 2 * MINUTE
+
+    data, _ = await _requests(client, slo, pin, group="status")
+
+    start, held_from = _time(pin["from"]), _time(data["traces"]["held_from"])
+    listed = [s for s in old if held_from <= s.end_time < as_of]
+    unreached = [s for s in old if start <= s.end_time < held_from]
+    assert (len(listed), len(unreached), data["matched"]) == (28, 12, 28 + 12 + 6.0)
+    assert (data["limited_by"], data["traces"]["cut_by"]) == (["expired_before"], "reach")
+    assert data["groups"] == {
+        "by": "status", "rows": [{"scheme": "http", "code": 502, "spans": 28, "weight": 28.0}],
+        "unattributed": {"weight": 12.0, "reason": "expired_before"},
+    }
+    _by_status_adds_up(data, data["matched"] - 6.0)
+
+
+async def test_by_status_in_a_live_minute_leaves_out_what_ended_after_the_chart(client, memory_telemetry_store, clock):
+    """The 24-hour chart's live bucket, each kept span standing for 2.5 requests (sampled). Two failures end
+    after as_of in its minute and are stored by the click: the rollups count them, the list doesn't, and By
+    status's rest under sampled is what the kept spans weigh over their count, nothing for those two."""
+    slo = await _slo()
+    as_of = clock.at
+    drawn = [_request(as_of - (5 + 10 * n) * SECOND, error=True, weight=2.5, http=502) for n in range(8)]
+    await memory_telemetry_store.write_spans(get_tenant_id(), drawn)
+    chart = await _chart(client, slo, "now-24h")
+    pin = _pin(chart, len(chart["buckets"]) - 1)
+    assert _time(pin["to"]) == as_of and floor_to(as_of + 6 * SECOND, MINUTE) == floor_to(as_of, MINUTE)
+    await memory_telemetry_store.write_spans(get_tenant_id(), [
+        _request(as_of + (5 + n) * SECOND, error=True, weight=2.5, http=503) for n in range(2)
+    ])
+    clock.at = as_of + 2 * MINUTE
+
+    data, _ = await _requests(client, slo, pin, group="status")
+
+    assert (data["matched"], data["limited_by"]) == (25.0, ["sampled"])
+    assert data["stored"] == {"spans": 8, "weight": 20.0, "capped": False}
+    assert data["groups"] == {
+        "by": "status", "rows": [{"scheme": "http", "code": 502, "spans": 8, "weight": 20.0}],
+        "unattributed": {"weight": 0.0, "reason": "sampled"},
+    }
+    assert _ids(data) == _newest(drawn, 20)
+
+
 async def test_a_settled_buckets_list_reads_to_the_end_of_its_last_minute_as_before(client, memory_telemetry_store, clock):
     """A closed bucket's list still reads through its last minute: a request ending in it is the bar's, and
     listed, whenever the chart was read."""

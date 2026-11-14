@@ -27,8 +27,10 @@ status codes are only on stored spans, so it comes with the request list.
       ├─▶ guide: where the cells say the newest or slowest are (a whole service's newest, to the minute),
       │   from rollup reads only
       ├─▶ one turn at the gate (drill.raw_slot): count_spans, by status with group=status, then find_spans
-      │   where the guide says, and once more over the whole window if short
-      └─▶ limited_by: why the stored spans can't cover matched; By status's rest goes under the first reason
+      │   where the guide says, and once more over the whole window if short; with group=status in a
+      │   bucket still filling, a count of what its cells hold after as_of too (drill.after_as_of)
+      └─▶ limited_by: why the stored spans can't cover matched; By status's rest goes under the first
+          reason, less that count, which no reason explains
 
 The service page's breakdown and request list (platform/service_drill.py) read through the same
 helpers, each told by its caller what it counts: by_time_cells, traces_held, guide, count_stored and
@@ -76,6 +78,7 @@ from agenttel_server.platform.drill import (
     BarPlan,
     DrillRequestError,
     Pin,
+    after_as_of,
     bars_for,
     check_page,
     held_traces,
@@ -276,6 +279,7 @@ async def slo_bad_requests(
 
     found: list[SpanRecord] = []
     count: SpanCount | None = SpanCount(spans=0, weight=0.0, heaviest=0.0, capped=False)
+    late: SpanCount | None = None
     if bad is not None and window is not None and matched > 0:
         query = SpanQuery(
             service_name=key.service_name, operation_name=key.operation_name,
@@ -286,12 +290,20 @@ async def slo_bad_requests(
             tenant_id, key, query, window, cells, pin, weigh=lambda cell: sli_counts(slo, cell).bad,
             with_latency=needs_latency([slo]),
         )
+        tail = after_as_of(pin) if by_status else None
         async with raw_slot(tenant_id):
             count = await count_stored(tenant_id, query, by_status=by_status, now=now)
+            if tail is not None:
+                after = query.model_copy(update={"start": tail[0], "end": tail[1]})
+                late = await count_stored(tenant_id, after, now=now)
             found = await list_stored(tenant_id, query, guided, now=now)
     stored = stored_spans(count)
     # Nothing bad: there's nothing for the list to cover, however long ago it was.
     reasons = limited_by(traces, stored, matched, in_progress=pin.in_progress) if matched > 0 else []
+    # By status's rest is what a reason explains: never the spans a bucket still filling's rollups count after
+    # as_of, which the list stops before (a tail its count ran out of time on stays in). limited_by compares
+    # with matched only for a closed bucket, which has none.
+    drawn = matched - (late.weight if late is not None else 0.0)
     return RequestPage(
         from_=pin.start,
         to=pin.end,
@@ -300,7 +312,7 @@ async def slo_bad_requests(
         matched=matched,
         spans=[request_row(span) for span in found],
         stored=stored,
-        groups=status_groups(count.groups if count is not None else None, matched, reasons) if by_status else None,
+        groups=status_groups(count.groups if count is not None else None, drawn, reasons) if by_status else None,
         traces=traces,
         limited_by=reasons,
         traces_link=_traces_link(key, pin, window, whole.sli_set, bad),

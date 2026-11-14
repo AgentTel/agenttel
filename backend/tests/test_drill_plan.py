@@ -36,6 +36,7 @@ from agenttel_server.platform.drill import (
     DrillBusyError,
     DrillRequestError,
     Pin,
+    after_as_of,
     bars_for,
     held_traces,
     limited_by,
@@ -607,6 +608,23 @@ def test_a_bars_spans_run_to_the_end_of_tos_minute_or_hour_but_never_past_as_of(
     # A to a little after as_of, from a clock a little off, still stops at as_of.
     ahead = _pin("2026-11-12T16:00:00Z", (AS_OF + timedelta(seconds=30)).isoformat(), 900, 60)
     assert raw_end(ahead) == AS_OF
+
+
+def test_a_live_buckets_cells_count_past_where_its_list_stops():
+    """What the rollups of a bucket still filling count after as_of, by the minute or hour, and its list
+    doesn't: By status puts none of it under a reason."""
+    # A closed bucket's list reads all its cells count, a past range's to inside its last bucket too.
+    assert after_as_of(_pin("2026-11-12T14:30:00Z", "2026-11-12T14:45:00Z", 900, 60)) is None
+    assert after_as_of(_pin("2026-11-12T14:30:00Z", "2026-11-12T14:44:30Z", 900, 60)) is None
+    # Still filling: the rest of as_of's minute, or of its hour on an hourly chart.
+    assert after_as_of(_pin("2026-11-12T16:00:00Z", AS_OF.isoformat(), 900, 60)) == (AS_OF, _t("2026-11-12T16:03:00Z"))
+    assert after_as_of(_pin("2026-11-12T12:00:00Z", AS_OF.isoformat(), 21600, 3600)) == (AS_OF, _t("2026-11-12T17:00:00Z"))
+    # A to a little after as_of: through to's own minute.
+    ahead = _pin("2026-11-12T16:00:00Z", (AS_OF + timedelta(seconds=50)).isoformat(), 900, 60)
+    assert after_as_of(ahead) == (AS_OF, _t("2026-11-12T16:04:00Z"))
+    # An as_of on the minute leaves nothing after it in a chart read in minutes.
+    on_the_minute = _t("2026-11-12T16:02:00Z")
+    assert after_as_of(_pin("2026-11-12T16:00:00Z", "2026-11-12T16:02:00Z", 900, 60, as_of=on_the_minute)) is None
 
 
 @pytest.mark.parametrize("step", [60, 300, 900, 3600, 21600, 86400, 360, 10080])

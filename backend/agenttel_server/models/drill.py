@@ -116,9 +116,9 @@ class Unattributed(BaseModel):
 
 class DrillStatusGroups(BaseModel):
     """By status, from the same scan as the count: its rows, heaviest first, and ``unattributed`` add up to
-    what the bars count. While the last bucket fills they can differ: a span landing after the rollup read
-    can make the rows count more, and the rollups' count can hold spans that ended after as_of in its minute
-    or hour, which the list leaves out."""
+    what the bars count up to where the list stops. While the last bucket fills, that leaves out the stored
+    spans that ended after as_of in its minute or hour: the rollups' count holds them, the list doesn't, and
+    no reason explains them. A span landing after the rollup read can still make the rows count more."""
 
     by: Literal["status"]
     rows: list[SpanGroup]  # scheme and code None: no status code
