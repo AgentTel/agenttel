@@ -165,6 +165,23 @@ export function selectionUnit(from: number, to: number, stepMs: number): Selecti
   return stepMs > 0 && to - from > stepMs ? 'range' : 'bucket'
 }
 
+const MINUTE_MS = 60_000
+const HOUR_MS = 60 * MINUTE_MS
+/** How far back the store reads a series in minutes: a range starting earlier reads whole hours (telemetry_store/series.py). */
+const MINUTE_HORIZON_MS = 7 * 24 * HOUR_MS
+
+/**
+ * Whether Zoom page to this, on one bucket of `stepMs` from `from`, gives the page shorter buckets than it, as of the
+ * chart's now (`asOf`). Zoom sets the page's range to the bucket (up to now, while it fills up), and the SLO charts read
+ * a range that long at their finest step for it (platform/slo/charts.py): a minute for anything up to 6 h 40 min, 5
+ * minutes for 6 h, 15 for a day. But a step is never finer than the store reads from the range's start: a minute within
+ * 7 days of now, an hour before. So it does, unless the bucket is already that short: a minute, or an hour starting more
+ * than 7 days back.
+ */
+export function zoomGivesShorter(from: number, stepMs: number, asOf: number): boolean {
+  return stepMs > (from >= asOf - MINUTE_HORIZON_MS ? MINUTE_MS : HOUR_MS)
+}
+
 /**
  * Whole numbers for `values` that add up to `total` exactly, each as near its share as it can be: the
  * largest remainders round up. Sampled weights are fractional, and a breakdown's rows still add up to the

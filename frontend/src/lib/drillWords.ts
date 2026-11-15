@@ -2,7 +2,8 @@
  * The chart drill-down's words, in one place.
  *
  * The approved designs' words (14 and 15 Nov), for the panel, for the limits the API finds and for the Traces
- * page Open in Traces lands on, and the answers approved for the words they left open, are used as they are.
+ * page Open in Traces lands on, and the answers approved for the words they left open, are used as they are. A
+ * word none of them has is a placeholder named NEEDS_UX_…, waiting for approval, so swapping it is one edit.
  */
 import dayjs from 'dayjs'
 import { formatWhole } from './format'
@@ -244,8 +245,12 @@ export const TRACES_EXPIRED_ROW = 'Traces expired'
 export const NO_TRACE_KEPT_ROW = 'No trace kept'
 /** By status's row for requests without a status code. */
 export const NO_STATUS_CODE = 'No status code'
-/** By status can't be counted in time. */
+/** By status can't be counted in time for a range. */
 export const tooManyToSort = (noun: string) => `Too many ${noun} to sort by status for this range. Pick a shorter one.`
+// NEEDS_UX: By status can't be counted in time for one bucket, which can't be picked shorter; where Zoom page to this
+// gives the page shorter buckets (`zoom`), the line says so, and otherwise it ends after its first sentence
+export const NEEDS_UX_TOO_MANY_TO_SORT_BUCKET = (noun: string, zoom: boolean) =>
+  `Too many ${noun} to sort by status for this bucket.${zoom ? ' Zoom the page to it for shorter buckets.' : ''}`
 
 /** A latency SLO's bands, by their round edges, each kept with its unit (withUnit): "300 ms to 1 s", "Over 3 s". */
 export const bandBetween = (from: string, to: string) => `${from} to ${to}`
@@ -281,13 +286,27 @@ export const noKeptTrace = (n: number, count: string, noun: string) =>
   n === 1
     ? `${count} of these ${noun} has no kept trace, so it can't be listed.`
     : `${count} of these ${noun} have no kept trace, so they can't be listed.`
-/** The list is refused as too costly. */
+/** The list is refused as too costly for a range. */
 export const tooManyToList = (noun: string) => `Too many ${noun} to list for this range. Pick a shorter one.`
+// NEEDS_UX: the list is refused as too costly for one bucket; where Zoom page to this gives the page shorter buckets
+// (`zoom`), the line says so, and otherwise it ends after its first sentence
+export const NEEDS_UX_TOO_MANY_TO_LIST_BUCKET = (noun: string, zoom: boolean) =>
+  `Too many ${noun} to list for this bucket.${zoom ? ' Zoom the page to it for shorter buckets.' : ''}`
 /**
- * Show more has reached its last step: "The list stops at 100. …". What the agents did ends with it too, when the
- * audit log has more rows in its span than the 100 it reads.
+ * Show more has reached its last step on a range: "The list stops at 100. …". The list is the range's newest (or
+ * slowest) first, so a shorter range shows others.
  */
 export const listStops = (n: number) => `The list stops at ${n}. A shorter range shows others.`
+// NEEDS_UX: Show more has reached its last step on one bucket; where Zoom page to this gives the page shorter buckets
+// (`zoom`), the line says so, and otherwise it ends after its first sentence
+export const NEEDS_UX_LIST_STOPS_BUCKET = (n: number, zoom: boolean) =>
+  `The list stops at ${n}.${zoom ? ' Zoom the page to this bucket for shorter ones.' : ''}`
+// NEEDS_UX: What the agents did has more rows in its span than the 100 it reads, oldest first from its start, so a
+// shorter span with the same start shows the same rows: only a later start shows what came after
+export const NEEDS_UX_ACTIVITY_STOPS = (n: number, unit: SelectionUnit) =>
+  unit === 'bucket'
+    ? `The list stops at ${n}. The next bucket shows what came after.`
+    : `The list stops at ${n}. A range that starts later shows what came after.`
 
 /** A section that failed, in its own place: "Couldn't load this." and a Try again button. */
 export const NOT_LOADED = "Couldn't load this."

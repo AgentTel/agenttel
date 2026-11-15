@@ -7,6 +7,7 @@ import {
   BY_DURATION,
   BY_OPERATION,
   BY_STATUS,
+  NEEDS_UX_TOO_MANY_TO_SORT_BUCKET,
   NO_TRACE_KEPT_ROW,
   TRACES_EXPIRED_ROW,
   allOf,
@@ -111,12 +112,14 @@ function statusRows(page: DrillRequestPage, bad: number, live: boolean): Breakdo
  * Where the bad requests came from: by status code on an operation's SLO, by operation on a service-wide
  * one, by duration band on a latency SLO. The rows add up to the figure. By status comes from the stored
  * traces: with none kept it isn't shown, the list's line saying why, and with too many to count in time one
- * line says so.
+ * line says so: on a range, to pick a shorter one; on one bucket, to zoom the page to it where that gives
+ * shorter buckets.
  */
 export function Breakdown({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const { breakdown, groupBy, requests } = drill
   const words = badWords(drill.latency, withUnit(thresholdText(slo)))
   const title = groupBy === 'status' ? BY_STATUS : groupBy === 'operation' ? BY_OPERATION : BY_DURATION
+  const tooMany = drill.unit === 'bucket' ? NEEDS_UX_TOO_MANY_TO_SORT_BUCKET(words.noun, drill.zoomsFiner) : tooManyToSort(words.noun)
 
   if (breakdown.isError) {
     return (
@@ -158,7 +161,7 @@ export function Breakdown({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   if (query.isError) {
     return (
       <DrillSection title={BY_STATUS}>
-        {tooCostly(query.error) ? <EmptyLine>{tooManyToSort(words.noun)}</EmptyLine> : <FailedLine onRetry={() => void query.refetch()} />}
+        {tooCostly(query.error) ? <EmptyLine>{tooMany}</EmptyLine> : <FailedLine onRetry={() => void query.refetch()} />}
       </DrillSection>
     )
   }
@@ -175,7 +178,7 @@ export function Breakdown({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   if (page.limited_by.includes('uncounted') || page.limited_by.includes('capped')) {
     return (
       <DrillSection title={BY_STATUS}>
-        <EmptyLine>{tooManyToSort(words.noun)}</EmptyLine>
+        <EmptyLine>{tooMany}</EmptyLine>
       </DrillSection>
     )
   }

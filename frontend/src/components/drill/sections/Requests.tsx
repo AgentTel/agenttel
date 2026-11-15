@@ -14,6 +14,8 @@ import { thresholdText } from '@/components/slo/sloText'
 import type { SloDrill } from '@/hooks/useSloDrill'
 import { clockText, listCut, listStartText } from '@/lib/drill'
 import {
+  NEEDS_UX_LIST_STOPS_BUCKET,
+  NEEDS_UX_TOO_MANY_TO_LIST_BUCKET,
   badWords,
   keptFor,
   listReach,
@@ -105,11 +107,16 @@ function RequestRow({ span, latency, wide, dated }: { span: DrillSpan; latency: 
 /**
  * The requests behind the bar, each opening its trace: "Showing 20 of 402 · newest first", the slowest
  * first on a latency SLO. "of 402" is always the figures' count; when the stored traces can't reach all of
- * it, a line says why. Show 20 more reads a longer list, up to 100.
+ * it, a line says why. Show 20 more reads a longer list, up to 100. A list too costly to read, or one that stops
+ * at 100, says what shows more: on a range, a shorter one; on one bucket, the page zoomed to it, where that gives
+ * shorter buckets.
  */
 export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   const { breakdown, requests, latency, unit } = drill
   const words = badWords(latency, withUnit(thresholdText(slo)))
+  // What shows more: a shorter range, or on one bucket, which can't be picked shorter, the page zoomed to it
+  const tooMany = unit === 'bucket' ? NEEDS_UX_TOO_MANY_TO_LIST_BUCKET(words.noun, drill.zoomsFiner) : tooManyToList(words.noun)
+  const stops = unit === 'bucket' ? NEEDS_UX_LIST_STOPS_BUCKET(MAX_REQUESTS, drill.zoomsFiner) : listStops(MAX_REQUESTS)
   const list = useRef<HTMLUListElement>(null)
   const grow = useRef<number | null>(null)
   const page = requests.query.data?.page
@@ -163,7 +170,7 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
   if (query.isError) {
     return (
       <DrillSection title={words.list}>
-        {tooCostly(query.error) ? <EmptyLine>{tooManyToList(words.noun)}</EmptyLine> : <FailedLine onRetry={() => void query.refetch()} />}
+        {tooCostly(query.error) ? <EmptyLine>{tooMany}</EmptyLine> : <FailedLine onRetry={() => void query.refetch()} />}
       </DrillSection>
     )
   }
@@ -208,7 +215,7 @@ export function Requests({ drill, slo }: { drill: SloDrill; slo: SloInfo }) {
           </Button>
         </div>
       ) : (
-        more && requests.limit >= MAX_REQUESTS && <EmptyLine className="mt-1.5">{listStops(MAX_REQUESTS)}</EmptyLine>
+        more && requests.limit >= MAX_REQUESTS && <EmptyLine className="mt-1.5">{stops}</EmptyLine>
       )}
     </DrillSection>
   )

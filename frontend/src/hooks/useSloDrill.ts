@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import { ResponseError, type SloInfo, type SloSeries } from '@/api/client'
 import { REQUEST_PAGE, MAX_REQUESTS, drillApi, type SloDrillGroupBy } from '@/api/drill'
-import { chartPin, pickedBars, pinKey, sameCount, selectionUnit } from '@/lib/drill'
+import { chartPin, pickedBars, pinKey, sameCount, selectionUnit, zoomGivesShorter } from '@/lib/drill'
 import { sloKind } from '@/components/slo/sloText'
 import { DRILL_READ, useDrillActivity, useDrillChanges, type PageDeploys } from './useDrillContext'
 
@@ -122,6 +122,8 @@ export function useSloDrill({ slo, series, from, to, pageDeploys, refetchChart }
     latency,
     /** The SLO is on a whole service: its requests come from many operations, and each row names its own. */
     serviceWide: serviceWide(slo),
+    /** On one bucket: Zoom page to this gives the page shorter buckets than it, so a line that can't fit the bucket says so. */
+    zoomsFiner: unit === 'bucket' && zoomGivesShorter(from, series.step_seconds * 1000, Date.parse(series.as_of)),
     groupBy,
     breakdown,
     requests: { query: requests, limit, settled, showMore },

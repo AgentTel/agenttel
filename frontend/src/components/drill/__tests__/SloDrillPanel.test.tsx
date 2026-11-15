@@ -696,8 +696,11 @@ describe('the same panel in other cases', () => {
     it('a list refused as too costly says so in its words', async () => {
       serveDrill(api, { [from]: { breakdown: latencyBreakdown(), requests: () => failed(422, 'The read is too costly: narrow it') } })
       open({ slo: searchSlo, series: latencySeries(), from, to: from + Q })
+      // One bucket, which can't be picked shorter: the page zoomed to it can, in minutes
       expect(
-        await within(await findRegion('The slow requests')).findByText('Too many slow requests to list for this range. Pick a shorter one.'),
+        await within(await findRegion('The slow requests')).findByText(
+          'Too many slow requests to list for this bucket. Zoom the page to it for shorter buckets.',
+        ),
       ).toBeInTheDocument()
       expect(breakdownRows('By duration')).toEqual(['300\u00a0ms to 1\u00a0s 42', '1\u00a0s to 3\u00a0s 15', 'Over 3\u00a0s 4'])
     })
@@ -842,6 +845,9 @@ describe('the same panel in other cases', () => {
 describe('when the stored traces can’t reach every request', () => {
   const from = at(12, 14, 30)
   const to = from + Q
+  // One 15-minute bucket, which can't be picked shorter: the page zoomed to it can, in minutes
+  const SORT_BUCKET = 'Too many errors to sort by status for this bucket. Zoom the page to it for shorter buckets.'
+  const LIST_BUCKET = 'Too many errors to list for this bucket. Zoom the page to it for shorter buckets.'
 
   it('G: sampled: whole numbers that still add up, and one line', async () => {
     serveDrill(api, {
@@ -1436,7 +1442,7 @@ describe('when the stored traces can’t reach every request', () => {
       },
     })
     open({ from, to })
-    expect(await screen.findByText('Too many errors to sort by status for this range. Pick a shorter one.')).toBeInTheDocument()
+    expect(await screen.findByText(SORT_BUCKET)).toBeInTheDocument()
     expect(within(region('By status')).queryAllByRole('listitem')).toEqual([])
     expect(describedAs('The errors')).toBe('Showing 20 of 402 · newest first · each opens its trace')
     expect(requestLinks('The errors')).toHaveLength(20)
@@ -1445,14 +1451,14 @@ describe('when the stored traces can’t reach every request', () => {
   it('I: a capped count hides By status the same way', async () => {
     serveDrill(api, { [from]: { requests: requestPage({ limited_by: ['capped'], stored: { spans: 10_000, weight: 10_000, capped: true } }) } })
     open({ from, to })
-    expect(await screen.findByText('Too many errors to sort by status for this range. Pick a shorter one.')).toBeInTheDocument()
+    expect(await screen.findByText(SORT_BUCKET)).toBeInTheDocument()
   })
 
   it('I: a list refused as too costly says so in both places; the counts above stay', async () => {
     serveDrill(api, { [from]: { requests: () => failed(422, 'The read is too costly: narrow it') } })
     open({ from, to })
-    expect(await screen.findByText('Too many errors to list for this range. Pick a shorter one.')).toBeInTheDocument()
-    expect(within(region('By status')).getByText('Too many errors to sort by status for this range. Pick a shorter one.')).toBeInTheDocument()
+    expect(await screen.findByText(LIST_BUCKET)).toBeInTheDocument()
+    expect(within(region('By status')).getByText(SORT_BUCKET)).toBeInTheDocument()
     expect(cells()[0]).toBe('Errors · 402 · of 1,812 requests')
     // Open in Traces stays, from the selection's own start, as for a list nothing cut short
     expect(tracesParams()).toMatchObject({ from: drillTime(from), to: drillTime(to), tab: 'errors' })
@@ -1699,7 +1705,7 @@ describe('the list’s length', () => {
       await within(list).findByText(`Showing ${shown} of 402 · newest first · each opens its trace`)
     }
     expect(within(list).queryByRole('button', { name: 'Show 20 more' })).not.toBeInTheDocument()
-    expect(within(list).getByText('The list stops at 100. A shorter range shows others.')).toBeInTheDocument()
+    expect(within(list).getByText('The list stops at 100. Zoom the page to this bucket for shorter ones.')).toBeInTheDocument()
     expect(api.callsTo('GET /api/slos/:id/bad-requests').map(c => c.query.get('limit'))).toEqual(['20', '40', '60', '80', '100'])
   })
 
@@ -1940,7 +1946,8 @@ describe('agents and changes, at their edges', () => {
 
   describe('What the agents did reads the log oldest first, 100 rows at most', () => {
     const from = at(12, 14, 30)
-    const STOPS = 'The list stops at 100. A shorter range shows others.'
+    // Oldest first from the bucket's start: the next bucket starts later, and shows what came after
+    const STOPS = 'The list stops at 100. The next bucket shows what came after.'
     /** `n` rows from the bucket's start on, a few seconds apart, oldest first as order=oldest lists them. */
     const oldestRows = (n: number, sloId = paymentsSlo.id) =>
       Array.from({ length: n }, (_, i) =>
@@ -2383,8 +2390,98 @@ describe('the one reading of the chart again', () => {
       },
     })
     move({ from: from - Q, to: from })
-    expect(await screen.findByText('Too many errors to list for this range. Pick a shorter one.')).toBeInTheDocument()
+    expect(await screen.findByText('Too many errors to list for this bucket. Zoom the page to it for shorter buckets.')).toBeInTheDocument()
     expect(refetchChart).not.toHaveBeenCalled()
+  })
+})
+
+describe('what shows more: a shorter range after a drag, the page zoomed to one bucket', () => {
+  /** `n` audit rows from `start` on, a few seconds apart, oldest first, with more past them. */
+  const rowsFrom = (start: number, n = 100) =>
+    Array.from({ length: n }, (_, i) =>
+      auditRow(`r-${i}`, start + 5000 + i * 3000, { action_type: 'note', action_label: 'Noted', description: `row ${i}`, input_data: { slo_id: paymentsSlo.id } }),
+    )
+  /** Shows more until the list stops at 100. */
+  const showAll = async (user: ReturnType<typeof userEvent.setup>) => {
+    const list = await findRegion('The errors')
+    for (const shown of [40, 60, 80, 100]) {
+      await user.click(await within(list).findByRole('button', { name: 'Show 20 more' }))
+      await within(list).findByText(new RegExp(`^Showing ${shown} of`))
+    }
+    return list
+  }
+  // A drag over 14:15 to 15:00, three buckets
+  const dragFrom = at(12, 14, 15)
+  const dragTo = at(12, 15)
+  const dragFigures = { total: 5407, errors: 897, bad: 897, sli: 0.834104, burn_rate: 33.1792, p99_ms: 3010 }
+
+  it('after a drag: the approved lines, and the agents’ list, oldest first, shows what came after from a later start', async () => {
+    const [from, to, figures] = [dragFrom, dragTo, dragFigures]
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({ from: iso(from), to: iso(to), figures }),
+        requests: req =>
+          ok(
+            requestPage({ from: iso(from), to: iso(to), matched: 897, limited_by: ['uncounted'], stored: { spans: null, weight: null, capped: false }, groups: null, spans: newestErrors(to, Number(req.query.get('limit'))) }),
+            { has_more: true },
+          ),
+        activity: () => ok(rowsFrom(from), { has_more: true, next_cursor: 'next-page' }),
+      },
+    })
+    const user = userEvent.setup()
+    open({ from, to })
+    expect(await within(await findRegion('By status')).findByText('Too many errors to sort by status for this range. Pick a shorter one.')).toBeInTheDocument()
+    expect(
+      await within(await findRegion('What the agents did')).findByText('The list stops at 100. A range that starts later shows what came after.'),
+    ).toBeInTheDocument()
+    const list = await showAll(user)
+    expect(within(list).getByText('The list stops at 100. A shorter range shows others.')).toBeInTheDocument()
+  })
+
+  it('after a drag, a list too costly says so in the approved line', async () => {
+    serveDrill(api, {
+      [dragFrom]: { breakdown: breakdown({ from: iso(dragFrom), to: iso(dragTo), figures: dragFigures }), requests: () => failed(422, 'The read is too costly: narrow it') },
+    })
+    open({ from: dragFrom, to: dragTo })
+    expect(await within(await findRegion('The errors')).findByText('Too many errors to list for this range. Pick a shorter one.')).toBeInTheDocument()
+    expect(within(region('By status')).getByText('Too many errors to sort by status for this range. Pick a shorter one.')).toBeInTheDocument()
+  })
+
+  it('on the shortest bucket, a minute, Zoom page to this gives none shorter: each line ends after its first sentence', async () => {
+    const from = at(12, 14, 30)
+    const to = from + MIN
+    const series = chartSeries({ step_seconds: 60 })
+    const figures = { total: 1812, errors: 402, bad: 402, sli: 0.778146, burn_rate: 44.3709, p99_ms: 3020.11 }
+    serveDrill(api, {
+      [from]: {
+        breakdown: breakdown({ to: iso(to), figures, by_time: { bar_seconds: 60, anchored: 'epoch', bars: [] } }),
+        requests: req =>
+          ok(
+            requestPage({ to: iso(to), limited_by: ['uncounted'], stored: { spans: null, weight: null, capped: false }, groups: null, spans: newestErrors(to, Number(req.query.get('limit'))) }),
+            { has_more: true },
+          ),
+        activity: () => ok(rowsFrom(from), { has_more: true, next_cursor: 'next-page' }),
+      },
+    })
+    const user = userEvent.setup()
+    open({ series, from, to })
+    expect(await within(await findRegion('By status')).findByText('Too many errors to sort by status for this bucket.')).toBeInTheDocument()
+    // Not about the bucket's length: the next bucket starts later, whatever its length
+    expect(await within(await findRegion('What the agents did')).findByText('The list stops at 100. The next bucket shows what came after.')).toBeInTheDocument()
+    const list = await showAll(user)
+    expect(within(list).getByText('The list stops at 100.')).toBeInTheDocument()
+  })
+
+  it('an hour starting more than 7 days back reads in hours: Zoom page to this gives none shorter there either', async () => {
+    // 4 Nov 10:00 on an hourly chart read at 12 Nov 16:02: the page zoomed to it reads from there in whole hours
+    const from = at(4, 10)
+    const to = from + HOUR
+    const figures = { total: 7200, errors: 402, bad: 402, sli: 0.944167, burn_rate: 11.17, p99_ms: 900 }
+    const series = chartSeries({ from: iso(at(4, 0)), step_seconds: 3600, resolution_seconds: 3600, buckets: [{ start: iso(from), ...figures }] })
+    serveDrill(api, { [from]: { breakdown: breakdown({ from: iso(from), to: iso(to), figures, by_time: { bar_seconds: 900, anchored: 'epoch', bars: [] } }), requests: () => failed(422, 'The read is too costly: narrow it') } })
+    open({ series, from, to })
+    expect(await within(await findRegion('The errors')).findByText('Too many errors to list for this bucket.')).toBeInTheDocument()
+    expect(within(region('By status')).getByText('Too many errors to sort by status for this bucket.')).toBeInTheDocument()
   })
 })
 

@@ -24,9 +24,14 @@ import {
   spanEnds,
   tracesHref,
   writeDrill,
+  zoomGivesShorter,
 } from '../drill'
 import {
   NBSP,
+  NEEDS_UX_ACTIVITY_STOPS,
+  NEEDS_UX_LIST_STOPS_BUCKET,
+  NEEDS_UX_TOO_MANY_TO_LIST_BUCKET,
+  NEEDS_UX_TOO_MANY_TO_SORT_BUCKET,
   NO_STATUS_CODE,
   NO_TRACE_KEPT_ROW,
   TRACES_EXPIRED_ROW,
@@ -108,6 +113,36 @@ describe('the drill in the URL', () => {
   it('takes the drill out and leaves the rest', () => {
     const params = writeDrill(new URLSearchParams('from=now-24h&drill=errors&dfrom=x&dto=y&tab=1'), null)
     expect(params.toString()).toBe('from=now-24h&tab=1')
+  })
+})
+
+describe('Zoom page to this, on one bucket', () => {
+  // The chart's now, and how long a bucket is: the page zoomed to a bucket reads the bucket's own length
+  const asOf = Date.parse('2026-11-12T16:02:13.418Z')
+  const M = 60_000
+  const H = 60 * M
+  const D = 24 * H
+
+  it('gives shorter buckets unless the bucket is already as short as the store reads from its start', () => {
+    const cases: [bucket: string, from: number, step: number, shorter: boolean][] = [
+      // Within 7 days the store reads minutes: a range of 5 min, 15 min or an hour reads them, 6 h reads 5 min, a day 15 min
+      ['1 min', asOf - 2 * M, M, false],
+      ['5 min', asOf - H, 5 * M, true],
+      ['15 min', asOf - D, 15 * M, true],
+      ['1 h', asOf - 3 * D, H, true],
+      ['6 h', asOf - 5 * D, 6 * H, true],
+      ['1 day', asOf - 6 * D, D, true],
+      // Starting more than 7 days back it reads whole hours: an hour reads one, 6 h and a day still read hours
+      ['1 h, 8 days back', asOf - 8 * D, H, false],
+      ['6 h, 20 days back', asOf - 20 * D, 6 * H, true],
+      ['1 day, 80 days back', asOf - 80 * D, D, true],
+    ]
+    for (const [bucket, from, step, shorter] of cases) expect(zoomGivesShorter(from, step, asOf), bucket).toBe(shorter)
+  })
+
+  it('reads minutes from exactly 7 days back, and hours before that', () => {
+    expect(zoomGivesShorter(asOf - 7 * D, H, asOf)).toBe(true)
+    expect(zoomGivesShorter(asOf - 7 * D - 1, H, asOf)).toBe(false)
   })
 })
 
@@ -451,6 +486,17 @@ describe('the panel’s words', () => {
     expect(tooManyToList(slow)).toBe('Too many slow requests to list for this range. Pick a shorter one.')
     // At 100
     expect(listStops(100)).toBe('The list stops at 100. A shorter range shows others.')
+    // On one bucket, waiting for approval: the page zoomed to it, or the first sentence alone where that gives none shorter
+    expect(NEEDS_UX_TOO_MANY_TO_SORT_BUCKET(errors, true)).toBe('Too many errors to sort by status for this bucket. Zoom the page to it for shorter buckets.')
+    expect(NEEDS_UX_TOO_MANY_TO_SORT_BUCKET(slow, false)).toBe('Too many slow requests to sort by status for this bucket.')
+    expect(NEEDS_UX_TOO_MANY_TO_LIST_BUCKET(errors, true)).toBe('Too many errors to list for this bucket. Zoom the page to it for shorter buckets.')
+    expect(NEEDS_UX_TOO_MANY_TO_LIST_BUCKET(slow, true)).toBe('Too many slow requests to list for this bucket. Zoom the page to it for shorter buckets.')
+    expect(NEEDS_UX_TOO_MANY_TO_LIST_BUCKET(errors, false)).toBe('Too many errors to list for this bucket.')
+    expect(NEEDS_UX_LIST_STOPS_BUCKET(100, true)).toBe('The list stops at 100. Zoom the page to this bucket for shorter ones.')
+    expect(NEEDS_UX_LIST_STOPS_BUCKET(100, false)).toBe('The list stops at 100.')
+    // The agents' list, oldest first from its span's start: only a later start shows what came after
+    expect(NEEDS_UX_ACTIVITY_STOPS(100, 'bucket')).toBe('The list stops at 100. The next bucket shows what came after.')
+    expect(NEEDS_UX_ACTIVITY_STOPS(100, 'range')).toBe('The list stops at 100. A range that starts later shows what came after.')
     // Earlier alert, its long window as a length
     expect(raisedBefore('bucket', lengthWords(3_600_000) as string)).toBe("Raised before this bucket. It isn't raised again within 1\u00a0h.")
     // Old activity
