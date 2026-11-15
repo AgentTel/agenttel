@@ -703,6 +703,11 @@ const TAP_SLOP_PX = 10
 const REREAD_MS = 100
 /** The label above a range sits this far into the plot, as the design has it. */
 const LABEL_INSET_PX = 6
+/**
+ * A band is drawn at least this wide, centred on its buckets, so a narrow one still shows: an hour on a 7-day
+ * chart, or the live bucket, as long as it has run. The drawing only: a pointer picks by the buckets' own spans.
+ */
+const MIN_BAND_PX = 6
 
 /** Whether the element has the focus a keyboard gives: a click focuses the chart too, without it. */
 function keyboardFocus(el: HTMLElement): boolean {
@@ -1113,8 +1118,11 @@ function usePicking({
     const last = bucket(Math.max(range[0], range[1]))
     const clamp = (x: number) => Math.min(plot.right, Math.max(plot.left, x))
     const x0 = clamp(xOf(plot, first.from))
-    const width = Math.max(2, clamp(xOf(plot, last.to)) - x0)
-    band = { left: Math.min(x0, plot.right - width), width, top: plot.top, bottom: plot.bottom }
+    const x1 = clamp(xOf(plot, last.to))
+    // A narrow one centred and kept in the plot, so the live bucket's, which ends at its right edge, ends there
+    const width = Math.min(Math.max(MIN_BAND_PX, x1 - x0), plot.right - plot.left)
+    const left = x1 - x0 >= width ? x0 : Math.min(Math.max((x0 + x1 - width) / 2, plot.left), plot.right - width)
+    band = { left, width, top: plot.top, bottom: plot.bottom }
     if (pending && first !== last) labelText = rangeLabel(first, last, bucketMs, readings)
   }
 

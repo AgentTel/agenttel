@@ -1056,6 +1056,50 @@ describe('picking a bucket or a range', () => {
     expect(band('fill')).toHaveStyle({ left: `${xAt(local(14, 15))}px` })
   })
 
+  describe('a narrow bucket', () => {
+    // Two days of quarter hours: 192 buckets, 2.5 px each on the stand-in's 480 px plot
+    const DAYS_TO = FROM + 192 * Q
+    const nth = (i: number) => ({ from: FROM + i * Q, to: FROM + (i + 1) * Q })
+    const narrow = (props: Partial<TimeChartProps> = {}) => renderChart({ to: DAYS_TO, now: DAYS_TO, ...props })
+    const press = (el: HTMLElement, x: number) => fireEvent.pointerDown(el, { clientX: x, clientY: Y, button: 0, pointerType: 'mouse' })
+    const release = (x: number) => fireEvent.pointerUp(window, { clientX: x, clientY: Y, button: 0, pointerType: 'mouse' })
+
+    it('is drawn 6 px wide, centred on its own 2.5 px, strip and all, and kept in the plot', () => {
+      const { band, rerender } = narrow({ selection: nth(8) })
+      // 60 to 62.5 px
+      expect(band('fill')).toHaveStyle({ left: '58.25px', width: '6px', top: `${charts.plot.top}px` })
+      expect(band('strip')).toHaveStyle({ left: '58.25px', width: '6px' })
+      rerender(
+        <ThemeProvider>
+          <TimeChart label="SLI" series={[{ name: 'SLI', points: errorPoints() }]} from={FROM} to={DAYS_TO} bucketMs={Q} now={DAYS_TO} height={190} selection={nth(0)} />
+        </ThemeProvider>,
+      )
+      // The first bucket's, at the plot's left edge, starts there
+      expect(band('fill')).toHaveStyle({ left: '40px', width: '6px' })
+    })
+
+    it('the live bucket’s is 6 px ending at the plot’s right edge, however little of it has run', () => {
+      // The last quarter hour has run 5 minutes: 0.84 px
+      const to = FROM + 191 * Q + 5 * MIN
+      const { band } = narrow({ to, now: to, selection: { from: FROM + 191 * Q, to } })
+      expect(band('fill')).toHaveStyle({ left: `${520 - 6}px`, width: '6px' })
+      expect(band('strip')).toHaveStyle({ left: `${520 - 6}px`, width: '6px' })
+    })
+
+    it('a press draws it so too, and picking stays on each bucket’s own span', () => {
+      const { chart, band, onSelect } = narrow({ selection: null })
+      press(chart, 61)
+      expect(band('fill')).toHaveStyle({ left: '58.25px', width: '6px' })
+      release(61)
+      // Inside the 6 px drawn for bucket 8, but in bucket 9's span, and bucket 7's
+      press(chart, 63.5)
+      release(63.5)
+      press(chart, 59)
+      release(59)
+      expect(picked(onSelect)).toEqual([nth(8), nth(9), nth(7)].map(b => [b.from, b.to]))
+    })
+  })
+
   it('measures the plot again after a draw at a new size, so the band follows it; a hover’s draw measures nothing', () => {
     const { band } = renderChart({ selection: { from: local(14, 15), to: local(14, 30) } })
     expect(band('fill')).toHaveStyle({ left: '100px' })
