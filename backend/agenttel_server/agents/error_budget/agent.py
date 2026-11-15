@@ -377,7 +377,9 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 "min_budget_remaining": sb.min_budget_remaining,
                 "avg_burn_rate": sb.avg_burn_rate,
                 "max_burn_rate": sb.max_burn_rate,
-                # The SLO that sets the zone: the forecast pairs its budget with its burn and window.
+                # The SLO that sets the zone: the forecast pairs its budget with its burn and window, and a
+                # row that quotes its budget names it (decide).
+                "tightest_slo_id": sb.tightest_slo_id,
                 "tightest_burn_rate": sb.tightest_burn_rate,
                 "tightest_window_days": sb.window_days,
                 "forecast_slo_name": sb.forecast_slo_name,
@@ -723,6 +725,8 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 "zone": zone,
                 "avg_budget_remaining": avg_remaining,
                 "min_budget_remaining": min_remaining,
+                # The SLO with that least budget left
+                "tightest_slo_id": summary.get("tightest_slo_id"),
                 "avg_burn_rate": burn_or_none(summary.get("avg_burn_rate")),
                 "max_burn_rate": max_burn,
                 "needs_freeze": needs_freeze,
@@ -837,6 +841,12 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
             svc_trend = trends.get(svc, {})
             trend_direction = str(svc_trend.get("trend", "stable"))
 
+            # The service's budget is its tightest SLO's: a freeze, a lift by itself and a warning, whose rows
+            # quote that budget ("Its budget is down to 16.6% left"), name that SLO, so the drill-down of
+            # another of the service's SLOs leaves them out (it reads input_data.slo_id).
+            tightest = assessment.get("tightest_slo_id")
+            named: dict[str, object] = {"slo_id": tightest} if isinstance(tightest, str) and tightest else {}
+
             # --- Deployment freeze enforcement (red zone, <10%) ---
             # Only on the budgets' own red, whatever an LLM said. Not while a freeze request is
             # waiting for approval or was just rejected.
@@ -870,6 +880,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                             "policy": policy,
                             # What each SLO's SLI counted: a lift or close on a change goes to a person
                             "sli_sets": recorded_sets(counted.get(svc, {})),
+                            **named,
                         },
                         tenant_id=get_tenant_id(),
                     ))
@@ -891,7 +902,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                     "burn_rate": max_burn,
                     "reasoning": reasoning,
                     "policy": policy,
-                })
+                }, named)
                 if lift is not None:
                     actions.append(lift)
             else:
@@ -920,6 +931,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                         "forecast": svc_forecast,
                         "trend": trend_direction,
                         "policy": policy,
+                        **named,
                     }
                     actions.append(AgentAction(
                         id=str(ULID()),
@@ -1016,7 +1028,8 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         self, deploy_correlations: list[object], assessments: list[object], service_zones: object,
     ) -> list[AgentAction]:
         """Budget warnings for deploys that look like the cause of a burn. They rest on the budgets,
-        so they don't wait on an assessment."""
+        so they don't wait on an assessment. They name no SLO: their rows name the deploy and the
+        service's burn, its fastest SLO's every 5 minutes, which isn't any one SLO's."""
         actions: list[AgentAction] = []
         # --- Deploy-correlated budget warnings ---
         for corr in deploy_correlations:
@@ -1092,6 +1105,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
 
     async def _lift(
         self, svc: str, counted: Mapping[str, Mapping[str, object]], params: dict[str, object],
+        named: Mapping[str, object],
     ) -> AgentAction | None:
         """The lift of ``svc``'s freeze on a recovered budget. By itself, as ever, while each of its SLOs
         counts the set it counted when the freeze was measured (DeployFreeze.sli_sets; none recorded:
@@ -1100,7 +1114,11 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         last one leaving it lets good calls out water them down. An SLO that set the zone and stopped
         serving reads no data, so the rest can read recovered while its calls out go on failing. So it
         asks a person, as a lift asked for through a tool does, once a freeze: a person's answer stands
-        for that freeze. None when it has asked already, or can't yet say why."""
+        for that freeze. None when it has asked already, or can't yet say why.
+
+        ``named``: the SLO whose budget the service's is, which only the lift by itself names, as its rows
+        quote that budget. The ask's rows quote none (the question, or who approved it), and an SLO's
+        removal closes a request that names it, which isn't the ask's to lose (expire_for_removed_slo)."""
         freeze = await storage.get_active_deploy_freeze(svc)
         change = set_change(freeze.sli_sets if freeze is not None else None, counted)
         left = float(params["budget_remaining"]) * 100  # type: ignore[arg-type]
@@ -1113,7 +1131,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                 # only recorded, refused by its policy, or run once the freeze had ended, the budget it was
                 # decided on (lift_budget), never that deploys can go ahead.
                 description=LIFT_ASK_TITLE.format(service=svc),
-                params=params,
+                params={**params, **named},
                 tenant_id=get_tenant_id(),
             )
         why = self._lift_ask_words(svc, left, change, counted)
@@ -1232,11 +1250,14 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
         for request in await storage.list_approvals(status=ApprovalStatus.PENDING.value):
             service = str(request.params.get("service", ""))
             recorded = request.params.get("sli_sets")
+            slo_id = request.params.get("slo_id")
             if (
                 request.action_type in ("enforce_deployment_freeze", "enforce_deploy_freeze")
                 and service in recovered and request.params.get("budget_remaining") is not None
                 and set_change(recorded if isinstance(recorded, dict) else None, (counted or {}).get(service, {})) is None  # type: ignore[arg-type]
             ):
+                # Named as its request is (decide), so a row of the action's own, as its "would have" under
+                # record-only, is listed where the request's rows are. The close's own row is close_freeze_requests'.
                 actions.append(AgentAction(
                     id=str(ULID()),
                     agent_id=self.id,
@@ -1245,6 +1266,7 @@ class ErrorBudgetAgent(BaseAgent, ReactiveEventHandler):
                     params={
                         "service": service, "approval_id": request.id, "closed_reason": FREEZE_CLOSED_BUDGET_RECOVERED,
                         "budget_remaining": recovered[service].get("budget_remaining"),
+                        **({"slo_id": slo_id} if isinstance(slo_id, str) and slo_id else {}),
                     },
                     tenant_id=get_tenant_id(),
                 ))

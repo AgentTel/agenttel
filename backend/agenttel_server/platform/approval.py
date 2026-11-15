@@ -299,15 +299,20 @@ async def close_lift_requests(approval_ids: Iterable[str], reason: str) -> list[
 async def _record_closed(
     closed: Iterable[ApprovalRequest], reason: str, *, action_type: str, words: str, person: str | None = None,
 ) -> None:
-    """A row for each request closed, as its agent's, and word to open approval screens."""
+    """A row for each request closed, as its agent's, and word to open approval screens. The row names
+    the SLO its request named (slo_id), so an SLO's drill-down lists the close where it lists the request."""
     for approval in closed:
         service = str(approval.params.get("service", ""))
+        slo_id = approval.params.get("slo_id")
         try:
             await audit_logger.log_action(
                 agent_id=approval.agent_id,
                 action_type=action_type,
                 description=words.format(service=service, reason=reason),
-                input_data={"service": service, "approval_id": approval.id},
+                input_data={
+                    "service": service, "approval_id": approval.id,
+                    **({"slo_id": slo_id} if isinstance(slo_id, str) and slo_id else {}),
+                },
                 output_data={"approval_id": approval.id, "closed_reason": reason},
                 status="executed",
                 person=person,

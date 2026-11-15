@@ -385,6 +385,25 @@ describe('agent pages: the shell', () => {
     await waitFor(() => expect(calls.audit).toHaveBeenLastCalledWith(expect.objectContaining({ from: 'now-30d' })))
   })
 
+  it('links a freeze, its close and lift, and a budget warning to their service, though they name an SLO', async () => {
+    const budgets = { agent_id: 'error-budget-agent', actor_kind: 'agent', actor_label: 'Error Budget agent', operation: null, input_data: { service: 'checkout', slo_id: 'slo-1' } } as const
+    setup({
+      audit: [
+        entry({ id: 'w', action_type: 'budget_warning', action_label: 'Raised a budget warning', ...budgets }),
+        entry({ id: 'f', action_type: 'enforce_deployment_freeze', action_label: 'Recorded a freeze', ...budgets }),
+        entry({ id: 'c', action_type: 'close_freeze_request', action_label: 'Closed a freeze request', ...budgets }),
+        entry({ id: 'l', action_type: 'lift_deployment_freeze', action_label: 'Lifted a freeze', ...budgets }),
+        entry({ id: 's' }),
+      ],
+    })
+    renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)
+    const day = await screen.findByRole('region', { name: /^Today · / })
+    const links = within(day).getAllByRole('link', { name: 'Open service' })
+    expect(links.map(link => link.getAttribute('href'))).toEqual(Array(4).fill('/services/checkout'))
+    // A row about the SLO itself still opens it
+    expect(within(day).getByRole('link', { name: 'Open SLO' })).toHaveAttribute('href', '/slos/slo-1')
+  })
+
   it('links to the full audit log from the Activity tab', async () => {
     setup({ audit: [entry({})] })
     renderAt('/agents/slo-agent?tab=activity', <SloAgentDetail />)

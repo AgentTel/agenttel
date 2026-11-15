@@ -525,7 +525,7 @@ async def test_a_lift_that_found_no_freeze_reads_the_budget_and_why(client, budg
     was decided on and why it lifted nothing, never that deploys can go ahead."""
     await _budget_at(0.184, 0.5)
     await storage.start_deploy_freeze(SERVICE, reason="Enforce deployment freeze", started_by=budget_agent.id)
-    lift = await budget_agent._lift(SERVICE, {}, {"service": SERVICE, "zone": "orange", "budget_remaining": 0.184, "burn_rate": 0.5})
+    lift = await budget_agent._lift(SERVICE, {}, {"service": SERVICE, "zone": "orange", "budget_remaining": 0.184, "burn_rate": 0.5}, {})
     await storage.lift_deploy_freeze(SERVICE, lifted_by="sam")
 
     await budget_agent.act_on_decided([lift])

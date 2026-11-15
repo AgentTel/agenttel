@@ -1387,6 +1387,18 @@ export interface AuditEntryInfo {
   duration_ms?: number | null
 }
 
+/**
+ * The Error Budget agent's freezes, their lifts and closes, and its budget warnings. They name the SLO whose budget
+ * they quote (slo_id) only so an SLO's drill-down lists them on that SLO's chart: a freeze stops the whole service's
+ * deploys, so the agent page links them to the service, and a request's card doesn't list the id.
+ */
+export const SERVICE_WIDE_ACTIONS: ReadonlySet<string> = new Set([
+  'enforce_deployment_freeze',
+  'lift_deployment_freeze',
+  'close_freeze_request',
+  'budget_warning',
+])
+
 /** A person's approval or rejection of a request (the backend's audit_facts.is_decision): its label says it all. */
 export function isDecision(entry: AuditEntryInfo): boolean {
   const status = entry.status.trim().toLowerCase()
